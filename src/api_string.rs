@@ -113,8 +113,12 @@ impl OpaqueJSString {
         Self { units }
     }
 
+    pub(crate) fn units(&self) -> &[JSChar] {
+        self.units.as_deref().unwrap_or_default()
+    }
+
     fn len(&self) -> usize {
-        self.units.as_deref().unwrap_or_default().len()
+        self.units().len()
     }
 
     fn maximum_utf8_size(&self) -> usize {
@@ -128,8 +132,7 @@ impl OpaqueJSString {
             return 0;
         }
         let mut written = 0;
-        let units = self.units.as_deref().unwrap_or_default();
-        for ch in char::decode_utf16(units.iter().copied()).map_while(Result::ok) {
+        for ch in char::decode_utf16(self.units().iter().copied()).map_while(Result::ok) {
             // Keep space for the trailing NUL and never split a code point.
             if ch.len_utf8() >= output.len() - written {
                 break;

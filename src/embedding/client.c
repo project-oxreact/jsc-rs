@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Build a separate executable for each library against the same public headers.
+#include <JavaScriptCore/JavaScript.h>
+#include <assert.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+_Static_assert(sizeof(JSType) == 4 && sizeof(JSValueRef) == 8, "Linux x86-64");
+
+static void describe(JSContextRef ctx, JSValueRef value, JSValueRef sentinel)
+{
+    JSValueRef exception = sentinel;
+    double n = JSValueToNumber(ctx, value, &exception);
+    assert(exception == sentinel);
+    printf("%u %d ", (unsigned)JSValueGetType(ctx, value), JSValueToBoolean(ctx, value));
+    if (isnan(n))
+        puts("nan");
+    else {
+        uint64_t bits;
+        memcpy(&bits, &n, sizeof bits);
+        printf("%016" PRIx64 "\n", bits);
+    }
+}
+
+static void compare(JSContextRef ctx, JSValueRef sentinel, JSStringRef script)
+{
+    JSStringRef url = JSStringCreateWithUTF8CString("test.js");
+    JSValueRef exception = sentinel;
+    bool valid = JSCheckScriptSyntax(ctx, script, url, -7, &exception);
+    assert(valid ? exception == sentinel : exception && exception != sentinel);
+    printf("syntax=%d ", valid);
+    if (!valid)
+        assert(JSValueGetType(ctx, exception) == kJSTypeObject);
+
+    exception = sentinel;
+    JSValueRef value = JSEvaluateScript(ctx, script, NULL, url, 42, &exception);
+    JSStringRelease(url);
+    JSStringRelease(script);
+    assert(value ? exception == sentinel : exception && exception != sentinel);
+    printf("result=%d ", value != NULL);
+    describe(ctx, value ? value : exception, sentinel);
+}
+
+static void check_rejected(JSContextRef ctx, const char *text)
+{
+    JSStringRef source = JSStringCreateWithUTF8CString(text);
+    JSValueRef exception = NULL;
+    assert(JSCheckScriptSyntax(ctx, source, NULL, 1, &exception) && !exception);
+#ifdef RUST_SUBSET
+    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, &exception));
+    assert(exception && JSValueGetType(ctx, exception) == kJSTypeObject);
+    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, NULL));
+#endif
+    JSStringRelease(source);
+}
+
+int main(void)
+{
+    JSGlobalContextRef first = JSGlobalContextCreate(NULL);
+    assert(first);
+    JSGlobalContextRef ctx = JSGlobalContextRetain(first);
+    assert(ctx == first);
+    JSStringRef source = JSStringCreateWithUTF8CString("6 * 7");
+    JSValueRef saved = JSEvaluateScript(first, source, NULL, NULL, 0, NULL);
+    JSStringRelease(source);
+    JSGlobalContextRelease(first);
+    assert(saved && JSValueToNumber(ctx, saved, NULL) == 42);
+
+    const char *scripts[] = {
+        "", ";", "undefined", "void 12", "null", "true", "false", "NaN", "0/0",
+        "0", "-0", "1 / -0", "Infinity", "-Infinity", "5e-324", "1.7976931348623157e308",
+        "0x10 + 0b11", "9007199254740993", "(-1 >>> 0)", "3.25 * -2", "1 < 2",
+        "null == undefined", "true !== 1", "false || 7", "null ?? 12", "true ? 1 : 0",
+        "function f(x) { return x * 2; } f(21)",
+        "Math.sqrt(2)", "Math.round(-0.4)", "Math.imul(65536, 65537)",
+        "{let x=3; x + ++x;}", "{let s=0;for(let i=0;i<10;i++){s+=i;} s;}",
+        "if(false) 12;", "let bad = ;", "1 +", "return 1", "absentName", "print(1)",
+        "/* a comment */ 9", "\xef\xbb\xbf" "4", "\xff"
+    };
+    for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i)
+        compare(ctx, saved, JSStringCreateWithUTF8CString(scripts[i]));
+
+    const JSChar nul[] = { '1', 0, '+', '2' };
+    const JSChar comment[] = { '/', '*', 0xd800, 0, '*', '/', '7' };
+    const JSChar wide[] = { 0x3000, '2', '1', '*', '2', 0x2028 };
+    compare(ctx, saved, JSStringCreateWithCharacters(nul, 4));
+    compare(ctx, saved, JSStringCreateWithCharacters(comment, 7));
+    compare(ctx, saved, JSStringCreateWithCharacters(wide, 6));
+
+    for (int i = 1; i <= 256; ++i) {
+        char expression[96];
+        snprintf(expression, sizeof expression, "(%d * 12345 - 765432) / %d", i, i - 128);
+        compare(ctx, saved, JSStringCreateWithUTF8CString(expression));
+    }
+    check_rejected(ctx, "({x: 1})");
+    check_rejected(ctx, "'string'");
+    check_rejected(ctx, "[1,2]");
+    check_rejected(ctx, "1n");
+    source = JSStringCreateWithUTF8CString("while(true){}");
+    assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));
+#ifdef RUST_SUBSET
+    // Only the Rust subset has the instruction budget. Never execute this
+    // loop in the native client.
+    JSValueRef exhausted = NULL;
+    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, &exhausted));
+    assert(exhausted && JSValueGetType(ctx, exhausted) == kJSTypeObject);
+#endif
+    JSStringRelease(source);
+    source = JSStringCreateWithUTF8CString("1 +");
+    assert(!JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));
+    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, NULL));
+    JSStringRelease(source);
+
+#ifdef RUST_SUBSET
+    // The error token survives later evaluations and the release of one
+    // reference. A custom this object is rejected even for a constant.
+    JSGlobalContextRef held = JSGlobalContextRetain(ctx);
+    JSGlobalContextRelease(ctx);
+    ctx = held;
+    source = JSStringCreateWithUTF8CString("123");
+    JSValueRef unsupported = NULL;
+    assert(!JSEvaluateScript(ctx, source, (JSObjectRef)exhausted, NULL, 1, &unsupported));
+    assert(unsupported && unsupported != exhausted);
+    assert(JSValueGetType(ctx, exhausted) == kJSTypeObject);
+    assert(JSValueGetType(ctx, unsupported) == kJSTypeObject);
+    JSStringRelease(source);
+#endif
+
+    assert(JSValueGetType(ctx, saved) == kJSTypeNumber);
+    assert(JSValueToBoolean(ctx, saved));
+    assert(JSValueToNumber(ctx, saved, NULL) == 42);
+    JSGlobalContextRelease(ctx);
+    return ferror(stdout) ? 1 : 0;
+}

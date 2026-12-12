@@ -11,6 +11,7 @@ pub mod compiler;
 pub mod date_legacy;
 pub mod date_parse;
 pub mod decimal;
+pub mod embedding;
 pub mod emitter;
 pub mod handles;
 pub mod heap;
