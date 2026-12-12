@@ -291,6 +291,23 @@
 //! the `NaN` returned by `charCodeAt`. `code_point_at` returns `None` for
 //! `undefined`. `index_of` and `last_index_of` return `None` for `-1`.
 //!
+//! The string-building operations return [`StringError`] when an argument is
+//! out of range or when the result would exceed [`MAX_STRING_LENGTH`], the
+//! same `i32::MAX` code-unit bound JavaScriptCore's `JSString` uses.
+//!
+//! # Unicode versions
+//!
+//! `to_lower_case` and `to_upper_case` delegate the default full case mapping,
+//! including the `Final_Sigma` context rule, to the Rust standard library's
+//! Unicode tables. For the pinned Rust toolchain those tables are Unicode
+//! 17.0. The live differential tests compare against a native `jsc` built
+//! against ICU 78, which is also Unicode 17.0. The Unicode data files checked
+//! into the pinned WebKit source are Unicode 16.0, but WebKit's
+//! `u_strToUpper`/`u_strToLower` calls use the linked ICU data, not those
+//! files. A reference linked against a different ICU version, or a future
+//! Rust toolchain with newer Unicode tables, can therefore disagree for code
+//! points whose case mappings were added or changed after Unicode 17.0.
+//!
 //! Only the non-regular-expression paths are implemented. Callers are
 //! responsible for rejecting or dispatching regular-expression arguments
 //! before calling these functions.
@@ -321,6 +338,7 @@ fn to_integer_preserve_nan(value: f64) -> f64 {
 }
 
 use crate::numeric::to_uint32;
+use std::fmt;
 
 /// Clamps a `ToIntegerOrInfinity` result to `0..=length`.
 fn clamp_to_length(value: f64, length: usize) -> usize {
@@ -711,15 +729,341 @@ pub fn to_well_formed(string: &[u16]) -> Vec<u16> {
     result
 }
 
+/// The maximum number of UTF-16 code units in a JavaScript string.
+///
+/// This mirrors `JSString::MaxLength` and `String::MaxLength` in
+/// JavaScriptCore, both of which are `std::numeric_limits<int32_t>::max()`.
+pub const MAX_STRING_LENGTH: usize = i32::MAX as usize;
+
+/// The largest integer that `ToLength` can produce.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// A failure from a string-building operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StringError {
+    /// An argument is outside the range the ECMAScript method accepts.
+    RangeError,
+    /// The result would exceed [`MAX_STRING_LENGTH`] code units.
+    OutputTooLarge,
+    /// The backing storage for the result could not be reserved.
+    AllocationFailed,
+}
+
+impl fmt::Display for StringError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self {
+            Self::RangeError => "string argument is outside the allowed range",
+            Self::OutputTooLarge => "string result exceeds the maximum length",
+            Self::AllocationFailed => "string result storage could not be allocated",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for StringError {}
+
+fn push_units(result: &mut Vec<u16>, units: &[u16]) -> Result<(), StringError> {
+    let length = result
+        .len()
+        .checked_add(units.len())
+        .ok_or(StringError::OutputTooLarge)?;
+    if length > MAX_STRING_LENGTH {
+        return Err(StringError::OutputTooLarge);
+    }
+    result
+        .try_reserve(units.len())
+        .map_err(|_| StringError::AllocationFailed)?;
+    result.extend_from_slice(units);
+    Ok(())
+}
+
+fn push_unit(result: &mut Vec<u16>, unit: u16) -> Result<(), StringError> {
+    push_units(result, &[unit])
+}
+
+/// Applies `ToLength` to an already-numeric value.
+fn to_length(value: f64) -> f64 {
+    let integer = to_integer_or_infinity(value);
+    if integer <= 0.0 {
+        0.0
+    } else {
+        integer.min(MAX_SAFE_INTEGER)
+    }
+}
+
+/// `String.prototype.repeat`: repeats the string `count` times.
+///
+/// `count` is converted with `ToIntegerOrInfinity`. A negative or infinite
+/// count is a [`StringError::RangeError`], and a result longer than
+/// [`MAX_STRING_LENGTH`] is [`StringError::OutputTooLarge`]. An empty string
+/// is returned unchanged even for a huge finite count, matching
+/// JavaScriptCore's early return.
+pub fn repeat(string: &[u16], count: f64) -> Result<Vec<u16>, StringError> {
+    let count = to_integer_or_infinity(count);
+    if count < 0.0 || !count.is_finite() {
+        return Err(StringError::RangeError);
+    }
+    if string.is_empty() {
+        return Ok(Vec::new());
+    }
+    if count > MAX_STRING_LENGTH as f64 {
+        return Err(StringError::OutputTooLarge);
+    }
+
+    let count = count as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let length = string
+        .len()
+        .checked_mul(count)
+        .ok_or(StringError::OutputTooLarge)?;
+    if length > MAX_STRING_LENGTH {
+        return Err(StringError::OutputTooLarge);
+    }
+
+    let mut result = Vec::new();
+    result
+        .try_reserve(length)
+        .map_err(|_| StringError::AllocationFailed)?;
+    result.extend_from_slice(string);
+    while result.len() < length {
+        let copy_length = result.len().min(length - result.len());
+        result.extend_from_within(..copy_length);
+    }
+    Ok(result)
+}
+
+fn append_padding(result: &mut Vec<u16>, fill: &[u16], length: usize) -> Result<(), StringError> {
+    if length == 0 {
+        return Ok(());
+    }
+
+    let start = result.len();
+    let first = fill.len().min(length);
+    push_units(result, &fill[..first])?;
+    while result.len() - start < length {
+        let copied = result.len() - start;
+        let copy_length = copied.min(length - copied);
+        result.extend_from_within(start..start + copy_length);
+    }
+    Ok(())
+}
+
+fn pad_with(
+    string: &[u16],
+    max_length: f64,
+    fill: Option<&[u16]>,
+    at_start: bool,
+) -> Result<Vec<u16>, StringError> {
+    let max_length = to_length(max_length);
+    if max_length <= string.len() as f64 {
+        return Ok(string.to_vec());
+    }
+
+    let fill = fill.unwrap_or(&[0x0020]);
+    if fill.is_empty() {
+        return Ok(string.to_vec());
+    }
+
+    if max_length > MAX_STRING_LENGTH as f64 {
+        return Err(StringError::OutputTooLarge);
+    }
+    let max_length = max_length as usize;
+    let fill_length = max_length - string.len();
+
+    let mut result = Vec::new();
+    result
+        .try_reserve(max_length)
+        .map_err(|_| StringError::AllocationFailed)?;
+    if at_start {
+        append_padding(&mut result, fill, fill_length)?;
+        push_units(&mut result, string)?;
+    } else {
+        push_units(&mut result, string)?;
+        append_padding(&mut result, fill, fill_length)?;
+    }
+    Ok(result)
+}
+
+/// `String.prototype.padStart`: pads the start with `fill` until the result
+/// has `max_length` code units.
+///
+/// `max_length` is converted with `ToLength`. `None` for `fill` means
+/// `undefined`, which pads with U+0020 SPACE. A result longer than
+/// [`MAX_STRING_LENGTH`] is [`StringError::OutputTooLarge`]. Padding copies
+/// UTF-16 code units, so a surrogate pair in `fill` can be split.
+pub fn pad_start(
+    string: &[u16],
+    max_length: f64,
+    fill: Option<&[u16]>,
+) -> Result<Vec<u16>, StringError> {
+    pad_with(string, max_length, fill, true)
+}
+
+/// `String.prototype.padEnd`: pads the end with `fill` until the result has
+/// `max_length` code units.
+///
+/// `max_length` is converted with `ToLength`. `None` for `fill` means
+/// `undefined`, which pads with U+0020 SPACE. A result longer than
+/// [`MAX_STRING_LENGTH`] is [`StringError::OutputTooLarge`]. Padding copies
+/// UTF-16 code units, so a surrogate pair in `fill` can be split.
+pub fn pad_end(
+    string: &[u16],
+    max_length: f64,
+    fill: Option<&[u16]>,
+) -> Result<Vec<u16>, StringError> {
+    pad_with(string, max_length, fill, false)
+}
+
+/// Converts a string to lower case without a locale.
+///
+/// The conversion follows the Unicode default case mapping, including the
+/// `Final_Sigma` context rule for U+03A3 GREEK CAPITAL LETTER SIGMA. It uses
+/// the Rust standard library's Unicode tables (Unicode 17.0 for the pinned
+/// toolchain). The pinned native reference uses its linked ICU data, which is
+/// Unicode 17.0 as well; see the module documentation for the version caveat.
+///
+/// Unpaired surrogates are copied unchanged. The input is processed in runs of
+/// well-formed code points because a lone surrogate is not case-ignorable, so
+/// it breaks the `Final_Sigma` context exactly as it does in the reference.
+pub fn to_lower_case(string: &[u16]) -> Result<Vec<u16>, StringError> {
+    map_case(string, false)
+}
+
+/// Converts a string to upper case without a locale.
+///
+/// The conversion follows the Unicode default full case mapping, so some code
+/// points expand (for example U+00DF LATIN SMALL LETTER SHARP S becomes `SS`).
+/// It uses the Rust standard library's Unicode tables (Unicode 17.0 for the
+/// pinned toolchain); see the module documentation for the version caveat.
+///
+/// Unpaired surrogates are copied unchanged.
+pub fn to_upper_case(string: &[u16]) -> Result<Vec<u16>, StringError> {
+    map_case(string, true)
+}
+
+fn map_case(string: &[u16], upper: bool) -> Result<Vec<u16>, StringError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve(string.len())
+        .map_err(|_| StringError::AllocationFailed)?;
+
+    let mut run = String::new();
+    let mut index = 0;
+    while index < string.len() {
+        let unit = string[index];
+        if let Some(character) = decode_code_point(string, index) {
+            let width = character.len_utf16();
+            run.push(character);
+            index += width;
+        } else {
+            append_case_mapped(&mut result, &run, upper)?;
+            run.clear();
+            push_unit(&mut result, unit)?;
+            index += 1;
+        }
+    }
+    append_case_mapped(&mut result, &run, upper)?;
+    Ok(result)
+}
+
+/// Decodes a well-formed code point at `index`, or `None` for an unpaired
+/// surrogate.
+fn decode_code_point(string: &[u16], index: usize) -> Option<char> {
+    let unit = string[index];
+    if (0xD800..=0xDBFF).contains(&unit) {
+        let trail = *string.get(index + 1)?;
+        if (0xDC00..=0xDFFF).contains(&trail) {
+            let scalar =
+                0x1_0000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(trail) - 0xDC00);
+            return char::from_u32(scalar);
+        }
+        return None;
+    }
+    if (0xDC00..=0xDFFF).contains(&unit) {
+        return None;
+    }
+    char::from_u32(u32::from(unit))
+}
+
+fn append_case_mapped(result: &mut Vec<u16>, run: &str, upper: bool) -> Result<(), StringError> {
+    if run.is_empty() {
+        return Ok(());
+    }
+    let mapped = if upper {
+        run.to_uppercase()
+    } else {
+        run.to_lowercase()
+    };
+    let units: Vec<u16> = mapped.encode_utf16().collect();
+    push_units(result, &units)
+}
+
+/// `String.fromCharCode`: builds a string from UTF-16 code units.
+///
+/// Each value is converted with `ToUint16`, which is the low 16 bits of
+/// JavaScriptCore's `ToUint32` conversion. `NaN` and the infinities become
+/// zero, and fractional values truncate toward zero.
+pub fn from_char_code(values: &[f64]) -> Result<Vec<u16>, StringError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve(values.len())
+        .map_err(|_| StringError::AllocationFailed)?;
+    for &value in values {
+        push_unit(&mut result, to_uint32(value) as u16)?;
+    }
+    Ok(result)
+}
+
+/// `String.fromCodePoint`: builds a string from Unicode code points.
+///
+/// Each value must be an integer in `0..=0x10FFFF`; otherwise the result is
+/// [`StringError::RangeError`]. Code points above U+FFFF become surrogate
+/// pairs, and surrogate code points themselves become lone surrogates. The
+/// result is bounded by [`MAX_STRING_LENGTH`].
+pub fn from_code_point(code_points: &[f64]) -> Result<Vec<u16>, StringError> {
+    let mut result = Vec::new();
+    result
+        .try_reserve(code_points.len())
+        .map_err(|_| StringError::AllocationFailed)?;
+    for &value in code_points {
+        if !value.is_finite() || value.fract() != 0.0 || !(0.0..=0x10_FFFF as f64).contains(&value)
+        {
+            return Err(StringError::RangeError);
+        }
+        let code_point = value as u32;
+        if code_point <= 0xFFFF {
+            push_unit(&mut result, code_point as u16)?;
+        } else {
+            let scalar = code_point - 0x1_0000;
+            push_units(
+                &mut result,
+                &[
+                    0xD800 + (scalar >> 10) as u16,
+                    0xDC00 + (scalar & 0x3FF) as u16,
+                ],
+            )?;
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        at, char_at, char_code_at, code_point_at, ends_with, includes, index_of, is_well_formed,
-        last_index_of, slice, split, starts_with, substr, substring, to_integer_or_infinity,
-        to_integer_preserve_nan, to_uint32, to_well_formed, trim, trim_end, trim_start,
+        MAX_STRING_LENGTH, StringError, at, char_at, char_code_at, code_point_at, ends_with,
+        from_char_code, from_code_point, includes, index_of, is_well_formed, last_index_of,
+        pad_end, pad_start, repeat, slice, split, starts_with, substr, substring,
+        to_integer_or_infinity, to_integer_preserve_nan, to_lower_case, to_uint32, to_upper_case,
+        to_well_formed, trim, trim_end, trim_start,
     };
 
-    use std::process::Command;
+    use std::fmt::Write as _;
+    use std::io::{Read, Write};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     fn utf16(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
@@ -1249,6 +1593,189 @@ function check(label, actual, expected) {
     }
 
     #[test]
+    fn repeat_is_code_unit_based_and_bounded() {
+        assert_eq!(repeat(&utf16("ab"), 3.0), Ok(utf16("ababab")));
+        assert_eq!(repeat(&utf16("a"), f64::NAN), Ok(Vec::new()));
+        assert_eq!(repeat(&utf16("a"), -0.0), Ok(Vec::new()));
+        assert_eq!(repeat(&utf16("a"), 1.9), Ok(utf16("a")));
+        assert_eq!(repeat(&[], 1e20), Ok(Vec::new()));
+        assert_eq!(
+            repeat(&[0xD83D, 0xDE00], 2.0),
+            Ok(vec![0xD83D, 0xDE00, 0xD83D, 0xDE00])
+        );
+        assert_eq!(repeat(&utf16("a"), -1.0), Err(StringError::RangeError));
+        assert_eq!(
+            repeat(&utf16("a"), f64::INFINITY),
+            Err(StringError::RangeError)
+        );
+        assert_eq!(repeat(&[], f64::INFINITY), Err(StringError::RangeError));
+        assert_eq!(
+            repeat(&utf16("a"), 2_147_483_648.0),
+            Err(StringError::OutputTooLarge)
+        );
+        assert_eq!(
+            repeat(&utf16("ab"), 2_000_000_000.0),
+            Err(StringError::OutputTooLarge)
+        );
+    }
+
+    #[test]
+    fn padding_uses_to_length_and_copies_utf16_code_units() {
+        assert_eq!(
+            pad_start(&utf16("x"), 3.0, Some(&utf16("ab"))),
+            Ok(utf16("abx"))
+        );
+        assert_eq!(
+            pad_end(&utf16("x"), 3.0, Some(&utf16("ab"))),
+            Ok(utf16("xab"))
+        );
+        assert_eq!(pad_start(&utf16("x"), 2.0, None), Ok(utf16(" x")));
+        assert_eq!(pad_end(&utf16("x"), 2.0, None), Ok(utf16("x ")));
+
+        let emoji = [0xD83D, 0xDE00];
+        assert_eq!(
+            pad_start(&utf16("x"), 2.0, Some(&emoji)),
+            Ok(vec![0xD83D, 0x78])
+        );
+        assert_eq!(
+            pad_end(&utf16("x"), 2.0, Some(&emoji)),
+            Ok(vec![0x78, 0xD83D])
+        );
+        assert_eq!(
+            pad_start(&utf16("x"), 3.0, Some(&emoji)),
+            Ok(vec![0xD83D, 0xDE00, 0x78])
+        );
+
+        assert_eq!(
+            pad_start(&utf16("x"), f64::NAN, Some(&utf16("a"))),
+            Ok(utf16("x"))
+        );
+        assert_eq!(
+            pad_start(&utf16("x"), -1.0, Some(&utf16("a"))),
+            Ok(utf16("x"))
+        );
+        assert_eq!(pad_end(&utf16("x"), 1.9, Some(&utf16("a"))), Ok(utf16("x")));
+        assert_eq!(
+            pad_end(&utf16("x"), 2.9, Some(&utf16("a"))),
+            Ok(utf16("xa"))
+        );
+        assert_eq!(pad_start(&utf16("x"), 5.0, Some(&[])), Ok(utf16("x")));
+        assert_eq!(pad_start(&utf16("x"), 1e20, Some(&[])), Ok(utf16("x")));
+
+        assert_eq!(
+            pad_start(&utf16("x"), f64::INFINITY, None),
+            Err(StringError::OutputTooLarge)
+        );
+        assert_eq!(
+            pad_end(&utf16("x"), 2_147_483_648.0, None),
+            Err(StringError::OutputTooLarge)
+        );
+    }
+
+    #[test]
+    fn case_mapping_handles_full_mappings_and_preserves_surrogates() {
+        assert_eq!(to_lower_case(&utf16("ABC")), Ok(utf16("abc")));
+        assert_eq!(to_upper_case(&utf16("abc")), Ok(utf16("ABC")));
+        assert_eq!(to_upper_case(&utf16("ß")), Ok(utf16("SS")));
+        assert_eq!(to_lower_case(&utf16("ẞ")), Ok(utf16("ß")));
+        assert_eq!(to_lower_case(&utf16("İ")), Ok(utf16("i\u{0307}")));
+        assert_eq!(to_upper_case(&utf16("ı")), Ok(utf16("I")));
+        assert_eq!(to_upper_case(&utf16("ﬃ")), Ok(utf16("FFI")));
+        assert_eq!(to_upper_case(&utf16("ﬅ")), Ok(utf16("ST")));
+        assert_eq!(to_lower_case(&utf16("ǅ")), Ok(utf16("ǆ")));
+        assert_eq!(to_upper_case(&utf16("ǅ")), Ok(utf16("Ǆ")));
+        assert_eq!(to_lower_case(&utf16("𐐀")), Ok(utf16("𐐨")));
+        assert_eq!(to_upper_case(&utf16("ᏣᎳᎩ")), Ok(utf16("ᏣᎳᎩ")));
+        assert_eq!(to_lower_case(&utf16("ᏣᎳᎩ")), Ok(utf16("ꮳꮃꭹ")));
+
+        let with_surrogates = [0xD800, 0x0061, 0xDC00];
+        assert_eq!(
+            to_lower_case(&with_surrogates),
+            Ok(with_surrogates.to_vec())
+        );
+        assert_eq!(
+            to_upper_case(&with_surrogates),
+            Ok(vec![0xD800, 0x0041, 0xDC00])
+        );
+
+        for (input, expected) in [
+            ("ΟΣ", "ος"),
+            ("ΟΣΑ", "οσα"),
+            ("Σ", "σ"),
+            ("ΑΣ", "ας"),
+            ("ΑΣΑ", "ασα"),
+            ("ΣΣ", "σς"),
+            ("ΑΣ\u{0301}", "ας\u{0301}"),
+            ("ΑΣ\u{0301}Α", "ασ\u{0301}α"),
+            ("ΑΣ\u{00B7}", "ας\u{00B7}"),
+            ("ΑΣ\u{00B7}Α", "ασ\u{00B7}α"),
+            ("ΑΣ\u{2019}", "ας\u{2019}"),
+            ("ΑΣ\u{2019}Α", "ασ\u{2019}α"),
+            ("AΣ1", "aς1"),
+            ("AΣ_", "aς_"),
+            ("ΑΣ\u{1F600}Α", "ας\u{1F600}α"),
+        ] {
+            assert_eq!(
+                to_lower_case(&utf16(input)),
+                Ok(utf16(expected)),
+                "{input:?}"
+            );
+        }
+
+        assert_eq!(
+            to_lower_case(&[0x0391, 0x03A3, 0xD800]),
+            Ok(vec![0x03B1, 0x03C2, 0xD800])
+        );
+        assert_eq!(
+            to_lower_case(&[0x0391, 0x03A3, 0xD800, 0x0391]),
+            Ok(vec![0x03B1, 0x03C2, 0xD800, 0x03B1])
+        );
+    }
+
+    #[test]
+    fn from_char_code_and_code_point_follow_coercion() {
+        assert_eq!(
+            from_char_code(&[65.0, 66.0, 0x1F600 as f64, -1.0, f64::NAN, 65.9]),
+            Ok(vec![0x0041, 0x0042, 0xF600, 0xFFFF, 0x0000, 0x0041])
+        );
+        assert_eq!(from_char_code(&[]), Ok(Vec::new()));
+        assert_eq!(from_char_code(&[0x10041 as f64]), Ok(vec![0x0041]));
+
+        assert_eq!(
+            from_code_point(&[
+                0x41 as f64,
+                0x1F600 as f64,
+                0.0,
+                0x10FFFF as f64,
+                0xD800 as f64,
+            ]),
+            Ok(vec![0x0041, 0xD83D, 0xDE00, 0x0000, 0xDBFF, 0xDFFF, 0xD800,])
+        );
+        assert_eq!(from_code_point(&[-0.0]), Ok(vec![0x0000]));
+        assert_eq!(from_code_point(&[]), Ok(Vec::new()));
+
+        for value in [
+            -1.0,
+            0x110000 as f64,
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                from_code_point(&[value]),
+                Err(StringError::RangeError),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_limit_matches_javascript_core() {
+        assert_eq!(MAX_STRING_LENGTH, i32::MAX as usize);
+    }
+
+    #[test]
     #[ignore = "requires the NATIVE_JSC shell"]
     fn differential_code_unit_accessors() {
         let mut differential = Differential::new();
@@ -1515,5 +2042,484 @@ function check(label, actual, expected) {
         }
 
         differential.run("trim-split-wellformed");
+    }
+
+    // -----------------------------------------------------------------------
+    // Live differential tests for the string-building and case operations.
+    // -----------------------------------------------------------------------
+
+    const NATIVE_TIMEOUT: Duration = Duration::from_secs(120);
+
+    fn native() -> (PathBuf, PathBuf) {
+        let jsc = PathBuf::from(
+            std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell"),
+        );
+        let release = PathBuf::from(
+            std::env::var_os("WEBKIT_RELEASE")
+                .expect("WEBKIT_RELEASE must name the pinned WebKit release directory"),
+        );
+        assert!(
+            jsc.is_file(),
+            "NATIVE_JSC does not name a file: {}",
+            jsc.display()
+        );
+        assert!(
+            release.join("lib").is_dir(),
+            "WEBKIT_RELEASE has no lib directory: {}",
+            release.display()
+        );
+        (jsc, release)
+    }
+
+    fn run_native(script: &str, input: &str) -> String {
+        let (jsc, release) = native();
+        let mut child = Command::new(jsc)
+            .env("LD_LIBRARY_PATH", release.join("lib"))
+            .args(["-e", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the native shell");
+
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let input = input.to_owned();
+        let writer = std::thread::spawn(move || {
+            // A write error means the shell died; the wait below reports it.
+            let _ = stdin.write_all(input.as_bytes());
+        });
+        let stdout_reader = std::thread::spawn(move || {
+            let mut output = String::new();
+            stdout.read_to_string(&mut output).unwrap();
+            output
+        });
+        let stderr_reader = std::thread::spawn(move || {
+            let mut output = String::new();
+            stderr.read_to_string(&mut output).unwrap();
+            output
+        });
+
+        let deadline = Instant::now() + NATIVE_TIMEOUT;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                writer.join().unwrap();
+                let stdout = stdout_reader.join().unwrap();
+                let stderr = stderr_reader.join().unwrap();
+                panic!(
+                    "the native shell did not finish within {NATIVE_TIMEOUT:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        writer.join().unwrap();
+        let stdout = stdout_reader.join().unwrap();
+        let stderr = stderr_reader.join().unwrap();
+        assert!(
+            status.success(),
+            "the native shell failed: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        stdout
+    }
+
+    fn escape(value: &[u16]) -> String {
+        let mut escaped = String::with_capacity(value.len() * 6);
+        for unit in value {
+            write!(escaped, "\\u{unit:04x}").unwrap();
+        }
+        escaped
+    }
+
+    fn native_error_name(error: StringError) -> &'static str {
+        match error {
+            StringError::RangeError
+            | StringError::OutputTooLarge
+            | StringError::AllocationFailed => "RangeError",
+        }
+    }
+
+    fn encode_result(result: Result<Vec<u16>, StringError>) -> String {
+        match result {
+            Ok(value) => format!("ok\t{}", hex(&value)),
+            Err(error) => format!("err\t{}", native_error_name(error)),
+        }
+    }
+
+    fn repeat_arguments() -> Vec<f64> {
+        vec![
+            f64::NEG_INFINITY,
+            -1_000.0,
+            -1.9,
+            -1.0,
+            -0.5,
+            -0.0,
+            0.0,
+            0.5,
+            1.0,
+            1.9,
+            2.0,
+            3.0,
+            5.0,
+            10.0,
+            24.0,
+            f64::NAN,
+            f64::INFINITY,
+            2_147_483_648.0,
+            1e20,
+        ]
+    }
+
+    fn padding_fills() -> Vec<Option<Vec<u16>>> {
+        vec![
+            None,
+            Some(Vec::new()),
+            Some(utf16(" ")),
+            Some(utf16("ab")),
+            Some(utf16("abcdef")),
+            Some(utf16("\u{1F600}")),
+            Some(vec![0xD800]),
+            Some(vec![0xDC00, 0x0078]),
+        ]
+    }
+
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn differential_repeat_and_padding() {
+        const SCRIPT: &str = r#""use strict";
+function decode(field) { return JSON.parse('"' + field + '"'); }
+function encode(value) {
+    if (!value.length)
+        return "-";
+    let result = "";
+    for (let index = 0; index < value.length; index++) {
+        let unit = value.charCodeAt(index).toString(16);
+        while (unit.length < 4)
+            unit = "0" + unit;
+        result += unit;
+    }
+    return result;
+}
+function capture(action) {
+    try {
+        return "ok\t" + encode(action());
+    } catch (error) {
+        return "err\t" + error.name;
+    }
+}
+const count = +readline();
+for (let index = 0; index < count; index++) {
+    const fields = readline().split("\t");
+    const input = decode(fields[0]);
+    const argument = Number(fields[1]);
+    const fill = fields[2] === "u" ? undefined : decode(fields[2]);
+    print([
+        capture(() => input.repeat(argument)),
+        capture(() => input.padStart(argument, fill)),
+        capture(() => input.padEnd(argument, fill)),
+    ].join("\t"));
+}
+"#;
+
+        let mut inputs = sample_strings();
+        inputs.extend([
+            utf16("ß"),
+            utf16("ǅ"),
+            utf16("ΟΣ"),
+            vec![0xD800, 0x0061, 0xDC00],
+        ]);
+
+        let mut input = String::new();
+        let mut expected = String::new();
+        let mut cases = 0;
+        for text in &inputs {
+            for argument in repeat_arguments() {
+                for fill in padding_fills() {
+                    cases += 1;
+                    writeln!(
+                        input,
+                        "{}\t{}\t{}",
+                        escape(text),
+                        js_number(argument),
+                        fill.as_deref().map_or_else(|| "u".to_owned(), escape)
+                    )
+                    .unwrap();
+                    writeln!(
+                        expected,
+                        "{}\t{}\t{}",
+                        encode_result(repeat(text, argument)),
+                        encode_result(pad_start(text, argument, fill.as_deref())),
+                        encode_result(pad_end(text, argument, fill.as_deref())),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        let actual = run_native(SCRIPT, &format!("{cases}\n{input}"));
+        assert_eq!(actual.lines().count(), cases);
+        for (index, (line, expected)) in actual.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(line, expected, "case {index}");
+        }
+    }
+
+    fn contextual_case_strings() -> Vec<Vec<u16>> {
+        let mut strings = sample_strings();
+        strings.extend([
+            utf16("ΟΣ"),
+            utf16("ΟΣΑ"),
+            utf16("Σ"),
+            utf16("ΑΣ"),
+            utf16("ΑΣΑ"),
+            utf16("ΣΣ"),
+            utf16("ΑΣ\u{0301}"),
+            utf16("ΑΣ\u{0301}Α"),
+            utf16("ΑΣ\u{00B7}"),
+            utf16("ΑΣ\u{00B7}Α"),
+            utf16("ΑΣ\u{2019}"),
+            utf16("ΑΣ\u{2019}Α"),
+            utf16("AΣ1"),
+            utf16("AΣ_"),
+            utf16("ΑΣ\u{1F600}Α"),
+            vec![0x0391, 0x03A3, 0xD800],
+            vec![0x0391, 0x03A3, 0xD800, 0x0391],
+            vec![0xD800, 0x0391, 0x03A3, 0xDC00, 0x0391],
+            utf16("ßẞﬁﬂﬃﬅǅǄǆ"),
+            utf16("İIıſ"),
+            utf16("𐐀𐐨"),
+            utf16("ᏣᎳᎩꭰ"),
+            utf16("ǰΰΪΐ"),
+        ]);
+
+        let alphabet = [
+            0x0391, 0x039F, 0x03A3, 0x03C3, 0x03C2, 0x0041, 0x0061, 0x0031, 0x005F, 0x0301, 0x00B7,
+            0x2019, 0xD800, 0xDC00, 0xD83D, 0xDE00,
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..2_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let length = (state % 9) as usize;
+            let mut string = Vec::with_capacity(length);
+            for _ in 0..length {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                string.push(alphabet[(state % alphabet.len() as u64) as usize]);
+            }
+            strings.push(string);
+        }
+        strings
+    }
+
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn differential_case_mapping_context() {
+        const SCRIPT: &str = r#""use strict";
+function decode(field) { return JSON.parse('"' + field + '"'); }
+function encode(value) {
+    if (!value.length)
+        return "-";
+    let result = "";
+    for (let index = 0; index < value.length; index++) {
+        let unit = value.charCodeAt(index).toString(16);
+        while (unit.length < 4)
+            unit = "0" + unit;
+        result += unit;
+    }
+    return result;
+}
+const count = +readline();
+for (let index = 0; index < count; index++)
+    print([encode(decode(readline()).toLowerCase()), encode(decode(readline()).toUpperCase())].join("\t"));
+"#;
+
+        // The script consumes two lines per case, so interleave lower and upper
+        // input copies to keep the helper simple and explicit.
+        let strings = contextual_case_strings();
+        let mut input = format!("{}\n", strings.len());
+        let mut expected = String::new();
+        for text in &strings {
+            writeln!(input, "{}", escape(text)).unwrap();
+            writeln!(input, "{}", escape(text)).unwrap();
+            writeln!(
+                expected,
+                "{}\t{}",
+                hex(&to_lower_case(text).unwrap()),
+                hex(&to_upper_case(text).unwrap())
+            )
+            .unwrap();
+        }
+
+        let actual = run_native(SCRIPT, &input);
+        assert_eq!(actual.lines().count(), strings.len());
+        for (index, (line, expected)) in actual.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(line, expected, "case {index}: {:?}", strings[index]);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn differential_case_mapping_every_code_point() {
+        const SCRIPT: &str = r#""use strict";
+function encode(value) {
+    if (!value.length)
+        return "-";
+    let result = "";
+    for (let index = 0; index < value.length; index++) {
+        let unit = value.charCodeAt(index).toString(16);
+        while (unit.length < 4)
+            unit = "0" + unit;
+        result += unit;
+    }
+    return result;
+}
+for (let codePoint = 0; codePoint <= 0x10FFFF; codePoint++) {
+    const value = String.fromCodePoint(codePoint);
+    print(codePoint.toString(16) + "\t" + encode(value.toLowerCase()) + "\t" + encode(value.toUpperCase()));
+}
+"#;
+
+        let actual = run_native(SCRIPT, "");
+        assert_eq!(actual.lines().count(), 0x11_0000);
+        for (index, line) in actual.lines().enumerate() {
+            let code_point = index as u32;
+            let mut fields = line.split('\t');
+            let code_point_text = format!("{code_point:x}");
+            assert_eq!(fields.next(), Some(code_point_text.as_str()));
+            let lower = fields.next().unwrap();
+            let upper = fields.next().unwrap();
+            assert!(fields.next().is_none());
+
+            let units = if (0xD800..=0xDFFF).contains(&code_point) {
+                vec![code_point as u16]
+            } else {
+                let character = char::from_u32(code_point).unwrap();
+                let mut buffer = [0u16; 2];
+                character.encode_utf16(&mut buffer).to_vec()
+            };
+            assert_eq!(
+                hex(&to_lower_case(&units).unwrap()),
+                lower,
+                "U+{code_point:04X} lower"
+            );
+            assert_eq!(
+                hex(&to_upper_case(&units).unwrap()),
+                upper,
+                "U+{code_point:04X} upper"
+            );
+        }
+    }
+
+    fn from_code_point_cases() -> Vec<Vec<f64>> {
+        let mut cases = vec![
+            Vec::new(),
+            vec![0.0],
+            vec![0x41 as f64],
+            vec![0x1F600 as f64],
+            vec![0x10FFFF as f64],
+            vec![0xD800 as f64],
+            vec![0xDFFF as f64],
+            vec![0x41 as f64, 0x1F600 as f64, 0.0, 0x10FFFF as f64],
+            vec![-0.0],
+            vec![0x110000 as f64],
+            vec![2_147_483_648.0],
+            vec![1e20],
+            vec![-1.0],
+            vec![1.5],
+            vec![f64::NAN],
+            vec![f64::INFINITY],
+            vec![f64::NEG_INFINITY],
+        ];
+        for value in numeric_edges() {
+            cases.push(vec![value]);
+        }
+        cases
+    }
+
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn differential_from_char_code_and_code_point() {
+        const SCRIPT: &str = r#""use strict";
+function encode(value) {
+    if (!value.length)
+        return "-";
+    let result = "";
+    for (let index = 0; index < value.length; index++) {
+        let unit = value.charCodeAt(index).toString(16);
+        while (unit.length < 4)
+            unit = "0" + unit;
+        result += unit;
+    }
+    return result;
+}
+const count = +readline();
+for (let index = 0; index < count; index++) {
+    const fields = readline().split("\t");
+    const kind = fields[0];
+    const values = fields.slice(1).map(Number);
+    try {
+        const result = kind === "c" ? String.fromCharCode(...values) : String.fromCodePoint(...values);
+        print("ok\t" + encode(result));
+    } catch (error) {
+        print("err\t" + error.name);
+    }
+}
+"#;
+
+        let mut cases: Vec<(char, Vec<f64>)> = from_code_point_cases()
+            .into_iter()
+            .map(|values| ('p', values))
+            .collect();
+        cases.push(('c', Vec::new()));
+        cases.push(('c', vec![65.0]));
+        cases.push(('c', vec![65.0, 66.0]));
+        cases.push((
+            'c',
+            vec![
+                65.0,
+                66.0,
+                0x1F600 as f64,
+                -1.0,
+                0x10041 as f64,
+                65.9,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+        ));
+        for value in numeric_edges() {
+            cases.push(('c', vec![value]));
+        }
+
+        let mut input = format!("{}\n", cases.len());
+        let mut expected = String::new();
+        for (kind, values) in &cases {
+            write!(input, "{kind}").unwrap();
+            for value in values {
+                write!(input, "\t{}", js_number(*value)).unwrap();
+            }
+            input.push('\n');
+
+            let result = if *kind == 'c' {
+                from_char_code(values)
+            } else {
+                from_code_point(values)
+            };
+            writeln!(expected, "{}", encode_result(result)).unwrap();
+        }
+
+        let actual = run_native(SCRIPT, &input);
+        assert_eq!(actual.lines().count(), cases.len());
+        for (index, (line, expected)) in actual.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(line, expected, "case {index}: {:?}", cases[index]);
+        }
     }
 }
