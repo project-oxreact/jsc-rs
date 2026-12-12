@@ -24,3 +24,4 @@ pub mod strings;
 pub mod uri;
 pub mod values;
 pub mod wasm;
+pub mod wasm_module;
