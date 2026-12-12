@@ -18,6 +18,19 @@
 //! `preventExtensions`, `defineOwnProperty`, `getPropertyNames`). No WebKit text is
 //! copied, so only the repository BSD-3-Clause license applies here.
 //!
+//! # Arrays
+//!
+//! [`ObjectSpace::new_array`] makes an array exotic object. Its indexed
+//! elements and `length` are stored in a [`crate::array::Array`], so sparse
+//! arrays with huge lengths stay cheap, and every internal method treats array
+//! indices and `length` as JavaScript arrays do: defining an index at or past
+//! the length extends it, shrinking `length` deletes from the top and stops at
+//! the first non-configurable element (leaving the length just above it),
+//! a non-writable `length` blocks new indices, and `[[OwnPropertyKeys]]` lists
+//! indices ascending, then `length`, then other keys. Elements may be accessors.
+//! The sparse storage is traced like any other property, so values and accessor
+//! functions held only by an array stay alive.
+//!
 //! # Callbacks and re-entry
 //!
 //! Accessors are function objects holding a Rust [`Callback`]. Every internal
@@ -35,18 +48,18 @@
 //!
 //! # Limits
 //!
-//! No exotic objects (arrays, proxies, typed arrays), no strings or symbols as
+//! No other exotic objects (proxies, typed arrays, arguments), no strings or symbols as
 //! values, no realm, no property inline caches, no immutable-prototype
 //! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
 
+mod array_exotic;
 mod storage;
 
+use crate::array::Error as ArrayError;
 use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
-use crate::property::{
-    DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId, order_own_keys,
-    validate_and_apply,
-};
+use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
+use array_exotic::{Elements, Slot};
 use core::fmt;
 use std::cell::Cell as StdCell;
 use std::collections::HashSet;
@@ -73,6 +86,12 @@ pub enum ObjError {
     NotAnObject,
     /// A callable was required.
     NotCallable,
+    /// An array exotic rejection from [`crate::array`]: a `RangeError` for an
+    /// invalid length ([`ArrayError::js_name`]), otherwise a refused definition.
+    Array(ArrayError),
+    /// A `length` value was an object, whose `ToNumber` would run user code
+    /// that this model has no `valueOf` or `toString` protocol for.
+    ObjectToNumber,
     /// An exception is pending in the VM; recover it with [`Vm::catch`].
     Thrown(Thrown),
     /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
@@ -84,6 +103,8 @@ impl fmt::Display for ObjError {
         match self {
             Self::Vm(error) => error.fmt(f),
             Self::Define(error) => error.fmt(f),
+            Self::Array(error) => error.fmt(f),
+            Self::ObjectToNumber => f.write_str("an object cannot be converted to a number"),
             Self::Descriptor(error) => error.fmt(f),
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
@@ -95,9 +116,34 @@ impl fmt::Display for ObjError {
 
 impl core::error::Error for ObjError {}
 
+impl ObjError {
+    /// Whether this is a refused definition, which `Reflect.defineProperty`
+    /// reports as `false`, as opposed to an error that throws.
+    #[must_use]
+    pub fn is_rejection(&self) -> bool {
+        match self {
+            Self::Define(_) => true,
+            Self::Array(error) => error.js_name() == "TypeError",
+            _ => false,
+        }
+    }
+}
+
 impl From<VmError> for ObjError {
     fn from(error: VmError) -> Self {
         Self::Vm(error)
+    }
+}
+
+impl From<DefineError> for ObjError {
+    fn from(error: DefineError) -> Self {
+        Self::Define(error)
+    }
+}
+
+impl From<ArrayError> for ObjError {
+    fn from(error: ArrayError) -> Self {
+        Self::Array(error)
     }
 }
 
@@ -130,6 +176,8 @@ pub struct Object {
     extensible: bool,
     props: PropertyMap,
     function: Option<Function>,
+    /// Present for array exotic objects: indexed elements and `length`.
+    array: Option<Elements>,
 }
 
 impl fmt::Debug for Object {
@@ -138,6 +186,7 @@ impl fmt::Debug for Object {
             .field("proto", &self.proto)
             .field("extensible", &self.extensible)
             .field("callable", &self.function.is_some())
+            .field("array", &self.array.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -153,6 +202,17 @@ impl Trace for Object {
                 Property::Accessor { get, set, .. } => {
                     get.trace(tracer);
                     set.trace(tracer);
+                }
+            }
+        }
+        if let Some(elements) = &self.array {
+            for (_, slot) in elements.iter() {
+                match slot {
+                    Slot::Data(value) => value.trace(tracer),
+                    Slot::Accessor { get, set } => {
+                        get.trace(tracer);
+                        set.trace(tracer);
+                    }
                 }
             }
         }
@@ -243,7 +303,22 @@ impl ObjectSpace {
     /// Allocates an ordinary object whose prototype is `proto` (`None` for null).
     /// The result is unrooted.
     pub fn new_object(&self, proto: Option<Value>) -> Result<Value, ObjError> {
-        self.alloc(proto, None)
+        self.alloc(proto, None, None)
+    }
+
+    /// Allocates an array exotic object of `length` holes whose prototype is
+    /// `proto` (normally `Array.prototype`, which the caller owns). Its own
+    /// `length` is writable, non-enumerable and non-configurable.
+    pub fn new_array(&self, proto: Option<Value>, length: u32) -> Result<Value, ObjError> {
+        self.alloc(proto, None, Some(Elements::with_length(u64::from(length))?))
+    }
+
+    /// The length of an array exotic object, or `None` for any other object.
+    pub fn array_length(&self, object: Value) -> Result<Option<u32>, ObjError> {
+        self.object(object)?;
+        Ok(self
+            .vm
+            .read(object, |o| o.array.as_ref().map(Elements::length))?)
     }
 
     /// Allocates a callable object. `captures` are traced with the function.
@@ -252,10 +327,15 @@ impl ObjectSpace {
         callback: Callback,
         captures: Vec<Value>,
     ) -> Result<Value, ObjError> {
-        self.alloc(None, Some(Function { callback, captures }))
+        self.alloc(None, Some(Function { callback, captures }), None)
     }
 
-    fn alloc(&self, proto: Option<Value>, function: Option<Function>) -> Result<Value, ObjError> {
+    fn alloc(
+        &self,
+        proto: Option<Value>,
+        function: Option<Function>,
+        array: Option<Elements>,
+    ) -> Result<Value, ObjError> {
         let proto = proto.map(|value| self.object(value)).transpose()?;
         if let Some(proto) = proto {
             self.require_live(Value::Cell(proto))?;
@@ -270,6 +350,7 @@ impl ObjectSpace {
             extensible: true,
             props: PropertyMap::default(),
             function,
+            array,
         })?)
     }
 
@@ -333,9 +414,7 @@ impl ObjectSpace {
     }
 
     fn own(&self, object: Handle, key: &PropertyKey) -> Result<Option<Property<Value>>, ObjError> {
-        Ok(self
-            .vm
-            .read(Value::Cell(object), |o| o.props.get(key).cloned())?)
+        Ok(self.vm.read(Value::Cell(object), |o| o.get_own(key))?)
     }
 
     fn proto_of(&self, object: Handle) -> Result<Option<Handle>, ObjError> {
@@ -424,19 +503,7 @@ impl ObjectSpace {
         if !callable_or_undefined(descriptor.setter())? {
             return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
         }
-        let outcome = self.vm.write(object, |o| {
-            let applied = validate_and_apply(
-                o.props.get(key),
-                o.extensible,
-                descriptor,
-                &Value::UNDEFINED,
-                same_value,
-                |a, b| a == b,
-            )?;
-            o.props.insert(key.clone(), applied);
-            Ok(())
-        })?;
-        outcome.map_err(ObjError::Define)
+        self.vm.write(object, |o| o.define_own(key, descriptor))?
     }
 
     /// `CreateDataProperty`: defines a writable, enumerable, configurable data
@@ -450,7 +517,7 @@ impl ObjectSpace {
         let descriptor = Descriptor::data(Some(value), Some(true), Some(true), Some(true));
         match self.define_own_property(object, key, &descriptor) {
             Ok(()) => Ok(true),
-            Err(ObjError::Define(_)) => Ok(false),
+            Err(error) if error.is_rejection() => Ok(false),
             Err(other) => Err(other),
         }
     }
@@ -540,7 +607,7 @@ impl ObjectSpace {
                         let update = Descriptor::data(Some(value), None, None, None);
                         match self.define_own_property(receiver, key, &update) {
                             Ok(()) => Ok(true),
-                            Err(ObjError::Define(_)) => Ok(false),
+                            Err(error) if error.is_rejection() => Ok(false),
                             Err(other) => Err(other),
                         }
                     }
@@ -554,25 +621,14 @@ impl ObjectSpace {
     /// non-configurable.
     pub fn delete(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
         self.object(object)?;
-        Ok(self.vm.write(object, |o| match o.props.get(key) {
-            None => true,
-            Some(property) if property.configurable() => {
-                o.props.remove(key);
-                true
-            }
-            Some(_) => false,
-        })?)
+        Ok(self.vm.write(object, |o| o.delete_own(key))?)
     }
 
     /// `[[OwnPropertyKeys]]`: integer indices ascending, then strings, then
     /// symbols, each in insertion order; non-enumerable keys included.
     pub fn own_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
         self.object(object)?;
-        Ok(self.vm.read(object, |o| {
-            let mut keys: Vec<PropertyKey> = o.props.iter().map(|(key, _)| key.clone()).collect();
-            order_own_keys(&mut keys);
-            keys
-        })?)
+        Ok(self.vm.read(object, Object::own_keys)?)
     }
 
     /// The enumerable own string keys, as `Object.keys` lists them.
@@ -587,16 +643,11 @@ impl ObjectSpace {
 
     fn own_string_keys(&self, object: Handle) -> Result<Vec<(PropertyKey, bool)>, ObjError> {
         Ok(self.vm.read(Value::Cell(object), |o| {
-            let mut keys: Vec<PropertyKey> = o
-                .props
-                .iter()
-                .filter(|(key, _)| key.as_string().is_some())
-                .map(|(key, _)| key.clone())
-                .collect();
-            order_own_keys(&mut keys);
-            keys.into_iter()
+            o.own_keys()
+                .into_iter()
+                .filter(|key| key.as_string().is_some())
                 .map(|key| {
-                    let enumerable = o.props.get(&key).is_some_and(Property::enumerable);
+                    let enumerable = o.get_own(&key).is_some_and(|p| p.enumerable());
                     (key, enumerable)
                 })
                 .collect()
@@ -622,6 +673,10 @@ impl ObjectSpace {
     }
 }
 
+#[cfg(test)]
+mod array_differential;
+#[cfg(test)]
+mod array_tests;
 #[cfg(test)]
 mod tests;
 

@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Array exotic object behaviour for [`Object`]: `[[DefineOwnProperty]]`
+//! (`ArraySetLength` and index definition), `[[GetOwnProperty]]`, `[[Delete]]`
+//! and `[[OwnPropertyKeys]]`.
+//!
+//! Elements and the length live in a [`crate::array::Array`], which already
+//! models JavaScriptCore's sparse storage, `length` descriptor rules and
+//! partial truncation. This module adds what that sparse container does not
+//! know about: accessor elements, ordinary descriptor validation through
+//! [`crate::property::validate_and_apply`], and conversion of a `length` value.
+//! The behaviour follows ECMAScript 10.4.2 and `JSArray::defineOwnProperty` in
+//! the pinned WebKit revision; no WebKit text is copied here.
+
+use super::{ObjError, Object, Value, same_value};
+use crate::array::{Array, ElementAttributes, Error as ArrayError};
+use crate::property::{
+    DefineError, Descriptor, Property, PropertyKey, order_own_keys, validate_and_apply,
+};
+
+/// An array element: a data value or an accessor pair. The writable attribute
+/// is kept in [`ElementAttributes`] and is false for accessors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Slot {
+    Data(Value),
+    Accessor { get: Value, set: Value },
+}
+
+pub(super) type Elements = Array<Slot>;
+
+fn length_key() -> PropertyKey {
+    PropertyKey::from("length")
+}
+
+fn is_length(key: &PropertyKey) -> bool {
+    key.as_string()
+        .is_some_and(|units| units.len() == 6 && units.iter().copied().eq("length".encode_utf16()))
+}
+
+fn property_of(slot: Slot, attributes: ElementAttributes) -> Property<Value> {
+    match slot {
+        Slot::Data(value) => Property::Data {
+            value,
+            writable: attributes.writable,
+            enumerable: attributes.enumerable,
+            configurable: attributes.configurable,
+        },
+        Slot::Accessor { get, set } => Property::Accessor {
+            get,
+            set,
+            enumerable: attributes.enumerable,
+            configurable: attributes.configurable,
+        },
+    }
+}
+
+fn slot_of(property: Property<Value>) -> (Slot, ElementAttributes) {
+    match property {
+        Property::Data {
+            value,
+            writable,
+            enumerable,
+            configurable,
+        } => (
+            Slot::Data(value),
+            ElementAttributes {
+                writable,
+                enumerable,
+                configurable,
+            },
+        ),
+        Property::Accessor {
+            get,
+            set,
+            enumerable,
+            configurable,
+        } => (
+            Slot::Accessor { get, set },
+            ElementAttributes {
+                writable: false,
+                enumerable,
+                configurable,
+            },
+        ),
+    }
+}
+
+/// `ToUint32(value)` checked against `ToNumber(value)`, as `ArraySetLength`
+/// does. Only primitives can be converted without running user code; an
+/// object value is [`ObjError::ObjectToNumber`].
+fn to_array_length(value: Value) -> Result<u32, ObjError> {
+    let number = match value {
+        Value::Cell(_) => return Err(ObjError::ObjectToNumber),
+        Value::Scalar(bits) => {
+            if let Some(number) = bits.as_number() {
+                number
+            } else if let Some(flag) = bits.as_bool() {
+                f64::from(u8::from(flag))
+            } else if value == Value::NULL {
+                0.0
+            } else {
+                f64::NAN
+            }
+        }
+    };
+    if number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number) {
+        Ok(number as u32)
+    } else {
+        Err(ObjError::Array(ArrayError::InvalidLength))
+    }
+}
+
+impl Object {
+    /// `[[GetOwnProperty]]`.
+    pub(super) fn get_own(&self, key: &PropertyKey) -> Option<Property<Value>> {
+        let Some(elements) = &self.array else {
+            return self.props.get(key).cloned();
+        };
+        if let Some(index) = key.array_index() {
+            let slot = *elements.get(u64::from(index))?;
+            let attributes = elements.attributes(u64::from(index))?;
+            return Some(property_of(slot, attributes));
+        }
+        if is_length(key) {
+            return Some(Property::Data {
+                value: Value::number(f64::from(elements.length())),
+                writable: elements.is_length_writable(),
+                enumerable: false,
+                configurable: false,
+            });
+        }
+        self.props.get(key).cloned()
+    }
+
+    /// `[[DefineOwnProperty]]`, after the caller has checked that the
+    /// descriptor's values are live and its accessors callable.
+    pub(super) fn define_own(
+        &mut self,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
+        if self.array.is_some() {
+            if let Some(index) = key.array_index() {
+                return self.define_element(index, descriptor);
+            }
+            if is_length(key) {
+                return self.define_length(descriptor);
+            }
+        }
+        let applied = validate_and_apply(
+            self.props.get(key),
+            self.extensible,
+            descriptor,
+            &Value::UNDEFINED,
+            same_value,
+            |a, b| a == b,
+        )?;
+        self.props.insert(key.clone(), applied);
+        Ok(())
+    }
+
+    fn define_element(
+        &mut self,
+        index: u32,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
+        let extensible = self.extensible;
+        let elements = self.array.as_mut().expect("checked by the caller");
+        // Reject a new highest index while the length is not writable.
+        if index >= elements.length() && !elements.is_length_writable() {
+            return Err(ObjError::Array(ArrayError::LengthNotWritable));
+        }
+        let current = elements
+            .get(u64::from(index))
+            .zip(elements.attributes(u64::from(index)))
+            .map(|(slot, attributes)| property_of(*slot, attributes));
+        let applied = validate_and_apply(
+            current.as_ref(),
+            extensible,
+            descriptor,
+            &Value::UNDEFINED,
+            same_value,
+            |a, b| a == b,
+        )?;
+        let (slot, attributes) = slot_of(applied);
+        elements.store_element(u64::from(index), slot, attributes)?;
+        Ok(())
+    }
+
+    /// `ArraySetLength`, in `JSArray::defineOwnProperty`'s order: convert the
+    /// value (a `RangeError`), then reject a changed configurable, enumerable
+    /// or kind, then let the sparse array apply value and writability.
+    fn define_length(&mut self, descriptor: &Descriptor<Value>) -> Result<(), ObjError> {
+        let elements = self.array.as_mut().expect("checked by the caller");
+        let (value, writable, enumerable, configurable) = match descriptor {
+            Descriptor::Generic {
+                enumerable,
+                configurable,
+            } => (None, None, *enumerable, *configurable),
+            Descriptor::Data {
+                value,
+                writable,
+                enumerable,
+                configurable,
+            } => (*value, *writable, *enumerable, *configurable),
+            Descriptor::Accessor {
+                enumerable,
+                configurable,
+                ..
+            } => {
+                if *configurable == Some(true) {
+                    return Err(ObjError::Array(ArrayError::LengthNotConfigurable));
+                }
+                if *enumerable == Some(true) {
+                    return Err(ObjError::Array(ArrayError::LengthNotEnumerable));
+                }
+                return Err(ObjError::Define(DefineError::ChangeAccessMechanism));
+            }
+        };
+        let value = value.map(to_array_length).transpose()?;
+        elements.define_length(value.map(u64::from), writable, enumerable, configurable)?;
+        Ok(())
+    }
+
+    /// `[[Delete]]`: `true` if the property is gone afterwards.
+    pub(super) fn delete_own(&mut self, key: &PropertyKey) -> bool {
+        if let Some(elements) = &mut self.array {
+            if let Some(index) = key.array_index() {
+                // `Array::delete` refuses a non-configurable element.
+                return !elements.has(u64::from(index)) || elements.delete(u64::from(index));
+            }
+            if is_length(key) {
+                return false;
+            }
+        }
+        match self.props.get(key) {
+            None => true,
+            Some(property) if property.configurable() => {
+                self.props.remove(key);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// `[[OwnPropertyKeys]]` in specification order.
+    pub(super) fn own_keys(&self) -> Vec<PropertyKey> {
+        let mut keys = Vec::new();
+        if let Some(elements) = &self.array {
+            keys.extend(
+                elements
+                    .iter()
+                    .map(|(index, _)| PropertyKey::from(index.to_string())),
+            );
+            // `length` is created with the array, before any other string key.
+            keys.push(length_key());
+        }
+        keys.extend(self.props.iter().map(|(key, _)| key.clone()));
+        order_own_keys(&mut keys);
+        keys
+    }
+}

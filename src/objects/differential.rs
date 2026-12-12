@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn native_jsc() -> PathBuf {
     shell_from(std::env::var_os("NATIVE_JSC"))
@@ -41,7 +41,7 @@ fn shell_from(value: Option<std::ffi::OsString>) -> PathBuf {
 
 /// Runs `script` in the native shell and returns its stdout. Panics if the shell
 /// fails or runs longer than [`TIMEOUT`].
-fn run_native(name: &str, script: &str) -> String {
+pub(super) fn run_native(name: &str, script: &str) -> String {
     let dir = std::env::temp_dir();
     let stem = format!("jsc-rs-objects-{}-{name}", std::process::id());
     let (source, stdout_path, stderr_path) = (
@@ -86,7 +86,7 @@ fn run_native(name: &str, script: &str) -> String {
     stdout
 }
 
-const PRELUDE: &str = "\
+pub(super) const PRELUDE: &str = "\
 var own = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
 var data = function (v) { return { value: v, writable: true, enumerable: true, configurable: true }; };
 var j = function (a) {
@@ -97,26 +97,29 @@ var keysOf = function (o) {
 };
 ";
 
-fn show(value: Value) -> String {
+pub(super) fn show(value: Value) -> String {
     if value == Value::UNDEFINED {
         "undefined".into()
     } else if value == Value::TRUE {
         "true".into()
     } else if value == Value::FALSE {
         "false".into()
-    } else if let Some(bits) = value.bits() {
-        bits.as_i32()
-            .map_or_else(|| format!("{:?}", bits.as_number()), |n| n.to_string())
+    } else if let Some(number) = value.bits().and_then(|bits| bits.as_number()) {
+        if number.fract() == 0.0 && number.abs() < 1e15 {
+            format!("{}", number as i64)
+        } else {
+            number.to_string()
+        }
     } else {
         "object".into()
     }
 }
 
-fn flag(value: bool) -> String {
+pub(super) fn flag(value: bool) -> String {
     value.to_string()
 }
 
-fn keys_of(keys: &[PropertyKey]) -> String {
+pub(super) fn keys_of(keys: &[PropertyKey]) -> String {
     keys.iter()
         .map(|key| match key {
             PropertyKey::String(units) => String::from_utf16_lossy(units),
@@ -127,7 +130,7 @@ fn keys_of(keys: &[PropertyKey]) -> String {
 }
 
 /// `Reflect.defineProperty`: rejection is `false`, a bad descriptor throws.
-fn reflect_define(
+pub(super) fn reflect_define(
     space: &ObjectSpace,
     target: Value,
     name: &str,
@@ -135,27 +138,32 @@ fn reflect_define(
 ) -> String {
     match space.define_own_property(target, &key(name), descriptor) {
         Ok(()) => "true".into(),
-        Err(ObjError::Define(_)) => "false".into(),
+        Err(error) if error.is_rejection() => "false".into(),
+        Err(ObjError::Array(error)) => error.js_name().into(),
         Err(ObjError::Descriptor(_)) => "TypeError".into(),
         Err(other) => panic!("unexpected {other}"),
     }
 }
 
-fn reflect_set(
+pub(super) fn reflect_set(
     space: &ObjectSpace,
     target: Value,
     name: &str,
     value: Value,
     receiver: Value,
 ) -> String {
-    flag(space.set(target, &key(name), value, receiver).unwrap())
+    match space.set(target, &key(name), value, receiver) {
+        Ok(done) => flag(done),
+        Err(ObjError::Array(error)) => error.js_name().into(),
+        Err(other) => panic!("unexpected {other}"),
+    }
 }
 
-fn set_proto(space: &ObjectSpace, target: Value, proto: Option<Value>) -> String {
+pub(super) fn set_proto(space: &ObjectSpace, target: Value, proto: Option<Value>) -> String {
     flag(space.set_prototype_of(target, proto).unwrap())
 }
 
-type Scenario = (&'static str, &'static str, fn(&ObjectSpace) -> String);
+pub(super) type Scenario = (&'static str, &'static str, fn(&ObjectSpace) -> String);
 
 const SCENARIOS: &[Scenario] = &[
     (

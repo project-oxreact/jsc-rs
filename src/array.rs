@@ -310,6 +310,32 @@ impl<T> Array<T> {
         Ok(())
     }
 
+    /// Stores an element whose new attributes the caller has already validated
+    /// with the ordinary `ValidateAndApplyPropertyDescriptor` rules, replacing
+    /// any element at `index`.
+    ///
+    /// Unlike [`Array::define_element`] this does not re-judge changes to a
+    /// non-configurable element, which the caller has already allowed (for
+    /// example redefining a non-writable element with its own value). It still
+    /// refuses to create an element at or beyond a non-writable length, and it
+    /// extends the length to `index + 1` for a new highest element.
+    pub fn store_element(
+        &mut self,
+        index: u64,
+        value: T,
+        attributes: ElementAttributes,
+    ) -> Result<(), Error> {
+        let index = valid_index(index).ok_or(Error::InvalidIndex)?;
+        if index >= self.length && !self.length_writable {
+            return Err(Error::LengthNotWritable);
+        }
+        self.elements.insert(index, Element { value, attributes });
+        if index >= self.length {
+            self.length = index + 1;
+        }
+        Ok(())
+    }
+
     /// Sets the length, deleting elements at or above a shorter length.
     pub fn set_length(&mut self, length: u64) -> Result<(), Error> {
         self.resize(check_length(length)?)
@@ -342,7 +368,15 @@ impl<T> Array<T> {
                 return Err(Error::LengthNotWritable);
             }
             if value != self.length {
-                self.resize(value)?;
+                // A truncation that stops at a non-configurable element still
+                // applies the requested writability (ArraySetLength step 17.b
+                // and JSArray::defineOwnProperty), then reports the failure.
+                if let Err(error) = self.resize(value) {
+                    if let Some(writable) = writable {
+                        self.length_writable = writable;
+                    }
+                    return Err(error);
+                }
             }
         }
         if let Some(writable) = writable {
@@ -1216,6 +1250,57 @@ mod tests {
         make_non_configurable(&mut below, 1);
         assert_eq!(below.set_length(2), Ok(()));
         assert_eq!(dump(&below), "len=2|1|2");
+    }
+
+    #[test]
+    fn failed_truncation_still_applies_requested_writability() {
+        // jsc: defineProperty(a, 'length', { value: 0, writable: false }) on an
+        // array whose index 1 is non-configurable fails with length 2, and the
+        // length is non-writable afterwards.
+        let mut array = build(vec![Some(number(1)), Some(number(2)), Some(number(3))]);
+        make_non_configurable(&mut array, 1);
+        assert_eq!(
+            array.define_length(Some(0), Some(false), None, None),
+            Err(Error::ElementNotConfigurable)
+        );
+        assert_eq!(dump(&array), "len=2|1|2");
+        assert!(!array.is_length_writable());
+
+        let mut keep = build(vec![Some(number(1)), Some(number(2)), Some(number(3))]);
+        make_non_configurable(&mut keep, 1);
+        assert_eq!(
+            keep.define_length(Some(0), None, None, None),
+            Err(Error::ElementNotConfigurable)
+        );
+        assert!(keep.is_length_writable());
+    }
+
+    #[test]
+    fn store_element_keeps_validated_attributes_and_extends_length() {
+        let mut array = build(vec![Some(number(1))]);
+        let frozen = ElementAttributes {
+            writable: false,
+            enumerable: false,
+            configurable: false,
+        };
+        array.store_element(3, number(9), frozen).unwrap();
+        assert_eq!(array.length(), 4);
+        assert_eq!(array.attributes(3), Some(frozen));
+        // Unlike define_element, an already-validated redefinition is stored.
+        array.store_element(3, number(9), frozen).unwrap();
+        assert_eq!(array.get(3), Some(&number(9)));
+        array.store_element(0, number(2), frozen).unwrap();
+        assert_eq!(array.length(), 4);
+        array.set_length_writable(false).unwrap();
+        assert_eq!(
+            array.store_element(4, number(1), frozen),
+            Err(Error::LengthNotWritable)
+        );
+        array.store_element(3, number(9), frozen).unwrap();
+        assert_eq!(
+            array.store_element(u64::from(u32::MAX), number(1), frozen),
+            Err(Error::InvalidIndex)
+        );
     }
 
     #[test]

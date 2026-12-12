@@ -58,7 +58,7 @@ pub(super) fn get(space: &ObjectSpace, target: Value, name: &str) -> Value {
     space.get(target, &key(name), target).unwrap()
 }
 
-fn names(keys: &[PropertyKey]) -> Vec<String> {
+pub(super) fn names(keys: &[PropertyKey]) -> Vec<String> {
     keys.iter()
         .map(|key| match key {
             PropertyKey::String(units) => String::from_utf16_lossy(units),
