@@ -126,8 +126,9 @@ impl Compiler<'_> {
             return Ok(());
         }
         for b in &decl.bindings {
-            // A literal inside a loop needs a distinct identity on each trip.
-            let mut entry = if self.loops.is_empty()
+            // Keep function literals in slots when initialization can be
+            // repeated by a loop or bypassed by a case jump.
+            let mut entry = if self.controls.is_empty()
                 && decl.kind == DeclKind::Const
                 && b.init.is_some_and(|id| {
                     matches!(
@@ -281,12 +282,19 @@ impl Compiler<'_> {
                 name: name.to_owned(),
             });
         }
-        let ready = self
-            .scopes
-            .last_mut()
-            .unwrap()
+        // A later case may be reached directly, bypassing this declaration.
+        // Only straight-line scopes can elide subsequent checks.
+        let index = self.scopes.len() - 1;
+        let switch = self.is_switch_scope(index);
+        let ready = self.scopes[index]
             .get_mut(name)
-            .and_then(|entry| entry.ready.take())
+            .and_then(|entry| {
+                if switch {
+                    entry.ready
+                } else {
+                    entry.ready.take()
+                }
+            })
             .ok_or_else(|| Error::Binding {
                 offset,
                 name: name.to_owned(),
@@ -615,7 +623,7 @@ impl Compiler<'_> {
     // JSC checks a captured lexical before evaluating a simple assignment's
     // RHS. An uncaptured local or script global checks after the RHS. A later
     // function literal can still capture a local, so patch that choice on
-    // scope exit. Only stores preceding initialization need this distinction.
+    // scope exit. Only stores that can precede initialization need this distinction.
     fn assignment_rhs(
         &mut self,
         p: &Program,
@@ -629,9 +637,9 @@ impl Compiler<'_> {
         let Some((index, entry)) = self.reference(name) else {
             return self.expr(p, value, depth);
         };
-        if entry.ready.is_none() {
+        let Some(ready) = entry.ready else {
             return self.expr(p, value, depth);
-        }
+        };
         if index != 0 && index < self.base {
             self.check_tdz(name, entry)?;
             return self.expr(p, value, depth);
@@ -645,8 +653,16 @@ impl Compiler<'_> {
                 self.scopes[index].get_mut(name).unwrap().skip_rhs = Some(reg);
                 reg
             };
+            // On fallthrough an earlier clause may already have initialized
+            // the captured binding. In that case the RHS must still run.
+            let evaluate = self.out.new_label();
+            if self.is_switch_scope(index) {
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(ready.reg)], evaluate)?;
+            }
             self.out
                 .branch(opcode("op_jtrue"), &[Register(marker)], check)?;
+            self.out.bind(evaluate)?;
         }
         let rhs = self.expr(p, value, depth)?;
         self.out.bind(check)?;

@@ -305,6 +305,14 @@ pub struct Stmt {
     pub span: Span,
 }
 
+/// One clause in source order. A missing test denotes the default clause.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitchCase {
+    pub test: Option<ExprId>,
+    pub body: Vec<StmtId>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
     Empty,
@@ -318,6 +326,10 @@ pub enum StmtKind {
         test: ExprId,
         consequent: StmtId,
         alternate: Option<StmtId>,
+    },
+    Switch {
+        discriminant: ExprId,
+        cases: Vec<SwitchCase>,
     },
     While {
         test: ExprId,

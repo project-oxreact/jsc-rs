@@ -48,6 +48,7 @@ mod math_builtins;
 mod object_builtins;
 mod properties;
 mod regex_literal;
+mod switch;
 mod uri;
 use bindings::{Binding, Entry, Scope};
 use builtins::{Builtin, Host};
@@ -178,6 +179,11 @@ impl Script {
     }
 }
 
+enum Control {
+    Loop { stop: Label, step: Label },
+    Switch { stop: Label, scope: usize },
+}
+
 struct Compiler<'a> {
     block_names: &'a std::collections::HashSet<&'a str>,
     // Names local to a body whose parameter initializers are being emitted.
@@ -199,7 +205,7 @@ struct Compiler<'a> {
     environments: Vec<Vec<i32>>,
     pending_environments: Vec<(usize, usize)>,
     annex: HashMap<parser::FunctionId, bindings::Slot>,
-    loops: Vec<(Label, Label)>,
+    controls: Vec<Control>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
     // Source spans for `in`, which quotes the failed expression.
@@ -291,7 +297,7 @@ impl<'a> Compiler<'a> {
             environments: vec![],
             pending_environments: vec![],
             annex: HashMap::new(),
-            loops: vec![],
+            controls: vec![],
             handlers: vec![],
             completion: -1,
             in_spans: HashMap::new(),
@@ -384,6 +390,12 @@ impl<'a> Compiler<'a> {
                         pending.push(*block);
                     }
                     pending.extend(finalizer);
+                    continue;
+                }
+                StmtKind::Switch { cases, .. } => {
+                    for case in cases {
+                        pending.extend(&case.body);
+                    }
                     continue;
                 }
                 StmtKind::Block(items) => {
@@ -979,7 +991,7 @@ impl<'a> Compiler<'a> {
                 if let Some(name) = name {
                     // Unwinding writes a temporary before the catch scope
                     // can preserve its previous iteration's binding.
-                    let reg = if self.loops.is_empty() {
+                    let reg = if self.controls.is_empty() {
                         binding
                     } else {
                         self.fresh_environment()?;
@@ -1008,19 +1020,7 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
             StmtKind::Block(body) => {
-                self.scopes.push(HashMap::new());
-                if !self.loops.is_empty()
-                    && body.iter().any(|&id| match &p.stmt(id).kind {
-                        StmtKind::Function(_) => true,
-                        StmtKind::Declaration(d) => d.kind != DeclKind::Var,
-                        StmtKind::PatternDeclaration(d) => d.kind != DeclKind::Var,
-                        _ => false,
-                    })
-                {
-                    self.fresh_environment()?;
-                }
-                self.reserve_lexicals(p, body)?;
-                self.block_functions(p, body, next)?;
+                self.enter_block(p, body, next)?;
                 for &s in body {
                     self.statement(p, s, next)?
                 }
@@ -1048,20 +1048,27 @@ impl<'a> Compiler<'a> {
                 }
                 self.out.bind(end)?;
             }
+            StmtKind::Switch {
+                discriminant,
+                cases,
+            } => {
+                self.switch(p, *discriminant, cases, next)?;
+            }
             StmtKind::Break | StmtKind::Continue => {
-                let &(stop, step) = self.loops.last().ok_or(Error::Unsupported {
-                    offset,
-                    feature: "loop control",
-                })?;
-                self.out.branch(
-                    opcode("op_jmp"),
-                    &[],
-                    if matches!(stmt.kind, StmtKind::Break) {
-                        stop
-                    } else {
-                        step
-                    },
-                )?;
+                let is_break = matches!(stmt.kind, StmtKind::Break);
+                let target = self
+                    .controls
+                    .iter()
+                    .rev()
+                    .find_map(|control| match control {
+                        Control::Loop { stop, step } => Some(if is_break { *stop } else { *step }),
+                        Control::Switch { stop, .. } => is_break.then_some(*stop),
+                    })
+                    .ok_or(Error::Unsupported {
+                        offset,
+                        feature: "jump outside loop or switch",
+                    })?;
+                self.out.branch(opcode("op_jmp"), &[], target)?;
             }
             StmtKind::While { body, .. }
             | StmtKind::DoWhile { body, .. }
@@ -1073,7 +1080,7 @@ impl<'a> Compiler<'a> {
                     } => Self::lexical_header(left),
                     _ => None,
                 };
-                if header.is_some() && !self.loops.is_empty() {
+                if header.is_some() && !self.controls.is_empty() {
                     self.fresh_environment()?;
                 }
                 let (test, update) = match &stmt.kind {
@@ -1116,9 +1123,9 @@ impl<'a> Compiler<'a> {
                     self.out
                         .branch(opcode("op_jfalse"), &[Register(check)], stop)?;
                 }
-                self.loops.push((stop, step));
+                self.controls.push(Control::Loop { stop, step });
                 self.statement(p, *body, next)?;
-                self.loops.pop();
+                self.controls.pop();
                 self.out.bind(step)?;
                 if header == Some(DeclKind::Let) {
                     self.fresh_environment()?;

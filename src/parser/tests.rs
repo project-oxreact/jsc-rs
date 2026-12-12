@@ -238,6 +238,7 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "f(",
         "!",
         "for(;;)",
+        "switch(0){default:",
         "class C extends ",
         "class C { static {",
         "class C { m(){",
@@ -256,6 +257,40 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
     assert_eq!(p.expressions.len(), 15001);
 }
 
+#[test]
+fn switch_clause_spans_and_tests() {
+    let source = "switch(a,b){ case '😀': default: x++\n case u?v:w, z: break }";
+    let p = script(source).unwrap();
+    let stmt = p.stmt(p.body[0]);
+    let StmtKind::Switch {
+        discriminant,
+        cases,
+    } = &stmt.kind
+    else {
+        panic!()
+    };
+    binary(&p, *discriminant, BinaryOp::Comma);
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(stmt.span.end.offset, units.len());
+    let [first, fallback, last] = cases.as_slice() else {
+        panic!()
+    };
+    assert!(first.body.is_empty());
+    assert!(fallback.test.is_none());
+    assert_eq!(fallback.body.len(), 1);
+    binary(&p, last.test.unwrap(), BinaryOp::Comma);
+    assert_eq!(p.stmt(last.body[0]).kind, StmtKind::Break);
+    for (case, text) in cases
+        .iter()
+        .zip(["case '😀':", "default: x++", "case u?v:w, z: break"])
+    {
+        assert_eq!(
+            String::from_utf16(&units[case.span.start.offset..case.span.end.offset]).unwrap(),
+            text
+        );
+    }
+}
+
 const VALID: &[&str] = &[
     "{function f(){}}",
     "'use strict';{f();function f(){}}",
@@ -264,6 +299,18 @@ const VALID: &[&str] = &[
     "function g(f){{function f(){}}}",
     "{function f(){}}let f;",
     "try{}catch(f){{function f(){}}}",
+    "switch(x){}",
+    "switch(x){default:}",
+    "switch(x){case 1:case 1:break;default:case 2:;}",
+    "switch(x){case a,b: x++\ncase c?d:e:break\ndefault:var y}",
+    "switch(x){case /a/.test(y):let a;break;default:const {b}=y}",
+    "switch(x){case 1:{let y}case 2:{const y=1}default:var y}",
+    "switch(x){case 1: 'use strict'; var eval=4;break}",
+    "while(1)switch(x){case 1:continue;default:break}",
+    "switch(x){default:while(1){continue}break;}",
+    "class C{static{switch(1){case 1:break}}}",
+    "switch(x){case 0: (()=>{switch(0){default:break}})()}",
+    "switch(x){case 1:class A{}default:class B{}}",
     "({m(...args){}})",
     "for (const [k,v] of entries) {}",
     "let [a]=x",
@@ -474,6 +521,31 @@ const INVALID: &[&str] = &[
     "{let f;function f(){}}",
     "{function f(){} const f=1}",
     "try{}catch(e){function e(){}}",
+    "switch {}",
+    "switch(){}",
+    "switch(x)",
+    "switch(x){",
+    "switch(x){;case 1:}",
+    "switch(x){case :break}",
+    "switch(x){case 1 x++}",
+    "switch(x){default x++}",
+    "switch(x){default:case 1:default:}",
+    "switch(x){case 1: break case 2:}",
+    "switch(x){case 1:x++ default:}",
+    "case 1: break",
+    "default: ;",
+    "switch(0){case 1:continue}",
+    "switch(0){case 1:break label}",
+    "switch(0){case 1: (()=>{break})()}",
+    "switch(0){case 1: (function(){break})()}",
+    "switch(0){default:class C{static{break}}}",
+    "switch(0){case 1:let x;case 2:const x=1}",
+    "switch(0){case 1:var x;default:let [x]=a}",
+    "switch(0){default:let x;case 1:if(y){var {x}=a}}",
+    "switch(0){case 1:class A{}case 2:let A}",
+    "switch(0){case 1:var x}let x",
+    r"switch(0){c\u0061se 1:}",
+    r"switch(0){def\u0061ult:}",
     "class C {} 077;",
     "class C {} static;",
     "class {}",
@@ -803,7 +875,6 @@ const UNSUPPORTED: &[&str] = &[
     "({*g(){yield 1}})",
     "({async m(){}})",
     "label: while (true) break label;",
-    "switch(x){}",
     "with(x){}",
     "import x from 'm'",
     "export const x=1",

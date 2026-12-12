@@ -8,7 +8,7 @@
 //! Supports ordinary and arrow functions, object methods, nested array and
 //! object bindings, defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, while and do-while loops, lexical
-//! and var declarations, if/else, unlabeled jumps, returns, throw, try, new,
+//! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
 //! templates, regexp literals, arrays, object literals and spread elements.
 //! Classes support heritage, methods and accessors,
 //! fields, static blocks, private names and private brand checks.
@@ -19,7 +19,7 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes modules, decorators, async/generator functions,
-//! destructuring assignments and catch patterns, labels, switch,
+//! destructuring assignments and catch patterns, labels,
 //! for-await-of and optional chains.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -119,6 +119,8 @@ fn strict_prologue(mut lexer: Lexer<'_>) -> bool {
 
 #[derive(Default)]
 struct Scope {
+    // A case block permits unlabeled breaks up to the next function boundary.
+    is_switch: bool,
     // Class depth at the nearest ordinary function boundary. JSC allows
     // super properties in computed names inside a more deeply nested class.
     enclosing_classes: usize,

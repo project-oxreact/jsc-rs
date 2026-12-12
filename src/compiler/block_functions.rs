@@ -110,12 +110,25 @@ impl Compiler<'_> {
         Ok(aliases)
     }
 
-    pub(super) fn block_functions(
-        &mut self,
-        p: &Program,
-        body: &[StmtId],
-        depth: u16,
-    ) -> Result<()> {
+    // All switch clauses form one block, even when execution starts in
+    // the middle. Install declarations before evaluating any case test.
+    pub(super) fn enter_block(&mut self, p: &Program, body: &[StmtId], depth: u16) -> Result<()> {
+        self.scopes.push(HashMap::new());
+        if !self.controls.is_empty()
+            && body.iter().any(|&id| match &p.stmt(id).kind {
+                StmtKind::Function(_) => true,
+                StmtKind::Declaration(d) => d.kind != DeclKind::Var,
+                StmtKind::PatternDeclaration(d) => d.kind != DeclKind::Var,
+                _ => false,
+            })
+        {
+            self.fresh_environment()?;
+        }
+        self.reserve_lexicals(p, body)?;
+        self.block_functions(p, body, depth)
+    }
+
+    fn block_functions(&mut self, p: &Program, body: &[StmtId], depth: u16) -> Result<()> {
         // Reserve every name before compiling any body, for mutual recursion.
         // The final declaration supplies the initial value for sloppy duplicates.
         let mut declarations = Vec::new();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
 // Adapted from WebKit Source/JavaScriptCore/parser/Parser.cpp and Parser.h
-// (statement lists, declarations, functions, loops and ASI).
+// (statement lists, declarations, functions, loops, parseSwitchStatement,
+// parseSwitchClauses, parseSwitchDefaultClause and ASI).
 // See NOTICE and COPYING.LIB.
 
 use super::expression::{ASSIGN, COMMA};
@@ -84,6 +85,8 @@ impl Parser<'_> {
                 consequent,
                 alternate,
             }
+        } else if self.word("switch") {
+            self.switch_statement()?
         } else if self.word("while") {
             self.bump();
             let test = self.condition()?;
@@ -92,10 +95,18 @@ impl Parser<'_> {
         } else if self.word("for") {
             self.for_statement()?
         } else if self.word("break") || self.word("continue") {
-            if self.loops == 0 {
-                return Err(self.error("break and continue require an enclosing loop"));
-            }
             let is_break = self.word("break");
+            if self.loops == 0 {
+                if !is_break {
+                    return Err(self.error("continue requires an enclosing loop"));
+                }
+                if !self.scopes[self.function_scope..]
+                    .iter()
+                    .any(|s| s.is_switch)
+                {
+                    return Err(self.error("break requires an enclosing loop or switch"));
+                }
+            }
             self.bump();
             self.semicolon()?;
             if is_break {
@@ -267,6 +278,51 @@ impl Parser<'_> {
         let body = self.statement(false)?;
         self.loops -= 1;
         Ok(body)
+    }
+
+    fn switch_statement(&mut self) -> Parsed<StmtKind> {
+        self.bump();
+        let discriminant = self.condition()?;
+        self.expect("{")?;
+        // All clauses share one lexical environment, including case tests.
+        self.scopes.push(Scope {
+            is_switch: true,
+            ..Scope::default()
+        });
+        let mut cases = Vec::new();
+        let mut has_default = false;
+        while !self.at("}") {
+            let start = self.token.span.start;
+            let test = if self.word("case") {
+                self.bump();
+                Some(self.expression(COMMA, true)?)
+            } else if self.word("default") {
+                if has_default {
+                    return Err(self.error("duplicate default clause"));
+                }
+                has_default = true;
+                self.bump();
+                None
+            } else {
+                return Err(self.error("expected case, default or '}'"));
+            };
+            self.expect(":")?;
+            let mut body = Vec::new();
+            while !self.word("case") && !self.word("default") && !self.at("}") {
+                body.push(self.statement(true)?);
+            }
+            cases.push(SwitchCase {
+                test,
+                body,
+                span: self.span_since(start),
+            });
+        }
+        self.bump();
+        self.scopes.pop();
+        Ok(StmtKind::Switch {
+            discriminant,
+            cases,
+        })
     }
 
     fn for_statement(&mut self) -> Parsed<StmtKind> {

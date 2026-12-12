@@ -126,7 +126,7 @@ impl Compiler<'_> {
     ) -> Result<()> {
         self.scopes.push(Scope::new());
         let lexical = Self::lexical_header(left).is_some();
-        if lexical && !self.loops.is_empty() {
+        if lexical && !self.controls.is_empty() {
             self.fresh_environment()?;
         }
         match left {
@@ -164,9 +164,9 @@ impl Compiler<'_> {
             self.fresh_environment()?;
         }
         self.bind_item(p, left, item, depth)?;
-        self.loops.push((stop, step));
+        self.controls.push(Control::Loop { stop, step });
         self.statement(p, body, depth)?;
-        self.loops.pop();
+        self.controls.pop();
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(stop)?;
         self.mov(state, undefined)?;
