@@ -2,6 +2,7 @@
 //! Rust implementations of JavaScriptCore engine components.
 pub mod bigint;
 pub mod bytecode;
+pub mod calendar;
 pub mod decimal;
 pub mod numeric;
 pub mod regexp;
