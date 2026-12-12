@@ -229,6 +229,16 @@ fn native_define_property() -> String {
         try { Object.defineProperty({}, 'x', 1); } catch (e) { print(e.name + ':' + e.message); }
         try { Object.defineProperty([], 'length', {value: -1}); } catch (e) { print(e.name + ':' + e.message); }
         try { Object.getOwnPropertyDescriptor(null, 'x'); } catch (e) { print(e.name + ':' + e.message); }
+        var source = {b: 1, 2: 2, a: 3, 1: 4};
+        print(Object.getOwnPropertyNames(source).join(','));
+        var all = Object.getOwnPropertyDescriptors(source);
+        print(Object.getOwnPropertyNames(all).join(','), all.a.value, all[2].writable);
+        var dp = {};
+        Object.defineProperties(dp, {b: {value: 1, enumerable: true}, 2: {value: 2}, a: {value: 3}});
+        print(Object.getOwnPropertyNames(dp).join(','), dp.b, dp[2], dp.a);
+        var bare = Object.create(null, {['__proto__']: {value: 5, enumerable: true}, x: {value: 6}});
+        print(Object.getPrototypeOf(bare) === null, bare.__proto__, Object.getOwnPropertyNames(bare).join(','));
+        print(Object.getOwnPropertyNames([1,,3]).join(','), Object.getOwnPropertyNames('ab').join(','));
     "#;
 
     let run = |shell: &std::ffi::OsStr, native: bool| {
@@ -265,5 +275,153 @@ fn native_define_property() -> String {
 #[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn define_property_matches_native_jsc() {
-    assert!(native_define_property().lines().count() >= 4);
+    assert!(native_define_property().lines().count() >= 9);
+}
+
+#[test]
+fn define_properties_and_create_validate_before_mutation() {
+    assert_eq!(
+        script(
+            r"
+            var target = {};
+            Object.defineProperties(target, {
+                b: {value: 1, enumerable: true},
+                2: {value: 2},
+                a: {value: 3}
+            });
+            var names = Object.getOwnPropertyNames(target);
+            names.join(',') === '2,b,a' &&
+                target.b === 1 && target[2] === 2 && target.a === 3 &&
+                Object.getOwnPropertyDescriptor(target, 'b').enumerable === true &&
+                Object.getOwnPropertyDescriptor(target, 'a').enumerable === false
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+
+    assert_eq!(
+        script(
+            r"
+            var target = {};
+            var caught = false;
+            try {
+                Object.defineProperties(target, {
+                    first: {value: 1},
+                    second: {value: 2, get: undefined}
+                });
+            } catch (e) {
+                caught = e.name === 'TypeError';
+            }
+            caught && Object.getOwnPropertyNames(target).length === 0
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+
+    assert_eq!(
+        script(
+            r"
+            var bare = Object.create(null, {
+                ['__proto__']: {value: 5, enumerable: true},
+                x: {value: 6}
+            });
+            var withProto = Object.create({inherited: 1}, {own: {value: 2}});
+            Object.getPrototypeOf(bare) === null && bare.__proto__ === 5 &&
+                Object.hasOwn(bare, '__proto__') && bare.x === 6 &&
+                withProto.inherited === 1 && withProto.own === 2 &&
+                Object.getPrototypeOf(withProto).inherited === 1
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn define_properties_handles_array_length_after_index_definitions() {
+    assert_eq!(
+        script(
+            r"
+            var a = [];
+            Object.defineProperties(a, {
+                0: {value: 7, enumerable: true},
+                length: {value: 3}
+            });
+            var names = Object.getOwnPropertyNames(a);
+            a.length === 3 && a[0] === 7 && !(1 in a) &&
+                names.join(',') === '0,length'
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn get_own_property_names_and_descriptors_keep_order() {
+    assert_eq!(
+        text(
+            r"
+            var source = {b: 1, 2: 2, a: 3, 1: 4};
+            Object.defineProperty(source, 'hidden', {value: 5});
+            var names = Object.getOwnPropertyNames(source);
+            var descriptors = Object.getOwnPropertyDescriptors(source);
+            names.join(',') + '|' +
+                Object.getOwnPropertyNames(descriptors).join(',') + '|' +
+                descriptors[1].value + ':' + descriptors.a.value + ':' +
+                descriptors.hidden.enumerable
+            "
+        ),
+        "1,2,b,a,hidden|1,2,b,a,hidden|4:3:false"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        text(
+            r"
+            function names(x) { return Object.getOwnPropertyNames(x).join(','); }
+            names([1,,3]) + '|' + names('ab') + '|' +
+                Object.getOwnPropertyNames(Object.getOwnPropertyDescriptors('ab')).join(',')
+            "
+        ),
+        "0,2,length|0,1,length|0,1,length"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        script(
+            r"
+            var d = Object.getOwnPropertyDescriptor({a:1}, 'a');
+            var own = Object.getOwnPropertyDescriptor(d, 'value');
+            d.value === 1 && d.writable === true && d.enumerable === true &&
+                d.configurable === true && own.value === 1 &&
+                own.writable === true && own.enumerable === true &&
+                own.configurable === true
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn new_descriptor_builtins_reject_accessors_explicitly() {
+    for source in [
+        "Object.defineProperties({}, {x: {get: undefined}})",
+        "Object.create(null, {x: {set: undefined}})",
+        "Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))",
+    ] {
+        assert!(
+            matches!(
+                script(source).execute_value(10_000),
+                Err(Error::Unsupported {
+                    opcode: "op_call",
+                    ..
+                })
+            ),
+            "{source}"
+        );
+    }
 }

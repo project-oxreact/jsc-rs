@@ -2,7 +2,9 @@
 //! The `Object` constructor's static functions over the realm's object space:
 //! `keys`, `values`, `entries`, `assign`, `freeze`, `seal`, `preventExtensions`,
 //! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf`,
-//! `setPrototypeOf`, `defineProperty` and `getOwnPropertyDescriptor`.
+//! `setPrototypeOf`, `defineProperty`, `defineProperties`,
+//! `getOwnPropertyDescriptor`, `getOwnPropertyDescriptors` and
+//! `getOwnPropertyNames`.
 //!
 //! The behaviour, argument coercions and error messages were checked against
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit
@@ -41,7 +43,10 @@ pub(crate) enum ObjectMethod {
     GetPrototypeOf,
     SetPrototypeOf,
     DefineProperty,
+    DefineProperties,
     GetOwnPropertyDescriptor,
+    GetOwnPropertyDescriptors,
+    GetOwnPropertyNames,
 }
 
 impl ObjectMethod {
@@ -63,7 +68,10 @@ impl ObjectMethod {
             "getPrototypeOf" => Self::GetPrototypeOf,
             "setPrototypeOf" => Self::SetPrototypeOf,
             "defineProperty" => Self::DefineProperty,
+            "defineProperties" => Self::DefineProperties,
             "getOwnPropertyDescriptor" => Self::GetOwnPropertyDescriptor,
+            "getOwnPropertyDescriptors" => Self::GetOwnPropertyDescriptors,
+            "getOwnPropertyNames" => Self::GetOwnPropertyNames,
             _ => return None,
         })
     }
@@ -269,29 +277,7 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
-            ObjectMethod::Create => {
-                let proto = match arg(0) {
-                    R::Object(object) => Some(object.0.id),
-                    R::Scalar(word) if word.is_null() => None,
-                    _ => {
-                        return Err(self.throw(
-                            "TypeError",
-                            "Object prototype may only be an Object or null.",
-                            site,
-                        ));
-                    }
-                };
-                if !arg(1).as_scalar().is_some_and(Word::is_undefined) {
-                    return Err(self.unsupported(site));
-                }
-                self.realm.collect()?;
-                let id = self
-                    .realm
-                    .space
-                    .new_object(proto)
-                    .map_err(|_| Error::Heap)?;
-                self.realm.load(id)
-            }
+            ObjectMethod::Create => super::define_property::create(self, args, site),
             ObjectMethod::Keys => {
                 let subject = self.subject_or_not_an_object(arg(0), site)?;
                 self.array(self.own_enumerable_keys(&subject, site)?)
@@ -380,8 +366,17 @@ impl Runtime<'_> {
             },
             ObjectMethod::SetPrototypeOf => self.set_prototype_of(arg(0), arg(1), site),
             ObjectMethod::DefineProperty => super::define_property::define(self, args, site),
+            ObjectMethod::DefineProperties => {
+                super::define_property::define_properties(self, args, site)
+            }
             ObjectMethod::GetOwnPropertyDescriptor => {
                 super::define_property::get_own(self, args, site)
+            }
+            ObjectMethod::GetOwnPropertyDescriptors => {
+                super::define_property::get_own_descriptors(self, args, site)
+            }
+            ObjectMethod::GetOwnPropertyNames => {
+                super::define_property::get_own_names(self, args, site)
             }
         }
     }

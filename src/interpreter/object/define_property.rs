@@ -204,15 +204,54 @@ pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resul
     }
 }
 
-pub(super) fn get_own(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
-    let target = argument(args, 0);
-    let property = key(argument(args, 1), site)?;
+fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<PropertyKey>, Error> {
+    match target {
+        R::Object(object) => runtime
+            .realm()
+            .space
+            .own_keys(object.0.id)
+            .map_err(|error| fail(runtime, error, site)),
+        R::String(_) | R::Rope(_) => {
+            let length = target.string_len().unwrap_or(0);
+            if length > HOST_STRING_LIMIT {
+                return Err(Error::StringLimit);
+            }
+            let mut keys = (0..length)
+                .map(|index| PropertyKey::from(index.to_string()))
+                .collect::<Vec<_>>();
+            keys.push(PropertyKey::from("length"));
+            Ok(keys)
+        }
+        R::Scalar(word) if word.is_undefined_or_null() => {
+            Err(runtime.throw_type_error(&not_object_message(target, site), site))
+        }
+        R::Scalar(_) => Ok(Vec::new()),
+        R::RegExp { .. } => Err(Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        }),
+    }
+}
+
+fn not_object_message(target: &R, site: Site<'_>) -> String {
+    format!(
+        "{target} is not an object (evaluating '{}')",
+        String::from_utf16_lossy(site.text)
+    )
+}
+
+fn own_descriptor(
+    runtime: &Runtime<'_>,
+    target: &R,
+    property: &PropertyKey,
+    site: Site<'_>,
+) -> Result<R, Error> {
     let realm = runtime.realm();
     match target {
         R::Object(object) => {
             let Some(found) = realm
                 .space
-                .get_own_property(object.0.id, &property)
+                .get_own_property(object.0.id, property)
                 .map_err(|error| fail(runtime, error, site))?
             else {
                 return Ok(UNDEFINED);
@@ -239,12 +278,10 @@ pub(super) fn get_own(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resu
         }
         R::String(_) | R::Rope(_) => {
             let units = target.try_string_units(HOST_STRING_LIMIT)?;
-            string_descriptor(runtime, &units, &property, site)
+            string_descriptor(runtime, &units, property, site)
         }
         R::Scalar(word) if word.is_undefined_or_null() => {
-            let text = String::from_utf16_lossy(site.text);
-            let message = format!("{target} is not an object (evaluating '{text}')");
-            Err(runtime.throw_type_error(&message, site))
+            Err(runtime.throw_type_error(&not_object_message(target, site), site))
         }
         R::Scalar(_) => Ok(UNDEFINED),
         R::RegExp { .. } => Err(Error::Unsupported {
@@ -252,4 +289,167 @@ pub(super) fn get_own(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Resu
             opcode: "op_call",
         }),
     }
+}
+
+pub(super) fn get_own(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
+    let property = key(argument(args, 1), site)?;
+    own_descriptor(runtime, argument(args, 0), &property, site)
+}
+
+fn collect_descriptors(
+    runtime: &Runtime<'_>,
+    properties: &R,
+    site: Site<'_>,
+) -> Result<Vec<(PropertyKey, Descriptor<Value>)>, Error> {
+    let R::Object(object) = properties else {
+        if properties
+            .as_scalar()
+            .is_some_and(Word::is_undefined_or_null)
+        {
+            return Err(runtime.throw_type_error(&not_object_message(properties, site), site));
+        }
+        if let R::String(_) | R::Rope(_) = properties
+            && properties.string_len().unwrap_or(0) != 0
+        {
+            return Err(descriptor_error(
+                runtime,
+                DescriptorError::NotAnObject,
+                site,
+            ));
+        }
+        return Ok(Vec::new());
+    };
+    let realm = runtime.realm();
+    let keys = realm
+        .space
+        .enumerable_own_keys(object.0.id)
+        .map_err(|error| fail(runtime, error, site))?;
+    let mut descriptors = Vec::with_capacity(keys.len());
+    for property in keys {
+        let raw = realm
+            .space
+            .get(object.0.id, &property, object.0.id)
+            .map_err(|error| fail(runtime, error, site))?;
+        let value = realm.load(raw).map_err(|_| Error::Heap)?;
+        let descriptor = to_descriptor(runtime, &value, site)?;
+        if matches!(descriptor, Descriptor::Accessor { .. }) {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "op_call",
+            });
+        }
+        descriptors.push((property, descriptor));
+    }
+    Ok(descriptors)
+}
+
+pub(super) fn define_properties(
+    runtime: &Runtime<'_>,
+    args: &[R],
+    site: Site<'_>,
+) -> Result<R, Error> {
+    let target = argument(args, 0);
+    let R::Object(object) = target else {
+        return Err(runtime.throw_type_error("Properties can only be defined on Objects.", site));
+    };
+    let descriptors = collect_descriptors(runtime, argument(args, 1), site)?;
+    for (property, descriptor) in descriptors {
+        runtime
+            .realm()
+            .space
+            .define_own_property(object.0.id, &property, &descriptor)
+            .map_err(|error| fail(runtime, error, site))?;
+    }
+    Ok(target.clone())
+}
+
+pub(super) fn create(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
+    let proto = match argument(args, 0) {
+        R::Object(object) => Some(object.0.id),
+        R::Scalar(word) if word.is_null() => None,
+        _ => {
+            return Err(
+                runtime.throw_type_error("Object prototype may only be an Object or null.", site)
+            );
+        }
+    };
+    let descriptors = if argument(args, 1)
+        .as_scalar()
+        .is_some_and(Word::is_undefined)
+    {
+        None
+    } else {
+        Some(collect_descriptors(runtime, argument(args, 1), site)?)
+    };
+
+    let realm = runtime.realm();
+    realm.collect()?;
+    let id = realm.space.new_object(proto).map_err(|_| Error::Heap)?;
+    let object = realm.load(id)?;
+    if let Some(descriptors) = descriptors {
+        let R::Object(result) = &object else {
+            unreachable!("object creation yields an object");
+        };
+        for (property, descriptor) in descriptors {
+            realm
+                .space
+                .define_own_property(result.0.id, &property, &descriptor)
+                .map_err(|error| fail(runtime, error, site))?;
+        }
+    }
+    Ok(object)
+}
+
+pub(super) fn get_own_names(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {
+    let keys = own_keys(runtime, argument(args, 0), site)?
+        .into_iter()
+        .filter(|key| key.as_string().is_some())
+        .collect::<Vec<_>>();
+    array_of_keys(runtime, &keys, site)
+}
+
+pub(super) fn get_own_descriptors(
+    runtime: &Runtime<'_>,
+    args: &[R],
+    site: Site<'_>,
+) -> Result<R, Error> {
+    let target = argument(args, 0);
+    let keys = own_keys(runtime, target, site)?;
+    let realm = runtime.realm();
+    let result = realm.create(None)?;
+    let R::Object(object) = &result else {
+        unreachable!("object creation yields an object");
+    };
+    for property in keys {
+        let descriptor = own_descriptor(runtime, target, &property, site)?;
+        let value = realm.store(descriptor).map_err(|_| Error::Heap)?;
+        realm
+            .space
+            .create_data_property(object.0.id, &property, value)
+            .map_err(|error| fail(runtime, error, site))?;
+    }
+    Ok(result)
+}
+
+fn array_of_keys(runtime: &Runtime<'_>, keys: &[PropertyKey], site: Site<'_>) -> Result<R, Error> {
+    let length = u32::try_from(keys.len()).map_err(|_| Error::Heap)?;
+    let realm = runtime.realm();
+    let result = realm.create(Some(length))?;
+    let R::Object(object) = &result else {
+        unreachable!("array creation yields an object")
+    };
+    for (index, key) in keys.iter().enumerate() {
+        let text = key.as_string().ok_or(Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        })?;
+        let value = realm
+            .store(R::String(Arc::from(text)))
+            .map_err(|_| Error::Heap)?;
+        realm
+            .space
+            .create_data_property(object.0.id, &PropertyKey::from(index.to_string()), value)
+            .map_err(|error| fail(runtime, error, site))?;
+    }
+    Ok(result)
 }
