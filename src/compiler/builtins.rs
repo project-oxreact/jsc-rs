@@ -347,13 +347,43 @@ impl Builtin {
         runtime: Runtime<'_>,
         source: &[u16],
     ) -> Result<RuntimeValue, Error> {
+        let first = argument(args, 0);
+        if matches!(self.host, Host::StringMethod(StringMethod::Repeat))
+            && let Some(length) = first.string_len()
+        {
+            let count = to_integer_or_infinity(argument(args, 1).try_to_number()?);
+            if count < 0.0 || !count.is_finite() {
+                let site = Site {
+                    offset: self.offset,
+                    text: source.get(self.call.0..self.call.1).unwrap_or_default(),
+                };
+                return Err(runtime.throw_range_error(
+                    "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity", site));
+            }
+            if first.is_rope()
+                || count * length as f64 > crate::interpreter::MAX_FLAT_STRING_LENGTH as f64
+            {
+                return first.repeat_string(count);
+            }
+        }
+        // The search value is compared by identity or code unit, without
+        // flattening it. A fromIndex argument still needs numeric coercion.
+        let array_search = matches!(
+            self.host,
+            Host::StringMethod(
+                StringMethod::Includes | StringMethod::IndexOf | StringMethod::LastIndexOf
+            )
+        ) && args.len() == 2
+            && first.is_array();
         // Host methods use slices. Never pass a rope into a conversion
         // that assumes flat string storage. Print has its own bounded sink.
         let mut flat;
-        let args = if !matches!(
-            self.host,
-            Host::Print | Host::ArrayMethod(ArrayMethod::Join)
-        ) && args.iter().any(RuntimeValue::is_rope)
+        let args = if !array_search
+            && !matches!(
+                self.host,
+                Host::Print | Host::ArrayMethod(ArrayMethod::Join)
+            )
+            && args.iter().any(RuntimeValue::is_rope)
         {
             flat = Vec::with_capacity(args.len());
             let mut remaining = crate::interpreter::HOST_STRING_LIMIT;

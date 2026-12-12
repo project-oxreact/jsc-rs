@@ -259,6 +259,31 @@ impl RuntimeValue {
         Ok(Self::Rope(rope))
     }
 
+    /// Reuse the same subtrees for repeated string fragments. Check the
+    /// complete logical length before allocating any intermediate node.
+    pub(crate) fn repeat_string(&self, count: f64) -> Result<Self, Error> {
+        let len = self.string_len().expect("repeat receiver is a string");
+        if count == 0.0 || len == 0 {
+            return Ok(Self::text(""));
+        }
+        if count > (MAX_STRING_LENGTH / len) as f64 {
+            return Err(Error::StringOverflow);
+        }
+        let mut n = count as usize;
+        let mut chunk = self.clone().into_rope()?;
+        let mut result = Rope::empty();
+        while n != 0 {
+            if n & 1 != 0 {
+                result = result.try_concat(&chunk).map_err(rope_error)?;
+            }
+            n >>= 1;
+            if n != 0 {
+                chunk = chunk.try_concat(&chunk).map_err(rope_error)?;
+            }
+        }
+        Ok(Self::Rope(result))
+    }
+
     fn compare_strings(&self, other: &Self, op: &str) -> Option<bool> {
         if matches!(op, "eq" | "stricteq" | "neq" | "nstricteq")
             && self.string_len() != other.string_len()

@@ -347,11 +347,7 @@ fn string_builtins_reject_range_and_flat_allocation_limits() {
         assert_eq!(field("message"), expected, "{source}");
     }
 
-    for source in [
-        "'x'.repeat(16777217)",
-        "'x'.padStart(16777217)",
-        "'x'.padEnd(16777217)",
-    ] {
+    for source in ["'x'.padStart(16777217)", "'x'.padEnd(16777217)"] {
         assert_eq!(
             script(source).execute_value(1_000),
             Err(Error::StringLimit),
@@ -442,4 +438,30 @@ fn constructor_behavior_matches_native() {
         "{output:?}"
     );
     assert_eq!(value(CONSTRUCTORS), Word::TRUE.into());
+}
+
+#[test]
+fn repeated_ropes_survive_storage_and_search_without_flattening() {
+    let result = value(
+        r#"
+        let s = "ab".repeat(100000001);
+        let a = [s, s+"!"], o = {long: s};
+        s.length === 200000002 && s[200000001] === "b" &&
+        a.indexOf(s) === 0 && a.includes(o.long) && a[1][200000002] === "!" &&
+        o.long.repeat(2).length === 400000004 && s.repeat(0) === ""
+    "#,
+    );
+    assert_eq!(result, Word::TRUE.into());
+    assert_eq!(
+        value(
+            r#"
+        let caught = false;
+        try { "a".repeat(2147483648); } catch(e) {
+            caught = e.name === "RangeError" && e.message === "Out of memory";
+        }
+        caught
+    "#
+        ),
+        Word::TRUE.into()
+    );
 }

@@ -32,10 +32,16 @@ pub(super) struct Realm {
     errors: RefCell<std::collections::HashSet<Value>>,
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
-    strings: RefCell<HashMap<Value, Arc<[u16]>>>,
+    strings: RefCell<HashMap<Value, StoredString>>,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
+}
+
+// Separate storage excludes object references and therefore realm cycles.
+enum StoredString {
+    Flat(Arc<[u16]>),
+    Rope(crate::rope::Rope),
 }
 
 struct Root {
@@ -146,32 +152,26 @@ impl Realm {
             return Ok(word.into());
         }
         if let Some(text) = self.strings.borrow().get(&id) {
-            return Ok(R::String(text.clone()));
+            return Ok(match text {
+                StoredString::Flat(text) => R::String(text.clone()),
+                StoredString::Rope(rope) => R::Rope(rope.clone()),
+            });
         }
         self.root(id).map(R::Object)
     }
 
     fn store(self: &Rc<Self>, value: R) -> Result<Value, Error> {
-        match value {
-            R::Scalar(word) => Ok(Value::Scalar(word)),
-            R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => Ok(o.0.id),
-            R::Object(_) => Err(Error::Heap),
-            R::String(text) => {
-                self.collect()?;
-                let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
-                self.strings.borrow_mut().insert(id, text);
-                Ok(id)
-            }
-            R::Rope(rope) => {
-                let units = rope
-                    .flatten(HOST_STRING_LIMIT)
-                    .map_err(|_| Error::StringLimit)?;
-                self.collect()?;
-                let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
-                self.strings.borrow_mut().insert(id, units.into());
-                Ok(id)
-            }
-        }
+        let text = match value {
+            R::Scalar(word) => return Ok(Value::Scalar(word)),
+            R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => return Ok(o.0.id),
+            R::Object(_) => return Err(Error::Heap),
+            R::String(text) => StoredString::Flat(text),
+            R::Rope(rope) => StoredString::Rope(rope),
+        };
+        self.collect()?;
+        let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
+        self.strings.borrow_mut().insert(id, text);
+        Ok(id)
     }
 }
 
