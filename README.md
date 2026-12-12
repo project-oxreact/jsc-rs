@@ -81,6 +81,12 @@ against the register limit. Arrow functions inherit `this` from their
 enclosing scope. Primitive receivers in non-strict functions still need
 boxing support.
 
+Ordinary functions can act as constructors. `new` creates an object using
+the function's current `prototype` and exposes the constructor through
+`new.target`. Returning an object replaces the new instance. Returning a
+primitive keeps it. `instanceof` checks the prototype chain. Classes,
+spread arguments to `new` and `Reflect.construct` remain unsupported.
+
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
