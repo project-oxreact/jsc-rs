@@ -418,11 +418,7 @@ fn lexical_and_unsupported_targets_are_checked() {
             "{src}"
         );
     }
-    for src in [
-        "let saved; for(let x of [1]) saved=()=>x",
-        "for(f() in {}){}",
-        "for(let x of [1]){try{}finally{}}",
-    ] {
+    for src in ["for(f() in {}){}", "for(let x of [1]){try{}finally{}}"] {
         assert!(
             matches!(
                 compile(&src.encode_utf16().collect::<Vec<_>>()),

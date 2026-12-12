@@ -141,19 +141,12 @@ fn reject_escaping_functions_and_shadowed_callees() {
         "function f(){function g(){} return [g]}",
         "function f(){function g(){} return g.call(null)}",
         "function f(){function g(){} return g()} g()",
-        "function f(){function g(){} return function(){return g()}}",
-        "function f(){return function(){return 1}}",
         "function f(){return this}",
-        "let f=function(x){return x}",
         "function f(){} f",
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
-        "function f(){} function g(){return f();var f}",
-        "function f(){} {f(); let f=1;}",
-        "function f(){return print(1)} let print=0;",
         "function f(Math){return Math.sqrt(1)}",
-        "function f(){print(1);var print;}",
         "function f(){return f()} function g(){return f(f)}",
         "function f(){return 1} f.call(null)",
     ] {
@@ -388,22 +381,41 @@ fn bound_nesting_across_literal_bodies() {
 }
 
 #[test]
-fn reject_closures_and_dynamic_function_values() {
+fn retain_function_expressions_and_respect_lexical_shadowing() {
+    for source in [
+        "const outer=x=>()=>x; outer(42)()",
+        "let g;try{throw 42}catch(x){g=()=>x} g()",
+        "let f=x=>x; f(42)",
+        "var f=function(){return 42}; f()",
+        "(true?(()=>42):(()=>2))()",
+        "let saved; for(let x of [42]) saved=()=>x; saved()",
+        "function f(x){return ()=>arguments[0]} f(42)()",
+        "function f(x){let a=arguments;return ()=>a[0]} f(42)()",
+        "function f(x){return function(){return x}} f(42)()",
+    ] {
+        assert_eq!(eval(source), Word::from_i32(42), "{source}");
+    }
+    for (source, name) in [
+        ("const f=(function(){return f()})()", "ReferenceError"),
+        ("isFinite(1); let isFinite=0", "ReferenceError"),
+        ("let Number=42; (()=>Number(1))()", "TypeError"),
+        ("let parseInt=1; (()=>parseInt('1'))()", "TypeError"),
+    ] {
+        let test = format!("try {{ {source} }} catch(e) {{ e.name === '{name}' }}");
+        assert_eq!(eval(&test), Word::TRUE, "{test}");
+    }
+}
+
+#[test]
+fn reject_unsupported_function_values() {
     for source in [
         "function f(x){const g=()=>x;return g} f(1)",
         "const outer=x=>{const f=()=>typeof x;return f};outer(1)",
-        "const outer=x=>()=>x;outer(1)",
-        "const f=(function(){return f()})()",
-        "let g;try{throw 2}catch(x){g=()=>x}",
-        "let Number=42; (()=>Number(1))()",
         "let Math=0; (()=>Math.abs(-1))()",
-        "let f=x=>x; f(1)",
-        "var f=function(){}",
         "const f=()=>1; f=2",
         "(function f(){'use strict';f=42})()",
         "const f=x=>x; const g=f; g(1)",
         "const f=x=>x; print(f)",
-        "(true?(()=>1):(()=>2))()",
         "const f=function inner(){};inner()",
     ] {
         assert!(

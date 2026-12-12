@@ -11,9 +11,8 @@
 //!
 //! # Gaps
 //!
-//! Functions are not values in this engine, so a `reviver` or a function
-//! `replacer` cannot be passed: the compiler rejects the function value before
-//! the call runs. A reviver or replacer that is not a function is ignored, as
+//! Script revivers and replacers are unsupported. A reviver or replacer
+//! that is not a function or a property list is ignored, as
 //! it is natively, and an array `replacer` selects the property names of
 //! objects. There is no `toJSON`, no accessor property (so serialization never
 //! runs script), no `BigInt`, `Symbol`, primitive wrapper or `Date`, and no
@@ -84,6 +83,12 @@ impl super::Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        if matches!(arg(1), R::Object(object) if object.is_callback()) {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "op_call",
+            });
+        }
         match method {
             JsonMethod::Parse => self.json_parse(arg(0), site),
             JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), arg(2), site),

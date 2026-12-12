@@ -35,6 +35,19 @@ print(mapped(flag => flag ? 42 : 0), strict(x => x));
 function shadow(f) { return f(); }
 function f(){return 0;}
 print(shadow(()=>7), check(42));
+function counter(x) { return step => x += step; }
+let inc = counter(3);
+let next = inc;
+inc = function (y) { return y * 2; };
+print(inc(3), next(4), next(5), counter(100)(1));
+function outerClosure(x) {
+    function inner(){return ++x;}
+    return function(){return inner();};
+}
+let advance = outerClosure(9);
+print(advance(), advance(), check(() => { let y=0; y(); }));
+function localShadow() { print(1); var print; }
+print(check(()=>localShadow()), check(()=>{inc(); let inc=1;}));
 function identity(fn){return fn;}
 function factory(x) {
     function pair(y) {
@@ -76,6 +89,9 @@ fn inline_callbacks_follow_the_defining_activation() {
             "16",
             "42 42",
             "7 TypeError",
+            "6 7 12 101",
+            "10 11 TypeError",
+            "TypeError ReferenceError",
             "12 31 13 12",
             "42"
         ]

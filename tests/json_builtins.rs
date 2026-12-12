@@ -332,8 +332,7 @@ fn shadowed_json_is_not_the_builtin() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Functions are not values, so a reviver or a function replacer cannot
-        // be written down.
+        // The JSON builtins cannot yet invoke script functions.
         "function r(k, v) { return v } JSON.parse('1', r)",
         "JSON.parse('1', function (k, v) { return v })",
         "JSON.stringify({}, function (k, v) { return v })",
@@ -437,10 +436,10 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         "json-stringify-gap-calculation-should-be-after-replacer-check.js",
         Some("Unsupported call target"),
     ),
-    // Function values, Date, Symbol and BigInt.
+    // Symbol, boxed primitives and BigInt.
     (
         "json-stringify-space-fast-path.js",
-        Some("Unsupported function value"),
+        Some("Unsupported call target"),
     ),
     // Arrow functions as replacers and `toJSON`.
     (

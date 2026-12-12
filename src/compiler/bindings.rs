@@ -30,7 +30,6 @@ pub(super) struct Entry {
     pub(super) binding: Binding,
     ready: Option<Slot>,
     captured: bool,
-    parameter: bool,
     // Deferred constant for a local store compiled before its initializer.
     skip_rhs: Option<i32>,
 }
@@ -39,10 +38,7 @@ pub(super) type Scope = HashMap<String, Entry>;
 
 impl Entry {
     pub(super) fn parameter(level: u32, reg: i32) -> Self {
-        Self {
-            parameter: true,
-            ..Self::local(level, reg, true)
-        }
+        Self::local(level, reg, true)
     }
 
     pub(super) fn local(level: u32, reg: i32, mutable: bool) -> Self {
@@ -57,7 +53,6 @@ impl Entry {
             },
             ready: None,
             captured: false,
-            parameter: false,
             skip_rhs: None,
         }
     }
@@ -74,7 +69,6 @@ impl Entry {
             },
             ready: None,
             captured: false,
-            parameter: true,
             skip_rhs: None,
         }
     }
@@ -84,7 +78,6 @@ impl Entry {
             binding: Binding::Function(index),
             ready: None,
             captured: false,
-            parameter: false,
             skip_rhs: None,
         }
     }
@@ -246,11 +239,6 @@ impl Compiler<'_> {
         self.scope_index(name)
             .map(|index| self.scopes[index][name].binding)
             .or_else(|| self.implicit(name))
-    }
-
-    pub(super) fn is_parameter(&self, name: &str) -> bool {
-        self.scope_index(name)
-            .is_some_and(|i| self.scopes[i][name].parameter)
     }
 
     fn reference(&mut self, name: &str) -> Option<(usize, Entry)> {

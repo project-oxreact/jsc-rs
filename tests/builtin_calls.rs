@@ -77,8 +77,6 @@ fn resolve_shadowing_and_snapshot_receiver_before_arguments() {
     assert_eq!(value("let Number='xy'; Number['at'](-1)").to_string(), "y");
     for source in [
         "function f(Number){return Number.isFinite(1)}",
-        "isFinite(1); let isFinite=0",
-        "function f(){return parseInt('1')} let parseInt=1",
         "let k='slice'; 's'[k](0)",
         "'s'.unknown()",
     ] {

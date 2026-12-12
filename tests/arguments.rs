@@ -224,9 +224,6 @@ fn arguments_on_the_vm() {
 #[test]
 fn rejects_unavailable_aliases() {
     for source in [
-        "function f(x){return ()=>arguments[0]}",
-        "function f(x){let a=arguments;return ()=>a[0]}",
-        "function f(x){return function(){return x}}",
         "function f(x){function g(){return x} arguments[0]=g}",
         "function f(x){return f.arguments}",
     ] {

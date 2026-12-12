@@ -10,9 +10,9 @@
 //! their defining registers. Reads and writes in a potentially uninitialized
 //! scope check the binding at runtime, including calls through a lexical name.
 //! Simple ordinary calls support mapped (sloppy) and cloned (strict) arguments.
-//! Arrows inherit the surrounding binding. Inline callbacks can run while their
-//! lexical parent is live. Escaping closures, mutable function
-//! bindings, direct arguments.callee access and this are unsupported.
+//! Arrows inherit the surrounding binding. Escaping function expressions
+//! retain lexical frames. Per-iteration lexical environments, direct
+//! arguments.callee access and this are unsupported.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -681,10 +681,10 @@ impl<'a> Compiler<'a> {
                 offset,
                 feature: "this",
             }),
-            ExprKind::Function(_) | ExprKind::Arrow { .. } => Err(Error::Unsupported {
-                offset,
-                feature: "function value",
-            }),
+            ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
+                let index = self.direct_function(p, *id, None, next)?;
+                self.function_value(index)
+            }
             _ => Err(Error::Unsupported {
                 offset,
                 feature: "non-scalar expression",

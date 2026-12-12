@@ -18,7 +18,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 pub(crate) enum Callee<B> {
     Host(B),
     Function(usize),
-    Parameter(i32),
+    Register(i32),
 }
 
 /// Ranges are half-open bytecode offsets in a single block. An inner
@@ -309,7 +309,7 @@ pub(crate) fn execute_script<B: Copy>(
                             Err(error) => return Err(error),
                         }
                     }
-                    Callee::Function(_) | Callee::Parameter(_) => {
+                    Callee::Function(_) | Callee::Register(_) => {
                         active.dst = dst;
                         active.call_site = offset;
                         let (index, parent) = match target {
@@ -324,7 +324,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     .ok_or_else(|| unsupported.clone())?;
                                 (index, parent)
                             }
-                            Callee::Parameter(reg) => {
+                            Callee::Register(reg) => {
                                 let value = active.frame().0.read(reg)?;
                                 let Some(info) =
                                     value.object().ok().and_then(|obj| obj.callback_info())
