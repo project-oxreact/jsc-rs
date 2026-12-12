@@ -50,6 +50,10 @@ let source=[1];
 print(source.map((source.push(2),x=>x*3)).join(','));
 let replace=[3];
 print(replace.map((replace.map=2,x=>x+4)).join(','));
+let custom=[6]; custom.map=function(x){return this[0]+x};
+print(custom.map(4));
+try { custom.map=42; custom.map(n=>n) } catch(e) {print(e.name)}
+try { Array.prototype.filter=0; [].filter(()=>true) } catch(e) {print(e.name)}
 "#;
 
 #[test]
@@ -88,7 +92,10 @@ fn callback_iteration() {
             "11 12 21",
             "2,10,6",
             "3,6",
-            "7"
+            "7",
+            "10",
+            "TypeError",
+            "TypeError"
         ]
     );
 }
@@ -124,21 +131,4 @@ fn native_array_iteration() {
         outputs.push(output.stdout);
     }
     assert_eq!(outputs[0], outputs[1]);
-}
-
-#[test]
-fn a_shadowed_intrinsic_cannot_run_the_builtin() {
-    for source in [
-        "let a=[1]; a.map=42; a.map(n=>n)",
-        "Array.prototype.filter=0; [].filter(()=>true)",
-    ] {
-        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-        assert!(matches!(
-            code.execute_value(100),
-            Err(Error::Unsupported {
-                opcode: "op_call",
-                ..
-            })
-        ));
-    }
 }

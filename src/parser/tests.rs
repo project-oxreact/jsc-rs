@@ -1420,7 +1420,7 @@ fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
     for src in [
         "class C {}",
         "(class { #x; m(){return this.#x} })",
-        "({m(){}})",
+        "({set m(x){}})",
         "({ ...x })",
         "print(...xs)",
     ] {

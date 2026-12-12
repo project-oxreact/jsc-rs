@@ -25,6 +25,19 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                 events.push((expr.span.start.offset, None, false))
             }
             ExprKind::This => events.push((expr.span.start.offset, None, true)),
+            ExprKind::ObjectLiteral(properties) => {
+                for property in properties {
+                    if let parser::ObjectProperty::Method { key, function, .. } = property {
+                        // The key still belongs to the enclosing function.
+                        // Parameter defaults and the body belong to the method.
+                        let start = match key {
+                            parser::ObjectKey::Computed(id) => p.expr(*id).span.end.offset,
+                            _ => p.function(*function).span.start.offset,
+                        };
+                        events.push((start, Some(*function), false));
+                    }
+                }
+            }
             ExprKind::Function(id) => {
                 events.push((p.function(*id).span.start.offset, Some(*id), false))
             }

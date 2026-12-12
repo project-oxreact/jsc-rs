@@ -51,7 +51,7 @@
 //! non-enumerable-length rules.
 
 use super::*;
-use crate::interpreter::{Error, HOST_STRING_LIMIT, RuntimeValue as R, Word};
+use crate::interpreter::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word};
 use crate::property::PropertyKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +70,6 @@ impl ObjectPrototypeMethod {
             _ => return None,
         })
     }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::HasOwnProperty => "hasOwnProperty",
-            Self::IsPrototypeOf => "isPrototypeOf",
-            Self::PropertyIsEnumerable => "propertyIsEnumerable",
-        }
-    }
 }
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
@@ -92,21 +84,6 @@ impl Runtime<'_> {
         let receiver = args.first().unwrap_or(&UNDEFINED);
         if is_nullish(receiver) {
             return Err(self.nullish_receiver(receiver, site));
-        }
-
-        let start = self.method_start(receiver, site)?;
-        if let Some(value) = self.shadowed_method(start, method.name(), receiver, site)? {
-            if self
-                .realm
-                .space
-                .is_callable(value)
-                .map_err(|error| self.fail(error, site))?
-            {
-                // A script-defined callable would need the general callback path.
-                return Err(unsupported(site));
-            }
-            let value = self.realm.load(value).map_err(|_| Error::Heap)?;
-            return Err(self.not_callable(site, Some(&value)));
         }
 
         match method {
@@ -130,22 +107,30 @@ impl Runtime<'_> {
         }
     }
 
-    /// Walk the real prototype chain. `Some` is a script-defined shadow of the
-    /// method name; `None` means the intrinsic on Object.prototype was reached.
-    fn shadowed_method(
+    /// Check for a concrete property before dispatching a virtual intrinsic.
+    /// Stop at the intrinsic's prototype. If it is unreachable, use
+    /// ordinary lookup so a missing method fails after argument evaluation.
+    pub(crate) fn has_method(
         &self,
-        start: Value,
-        name: &str,
         receiver: &R,
+        key: &R,
+        home: Option<PrototypeKind>,
         site: Site<'_>,
-    ) -> Result<Option<Value>, Error> {
-        let realm = self.realm;
-        let space = &realm.space;
-        let object_prototype = realm.prototypes()?.object;
-        let key = PropertyKey::from(name);
-        let receiver_id = match receiver {
-            R::Object(object) => object.0.id,
-            _ => start,
+    ) -> Result<bool, Error> {
+        if is_nullish(receiver) {
+            return Ok(false);
+        }
+        let start = self.method_start(receiver, site)?;
+        let space = &self.realm.space;
+        let key = key.key()?;
+        let root = match home {
+            Some(PrototypeKind::Object) => self.realm.prototypes()?.object,
+            Some(PrototypeKind::Array) if receiver.is_array() => self.realm.prototypes()?.array,
+            _ => {
+                return space
+                    .has_property(start, &key)
+                    .map_err(|error| self.fail(error, site));
+            }
         };
         let mut cursor = Some(start);
         while let Some(step) = cursor {
@@ -154,19 +139,16 @@ impl Runtime<'_> {
                 .map_err(|error| self.fail(error, site))?
                 .is_some()
             {
-                return space
-                    .get(step, &key, receiver_id)
-                    .map(Some)
-                    .map_err(|error| self.fail(error, site));
+                return Ok(true);
             }
-            if step == object_prototype {
-                return Ok(None);
+            if step == root {
+                return Ok(false);
             }
             cursor = space
                 .get_prototype_of(step)
                 .map_err(|error| self.fail(error, site))?;
         }
-        Err(self.not_callable(site, None))
+        Ok(true)
     }
 
     fn has_own_property(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {
@@ -241,7 +223,7 @@ impl Runtime<'_> {
         )
     }
 
-    fn not_callable(&self, site: Site<'_>, value: Option<&R>) -> Error {
+    pub(crate) fn not_callable(&self, site: Site<'_>, value: &R) -> Error {
         let callee = callee_text(site);
         let call = String::from_utf16_lossy(site.text);
         self.throw_type_error(
@@ -276,16 +258,15 @@ fn unsupported(site: Site<'_>) -> Error {
     }
 }
 
-fn value_text(value: Option<&R>) -> String {
+fn value_text(value: &R) -> String {
     match value {
-        None => "undefined".to_owned(),
-        Some(R::String(units)) => format!("\"{}\"", String::from_utf16_lossy(units)),
-        Some(R::Rope(rope)) => match rope.flatten(HOST_STRING_LIMIT) {
+        R::String(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
+        R::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
             Ok(units) => format!("\"{}\"", String::from_utf16_lossy(&units)),
             Err(_) => "an instance of String".to_owned(),
         },
-        Some(R::Object(_)) | Some(R::RegExp { .. }) => "an instance of Object".to_owned(),
-        Some(value @ R::Scalar(_)) | Some(value @ R::BigInt(_)) => value.to_string(),
+        R::Object(_) | R::RegExp { .. } => "an instance of Object".to_owned(),
+        R::Scalar(_) | R::BigInt(_) => value.to_string(),
     }
 }
 

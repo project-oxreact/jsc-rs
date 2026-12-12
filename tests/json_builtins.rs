@@ -335,6 +335,8 @@ fn unsupported_forms_are_rejected_not_faked() {
         // The JSON builtins cannot yet invoke script functions.
         "function r(k, v) { return v } JSON.parse('1', r)",
         "JSON.parse('1', function (k, v) { return v })",
+        "JSON.stringify({toJSON(){return 1}})",
+        "JSON.stringify([{__proto__:{toJSON(){return 1}}}])",
         "JSON.stringify({}, function (k, v) { return v })",
         // `JSON` is not a value, and only these two functions exist.
         "typeof JSON.parse === 'function'; var j = JSON; 1",
@@ -426,10 +428,8 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     ("json-stringify-integer.js", None),
     ("json-parse-recursive-error-check-in-debug.js", None),
     ("json-parse-syntax.js", None),
-    (
-        "json-stringify-stack-overflow.js",
-        Some("Unsupported object property"),
-    ),
+    // The million-object chain exhausts the shell budget before serialization.
+    ("json-stringify-stack-overflow.js", Some("BudgetExceeded")),
     ("self-reference-json-stringify-overflow.js", None),
     // Proxy, `new String`, function values.
     (
@@ -444,7 +444,7 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     // Arrow functions as replacers and `toJSON`.
     (
         "json-stringify-empty-array-property.js",
-        Some("Unsupported object property"),
+        Some("Unsupported call target"),
     ),
     ("json-stringify-surrogate-pairs.js", None),
     // An undeclared variable assigned in a sloppy script.

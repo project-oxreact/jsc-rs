@@ -19,6 +19,11 @@
 //! aliases are copied at the declaration. Captured loop locals retain earlier
 //! iterations under the stack budget. Direct arguments.callee access and
 //! sloppy boxing of primitive receivers are unsupported.
+//! Ordinary object literal methods allocate script functions with the
+//! enclosing lexical environment. Member calls retain the receiver and
+//! selected method across argument evaluation. Known intrinsic names
+//! fall back to host dispatch when no script property shadows them.
+//! Computed method keys support primitive values, excluding symbols.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -47,6 +52,7 @@ mod enumeration;
 mod finally;
 mod json_builtins;
 mod math_builtins;
+mod methods;
 mod object_builtins;
 mod properties;
 mod regex_literal;
@@ -1389,6 +1395,6 @@ mod tests {
         assert!(compile_str("let x = ;").is_err());
         assert!(compile_str("const f=()=>1; f=2").is_err());
         assert!(compile_str("unknown + 1").is_err());
-        assert!(compile_str("({a(){}})").is_err());
+        assert!(compile_str("({get a(){}})").is_err());
     }
 }

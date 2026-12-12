@@ -2,7 +2,7 @@
 //! Property references retain both operands across evaluation of the RHS.
 
 use super::*;
-use crate::parser::{ObjectKey, ObjectProperty, Property};
+use crate::parser::{MethodKind, ObjectKey, ObjectProperty, Property};
 
 impl Compiler<'_> {
     pub(super) fn member(
@@ -58,6 +58,32 @@ impl Compiler<'_> {
         )
     }
 
+    pub(super) fn property_key(&mut self, raw: i32) -> Result<i32> {
+        let dst = self.local()?;
+        self.emit("op_to_property_key", &[Register(dst), Register(raw)])?;
+        Ok(dst)
+    }
+
+    fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
+        match key {
+            ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
+            ObjectKey::Numeric(id) => self.expr(p, *id, depth),
+            ObjectKey::Computed(id) => {
+                if let ExprKind::Member { object, .. } = p.expr(*id).kind
+                    && matches!(&p.expr(object).kind, ExprKind::Identifier(name) if name == "Symbol")
+                    && self.binding("Symbol").is_none()
+                {
+                    return Err(Error::Unsupported {
+                        offset: p.expr(*id).span.start.offset,
+                        feature: "symbol property key",
+                    });
+                }
+                let raw = self.expr(p, *id, depth)?;
+                self.property_key(raw)
+            }
+        }
+    }
+
     pub(super) fn literal(&mut self, p: &Program, e: &parser::Expr, depth: u16) -> Result<i32> {
         let dst = self.local()?;
         let offset = e.span.start.offset;
@@ -86,17 +112,19 @@ impl Compiler<'_> {
             }
             ExprKind::ObjectLiteral(items) => {
                 for item in items {
-                    let (key, id) = match item {
+                    let (key, value) = match item {
                         ObjectProperty::Data { key, value } => {
-                            let reg = match key {
-                                ObjectKey::Named(name) => {
-                                    self.constant(RuntimeValue::String(name.as_slice().into()))?
-                                }
-                                ObjectKey::Numeric(id) | ObjectKey::Computed(id) => {
-                                    self.expr(p, *id, depth)?
-                                }
-                            };
-                            (reg, *value)
+                            let key = self.literal_key(p, key, depth)?;
+                            (key, self.expr(p, *value, depth)?)
+                        }
+                        ObjectProperty::Method {
+                            key,
+                            kind: MethodKind::Ordinary,
+                            function,
+                        } => {
+                            let key = self.literal_key(p, key, depth)?;
+                            let index = self.direct_function(p, *function, None, depth)?;
+                            (key, self.function_value(index, false)?)
                         }
                         ObjectProperty::Prototype(id) => {
                             let value = self.expr(p, *id, depth)?;
@@ -108,16 +136,18 @@ impl Compiler<'_> {
                             let ExprKind::Identifier(name) = &p.expr(*id).kind else {
                                 unreachable!()
                             };
-                            (self.constant(RuntimeValue::text(name))?, *id)
+                            (
+                                self.constant(RuntimeValue::text(name))?,
+                                self.expr(p, *id, depth)?,
+                            )
                         }
-                        _ => {
+                        ObjectProperty::Method { .. } | ObjectProperty::Spread(_) => {
                             return Err(Error::Unsupported {
                                 offset,
                                 feature: "object property",
                             });
                         }
                     };
-                    let value = self.expr(p, id, depth)?;
                     self.set_member((dst, key), value, true)?;
                 }
             }

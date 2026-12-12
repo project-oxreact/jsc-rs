@@ -384,6 +384,7 @@ impl super::Runtime<'_> {
         // The containers being written, to refuse a cycle.
         let mut active: HashSet<Value> = HashSet::new();
         let mut steps = 0_usize;
+        let to_json = PropertyKey::from("toJSON");
         let mut pending = Some(self.json_root(value)?);
         // The value that the loop below starts or resumes at.
         loop {
@@ -406,6 +407,20 @@ impl super::Runtime<'_> {
                     Node::Number(number) => writer.number(number),
                     Node::String(text) => writer.string(&text),
                     Node::Object { id, array } => {
+                        // JSON serialization cannot re-enter script. Reject
+                        // a callable hook instead of serializing past it.
+                        if !realm.callbacks.borrow().is_empty() {
+                            let hook = realm
+                                .space
+                                .get(id, &to_json, id)
+                                .map_err(|e| self.fail(e, site))?;
+                            if realm.callbacks.borrow().contains_key(&hook) {
+                                return Err(Error::Unsupported {
+                                    offset: site.offset,
+                                    opcode: "op_call",
+                                });
+                            }
+                        }
                         if frames.len() >= MAX_DEPTH {
                             return Err(Error::StackOverflow);
                         }

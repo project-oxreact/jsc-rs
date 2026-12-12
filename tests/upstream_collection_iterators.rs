@@ -47,29 +47,35 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // `Symbol.iterator`.
     (
         "array-from-set-iterator-fast-path.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "map-iterator-fully-packed-table.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "map-iterator-result-should-have-expected-shape.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
-    ("map-iterators-next-2.js", Fails("Unsupported call target")),
-    ("set-iterators-next-2.js", Fails("Unsupported call target")),
+    (
+        "map-iterators-next-2.js",
+        Fails("Invalid or unsupported binding Symbol"),
+    ),
+    (
+        "set-iterators-next-2.js",
+        Fails("Invalid or unsupported binding Symbol"),
+    ),
     (
         "map-set-iterator-speculated-types.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "modify-set-during-iteration.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "set-iterator-result-should-have-expected-shape.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     ("map-set-iterator-next-intrinsic.js", PassesWithBudget),
     ("map-iterator-creation-fail.js", Passes),
@@ -77,24 +83,21 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Array iterators (`[].entries()`), which are not provided.
     ("map-iterators-next.js", Passes),
     ("set-iterators-next.js", Passes),
-    // Function values passed as callbacks.
+    // A computed Symbol.iterator call and callback helpers.
     (
         "modify-map-during-iteration.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "map-set-iterator-next-deferred-commit.js",
         Fails("Unsupported call target"),
     ),
     // The set methods `intersection` and friends.
-    (
-        "set-iteration-reference.js",
-        Fails("Unsupported call target"),
-    ),
-    // An accessor property in an object literal.
+    ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
+    // A user-defined subclass.
     (
         "array-from-set-length.js",
-        Fails("Unsupported object property"),
+        Fails("Unsupported class declaration"),
     ),
     // Generator functions.
     (

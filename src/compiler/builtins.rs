@@ -5,7 +5,7 @@
 // method bodies live in interpreter/object/array.rs with their notices. See
 // WEBKIT-LICENSES and the repository's COPYING.LIB.
 
-//! Direct calls only. Resolve names and literal keys at compile time. The
+//! Resolve intrinsic candidates for names and literal keys at compile time. The
 //! hidden-receiver dispatch sends `this` as the first host argument. Names
 //! shared by Array and String first branch on `is_array()` so the same call
 //! site handles both heap arrays and primitive strings; other receivers fail
@@ -80,8 +80,10 @@ pub(super) enum Host {
     StringMethod(StringMethod),
     IsArray,
     ArrayIteration(Iteration),
-    CheckArrayMethod(Iteration),
-    CheckFunctionMethod(&'static str),
+    HasMethod(Option<PrototypeKind>),
+    CheckMethod,
+    CheckFunctionMethod,
+    Forward(bool),
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
@@ -106,10 +108,28 @@ pub(super) enum Host {
 }
 
 impl Host {
+    // A virtual builtin wins over a property farther up the chain, but
+    // a concrete property on the builtin's own prototype replaces it.
+    pub(super) fn method_home(self) -> Option<PrototypeKind> {
+        use StringMethod::*;
+        match self {
+            Self::ObjectPrototype(_) | Self::StringMethod(ToString | ValueOf) => {
+                Some(PrototypeKind::Object)
+            }
+            Self::ArrayMethod(_)
+            | Self::ArrayIteration(_)
+            | Self::StringMethod(At | Slice | Concat | IndexOf | LastIndexOf | Includes) => {
+                Some(PrototypeKind::Array)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the compiler passes the evaluated receiver as a hidden first argument.
     pub(super) fn takes_receiver(self) -> bool {
         match self {
-            Self::StringMethod(_)
+            Self::Forward(_)
+            | Self::StringMethod(_)
             | Self::ArrayIteration(_)
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
@@ -315,6 +335,13 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
+        Self::receiver_method(key)
+    }
+
+    fn receiver_method(key: &str) -> Option<Host> {
+        if matches!(key, "call" | "apply") {
+            return Some(Host::Forward(key == "apply"));
+        }
         // Date methods are chosen by name alone. toString and valueOf stay with
         // StringMethod, which checks for a Date receiver when the call runs.
         if let Some(date) = Date::method(key) {
@@ -398,6 +425,27 @@ impl Compiler<'_> {
             "split" => StringMethod::Split,
             _ => return None,
         }))
+    }
+}
+
+fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
+    if matches!(receiver, RuntimeValue::Object(o) if o.is_callback() || o.is_typed() ||
+        o.collection_kind().is_some() || o.date_value().is_some() || o.is_regexp())
+    {
+        return true;
+    }
+    let Some(key) = key.as_utf16().filter(|units| units.len() <= 32) else {
+        return false;
+    };
+    match Compiler::receiver_method(&String::from_utf16_lossy(key)) {
+        Some(
+            Host::ObjectPrototype(_)
+            | Host::StringMethod(StringMethod::ValueOf | StringMethod::ToString),
+        ) => true,
+        Some(Host::ArrayMethod(_) | Host::ArrayIteration(_)) => receiver.is_array(),
+        Some(Host::StringMethod(_)) => receiver.is_array() || receiver.is_string_like(),
+        Some(Host::NumberMethod(_)) => receiver.as_scalar().is_some_and(Word::is_number),
+        _ => false,
     }
 }
 
@@ -575,41 +623,38 @@ impl Builtin {
         zone: &mut date::Zone,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
-        if let Host::CheckFunctionMethod(name) = self.host {
-            let site = Site {
-                offset: self.offset,
-                text: source.get(self.call.0..self.call.1).unwrap_or_default(),
-            };
-            if let RuntimeValue::Object(obj) = first {
-                if obj.has(name.into())? {
-                    return Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "op_call",
-                    });
-                }
-                if obj.is_callback() {
-                    return Ok(Word::UNDEFINED.into());
-                }
+        let site = Site {
+            offset: self.offset,
+            text: source.get(self.call.0..self.call.1).unwrap_or_default(),
+        };
+        if let Host::CheckFunctionMethod = self.host {
+            if matches!(first, RuntimeValue::Object(obj) if obj.is_callback()) {
+                return Ok(Word::UNDEFINED.into());
             }
             return Err(number_receiver_error(first, &runtime, site));
         }
-        if let Host::CheckArrayMethod(method) = self.host {
-            if let RuntimeValue::Object(o) = first
-                && o.is_array()?
-                && o.has(method.name().into())?
+        if let Host::HasMethod(home) = self.host {
+            let present = runtime.has_method(argument(args, 1), first, home, site)?;
+            return Ok(Word::from_bool(present).into());
+        }
+        if let Host::CheckMethod = self.host {
+            if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
+                return Ok(Word::UNDEFINED.into());
+            }
+            // Computed names may select a native method for which the VM
+            // has no script function object. Never call undefined in its place.
+            if first.as_scalar().is_some_and(Word::is_undefined)
+                && let [_, receiver, key] = args
+                && missing_intrinsic(receiver, key)
             {
                 return Err(Error::Unsupported {
                     offset: self.offset,
                     opcode: "op_call",
                 });
             }
-            return Ok(Word::UNDEFINED.into());
+            return Err(runtime.not_callable(site, first));
         }
         if let Host::ArrayIteration(method) = self.host {
-            let site = Site {
-                offset: self.offset,
-                text: source.get(self.call.0..self.call.1).unwrap_or_default(),
-            };
             if !first.is_array() {
                 if matches!(first,RuntimeValue::Object(o) if o.is_typed() || o.collection_kind().is_some())
                 {
@@ -639,10 +684,6 @@ impl Builtin {
         {
             let count = to_integer_or_infinity(argument(args, 1).try_to_number()?);
             if count < 0.0 || !count.is_finite() {
-                let site = Site {
-                    offset: self.offset,
-                    text: source.get(self.call.0..self.call.1).unwrap_or_default(),
-                };
                 return Err(runtime.throw_range_error(
                     "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity", site));
             }
@@ -692,10 +733,6 @@ impl Builtin {
             args
         };
         let first = argument(args, 0);
-        let site = Site {
-            offset: self.offset,
-            text: source.get(self.call.0..self.call.1).unwrap_or_default(),
-        };
         if converts_to_long_text(self.host, args) {
             return Err(Error::StringLimit);
         }
@@ -856,9 +893,11 @@ impl Builtin {
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
-            Host::ArrayIteration(_) | Host::CheckArrayMethod(_) | Host::CheckFunctionMethod(_) => {
-                unreachable!()
-            }
+            Host::ArrayIteration(_)
+            | Host::HasMethod(_)
+            | Host::CheckMethod
+            | Host::Forward(_)
+            | Host::CheckFunctionMethod => unreachable!(),
             Host::FlatMapAppend => {
                 first.array_flat_map_append(argument(args, 1))?;
                 Word::UNDEFINED

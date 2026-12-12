@@ -145,7 +145,6 @@ impl Compiler<'_> {
             feature: "call target",
         };
         let mut inputs = Vec::new();
-        let mut skip_arguments = None;
         let callee = match &p.expr(callee).kind {
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 Callee::Function(self.direct_function(p, *id, None, next)?)
@@ -176,38 +175,12 @@ impl Compiler<'_> {
                 },
                 _ => return Err(unsupported()),
             },
-            ExprKind::Member { object, property } => {
-                if let Some(apply) = Self::forwarding_method(p, property) {
-                    return self.forward_call(p, *object, arguments, call, next, apply);
+            ExprKind::Member { object, property } => match self.method(p, *object, property) {
+                Some(host) if !host.takes_receiver() => Callee::Host(host),
+                host => {
+                    return self.member_call(p, (*object, property), host, arguments, call, next);
                 }
-                let host = self.method(p, *object, property).ok_or_else(unsupported)?;
-                if host.takes_receiver() {
-                    // The host ABI omits `this`. Pass the evaluated receiver
-                    // as a hidden first argument, before any argument effects.
-                    let receiver = self.expr(p, *object, next)?;
-                    if let Host::ArrayIteration(method) = host {
-                        // Capture any property shadow before argument effects.
-                        self.emit_call(
-                            Callee::Host(Host::CheckArrayMethod(method)),
-                            &[receiver],
-                            call,
-                            false,
-                        )?;
-                    }
-                    inputs.push(receiver);
-                    if !arguments.is_empty() {
-                        // Nullish member access fails before evaluating arguments.
-                        let failure = self.out.new_label();
-                        self.out.branch(
-                            opcode("op_jundefined_or_null"),
-                            &[Register(receiver)],
-                            failure,
-                        )?;
-                        skip_arguments = Some(failure);
-                    }
-                }
-                Callee::Host(host)
-            }
+            },
             ExprKind::Call { .. } | ExprKind::Conditional { .. } => {
                 Callee::Register(self.expr(p, callee, next)?)
             }
@@ -215,12 +188,6 @@ impl Compiler<'_> {
         };
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
-        }
-        if let Some(label) = skip_arguments {
-            self.out.bind(label)?;
-        }
-        if let Callee::Host(Host::ArrayIteration(method)) = callee {
-            return self.array_iteration(method, &inputs, call);
         }
         if let Callee::Host(Host::ArrayFrom) = callee
             && inputs.len() >= 2
@@ -286,52 +253,20 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn forwarding_method(p: &Program, property: &parser::Property) -> Option<bool> {
-        let key;
-        let name = match property {
-            parser::Property::Named(name) => name.as_str(),
-            parser::Property::Computed(id) => {
-                let ExprKind::String(units) = &p.expr(*id).kind else {
-                    return None;
-                };
-                key = String::from_utf16(units).ok()?;
-                &key
-            }
-            _ => return None,
-        };
-        match name {
-            "call" => Some(false),
-            "apply" => Some(true),
-            _ => None,
-        }
-    }
-
-    // Snapshot the target before evaluating even the receiver argument.
-    // Borrowing a method through a builtin prototype needs a separate path.
-    fn forward_call(
+    // Member lookup has already ruled out an own or inherited override.
+    pub(super) fn forward_call(
         &mut self,
-        p: &Program,
-        object: ExprId,
-        arguments: &[ExprId],
+        target: i32,
+        inputs: &[i32],
         call: (usize, usize),
-        depth: u16,
         apply: bool,
     ) -> Result<i32> {
-        let target = self.expr(p, object, depth)?;
         self.emit_call(
-            Callee::Host(Host::CheckFunctionMethod(if apply {
-                "apply"
-            } else {
-                "call"
-            })),
+            Callee::Host(Host::CheckFunctionMethod),
             &[target],
             call,
             false,
         )?;
-        let mut inputs = Vec::with_capacity(arguments.len());
-        for &id in arguments {
-            inputs.push(self.expr(p, id, depth)?);
-        }
         let receiver = inputs.first().copied();
         if !apply {
             return self.emit_call_with_receiver(
@@ -401,20 +336,27 @@ impl Compiler<'_> {
         construct: bool,
         receiver: Option<i32>,
     ) -> Result<i32> {
+        // The interpreter copies arguments out of the caller before the
+        // call. A last argument already at the end of the register file can
+        // serve as the start of the reversed argument window directly.
+        let mut sources = inputs.iter().rev();
+        if inputs.last() == Some(&-self.locals) {
+            sources.next();
+        }
+        for &src in sources {
+            let arg = self.local()?;
+            self.mov(arg, src)?;
+        }
+        let this = self.local()?;
+        if let Some(source) = receiver {
+            self.mov(this, source)?;
+        }
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
         let target = match callee {
             Callee::Register(reg) => reg,
             _ => self.local()?,
         };
-        for src in inputs.iter().rev() {
-            let arg = self.local()?;
-            self.mov(arg, *src)?;
-        }
-        let this = self.local()?;
-        if let Some(source) = receiver {
-            self.mov(this, source)?;
-        }
         let argc = inputs.len() as u32 + 1;
         let site = self.out.emit(
             opcode("op_call"),

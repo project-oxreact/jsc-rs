@@ -139,7 +139,6 @@ fn reject_unsupported_calls_and_redeclarations() {
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
-        "function f(Math){return Math.sqrt(1)}",
     ] {
         assert!(
             matches!(
@@ -387,6 +386,7 @@ fn retain_function_expressions_and_respect_lexical_shadowing() {
         ("const f=(function(){return f()})()", "ReferenceError"),
         ("isFinite(1); let isFinite=0", "ReferenceError"),
         ("let Number=42; (()=>Number(1))()", "TypeError"),
+        ("let Math=0; (()=>Math.abs(-1))()", "TypeError"),
         ("let parseInt=1; (()=>parseInt('1'))()", "TypeError"),
     ] {
         let test = format!("try {{ {source} }} catch(e) {{ e.name === '{name}' }}");
@@ -397,7 +397,6 @@ fn retain_function_expressions_and_respect_lexical_shadowing() {
 #[test]
 fn reject_unsupported_function_values() {
     for source in [
-        "let Math=0; (()=>Math.abs(-1))()",
         "const f=()=>1; f=2",
         "(function f(){'use strict';f=42})()",
         "const f=function inner(){};inner()",
