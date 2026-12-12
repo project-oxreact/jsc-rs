@@ -17,7 +17,7 @@ pub extern "C" fn JSValueIsArray(ctx: JSContextRef, value: JSValueRef) -> bool {
 }
 
 /// Return the same object, or a fresh wrapper for a non-nullish primitive.
-/// Null and undefined fail. Returned handles belong to this context.
+/// Null and undefined fail. Returned handles belong to this context group.
 ///
 /// # Safety
 /// A non-null exception slot must be aligned and exclusively writable for
@@ -39,14 +39,14 @@ pub unsafe extern "C" fn JSValueToObject(
 
 /// Return the direct prototype handle, including a JS null value for the
 /// end of the chain. Invalid tokens and unsupported objects return C null.
-/// The context owns the result. Input tokens are never dereferenced.
+/// The context group owns the result. Input tokens are never dereferenced.
 // SAFETY: This is the unique JSObjectRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSObjectGetPrototype(ctx: JSContextRef, object: JSObjectRef) -> JSValueRef {
     value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| ctx.prototype(object.addr())))
 }
 
-/// Link ordinary objects and arrays in this context. A primitive or C null
+/// Link ordinary objects and arrays in this context group. A primitive or C null
 /// clears the prototype. Invalid handles, cycles, unsupported objects and
 /// over-budget links leave the receiver unchanged. No token is dereferenced.
 // SAFETY: This is the unique JSObjectRef.h export with this name and signature.

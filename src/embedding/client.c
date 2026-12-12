@@ -107,6 +107,7 @@ void compare_objects(void);
 void compare_mutation(void);
 void compare_names(void);
 void compare_prototypes(void);
+void compare_groups(void);
 
 int main(void)
 {
@@ -170,6 +171,7 @@ int main(void)
     compare_mutation();
     compare_names();
     compare_prototypes();
+    compare_groups();
     check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));

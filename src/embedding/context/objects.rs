@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The interpreter realm and its roots stay on the evaluating thread. Edges
-//! in the published graph are context tokens, so even cycles drop iteratively.
+//! in the published graph are group tokens, so even cycles drop iteratively.
 
 use super::{
     Entry, Failure, OpaqueJSContext, RuntimeValue, Value, ValueBits, Values, fresh_id,
@@ -28,6 +28,7 @@ const MAX_UNITS: usize = 1 << 20;
 #[derive(Clone, Debug, Default)]
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
+    intrinsic: bool,
     frozen: bool,
     legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
@@ -566,6 +567,43 @@ mod tests {
         let independent = ctx.store_result(result("({x:1})")).unwrap();
         assert_eq!(ctx.get_property(independent, &units("s")), Ok(text));
         OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn sibling_relink_preserves_explicit_edges_to_the_original_prototype() {
+        let id = OpaqueJSContext::create().unwrap();
+        let group = OpaqueJSContext::group(id).unwrap();
+        let sibling = OpaqueJSContext::create_in_group(group).unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let child = ctx.make_object(None).unwrap();
+        let root = ctx.prototype(child).unwrap();
+        ctx.set_property(child, &units("p"), root, 0).unwrap();
+        drop(ctx);
+        OpaqueJSContext::release(id);
+
+        let other = OpaqueJSContext::lookup(sibling).unwrap();
+        let second = other.make_object(None).unwrap();
+        let other_root = other.prototype(second).unwrap();
+        assert_ne!(root, other_root);
+        assert_eq!(
+            other.set_prototype(root, other_root),
+            Err(Failure::Unsupported)
+        );
+        other.set_prototype(child, other_root).unwrap();
+        let text = other
+            .allocate(Value::String(vec![0; MAX_UNITS - 1].into()))
+            .unwrap();
+        // The explicit "p" edge still charges both objects to this graph.
+        assert_eq!(
+            other.set_property(root, &units("s"), text, 0),
+            Err(Failure::Execution)
+        );
+        assert!(other.delete_property(child, &units("p")).unwrap());
+        other.set_property(root, &units("s"), text, 0).unwrap();
+        other.set_prototype(child, root).unwrap();
+        other.set_property(child, &units("x"), 0, 0).unwrap();
+        assert_eq!(other.get_property(child, &units("s")), Ok(text));
+        OpaqueJSContext::release(sibling);
     }
 
     #[test]

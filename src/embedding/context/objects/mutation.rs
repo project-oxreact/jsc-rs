@@ -50,7 +50,7 @@ pub(super) fn data(entry: Option<&Entry>) -> Option<(bool, &Properties)> {
     }
 }
 
-// The context's values lock serializes all edits. Readers that have already
+// The group's values lock serializes all edits. Readers that have already
 // decoded a handle may briefly retain an older version of the same object.
 pub(super) fn edit(values: &mut Values, id: usize) -> Option<&mut Properties> {
     let Value::Object(object) = &mut values.get_mut(&id)?.value else {

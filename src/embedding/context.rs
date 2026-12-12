@@ -6,11 +6,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod group;
 mod objects;
+pub use group::OpaqueJSContextGroup;
 pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
-// recycle an ID, even after the owning context has been released.
+// recycle an ID, even after the owning group has been released.
 pub(super) fn fresh_id() -> Option<usize> {
     static NEXT: AtomicUsize = AtomicUsize::new(1 << 48);
     NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
@@ -20,6 +22,7 @@ pub(super) fn fresh_id() -> Option<usize> {
 }
 
 struct Retained {
+    group: group::Membership,
     context: Arc<OpaqueJSContext>,
     references: usize,
 }
@@ -47,15 +50,20 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 /// Private storage for an opaque C context. The public token is an ID,
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
-    values: Mutex<Values>,
+    values: Arc<Mutex<Values>>,
     failures: [usize; 4],
     prototypes: objects::Prototypes,
 }
 
 impl OpaqueJSContext {
     pub(super) fn create() -> Option<usize> {
+        Self::create_in_group(0)
+    }
+
+    pub(super) fn create_in_group(group: usize) -> Option<usize> {
         let id = fresh_id()?;
-        let mut values = HashMap::new();
+        let (group, storage) = OpaqueJSContextGroup::join(group)?;
+        let mut values = storage.lock().ok()?;
         let mut failures = [0; 4];
         for failure in [
             Failure::Syntax,
@@ -68,24 +76,31 @@ impl OpaqueJSContext {
             values.insert(
                 token,
                 Entry {
-                    value: Value::Exception(failure),
+                    value: Value::Exception(token),
                     protections: 0,
                 },
             );
         }
+        let prototypes = objects::Prototypes::create(&mut values)?;
+        drop(values);
         let context = Arc::new(Self {
-            prototypes: objects::Prototypes::create(&mut values)?,
-            values: Mutex::new(values),
+            prototypes,
+            values: storage,
             failures,
         });
         CONTEXTS.lock().ok()?.insert(
             id,
             Retained {
+                group,
                 context,
                 references: 1,
             },
         );
         Some(id)
+    }
+
+    pub(super) fn group(id: usize) -> Option<usize> {
+        Some(CONTEXTS.lock().ok()?.get(&id)?.group.0)
     }
 
     // An operation takes a temporary strong reference. Never hold the global
@@ -139,7 +154,7 @@ impl OpaqueJSContext {
     }
 
     pub(super) fn immediate(&self, word: ValueBits) -> Option<usize> {
-        // Keep the ADDRESS64 encoding but require that this context actually
+        // Keep the ADDRESS64 encoding but require that this group actually
         // produced the word. A plausible NaN-box pattern is not authentication.
         let mut values = self.values.lock().ok()?;
         register_immediate(&mut values, word).ok()

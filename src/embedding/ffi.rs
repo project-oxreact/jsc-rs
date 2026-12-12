@@ -2,7 +2,7 @@
 // WebKit Source/JavaScriptCore/API/{JSBase,JSContextRef,JSValueRef,APICast}.
 // See NOTICE in this directory for the full paths and original licenses.
 
-pub use super::context::OpaqueJSContext;
+pub use super::context::{OpaqueJSContext, OpaqueJSContextGroup};
 use super::{Completion, Failure, INSTRUCTION_BUDGET, JSType, Value, check_syntax, evaluate};
 use crate::api_string::JSStringRef;
 use std::ffi::{c_int, c_void};
@@ -15,6 +15,7 @@ pub use names::*;
 pub use objects::*;
 pub use values::*;
 
+pub type JSContextGroupRef = *const OpaqueJSContextGroup;
 pub type JSGlobalContextRef = *mut OpaqueJSContext;
 pub type JSContextRef = *const OpaqueJSContext;
 pub type JSValueRef = *const c_void;
@@ -47,6 +48,50 @@ unsafe fn finish<T>(
     }
 }
 
+/// Create an empty context group with one owned reference.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGroupCreate() -> JSContextGroupRef {
+    ptr::without_provenance(OpaqueJSContextGroup::create().unwrap_or(0))
+}
+
+/// Acquire an owned reference to a live group, including a borrowed one
+/// from JSContextGetGroup. Unknown tokens return null without dereferencing.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGroupRetain(group: JSContextGroupRef) -> JSContextGroupRef {
+    ptr::without_provenance(OpaqueJSContextGroup::retain(group.addr()).unwrap_or(0))
+}
+
+/// Release one owned group reference. Each context independently keeps
+/// the group alive. A borrowed reference must first be retained.
+/// The group token is never dereferenced.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGroupRelease(group: JSContextGroupRef) {
+    OpaqueJSContextGroup::release(group.addr());
+}
+
+/// Return the context's borrowed group. Keep the context live through the
+/// call and retain the group to use it independently of the context.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGetGroup(ctx: JSContextRef) -> JSContextGroupRef {
+    ptr::without_provenance(OpaqueJSContext::group(ctx.addr()).unwrap_or(0))
+}
+
+/// Return the borrowed global context for a live context token. This subset
+/// only issues global contexts. Unknown tokens return null.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSContextGetGlobalContext(ctx: JSContextRef) -> JSGlobalContextRef {
+    if OpaqueJSContext::lookup(ctx.addr()).is_some() {
+        ctx.cast_mut()
+    } else {
+        ptr::null_mut()
+    }
+}
+
 /// Create a default context with one owned reference. Custom global classes
 /// are unsupported and return null. The class pointer is never dereferenced.
 // SAFETY: This library supplies the sole definition of the JSContextRef.h symbol.
@@ -56,6 +101,21 @@ pub extern "C" fn JSGlobalContextCreate(global_object_class: JSClassRef) -> JSGl
         return ptr::null_mut();
     }
     ptr::without_provenance_mut(OpaqueJSContext::create().unwrap_or(0))
+}
+
+/// Create an owned context in a live group, or in a new private group for
+/// null. Both inputs are opaque tokens. Unsupported classes and unknown
+/// groups return null. The caller keeps a supplied group live for this call.
+// SAFETY: This is the unique JSContextRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSGlobalContextCreateInGroup(
+    group: JSContextGroupRef,
+    global_object_class: JSClassRef,
+) -> JSGlobalContextRef {
+    if !global_object_class.is_null() {
+        return ptr::null_mut();
+    }
+    ptr::without_provenance_mut(OpaqueJSContext::create_in_group(group.addr()).unwrap_or(0))
 }
 
 /// Acquire another reference to the same context.
@@ -72,7 +132,8 @@ pub unsafe extern "C" fn JSGlobalContextRetain(ctx: JSGlobalContextRef) -> JSGlo
 ///
 /// # Safety
 /// A non-null context must represent one owned reference from this library.
-/// All use of the context and its values must end before the final release.
+/// Stop using this context before its final release. Protected values may
+/// still be used through another live context in the same group.
 // SAFETY: This is the unique JSContextRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSGlobalContextRelease(ctx: JSGlobalContextRef) {
@@ -111,7 +172,7 @@ unsafe fn run<T>(
 /// Non-null context and string handles must belong to this library and
 /// remain live through the call. A non-null exception slot must be aligned,
 /// exclusively writable for one JSValueRef and disjoint from all handles.
-/// Treat results as opaque values of this context, never as memory addresses.
+/// Treat results as opaque values of this context group, never as memory addresses.
 // SAFETY: This is the unique JSBase.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSEvaluateScript(

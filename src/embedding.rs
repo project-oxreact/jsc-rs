@@ -42,14 +42,24 @@
 //! implement custom classes, host functions or debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
-//! Each create or retain owns one reference. Keep a reference alive while
-//! using the context or any of its values. Use handles from this library only.
-//! Context and value tokens are never dereferenced. Unknown tokens fail
-//! lookup. A null JSValueRef as input means JavaScript null, as in APICast.h.
-//! The context tracks each distinct immediate word and each allocated cell
-//! until final release. Protect and unprotect count roots for cells, but this
-//! subset has no tracing collector. JSStringRef inputs are borrowed for the
-//! call. JSValueToStringCopy returns a separately owned JSStringRef.
+//! Contexts in one group exchange value handles, including protected values,
+//! mutable graphs and their prototype identities. Each global context has
+//! distinct default prototypes. Sharing values does not share script bindings.
+//! A null group creates a private group, as does JSGlobalContextCreate.
+//! Each create or retain owns one reference. Both JSContextGetGroup and
+//! JSContextGetGlobalContext return borrowed handles. Keep a context live
+//! while using it and synchronize multi-call operations across threads.
+//!
+//! A group lives while explicitly retained or while any member context
+//! lives. The group tracks allocated cells and immediate words until its
+//! final release. Protections are counted group-wide. There is no tracing
+//! collector or deferred run loop. Never exchange cells between groups.
+//! Identical immediate words issued in two groups are indistinguishable.
+//! Use handles from this library only. Group, context and value tokens are
+//! never dereferenced. Unknown tokens fail lookup. A null JSValueRef as
+//! input means JavaScript null, as in APICast.h.
+//! JSStringRef inputs are borrowed for the call. JSValueToStringCopy
+//! returns a separately owned JSStringRef.
 //! JSObjectCopyPropertyNames snapshots enumerable string keys in property
 //! order at each level, starting at the receiver and suppressing duplicates.
 //! Name counts and total key lengths must fit the graph limits. The array
@@ -113,7 +123,8 @@ enum Value {
     String(Arc<[u16]>),
     Symbol(Arc<Option<Box<[u16]>>>),
     Object(Arc<Object>),
-    Exception(Failure),
+    // A sibling context may have a distinct marker for the same failure.
+    Exception(usize),
 }
 
 impl Value {

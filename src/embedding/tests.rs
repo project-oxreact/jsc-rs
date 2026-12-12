@@ -285,6 +285,123 @@ fn roots_are_counted_and_context_release_reclaims_storage() {
     OpaqueJSContext::release(next);
 }
 
+#[test]
+fn group_storage_survives_context_turnover_and_retires_with_the_last_owner() {
+    let id = OpaqueJSContext::create().unwrap();
+    let a = OpaqueJSContext::lookup(id).unwrap();
+    let first = std::ptr::without_provenance(id);
+    let group = JSContextGetGroup(first);
+    assert_eq!(JSContextGetGlobalContext(first).addr(), id);
+    assert_eq!(JSContextGroupRetain(group), group);
+    let text: Arc<[u16]> = source("shared").into();
+    let weak = Arc::downgrade(&text);
+    let cell = a.allocate(Value::String(text)).unwrap();
+    let number = a.immediate(ValueBits::from_i32(1234)).unwrap();
+    let marker = a.exception(Failure::Binding);
+    assert_eq!(a.protect(cell, true), Some(1));
+    drop(a);
+    OpaqueJSContext::release(id);
+    assert!(JSContextGetGroup(first).is_null());
+    assert!(JSContextGetGlobalContext(first).is_null());
+    assert!(weak.upgrade().is_some());
+
+    let second = JSGlobalContextCreateInGroup(group, std::ptr::null_mut());
+    assert_eq!(JSContextGetGroup(second), group);
+    JSContextGroupRelease(group);
+    let b = OpaqueJSContext::lookup(second.addr()).unwrap();
+    assert_eq!(b.protect(cell, false), Some(0));
+    assert_eq!(b.decode(number).unwrap().number(), Ok(1234.0));
+    assert!(
+        !b.decode(marker)
+            .unwrap()
+            .strict_equal(&b.decode(b.exception(Failure::Binding)).unwrap())
+    );
+    assert_eq!(OpaqueJSContext::retain(second.addr()), Some(second.addr()));
+    OpaqueJSContext::release(second.addr());
+    assert_eq!(JSContextGetGroup(second), group);
+    OpaqueJSContext::release(second.addr());
+    // An in-flight operation keeps storage alive but cannot revive either token.
+    assert!(JSContextGroupRetain(group).is_null());
+    assert!(JSGlobalContextCreateInGroup(group, std::ptr::null_mut()).is_null());
+    assert!(b.decode(cell).is_some());
+    drop(b);
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn final_group_release_drops_protected_graphs_without_live_contexts() {
+    let group = JSContextGroupCreate();
+    let id = OpaqueJSContext::create_in_group(group.addr()).unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let graph = ctx.parse_json(&source(r#"{"n":1}"#)).unwrap();
+    ctx.set_property(graph, &source("self"), graph, 0).unwrap();
+    assert_eq!(ctx.protect(graph, true), Some(1));
+    let weak = match ctx.decode(graph).unwrap() {
+        Value::Object(object) => Arc::downgrade(&object),
+        _ => panic!("expected a graph"),
+    };
+    OpaqueJSContext::release(id);
+    drop(ctx);
+    assert!(weak.upgrade().is_some());
+    JSContextGroupRelease(group);
+    assert!(weak.upgrade().is_none());
+    assert!(JSContextGroupRetain(group).is_null());
+}
+
+#[test]
+fn empty_groups_and_invalid_tokens_do_not_create_implicit_memberships() {
+    let group = JSContextGroupCreate();
+    assert!(!group.is_null());
+    assert!(JSContextGroupRetain(std::ptr::null()).is_null());
+    assert!(JSContextGetGroup(group.cast()).is_null());
+    assert!(JSContextGetGlobalContext(group.cast()).is_null());
+    assert!(JSGlobalContextCreateInGroup(group, std::ptr::dangling_mut()).is_null());
+    JSContextGroupRelease(group);
+    assert!(JSContextGroupRetain(group).is_null());
+    let next = JSContextGroupCreate();
+    assert_ne!(group, next);
+    assert!(JSGlobalContextCreateInGroup(group, std::ptr::null_mut()).is_null());
+    JSContextGroupRelease(next);
+}
+
+#[test]
+fn concurrent_members_share_mutations_and_protection_counts() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let group = OpaqueJSContext::group(id).unwrap();
+    let obj = ctx.make_object(None).unwrap();
+    let workers = 8;
+    let gate = std::sync::Barrier::new(workers);
+    std::thread::scope(|scope| {
+        for i in 0..workers {
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                let sibling = OpaqueJSContext::create_in_group(group).unwrap();
+                let member = OpaqueJSContext::lookup(sibling).unwrap();
+                let n = member.immediate(ValueBits::from_i32(i as i32)).unwrap();
+                member
+                    .set_property(obj, &source(&i.to_string()), n, 0)
+                    .unwrap();
+                member.protect(obj, true).unwrap();
+                OpaqueJSContext::release(sibling);
+            });
+        }
+    });
+    for i in 0..workers {
+        let n = ctx.get_property(obj, &source(&i.to_string())).unwrap();
+        assert_eq!(ctx.decode(n).unwrap().number(), Ok(i as f64));
+        assert_eq!(ctx.protect(obj, false), Some(workers - i - 1));
+    }
+    let unrelated = OpaqueJSContext::create().unwrap();
+    let outsider = OpaqueJSContext::lookup(unrelated).unwrap();
+    assert!(outsider.decode(obj).is_none());
+    assert!(outsider.protect(obj, true).is_none());
+    OpaqueJSContext::release(unrelated);
+    OpaqueJSContext::release(id);
+    assert!(OpaqueJSContext::create_in_group(group).is_none());
+}
+
 // Run with WEBKIT_RELEASE set and cargo test embedding::tests::native_client -- --ignored.
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
@@ -353,6 +470,7 @@ fn native_client() {
     let actual = run(&target.join("release"), "jsc_rs");
     const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
+    const GROUP_CASES: usize = 1;
     const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3;
     const NAME_CASES: usize = 10 + 4;
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
@@ -402,10 +520,24 @@ fn native_client() {
             .count(),
         NAME_CASES
     );
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("group "))
+            .count(),
+        GROUP_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
-        SCRIPTS + OBJECT_CASES + WRITE_CASES + NAME_CASES + JSON_CASES + INVALID_JSON + 2 * VALUES
+        SCRIPTS
+            + OBJECT_CASES
+            + GROUP_CASES
+            + WRITE_CASES
+            + NAME_CASES
+            + JSON_CASES
+            + INVALID_JSON
+            + 2 * VALUES
     );
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {

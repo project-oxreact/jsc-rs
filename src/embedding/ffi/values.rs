@@ -37,7 +37,7 @@ pub extern "C" fn JSValueMakeNumber(ctx: JSContextRef, value: f64) -> JSValueRef
     make(ctx, ValueBits::from_number_purified(value))
 }
 
-/// Copy a string's code units into the context. Null means the empty string.
+/// Copy a string's code units into the context group. Null means the empty string.
 ///
 /// # Safety
 /// A non-null string must be a live JSStringRef from this library for the call.
@@ -200,7 +200,7 @@ pub unsafe extern "C" fn JSValueToStringCopy(
     unsafe { finish(&ctx, exception, result) }.unwrap_or(ptr::null_mut())
 }
 
-/// Parse strict JSON into context-owned values. Invalid or oversized input returns null.
+/// Parse strict JSON into group-owned values. Invalid or oversized input returns null.
 ///
 /// # Safety
 /// A non-null string must be a live JSStringRef from this library for the call.
@@ -250,7 +250,7 @@ pub unsafe extern "C" fn JSValueCreateJSONString(
     }
 }
 
-/// Add one protection to a context-owned cell. Immediate scalars need no root.
+/// Add one protection to a group-owned cell. Immediate scalars need no root.
 // SAFETY: This is the unique JSValueRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSValueProtect(ctx: JSContextRef, value: JSValueRef) {
@@ -259,7 +259,7 @@ pub extern "C" fn JSValueProtect(ctx: JSContextRef, value: JSValueRef) {
     }
 }
 
-/// Remove one protection without underflow. The context still owns the value.
+/// Remove one protection without underflow. The group still owns the value.
 // SAFETY: This is the unique JSValueRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSValueUnprotect(ctx: JSContextRef, value: JSValueRef) {

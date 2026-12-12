@@ -373,11 +373,9 @@ static void compare_keys(JSContextRef ctx, JSObjectRef obj)
 void compare_names(void)
 {
     JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
-#ifndef RUST_SUBSET
     // Native JSPropertyNameArrayRelease locks the VM through a borrowed
     // pointer. Keep the group alive after releasing its context.
     JSContextGroupRef group = JSContextGroupRetain(JSContextGetGroup(ctx));
-#endif
     JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
     JSValueProtect(ctx, obj);
     compare_keys(ctx, obj);
@@ -446,9 +444,8 @@ void compare_names(void)
     JSStringRef saved = JSStringRetain(borrowed);
     JSPropertyNameArrayRelease(retained);
     JSPropertyNameArrayRelease(late);
-#ifndef RUST_SUBSET
     JSContextGroupRelease(group);
-#else
+#ifdef RUST_SUBSET
     assert(!JSPropertyNameArrayRetain(retained));
     assert(!JSPropertyNameArrayGetCount(retained));
     assert(!JSPropertyNameArrayGetNameAtIndex(retained, 0));
@@ -576,4 +573,90 @@ void compare_prototypes(void)
     JSGlobalContextRelease(other);
 #endif
     JSGlobalContextRelease(ctx);
+}
+
+void compare_groups(void)
+{
+    JSContextGroupRef group = JSContextGroupCreate();
+    assert(group && JSContextGroupRetain(group) == group);
+    JSGlobalContextRef a = JSGlobalContextCreateInGroup(group, NULL);
+    JSContextGroupRelease(group);
+    assert(a && JSContextGetGroup(a) == group && JSContextGetGlobalContext(a) == a);
+    JSContextGroupRelease(group);
+
+    // The only remaining owner is a context. Both getters return borrowed handles.
+    JSGlobalContextRef b = JSGlobalContextCreateInGroup(JSContextGetGroup(a), NULL);
+    assert(b && b != a && JSContextGetGroup(b) == group);
+    assert(JSGlobalContextRetain(JSContextGetGlobalContext(b)) == b);
+    JSGlobalContextRelease(b);
+    JSGlobalContextRef separate = JSGlobalContextCreateInGroup(NULL, NULL);
+    JSGlobalContextRef another = JSGlobalContextCreate(NULL);
+    assert(JSContextGetGroup(separate) && JSContextGetGroup(another));
+    assert(JSContextGetGroup(separate) != JSContextGetGroup(another));
+    assert(JSContextGetGroup(separate) != group && JSContextGetGroup(another) != group);
+
+    JSObjectRef shared = object(a, evaluate(a, "let groupLocal={x:1, child:[7]}; groupLocal", false));
+    assert(JSValueToBoolean(b, evaluate(b, "typeof groupLocal === 'undefined'", false)));
+#ifdef RUST_SUBSET
+    // Each evaluation in the subset still has an independent script realm.
+    assert(JSValueToBoolean(a, evaluate(a, "typeof groupLocal === 'undefined'", false)));
+#endif
+    JSObjectRef rootA = object(b, JSObjectGetPrototype(b, shared));
+    JSObjectRef rootB = object(b, evaluate(b, "Object.getPrototypeOf({})", false));
+    assert(rootA != rootB && JSObjectGetPrototype(a, shared) == rootA);
+    JSValueRef symbol = JSValueMakeSymbol(a, NULL);
+    JSValueRef text = evaluate(a, "throw 'a\\0\\ud800'", true);
+    JSValueRef args[] = { shared, symbol, text };
+    JSObjectRef array = JSObjectMakeArray(b, 3, args, NULL);
+    assert(array && JSValueIsArray(a, array));
+    JSValueProtect(a, array);
+    assert(at(a, array, 0, true) == shared);
+    assert(JSValueIsSymbol(b, symbol) && JSValueIsStrictEqual(b, at(b, array, 1, true), symbol));
+    assert(JSValueIsString(b, text));
+    JSValueRef n = JSValueMakeNumber(b, 37);
+    set(b, shared, "x", n, 0);
+    assert(get(a, shared, "x", true) == n);
+    set(b, rootA, "inherited", n, 0);
+    assert(get(a, shared, "inherited", true) == n);
+    get(a, rootB, "inherited", false);
+#ifdef RUST_SUBSET
+    // Exchanging cells between unrelated native groups is undefined.
+    assert(!JSValueIsObject(separate, shared) && !JSValueIsString(another, text));
+    assert(!JSObjectMakeArray(separate, 3, args, NULL));
+    assert(!JSGlobalContextCreateInGroup(group, (JSClassRef)shared));
+    assert(!JSGlobalContextCreateInGroup((JSContextGroupRef)b, NULL));
+    assert(!JSContextGetGroup((JSContextRef)group));
+    assert(!JSContextGetGlobalContext((JSContextRef)shared));
+#endif
+    JSGlobalContextRelease(separate);
+    JSGlobalContextRelease(another);
+    JSGlobalContextRelease(a);
+    assert(JSObjectGetPrototype(b, shared) == rootA);
+    JSObjectSetPrototype(b, rootA, rootB);
+    assert(JSValueIsNull(b, JSObjectGetPrototype(b, rootA)));
+    assert(get(b, shared, "inherited", true) == n);
+
+    // Retain a borrowed group across a period with no live global contexts.
+    JSContextGroupRef keep = JSContextGroupRetain(JSContextGetGroup(b));
+    assert(keep == group);
+    JSGlobalContextRelease(b);
+    JSGlobalContextRef c = JSGlobalContextCreateInGroup(keep, NULL);
+    JSContextGroupRelease(keep);
+    assert(c && JSContextGetGroup(c) == group && JSContextGetGlobalContext(c) == c);
+    assert(JSObjectGetPrototype(c, shared) == rootA);
+    assert(at(c, array, 0, true) == shared && JSValueIsArray(c, get(c, shared, "child", true)));
+    assert(JSValueIsStrictEqual(c, symbol, at(c, array, 1, true)));
+    JSStringRef copy = JSValueToStringCopy(c, at(c, array, 2, true), NULL);
+    assert(copy && JSStringGetLength(copy) == 3);
+    const JSChar *units = JSStringGetCharactersPtr(copy);
+    printf("group %.0f %.0f %04x %04x %04x\n", JSValueToNumber(c, get(c, shared, "x", true), NULL),
+        JSValueToNumber(c, get(c, shared, "inherited", true), NULL), units[0], units[1], units[2]);
+    JSStringRelease(copy);
+    JSValueUnprotect(c, array);
+    JSGlobalContextRelease(c);
+#ifdef RUST_SUBSET
+    assert(!JSContextGroupRetain(group));
+    assert(!JSGlobalContextCreateInGroup(group, NULL));
+    assert(!JSContextGetGroup(c) && !JSContextGetGlobalContext(c));
+#endif
 }

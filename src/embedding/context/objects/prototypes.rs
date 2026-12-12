@@ -24,10 +24,12 @@ impl Prototypes {
             array: fresh_id()?,
         };
         let object_props = Properties {
+            intrinsic: true,
             legacy_proto: true,
             ..Properties::default()
         };
         let mut array_props = roots.properties(false);
+        array_props.intrinsic = true;
         let zero = register_immediate(values, ValueBits::from_u32(0)).ok()?;
         array_props.add(LENGTH, Slot::plain(zero));
         for (id, array, properties) in [
@@ -114,8 +116,9 @@ pub(super) fn legacy_name(key: &[u16]) -> bool {
     key.iter().copied().eq("__proto__".encode_utf16())
 }
 
-// Cycle prevention and lookup run under the same values lock. A chain can
-// cross into another component at Array.prototype. Object.prototype is final.
+// Cycle prevention and lookup run under the same group lock. A chain can
+// cross graph budgets at shared prototypes, even across global contexts.
+// Keep the same finite traversal limit regardless of the number of globals.
 pub(super) struct Chain<'a> {
     values: &'a Values,
     next: Option<usize>,
@@ -187,7 +190,7 @@ impl OpaqueJSContext {
         value: usize,
         setter: Setter,
     ) -> Result<(), Failure> {
-        let (_, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         let parent = match values.get(&value).map(|e| &e.value) {
             None if value == 0 => None,
             Some(Value::Object(o)) if matches!(o.as_ref(), Object::Data { .. }) => Some(value),
@@ -202,7 +205,7 @@ impl OpaqueJSContext {
         if parent == props.prototype {
             return Ok(());
         }
-        if owner == self.prototypes.object || props.frozen {
+        if (props.intrinsic && !array) || props.frozen {
             return Err(Failure::Unsupported);
         }
         for level in Chain::new(values, parent) {
@@ -211,8 +214,12 @@ impl OpaqueJSContext {
             }
         }
 
-        let old = self.prototypes.custom(props.prototype);
-        let new = self.prototypes.custom(parent);
+        // The caller can belong to a different global context, even after
+        // the receiver's original context has gone away. Classify each
+        // target from the group heap so the link accounting stays symmetric.
+        let custom = |id: &usize| !data(values.get(id)).is_some_and(|(_, p)| p.intrinsic);
+        let old = props.prototype.filter(custom);
+        let new = parent.filter(custom);
         if let Some(target) = new {
             Cost::default().check(values, vec![owner, target], old.map(|id| (owner, id)))?;
         }
