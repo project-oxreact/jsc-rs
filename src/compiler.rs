@@ -31,8 +31,11 @@
 //! retain the scalar interface. Short concatenations stay flat and larger
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
-//! For-of supports intrinsic arrays, arguments objects and primitive strings.
-//! Array patterns use the same intrinsic iteration as for-of.
+//! For-of, array patterns and spread use intrinsic iteration over arrays,
+//! arguments, strings, Map, Set and collection iterators. Spread in array
+//! literals and ordinary script calls is bounded to 2^20 output slots.
+//! Custom iterators, typed array iteration, object spread and spread into
+//! constructors, host functions and method calls are unsupported.
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
@@ -56,6 +59,7 @@ mod methods;
 mod object_builtins;
 mod properties;
 mod regex_literal;
+mod spread;
 mod switch;
 mod uri;
 use bindings::{Binding, Entry, Scope};
@@ -219,6 +223,7 @@ struct Compiler<'a> {
     completion: i32,
     // Source spans for `in`, which quotes the failed expression.
     in_spans: HashMap<usize, (usize, usize)>,
+    spread_sites: Vec<usize>,
 }
 
 fn number_constant(name: &str) -> Option<f64> {
@@ -311,6 +316,7 @@ impl<'a> Compiler<'a> {
             handlers: vec![],
             completion: -1,
             in_spans: HashMap::new(),
+            spread_sites: Vec::new(),
         }
     }
 
@@ -326,6 +332,7 @@ impl<'a> Compiler<'a> {
             calls: self.calls,
             handlers: self.handlers,
             in_spans: self.in_spans,
+            spread_sites: self.spread_sites,
             environments: self.environments,
         })
     }
@@ -865,6 +872,10 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, arguments } => {
                 self.construct_date(p, *callee, arguments, (offset, e.span.end.offset), next)
             }
+            ExprKind::Spread(_) => Err(Error::Unsupported {
+                offset,
+                feature: "spread outside an array literal or script call",
+            }),
             ExprKind::This => self.identifier("this", offset),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;

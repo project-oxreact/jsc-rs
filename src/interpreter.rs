@@ -47,6 +47,9 @@ use crate::number_format::NumberFormatError;
 use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
 
+// Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
+pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
+
 /// Prototype roots exposed through their unshadowed global constructors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrototypeKind {
@@ -312,10 +315,11 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
     })
 }
 
-/// Source text and `in` expression spans for exception messages.
+/// Source text and instruction metadata for exception messages.
 #[derive(Clone, Copy)]
 struct SourceText<'a> {
     text: &'a [u16],
+    spread_sites: &'a [usize],
     in_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
 }
 
@@ -333,6 +337,7 @@ impl Frame<'_> {
             SourceText {
                 text: &[],
                 in_spans: None,
+                spread_sites: &[],
             },
         )? {
             Exit::Return(value) => value.try_into(),
@@ -634,13 +639,17 @@ where
                     self.write(reg(0)?, Word::from_bool(own).into())?;
                 }
                 "iterator_open" => {
-                    let source = read(3)?;
-                    let state = realm.open_iteration(&source, inst.offset())?;
+                    let spread = source.spread_sites.binary_search(&inst.offset()).is_ok();
+                    let state = realm.open_iteration(&read(3)?, inst.offset(), spread)?;
                     self.write(reg(0)?, state)?;
                     self.write(reg(1)?, Word::from_u32(0).into())?;
                 }
                 "iterator_next" => {
-                    let step = read(4)?.next_value(read(3)?.cursor()?, inst.offset())?;
+                    let step = read(4)?
+                        .next_value(read(3)?.cursor()?, inst.offset())
+                        .map_err(|error| {
+                            bigint_thrown(realm, inst.offset(), error).unwrap_or_else(|e| e)
+                        })?;
                     self.write(reg(0)?, Word::from_bool(step.is_none()).into())?;
                     if let Some((index, item)) = step {
                         self.write(reg(3)?, Word::from_u32(index).into())?;

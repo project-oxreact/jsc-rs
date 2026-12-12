@@ -144,6 +144,13 @@ impl Compiler<'_> {
             offset,
             feature: "call target",
         };
+        let spread = spread::contains(p, arguments);
+        if spread && (construct || matches!(p.expr(callee).kind, ExprKind::Member { .. })) {
+            return Err(Error::Unsupported {
+                offset,
+                feature: "spread in constructor or method call",
+            });
+        }
         let mut inputs = Vec::new();
         let callee = match &p.expr(callee).kind {
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
@@ -186,6 +193,26 @@ impl Compiler<'_> {
             }
             _ => return Err(unsupported()),
         };
+        if spread {
+            let target = match callee {
+                Callee::Function(index) => Callee::Function(index),
+                Callee::Register(reg) => Callee::Register(reg),
+                Callee::Host(_) => {
+                    return Err(Error::Unsupported {
+                        offset,
+                        feature: "spread in host call",
+                    });
+                }
+            };
+            let args = self.spread_list(
+                p,
+                arguments.iter().copied().map(Some),
+                next,
+                spread::List::Arguments,
+            )?;
+            let receiver = self.constant(Word::UNDEFINED)?;
+            return self.emit_varargs(target, receiver, args);
+        }
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
         }
@@ -278,6 +305,19 @@ impl Compiler<'_> {
             );
         }
         let undefined = self.constant(Word::UNDEFINED)?;
+        self.emit_varargs(
+            Callee::Register(target),
+            receiver.unwrap_or(undefined),
+            inputs.get(1).copied().unwrap_or(undefined),
+        )
+    }
+
+    fn emit_varargs(&mut self, callee: Callee<Builtin>, receiver: i32, list: i32) -> Result<i32> {
+        // Like op_call, static calls use a symbolic callee register.
+        let target = match callee {
+            Callee::Register(reg) => reg,
+            _ => self.local()?,
+        };
         let dst = self.local()?;
         let free = self.local()?;
         let site = self.out.emit(
@@ -285,15 +325,14 @@ impl Compiler<'_> {
             &[
                 Register(dst),
                 Register(target),
-                Register(receiver.unwrap_or(undefined)),
-                Register(inputs.get(1).copied().unwrap_or(undefined)),
+                Register(receiver),
+                Register(list),
                 Register(free),
                 Int(0),
                 Unsigned(0),
             ],
         )?;
-        self.calls
-            .insert(site.offset(), (target, Callee::Register(target)));
+        self.calls.insert(site.offset(), (target, callee));
         Ok(dst)
     }
 

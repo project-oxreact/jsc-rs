@@ -176,8 +176,8 @@ fn unsupported_forms_are_rejected_not_faked() {
     for source in [
         // Typed array iterators are not provided.
         "new Uint8Array(2).values()",
-        // Spread, the iterator protocol and iterator helpers.
-        "[...new Set([1])]",
+        // Overridden next, the iterator protocol and iterator helpers.
+        "let it=new Set([1]).values();it.next=()=>({done:true});[...it]",
         "new Set([1])[Symbol.iterator]()",
         "new Set([1]).values().map(1)",
         "new Set([1]).values().toArray()",

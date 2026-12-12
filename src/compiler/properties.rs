@@ -85,9 +85,18 @@ impl Compiler<'_> {
     }
 
     pub(super) fn literal(&mut self, p: &Program, e: &parser::Expr, depth: u16) -> Result<i32> {
-        let dst = self.local()?;
         let offset = e.span.start.offset;
         if let ExprKind::Array(items) = &e.kind {
+            if spread::contains(p, items.iter().flatten()) {
+                let elisions = items.iter().any(Option::is_none);
+                return self.spread_list(
+                    p,
+                    items.iter().copied(),
+                    depth,
+                    spread::List::Array { elisions },
+                );
+            }
+            let dst = self.local()?;
             let len = self.constant(Word::from_u32(
                 items.len().try_into().map_err(|_| Error::Limit)?,
             ))?;
@@ -101,6 +110,7 @@ impl Compiler<'_> {
             }
             return Ok(dst);
         }
+        let dst = self.local()?;
         self.emit("op_new_object", &[Register(dst), Unsigned(0)])?;
         match &e.kind {
             ExprKind::Object(items) => {

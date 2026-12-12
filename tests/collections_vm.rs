@@ -182,7 +182,7 @@ fn unsupported_forms_are_rejected_not_faked() {
     for source in [
         // Callbacks need function values. Iterators are in `collection_iterators.rs`.
         "new Map().forEach(1)",
-        "[...new Set([1])]",
+        "new Set(...[[1]])",
         "new WeakMap()",
         // The `Map` and `Set` globals are not values.
         "var M = Map",

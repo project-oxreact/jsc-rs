@@ -132,8 +132,7 @@ impl Realm {
             });
         }
         let count = length.try_to_number()?.trunc() as usize;
-        // Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
-        if count > 1 << 20 {
+        if count > crate::interpreter::MAX_ARGUMENTS {
             return Err(Error::Thrown {
                 offset,
                 value: self

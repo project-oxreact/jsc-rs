@@ -1,8 +1,11 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. Spread errors adapted from WebKit
+// Source/JavaScriptCore/builtins/IteratorHelpers.js (performIteration).
+// See ../WEBKIT-LICENSES.
 //! Intrinsic iteration over the VM's own heap and immutable UTF-16 strings.
 //! No user callbacks, Symbol.iterator lookup or iterator close hooks.
 
-use super::{Error, ObjectRef, PropertyKey, R, Realm, Word};
+use super::{CollectionKind, Error, ObjectRef, PropertyKey, R, Realm, Word};
 use std::rc::Rc;
 
 // Limit retained keys across nested loops and recursive activations.
@@ -115,34 +118,88 @@ impl Realm {
         self: &Rc<Self>,
         source: &R,
         offset: usize,
+        spread: bool,
     ) -> Result<R, Error> {
-        if let Some(iterator) = self.open_collection_iteration(source)? {
-            return Ok(iterator);
-        }
-        self.check_iterable(source, offset)?;
-        Ok(source.clone())
-    }
-
-    pub(in crate::interpreter) fn check_iterable(
-        self: &Rc<Self>,
-        source: &R,
-        offset: usize,
-    ) -> Result<(), Error> {
+        let unsupported = || Error::Unsupported {
+            offset,
+            opcode: "op_iterator_open",
+        };
         match source {
-            R::String(_) | R::Rope(_) => Ok(()),
-            // A typed array is iterable, but this engine has no iterator for it.
-            R::Object(object) if object.is_typed() => Err(Error::Unsupported {
-                offset,
-                opcode: "op_iterator_open",
-            }),
-            R::Object(object) if object.is_arguments() || object.inherits_array_iterator()? => {
-                Ok(())
+            R::String(_) | R::Rope(_) => return Ok(source.clone()),
+            // Arguments has its own iterator even when the prototype is null.
+            R::Object(object) if object.is_arguments() => return Ok(source.clone()),
+            R::Object(object) if object.is_typed() => return Err(unsupported()),
+            R::Object(object) => {
+                // Changing the prototype can remove a collection's iterator.
+                // Resolve the first intrinsic iterator before using cell data.
+                let roots = self.prototypes()?;
+                let mut current = Some(object.identity());
+                while let Some(id) = current {
+                    if id == roots.array {
+                        if object.is_collection_iterator() || object.is_array_iterator() {
+                            return Err(unsupported());
+                        }
+                        return Ok(source.clone());
+                    }
+                    if id == roots.map || id == roots.set {
+                        let kind = if id == roots.map {
+                            CollectionKind::Map
+                        } else {
+                            CollectionKind::Set
+                        };
+                        if object.collection_kind() != Some(kind) {
+                            break;
+                        }
+                        return self.open_collection_iteration(source)?.ok_or(Error::Heap);
+                    }
+                    if id == roots.array_iterator {
+                        if !object.is_array_iterator() {
+                            break;
+                        }
+                        if object.has("next".into())? {
+                            return Err(unsupported());
+                        }
+                        return Ok(source.clone());
+                    }
+                    if id == roots.map_iterator || id == roots.set_iterator {
+                        let kind = if id == roots.map_iterator {
+                            CollectionKind::Map
+                        } else {
+                            CollectionKind::Set
+                        };
+                        let info = self
+                            .space
+                            .collection_iterator(object.identity())
+                            .map_err(|_| Error::Heap)?;
+                        if !matches!(info, Some((flavor, _)) if flavor == kind) {
+                            break;
+                        }
+                        // The intrinsic next method is a real prototype property.
+                        // Only a replacement would need a separate script call.
+                        let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
+                        if !matches!(next, R::Object(ref function) if function.collection_function()
+                            == Some((kind, super::CollectionFunction::Iterator(super::IteratorMethod::Next))))
+                        {
+                            return Err(unsupported());
+                        }
+                        return Ok(source.clone());
+                    }
+                    current = self.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+                }
             }
-            _ => Err(Error::Thrown {
-                offset,
-                value: self.exception("TypeError", R::text("Value is not iterable"))?,
-            }),
+            _ => {}
         }
+        let message = if !spread {
+            "Value is not iterable"
+        } else if source.as_scalar().is_some_and(Word::is_undefined_or_null) {
+            "Spread syntax requires ...iterable not be null or undefined"
+        } else {
+            "Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+        };
+        Err(Error::Thrown {
+            offset,
+            value: self.exception("TypeError", R::text(message))?,
+        })
     }
 }
 
