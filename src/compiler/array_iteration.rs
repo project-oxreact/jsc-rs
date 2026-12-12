@@ -9,6 +9,7 @@ use super::*;
 pub(super) enum Iteration {
     Map,
     Filter,
+    FlatMap,
     ForEach,
     Every,
     Any,
@@ -39,6 +40,7 @@ impl Iteration {
     const METHODS: &[(&str, Self)] = &[
         ("map", Self::Map),
         ("filter", Self::Filter),
+        ("flatMap", Self::FlatMap),
         ("forEach", Self::ForEach),
         ("every", Self::Every),
         ("some", Self::Any),
@@ -75,11 +77,13 @@ impl Compiler<'_> {
         let mut output_index = None;
         let result = self.local()?;
         match method {
-            Map | Filter => {
+            Map | Filter | FlatMap => {
                 let size = if method == Map {
                     length
                 } else {
-                    output_index = Some(self.snapshot(zero)?);
+                    if method == Filter {
+                        output_index = Some(self.snapshot(zero)?);
+                    }
                     zero
                 };
                 self.emit(
@@ -148,6 +152,14 @@ impl Compiler<'_> {
         match method {
             ForEach => {}
             Map => self.set_member((result, index), value, true)?,
+            FlatMap => {
+                self.emit_call(
+                    Callee::Host(Host::FlatMapAppend),
+                    &[result, value],
+                    call,
+                    false,
+                )?;
+            }
             Filter => {
                 self.out
                     .branch(opcode("op_jfalse"), &[Register(value)], advance)?;

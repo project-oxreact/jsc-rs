@@ -92,6 +92,33 @@ impl R {
         }
         Ok(R::Object(result))
     }
+
+    /// Append one `flatMap` callback result to the dense result. Array results
+    /// are flattened exactly one level; holes are skipped and inherited
+    /// indexes are included.
+    pub(crate) fn array_flat_map_append(&self, value: &R) -> Result<(), Error> {
+        let result = self.object()?;
+        let mut length = result.array_length()?;
+        if value.is_array() {
+            let child = value.object()?;
+            let remaining = MAX_FLAT_ELEMENTS.saturating_sub(length as usize);
+            let indices = present_indices_bounded(child, remaining)?;
+            for index in indices {
+                if length as usize >= MAX_FLAT_ELEMENTS {
+                    return Err(Error::StringLimit);
+                }
+                let item = child.array_get(index)?;
+                put_data(result, length, item)?;
+                length = length.checked_add(1).ok_or(Error::StringLimit)?;
+            }
+        } else {
+            if length as usize >= MAX_FLAT_ELEMENTS {
+                return Err(Error::StringLimit);
+            }
+            put_data(result, length, value.clone())?;
+        }
+        Ok(())
+    }
 }
 
 fn flatten(array: &ObjectRef, depth: f64) -> Result<Vec<R>, Error> {
@@ -164,6 +191,15 @@ fn flatten(array: &ObjectRef, depth: f64) -> Result<Vec<R>, Error> {
 }
 
 fn present_indices(array: &ObjectRef, work: &mut usize) -> Result<Vec<u32>, Error> {
+    let remaining = MAX_FLAT_WORK.saturating_sub(*work);
+    let indices = present_indices_bounded(array, remaining)?;
+    *work += indices.len();
+    Ok(indices)
+}
+
+/// Present own and inherited indexes below the array length, failing before
+/// allocating or returning more than `limit` entries.
+fn present_indices_bounded(array: &ObjectRef, limit: usize) -> Result<Vec<u32>, Error> {
     let length = array.array_length()?;
     let own_count = array
         .0
@@ -172,7 +208,7 @@ fn present_indices(array: &ObjectRef, work: &mut usize) -> Result<Vec<u32>, Erro
         .array_present_count(array.0.id)
         .map_err(|_| Error::Property)?
         .unwrap_or(0);
-    if own_count > MAX_FLAT_WORK.saturating_sub(*work) {
+    if own_count > limit {
         return Err(Error::StringLimit);
     }
     let indices = if array.has_inherited_indexed_properties()? {
@@ -183,9 +219,8 @@ fn present_indices(array: &ObjectRef, work: &mut usize) -> Result<Vec<u32>, Erro
     } else {
         array.array_indices()?
     };
-    if indices.len() > MAX_FLAT_WORK.saturating_sub(*work) {
+    if indices.len() > limit {
         return Err(Error::StringLimit);
     }
-    *work += indices.len();
     Ok(indices)
 }

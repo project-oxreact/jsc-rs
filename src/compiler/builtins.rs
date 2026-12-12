@@ -76,6 +76,7 @@ pub(super) enum Host {
     IsArray,
     ArrayIteration(Iteration),
     CheckArrayMethod(Iteration),
+    FlatMapAppend,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
     RegExpConstructor,
@@ -739,6 +740,10 @@ impl Builtin {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
             Host::ArrayIteration(_) | Host::CheckArrayMethod(_) => unreachable!(),
+            Host::FlatMapAppend => {
+                first.array_flat_map_append(argument(args, 1))?;
+                Word::UNDEFINED
+            }
             Host::IsArray => Word::from_bool(first.is_array()),
             Host::ArrayMethod(method) => {
                 if !first.is_array() {
