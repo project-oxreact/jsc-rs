@@ -298,7 +298,11 @@ impl Builtin {
         // Host methods use slices. Never pass a rope into a conversion
         // that assumes flat string storage. Print has its own bounded sink.
         let mut flat;
-        let args = if !matches!(self.host, Host::Print) && args.iter().any(RuntimeValue::is_rope) {
+        let args = if !matches!(
+            self.host,
+            Host::Print | Host::ArrayMethod(ArrayMethod::Join)
+        ) && args.iter().any(RuntimeValue::is_rope)
+        {
             flat = Vec::with_capacity(args.len());
             let mut remaining = crate::interpreter::HOST_STRING_LIMIT;
             for arg in args {
@@ -322,6 +326,7 @@ impl Builtin {
                 print(args)?;
                 Word::UNDEFINED
             }
+            Host::String if first.is_array() => return first.array_join(&[]),
             Host::String => {
                 return Ok(args
                     .first()
@@ -415,6 +420,8 @@ impl Builtin {
             Host::StringMethod(method) => {
                 if first.is_array() {
                     return match method {
+                        StringMethod::ToString => first.array_join(&[]),
+                        StringMethod::ValueOf => Ok(first.clone()),
                         StringMethod::At => first.array_at(&args[1..]),
                         StringMethod::Slice => first.array_slice(&args[1..]),
                         StringMethod::IndexOf => first.array_index_of(&args[1..]),

@@ -189,6 +189,8 @@ let n=0; print([n++,2].push(n++,n++), n);
 let m=0; print([m++,2].unshift(m++), m);
 let cyclic=[1];cyclic.push(cyclic);try {cyclic.join("-")} catch(e){print(e.name,e.message)}
 let nested=[[1,2],[3]]; print(nested.join("|"));
+print(nested.toString(), nested.valueOf() === nested, String(nested), [1,2].join(["a","b"]));
+print([null, , undefined, 4].toString("ignored"));
 let h=[]; let count=0; while(count<3){h.push(count); count++;} print(h.length,h.join(","));
 "#;
     let native = Command::new(native_shell())
@@ -207,4 +209,17 @@ let h=[]; let count=0; while(count<3){h.push(count); count++;} print(h.length,h.
     );
     assert!(ours.stderr.is_empty());
     assert_eq!(ours.stdout, native.stdout);
+}
+
+#[test]
+fn joins_share_large_separators_and_throw_on_logical_overflow() {
+    let result = run(r#"
+        let s = "x";
+        let n = 0;
+        try {
+            while (n < 31) { s = ["", "", ""].join(s); n++; }
+        } catch (e) { print(n, s.length, e.name, e.message); }
+    "#);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"30 1073741824 RangeError Out of memory\n");
 }

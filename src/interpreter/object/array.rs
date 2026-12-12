@@ -81,11 +81,49 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-// `join` walks the whole captured length, so cap both the number of visited
-// indices and the flat UTF-16 output. Sparse structural methods inspect only
-// present indices.
+// Bound visits across the entire nested join, including holes.
 const MAX_JOIN_ELEMENTS: u32 = 1 << 20;
-const MAX_JOIN_UNITS: usize = 1 << 24;
+// Batch short fragments to avoid repeated copies. Keep large repeated
+// separators shared, including results of earlier joins.
+#[derive(Default)]
+struct JoinBuffer {
+    prefix: Option<R>,
+    flat: Vec<u16>,
+}
+
+impl JoinBuffer {
+    fn flush(&mut self) -> Result<(), Error> {
+        if !self.flat.is_empty() {
+            let chunk = R::String(std::mem::take(&mut self.flat).into());
+            self.extend(&chunk)?;
+        }
+        Ok(())
+    }
+
+    fn extend(&mut self, value: &R) -> Result<(), Error> {
+        self.prefix = Some(match self.prefix.take() {
+            None => value.clone(),
+            Some(prefix) => prefix.concat(value)?,
+        });
+        Ok(())
+    }
+
+    fn push(&mut self, value: &R) -> Result<(), Error> {
+        if let R::String(units) = value
+            && self.flat.len() + units.len() <= crate::interpreter::MAX_FLAT_STRING_LENGTH
+        {
+            self.flat.extend_from_slice(units);
+            return Ok(());
+        }
+        self.flush()?;
+        self.extend(value)
+    }
+
+    fn finish(mut self) -> Result<R, Error> {
+        self.flush()?;
+        Ok(self.prefix.unwrap_or_else(|| R::text("")))
+    }
+}
 
 fn index_key(index: u32) -> PropertyKey {
     PropertyKey::from(index.to_string())
@@ -243,7 +281,7 @@ impl ObjectRef {
 
     fn array_join_with(
         &self,
-        separator: &[u16],
+        separator: &R,
         visited: &mut HashSet<Value>,
         remaining: &mut u32,
     ) -> Result<R, Error> {
@@ -255,11 +293,11 @@ impl ObjectRef {
         }
         let length = self.array_length()?;
         *remaining = remaining.checked_sub(length).ok_or(Error::StringLimit)?;
-        let comma = [u16::from(b',')];
-        let mut output = Vec::new();
+        let comma = R::text(",");
+        let mut output = JoinBuffer::default();
         for index in 0..length {
             if index != 0 {
-                output.extend_from_slice(separator);
+                output.push(separator)?;
             }
             let value = self.array_get(index)?;
             let text = match &value {
@@ -269,15 +307,10 @@ impl ObjectRef {
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
                 _ => value.to_js_string(),
             };
-            if let Some(units) = text.as_utf16() {
-                output.extend_from_slice(units);
-            }
-            if output.len() > MAX_JOIN_UNITS {
-                return Err(Error::StringLimit);
-            }
+            output.push(&text)?;
         }
         visited.remove(&self.0.id);
-        Ok(R::String(Arc::from(output)))
+        output.finish()
     }
 }
 
@@ -437,13 +470,10 @@ impl R {
     pub(crate) fn array_join(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;
         let separator = match args.first() {
-            None => ",".encode_utf16().collect::<Vec<_>>(),
-            Some(R::Scalar(word)) if word.is_undefined() => ",".encode_utf16().collect::<Vec<_>>(),
-            Some(value) => value
-                .to_js_string()
-                .as_utf16()
-                .map(<[u16]>::to_vec)
-                .unwrap_or_default(),
+            None => R::text(","),
+            Some(R::Scalar(word)) if word.is_undefined() => R::text(","),
+            Some(value) if value.is_array() => value.array_join(&[])?,
+            Some(value) => value.to_js_string(),
         };
         let mut visited = HashSet::new();
         let mut remaining = MAX_JOIN_ELEMENTS;
