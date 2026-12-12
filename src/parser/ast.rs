@@ -82,11 +82,17 @@ pub enum ExprKind {
     Bool(bool),
     Null,
     This,
+    /// Only used as the base of a property access in a method or its arrows.
+    Super,
     Identifier(String),
+    /// An array element or call/constructor argument with a leading ellipsis.
+    Spread(ExprId),
     /// None represents an elision.
     Array(Vec<Option<ExprId>>),
     /// Ordered literal data properties, including duplicate keys.
     Object(Vec<(Vec<u16>, ExprId)>),
+    /// Used when at least one entry needs more than a static name and value.
+    ObjectLiteral(Vec<ObjectProperty>),
     Function(FunctionId),
     Arrow {
         function: FunctionId,
@@ -131,6 +137,40 @@ pub enum ExprKind {
         callee: ExprId,
         arguments: Vec<ExprId>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectKey {
+    Named(Vec<u16>),
+    /// Points to a Number or BigInt literal, before conversion to a property name.
+    Numeric(ExprId),
+    Computed(ExprId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    Ordinary,
+    Getter,
+    Setter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectProperty {
+    Data {
+        key: ObjectKey,
+        value: ExprId,
+    },
+    /// Points to the identifier reference supplying both name and value.
+    Shorthand(ExprId),
+    Method {
+        key: ObjectKey,
+        kind: MethodKind,
+        function: FunctionId,
+    },
+    /// The expression after the ellipsis.
+    Spread(ExprId),
+    /// A non-computed `__proto__: value` entry.
+    Prototype(ExprId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -232,6 +272,16 @@ pub enum StmtKind {
         init: Option<ForInit>,
         test: Option<ExprId>,
         update: Option<ExprId>,
+        body: StmtId,
+    },
+    ForIn {
+        left: ForInit,
+        right: ExprId,
+        body: StmtId,
+    },
+    ForOf {
+        left: ForInit,
+        right: ExprId,
         body: StmtId,
     },
     Break,

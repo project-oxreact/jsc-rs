@@ -5,18 +5,18 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary and arrow functions with simple parameters, classic for
-//! and while, do-while loops, lexical and var declarations, if/else, unlabeled jumps,
-//! returns, throw, try, new, expressions, templates, regexp literals, arrays and explicit data
-//! properties. Strict directives apply to scripts and function bodies.
+//! Supports ordinary and arrow functions and object methods with simple
+//! parameters, classic for, for-in, for-of, while and do-while loops, lexical
+//! and var declarations, if/else, unlabeled jumps, returns, throw, try, new,
+//! templates, regexp literals, arrays, object literals and spread elements.
+//! Strict directives apply to scripts and function bodies.
 //! Automatic semicolon insertion uses the lexer's line breaks, including
 //! those inside comments. Regexp checks cover flags and pattern structure,
 //! but do not implement the full Yarr grammar.
 //!
 //! Excludes modules, classes, async/generator functions, block-level
-//! functions, destructuring, spread, labels, switch, for-in/of,
-//! destructuring catch parameters, optional chains. Object
-//! keys are names or strings. Prototype setters and methods are unsupported.
+//! functions, destructuring, rest parameters, labels, switch, for-await-of
+//! and optional chains.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global
@@ -107,6 +107,8 @@ fn strict_prologue(mut lexer: Lexer<'_>) -> bool {
 
 #[derive(Default)]
 struct Scope {
+    // Only consulted on the current function's outer scope.
+    allows_super_property: bool,
     lexical: HashSet<String>,
     // VarDeclaredNames also includes vars in nested blocks. The function's
     // outer scope includes its simple parameter names for collision checks.
@@ -175,6 +177,10 @@ impl Parser<'_> {
 
     fn word(&self, word: &str) -> bool {
         !self.token.escaped && matches!(self.token.kind, TokenKind::Keyword(k) if k == word)
+    }
+
+    fn contextual(&self, name: &str) -> bool {
+        !self.token.escaped && matches!(&self.token.kind, TokenKind::Identifier(s) if s == name)
     }
 
     fn eat(&mut self, punct: &str) -> bool {

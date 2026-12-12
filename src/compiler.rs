@@ -858,6 +858,12 @@ impl<'a> Compiler<'a> {
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::ForIn { .. } | StmtKind::ForOf { .. } => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "enumeration loop",
+                });
+            }
             StmtKind::Throw(value) => {
                 let reg = self.expr(p, *value, next)?;
                 self.emit("op_throw", &[Register(reg)])?;

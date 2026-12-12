@@ -237,6 +237,10 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "f(",
         "!",
         "for(;;)",
+        "for(x of y)",
+        "for(x in y)",
+        "({m(){return ",
+        "[...",
         "function f(){",
         "var a=function(){",
     ] {
@@ -248,6 +252,45 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
 }
 
 const VALID: &[&str] = &[
+    "[...a]",
+    "f(...args)",
+    "({x})",
+    "({[x]:y})",
+    "({__proto__:p})",
+    "for(x of y);",
+    "for (a in b) {}",
+    "for (const item of items) { if (item) continue; break; }",
+    "for (let x of xs) for (const key in x) { print(x[key]); }",
+    "for (let x in o) {let x;} let x;",
+    "for (var x=1 in a,b) {}",
+    "for (var x=(a in b) in obj) {}",
+    "for (obj[key in o] of (a,b)) {}",
+    "for (item of x in obj) {}",
+    "for (x of y => y) {}",
+    "for (x of /re/.exec(s)) {}",
+    "for (x\nof\nitems) {}",
+    "for (let of of list); for (of of of); for (let in obj);",
+    "for (async in obj); for (async.key of list); for ((async) of list);",
+    "for ((let).key of list);",
+    r"for (a\u0073ync of list);",
+    "for (f() in o);",
+    "for (const x of xs) try { do { new C(x) } while (false) } catch(e){continue}",
+    "({x, y, let, await, yield, get, set, async,})",
+    r"({\u0069f, \u0063lass, \u0067et, \u0066or(){}})",
+    r"'use strict'; ({\u0079ield, \u006cet})",
+    "({m(x,y,){return x+y}, n(){return this.m(1,2)}})",
+    "({get(){}, set(x){}, async(){}, default(){}, null(){}, 's'(){}})",
+    "({get x(){return this.v}, set x(v){this.v=v}})",
+    "({get [name](){},set 42(v){},get 3n(){}, set 'for'(v){}})",
+    "({0:1, .5:2, 1e3:3, 0x2a:4, 10n:5, 12(){}, 0b11n(){}})",
+    "({[a in b]:x, [(a,b)](){}, [f()](a){return a}})",
+    "({m(){return super.x()}, get y(){return super[y]}, n(){return ()=>super.z}})",
+    "({m(){try {return new C(...args)} catch(e){throw e} finally {debugger;}}})",
+    "({m(){'use strict'; return 1}, n(){return 077}})",
+    "({__proto__:null, __proto__, __proto__(){}, ['__proto__']: 1, ...other})",
+    "({a:1, ...x, b, ...f(), ...cond ? x : y,})",
+    "[, ...xs,, ...ys,]; f(1, ...args, 2, ...x,); new F(...xs,)",
+    "for (let x of [...xs]) ({m(){for (x in o) break;}})",
     "new f",
     "new new ns.C(1).x(2)",
     "throw new Error('bad')",
@@ -357,6 +400,65 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "for (const x;;);",
+    "for (let a,b of xs);",
+    "for (var x,y in o);",
+    "for (const x=1 in o);",
+    "for (let x=1 in o);",
+    "for (var x=1 of xs);",
+    "'use strict'; for (var x=1 in o);",
+    "'use strict'; for (eval in o);",
+    "'use strict'; for (arguments of xs);",
+    "for (const x of xs) {var x;}",
+    "for (let x in o) var x;",
+    "for (let x of xs) let y;",
+    "for (x of xs) ; break;",
+    "for (x of xs) {(()=>{continue})()}",
+    "for (x in o) ({m(){break;}})",
+    "for (a,b in o);",
+    "for (a+b of xs);",
+    "for (a=b in o);",
+    "for (async of xs);",
+    "for (let of xs);",
+    "for (let.x of xs);",
+    r"for (x \u006ff xs);",
+    "for (x of a,b);",
+    "for (x in );",
+    "for (x of );",
+    "for (x of xs; ;);",
+    "for await (x of xs);",
+    "({if})",
+    "'use strict'; ({yield})",
+    "({x=1})",
+    "({'x'})",
+    "({1})",
+    "({-1:0})",
+    "({[a,b]:1})",
+    "({[]:1})",
+    "({[x]})",
+    "({m(a,a){}})",
+    "({m(x){let x;}})",
+    "({m(eval){'use strict';}})",
+    "'use strict'; ({m(arguments){}})",
+    "({m(){}}); return 0",
+    "({m() 1})",
+    "({get x(v){}})",
+    "({set x(){}})",
+    "({set x(a,b){}})",
+    "({set x(v,){}})",
+    r"({g\u0065t x(){}})",
+    "({__proto__:1, ...x, '__proto__':2})",
+    r"({__proto__:1, '__\u0070roto__':2})",
+    "({m(){super()}})",
+    "({m(){return super}})",
+    "({m(){function f(){return super.x}}})",
+    "({[super.x](){}})",
+    "({m(){}}); super.x",
+    "({...})",
+    "[...]",
+    "f(...,)",
+    "new C(...)",
+    "...xs",
     "throw\n1",
     "throw/*\n*/1",
     "throw;",
@@ -542,13 +644,11 @@ const UNSUPPORTED: &[&str] = &[
     "var {a}=x",
     "let [a]=x",
     "({a}=b)",
-    "[...a]",
-    "f(...args)",
-    "({x})",
-    "({[x]:y})",
-    "({__proto__:p})",
-    "for(x of y);",
-    "for (a in b) {}",
+    "for (const [k,v] of entries) {}",
+    "for ({x} in obj) {}",
+    "({*g(){yield 1}})",
+    "({async m(){}})",
+    "({m(...args){}})",
     "label: while (true) break label;",
     "switch(x){}",
     "with(x){}",
@@ -611,6 +711,45 @@ fn native_syntax() {
     for a in ops {
         for b in ops {
             scripts.push(format!("x {a} y {b} z"));
+        }
+    }
+    for prefix in ["", "'use strict'; "] {
+        for left in [
+            "x",
+            "obj.x",
+            "(x)",
+            "obj[a,b]",
+            "f()",
+            "x++",
+            "x+y",
+            "eval",
+            "arguments",
+            "async",
+            "let",
+            "var x",
+            "var x=1",
+            "let x",
+            "let x=1",
+            "const x",
+            "const x=1",
+            "let of",
+            "var x,y",
+            "let x,y",
+        ] {
+            for separator in ["in", "of"] {
+                for right in ["xs", "a,b", "(a,b)", "x in xs"] {
+                    scripts.push(format!("{prefix}for ({left} {separator} {right}) {{}}"));
+                }
+            }
+        }
+    }
+    for key in [
+        "a", "true", "get", "set", "3.5", "123n", "'x'", "[k]", "[a,b]",
+    ] {
+        for modifier in ["", "get ", "set "] {
+            for params in ["", "a", "a,b", "a,a", "a,"] {
+                scripts.push(format!("({{{modifier}{key}({params}){{return 1}}}})"));
+            }
         }
     }
     for param in ["x", "(x)", "(a,b,)", "()", "eval", "(x,x)"] {
@@ -824,4 +963,186 @@ fn arrow_arenas_keep_scopes_body_forms_and_comma_precedence() {
         p.expr(expression(&p, f.body[2])).kind,
         ExprKind::RegExp { .. }
     ));
+}
+
+#[test]
+fn enumeration_heads_preserve_bindings_targets_and_rhs_precedence() {
+    let src = "for (const x of (a,b)) for (obj[x] in first, last) continue;";
+    let p = script(src).unwrap();
+    let outer = p.stmt(p.body[0]);
+    assert_eq!(outer.span.range(), 0..src.len());
+    let StmtKind::ForOf {
+        left: ForInit::Declaration(decl),
+        right,
+        body,
+    } = &outer.kind
+    else {
+        panic!("expected for-of declaration")
+    };
+    assert_eq!(decl.kind, DeclKind::Const);
+    let [binding] = decl.bindings.as_slice() else {
+        panic!()
+    };
+    assert_eq!(binding.name, "x");
+    assert_eq!(binding.init, None);
+    assert_eq!(&src[binding.span.range()], "x");
+    binary(&p, *right, BinaryOp::Comma);
+    let StmtKind::ForIn {
+        left: ForInit::Expression(target),
+        right,
+        body,
+    } = p.stmt(*body).kind
+    else {
+        panic!("expected for-in target")
+    };
+    assert!(matches!(
+        p.expr(target).kind,
+        ExprKind::Member {
+            property: Property::Computed(_),
+            ..
+        }
+    ));
+    assert_eq!(&src[p.expr(target).span.range()], "obj[x]");
+    binary(&p, right, BinaryOp::Comma);
+    assert_eq!(p.stmt(body).kind, StmtKind::Continue);
+
+    let p = script("for (var k=42 in obj) {}").unwrap();
+    let StmtKind::ForIn {
+        left: ForInit::Declaration(ref decl),
+        ..
+    } = p.stmt(p.body[0]).kind
+    else {
+        panic!()
+    };
+    assert_eq!(decl.kind, DeclKind::Var);
+    assert_eq!(
+        p.expr(decl.bindings[0].init.unwrap()).kind,
+        ExprKind::Number(42.0)
+    );
+}
+
+#[test]
+fn mixed_object_preserves_entry_order_keys_and_methods() {
+    let src = "({a:1, x, 0x10:2, [k]:3, m(a){'use strict'; return a}, get [k](){return super.x}, set 1n(v){}, ...rest, __proto__:null, a:4})";
+    let p = script(src).unwrap();
+    let ExprKind::ObjectLiteral(entries) = &p.expr(expression(&p, p.body[0])).kind else {
+        panic!()
+    };
+    use ObjectProperty::*;
+    let [
+        Data {
+            key: ObjectKey::Named(first),
+            value,
+        },
+        Shorthand(id),
+        Data {
+            key: ObjectKey::Numeric(number),
+            ..
+        },
+        Data {
+            key: ObjectKey::Computed(computed),
+            ..
+        },
+        Method {
+            key: ObjectKey::Named(name),
+            kind: MethodKind::Ordinary,
+            function: method,
+        },
+        Method {
+            key: ObjectKey::Computed(_),
+            kind: MethodKind::Getter,
+            function: getter,
+        },
+        Method {
+            key: ObjectKey::Numeric(bigint),
+            kind: MethodKind::Setter,
+            function: setter,
+        },
+        Spread(rest),
+        Prototype(proto),
+        Data {
+            key: ObjectKey::Named(last),
+            value: end,
+        },
+    ] = entries.as_slice()
+    else {
+        panic!("unexpected entries {entries:?}")
+    };
+    assert_eq!(first, last);
+    assert_eq!(first, &[u16::from(b'a')]);
+    assert_eq!(p.expr(*value).kind, ExprKind::Number(1.0));
+    assert_eq!(p.expr(*id).kind, ExprKind::Identifier("x".into()));
+    assert_eq!(p.expr(*number).kind, ExprKind::Number(16.0));
+    assert_eq!(p.expr(*computed).kind, ExprKind::Identifier("k".into()));
+    assert_eq!(name, &[u16::from(b'm')]);
+    let f = p.function(*method);
+    assert_eq!(&src[f.span.range()], "m(a){'use strict'; return a}");
+    assert!(f.strict);
+    assert_eq!(f.params, ["a"]);
+    let g = p.function(*getter);
+    assert!(!g.strict);
+    assert!(g.params.is_empty());
+    let StmtKind::Return(Some(id)) = p.stmt(g.body[0]).kind else {
+        panic!()
+    };
+    let ExprKind::Member { object, .. } = p.expr(id).kind else {
+        panic!()
+    };
+    assert_eq!(p.expr(object).kind, ExprKind::Super);
+    assert_eq!(p.function(*setter).params, ["v"]);
+    assert!(matches!(p.expr(*bigint).kind, ExprKind::BigInt { .. }));
+    assert_eq!(p.expr(*rest).kind, ExprKind::Identifier("rest".into()));
+    assert_eq!(p.expr(*proto).kind, ExprKind::Null);
+    assert_eq!(p.expr(*end).kind, ExprKind::Number(4.0));
+}
+
+#[test]
+fn spread_has_an_operand_and_does_not_consume_list_separators() {
+    let src = "new C(...f(...xs), [,...ys,,])";
+    let p = script(src).unwrap();
+    let ExprKind::Construct { arguments, .. } = &p.expr(expression(&p, p.body[0])).kind else {
+        panic!()
+    };
+    let [call, array] = arguments.as_slice() else {
+        panic!()
+    };
+    assert_eq!(&src[p.expr(*call).span.range()], "...f(...xs)");
+    let ExprKind::Spread(id) = p.expr(*call).kind else {
+        panic!()
+    };
+    let ExprKind::Call { arguments, .. } = &p.expr(id).kind else {
+        panic!()
+    };
+    assert!(matches!(p.expr(arguments[0]).kind, ExprKind::Spread(_)));
+    let ExprKind::Array(elements) = &p.expr(*array).kind else {
+        panic!()
+    };
+    let [None, Some(spread), None] = elements.as_slice() else {
+        panic!()
+    };
+    let ExprKind::Spread(id) = p.expr(*spread).kind else {
+        panic!()
+    };
+    assert_eq!(p.expr(id).kind, ExprKind::Identifier("ys".into()));
+}
+
+#[test]
+fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
+    use crate::compiler::{Error, compile};
+    for src in [
+        "for (const x of xs) {}",
+        "for (k in obj) {}",
+        "({m(){}})",
+        "({x})",
+        "({[k]:1})",
+        "print(...xs)",
+    ] {
+        assert!(
+            matches!(
+                compile(&src.encode_utf16().collect::<Vec<_>>()),
+                Err(Error::Unsupported { .. })
+            ),
+            "{src}"
+        );
+    }
 }

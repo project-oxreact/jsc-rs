@@ -127,7 +127,7 @@ impl Parser<'_> {
         id
     }
 
-    fn check_target(&self, id: ExprId) -> Parsed<()> {
+    pub(super) fn check_target(&self, id: ExprId) -> Parsed<()> {
         let expr = self.program.expr(id);
         let message = match &expr.kind {
             ExprKind::Identifier(name)
@@ -312,7 +312,7 @@ impl Parser<'_> {
             } else if self.eat("(") {
                 let mut arguments = Vec::new();
                 while !self.at(")") {
-                    arguments.push(self.expression(ASSIGN, true)?);
+                    arguments.push(self.element()?);
                     if !self.eat(",") {
                         break;
                     }
@@ -375,6 +375,12 @@ impl Parser<'_> {
             return Ok(id);
         } else if self.word("function") {
             ExprKind::Function(self.function(false)?)
+        } else if self.word("super") && self.scopes[self.function_scope].allows_super_property {
+            self.bump();
+            if !self.at(".") && !self.at("[") {
+                return Err(self.error("expected a super property access"));
+            }
+            ExprKind::Super
         } else if self.eat("[") {
             self.array()?
         } else if self.eat("{") {
@@ -463,6 +469,18 @@ impl Parser<'_> {
         ))
     }
 
+    // Spread is only available in specific list positions. Its operand is
+    // one assignment expression, leaving the separator for the caller.
+    fn element(&mut self) -> Parsed<ExprId> {
+        let start = self.token.span.start;
+        if self.eat("...") {
+            let argument = self.expression(ASSIGN, true)?;
+            Ok(self.add_expr(start, ExprKind::Spread(argument)))
+        } else {
+            self.expression(ASSIGN, true)
+        }
+    }
+
     fn array(&mut self) -> Parsed<ExprKind> {
         let mut elements = Vec::new();
         while !self.at("]") {
@@ -470,7 +488,7 @@ impl Parser<'_> {
                 elements.push(None);
                 continue;
             }
-            elements.push(Some(self.expression(ASSIGN, true)?));
+            elements.push(Some(self.element()?));
             if !self.eat(",") {
                 break;
             }
@@ -479,28 +497,126 @@ impl Parser<'_> {
         Ok(ExprKind::Array(elements))
     }
 
-    fn object(&mut self) -> Parsed<ExprKind> {
-        let mut properties = Vec::new();
-        while !self.at("}") {
-            let key = if matches!(self.token.kind, TokenKind::String(_)) {
+    fn object_key(&mut self) -> Parsed<ObjectKey> {
+        if self.eat("[") {
+            let key = self.expression(ASSIGN, true)?;
+            self.expect("]")?;
+            return Ok(ObjectKey::Computed(key));
+        }
+        match self.token.kind {
+            TokenKind::Number { .. } | TokenKind::BigInt { .. } => {
+                Ok(ObjectKey::Numeric(self.primary(self.token.span.start)?))
+            }
+            TokenKind::String(_) => {
                 let TokenKind::String(key) = self.bump() else {
                     unreachable!()
                 };
-                key
-            } else {
-                self.property_name()?.encode_utf16().collect()
-            };
-            if key.iter().copied().eq("__proto__".encode_utf16()) {
-                return Err(self.error("prototype setters are unsupported"));
+                Ok(ObjectKey::Named(key))
             }
-            self.expect(":")?;
-            let value = self.expression(ASSIGN, true)?;
-            properties.push((key, value));
+            _ => Ok(ObjectKey::Named(
+                self.property_name()?.encode_utf16().collect(),
+            )),
+        }
+    }
+
+    fn object_property(&mut self) -> Parsed<ObjectProperty> {
+        let start = self.token.span.start;
+        if self.eat("...") {
+            return Ok(ObjectProperty::Spread(self.expression(ASSIGN, true)?));
+        }
+        // get and set can themselves be names, including method names.
+        let mut kind = MethodKind::Ordinary;
+        // JSC's parseProperty also treats ESCAPED_KEYWORD as a name here.
+        // Keep that exception local to shorthand, outside binding syntax.
+        let escaped_keyword =
+            self.token.escaped && matches!(self.token.kind, TokenKind::Keyword(_));
+        if possible_identifier(&self.token) || escaped_keyword {
+            match self.lexer.clone().next_token().kind {
+                TokenKind::Punctuator("," | "}") => {
+                    let name = if escaped_keyword {
+                        self.property_name()?
+                    } else {
+                        self.identifier()?
+                    };
+                    let reference = self.add_expr(start, ExprKind::Identifier(name));
+                    return Ok(ObjectProperty::Shorthand(reference));
+                }
+                TokenKind::Punctuator(":" | "(") => {}
+                _ if self.contextual("get") || self.contextual("set") => {
+                    kind = if self.contextual("get") {
+                        MethodKind::Getter
+                    } else {
+                        MethodKind::Setter
+                    };
+                    self.bump();
+                }
+                _ => {}
+            }
+        }
+        let key = self.object_key()?;
+        if kind != MethodKind::Ordinary || self.at("(") {
+            let function = self.method(start, kind)?;
+            return Ok(ObjectProperty::Method {
+                key,
+                kind,
+                function,
+            });
+        }
+        self.expect(":")?;
+        let value = self.expression(ASSIGN, true)?;
+        if matches!(&key, ObjectKey::Named(name) if name.iter().copied().eq("__proto__".encode_utf16()))
+        {
+            return Ok(ObjectProperty::Prototype(value));
+        }
+        Ok(ObjectProperty::Data { key, value })
+    }
+
+    fn object(&mut self) -> Parsed<ExprKind> {
+        let mut plain = Vec::new();
+        let mut properties = Vec::new();
+        let mut seen_proto = false;
+        while !self.at("}") {
+            let span = self.token.span;
+            let property = self.object_property()?;
+            if matches!(property, ObjectProperty::Prototype(_)) {
+                if seen_proto {
+                    return Err(ParseError {
+                        span,
+                        message: "duplicate prototype setter".into(),
+                    });
+                }
+                seen_proto = true;
+            }
+            // Preserve the existing Object representation until the first
+            // extended property, then promote its prefix in source order.
+            match property {
+                ObjectProperty::Data {
+                    key: ObjectKey::Named(name),
+                    value,
+                } if properties.is_empty() => {
+                    plain.push((name, value));
+                }
+                other => {
+                    if !plain.is_empty() {
+                        properties.extend(std::mem::take(&mut plain).into_iter().map(
+                            |(name, value)| ObjectProperty::Data {
+                                key: ObjectKey::Named(name),
+                                value,
+                            },
+                        ));
+                    }
+                    properties.push(other);
+                }
+            }
             if !self.eat(",") {
                 break;
             }
         }
         self.expect("}")?;
-        Ok(ExprKind::Object(properties))
+        Ok(if properties.is_empty() {
+            ExprKind::Object(plain)
+        } else {
+            ExprKind::ObjectLiteral(properties)
+        })
     }
 }

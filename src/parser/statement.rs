@@ -8,6 +8,7 @@ use super::*;
 
 enum Body {
     Ordinary,
+    Method,
     ArrowBlock,
     ArrowExpression { allow_in: bool },
 }
@@ -218,6 +219,10 @@ impl Parser<'_> {
         self.bump();
         self.expect("(")?;
         self.scopes.push(Scope::default());
+        // These restrictions concern the opening tokens, so parentheses
+        // around an identifier change whether it can start a for-of head.
+        let starts_let = self.word("let");
+        let starts_async = self.contextual("async");
         let init = if self.at(";") {
             None
         } else if let Some(kind) = self.declaration_kind() {
@@ -225,6 +230,46 @@ impl Parser<'_> {
         } else {
             Some(ForInit::Expression(self.expression(COMMA, false)?))
         };
+        let of = self.contextual("of");
+        if of || self.word("in") {
+            let left = init.ok_or_else(|| self.error("expected a loop target"))?;
+            match &left {
+                ForInit::Declaration(decl) => {
+                    let [binding] = decl.bindings.as_slice() else {
+                        return Err(self.error("expected a single loop binding"));
+                    };
+                    // Annex B permits an initializer only for a simple var
+                    // binding in a non-strict for-in statement.
+                    if binding.init.is_some() && (of || self.strict() || decl.kind != DeclKind::Var)
+                    {
+                        return Err(self.error("invalid initializer in loop binding"));
+                    }
+                }
+                ForInit::Expression(id) => {
+                    let target = &self.program.expr(*id).kind;
+                    if of
+                        && (starts_let
+                            || (starts_async && matches!(target, ExprKind::Identifier(_))))
+                    {
+                        return Err(self.error("invalid left side of for-of"));
+                    }
+                    // JSC defers the reference error for sloppy call targets.
+                    if self.strict() || !matches!(target, ExprKind::Call { .. }) {
+                        self.check_target(*id)?;
+                    }
+                }
+            }
+            self.bump();
+            let right = self.expression(if of { ASSIGN } else { COMMA }, true)?;
+            self.expect(")")?;
+            let body = self.loop_body()?;
+            self.scopes.pop();
+            return Ok(if of {
+                StmtKind::ForOf { left, right, body }
+            } else {
+                StmtKind::ForIn { left, right, body }
+            });
+        }
         // Neither separator in a classic for header is eligible for ASI.
         self.expect(";")?;
         let test = if self.at(";") {
@@ -311,7 +356,9 @@ impl Parser<'_> {
             self.declare(kind, &name, span)?;
             let init = if self.eat("=") {
                 Some(self.expression(ASSIGN, allow_in)?)
-            } else if kind == DeclKind::Const {
+            } else if kind == DeclKind::Const
+                && (allow_in || !(self.word("in") || self.contextual("of")))
+            {
                 return Err(self.error("const requires an initializer"));
             } else {
                 None
@@ -359,6 +406,23 @@ impl Parser<'_> {
         Ok(params)
     }
 
+    pub(super) fn method(&mut self, start: Position, kind: MethodKind) -> Parsed<FunctionId> {
+        let params = match kind {
+            MethodKind::Ordinary => self.parameters()?,
+            MethodKind::Getter | MethodKind::Setter => {
+                self.expect("(")?;
+                let mut params = Vec::new();
+                if kind == MethodKind::Setter {
+                    let span = self.token.span;
+                    params.push((self.identifier()?, span));
+                }
+                self.expect(")")?;
+                params
+            }
+        };
+        self.function_body(start, None, params, Body::Method)
+    }
+
     pub(super) fn arrow(&mut self, allow_in: bool) -> Parsed<ExprKind> {
         let span = self.token.span;
         let params = if self.at("(") {
@@ -402,7 +466,16 @@ impl Parser<'_> {
             }
         }
 
-        let mut scope = Scope::default();
+        let mut scope = Scope {
+            allows_super_property: match kind {
+                Body::Ordinary => false,
+                Body::Method => true,
+                Body::ArrowBlock | Body::ArrowExpression { .. } => {
+                    self.scopes[self.function_scope].allows_super_property
+                }
+            },
+            ..Scope::default()
+        };
         for (param, span) in &params {
             if strict {
                 check_strict_binding(param, *span)?;
@@ -412,6 +485,8 @@ impl Parser<'_> {
                     span: *span,
                     message: if strict {
                         "duplicate strict-mode parameter"
+                    } else if matches!(kind, Body::Method) {
+                        "duplicate method parameter"
                     } else {
                         "duplicate arrow parameter"
                     }
