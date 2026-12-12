@@ -130,20 +130,7 @@ fn array_from_strings_holes_and_array_likes() {
 }
 
 #[test]
-fn array_from_rejects_callbacks_and_oversized_inputs() {
-    for source in [
-        "Array.from([1,2], function(x){ return x; });",
-        "Array.from([1,2], x => x);",
-    ] {
-        let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
-        assert!(!output.status.success(), "{source}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
-            "{source}: {:?}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
+fn array_from_rejects_oversized_inputs() {
     for source in [
         "Array.from({length:2000000});",
         "Array.from({length:Infinity});",

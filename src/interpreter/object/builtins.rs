@@ -131,6 +131,26 @@ impl Runtime<'_> {
         self.realm.array_from(args, site)
     }
 
+    /// Validate and classify the callback form of `Array.from`.
+    pub(crate) fn array_from_prepare(
+        &self,
+        items: &R,
+        map_fn: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.realm.array_from_prepare(items, map_fn, site)
+    }
+
+    /// Read the callback form's source length.
+    pub(crate) fn array_from_length(&self, source: &R, site: Site<'_>) -> Result<R, Error> {
+        self.realm.array_from_length(source, site)
+    }
+
+    /// Normalize a string source to its code-point strings.
+    pub(crate) fn array_from_string_source(&self, items: &R, site: Site<'_>) -> Result<R, Error> {
+        self.realm.array_from_string_source(items, site)
+    }
+
     /// With a single numeric argument Array creates holes. Array.of
     /// always stores its arguments, even a single number.
     pub(crate) fn construct_array(&self, args: &[R], of: bool, offset: usize) -> Result<R, Error> {

@@ -222,6 +222,11 @@ impl Compiler<'_> {
         if let Callee::Host(Host::ArrayIteration(method)) = callee {
             return self.array_iteration(method, &inputs, call);
         }
+        if let Callee::Host(Host::ArrayFrom) = callee
+            && inputs.len() >= 2
+        {
+            return self.array_from_callback(&inputs, call);
+        }
         self.emit_call(callee, &inputs, call, construct)
     }
 
