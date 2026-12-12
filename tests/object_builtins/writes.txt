@@ -1,0 +1,15 @@
+sloppy frozen false 1 undefined 1 undefined
+strict frozen TypeError: Attempted to assign to readonly property. | TypeError: Attempting to define property on object that is not extensible. | TypeError: Unable to delete property. | true
+sloppy sealed false 9 undefined 9 undefined
+strict sealed ok | TypeError: Attempting to define property on object that is not extensible. | TypeError: Unable to delete property.
+sloppy noext true undefined undefined undefined undefined
+strict noext TypeError: Attempting to define property on object that is not extensible. | TypeError: Attempting to define property on object that is not extensible. | true
+sloppy frozen array 2 1 undefined false 2
+strict frozen array TypeError: Attempted to assign to readonly property. | TypeError: Attempted to assign to readonly property. | TypeError: Array length is not writable | TypeError: Unable to delete property. | TypeError: Unable to delete property.
+sloppy sealed array 2 9 undefined false 2
+strict sealed array ok | TypeError: Attempted to assign to readonly property. | TypeError: Unable to delete property. | ok | TypeError: Unable to delete property.
+sloppy noext array 1 undefined
+strict noext array TypeError: Attempted to assign to readonly property. | ok | ok 0
+range RangeError: Invalid array length | RangeError: Invalid array length | RangeError: Invalid array length 1
+sloppy range RangeError: Invalid array length
+strict open ok 7 true true

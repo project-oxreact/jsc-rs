@@ -24,6 +24,7 @@
 mod builtins;
 mod direct;
 mod enumeration;
+mod object_builtins;
 mod properties;
 use builtins::{Builtin, Host};
 
@@ -40,6 +41,7 @@ use crate::parser::{
 };
 use crate::values::ValueBits as Word;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum Error {
@@ -67,6 +69,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Script {
     main: Block<Builtin>,
     functions: Vec<Block<Builtin>>,
+    // Builtins quote the text of the call that failed in their messages.
+    source: Arc<[u16]>,
 }
 
 impl Script {
@@ -135,9 +139,12 @@ impl Script {
         budget: usize,
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
-        interpreter::execute_script(&self.main, &self.functions, budget, |builtin, args| {
-            builtin.call(args, &mut print)
-        })
+        interpreter::execute_script(
+            &self.main,
+            &self.functions,
+            budget,
+            |builtin, args, runtime| builtin.call(args, &mut print, runtime, &self.source),
+        )
     }
 }
 
@@ -196,6 +203,7 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
             .into_iter()
             .map(|b| b.expect("compiled function"))
             .collect(),
+        source: source.into(),
     })
 }
 
@@ -754,7 +762,9 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(result)
             }
-            ExprKind::Call { callee, arguments } => self.call(p, *callee, arguments, offset, next),
+            ExprKind::Call { callee, arguments } => {
+                self.call(p, *callee, arguments, (offset, e.span.end.offset), next)
+            }
             ExprKind::Update {
                 op,
                 argument,

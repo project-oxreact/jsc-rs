@@ -12,14 +12,21 @@
 //! with Unsupported until the VM can throw a TypeError. Replacement accepts
 //! primitive strings, without callbacks or RegExp.
 
-use super::{Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, parser::Property};
-use crate::{interpreter::Error, number, numeric, string_replace, strings};
+use super::{
+    Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, object_builtins, parser::Property,
+};
+use crate::{
+    interpreter::{Error, ObjectMethod, Runtime},
+    number, numeric, string_replace, strings,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) struct Builtin {
     pub(super) host: Host,
     pub(super) offset: usize,
+    /// The call expression's start and end in the source.
+    pub(super) call: (usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +46,7 @@ pub(super) enum Host {
     NumberIsInteger,
     NumberIsSafeInteger,
     Math(Math),
+    Object(ObjectMethod),
     StringMethod(StringMethod),
     IsArray,
     ArrayMethod(ArrayMethod),
@@ -162,6 +170,7 @@ impl Compiler<'_> {
         {
             match name.as_str() {
                 "Array" if key == "isArray" => return Some(Host::IsArray),
+                "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -267,6 +276,8 @@ impl Builtin {
         self,
         args: &[RuntimeValue],
         print: &mut impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+        runtime: Runtime<'_>,
+        source: &[u16],
     ) -> Result<RuntimeValue, Error> {
         // Host methods use slices. Never pass a rope into a conversion
         // that assumes flat string storage. Print has its own bounded sink.
@@ -333,6 +344,10 @@ impl Builtin {
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Math(math) => math.apply_math(args),
+            Host::Object(method) => {
+                let call = source.get(self.call.0..self.call.1).unwrap_or_default();
+                return object_builtins::call(method, args, runtime, self.offset, call);
+            }
             Host::ParseInt => {
                 let input = text(first);
                 let radix = numeric::to_int32(argument(args, 1).to_number());

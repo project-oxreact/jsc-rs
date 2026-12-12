@@ -3,7 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
-use super::{Error, Exit, Frame, RuntimeValue, Word};
+use super::{Error, Exit, Frame, Runtime, RuntimeValue, Word};
 use crate::emitter::Bytecode;
 use std::collections::HashMap;
 
@@ -89,7 +89,7 @@ pub(crate) fn execute_script<B: Copy>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
-    mut host: impl FnMut(B, &[RuntimeValue]) -> Result<RuntimeValue, Error>,
+    mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::default();
     let entry = Activation::new(main, &[], MAX_STACK_WORDS)?;
@@ -137,19 +137,30 @@ pub(crate) fn execute_script<B: Copy>(
                 }
                 active.pc = resume;
                 match target {
-                    Callee::Host(builtin) => match host(builtin, &args) {
-                        Ok(value) => active.frame().write(dst, value)?,
-                        Err(Error::StackOverflow) => {
-                            let value = realm.exception(
-                                "RangeError",
-                                RuntimeValue::text("Maximum call stack size exceeded."),
-                            )?;
-                            if unwind(&mut stack, &mut available, offset, value)?.is_some() {
-                                return Err(Error::StackOverflow);
+                    Callee::Host(builtin) => {
+                        match host(builtin, &args, Runtime::new(&realm)) {
+                            Ok(value) => active.frame().write(dst, value)?,
+                            // A builtin's exception is thrown from its call
+                            // instruction and may be caught by a handler.
+                            Err(Error::Thrown { offset, value }) => {
+                                if let Some(value) =
+                                    unwind(&mut stack, &mut available, offset, value)?
+                                {
+                                    return Err(Error::Thrown { offset, value });
+                                }
                             }
+                            Err(Error::StackOverflow) => {
+                                let value = realm.exception(
+                                    "RangeError",
+                                    RuntimeValue::text("Maximum call stack size exceeded."),
+                                )?;
+                                if unwind(&mut stack, &mut available, offset, value)?.is_some() {
+                                    return Err(Error::StackOverflow);
+                                }
+                            }
+                            Err(error) => return Err(error),
                         }
-                        Err(error) => return Err(error),
-                    },
+                    }
                     Callee::Function(index) => {
                         active.dst = dst;
                         active.call_site = offset;

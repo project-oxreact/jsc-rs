@@ -4,11 +4,24 @@
 //! an object inside itself does not introduce a reference-count cycle.
 
 mod array;
-use super::{Error, HOST_STRING_LIMIT, RuntimeValue as R, Word};
 mod iteration;
+use super::HOST_STRING_LIMIT;
+use super::{Error, RuntimeValue as R, Word};
+use crate::{
+    handles::Value,
+    objects::{ObjError, ObjectSpace},
+    property::PropertyKey,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fmt,
+    rc::Rc,
+    sync::Arc,
+};
 
-use crate::{handles::Value, objects::ObjectSpace, property::PropertyKey};
-use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};
+mod builtins;
+pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 
 #[derive(Default)]
 pub(super) struct Realm {
@@ -18,6 +31,9 @@ pub(super) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, Arc<[u16]>>>,
+    // The error name and message of the property operation that just failed,
+    // for the exception the interpreter throws in its place.
+    refusal: Cell<Option<(&'static str, &'static str)>>,
 }
 
 struct Root {
@@ -54,6 +70,21 @@ impl fmt::Debug for ObjectRef {
 }
 
 impl Realm {
+    /// Names the exception for the `Error::Property` about to be returned.
+    pub(super) fn refuse(&self, name: &'static str, message: &'static str) {
+        self.refusal.set(Some((name, message)));
+    }
+
+    /// The exception for an `Error::Property`: the refusal that was recorded,
+    /// or the generic one.
+    pub(super) fn property_error(self: &Rc<Self>) -> Result<R, Error> {
+        let (name, message) = self
+            .refusal
+            .take()
+            .unwrap_or(("TypeError", "Invalid property operation"));
+        self.exception(name, R::text(message))
+    }
+
     fn collect(&self) -> Result<(), Error> {
         let vm = self.space.vm();
         if vm.collect_if_needed().map_err(|_| Error::Heap)?.is_some() {
@@ -176,7 +207,15 @@ impl ObjectRef {
         realm.load(value)
     }
 
-    pub(super) fn put(&self, key: PropertyKey, value: R, direct: bool) -> Result<(), Error> {
+    /// A failed strict-mode write, sloppy writes being silent. `direct` is
+    /// CreateDataProperty, which has no sloppy form.
+    pub(super) fn put(
+        &self,
+        key: PropertyKey,
+        value: R,
+        direct: bool,
+        strict: bool,
+    ) -> Result<(), Error> {
         let Root { realm, id, .. } = &*self.0;
         if !direct
             && key == PropertyKey::from("__proto__")
@@ -196,13 +235,26 @@ impl ObjectRef {
             };
         }
         let cell = realm.store(value)?;
-        let ok = if direct {
-            realm.space.create_data_property(*id, &key, cell)
-        } else {
-            realm.space.set(*id, &key, cell, *id)
+        if direct {
+            return match realm.space.create_data_property(*id, &key, cell) {
+                Ok(true) => Ok(()),
+                _ => Err(Error::Property),
+            };
         }
-        .map_err(|_| Error::Property)?;
-        if ok { Ok(()) } else { Err(Error::Property) }
+        match realm.space.set_or_throw(*id, &key, cell, *id) {
+            Ok(()) => Ok(()),
+            // An invalid array length throws in both modes.
+            Err(ObjError::Array(error)) if error.js_name() == "RangeError" => {
+                realm.refuse("RangeError", "Invalid array length");
+                Err(Error::Property)
+            }
+            Err(ObjError::TypeError(message)) if strict => {
+                realm.refuse("TypeError", message);
+                Err(Error::Property)
+            }
+            Err(ObjError::TypeError(_)) => Ok(()),
+            Err(_) => Err(Error::Property),
+        }
     }
 
     pub(super) fn has(&self, key: PropertyKey) -> Result<bool, Error> {

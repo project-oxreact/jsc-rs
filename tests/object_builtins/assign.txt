@@ -1,0 +1,11 @@
+true [x,y] [0,1] [0,1]
+TypeError: Object.assign requires that input parameter not be null or undefined | TypeError: Object.assign requires that input parameter not be null or undefined | 1
+[b,a,c] 3
+TypeError: Attempted to assign to readonly property. TypeError: Attempting to define property on object that is not extensible. 1 undefined
+TypeError: Attempting to define property on object that is not extensible. [] []
+TypeError: Attempting to define property on object that is not extensible. 1 undefined
+[a] 5 TypeError: Attempting to define property on object that is not extensible. undefined
+TypeError: Attempted to assign to readonly property. 1 TypeError: Array length is not writable 2
+[] 3
+1 undefined
+true 1

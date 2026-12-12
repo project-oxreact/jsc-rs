@@ -207,7 +207,7 @@ impl ObjectRef {
     }
 
     fn array_put(&self, index: u32, value: R) -> Result<(), Error> {
-        self.put(index_key(index), value, false)
+        self.put(index_key(index), value, false, true)
     }
 
     fn array_delete(&self, index: u32) -> Result<(), Error> {
@@ -225,7 +225,7 @@ impl ObjectRef {
     }
 
     fn array_set_length(&self, length: u32) -> Result<(), Error> {
-        self.put(length_key(), Word::from_u32(length).into(), false)
+        self.put(length_key(), Word::from_u32(length).into(), false, true)
     }
 
     fn array_indices(&self) -> Result<Vec<u32>, Error> {

@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The `Object` constructor's static functions over the realm's object space:
+//! `keys`, `values`, `entries`, `assign`, `freeze`, `seal`, `preventExtensions`,
+//! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf` and
+//! `setPrototypeOf`.
+//!
+//! The behaviour, argument coercions and error messages were checked against
+//! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit
+//! revision through the native shell. No WebKit text is copied, so only the
+//! repository BSD-3-Clause license applies.
+//!
+//! # Limits
+//!
+//! There are no primitive wrapper objects and no `Object.prototype`, so a fresh
+//! object has a `null` prototype and a primitive other than a string has no own
+//! properties. Where JavaScript would box a primitive into a wrapper the call
+//! fails with [`Error::Unsupported`] instead of guessing: `Object.assign` onto a
+//! primitive target and `Object.getPrototypeOf` of a primitive. Strings are
+//! handled as their index and `length` properties.
+
+use super::{ObjectRef, Realm};
+use crate::interpreter::{Error, RuntimeValue as R, Word};
+use crate::objects::ObjError;
+use crate::property::PropertyKey;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// A function of the `Object` constructor that a script can call directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObjectMethod {
+    Keys,
+    Values,
+    Entries,
+    Assign,
+    Freeze,
+    Seal,
+    PreventExtensions,
+    IsFrozen,
+    IsSealed,
+    IsExtensible,
+    HasOwn,
+    Is,
+    GetPrototypeOf,
+    SetPrototypeOf,
+}
+
+impl ObjectMethod {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "keys" => Self::Keys,
+            "values" => Self::Values,
+            "entries" => Self::Entries,
+            "assign" => Self::Assign,
+            "freeze" => Self::Freeze,
+            "seal" => Self::Seal,
+            "preventExtensions" => Self::PreventExtensions,
+            "isFrozen" => Self::IsFrozen,
+            "isSealed" => Self::IsSealed,
+            "isExtensible" => Self::IsExtensible,
+            "hasOwn" => Self::HasOwn,
+            "is" => Self::Is,
+            "getPrototypeOf" => Self::GetPrototypeOf,
+            "setPrototypeOf" => Self::SetPrototypeOf,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a builtin was called: the bytecode offset exceptions unwind from and
+/// the source text of the call expression, which some messages quote.
+#[derive(Clone, Copy)]
+pub(crate) struct Site<'a> {
+    pub offset: usize,
+    pub text: &'a [u16],
+}
+
+/// What a builtin runs against. Created per host call by the interpreter.
+pub(crate) struct Runtime<'a> {
+    realm: &'a Rc<Realm>,
+}
+
+impl<'a> Runtime<'a> {
+    pub(in crate::interpreter) const fn new(realm: &'a Rc<Realm>) -> Self {
+        Self { realm }
+    }
+}
+
+/// The receiver of an operation after `ToObject`.
+enum Subject<'a> {
+    Object(&'a ObjectRef),
+    /// A string primitive: its index properties and `length`.
+    String(&'a Arc<[u16]>),
+    /// A number or boolean, which has no own properties.
+    Primitive,
+}
+
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+fn is_nullish(value: &R) -> bool {
+    value.as_scalar().is_some_and(Word::is_undefined_or_null)
+}
+
+fn index_key(index: usize) -> PropertyKey {
+    PropertyKey::from(index.to_string())
+}
+
+impl Runtime<'_> {
+    /// Runs `method` on `args`. A JavaScript exception is
+    /// [`Error::Thrown`] at the call's own offset, so a handler in the calling
+    /// function can catch it.
+    pub(crate) fn object_method(
+        &self,
+        method: ObjectMethod,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        match method {
+            ObjectMethod::Keys => {
+                let subject = self.subject_or_not_an_object(arg(0), site)?;
+                self.array(self.own_enumerable_keys(&subject, site)?)
+            }
+            ObjectMethod::Values | ObjectMethod::Entries => {
+                let message = if method == ObjectMethod::Values {
+                    "Object.values requires that input parameter not be null or undefined"
+                } else {
+                    "Object.entries requires that input parameter not be null or undefined"
+                };
+                let subject = self.subject_or_requires(arg(0), message, site)?;
+                let found = self.own_enumerable_values(&subject, site)?;
+                if method == ObjectMethod::Values {
+                    return self.array(found.into_iter().map(|(_, value)| value).collect());
+                }
+                let mut pairs = Vec::with_capacity(found.len());
+                for (key, value) in found {
+                    pairs.push(self.array(vec![key, value])?);
+                }
+                self.array(pairs)
+            }
+            ObjectMethod::Assign => self.assign(args, site),
+            ObjectMethod::Freeze | ObjectMethod::Seal | ObjectMethod::PreventExtensions => {
+                if let R::Object(object) = arg(0) {
+                    let space = &self.realm.space;
+                    match method {
+                        ObjectMethod::Freeze => space.freeze(object.0.id).map(drop),
+                        ObjectMethod::Seal => space.seal(object.0.id).map(drop),
+                        _ => space.prevent_extensions(object.0.id).map(drop),
+                    }
+                    .map_err(|error| self.fail(error, site))?;
+                }
+                Ok(arg(0).clone())
+            }
+            ObjectMethod::IsFrozen | ObjectMethod::IsSealed | ObjectMethod::IsExtensible => {
+                let result = match arg(0) {
+                    R::Object(object) => {
+                        let space = &self.realm.space;
+                        match method {
+                            ObjectMethod::IsFrozen => space.is_frozen(object.0.id),
+                            ObjectMethod::IsSealed => space.is_sealed(object.0.id),
+                            _ => space.is_extensible(object.0.id),
+                        }
+                        .map_err(|error| self.fail(error, site))?
+                    }
+                    // Primitives are frozen and sealed, and cannot be extended.
+                    _ => method != ObjectMethod::IsExtensible,
+                };
+                Ok(Word::from_bool(result).into())
+            }
+            ObjectMethod::HasOwn => {
+                let subject = self.subject_or_not_an_object(arg(0), site)?;
+                let key = arg(1).key().map_err(|_| self.unsupported(site))?;
+                let found = match subject {
+                    Subject::Object(object) => self
+                        .realm
+                        .space
+                        .has_own_property(object.0.id, &key)
+                        .map_err(|error| self.fail(error, site))?,
+                    Subject::String(text) => {
+                        key == PropertyKey::from("length")
+                            || key.array_index().is_some_and(|n| (n as usize) < text.len())
+                    }
+                    Subject::Primitive => false,
+                };
+                Ok(Word::from_bool(found).into())
+            }
+            ObjectMethod::Is => Ok(Word::from_bool(same_value(arg(0), arg(1))).into()),
+            ObjectMethod::GetPrototypeOf => match self.subject_or_not_an_object(arg(0), site)? {
+                Subject::Object(object) => {
+                    match self
+                        .realm
+                        .space
+                        .get_prototype_of(object.0.id)
+                        .map_err(|error| self.fail(error, site))?
+                    {
+                        Some(proto) => self.realm.load(proto),
+                        None => Ok(Word::NULL.into()),
+                    }
+                }
+                // The prototype would be String.prototype or Number.prototype.
+                _ => Err(self.unsupported(site)),
+            },
+            ObjectMethod::SetPrototypeOf => self.set_prototype_of(arg(0), arg(1), site),
+        }
+    }
+
+    fn unsupported(&self, site: Site<'_>) -> Error {
+        Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        }
+    }
+
+    fn throw(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
+        match self.realm.exception(name, R::text(message)) {
+            Ok(value) => Error::Thrown {
+                offset: site.offset,
+                value,
+            },
+            Err(error) => error,
+        }
+    }
+
+    /// Translates a failure of the object space into the exception or error
+    /// the interpreter reports.
+    fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
+        match error {
+            ObjError::TypeError(message) => self.throw("TypeError", message, site),
+            ObjError::Array(error) if error.js_name() == "RangeError" => {
+                self.throw("RangeError", "Invalid array length", site)
+            }
+            ObjError::NotAnObject | ObjError::NotCallable | ObjError::ObjectToNumber => {
+                self.unsupported(site)
+            }
+            _ => Error::Heap,
+        }
+    }
+
+    /// `ToObject` where JavaScriptCore words the failure as "X is not an object",
+    /// quoting the call.
+    fn subject_or_not_an_object<'v>(
+        &self,
+        value: &'v R,
+        site: Site<'_>,
+    ) -> Result<Subject<'v>, Error> {
+        if is_nullish(value) {
+            let text = String::from_utf16_lossy(site.text);
+            let message = format!("{value} is not an object (evaluating '{text}')");
+            return Err(self.throw("TypeError", &message, site));
+        }
+        Ok(Self::subject(value))
+    }
+
+    /// `ToObject` where JavaScriptCore throws a fixed message.
+    fn subject_or_requires<'v>(
+        &self,
+        value: &'v R,
+        message: &str,
+        site: Site<'_>,
+    ) -> Result<Subject<'v>, Error> {
+        if is_nullish(value) {
+            return Err(self.throw("TypeError", message, site));
+        }
+        Ok(Self::subject(value))
+    }
+
+    fn subject(value: &R) -> Subject<'_> {
+        match value {
+            R::Object(object) => Subject::Object(object),
+            R::String(text) => Subject::String(text),
+            R::Scalar(_) => Subject::Primitive,
+            R::Rope(_) => unreachable!("host arguments are flattened before dispatch"),
+        }
+    }
+
+    /// A new array holding `items`.
+    fn array(&self, items: Vec<R>) -> Result<R, Error> {
+        let length = u32::try_from(items.len()).map_err(|_| Error::Heap)?;
+        let array = self.realm.create(Some(length))?;
+        let id = array.object()?.0.id;
+        for (index, item) in items.into_iter().enumerate() {
+            let cell = self.realm.store(item)?;
+            let stored = self
+                .realm
+                .space
+                .create_data_property(id, &index_key(index), cell);
+            if !matches!(stored, Ok(true)) {
+                return Err(Error::Heap);
+            }
+        }
+        Ok(array)
+    }
+
+    /// The enumerable own string keys, as strings.
+    fn own_enumerable_keys(&self, subject: &Subject<'_>, site: Site<'_>) -> Result<Vec<R>, Error> {
+        Ok(match subject {
+            Subject::Object(object) => self
+                .realm
+                .space
+                .enumerable_own_keys(object.0.id)
+                .map_err(|error| self.fail(error, site))?
+                .into_iter()
+                .map(|key| key_text(&key))
+                .collect(),
+            Subject::String(text) => (0..text.len())
+                .map(|index| R::text(&index.to_string()))
+                .collect(),
+            Subject::Primitive => Vec::new(),
+        })
+    }
+
+    /// The enumerable own string properties as key and value, reading values
+    /// through getters. Every cell in the result is rooted by its `R`.
+    fn own_enumerable_values(
+        &self,
+        subject: &Subject<'_>,
+        site: Site<'_>,
+    ) -> Result<Vec<(R, R)>, Error> {
+        match subject {
+            Subject::Object(object) => {
+                let entries = self
+                    .realm
+                    .space
+                    .enumerable_own_entries(object.0.id)
+                    .map_err(|error| self.fail(error, site))?;
+                // Nothing allocates between the call and these loads, so the
+                // unrooted cells are still live; loading roots them.
+                entries
+                    .into_iter()
+                    .map(|(key, value)| Ok((key_text(&key), self.realm.load(value)?)))
+                    .collect()
+            }
+            Subject::String(text) => Ok(text
+                .iter()
+                .enumerate()
+                .map(|(index, unit)| (R::text(&index.to_string()), R::String(Arc::from([*unit]))))
+                .collect()),
+            Subject::Primitive => Ok(Vec::new()),
+        }
+    }
+
+    fn assign(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let target = args.first().unwrap_or(&UNDEFINED);
+        let message = "Object.assign requires that input parameter not be null or undefined";
+        let R::Object(object) = target else {
+            if is_nullish(target) {
+                return Err(self.throw("TypeError", message, site));
+            }
+            // The result would be a wrapper object around the primitive.
+            return Err(self.unsupported(site));
+        };
+        let space = &self.realm.space;
+        for source in args.iter().skip(1) {
+            match source {
+                R::Object(source) => {
+                    space
+                        .assign(object.0.id, &[source.0.id])
+                        .map_err(|error| self.fail(error, site))?;
+                }
+                R::String(text) => {
+                    for (index, unit) in text.iter().enumerate() {
+                        let value = self.realm.store(R::String(Arc::from([*unit])))?;
+                        space
+                            .set_or_throw(object.0.id, &index_key(index), value, object.0.id)
+                            .map_err(|error| self.fail(error, site))?;
+                    }
+                }
+                R::Scalar(_) => {}
+                R::Rope(_) => return Err(Error::StringLimit),
+            }
+        }
+        Ok(target.clone())
+    }
+
+    fn set_prototype_of(&self, target: &R, proto: &R, site: Site<'_>) -> Result<R, Error> {
+        if is_nullish(target) {
+            return Err(self.throw(
+                "TypeError",
+                "Cannot set prototype of undefined or null",
+                site,
+            ));
+        }
+        let proto = match proto {
+            R::Object(object) => Some(object.0.id),
+            R::Scalar(word) if word.is_null() => None,
+            _ => {
+                return Err(self.throw(
+                    "TypeError",
+                    "Prototype value can only be an object or null",
+                    site,
+                ));
+            }
+        };
+        let R::Object(object) = target else {
+            return Ok(target.clone());
+        };
+        let space = &self.realm.space;
+        let changed = space
+            .set_prototype_of(object.0.id, proto)
+            .map_err(|error| self.fail(error, site))?;
+        if !changed {
+            let extensible = space
+                .is_extensible(object.0.id)
+                .map_err(|error| self.fail(error, site))?;
+            let message = if extensible {
+                "cyclic __proto__ value"
+            } else {
+                "Attempted to assign to readonly property."
+            };
+            return Err(self.throw("TypeError", message, site));
+        }
+        Ok(target.clone())
+    }
+}
+
+fn key_text(key: &PropertyKey) -> R {
+    R::String(Arc::from(key.as_string().unwrap_or_default()))
+}
+
+/// `SameValue`: like strict equality except that `NaN` equals itself and `+0`
+/// differs from `-0`.
+fn same_value(a: &R, b: &R) -> bool {
+    match (a, b) {
+        (R::Scalar(a), R::Scalar(b)) => match (a.as_number(), b.as_number()) {
+            (Some(x), Some(y)) => (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits(),
+            (None, None) => a == b,
+            _ => false,
+        },
+        (R::String(a), R::String(b)) => a == b,
+        (R::Object(a), R::Object(b)) => a == b,
+        _ => false,
+    }
+}

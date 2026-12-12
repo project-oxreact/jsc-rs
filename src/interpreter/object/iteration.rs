@@ -164,7 +164,7 @@ mod tests {
         let base = realm.create(None).unwrap();
         base.object()
             .unwrap()
-            .put("k".into(), Word::TRUE.into(), true)
+            .put("k".into(), Word::TRUE.into(), true, true)
             .unwrap();
         assert_eq!(
             realm.enumerator(&base, &mut 0, 17),
@@ -191,7 +191,9 @@ mod tests {
         let parent = realm.create(None).unwrap();
         let proto = parent.object().unwrap();
         for key in ["shared", "inherited"] {
-            proto.put(key.into(), Word::TRUE.into(), true).unwrap();
+            proto
+                .put(key.into(), Word::TRUE.into(), true, true)
+                .unwrap();
         }
         let child = realm.create(None).unwrap();
         let obj = child.object().unwrap();
@@ -199,7 +201,8 @@ mod tests {
             .space
             .set_prototype_of(obj.0.id, Some(proto.0.id))
             .unwrap();
-        obj.put("shared".into(), Word::FALSE.into(), true).unwrap();
+        obj.put("shared".into(), Word::FALSE.into(), true, true)
+            .unwrap();
         let mut budget = 100;
         let state = realm.enumerator(&child, &mut budget, 0).unwrap();
         obj.delete("shared".into()).unwrap();

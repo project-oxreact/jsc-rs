@@ -1,0 +1,12 @@
+true true null 1 2 true
+true true undefined 1
+TypeError: Cannot set prototype of undefined or null | TypeError: Cannot set prototype of undefined or null | TypeError: Prototype value can only be an object or null | TypeError: Prototype value can only be an object or null | TypeError: Prototype value can only be an object or null | TypeError: Prototype value can only be an object or null
+true true true 5 s
+TypeError: null is not an object (evaluating 'Object.getPrototypeOf(o)') | TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(o)') | TypeError: undefined is not an object (evaluating 'Object.getPrototypeOf(o)')
+TypeError: cyclic __proto__ value | TypeError: cyclic __proto__ value | TypeError: cyclic __proto__ value | true
+null 1
+TypeError: Attempted to assign to readonly property. | true | TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property. | TypeError: Attempted to assign to readonly property.
+true 2 1 true 2
+own up [v] false
+true 1

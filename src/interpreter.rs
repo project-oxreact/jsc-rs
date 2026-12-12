@@ -28,8 +28,8 @@
 //! across calls. The activation stack handles returns and thrown values.
 
 mod object;
-pub(crate) use object::ERROR_NAMES;
 pub use object::ObjectRef;
+pub(crate) use object::{ERROR_NAMES, ObjectMethod, Runtime, Site};
 use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
@@ -353,7 +353,7 @@ where
                                 let key = read(1)?.key()?;
                                 let value = read(2)?;
                                 if let RuntimeValue::Object(object) = base {
-                                    object.put(key, value, op == "put_by_val_direct")?;
+                                    object.put(key, value, op == "put_by_val_direct", strict())?;
                                 } else if strict()
                                     || base.as_scalar().is_some_and(Word::is_undefined_or_null)
                                 {
@@ -369,6 +369,7 @@ where
                                 } else {
                                     let removed = base.delete_key(key)?;
                                     if !removed && strict() {
+                                        realm.refuse("TypeError", "Unable to delete property.");
                                         return Err(Error::Property);
                                     }
                                     removed
@@ -383,10 +384,7 @@ where
                         Err(Error::Property) => {
                             return Err(Error::Thrown {
                                 offset: inst.offset(),
-                                value: realm.exception(
-                                    "TypeError",
-                                    RuntimeValue::text("Invalid property operation"),
-                                )?,
+                                value: realm.property_error()?,
                             });
                         }
                         Err(error) => return Err(error),

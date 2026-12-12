@@ -96,9 +96,10 @@ impl Compiler<'_> {
         p: &Program,
         callee: ExprId,
         arguments: &[ExprId],
-        offset: usize,
+        call: (usize, usize),
         next: u16,
     ) -> Result<i32> {
+        let offset = call.0;
         let unsupported = || Error::Unsupported {
             offset,
             feature: "call target",
@@ -168,12 +169,17 @@ impl Compiler<'_> {
         if let Some(label) = skip_arguments {
             self.out.bind(label)?;
         }
-        self.emit_call(callee, &inputs)
+        self.emit_call(callee, &inputs, call)
     }
 
     // Keep call emission off the recursive path while compiling nested
     // bodies and arguments. All input expressions have been evaluated.
-    fn emit_call(&mut self, callee: Callee<Host>, inputs: &[i32]) -> Result<i32> {
+    fn emit_call(
+        &mut self,
+        callee: Callee<Host>,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
         let target = self.local()?;
@@ -197,6 +203,7 @@ impl Compiler<'_> {
             Callee::Host(host) => Callee::Host(Builtin {
                 host,
                 offset: site.offset(),
+                call,
             }),
             Callee::Function(index) => Callee::Function(index),
         };
