@@ -2,15 +2,14 @@
 //! Translation between the strict JSON parser and context handles.
 //! No interpreter realm or script execution is needed for either direction.
 
-use super::{
-    Failure, MAX_PROPERTIES, Object, OpaqueJSContext, Properties, Snapshot, Value, ValueBits,
-};
+use super::{Failure, MAX_PROPERTIES, Object, OpaqueJSContext, Snapshot, Value, ValueBits};
 use crate::json::{self, Value as Json};
 use std::{collections::HashSet, sync::Arc};
 
 const MAX_INPUT_UNITS: usize = 8 << 20;
 const MAX_OUTPUT_BYTES: usize = 8 << 20;
 const MAX_EXPANDED_SLOTS: usize = 65_536;
+const MAX_INDEX_PROBES: usize = 1 << 20;
 
 fn index_key(index: usize) -> Vec<u16> {
     index.to_string().encode_utf16().collect()
@@ -22,12 +21,12 @@ impl OpaqueJSContext {
             return None;
         }
         let parsed = json::parse_limited(input, MAX_PROPERTIES + 1).ok()?;
-        let mut graph = Snapshot::default();
+        let mut graph = Snapshot::new(self.prototypes);
         let mut pending = Vec::new();
         let root = graph.import(parsed, &mut pending).ok()?;
         while let Some((id, container)) = pending.pop() {
-            let mut properties = Properties::default();
             let array = matches!(container, Json::Array(_));
+            let mut properties = self.prototypes.properties(array);
             match container {
                 Json::Object(object) => {
                     for (key, item) in object.into_entries() {
@@ -87,6 +86,7 @@ impl OpaqueJSContext {
             active: HashSet::new(),
             stack: Vec::new(),
             remaining: MAX_EXPANDED_SLOTS,
+            probes: MAX_INDEX_PROBES,
         };
         writer.write(id, value)?;
         writer.finish().map(Some)
@@ -119,6 +119,7 @@ struct Writer<'a> {
     active: HashSet<usize>,
     stack: Vec<Frame>,
     remaining: usize,
+    probes: usize,
 }
 
 struct Frame {
@@ -195,6 +196,20 @@ impl Writer<'_> {
         self.check_size()
     }
 
+    // A long chain under a sparse array would multiply the slot budget
+    // by the maximum chain depth. Bound all index probes across the walk.
+    fn array_slot(&mut self, frame: &Frame) -> Result<Option<usize>, Failure> {
+        let key = index_key(frame.next);
+        for level in super::Chain::new(self.values, Some(frame.id)) {
+            self.probes = self.probes.checked_sub(1).ok_or(Failure::Execution)?;
+            let (_, _, props) = level?;
+            if let Some(slot) = props.lookup.get(key.as_slice()) {
+                return Ok(Some(slot.id));
+            }
+        }
+        Ok(None)
+    }
+
     fn finish(mut self) -> Result<String, Failure> {
         while let Some(mut frame) = self.stack.pop() {
             let Object::Data {
@@ -215,13 +230,7 @@ impl Writer<'_> {
             }
 
             let (key, token) = if *array {
-                (
-                    None,
-                    properties
-                        .lookup
-                        .get(index_key(frame.next).as_slice())
-                        .map(|slot| slot.id),
-                )
+                (None, self.array_slot(&frame)?)
             } else {
                 let key = &properties.ordered[frame.next];
                 let slot = properties.lookup.get(key).ok_or(Failure::Execution)?;

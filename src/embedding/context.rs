@@ -49,6 +49,7 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 pub struct OpaqueJSContext {
     values: Mutex<Values>,
     failures: [usize; 4],
+    prototypes: objects::Prototypes,
 }
 
 impl OpaqueJSContext {
@@ -73,6 +74,7 @@ impl OpaqueJSContext {
             );
         }
         let context = Arc::new(Self {
+            prototypes: objects::Prototypes::create(&mut values)?,
             values: Mutex::new(values),
             failures,
         });

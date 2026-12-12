@@ -37,7 +37,28 @@ pub unsafe extern "C" fn JSValueToObject(
     value_ref(unsafe { finish(&ctx, exception, result) }).cast_mut()
 }
 
-/// Test for an own data property, including properties whose value is undefined.
+/// Return the direct prototype handle, including a JS null value for the
+/// end of the chain. Invalid tokens and unsupported objects return C null.
+/// The context owns the result. Input tokens are never dereferenced.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectGetPrototype(ctx: JSContextRef, object: JSObjectRef) -> JSValueRef {
+    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| ctx.prototype(object.addr())))
+}
+
+/// Link ordinary objects and arrays in this context. A primitive or C null
+/// clears the prototype. Invalid handles, cycles, unsupported objects and
+/// over-budget links leave the receiver unchanged. No token is dereferenced.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectSetPrototype(ctx: JSContextRef, object: JSObjectRef, value: JSValueRef) {
+    if let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) {
+        // The C signature has no exception or status output.
+        let _ = ctx.set_prototype(object.addr(), value.addr());
+    }
+}
+
+/// Test for an own or inherited data property, including stored undefined.
 ///
 /// # Safety
 /// A non-null name must be a live JSStringRef from this library for this call.
@@ -55,7 +76,7 @@ pub unsafe extern "C" fn JSObjectHasProperty(
     unsafe { name.as_ref() }.is_some_and(|s| ctx.has_property(object.addr(), s.units()))
 }
 
-/// Read an own data property by its exact UTF-16 name. A missing key yields
+/// Read an own or inherited data property by its exact UTF-16 name. A missing key yields
 /// JavaScript undefined. Invalid receivers fail with a null pointer.
 ///
 /// # Safety
@@ -157,7 +178,7 @@ pub unsafe extern "C" fn JSObjectMakeArray(
 }
 
 /// Define a new own data property or assign to an existing writable one.
-/// The attribute bits apply only on creation.
+/// The attribute bits apply only when the entire chain lacks the key.
 ///
 /// # Safety
 /// A non-null name must be a live JSStringRef from this library for the

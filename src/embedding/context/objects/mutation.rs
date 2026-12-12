@@ -2,9 +2,10 @@
 // JSObjectRef.h and JSObjectRef.cpp in WebKit Source/JavaScriptCore/API.
 // See src/embedding/NOTICE for the original terms and paths.
 
+use super::prototypes::{Field, Setter, legacy_name};
 use super::{
-    Entry, Failure, MAX_OBJECTS, MAX_PROPERTIES, MAX_UNITS, Object, OpaqueJSContext, Properties,
-    Value, ValueBits, Values, fresh_id, register_immediate,
+    Chain, Entry, Failure, MAX_OBJECTS, MAX_PROPERTIES, MAX_UNITS, Object, OpaqueJSContext,
+    Properties, Value, ValueBits, Values, fresh_id, register_immediate,
 };
 use crate::property::parse_array_index;
 use std::{collections::HashSet, sync::Arc};
@@ -25,12 +26,19 @@ impl Slot {
         Self { id, flags: 0 }
     }
 
+    pub(super) fn frozen(id: usize) -> Self {
+        Self {
+            id,
+            flags: READ_ONLY | DONT_DELETE,
+        }
+    }
+
     pub(super) fn enumerable(self) -> bool {
         self.flags & DONT_ENUM == 0
     }
 }
 
-fn data(entry: Option<&Entry>) -> Option<(bool, &Properties)> {
+pub(super) fn data(entry: Option<&Entry>) -> Option<(bool, &Properties)> {
     let Value::Object(object) = &entry?.value else {
         return None;
     };
@@ -44,7 +52,7 @@ fn data(entry: Option<&Entry>) -> Option<(bool, &Properties)> {
 
 // The context's values lock serializes all edits. Readers that have already
 // decoded a handle may briefly retain an older version of the same object.
-fn edit(values: &mut Values, id: usize) -> Option<&mut Properties> {
+pub(super) fn edit(values: &mut Values, id: usize) -> Option<&mut Properties> {
     let Value::Object(object) = &mut values.get_mut(&id)?.value else {
         return None;
     };
@@ -94,17 +102,17 @@ pub(super) fn link(values: &mut Values, owner: usize, target: usize, add: bool) 
 }
 
 #[derive(Default)]
-struct Cost {
-    objects: usize,
-    properties: usize,
-    units: usize,
+pub(super) struct Cost {
+    pub(super) objects: usize,
+    pub(super) properties: usize,
+    pub(super) units: usize,
 }
 
 impl Cost {
     // Check the proposed component before changing any visible property.
     // A replacement may disconnect the old target, unless another edge
     // still joins the same pair of nodes.
-    fn check(
+    pub(super) fn check(
         mut self,
         values: &Values,
         mut pending: Vec<usize>,
@@ -147,7 +155,7 @@ impl Cost {
 }
 
 impl Properties {
-    fn add(&mut self, key: &[u16], slot: Slot) {
+    pub(super) fn add(&mut self, key: &[u16], slot: Slot) {
         let at = match parse_array_index(key) {
             Some(index) => self
                 .ordered
@@ -229,7 +237,7 @@ impl OpaqueJSContext {
         args: Option<&[usize]>,
     ) -> Result<usize, Failure> {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let mut properties = Properties::default();
+        let mut properties = self.prototypes.properties(args.is_some());
         let mut targets = Vec::new();
         if let Some(args) = args {
             if args.len() >= MAX_PROPERTIES {
@@ -282,16 +290,34 @@ impl OpaqueJSContext {
         &self,
         owner: usize,
         key: &[u16],
-        value: usize,
+        input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
         if flags & !(READ_ONLY | DONT_ENUM | DONT_DELETE) != 0 || key.len() > MAX_UNITS {
             return Err(Failure::Unsupported);
         }
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
-        let null_input = value == 0;
-        let value = validated(&values, value)?;
+        let null_input = input == 0;
+        let value = validated(&values, input)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        let old = props.lookup.get(key).copied();
+        let flags = if old.is_none() {
+            // Assignment to an inherited writable property creates a plain
+            // own slot. Attributes only apply if HasProperty was false.
+            match Chain::new(&values, Some(owner)).lookup(key)? {
+                Some(Field::LegacyPrototype) => {
+                    return self.change_prototype(&mut values, owner, input, Setter::Legacy);
+                }
+                Some(Field::Data(slot)) if slot.flags & READ_ONLY != 0 => return Ok(()),
+                Some(Field::Data(_)) => 0,
+                None => flags,
+            }
+        } else {
+            flags
+        };
+        if props.frozen {
+            return Ok(());
+        }
         if array && key == LENGTH {
             let n = if null_input {
                 0.0
@@ -304,7 +330,6 @@ impl OpaqueJSContext {
             };
             return resize(&mut values, owner, n);
         }
-        let old = props.lookup.get(key).copied();
         if old.is_some_and(|s| s.flags & READ_ONLY != 0 || s.id == value) {
             return Ok(());
         }
@@ -352,6 +377,11 @@ impl OpaqueJSContext {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         let Some(slot) = props.lookup.get(key).copied() else {
+            if props.legacy_proto && legacy_name(key) {
+                edit(&mut values, owner)
+                    .ok_or(Failure::Unsupported)?
+                    .legacy_proto = false;
+            }
             return Ok(true);
         };
         if (array && key == LENGTH) || slot.flags & DONT_DELETE != 0 {

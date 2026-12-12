@@ -5,18 +5,32 @@
 //! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
 //! Scripts can return or throw primitives, plain objects and arrays. The
-//! context snapshots own string-keyed data properties, including array length,
-//! preserving aliases and cycles. Each graph is limited to 4,096 objects,
-//! 16,384 properties and 1,048,576 UTF-16 units across keys and string values.
+//! context snapshots string-keyed data properties, array lengths and direct
+//! prototype links, preserving aliases and data cycles. Each graph is limited
+//! to 4,096 objects, 16,384 properties and 1,048,576 UTF-16 units across keys
+//! and string values.
 //! Exceeding a limit fails evaluation without publishing a partial graph.
 //!
 //! Plain objects and arrays created by C, evaluation or JSON support mutable
 //! own data properties. Creation flags control writes, enumeration and deletion.
 //! A write must fit the limits above across all connected data objects, even
-//! through child handles. Sparse arrays charge stored keys and length only.
-//! Missing keys yield undefined. Primitive wrappers expose read-only string
-//! length and indices. There is no prototype lookup, accessor execution,
-//! general object coercion or toJSON callback.
+//! through children and custom prototypes. Shared Object.prototype and
+//! Array.prototype links do not merge independent graph budgets. Explicit
+//! data references to those objects count as ordinary edges.
+//!
+//! Reads follow live prototype links. Missing keys yield undefined. Writes
+//! respect inherited read-only properties. Deletion only affects own keys.
+//! The two shared prototypes provide identity, data storage, array length
+//! and the legacy __proto__ accessor. Built-in methods, arbitrary accessors,
+//! general object coercion and toJSON callbacks are outside this subset.
+//! Primitive wrappers expose read-only string length and indices and cannot
+//! participate in prototype chains. Frozen data objects retain their state.
+//! Snapshots reject partially restricted objects and changes to the shared
+//! interpreter prototypes. Context edits are visible to subsequent C calls,
+//! while each script runs in an independent realm.
+//!
+//! Sparse arrays charge stored keys and length only. Serialization looks up
+//! inherited array elements and limits index probes to 1,048,576 per call.
 //! JSON covers plain data. The snapshot has no enumerability metadata for
 //! special objects such as errors. A script result that is or contains a Date
 //! is unsupported, since a snapshot would lose its time value. JSON parsing accepts up to 8 Mi UTF-16
@@ -36,9 +50,11 @@
 //! until final release. Protect and unprotect count roots for cells, but this
 //! subset has no tracing collector. JSStringRef inputs are borrowed for the
 //! call. JSValueToStringCopy returns a separately owned JSStringRef.
-//! JSObjectCopyPropertyNames snapshots enumerable own string keys in property
-//! order. The array owns one reference to each name and survives mutation and
-//! context release. Retain a borrowed name with JSStringRetain to keep it
+//! JSObjectCopyPropertyNames snapshots enumerable string keys in property
+//! order at each level, starting at the receiver and suppressing duplicates.
+//! Name counts and total key lengths must fit the graph limits. The array
+//! owns one reference to each name and survives mutation and context release.
+//! Retain a borrowed name with JSStringRetain to keep it
 //! after the last JSPropertyNameArrayRelease.
 //! An uncaught throw returns a null pointer and writes the thrown value to
 //! the optional exception slot. For other failures, the context supplies

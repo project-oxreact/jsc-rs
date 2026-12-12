@@ -205,6 +205,26 @@ impl ObjectRef {
         self.0.id
     }
 
+    /// Direct parent, shared Object/Array prototype identity, and frozen state.
+    /// A partially restricted object needs individual descriptor information.
+    pub(crate) fn prototype_info(&self) -> Result<(Option<Self>, bool, bool), Error> {
+        let Root { realm, id, .. } = &*self.0;
+        let parent = realm.space.get_prototype_of(*id).map_err(|_| Error::Heap)?;
+        let intrinsic = realm
+            .prototypes
+            .get()
+            .is_some_and(|p| *id == p.object || *id == p.array);
+        let frozen = !realm.space.is_extensible(*id).map_err(|_| Error::Heap)?;
+        if frozen && !realm.space.is_frozen(*id).map_err(|_| Error::Heap)? {
+            return Err(Error::Property);
+        }
+        Ok((
+            parent.map(|p| realm.root(p)).transpose()?,
+            intrinsic,
+            frozen,
+        ))
+    }
+
     pub(crate) fn is_array(&self) -> Result<bool, Error> {
         let Root { realm, id, .. } = &*self.0;
         realm

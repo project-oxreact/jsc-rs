@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// WebKit Source/JavaScriptCore/API/JSObjectRef.{h,cpp}.
+// See src/embedding/NOTICE for the original terms and paths.
+
+use super::mutation::{Cost, LENGTH, data, edit, link};
+use super::{
+    Entry, Failure, MAX_OBJECTS, Object, ObjectRef, OpaqueJSContext, Properties, PropertyKey,
+    RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, fresh_id, register_immediate,
+};
+use std::sync::Arc;
+
+/// Each context owns one pair of data-only intrinsic prototypes. Neither
+/// points into an interpreter realm, which only lives for one evaluation.
+#[derive(Clone, Copy)]
+pub(in crate::embedding::context) struct Prototypes {
+    object: usize,
+    array: usize,
+}
+
+impl Prototypes {
+    pub(in crate::embedding::context) fn create(values: &mut Values) -> Option<Self> {
+        let roots = Self {
+            object: fresh_id()?,
+            array: fresh_id()?,
+        };
+        let object_props = Properties {
+            legacy_proto: true,
+            ..Properties::default()
+        };
+        let mut array_props = roots.properties(false);
+        let zero = register_immediate(values, ValueBits::from_u32(0)).ok()?;
+        array_props.add(LENGTH, Slot::plain(zero));
+        for (id, array, properties) in [
+            (roots.object, false, object_props),
+            (roots.array, true, array_props),
+        ] {
+            values.insert(
+                id,
+                Entry {
+                    value: Value::Object(Arc::new(Object::Data {
+                        id,
+                        array,
+                        properties,
+                    })),
+                    protections: 0,
+                },
+            );
+        }
+        Some(roots)
+    }
+
+    pub(super) fn properties(self, array: bool) -> Properties {
+        Properties {
+            prototype: Some(if array { self.array } else { self.object }),
+            ..Properties::default()
+        }
+    }
+
+    // Shared defaults must not merge every unrelated object in a context
+    // into one budget. Explicit references in data slots still count.
+    pub(super) fn shared(self, id: usize) -> bool {
+        id == self.object || id == self.array
+    }
+
+    pub(super) fn custom(self, prototype: Option<usize>) -> Option<usize> {
+        prototype.filter(|&p| !self.shared(p))
+    }
+}
+
+impl Snapshot {
+    // Only alias pristine interpreter intrinsics to the shared context
+    // objects. Importing a modified one would overwrite live C-side state.
+    pub(super) fn intrinsic(
+        &mut self,
+        object: &ObjectRef,
+        parent: Option<ObjectRef>,
+        frozen: bool,
+    ) -> Result<usize, Failure> {
+        let keys = object.own_keys().map_err(|_| Failure::Execution)?;
+        if frozen || keys.len() != 1 {
+            return Err(Failure::Unsupported);
+        }
+        if object.is_array().map_err(|_| Failure::Execution)? {
+            let parent = parent.ok_or(Failure::Unsupported)?;
+            if keys[0] != PropertyKey::string(LENGTH)
+                || !matches!(object.own_data(&keys[0]), Ok(RuntimeValue::Scalar(n)) if n.as_number() == Some(0.0))
+                || self.object(parent)? != self.prototypes.object
+            {
+                return Err(Failure::Unsupported);
+            }
+            Ok(self.prototypes.array)
+        } else if parent.is_none()
+            && keys[0] == "__proto__".into()
+            && object.own_data(&keys[0]).is_err()
+        {
+            Ok(self.prototypes.object)
+        } else {
+            Err(Failure::Unsupported)
+        }
+    }
+}
+
+pub(super) enum Setter {
+    Direct,
+    Legacy,
+}
+
+pub(super) enum Field {
+    Data(Slot),
+    LegacyPrototype,
+}
+
+pub(super) fn legacy_name(key: &[u16]) -> bool {
+    key.iter().copied().eq("__proto__".encode_utf16())
+}
+
+// Cycle prevention and lookup run under the same values lock. A chain can
+// cross into another component at Array.prototype. Object.prototype is final.
+pub(super) struct Chain<'a> {
+    values: &'a Values,
+    next: Option<usize>,
+    remaining: usize,
+}
+
+impl<'a> Chain<'a> {
+    pub(super) fn new(values: &'a Values, next: Option<usize>) -> Self {
+        Self {
+            values,
+            next,
+            remaining: 2 * MAX_OBJECTS + 2,
+        }
+    }
+
+    pub(super) fn lookup(self, key: &[u16]) -> Result<Option<Field>, Failure> {
+        for level in self {
+            let (_, _, props) = level?;
+            if let Some(slot) = props.lookup.get(key) {
+                return Ok(Some(Field::Data(*slot)));
+            }
+            if props.legacy_proto && legacy_name(key) {
+                return Ok(Some(Field::LegacyPrototype));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<'a> Iterator for Chain<'a> {
+    type Item = Result<(usize, bool, &'a Properties), Failure>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.next.take()?;
+        if self.remaining == 0 {
+            return Some(Err(Failure::Execution));
+        }
+        self.remaining -= 1;
+        let Some((array, props)) = data(self.values.get(&id)) else {
+            return Some(Err(Failure::Unsupported));
+        };
+        self.next = props.prototype;
+        Some(Ok((id, array, props)))
+    }
+}
+
+impl OpaqueJSContext {
+    pub(in crate::embedding) fn prototype(&self, owner: usize) -> Option<usize> {
+        let mut values = self.values.lock().ok()?;
+        match data(values.get(&owner))?.1.prototype {
+            Some(id) => Some(id),
+            None => register_immediate(&mut values, ValueBits::NULL).ok(),
+        }
+    }
+
+    pub(in crate::embedding) fn set_prototype(
+        &self,
+        owner: usize,
+        value: usize,
+    ) -> Result<(), Failure> {
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        self.change_prototype(&mut values, owner, value, Setter::Direct)
+    }
+
+    pub(super) fn change_prototype(
+        &self,
+        values: &mut Values,
+        owner: usize,
+        value: usize,
+        setter: Setter,
+    ) -> Result<(), Failure> {
+        let (_, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        let parent = match values.get(&value).map(|e| &e.value) {
+            None if value == 0 => None,
+            Some(Value::Object(o)) if matches!(o.as_ref(), Object::Data { .. }) => Some(value),
+            Some(Value::Exception(_) | Value::Object(_)) | None => {
+                return Err(Failure::Unsupported);
+            }
+            // Only the direct C setter clears for non-null primitives.
+            Some(Value::Null) => None,
+            Some(_) if matches!(setter, Setter::Legacy) => return Ok(()),
+            Some(_) => None,
+        };
+        if parent == props.prototype {
+            return Ok(());
+        }
+        if owner == self.prototypes.object || props.frozen {
+            return Err(Failure::Unsupported);
+        }
+        for level in Chain::new(values, parent) {
+            if level?.0 == owner {
+                return Err(Failure::Execution);
+            }
+        }
+
+        let old = self.prototypes.custom(props.prototype);
+        let new = self.prototypes.custom(parent);
+        if let Some(target) = new {
+            Cost::default().check(values, vec![owner, target], old.map(|id| (owner, id)))?;
+        }
+        edit(values, owner).ok_or(Failure::Unsupported)?.prototype = parent;
+        if let Some(target) = old {
+            link(values, owner, target, false);
+        }
+        if let Some(target) = new {
+            link(values, owner, target, true);
+        }
+        Ok(())
+    }
+}

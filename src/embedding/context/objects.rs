@@ -7,11 +7,17 @@ use super::{
     register_immediate,
 };
 use crate::{handles, interpreter::ObjectRef, property::PropertyKey};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 mod json;
 mod mutation;
+mod prototypes;
 use mutation::Slot;
+pub(super) use prototypes::Prototypes;
+use prototypes::{Chain, Field};
 
 const MAX_OBJECTS: usize = 4096;
 pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
@@ -21,6 +27,9 @@ const MAX_UNITS: usize = 1 << 20;
 /// cannot reproduce the creation order of non-index keys.
 #[derive(Clone, Debug, Default)]
 pub(in crate::embedding) struct Properties {
+    prototype: Option<usize>,
+    frozen: bool,
+    legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
     lookup: HashMap<Arc<[u16]>, Slot>,
     units: usize,
@@ -77,10 +86,10 @@ impl Object {
 
 // Never put this builder in a context. ObjectRef contains an Rc and a
 // protected heap handle, both released before the C call returns.
-#[derive(Default)]
 struct Snapshot {
+    prototypes: Prototypes,
     ids: HashMap<handles::Value, usize>,
-    pending: Vec<(usize, ObjectRef)>,
+    pending: Vec<(usize, ObjectRef, Option<ObjectRef>, bool)>,
     entries: HashMap<usize, Value>,
     objects: usize,
     properties: usize,
@@ -88,6 +97,18 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn new(prototypes: Prototypes) -> Self {
+        Self {
+            prototypes,
+            ids: HashMap::new(),
+            pending: Vec::new(),
+            entries: HashMap::new(),
+            objects: 0,
+            properties: 0,
+            units: 0,
+        }
+    }
+
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A Date's time value is not a property, so a snapshot would lose it.
         if object.date_value().is_some() || object.is_callback() {
@@ -97,10 +118,17 @@ impl Snapshot {
         if let Some(id) = self.ids.get(&key) {
             return Ok(*id);
         }
+        let (parent, intrinsic, frozen) =
+            object.prototype_info().map_err(|_| Failure::Unsupported)?;
+        if intrinsic {
+            let id = self.intrinsic(&object, parent, frozen)?;
+            self.ids.insert(key, id);
+            return Ok(id);
+        }
         let id = self.object_id()?;
         // Assign identity before visiting any children, including self.
         self.ids.insert(key, id);
-        self.pending.push((id, object));
+        self.pending.push((id, object, parent, frozen));
         Ok(id)
     }
 
@@ -125,7 +153,12 @@ impl Snapshot {
         self.charge(key.len())?;
         let key: Arc<[u16]> = key.into();
         properties.units += key.len() + mutation::string_units(self.entries.get(&id));
-        properties.lookup.insert(key.clone(), Slot::plain(id));
+        let slot = if properties.frozen {
+            Slot::frozen(id)
+        } else {
+            Slot::plain(id)
+        };
+        properties.lookup.insert(key.clone(), slot);
         properties.ordered.push(key);
         Ok(())
     }
@@ -166,14 +199,18 @@ impl Snapshot {
     }
 
     fn visit(&mut self) -> Result<(), Failure> {
-        while let Some((id, object)) = self.pending.pop() {
+        while let Some((id, object, parent, frozen)) = self.pending.pop() {
             let array = object.is_array().map_err(|_| Failure::Execution)?;
             // Enumerate present keys only. A sparse array may have length 2^32-1.
             let keys = object.own_keys().map_err(|_| Failure::Execution)?;
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
             }
-            let mut properties = Properties::default();
+            let mut properties = Properties {
+                prototype: parent.map(|p| self.object(p)).transpose()?,
+                frozen,
+                ..Properties::default()
+            };
             for key in keys {
                 let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
@@ -195,23 +232,33 @@ impl Snapshot {
 
 impl OpaqueJSContext {
     pub(in crate::embedding) fn property_names(&self, id: usize) -> Option<PropertyNames> {
-        // decode holds a stable version while a concurrent writer uses
-        // Arc::make_mut. Visit stored keys only, even for a sparse array.
-        let object = match self.decode(id)? {
+        // Hold one view of the whole chain while collecting the snapshot.
+        let values = self.values.lock().ok()?;
+        let object = match &values.get(&id)?.value {
             Value::Object(object) => object,
             Value::Exception(_) => return Some(PropertyNames::Keys(Vec::new())),
             _ => return None,
         };
         match object.as_ref() {
-            Object::Data {
-                array, properties, ..
-            } => {
+            Object::Data { .. } => {
                 let mut keys = Vec::new();
-                for key in &properties.ordered {
-                    if *array && key.as_ref() == mutation::LENGTH {
-                        continue;
-                    }
-                    if properties.lookup.get(key)?.enumerable() {
+                let mut seen = HashSet::new();
+                let mut units = 0;
+                for level in Chain::new(&values, Some(id)) {
+                    let (_, array, props) = level.ok()?;
+                    for key in &props.ordered {
+                        // JSObjectCopyPropertyNames skips non-enumerable keys
+                        // before de-duplicating, unlike for-in.
+                        if (array && key.as_ref() == mutation::LENGTH)
+                            || !props.lookup.get(key)?.enumerable()
+                            || !seen.insert(key.as_ref())
+                        {
+                            continue;
+                        }
+                        units += key.len();
+                        if keys.len() >= MAX_PROPERTIES || units > MAX_UNITS {
+                            return None;
+                        }
                         keys.push(key.clone());
                     }
                 }
@@ -223,7 +270,7 @@ impl OpaqueJSContext {
     }
 
     pub(super) fn snapshot(&self, object: ObjectRef) -> Result<usize, Failure> {
-        let mut graph = Snapshot::default();
+        let mut graph = Snapshot::new(self.prototypes);
         let root = graph.object(object)?;
         graph.visit()?;
         self.publish(graph, root)
@@ -236,12 +283,32 @@ impl OpaqueJSContext {
             .try_reserve(graph.entries.len())
             .map_err(|_| Failure::Execution)?;
         let mut edges = Vec::new();
-        for (id, value) in graph.entries {
-            if let Value::Object(object) = &value
+        for (&id, value) in &graph.entries {
+            if let Value::Object(object) = value
                 && let Object::Data { properties, .. } = object.as_ref()
             {
+                if let Some(parent) = self.prototypes.custom(properties.prototype) {
+                    edges.push((id, parent));
+                }
                 edges.extend(properties.lookup.values().map(|slot| (id, slot.id)));
             }
+        }
+        // A data slot explicitly referencing a shared prototype can join
+        // an existing C graph. Check its cost before publishing any node.
+        let shared: Vec<_> = edges
+            .iter()
+            .map(|&(_, target)| target)
+            .filter(|&target| self.prototypes.shared(target))
+            .collect();
+        if !shared.is_empty() {
+            mutation::Cost {
+                objects: graph.objects,
+                properties: graph.properties,
+                units: graph.units,
+            }
+            .check(&values, shared, None)?;
+        }
+        for (id, value) in graph.entries {
             values.entry(id).or_insert(Entry {
                 value,
                 protections: 0,
@@ -266,16 +333,22 @@ impl OpaqueJSContext {
     // A presence check must distinguish holes from stored undefined and
     // must not allocate a value for each character of a boxed string.
     fn property(&self, id: usize, key: &[u16]) -> Result<Option<Property>, Failure> {
-        let object = match self.decode(id) {
-            Some(Value::Object(object)) => object,
-            Some(Value::Exception(_)) => return Ok(None),
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let object = match &values.get(&id).ok_or(Failure::Unsupported)?.value {
+            Value::Object(object) => object,
+            Value::Exception(_) => return Ok(None),
             _ => return Err(Failure::Unsupported),
         };
         Ok(match object.as_ref() {
-            Object::Data { properties, .. } => properties
-                .lookup
-                .get(key)
-                .map(|slot| Property::Handle(slot.id)),
+            Object::Data { properties, .. } => match Chain::new(&values, Some(id)).lookup(key)? {
+                Some(Field::Data(slot)) => Some(Property::Handle(slot.id)),
+                Some(Field::LegacyPrototype) => Some(
+                    properties
+                        .prototype
+                        .map_or(Property::Null, Property::Handle),
+                ),
+                None => None,
+            },
             Object::Boxed(Value::String(text)) => {
                 if key.iter().copied().eq("length".encode_utf16()) {
                     Some(Property::Length(text.len()))
@@ -300,6 +373,7 @@ impl OpaqueJSContext {
         key: &[u16],
     ) -> Result<usize, Failure> {
         match self.property(id, key)? {
+            Some(Property::Null) => self.immediate(ValueBits::NULL),
             Some(Property::Handle(token)) => Some(token),
             Some(Property::Unit(unit)) => self.allocate(Value::String(Arc::from([unit]))),
             Some(Property::Length(n)) => self.immediate(ValueBits::from_number_purified(n as f64)),
@@ -310,6 +384,7 @@ impl OpaqueJSContext {
 }
 
 enum Property {
+    Null,
     Handle(usize),
     Unit(u16),
     Length(usize),
@@ -422,6 +497,122 @@ mod tests {
         // Replacing the last reference to one node makes room for another.
         ctx.set_property(array, &units("1"), nodes[0], 0).unwrap();
         assert_eq!(ctx.get_property(array, &units("1")), Ok(nodes[0]));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn prototype_edges_share_graph_limits_and_detach_only_once() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let child = ctx
+            .store_result(result("let p={}; ({__proto__:p,p})"))
+            .unwrap();
+        let parent = ctx.get_property(child, &units("p")).unwrap();
+        let next = ctx.make_object(None).unwrap();
+        let text = ctx
+            .allocate(Value::String(vec![0; MAX_UNITS - 2].into()))
+            .unwrap();
+        for obj in [parent, next] {
+            ctx.set_property(obj, &units("s"), text, 0).unwrap();
+        }
+        // Replacing one of two edges still leaves the old component connected.
+        assert_eq!(ctx.set_prototype(child, next), Err(Failure::Execution));
+        assert_eq!(ctx.prototype(child), Some(parent));
+        assert!(ctx.delete_property(child, &units("p")).unwrap());
+        assert_eq!(
+            ctx.set_property(child, &units("xx"), 0, 0),
+            Err(Failure::Execution)
+        );
+        ctx.set_prototype(child, next).unwrap();
+        assert_eq!(ctx.prototype(child), Some(next));
+        ctx.set_property(parent, &units("z"), 0, 0).unwrap();
+        ctx.set_property(child, &units("y"), 0, 0).unwrap();
+        assert_eq!(
+            ctx.set_property(next, &units("z"), 0, 0),
+            Err(Failure::Execution)
+        );
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn explicit_intrinsic_references_and_unsupported_chains_are_atomic() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let root = ctx
+            .store_result(result("Object.getPrototypeOf({})"))
+            .unwrap();
+        let text = ctx
+            .allocate(Value::String(vec![0; MAX_UNITS - 1].into()))
+            .unwrap();
+        ctx.set_property(root, &units("s"), text, 0).unwrap();
+        let count = ctx.values.lock().unwrap().len();
+        assert_eq!(
+            ctx.store_result(result("({p:Object.getPrototypeOf({})})")),
+            Err(Failure::Execution)
+        );
+        for script in [
+            "Object.create(new Date(0))",
+            "Object.create(Object.seal({x:1}))",
+            "let p=Object.getPrototypeOf({}); p.x=1; ({})",
+            "let p=Object.getPrototypeOf([]); p.length=1; []",
+        ] {
+            assert_eq!(
+                ctx.store_result(result(script)),
+                Err(Failure::Unsupported),
+                "{script}"
+            );
+        }
+        assert_eq!(ctx.values.lock().unwrap().len(), count);
+        let independent = ctx.store_result(result("({x:1})")).unwrap();
+        assert_eq!(ctx.get_property(independent, &units("s")), Ok(text));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn competing_relinks_cannot_form_a_cycle() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let a = ctx.make_object(None).unwrap();
+        let b = ctx.make_object(Some(&[])).unwrap();
+        let first = ctx.prototype(a);
+        let second = ctx.prototype(b);
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                gate.wait();
+                ctx.set_prototype(a, b)
+            });
+            gate.wait();
+            let right = ctx.set_prototype(b, a);
+            match (left.join().unwrap(), right) {
+                (Ok(()), Err(Failure::Execution)) => {
+                    assert_eq!((ctx.prototype(a), ctx.prototype(b)), (Some(b), second));
+                }
+                (Err(Failure::Execution), Ok(())) => {
+                    assert_eq!((ctx.prototype(a), ctx.prototype(b)), (first, Some(a)));
+                }
+                other => panic!("expected exactly one new link, got {other:?}"),
+            }
+        });
+        assert!(!ctx.has_property(a, &units("missing")));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn inherited_array_values_obey_cycle_and_expansion_limits() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let array = ctx
+            .store_result(result("let a=[,]; let p={0:a}; Object.setPrototypeOf(a,p)"))
+            .unwrap();
+        assert_eq!(ctx.get_property(array, &units("0")), Ok(array));
+        assert_eq!(ctx.stringify_json(array, 0), Err(Failure::Execution));
+        let sparse = ctx.store_result(result(
+            "let p=null; for (let i=0;i<32;i++) p=Object.create(p); let a=[]; a.length=65536; Object.setPrototypeOf(a,p)"
+        )).unwrap();
+        assert_eq!(ctx.stringify_json(sparse, 0), Err(Failure::Execution));
+        ctx.set_prototype(sparse, 0).unwrap();
+        assert!(ctx.stringify_json(sparse, 0).unwrap().is_some());
         OpaqueJSContext::release(id);
     }
 

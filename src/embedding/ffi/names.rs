@@ -53,7 +53,7 @@ impl OpaqueJSPropertyNameArray {
     }
 }
 
-/// Copy the object's enumerable own string keys in ECMAScript property order.
+/// Copy enumerable string keys in order from the receiver through its prototypes.
 /// The caller owns one array reference, including for an empty result.
 /// Invalid or foreign context and object tokens return null.
 // SAFETY: This is the unique JSObjectRef.h export with this name and signature.

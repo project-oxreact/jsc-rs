@@ -353,8 +353,8 @@ fn native_client() {
     let actual = run(&target.join("release"), "jsc_rs");
     const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
-    const WRITE_CASES: usize = 8 * 2 + 2 + 3;
-    const NAME_CASES: usize = 10;
+    const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3;
+    const NAME_CASES: usize = 10 + 4;
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
     const JSON_CASES: usize = (8 + 1 + 4 + 8) * 4;
     const INVALID_JSON: usize = 3;

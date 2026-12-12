@@ -106,6 +106,7 @@ void compare_json(void);
 void compare_objects(void);
 void compare_mutation(void);
 void compare_names(void);
+void compare_prototypes(void);
 
 int main(void)
 {
@@ -168,6 +169,7 @@ int main(void)
     compare_objects();
     compare_mutation();
     compare_names();
+    compare_prototypes();
     check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));

@@ -458,3 +458,122 @@ void compare_names(void)
         assert(JSStringGetCharactersPtr(saved)[i] == raw[i]);
     JSStringRelease(saved);
 }
+
+void compare_prototypes(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    JSObjectRef base = JSObjectMake(ctx, NULL, NULL);
+    JSObjectRef root = object(ctx, JSObjectGetPrototype(ctx, base));
+    JSObjectRef array = JSObjectMakeArray(ctx, 0, NULL, NULL);
+    JSObjectRef arrayRoot = object(ctx, JSObjectGetPrototype(ctx, array));
+    assert(JSValueIsArray(ctx, arrayRoot));
+    assert(JSObjectGetPrototype(ctx, arrayRoot) == root);
+    JSValueRef nil = JSValueMakeNull(ctx);
+    assert(nil && JSObjectGetPrototype(ctx, root) == nil);
+    assert(evaluate(ctx, "Object.getPrototypeOf({})", false) == root);
+    assert(evaluate(ctx, "Object.getPrototypeOf([])", false) == arrayRoot);
+    JSStringRef json = JSStringCreateWithUTF8CString("{\"list\":[]}");
+    JSObjectRef parsed = object(ctx, JSValueMakeFromJSONString(ctx, json));
+    JSStringRelease(json);
+    assert(JSObjectGetPrototype(ctx, parsed) == root);
+    assert(JSObjectGetPrototype(ctx, object(ctx, get(ctx, parsed, "list", true))) == arrayRoot);
+
+    JSObjectRef child = object(ctx, evaluate(ctx,
+        "{let p={v:1,2:7}; let c={['__proto__']:6,alias:p}; Object.setPrototypeOf(c,p); c;}", false));
+    JSObjectRef parent = object(ctx, get(ctx, child, "alias", true));
+    assert(JSObjectGetPrototype(ctx, child) == parent);
+    assert(JSObjectGetPrototype(ctx, parent) == root);
+    assert(JSValueToNumber(ctx, get(ctx, child, "__proto__", true), NULL) == 6);
+    assert(JSValueToNumber(ctx, at(ctx, child, 2, true), NULL) == 7);
+    JSValueRef one = JSValueMakeNumber(ctx, 1);
+    JSValueRef two = JSValueMakeNumber(ctx, 2);
+    set(ctx, parent, "v", two, 0);
+    assert(get(ctx, child, "v", true) == two);
+    set(ctx, child, "v", one, kJSPropertyAttributeReadOnly | kJSPropertyAttributeDontEnum);
+    assert(get(ctx, parent, "v", true) == two);
+    compare_keys(ctx, child);
+    set(ctx, child, "v", two, 0);
+    assert(get(ctx, child, "v", true) == two);
+    assert(erase(ctx, child, "v") && erase(ctx, child, "v"));
+    set(ctx, parent, "v", one, 0);
+    assert(get(ctx, child, "v", true) == one);
+
+    set(ctx, base, "locked", one, kJSPropertyAttributeReadOnly);
+    set(ctx, base, "0", two, kJSPropertyAttributeReadOnly);
+    set(ctx, base, "hidden", one, 0);
+    set(ctx, base, "2", one, 0);
+    set(ctx, base, "missing", JSValueMakeUndefined(ctx), 0);
+    set(ctx, parent, "hidden", two, kJSPropertyAttributeDontEnum);
+    JSObjectSetPrototype(ctx, parent, base);
+    JSObjectSetPrototype(ctx, base, child);
+    JSObjectSetPrototype(ctx, base, base);
+    assert(JSObjectGetPrototype(ctx, base) == root);
+    assert(JSObjectGetPrototype(ctx, parent) == base);
+    set(ctx, child, "locked", two, kJSPropertyAttributeDontDelete);
+    assert(get(ctx, child, "locked", true) == one);
+    assert(JSValueIsUndefined(ctx, get(ctx, child, "missing", true)));
+    assert(get(ctx, child, "hidden", true) == two);
+    compare_keys(ctx, child);
+    dump_graph(ctx, child);
+
+    JSObjectSetPrototype(ctx, array, base);
+    JSObjectSetPropertyAtIndex(ctx, array, 0, one, NULL);
+    assert(JSValueToNumber(ctx, get(ctx, array, "length", true), NULL) == 0);
+    assert(at(ctx, array, 0, true) == two);
+    JSObjectSetPropertyAtIndex(ctx, array, 2, two, NULL);
+    assert(at(ctx, array, 2, true) == two && at(ctx, base, 2, true) == one);
+    compare_keys(ctx, array);
+    dump_graph(ctx, array);
+    JSObjectSetPrototype(ctx, array, one);
+    assert(JSObjectGetPrototype(ctx, array) == nil && JSValueIsArray(ctx, array));
+    at(ctx, array, 0, false);
+    dump_graph(ctx, array);
+
+    JSObjectRef frozen = object(ctx, evaluate(ctx,
+        "throw Object.create(Object.freeze({locked:1}))", true));
+    set(ctx, frozen, "locked", two, 0);
+    assert(get(ctx, frozen, "locked", true) == one);
+    JSObjectSetPrototype(ctx, frozen, nil);
+    get(ctx, frozen, "locked", false);
+    JSObjectRef bare = object(ctx, evaluate(ctx, "Object.create(null)", false));
+    assert(JSObjectGetPrototype(ctx, bare) == nil);
+    JSObjectSetPrototype(ctx, bare, child);
+    JSPropertyNameArrayRef snapshot = JSObjectCopyPropertyNames(ctx, bare);
+    JSObjectSetPrototype(ctx, bare, NULL);
+    assert(JSObjectGetPrototype(ctx, bare) == nil);
+    get(ctx, bare, "v", false);
+    assert(get(ctx, base, "__proto__", true) == root);
+    assert(get(ctx, root, "__proto__", true) == nil);
+    get(ctx, bare, "__proto__", false);
+    set(ctx, bare, "__proto__", one, 0);
+    JSObjectSetPrototype(ctx, bare, base);
+    assert(get(ctx, bare, "__proto__", true) == one);
+    assert(erase(ctx, bare, "__proto__"));
+    assert(get(ctx, bare, "__proto__", true) == base);
+    set(ctx, bare, "__proto__", two, 0);
+    assert(JSObjectGetPrototype(ctx, bare) == base);
+    set(ctx, bare, "__proto__", child, 0);
+    assert(JSObjectGetPrototype(ctx, bare) == child);
+    set(ctx, root, "shared", two, 0);
+    assert(get(ctx, parsed, "shared", true) == two);
+    JSObjectSetPrototype(ctx, root, array);
+    assert(JSObjectGetPrototype(ctx, root) == nil);
+    assert(erase(ctx, root, "__proto__"));
+    get(ctx, base, "__proto__", false);
+    dump_names(snapshot);
+    JSPropertyNameArrayRelease(snapshot);
+#ifdef RUST_SUBSET
+    JSGlobalContextRef other = JSGlobalContextCreate(NULL);
+    JSObjectRef foreign = JSObjectMake(other, NULL, NULL);
+    assert(!JSObjectGetPrototype(other, child));
+    assert(!JSObjectGetPrototype(ctx, NULL));
+    JSObjectSetPrototype(ctx, child, foreign);
+    JSObjectSetPrototype(ctx, foreign, child);
+    assert(JSObjectGetPrototype(ctx, child) == parent);
+    JSObjectRef boxed = JSValueToObject(ctx, one, NULL);
+    JSObjectSetPrototype(ctx, child, boxed);
+    assert(!JSObjectGetPrototype(ctx, boxed) && JSObjectGetPrototype(ctx, child) == parent);
+    JSGlobalContextRelease(other);
+#endif
+    JSGlobalContextRelease(ctx);
+}
