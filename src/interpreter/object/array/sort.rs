@@ -117,23 +117,7 @@ impl R {
         let undefined = R::Scalar(Word::UNDEFINED);
         let mut key_units = 0usize;
         array_sort::sort::<R, _, Error>(&mut snapshot, is_undefined, &undefined, |value| {
-            // Dates need a time zone and an object-specific string form, which
-            // this host conversion does not provide.
-            if let R::Object(object) = value
-                && object.date_value().is_some()
-            {
-                return Err(unsupported());
-            }
-            let text = value
-                .intrinsic_string()?
-                .unwrap_or_else(|| value.to_js_string());
-            let length = text.string_len().ok_or_else(unsupported)?;
-            if length > MAX_SORT_KEY_UNITS.saturating_sub(key_units) {
-                return Err(Error::StringLimit);
-            }
-            let units = text.try_string_units(HOST_STRING_LIMIT)?.into_owned();
-            key_units += units.len();
-            Ok(units)
+            utf16_key(value, &mut key_units)
         })
         .map_err(sort_error)?;
 
@@ -154,11 +138,31 @@ impl R {
     }
 }
 
-fn sort_error(error: array_sort::Error<Error>) -> Error {
+pub(super) fn sort_error(error: array_sort::Error<Error>) -> Error {
     match error {
         array_sort::Error::Array(_) => Error::Heap,
         array_sort::Error::Callback(error) => error,
     }
+}
+
+/// Convert one non-undefined element to its default sort key, charging the
+/// shared UTF-16 budget. Dates need a time zone and are rejected.
+pub(super) fn utf16_key(value: &R, remaining: &mut usize) -> Result<Vec<u16>, Error> {
+    if let R::Object(object) = value
+        && object.date_value().is_some()
+    {
+        return Err(unsupported());
+    }
+    let text = value
+        .intrinsic_string()?
+        .unwrap_or_else(|| value.to_js_string());
+    let length = text.string_len().ok_or_else(unsupported)?;
+    if length > MAX_SORT_KEY_UNITS.saturating_sub(*remaining) {
+        return Err(Error::StringLimit);
+    }
+    let units = text.try_string_units(HOST_STRING_LIMIT)?.into_owned();
+    *remaining += units.len();
+    Ok(units)
 }
 
 fn unsupported() -> Error {

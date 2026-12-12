@@ -127,6 +127,10 @@ pub(super) enum ArrayMethod {
     CopyWithin,
     Splice,
     Sort,
+    ToReversed,
+    ToSpliced,
+    With,
+    ToSorted,
 }
 
 #[derive(Clone, Copy)]
@@ -316,6 +320,10 @@ impl Compiler<'_> {
             "copyWithin" => return Some(Host::ArrayMethod(ArrayMethod::CopyWithin)),
             "splice" => return Some(Host::ArrayMethod(ArrayMethod::Splice)),
             "sort" => return Some(Host::ArrayMethod(ArrayMethod::Sort)),
+            "toReversed" => return Some(Host::ArrayMethod(ArrayMethod::ToReversed)),
+            "toSpliced" => return Some(Host::ArrayMethod(ArrayMethod::ToSpliced)),
+            "with" => return Some(Host::ArrayMethod(ArrayMethod::With)),
+            "toSorted" => return Some(Host::ArrayMethod(ArrayMethod::ToSorted)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -699,6 +707,10 @@ impl Builtin {
                     ArrayMethod::CopyWithin => first.array_copy_within(&args[1..]),
                     ArrayMethod::Splice => first.array_splice(&args[1..]),
                     ArrayMethod::Sort => first.array_sort(&args[1..]),
+                    ArrayMethod::ToReversed => first.array_to_reversed(&args[1..]),
+                    ArrayMethod::ToSpliced => first.array_to_spliced(&args[1..]),
+                    ArrayMethod::With => first.array_with(&args[1..]),
+                    ArrayMethod::ToSorted => first.array_to_sorted(&args[1..]),
                 };
             }
             Host::NumberMethod(method) => {
