@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     interpreter::{Error, ObjectMethod, Runtime},
-    number, numeric, string_replace, strings,
+    number, number_format, numeric, string_replace, strings,
 };
 use std::sync::Arc;
 
@@ -47,6 +47,7 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(Math),
     Object(ObjectMethod),
+    NumberMethod(NumberMethod),
     StringMethod(StringMethod),
     IsArray,
     ArrayMethod(ArrayMethod),
@@ -97,6 +98,13 @@ impl Math {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum NumberMethod {
+    Fixed,
+    Precision,
+    Exponential,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum ArrayMethod {
     Push,
     Pop,
@@ -108,7 +116,8 @@ pub(super) enum ArrayMethod {
 
 #[derive(Clone, Copy)]
 pub(super) enum StringMethod {
-    Identity,
+    ToString,
+    ValueOf,
     At,
     CharAt,
     CharCodeAt,
@@ -209,8 +218,15 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
+        match key {
+            "toFixed" => return Some(Host::NumberMethod(NumberMethod::Fixed)),
+            "toPrecision" => return Some(Host::NumberMethod(NumberMethod::Precision)),
+            "toExponential" => return Some(Host::NumberMethod(NumberMethod::Exponential)),
+            _ => {}
+        }
         Some(Host::StringMethod(match key {
-            "toString" | "valueOf" => StringMethod::Identity,
+            "toString" => StringMethod::ToString,
+            "valueOf" => StringMethod::ValueOf,
             "push" => return Some(Host::ArrayMethod(ArrayMethod::Push)),
             "pop" => return Some(Host::ArrayMethod(ArrayMethod::Pop)),
             "shift" => return Some(Host::ArrayMethod(ArrayMethod::Shift)),
@@ -387,6 +403,15 @@ impl Builtin {
                     ArrayMethod::Reverse => first.array_reverse(),
                 };
             }
+            Host::NumberMethod(method) => {
+                let Some(value) = first.as_scalar().and_then(Word::as_number) else {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                };
+                return method.call(value, &args[1..]);
+            }
             Host::StringMethod(method) => {
                 if first.is_array() {
                     return match method {
@@ -402,6 +427,35 @@ impl Builtin {
                         }),
                     };
                 }
+                if let RuntimeValue::Scalar(word) = first {
+                    if let Some(value) = word.as_number() {
+                        return match method {
+                            StringMethod::ToString => {
+                                let radix = to_string_radix(args.get(1))?;
+                                let text = number_format::to_string_radix(value, radix)
+                                    .map_err(Error::from)?;
+                                Ok(string(text))
+                            }
+                            StringMethod::ValueOf => Ok(first.clone()),
+                            _ => Err(Error::Unsupported {
+                                offset: self.offset,
+                                opcode: "op_call",
+                            }),
+                        };
+                    }
+                    if let Some(value) = word.as_bool() {
+                        return match method {
+                            StringMethod::ToString => {
+                                Ok(RuntimeValue::text(if value { "true" } else { "false" }))
+                            }
+                            StringMethod::ValueOf => Ok(first.clone()),
+                            _ => Err(Error::Unsupported {
+                                offset: self.offset,
+                                opcode: "op_call",
+                            }),
+                        };
+                    }
+                }
                 let RuntimeValue::String(receiver) = first else {
                     return Err(Error::Unsupported {
                         offset: self.offset,
@@ -412,6 +466,85 @@ impl Builtin {
             }
         };
         Ok(result.into())
+    }
+}
+
+fn string(text: String) -> RuntimeValue {
+    RuntimeValue::String(text.encode_utf16().collect::<Vec<_>>().into())
+}
+
+fn to_integer(value: &RuntimeValue) -> f64 {
+    let number = value.to_number();
+    if number.is_nan() { 0.0 } else { number.trunc() }
+}
+
+fn to_string_radix(value: Option<&RuntimeValue>) -> Result<i32, Error> {
+    let Some(value) = value else {
+        return Ok(10);
+    };
+    if value.as_scalar() == Some(Word::UNDEFINED) {
+        return Ok(10);
+    }
+    let radix = to_integer(value);
+    if (2.0..=36.0).contains(&radix) {
+        Ok(radix as i32)
+    } else {
+        Err(number_format::NumberFormatError::Range.into())
+    }
+}
+
+impl NumberMethod {
+    fn call(self, value: f64, args: &[RuntimeValue]) -> Result<RuntimeValue, Error> {
+        let argument = args.first();
+        match self {
+            Self::Fixed => {
+                let digits = argument.map_or(0.0, to_integer);
+                if !(0.0..=100.0).contains(&digits) {
+                    return Err(number_format::NumberFormatError::Range.into());
+                }
+                let text = number_format::to_fixed(value, digits as usize).map_err(Error::from)?;
+                Ok(string(text))
+            }
+            Self::Exponential => {
+                let digits = match argument {
+                    None => None,
+                    Some(argument) if argument.as_scalar() == Some(Word::UNDEFINED) => None,
+                    Some(argument) => Some(to_integer(argument)),
+                };
+                if let Some(digits) = digits {
+                    if !value.is_finite() {
+                        return Ok(string(number_format::to_string(value)));
+                    }
+                    if !(0.0..=100.0).contains(&digits) {
+                        return Err(number_format::NumberFormatError::Range.into());
+                    }
+                    let text = number_format::to_exponential(value, Some(digits as usize))
+                        .map_err(Error::from)?;
+                    Ok(string(text))
+                } else {
+                    let text = number_format::to_exponential(value, None).map_err(Error::from)?;
+                    Ok(string(text))
+                }
+            }
+            Self::Precision => {
+                let Some(argument) = argument else {
+                    return Ok(string(number_format::to_string(value)));
+                };
+                if argument.as_scalar() == Some(Word::UNDEFINED) {
+                    return Ok(string(number_format::to_string(value)));
+                }
+                if !value.is_finite() {
+                    return Ok(string(number_format::to_string(value)));
+                }
+                let precision = to_integer(argument);
+                if !(1.0..=100.0).contains(&precision) {
+                    return Err(number_format::NumberFormatError::Range.into());
+                }
+                let text = number_format::to_precision(value, Some(precision as usize))
+                    .map_err(Error::from)?;
+                Ok(string(text))
+            }
+        }
     }
 }
 
@@ -459,7 +592,7 @@ impl StringMethod {
         let number = |n| RuntimeValue::Scalar(Word::from_number_purified(n));
         let found = |i: Option<usize>| number(i.map_or(-1.0, |n| n as f64));
         Ok(match self {
-            Self::Identity => RuntimeValue::String(s.clone()),
+            Self::ToString | Self::ValueOf => RuntimeValue::String(s.clone()),
             Self::At => strings::at(s, index()).map_or(Word::UNDEFINED.into(), unit),
             Self::CharAt => {
                 strings::char_at(s, index()).map_or_else(|| RuntimeValue::text(""), unit)
@@ -760,6 +893,156 @@ mod array_tests {
         );
         let native = String::from_utf8(native.stdout).expect("jsc output is utf8");
         let ours = run(SEARCH_SCRIPT).join("\n") + "\n";
+        assert_eq!(ours, native);
+    }
+}
+
+#[cfg(test)]
+mod number_tests {
+    use crate::compiler::compile;
+    use crate::interpreter;
+    use crate::number_format::NumberFormatError;
+
+    fn run(source: &str) -> Vec<String> {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let mut lines = Vec::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            })
+            .unwrap();
+        lines
+    }
+
+    #[test]
+    fn number_and_boolean_prototype_methods() {
+        let lines = run(r#"
+            let n=255;
+            print(n.toString(), n.toString(10), n.toString(16), n.toString(2), n.toString(36));
+            print((-255).toString(16), (0).toString(2), (-0.0).toString(2));
+            print((123.456).toFixed(2), (123.456).toExponential(2), (123.456).toExponential(),
+                  (123.456).toPrecision(4), (123.456).toPrecision());
+            print(n.valueOf(), (1.5).valueOf(), true.toString(), false.toString(),
+                  true.valueOf(), false.valueOf());
+            print("abc".toString(), "abc".valueOf());
+            "#);
+        assert_eq!(
+            lines,
+            [
+                "255 255 ff 11111111 73",
+                "-ff 0 0",
+                "123.46 1.23e+2 1.23456e+2 123.5 123.456",
+                "255 1.5 true false true false",
+                "abc abc",
+            ]
+        );
+    }
+
+    #[test]
+    fn zero_to_string_regression() {
+        let lines = run(r#"
+            function test2() { return 0..toString(2); }
+            function test4() { return 0..toString(4); }
+            function test8() { return 0..toString(8); }
+            function test16() { return 0..toString(16); }
+            function test32() { return 0..toString(32); }
+            print(test2(), test4(), test8(), test16(), test32());
+            "#);
+        assert_eq!(lines, ["0 0 0 0 0"]);
+    }
+
+    #[test]
+    fn number_to_string_with_radix_10_regression() {
+        let lines = run(r#"
+            function test() {
+                let out='';
+                for (let i=0; i<10; ++i) out += i.toString(10);
+                return out;
+            }
+            let same=true;
+            for (let i=0; i<10; ++i) if (i.toString(10) !== '' + i) same=false;
+            print(test(), same);
+            "#);
+        assert_eq!(lines, ["0123456789 true"]);
+    }
+
+    #[test]
+    fn explicit_numeric_method_errors() {
+        for (source, expected) in [
+            ("let n=1; n.toString(1);", NumberFormatError::Range),
+            ("let n=1; n.toString(37);", NumberFormatError::Range),
+            ("let n=1; n.toFixed(-1);", NumberFormatError::Range),
+            ("let n=1; n.toFixed(101);", NumberFormatError::Range),
+            ("let n=1; n.toExponential(101);", NumberFormatError::Range),
+            ("let n=1; n.toPrecision(0);", NumberFormatError::Range),
+            ("let n=1; n.toPrecision(101);", NumberFormatError::Range),
+            ("let n=1.5; n.toString(2);", NumberFormatError::Unsupported),
+            (
+                "let n=1e100; n.toString(2);",
+                NumberFormatError::Unsupported,
+            ),
+        ] {
+            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            let result = script.execute_value(10_000);
+            assert_eq!(
+                result,
+                Err(interpreter::Error::NumberFormat(expected)),
+                "{source}"
+            );
+        }
+        for source in ["let s='x'; s.toFixed(2);", "let b=true; b.toFixed(2);"] {
+            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            assert!(
+                matches!(
+                    script.execute_value(10_000),
+                    Err(interpreter::Error::Unsupported { .. })
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    fn native_jsc() -> std::path::PathBuf {
+        if let Some(path) = std::env::var_os("NATIVE_JSC") {
+            return std::path::PathBuf::from(path);
+        }
+        if let Some(release) = std::env::var_os("WEBKIT_RELEASE") {
+            return std::path::PathBuf::from(release).join("bin").join("jsc");
+        }
+        panic!("set NATIVE_JSC or WEBKIT_RELEASE to the pinned jsc shell");
+    }
+
+    #[test]
+    #[ignore = "set NATIVE_JSC or WEBKIT_RELEASE to run against the pinned jsc shell"]
+    fn differential_numeric_methods_against_native_jsc() {
+        let script = r#"
+let n=255;
+print(n.toString(), n.toString(10), n.toString(16), n.toString(2), n.toString(36));
+print((-255).toString(16), (0).toString(2), (-0.0).toString(2));
+print((123.456).toFixed(2), (123.456).toExponential(2), (123.456).toExponential(), (123.456).toPrecision(4), (123.456).toPrecision());
+print(n.valueOf(), (1.5).valueOf(), true.toString(), false.toString(), true.valueOf(), false.valueOf());
+print("abc".toString(), "abc".valueOf());
+print(0..toString(2), 0..toString(4), 0..toString(8), 0..toString(16), 0..toString(32));
+let out='';
+for (let i=0; i<10; ++i) out += i.toString(10);
+print(out);
+for (let radix=2; radix<=36; ++radix) print((123456789).toString(radix), (-123456789).toString(radix));
+"#;
+        let native = std::process::Command::new(native_jsc())
+            .args(["-e", script])
+            .output()
+            .expect("run the pinned jsc shell");
+        assert!(
+            native.status.success() && native.stderr.is_empty(),
+            "{native:?}"
+        );
+        let native = String::from_utf8(native.stdout).expect("jsc output is utf8");
+        let ours = run(script).join("\n") + "\n";
         assert_eq!(ours, native);
     }
 }

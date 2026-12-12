@@ -2,10 +2,13 @@
 //! ECMAScript number formatting for binary64 values.
 //!
 //! This module implements the observable behavior of `Number.prototype`
-//! `toString`, `toFixed`, `toExponential`, and `toPrecision` for radix 10.
-//! The formatting rules come from ECMA-262 (Number::toString and the three
-//! prototype methods), and the results are checked against the WebKit shell
-//! built from the reference revision below.
+//! `toString`, `toFixed`, `toExponential`, and `toPrecision`. Radix 10 uses the
+//! full shortest/fixed/precision paths. `toString` also supports exact
+//! conversion for integer values below 2^128 in radices 2 through 36;
+//! fractional non-decimal values and larger integers report
+//! [`NumberFormatError::Unsupported`]. The formatting rules come from ECMA-262
+//! (Number::toString and the three prototype methods), and the results are
+//! checked against the WebKit shell built from the reference revision below.
 //!
 //! The conversion is exact: a finite binary64 value is expanded into its
 //! complete decimal representation with a small internal big integer, then
@@ -121,13 +124,19 @@ pub const MAX_SIGNIFICANT_DIGITS: usize = 100;
 /// Error returned when a formatting limit is exceeded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberFormatError {
-    /// The requested number of digits is outside the ECMAScript range.
+    /// The requested number of digits or radix is outside the ECMAScript range.
     Range,
+    /// The requested conversion is valid JavaScript but outside this port's
+    /// exact integer-radix support.
+    Unsupported,
 }
 
 impl fmt::Display for NumberFormatError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("number formatting argument is out of range")
+        formatter.write_str(match self {
+            Self::Range => "number formatting argument is out of range",
+            Self::Unsupported => "number formatting is not supported for this value",
+        })
     }
 }
 
@@ -163,6 +172,53 @@ pub fn to_string(value: f64) -> String {
     }
     result.push_str(&format_shortest(&digits, exponent));
     result
+}
+
+/// Formats `value` like `Number.prototype.toString(radix)`.
+///
+/// Radix 10 always uses [`to_string`]. For radices 2 through 36 this port
+/// supports finite integer values below 2^128 exactly; fractional values and
+/// larger integers return [`NumberFormatError::Unsupported`]. Non-finite values
+/// use [`to_string`], as JavaScriptCore does, and signed zero formats as `0`.
+/// A radix outside `2..=36` returns [`NumberFormatError::Range`].
+pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatError> {
+    if !(2..=36).contains(&radix) {
+        return Err(NumberFormatError::Range);
+    }
+    if radix == 10 || !value.is_finite() {
+        return Ok(to_string(value));
+    }
+    if value == 0.0 {
+        return Ok(String::from("0"));
+    }
+
+    let magnitude = value.abs();
+    if magnitude.fract() != 0.0 {
+        return Err(NumberFormatError::Unsupported);
+    }
+    let limit = 2f64.powi(128);
+    if magnitude >= limit {
+        return Err(NumberFormatError::Unsupported);
+    }
+
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut integer = magnitude as u128;
+    let radix = radix as u128;
+    let mut digits = Vec::with_capacity(128);
+    loop {
+        digits.push(DIGITS[(integer % radix) as usize]);
+        integer /= radix;
+        if integer == 0 {
+            break;
+        }
+    }
+    digits.reverse();
+    let mut result = String::new();
+    if value < 0.0 {
+        result.push('-');
+    }
+    result.push_str(std::str::from_utf8(&digits).expect("radix digits are ASCII"));
+    Ok(result)
 }
 
 /// Formats `value` like `Number.prototype.toFixed(fraction_digits)`.
@@ -836,6 +892,31 @@ mod tests {
         assert_eq!(
             BigUint::from_u64(1_000_000_000).to_decimal_string(),
             "1000000000"
+        );
+    }
+
+    #[test]
+    fn integer_radix_formatting() {
+        for radix in 2..=36 {
+            assert_eq!(to_string_radix(0.0, radix).unwrap(), "0");
+            assert_eq!(to_string_radix(-0.0, radix).unwrap(), "0");
+            assert_eq!(to_string_radix(1.0, radix).unwrap(), "1");
+            assert_eq!(to_string_radix(-1.0, radix).unwrap(), "-1");
+        }
+        assert_eq!(to_string_radix(255.0, 16).unwrap(), "ff");
+        assert_eq!(to_string_radix(-255.0, 16).unwrap(), "-ff");
+        assert_eq!(to_string_radix(10.0, 2).unwrap(), "1010");
+        assert_eq!(to_string_radix(1_000_000.0, 36).unwrap(), "lfls");
+        assert_eq!(to_string_radix(4_294_967_295.0, 16).unwrap(), "ffffffff");
+        assert_eq!(to_string_radix(1.5, 10).unwrap(), "1.5");
+        assert_eq!(to_string_radix(f64::NAN, 2).unwrap(), "NaN");
+        assert_eq!(to_string_radix(f64::INFINITY, 36).unwrap(), "Infinity");
+        assert_eq!(to_string_radix(1.0, 1), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(1.0, 37), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(1.5, 2), Err(NumberFormatError::Unsupported));
+        assert_eq!(
+            to_string_radix(2f64.powi(128), 2),
+            Err(NumberFormatError::Unsupported)
         );
     }
 }

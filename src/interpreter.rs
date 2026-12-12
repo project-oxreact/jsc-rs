@@ -37,6 +37,7 @@ mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
+use crate::number_format::NumberFormatError;
 use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
 
@@ -64,12 +65,20 @@ pub enum Error {
     /// A host operation would need to flatten or store a string beyond its
     /// allocation limit.
     StringLimit,
+    /// A number prototype formatting method rejected its value or argument.
+    NumberFormat(NumberFormatError),
     MissingReturn,
 }
 
 impl From<DecodeError> for Error {
     fn from(error: DecodeError) -> Self {
         Self::Decode(error)
+    }
+}
+
+impl From<NumberFormatError> for Error {
+    fn from(error: NumberFormatError) -> Self {
+        Self::NumberFormat(error)
     }
 }
 
