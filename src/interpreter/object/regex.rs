@@ -59,6 +59,42 @@ const INPUT: &str = "input";
 const INDICES: &str = "indices";
 const GROUPS: &str = "groups";
 
+// Escape only the source exposed to script. Matching and cloning must
+// continue to use the original pattern. Already escaped slashes and slashes
+// inside character classes cannot terminate the literal.
+fn literal_source(pattern: &[u16]) -> Arc<[u16]> {
+    let mut units = Vec::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut escaped = false;
+    for &unit in pattern {
+        let escape = match unit {
+            10 => Some("n"),
+            13 => Some("r"),
+            0x2028 => Some("u2028"),
+            0x2029 => Some("u2029"),
+            47 if !escaped && !in_class => Some("/"),
+            _ => None,
+        };
+        if let Some(suffix) = escape {
+            if !escaped {
+                units.push(u16::from(b'\\'));
+            }
+            units.extend(suffix.encode_utf16());
+        } else {
+            if !escaped {
+                match unit {
+                    91 => in_class = true,
+                    93 => in_class = false,
+                    _ => {}
+                }
+            }
+            units.push(unit);
+        }
+        escaped = !escaped && unit == u16::from(b'\\');
+    }
+    units.into()
+}
+
 #[derive(Default)]
 pub(super) struct RegexStore {
     map: RefCell<HashMap<Value, Rc<RefCell<RegExp>>>>,
@@ -158,7 +194,7 @@ impl Realm {
         let R::Object(object) = self.create(None)? else {
             return Err(Error::Property);
         };
-        self.set_regex_property(&object, SOURCE, R::String(source.into()), false)?;
+        self.set_regex_property(&object, SOURCE, R::String(literal_source(source)), false)?;
         self.set_regex_property(
             &object,
             FLAGS,

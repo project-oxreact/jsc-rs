@@ -431,16 +431,13 @@ fn regex_receiver_error(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
 }
 
 fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<Vec<u16>, Error> {
-    if matches!(value, RuntimeValue::Object(_)) {
-        return Err(Error::Unsupported {
-            offset,
-            opcode: "op_call",
-        });
-    }
-    let text = value.to_js_string();
-    text.as_utf16()
-        .map(<[u16]>::to_vec)
-        .ok_or(Error::StringLimit)
+    let text = value.intrinsic_string()?.ok_or(Error::Unsupported {
+        offset,
+        opcode: "op_call",
+    })?;
+    Ok(text
+        .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
+        .into_owned())
 }
 
 impl Builtin {
@@ -551,7 +548,11 @@ impl Builtin {
                 }
                 return date.call(self.offset, args, &runtime, site, zone);
             }
-            Host::String if first.is_array() => return first.array_join(&[]),
+            Host::String if matches!(first, RuntimeValue::Object(_)) => {
+                return Ok(first
+                    .intrinsic_string()?
+                    .unwrap_or_else(|| first.to_js_string()));
+            }
             Host::String => {
                 return Ok(args
                     .first()
@@ -675,6 +676,12 @@ impl Builtin {
                         self.offset,
                         zone,
                     );
+                }
+                if matches!(method, StringMethod::ToString)
+                    && matches!(first, RuntimeValue::Object(_))
+                    && let Some(text) = first.intrinsic_string()?
+                {
+                    return Ok(text);
                 }
                 if first.is_array() {
                     return match method {

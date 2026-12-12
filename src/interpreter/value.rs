@@ -209,7 +209,7 @@ impl RuntimeValue {
 
     /// Only perform object conversion when an intrinsic result is available.
     /// User-defined conversion methods need a general call path.
-    pub(super) fn intrinsic_string(&self) -> Result<Option<Self>, Error> {
+    pub(crate) fn intrinsic_string(&self) -> Result<Option<Self>, Error> {
         match self {
             Self::Object(object) => {
                 if object.has("toString".into())? || object.has("valueOf".into())? {
@@ -217,6 +217,12 @@ impl RuntimeValue {
                 }
                 if self.is_array() && !object.has("join".into())? {
                     return self.array_join(&[]).map(Some);
+                }
+                if self.is_regexp() {
+                    let slash = Self::text("/");
+                    let source = object.get(&"source".encode_utf16().collect::<Vec<_>>())?;
+                    let flags = object.get(&"flags".encode_utf16().collect::<Vec<_>>())?;
+                    return Ok(Some(slash.concat(&source)?.concat(&slash)?.concat(&flags)?));
                 }
                 object.error_string()
             }

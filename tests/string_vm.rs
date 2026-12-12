@@ -438,3 +438,18 @@ fn arrays_and_exceptions_convert_without_losing_utf16() {
         Word::TRUE.into()
     );
 }
+
+#[test]
+fn intrinsic_string_conversion_of_regex_and_error_objects() {
+    let source = r#"
+        let r = new RegExp('a/b[/]c\n\u2028', 'ig');
+        let sticky = /a/y;
+        let error = '';
+        try { throw new TypeError('x'); } catch(e) { error = e.toString(); }
+        r.source === 'a\\/b[/]c\\n\\u2028' && String(r) === '/a\\/b[/]c\\n\\u2028/gi'
+           && r.toString() === String(r) && !sticky.test(sticky)
+           && error === 'TypeError: x'
+           && new RegExp(r).test('a/b/c\n\u2028')
+    "#;
+    assert_eq!(value(source), Word::TRUE.into());
+}
