@@ -237,6 +237,17 @@ impl Compiler<'_> {
         call: (usize, usize),
         construct: bool,
     ) -> Result<i32> {
+        self.emit_call_with_receiver(callee, inputs, call, construct, None)
+    }
+
+    pub(super) fn emit_call_with_receiver(
+        &mut self,
+        callee: Callee<Host>,
+        inputs: &[i32],
+        call: (usize, usize),
+        construct: bool,
+        receiver: Option<i32>,
+    ) -> Result<i32> {
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
         let target = match callee {
@@ -248,6 +259,9 @@ impl Compiler<'_> {
             self.mov(arg, *src)?;
         }
         let this = self.local()?;
+        if let Some(source) = receiver {
+            self.mov(this, source)?;
+        }
         let argc = inputs.len() as u32 + 1;
         let site = self.out.emit(
             opcode("op_call"),

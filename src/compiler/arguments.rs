@@ -7,29 +7,38 @@
 use super::*;
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct References {
+    arguments: bool,
+    receiver: bool,
+}
+
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
 // but nested ordinary functions never force one on their callers.
-pub(super) fn references(p: &Program) -> Vec<bool> {
-    let mut needed = vec![false; p.functions.len()];
+pub(super) fn references(p: &Program) -> Vec<References> {
+    let mut needed = vec![References::default(); p.functions.len()];
     let mut events = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
             ExprKind::Identifier(name) if name == "arguments" => {
-                events.push((expr.span.start.offset, None))
+                events.push((expr.span.start.offset, None, false))
             }
-            ExprKind::Function(id) => events.push((p.function(*id).span.start.offset, Some(*id))),
+            ExprKind::This => events.push((expr.span.start.offset, None, true)),
+            ExprKind::Function(id) => {
+                events.push((p.function(*id).span.start.offset, Some(*id), false))
+            }
             _ => {}
         }
     }
     for stmt in &p.statements {
         if let StmtKind::Function(id) = stmt.kind {
-            events.push((p.function(id).span.start.offset, Some(id)));
+            events.push((p.function(id).span.start.offset, Some(id), false));
         }
     }
-    events.sort_unstable_by_key(|&(pos, _)| pos);
+    events.sort_unstable_by_key(|&(pos, _, _)| pos);
     let mut enclosing = Vec::new();
-    for (pos, function) in events {
+    for (pos, function, receiver) in events {
         while enclosing
             .last()
             .is_some_and(|&id| p.function(id).span.end.offset <= pos)
@@ -39,7 +48,11 @@ pub(super) fn references(p: &Program) -> Vec<bool> {
         if let Some(id) = function {
             enclosing.push(id);
         } else if let Some(id) = enclosing.last() {
-            needed[id.0] = true;
+            if receiver {
+                needed[id.0].receiver = true;
+            } else {
+                needed[id.0].arguments = true;
+            }
         }
     }
     needed
@@ -106,7 +119,15 @@ impl Compiler<'_> {
         // Defaults and rest always see an independent snapshot of actuals,
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
-        if self.argument_references[id.0] && !shadows {
+        let refs = self.argument_references[id.0];
+        if refs.receiver {
+            let receiver = self.snapshot(FIRST_ARGUMENT as i32 - 1)?;
+            if !self.strict {
+                self.convert_receiver(receiver)?;
+            }
+            self.scopes[self.base].insert("this".into(), Entry::local(self.level, receiver, false));
+        }
+        if refs.arguments && !shadows {
             let object = self.local()?;
             let visible = if !self.strict && patterns.is_none() {
                 self.emit("op_create_direct_arguments", &[Register(object)])?;

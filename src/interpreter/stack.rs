@@ -280,6 +280,7 @@ pub(crate) fn execute_script<B: Copy>(
                 resume,
                 dst,
                 callee,
+                receiver,
                 args,
             } => {
                 let unsupported = Error::Unsupported {
@@ -390,6 +391,8 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             Err(e) => return Err(e),
                         };
+                        let mut child = child;
+                        child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         available -= child.registers.len();
                         stack.push(child);
                     }

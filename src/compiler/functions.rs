@@ -137,7 +137,6 @@ fn reject_unsupported_calls_and_redeclarations() {
     for text in [
         "function f(){function g(){} return g.call(null)}",
         "function f(){function g(){} return g()} g()",
-        "function f(){return this}",
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
@@ -347,18 +346,15 @@ fn strict_early_errors_and_runtime_tdz_errors() {
 }
 
 #[test]
-fn reject_unsupported_lexical_contexts_explicitly() {
-    for (source, expected) in [
-        ("(()=>typeof arguments)()", "arguments object"),
-        ("(function(){'use strict';return this})()", "this"),
-        ("(()=>this)()", "this"),
-    ] {
-        assert!(
-            matches!(compile(&source.encode_utf16().collect::<Vec<_>>()),
-          Err(Error::Unsupported { feature, .. }) if feature == expected),
-            "{source}"
-        );
-    }
+fn reject_arrow_arguments_without_enclosing_function() {
+    let source = "(()=>typeof arguments)()";
+    assert!(matches!(
+        compile(&source.encode_utf16().collect::<Vec<_>>()),
+        Err(Error::Unsupported {
+            feature: "arguments object",
+            ..
+        })
+    ));
 }
 
 #[test]

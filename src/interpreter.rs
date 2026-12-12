@@ -129,6 +129,7 @@ enum Exit {
         resume: usize,
         dst: i32,
         callee: i32,
+        receiver: RuntimeValue,
         args: Vec<RuntimeValue>,
     },
 }
@@ -341,6 +342,18 @@ where
                         store,
                     });
                 }
+                "to_this" => {
+                    let receiver = read(0)?;
+                    if inst.operands().nth(1).is_some_and(|mode| mode.raw != 0) {
+                        match receiver {
+                            RuntimeValue::Object(_) => {}
+                            RuntimeValue::Scalar(w) if w.is_undefined_or_null() => {
+                                self.write(reg(0)?, realm.global_this()?)?;
+                            }
+                            _ => return Err(unsupported),
+                        }
+                    }
+                }
                 "call" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;
@@ -363,6 +376,7 @@ where
                         resume: pc,
                         dst,
                         callee,
+                        receiver: self.read(!(end as i32))?,
                         args,
                     });
                 }

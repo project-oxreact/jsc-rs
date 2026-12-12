@@ -14,7 +14,7 @@
 //! Destructuring formals are unsupported.
 //! Arrows inherit the surrounding binding. Escaping function expressions
 //! retain lexical frames. Per-iteration lexical environments, direct
-//! arguments.callee access and this are unsupported.
+//! arguments.callee access and sloppy boxing of primitive receivers are unsupported.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -176,7 +176,7 @@ struct Compiler<'a> {
     // Names local to a body whose parameter initializers are being emitted.
     // These are consulted only after lexical and global resolution fails.
     hidden_body_names: Option<&'a std::collections::HashSet<&'a str>>,
-    argument_references: &'a [bool],
+    argument_references: &'a [arguments::References],
     shell: bool,
     strict: bool,
     // The first scope owned by this activation. Earlier scopes belong to
@@ -263,7 +263,7 @@ impl<'a> Compiler<'a> {
         scopes: &'a mut Vec<Scope>,
         functions: &'a mut Vec<Option<Block<Builtin>>>,
         shell: bool,
-        argument_references: &'a [bool],
+        argument_references: &'a [arguments::References],
     ) -> Self {
         let base = scopes.len();
         scopes.push(Scope::new());
@@ -528,6 +528,13 @@ impl<'a> Compiler<'a> {
         Ok(dst)
     }
 
+    fn convert_receiver(&mut self, receiver: i32) -> Result<()> {
+        self.emit(
+            "op_to_this",
+            &[Register(receiver), Unsigned(1), Unsigned(0)],
+        )
+    }
+
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         match self.resolve(name)? {
             Some(Binding::Local { slot, .. }) => return self.load(slot),
@@ -549,6 +556,12 @@ impl<'a> Compiler<'a> {
             None => {}
         }
         match name {
+            "globalThis" | "this" => {
+                let undefined = self.constant(Word::UNDEFINED)?;
+                let receiver = self.snapshot(undefined)?;
+                self.convert_receiver(receiver)?;
+                Ok(receiver)
+            }
             "undefined" => self.constant(Word::UNDEFINED),
             // Value exposed by the pinned release shell with its default options.
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
@@ -676,7 +689,7 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" => Some("object"),
+                            "Math" | "globalThis" => Some("object"),
                             "Date" => Some("function"),
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
@@ -797,10 +810,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, arguments } => {
                 self.construct_date(p, *callee, arguments, (offset, e.span.end.offset), next)
             }
-            ExprKind::This => Err(Error::Unsupported {
-                offset,
-                feature: "this",
-            }),
+            ExprKind::This => self.identifier("this", offset),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
                 self.function_value(index, false)

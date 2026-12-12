@@ -9,6 +9,7 @@ use crate::property::Descriptor;
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
+    global: Value,
     pub(super) array: Value,
     string: Value,
     number: Value,
@@ -40,9 +41,19 @@ impl Realm {
         self.load(id)
     }
 
+    pub(in crate::interpreter) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.global)
+    }
+
     fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
         let space = &self.space;
         let object = space.new_object(None)?;
+        let global = space.new_object(Some(object))?;
+        space.define_own_property(
+            global,
+            &"globalThis".into(),
+            &Descriptor::data(Some(global), Some(true), Some(false), Some(true)),
+        )?;
         let array = space.new_array(Some(object), 0)?;
         let string = space.new_object(Some(object))?;
         let number = space.new_object(Some(object))?;
@@ -110,11 +121,12 @@ impl Realm {
             )?;
         }
         // These handles live until the entire realm and its VM are dropped.
-        for id in [object, array, string, number, boolean, map, set] {
+        for id in [object, global, array, string, number, boolean, map, set] {
             space.vm().protect(id)?;
         }
         Ok(Prototypes {
             object,
+            global,
             array,
             string,
             number,

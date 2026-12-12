@@ -3,6 +3,16 @@ use jsc_rs::{compiler::compile, interpreter::Error};
 use std::process::Command;
 
 const CASES: &str = r#"
+print(this===globalThis, (function(){return this===globalThis})(),
+    (function(){'use strict';return this===undefined})(), (()=>this)()===this);
+let ctx={scale:4};
+print([1,2].map(function(x){return this.scale*x},ctx).join(','));
+print([1].map(function(){'use strict';return this},42)[0]);
+let readers=[1].map(function(){return ()=>this.scale},ctx);
+let read=readers[0];
+ctx.scale=7;
+print(read(),[1].map(()=>this===globalThis,ctx)[0]);
+print([1].map(function(){return this===globalThis},null)[0]);
 let a=[1,,3,4], seen='';
 function change(x,i,src) {
     seen+=i;
@@ -58,6 +68,11 @@ fn callback_iteration() {
     assert_eq!(
         lines,
         [
+            "true true true true",
+            "4,8",
+            "42",
+            "7 true",
+            "true",
             "4 1|9||7 false 013",
             "8,4,10 0",
             "true 2 false 4",

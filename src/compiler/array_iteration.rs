@@ -138,7 +138,13 @@ impl Compiler<'_> {
         }
         let args = [result, element, index, array];
         let args = if reducing { &args[..] } else { &args[1..] };
-        let value = self.emit_call(Callee::Register(callback), args, call, false)?;
+        let receiver = if reducing {
+            None
+        } else {
+            inputs.get(2).copied()
+        };
+        let value =
+            self.emit_call_with_receiver(Callee::Register(callback), args, call, false, receiver)?;
         match method {
             ForEach => {}
             Map => self.set_member((result, index), value, true)?,
