@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use jsc_rs::compiler::compile;
-use jsc_rs::interpreter::Error;
 use std::process::Command;
 
 const SOURCE: &str = r#"
@@ -36,6 +35,20 @@ print(mapped(flag => flag ? 42 : 0), strict(x => x));
 function shadow(f) { return f(); }
 function f(){return 0;}
 print(shadow(()=>7), check(42));
+function identity(fn){return fn;}
+function factory(x) {
+    function pair(y) {
+        return [identity(() => ++x + y), identity(() => --x + y)];
+    }
+    return pair(10);
+}
+let first=factory(1), second=factory(20);
+print(invoke(first[0]), invoke(second[0]), invoke(first[0]), invoke(first[1]));
+function escape(x) {
+    try { let y = 10; throw identity(() => y + x); }
+    catch (f) { throw f; }
+}
+try { escape(32); } catch(f) { print(invoke(f)); }
 "#;
 
 #[test]
@@ -62,13 +75,15 @@ fn inline_callbacks_follow_the_defining_activation() {
             "43",
             "16",
             "42 42",
-            "7 TypeError"
+            "7 TypeError",
+            "12 31 13 12",
+            "42"
         ]
     );
 }
 
 #[test]
-fn escaped_callback_cannot_reuse_an_unrelated_frame() {
+fn escaped_callback_keeps_its_own_frame() {
     let source = r#"
         function pass(fn){return fn;}
         function invoke(fn){return fn();}
@@ -78,13 +93,7 @@ fn escaped_callback_cannot_reuse_an_unrelated_frame() {
         unrelated(2, saved);
     "#;
     let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    assert!(matches!(
-        script.execute_value(1000),
-        Err(Error::Unsupported {
-            opcode: "op_call",
-            ..
-        })
-    ));
+    assert_eq!(script.execute_value(1000).unwrap().to_string(), "1");
 }
 
 #[test]

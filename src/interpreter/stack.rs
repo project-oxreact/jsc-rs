@@ -46,9 +46,8 @@ pub(crate) struct Block<B> {
 struct Activation<'a, B> {
     block: &'a Block<B>,
     // Stack index of the lexical parent, which can differ from the caller.
-    // The direct-only call model guarantees it outlives this activation.
     parent: Option<usize>,
-    generation: usize,
+    captured: bool,
     registers: Vec<RuntimeValue>,
     arguments: CallArguments,
     pc: usize,
@@ -78,7 +77,7 @@ impl<'a, B> Activation<'a, B> {
         Ok(Self {
             block,
             parent,
-            generation: 0,
+            captured: false,
             registers,
             arguments: CallArguments::new(args.len(), block.parameters),
             pc: 0,
@@ -101,14 +100,67 @@ impl<'a, B> Activation<'a, B> {
     }
 }
 
-// Follow lexical links, never dynamic caller frames. In particular, a
-// recursive or sibling call reuses the current function's parent.
-fn ancestor<B>(stack: &[Activation<'_, B>], hops: u32) -> Option<usize> {
-    let mut index = stack.len().checked_sub(1)?;
-    for _ in 0..hops {
-        index = stack.get(index)?.parent?;
+// The call stack and the lexical chain need different lifetimes. A frame
+// referenced by a function object keeps its slot until this execution ends.
+// Retained frames are charged to the same register budget as active ones.
+// Owning them here keeps cycles through the function object out of Rc.
+struct Stack<'a, B> {
+    frames: Vec<Option<Activation<'a, B>>>,
+    live: Vec<usize>,
+    free: Vec<usize>,
+}
+
+impl<'a, B> Stack<'a, B> {
+    fn push(&mut self, child: Activation<'a, B>) {
+        let id = if let Some(id) = self.free.pop() {
+            self.frames[id] = Some(child);
+            id
+        } else {
+            self.frames.push(Some(child));
+            self.frames.len() - 1
+        };
+        self.live.push(id);
     }
-    Some(index)
+
+    fn pop(&mut self, available: &mut usize) {
+        let id = self.live.pop().unwrap();
+        let slot = &mut self.frames[id];
+        if !slot.as_ref().unwrap().captured {
+            *available += slot.take().unwrap().registers.len();
+            self.free.push(id);
+        }
+    }
+
+    fn frame(&mut self, id: usize) -> &mut Activation<'a, B> {
+        self.frames[id].as_mut().unwrap()
+    }
+
+    fn last_mut(&mut self) -> Option<&mut Activation<'a, B>> {
+        let id = *self.live.last()?;
+        Some(self.frame(id))
+    }
+
+    fn capture(&mut self) -> usize {
+        let id = *self.live.last().unwrap();
+        let mut next = Some(id);
+        while let Some(owner) = next {
+            let frame = self.frame(owner);
+            if frame.captured {
+                break;
+            }
+            frame.captured = true;
+            next = frame.parent;
+        }
+        id
+    }
+
+    fn ancestor(&self, hops: u32) -> Option<usize> {
+        let mut index = *self.live.last()?;
+        for _ in 0..hops {
+            index = self.frames.get(index)?.as_ref()?.parent?;
+        }
+        Some(index)
+    }
 }
 
 // JavaScript recursion never recurses through Rust. Bound both the number
@@ -122,8 +174,11 @@ pub(crate) fn execute_script<B: Copy>(
     let realm = std::rc::Rc::default();
     let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
-    let mut stack = vec![entry];
-    let mut generation = 0usize;
+    let mut stack = Stack {
+        frames: vec![Some(entry)],
+        live: vec![0],
+        free: Vec::new(),
+    };
     loop {
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
@@ -153,13 +208,11 @@ pub(crate) fn execute_script<B: Copy>(
                     });
                 }
                 active.pc = resume;
-                let owner = active.generation;
-                let callback = realm.callback(index, stack.len() - 1, owner)?;
+                let callback = realm.callback(index, stack.capture())?;
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
-                available += active.registers.len();
-                stack.pop();
+                stack.pop(&mut available);
                 let Some(caller) = stack.last_mut() else {
                     return Ok(value);
                 };
@@ -176,7 +229,8 @@ pub(crate) fn execute_script<B: Copy>(
             } => {
                 active.pc = resume;
                 let owner =
-                    ancestor(&stack, hops)
+                    stack
+                        .ancestor(hops)
                         .filter(|_| hops > 0)
                         .ok_or(Error::Unsupported {
                             offset,
@@ -186,14 +240,14 @@ pub(crate) fn execute_script<B: Copy>(
                                 "op_get_from_scope"
                             },
                         })?;
-                let current = stack.len() - 1;
+                let current = *stack.live.last().unwrap();
                 let (src, from, dst, to) = if store {
                     (current, local, owner, slot)
                 } else {
                     (owner, slot, current, local)
                 };
-                let value = stack[src].frame().0.read(from)?;
-                stack[dst].frame().0.write(to, value)?;
+                let value = stack.frame(src).frame().0.read(from)?;
+                stack.frame(dst).frame().0.write(to, value)?;
             }
             Exit::Call {
                 offset,
@@ -266,7 +320,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     .level
                                     .checked_sub(1)
                                     .and_then(|level| block.level.checked_sub(level))
-                                    .and_then(|hops| ancestor(&stack, hops))
+                                    .and_then(|hops| stack.ancestor(hops))
                                     .ok_or_else(|| unsupported.clone())?;
                                 (index, parent)
                             }
@@ -286,18 +340,12 @@ pub(crate) fn execute_script<B: Copy>(
                                     }
                                     continue;
                                 };
-                                if stack
-                                    .get(info.parent)
-                                    .is_none_or(|frame| frame.generation != info.generation)
-                                {
-                                    return Err(unsupported);
-                                }
                                 (info.index, info.parent)
                             }
                             Callee::Host(_) => unreachable!(),
                         };
                         let callee = functions.get(index).ok_or(unsupported)?;
-                        let child = if stack.len() > MAX_CALLS {
+                        let child = if stack.live.len() > MAX_CALLS {
                             Err(Error::StackOverflow)
                         } else {
                             Activation::new(callee, &args, available, Some(parent))
@@ -316,9 +364,6 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             Err(e) => return Err(e),
                         };
-                        let mut child = child;
-                        generation = generation.checked_add(1).ok_or(Error::StackOverflow)?;
-                        child.generation = generation;
                         available -= child.registers.len();
                         stack.push(child);
                     }
@@ -331,7 +376,7 @@ pub(crate) fn execute_script<B: Copy>(
 // Returning Some means no handler claimed this exception. Always search the
 // call instruction itself, since its return address may be outside the range.
 fn unwind<B>(
-    stack: &mut Vec<Activation<'_, B>>,
+    stack: &mut Stack<'_, B>,
     available: &mut usize,
     mut site: usize,
     value: RuntimeValue,
@@ -347,13 +392,15 @@ fn unwind<B>(
             // A throw bypasses loop exits. Drop abandoned key snapshots and
             // other temporary roots before entering the catch block. The
             // thrown value itself is held independently in this function.
-            frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
+            // A closure can still reference a lexical in the protected block.
+            if !frame.captured {
+                frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
+            }
             frame.frame().0.write(handler.binding, value)?;
             return Ok(None);
         }
-        *available += frame.registers.len();
-        stack.pop();
-        if let Some(caller) = stack.last() {
+        stack.pop(available);
+        if let Some(caller) = stack.last_mut() {
             site = caller.call_site;
         }
     }
