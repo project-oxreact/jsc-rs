@@ -7,3 +7,9 @@ https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/S
 Adaptations from WebKit retain the applicable copyright notices and license
 terms. See the source files for individual attributions. When redistributing
 binaries, include the corresponding notices and license terms.
+
+Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp supplies the URI
+algorithms in src/uri.rs. See COPYING.LIB for the GNU Library General Public
+License version 2. The original license permits later versions as well.
+LICENSE-ICU reproduces the notice from Source/WTF/icu/LICENSE for the UTF-8
+rules in Source/WTF/icu/unicode/utf8.h.
