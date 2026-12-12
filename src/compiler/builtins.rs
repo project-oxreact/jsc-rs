@@ -22,6 +22,7 @@ use super::{
     uri::{self, UriBuiltin},
 };
 use crate::{
+    buffers::ElementType,
     interpreter::{
         Error, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrototypeKind, ReflectMethod,
         Runtime, Site, reflect_call,
@@ -74,6 +75,10 @@ pub(super) enum Host {
     RegExpMethod(RegExpMethod),
     RegExpConstructor,
     Date(Date),
+    ArrayBuffer,
+    IsView,
+    BufferResize,
+    TypedArray(ElementType),
 }
 
 impl Host {
@@ -85,6 +90,7 @@ impl Host {
             | Self::NumberMethod(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
+            Self::BufferResize => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -158,6 +164,8 @@ impl Compiler<'_> {
             "Array" => Host::Array,
             "Object" => Host::NewObject,
             "RegExp" => Host::RegExpConstructor,
+            "ArrayBuffer" => Host::ArrayBuffer,
+            _ if let Some(element) = typed_array_element(name) => Host::TypedArray(element),
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
             "parseInt" => Host::ParseInt,
@@ -229,6 +237,7 @@ impl Compiler<'_> {
                 "Array" if key == "of" => return Some(Host::ArrayOf),
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
+                "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
@@ -269,6 +278,9 @@ impl Compiler<'_> {
             "toPrecision" => return Some(Host::NumberMethod(NumberMethod::Precision)),
             "toExponential" => return Some(Host::NumberMethod(NumberMethod::Exponential)),
             _ => {}
+        }
+        if key == "resize" {
+            return Some(Host::BufferResize);
         }
         if key == "test" {
             return Some(Host::RegExpMethod(RegExpMethod::Test));
@@ -322,6 +334,18 @@ impl Compiler<'_> {
             _ => return None,
         }))
     }
+}
+
+/// The numeric typed array constructors. BigInt elements need BigInt values.
+fn typed_array_element(name: &str) -> Option<ElementType> {
+    let element = ElementType::ALL
+        .into_iter()
+        .find(|element| name.strip_suffix("Array") == Some(element.name()))?;
+    (!element.is_bigint()).then_some(element)
+}
+
+pub(super) fn is_buffer_constructor(name: &str) -> bool {
+    name == "ArrayBuffer" || typed_array_element(name).is_some()
 }
 
 fn argument(args: &[RuntimeValue], index: usize) -> &RuntimeValue {
@@ -531,6 +555,9 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if converts_to_long_text(self.host, args) {
+            return Err(Error::StringLimit);
+        }
         if converts_dates_to_strings(self.host, args) {
             return Err(Error::Unsupported {
                 offset: self.offset,
@@ -680,6 +707,25 @@ impl Builtin {
             Host::RegExpConstructor => {
                 return runtime.construct_regex(args, self.construct, site);
             }
+            Host::ArrayBuffer => {
+                return runtime.construct_array_buffer(args, self.construct, site);
+            }
+            Host::TypedArray(element) => {
+                return runtime.construct_typed_array(element, args, self.construct, site);
+            }
+            Host::BufferResize => {
+                // Only an ArrayBuffer has the method; elsewhere it is not a function.
+                let RuntimeValue::Object(buffer) = first else {
+                    return Err(number_receiver_error(first, &runtime, site));
+                };
+                if !buffer.is_array_buffer() {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return runtime.resize_array_buffer(buffer, &args[1..], site);
+            }
+            Host::IsView => Word::from_bool(
+                matches!(first, RuntimeValue::Object(object) if object.is_typed_view()),
+            ),
             Host::StringMethod(method) => {
                 if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =
                     (first.date_value(), method)
@@ -696,6 +742,19 @@ impl Builtin {
                     && let Some(text) = first.intrinsic_string()?
                 {
                     return Ok(text);
+                }
+                if let RuntimeValue::Object(object) = first
+                    && object.is_typed()
+                {
+                    // The typed array prototypes share these two with Object.prototype.
+                    return match method {
+                        StringMethod::ToString => Ok(first.to_js_string()),
+                        StringMethod::ValueOf => Ok(first.clone()),
+                        _ => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
+                    };
                 }
                 if first.is_array() {
                     return match method {
@@ -761,6 +820,48 @@ impl Builtin {
         };
         Ok(result.into())
     }
+}
+
+/// Whether the call would stringify a typed array too long to join.
+fn converts_to_long_text(host: Host, args: &[RuntimeValue]) -> bool {
+    matches!(
+        host,
+        Host::Print
+            | Host::String
+            | Host::ParseInt
+            | Host::ParseFloat
+            | Host::StringMethod(
+                StringMethod::ToString
+                    | StringMethod::At
+                    | StringMethod::CharAt
+                    | StringMethod::CharCodeAt
+                    | StringMethod::CodePointAt
+                    | StringMethod::Slice
+                    | StringMethod::Substr
+                    | StringMethod::Substring
+                    | StringMethod::IndexOf
+                    | StringMethod::LastIndexOf
+                    | StringMethod::Includes
+                    | StringMethod::StartsWith
+                    | StringMethod::EndsWith
+                    | StringMethod::Trim
+                    | StringMethod::TrimStart
+                    | StringMethod::TrimEnd
+                    | StringMethod::Repeat
+                    | StringMethod::PadStart
+                    | StringMethod::PadEnd
+                    | StringMethod::ToLowerCase
+                    | StringMethod::ToUpperCase
+                    | StringMethod::IsWellFormed
+                    | StringMethod::ToWellFormed
+                    | StringMethod::Concat
+                    | StringMethod::Replace
+                    | StringMethod::ReplaceAll
+            )
+            | Host::ArrayMethod(ArrayMethod::Join)
+    ) && args
+        .iter()
+        .any(|arg| matches!(arg, RuntimeValue::Object(o) if o.typed_text_too_long()))
 }
 
 /// Whether the call would convert a Date argument with ToString, which needs a time zone.

@@ -78,6 +78,13 @@ impl Realm {
             // null and undefined, have no enumerable keys in this VM.
             return Ok(Word::UNDEFINED.into());
         };
+        // Element names of a typed array are not own properties of its cell.
+        if object.is_typed() {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "op_get_property_enumerator",
+            });
+        }
         let keys = self
             .space
             .for_in_keys(object.0.id)
@@ -109,6 +116,11 @@ impl Realm {
     ) -> Result<(), Error> {
         match source {
             R::String(_) | R::Rope(_) => Ok(()),
+            // A typed array is iterable, but this engine has no iterator for it.
+            R::Object(object) if object.is_typed() => Err(Error::Unsupported {
+                offset,
+                opcode: "op_iterator_open",
+            }),
             R::Object(object) if object.is_arguments() || object.inherits_array_iterator()? => {
                 Ok(())
             }

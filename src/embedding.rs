@@ -33,7 +33,9 @@
 //! inherited array elements and limits index probes to 1,048,576 per call.
 //! JSON covers plain data. The snapshot has no enumerability metadata for
 //! special objects such as errors. A script result that is or contains a Date
-//! is unsupported, since a snapshot would lose its time value. JSON parsing accepts up to 8 Mi UTF-16
+//! is unsupported, since a snapshot would lose its time value, and so is one
+//! that is or contains an ArrayBuffer or typed array, whose bytes it would lose.
+//! JSON parsing accepts up to 8 Mi UTF-16
 //! units and 16,385 values including duplicates, subject to graph limits.
 //! Serialization visits at most 65,536 expanded properties or array slots
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both

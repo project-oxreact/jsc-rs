@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! `ArrayBuffer` and the numeric typed arrays in compiled scripts: constructors, lengths and
+//! indexed reads and writes on traced heap objects with shared, bounded storage. The live tests
+//! compare the real shell with the pinned native one.
+//!
+//! ```text
+//! NATIVE_JSC=<path to jsc> WEBKIT_RELEASE=<release dir> \
+//!     cargo test --test typed_vm -- --include-ignored
+//! ```
+
+use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::interpreter::Error;
+use std::process::Command;
+
+/// The programs both shells run, one independent statement per line, and what the pinned native
+/// shell printed for them.
+const CORPUS: &str = include_str!("typed_vm/corpus.js");
+const GOLDEN: &str = include_str!("typed_vm/corpus.golden");
+
+const SHARED_BYTES: &str = r"let b = new ArrayBuffer(8);
+          let x = new Uint8Array(b), y = new Uint16Array(b), z = new Float32Array(b, 4);
+          let w = new Uint8Array(b, 2, 3);
+          y[0] = 0x0102; z[0] = 1; w[0] = 255;
+          print(x, y, z, w, w.byteOffset, w.length, z.byteOffset, z.byteLength);
+          print(x.buffer === b, y.buffer === b, w.buffer === z.buffer, x.buffer === x.buffer);
+          let c = new Uint8Array(x); c[0] = 9;
+          print(x[0], c[0], c.buffer === b);";
+
+const CONVERSIONS: &str = r"let i8 = new Int8Array(3), u8 = new Uint8Array(3), c = new Uint8ClampedArray(7);
+          i8[0] = 128; i8[1] = -129; i8[2] = 255.9;
+          u8[0] = -1; u8[1] = 256.5; u8[2] = '7';
+          c[0] = 0.5; c[1] = 1.5; c[2] = 2.5; c[3] = 254.5; c[4] = 255.5; c[5] = NaN; c[6] = -Infinity;
+          let f = new Float32Array(2); f[0] = 16777217; f[1] = 0.1;
+          let h = new Float16Array(2); h[0] = 65520; h[1] = 0.1;
+          let d = new Float64Array(2); d[0] = -0; d[1] = NaN;
+          print(i8, u8, c); print(f, h); print(1 / d[0], d[1]);";
+
+const INDEXED_ACCESS: &str = r"let a = new Uint8Array([1, 2, 3, 4]);
+          print(a[0], a[4], a[-1], a[1.5], a['1'], a['01'], a['-0'], a[NaN], a['Infinity']);
+          a[4] = 9; a[-1] = 9; a[1.5] = 9; a['02'] = 7; a.x = 5;
+          print(a, a.x, a['02'], a.length);
+          print(1 in a, 4 in a, '01' in a, 'length' in a, 'x' in a, 'push' in a, 'fill' in a);
+          print(delete a[1], delete a[9], delete a.x, a[1], 'x' in a);";
+
+const STRICT_CODE: &str = r"function strictly() {
+              'use strict';
+              let a = new Uint8Array(3), b = new ArrayBuffer(3);
+              a[10] = 1; a[-1] = 2; print(a, delete a[10]);
+              try { delete a[1] } catch (e) { print(e.name + ': ' + e.message) }
+              try { a.length = 9 } catch (e) { print(e.name + ': ' + e.message) }
+              try { a.buffer = b } catch (e) { print(e.name + ': ' + e.message) }
+              try { b.byteLength = 9 } catch (e) { print(e.name + ': ' + e.message) }
+          }
+          strictly();
+          let s = new Uint8Array(3); s.length = 9; s.byteOffset = 1; s[0] = 4;
+          print(s.length, s.byteOffset, s);";
+
+const RESIZABLE: &str = r"let r = new ArrayBuffer(4, {maxByteLength: 16});
+          let t = new Uint8Array(r), f = new Uint8Array(r, 0, 4), o = new Uint8Array(r, 2);
+          let w = new Uint16Array(r);
+          print(r.resizable, r.maxByteLength, t.length, f.length, o.length, w.length);
+          r.resize(8); print(t.length, f.length, o.length, w.length, r.byteLength);
+          r.resize(2); print(t.length, f.length, o.length, w.length, f.byteLength, f.byteOffset);
+          r.resize(3); print(t.length, f.length, o.length, w.length, o.byteOffset);
+          f[0] = 9; print(f[0], 0 in f);
+          r.resize(16); print(t.length, f.length, o.length, w.length);
+          try { r.resize(17) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new ArrayBuffer(1).resize(1) } catch (e) { print(e.name + ': ' + e.message) }";
+
+const CONSTRUCTOR_ERRORS: &str = r"function attempt(x) { return x }
+          try { new Uint8Array(-1) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Uint8Array(Infinity) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new ArrayBuffer(-1) } catch (e) { print(e.name + ': ' + e.message) }
+          try { Uint8Array(1) } catch (e) { print(e.name + ': ' + e.message) }
+          try { ArrayBuffer(1) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Int16Array(new ArrayBuffer(8), 1) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Int16Array(new ArrayBuffer(7)) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Int16Array(new ArrayBuffer(8), 2, 5) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Int16Array(new ArrayBuffer(8), 10) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new ArrayBuffer(8, {maxByteLength: 4}) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new ArrayBuffer(2 ** 35) } catch (e) { print(e.name + ': ' + e.message) }
+          try { new Uint8Array(2 ** 34 + 1) } catch (e) { print(e.name + ': ' + e.message) }";
+
+const TEXT_CONVERSIONS: &str = r"let a = new Uint8Array([1, 2]), one = new Uint8Array([5]), none = new Uint8Array(0);
+          print(String(a), a + '', `${a}`, [a, one].join('|'), a == '1,2', one * 2, +none, +a);
+          print(new ArrayBuffer(1) + '', String(new ArrayBuffer(2)), a.toString(), one.valueOf() === one);";
+
+const COLLECTIONS: &str = r"let keep = new Uint8Array(8); keep[3] = 77; let kb = keep.buffer;
+          let held = {}; held.v = new Int16Array(4); held.v[2] = -3;
+          let list = [new Uint8Array(2), new Float32Array(2)]; list[1][1] = 1.5;
+          let stale = 0;
+          for (let i = 0; i < 400; ++i) {
+              let t = new Float64Array(1 << 12); t[i] = i;
+              let b = new ArrayBuffer(1 << 16);
+              let o = {n: i};
+              if (o.length !== undefined || o.byteLength !== undefined || o[0] !== undefined) ++stale;
+              if (!isNaN(o - 0)) ++stale;
+          }
+          print(keep[3], keep.buffer === kb, new Uint8Array(kb)[3], held.v[2], held.v.buffer.byteLength,
+                list[1][1], list[0].length, stale);";
+
+const IS_VIEW: &str =
+    "print(ArrayBuffer.isView(new Uint8Array(1)), ArrayBuffer.isView(new ArrayBuffer(1)),
+                ArrayBuffer.isView([]), ArrayBuffer.isView({}), ArrayBuffer.isView(),
+                typeof new Uint8Array(1), typeof new ArrayBuffer(1), typeof Uint8Array,
+                Array.isArray(new Uint8Array(1)))";
+
+const CHURN: &str = r"for (let i = 0; i < 300; ++i) { let b = new ArrayBuffer(1 << 20); b[0] = i; }
+          let kept = [];
+          for (let i = 0; i < 7; ++i) kept.push(new ArrayBuffer(1 << 24));
+          print(kept.length, kept[6].byteLength);";
+
+fn script(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
+}
+
+/// The lines `print` produced, with the arguments joined by spaces.
+fn lines(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    script(source)
+        .execute_value_with_output(100_000_000, |args| {
+            out.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap();
+    out
+}
+
+fn compile_error(source: &str) -> CompileError {
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .err()
+        .unwrap_or_else(|| panic!("{source} compiled"))
+}
+
+#[test]
+fn the_corpus_prints_what_the_native_shell_printed() {
+    let out = lines(CORPUS);
+    let expected: Vec<&str> = GOLDEN.lines().collect();
+    assert_eq!(out.len(), expected.len());
+    for (index, (got, want)) in out.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "output line {}", index + 1);
+    }
+    assert!(expected.len() > 300, "{} lines", expected.len());
+}
+
+#[test]
+fn views_over_one_buffer_share_its_bytes() {
+    let out = lines(SHARED_BYTES);
+    assert_eq!(
+        out,
+        [
+            "2,1,255,0,0,0,128,63 258,255,0,16256 1 255,0,0 2 3 4 4",
+            "true true true true",
+            "2 9 false",
+        ]
+    );
+}
+
+#[test]
+fn elements_convert_as_their_type_requires() {
+    let out = lines(CONVERSIONS);
+    assert_eq!(
+        out,
+        [
+            "-128,127,-1 255,0,7 0,2,2,254,255,0,0",
+            "16777216,0.10000000149011612 Infinity,0.0999755859375",
+            "-Infinity NaN",
+        ]
+    );
+}
+
+#[test]
+fn integer_indexed_access_follows_the_exotic_rules() {
+    let out = lines(INDEXED_ACCESS);
+    assert_eq!(
+        out,
+        [
+            "1 undefined undefined undefined 2 undefined undefined undefined undefined",
+            "1,2,3,4 5 7 4",
+            "true false false true true false true",
+            "false true true 2 false",
+        ]
+    );
+}
+
+#[test]
+fn strict_code_throws_where_the_native_shell_throws() {
+    let out = lines(STRICT_CODE);
+    assert_eq!(
+        out,
+        [
+            "0,0,0 true",
+            "TypeError: Unable to delete property.",
+            "TypeError: Attempted to assign to readonly property.",
+            "TypeError: Attempted to assign to readonly property.",
+            "TypeError: Attempted to assign to readonly property.",
+            "3 0 4,0,0",
+        ]
+    );
+}
+
+#[test]
+fn views_follow_a_resizable_buffer() {
+    let out = lines(RESIZABLE);
+    assert_eq!(
+        out,
+        [
+            "true 16 4 4 2 2",
+            "8 4 6 4 8",
+            "2 0 0 1 0 0",
+            "3 0 1 1 2",
+            "undefined false",
+            "16 4 14 8",
+            "RangeError: ArrayBuffer resize failed with new byte length 17",
+            "TypeError: ArrayBuffer is not resizable",
+        ]
+    );
+}
+
+#[test]
+fn constructor_errors_are_the_native_ones() {
+    let out = lines(CONSTRUCTOR_ERRORS);
+    assert_eq!(
+        out,
+        [
+            "RangeError: length cannot be negative",
+            "RangeError: length larger than (2 ** 53) - 1",
+            "RangeError: length cannot be negative",
+            "TypeError: calling Uint8Array constructor without new is invalid",
+            "TypeError: calling ArrayBuffer constructor without new is invalid",
+            "RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0",
+            "RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size",
+            "RangeError: Length out of range of buffer",
+            "RangeError: Length out of range of buffer",
+            "RangeError: ArrayBuffer length exceeds maxByteLength option",
+            "RangeError: Out of memory",
+            "RangeError: Out of memory",
+        ]
+    );
+}
+
+#[test]
+fn text_and_number_conversions_join_the_elements() {
+    let out = lines(TEXT_CONVERSIONS);
+    assert_eq!(
+        out,
+        [
+            "1,2 1,2 1,2 1,2|5 true 10 0 NaN",
+            "[object ArrayBuffer] [object ArrayBuffer] 1,2 true",
+        ]
+    );
+}
+
+#[test]
+fn is_view_tells_views_from_buffers() {
+    let out = lines(IS_VIEW);
+    assert_eq!(
+        out,
+        ["true false false false false object object function false"]
+    );
+}
+
+/// Objects must stay valid while only a view's hidden edge keeps their buffer alive, and a
+/// dead typed array must not leave its storage or slot behind for a later object.
+#[test]
+fn buffers_and_views_survive_collections() {
+    let out = lines(COLLECTIONS);
+    assert_eq!(out, ["77 true 77 -3 8 1.5 2 0"]);
+}
+
+/// One buffer reserves at most 16 MiB and the live buffers of a realm at most 128 MiB. Dropped
+/// buffers give their reservation back, so churning through far more than the limit works.
+#[test]
+fn storage_is_bounded_and_reclaimed() {
+    let out = lines(CHURN);
+    assert_eq!(out, ["7 16777216"]);
+    for source in [
+        // More than one buffer may hold.
+        "new ArrayBuffer((1 << 24) + 1)",
+        "new Uint8Array((1 << 24) + 1)",
+        "new Float64Array(1 << 22)",
+        "new ArrayBuffer(8, {maxByteLength: 1 << 30})",
+        "new Uint8Array({length: 1 << 30})",
+        // More than the realm may hold at once.
+        "let kept = []; for (let i = 0; i < 9; ++i) kept.push(new ArrayBuffer(1 << 24)); kept.length",
+    ] {
+        let result = script(source).execute_value(1_000_000);
+        assert!(
+            matches!(result, Err(Error::Unsupported { .. })),
+            "{source}: {result:?}"
+        );
+    }
+}
+
+/// Every one of these must fail loudly, never read as `undefined` or act on a stand-in.
+#[test]
+fn unsupported_paths_fail_explicitly() {
+    for source in [
+        "new BigInt64Array(1)",
+        "new BigUint64Array(1)",
+        "new DataView(new ArrayBuffer(1))",
+        "new SharedArrayBuffer(1)",
+        "Uint8Array.BYTES_PER_ELEMENT",
+        "new Uint8Array(...[1, 2])",
+        "let Uint8Array = 1; new Uint8Array(1)",
+        "ArrayBuffer.unknown(1)",
+    ] {
+        match compile_error(source) {
+            CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+    for source in [
+        // The typed array prototypes have functions this engine cannot hold.
+        "new Uint8Array(2).fill(1)",
+        "new Uint8Array(2).map",
+        "new Uint8Array(2).subarray",
+        "new Uint8Array(2).constructor",
+        "new Uint8Array(2).hasOwnProperty",
+        "new Uint8Array(2).__proto__",
+        "new ArrayBuffer(2).slice",
+        "new ArrayBuffer(2).constructor",
+        // Iteration and enumeration would skip the virtual elements.
+        "let r = 0; for (let k of new Uint8Array(2)) r += k; r",
+        "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",
+        "Object.keys(new Uint8Array(2))",
+        "Object.getPrototypeOf(new Uint8Array(2))",
+        "Object.freeze(new Uint8Array(2))",
+        "Object.assign({}, new Uint8Array(2))",
+        // Converting an object needs user code.
+        "new Uint8Array(1)[0] = {valueOf: 1}",
+        // The value converts before the index is checked, so an invalid index does not excuse it.
+        "new Uint8Array(1)[5] = {valueOf: 1}",
+        "new Uint8Array([{toString: 1}])",
+        "new ArrayBuffer({valueOf: 1})",
+        "new ArrayBuffer(1, {maxByteLength: {valueOf: 1}})",
+    ] {
+        let result = script(source).execute_value(10_000);
+        assert!(
+            matches!(result, Err(Error::Unsupported { .. })),
+            "{source}: {result:?}"
+        );
+    }
+    // A string longer than a join may build is a limit, not a string.
+    let result = script("String(new Uint8Array(1 << 17))").execute_value(10_000);
+    assert!(matches!(result, Err(Error::StringLimit)), "{result:?}");
+    let result = script("[new Uint8Array(1 << 17)].join()").execute_value(10_000);
+    assert!(matches!(result, Err(Error::StringLimit)), "{result:?}");
+    let result = script("new Uint8Array(1 << 17) + ''").execute_value(10_000);
+    assert!(matches!(
+        result,
+        Err(Error::Unsupported { .. } | Error::StringLimit)
+    ));
+}
+
+// ---------------------------------------------------------------------------------------
+// Live comparison with the pinned native shell.
+// ---------------------------------------------------------------------------------------
+
+fn required(name: &str, value: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    value.unwrap_or_else(|| panic!("set {name} to run the live comparison"))
+}
+
+/// Run a program and return its output. The native shell needs its own libraries.
+fn run_program(
+    shell: &std::ffi::OsStr,
+    library: Option<&std::path::Path>,
+    file: &std::path::Path,
+) -> String {
+    let mut command = Command::new("timeout");
+    command.arg("120s").arg(shell).arg(file);
+    if let Some(library) = library {
+        command.env("LD_LIBRARY_PATH", library);
+    }
+    let output = command.output().expect("run the shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{}: {}",
+        shell.to_string_lossy(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("UTF-8 output")
+}
+
+/// Run `program` in both shells and return the output they agree on.
+fn compare_with_native(name: &str, program: &str) -> String {
+    let native = required("NATIVE_JSC", std::env::var_os("NATIVE_JSC"));
+    let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
+    let library = std::path::Path::new(&release).join("lib");
+    let file =
+        std::env::temp_dir().join(format!("jsc_rs_typed_vm_{}_{name}.js", std::process::id()));
+    std::fs::write(&file, program).expect("write the program");
+    let expected = run_program(&native, Some(&library), &file);
+    let actual = run_program(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &file);
+    std::fs::remove_file(&file).expect("remove the program");
+    assert_eq!(
+        expected.lines().count(),
+        actual.lines().count(),
+        "{name}: line counts"
+    );
+    for (index, (want, got)) in expected.lines().zip(actual.lines()).enumerate() {
+        assert_eq!(got, want, "{name}: output line {}", index + 1);
+    }
+    expected
+}
+
+/// The recorded output is what the pinned shell prints today, so it cannot rot, and the real
+/// shell prints the same.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_corpus() {
+    let expected = compare_with_native("corpus", CORPUS);
+    assert_eq!(expected, GOLDEN, "the recorded output is stale");
+}
+
+/// The programs whose output the other tests spell out, so those expectations are the native ones.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_programs() {
+    for (name, program) in [
+        ("shared_bytes", SHARED_BYTES),
+        ("conversions", CONVERSIONS),
+        ("indexed_access", INDEXED_ACCESS),
+        ("strict_code", STRICT_CODE),
+        ("resizable", RESIZABLE),
+        ("constructor_errors", CONSTRUCTOR_ERRORS),
+        ("text_conversions", TEXT_CONVERSIONS),
+        ("is_view", IS_VIEW),
+        ("collections", COLLECTIONS),
+        ("churn", CHURN),
+    ] {
+        assert!(!compare_with_native(name, program).is_empty(), "{name}");
+    }
+}
+
+/// Sizes that are the native shell's to refuse, and the ones it accepts that this engine bounds.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_limits() {
+    let program = r"try { new ArrayBuffer(2 ** 34 + 1) } catch (e) { print(e) }
+        try { new ArrayBuffer(2 ** 35) } catch (e) { print(e) }
+        try { new ArrayBuffer(8, {maxByteLength: 2 ** 34 + 1}) } catch (e) { print(e) }
+        try { new Uint8Array(2 ** 34 + 1) } catch (e) { print(e) }
+        try { new Float64Array(2 ** 31 + 1) } catch (e) { print(e) }
+        try { new Uint8Array({length: 2 ** 34 + 1}) } catch (e) { print(e) }
+        print(new ArrayBuffer(1 << 24).byteLength, new Float64Array(1 << 21).length);";
+    let expected = compare_with_native("limits", program);
+    assert_eq!(expected.lines().count(), 7);
+}
+
+/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_runs_what_this_engine_refuses() {
+    let native = required("NATIVE_JSC", std::env::var_os("NATIVE_JSC"));
+    let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
+    let library = std::path::Path::new(&release).join("lib");
+    for (index, source) in [
+        "print(new Uint8Array(2).fill(1))",
+        "print(typeof new Uint8Array(2).map)",
+        "print(new Uint8Array(2).constructor === Uint8Array)",
+        "let r = 0; for (let k of new Uint8Array([4, 5])) r += k; print(r)",
+        "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
+        "print(Object.keys(new Uint8Array(2)))",
+        "print(new ArrayBuffer(4).slice(1).byteLength)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = std::env::temp_dir().join(format!(
+            "jsc_rs_typed_vm_{}_refused{index}.js",
+            std::process::id()
+        ));
+        std::fs::write(&file, source).expect("write the program");
+        let output = run_program(&native, Some(&library), &file);
+        assert!(!output.is_empty(), "{source}");
+        // Either the compiler or the run refuses it, never a wrong answer.
+        let refused = match compile(&source.encode_utf16().collect::<Vec<_>>()) {
+            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
+            Err(other) => panic!("{source}: {other:?}"),
+            Ok(script) => matches!(
+                script.execute_value(100_000),
+                Err(Error::Unsupported { .. })
+            ),
+        };
+        assert!(refused, "{source}");
+        std::fs::remove_file(&file).expect("remove the program");
+    }
+}

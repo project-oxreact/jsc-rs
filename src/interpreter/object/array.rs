@@ -219,7 +219,7 @@ fn same_value_zero(left: &R, right: &R) -> bool {
 }
 
 impl ObjectRef {
-    fn has_array_storage(&self) -> bool {
+    pub(super) fn has_array_storage(&self) -> bool {
         self.0
             .realm
             .space
@@ -229,7 +229,7 @@ impl ObjectRef {
             .is_some()
     }
 
-    fn array_length(&self) -> Result<u32, Error> {
+    pub(super) fn array_length(&self) -> Result<u32, Error> {
         self.0
             .realm
             .space
@@ -238,7 +238,7 @@ impl ObjectRef {
             .ok_or(Error::Property)
     }
 
-    fn array_get(&self, index: u32) -> Result<R, Error> {
+    pub(super) fn array_get(&self, index: u32) -> Result<R, Error> {
         let value = self
             .0
             .realm
@@ -386,6 +386,9 @@ impl ObjectRef {
                         offset: 0,
                         opcode: "op_call",
                     });
+                }
+                R::Object(object) if object.typed_text_too_long() => {
+                    return Err(Error::StringLimit);
                 }
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
                 _ => value.to_js_string(),

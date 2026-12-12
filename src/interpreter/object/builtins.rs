@@ -281,6 +281,16 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        // An ArrayBuffer or typed array has internal slots and virtual
+        // elements that the property operations below do not see. Only
+        // identity is safe.
+        if method != ObjectMethod::Is
+            && args
+                .iter()
+                .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        {
+            return Err(self.unsupported(site));
+        }
         match method {
             ObjectMethod::Create => super::define_property::create(self, args, site),
             ObjectMethod::Keys => {
@@ -386,7 +396,7 @@ impl Runtime<'_> {
         }
     }
 
-    fn unsupported(&self, site: Site<'_>) -> Error {
+    pub(super) fn unsupported(&self, site: Site<'_>) -> Error {
         Error::Unsupported {
             offset: site.offset,
             opcode: "op_call",

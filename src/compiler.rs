@@ -27,6 +27,8 @@
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
+//! ArrayBuffer and the numeric typed arrays are heap objects over shared, bounded
+//! storage; see `interpreter::object::typed` for what they support.
 
 mod arguments;
 mod bindings;
@@ -765,7 +767,8 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, arguments }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if matches!(name.as_str(), "Array" | "Object" | "RegExp")
+                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp")
+                        || builtins::is_buffer_constructor(name))
                         && self.binding(name).is_none()) =>
             {
                 self.call(

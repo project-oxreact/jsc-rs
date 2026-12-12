@@ -14,6 +14,7 @@ mod prototypes;
 mod reflect;
 mod regex;
 mod regex_replace;
+mod typed;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
@@ -55,6 +56,9 @@ pub(super) struct Realm {
     // of the regex object that produced them.
     regexes: regex::RegexStore,
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
+    // The ArrayBuffer and typed array behind each such object, and the bytes
+    // the live buffers reserve.
+    typed: typed::TypedStore,
 }
 
 // Separate storage excludes object references and therefore realm cycles.
@@ -113,24 +117,36 @@ impl Realm {
     }
 
     fn collect(&self) -> Result<(), Error> {
-        let vm = self.space.vm();
-        if vm.collect_if_needed().map_err(|_| Error::Heap)?.is_some() {
-            self.arguments
-                .borrow_mut()
-                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-            self.errors
-                .borrow_mut()
-                .retain(|id| vm.is_live(*id).unwrap_or(true));
-            self.strings
-                .borrow_mut()
-                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-            self.regexes.retain_live(&self.space);
-            self.callbacks
-                .borrow_mut()
-                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-            self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
+        if self
+            .space
+            .vm()
+            .collect_if_needed()
+            .map_err(|_| Error::Heap)?
+            .is_some()
+        {
+            self.prune();
         }
         Ok(())
+    }
+
+    /// Drops the side-table entries of cells that a collection has freed.
+    fn prune(&self) {
+        let vm = self.space.vm();
+        self.arguments
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.callbacks
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.errors
+            .borrow_mut()
+            .retain(|id| vm.is_live(*id).unwrap_or(true));
+        self.strings
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.regexes.retain_live(&self.space);
+        self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
+        self.typed.retain_live(&self.space);
     }
 
     fn root(self: &Rc<Self>, id: Value) -> Result<ObjectRef, Error> {
@@ -278,6 +294,9 @@ impl ObjectRef {
                 opcode: "function property",
             });
         }
+        if let Some(value) = self.typed_get(key)? {
+            return Ok(value);
+        }
         let Root { realm, id, .. } = &*self.0;
         let value = realm
             .space
@@ -305,6 +324,9 @@ impl ObjectRef {
         direct: bool,
         strict: bool,
     ) -> Result<(), Error> {
+        if !direct && self.typed_put(&key, &value, strict)? {
+            return Ok(());
+        }
         let Root { realm, id, .. } = &*self.0;
         let cell = realm.store(value)?;
         if direct {
@@ -338,6 +360,9 @@ impl ObjectRef {
     }
 
     pub(super) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
+        if let Some(found) = self.typed_has(&key) {
+            return Ok(found);
+        }
         self.0
             .realm
             .space
@@ -347,6 +372,9 @@ impl ObjectRef {
 
     pub(super) fn delete(&self, key: PropertyKey) -> Result<bool, Error> {
         self.before_argument_delete(&key)?;
+        if let Some(removed) = self.typed_delete(&key) {
+            return Ok(removed);
+        }
         self.0
             .realm
             .space
@@ -366,6 +394,7 @@ impl R {
 
     pub(super) fn key(&self) -> Result<PropertyKey, Error> {
         match self {
+            R::Object(o) if o.typed_text_too_long() => Err(Error::StringLimit),
             R::Object(o)
                 if o.date_value().is_none()
                     && o.0
@@ -494,6 +523,9 @@ impl ObjectRef {
         }
         if self.is_arguments() {
             return f.write_str("[object Arguments]");
+        }
+        if let Some(text) = self.typed_join() {
+            return f.write_str(&text);
         }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");

@@ -112,7 +112,7 @@ impl Snapshot {
 
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A Date's time value is not a property, so a snapshot would lose it.
-        if object.date_value().is_some() || object.is_callback() {
+        if object.date_value().is_some() || object.is_callback() || object.is_typed() {
             return Err(Failure::Unsupported);
         }
         let key = object.identity();

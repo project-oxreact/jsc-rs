@@ -168,8 +168,12 @@ impl RuntimeValue {
     /// flattening limit instead of returning a silently wrong NaN.
     pub fn try_to_number(&self) -> Result<f64, Error> {
         match self {
-            // ToNumber of a Date reads valueOf, the time value.
-            Self::Object(o) => Ok(o.date_value().unwrap_or(f64::NAN)),
+            // ToNumber of a Date reads valueOf, the time value. A typed array
+            // converts through its string form.
+            Self::Object(o) => match o.typed_text()? {
+                Some(text) => Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>())),
+                None => Ok(o.date_value().unwrap_or(f64::NAN)),
+            },
             Self::RegExp { .. } => Ok(f64::NAN),
             Self::Scalar(word) => Ok(super::number(*word)),
             Self::String(_) | Self::Rope(_) => {
@@ -212,6 +216,10 @@ impl RuntimeValue {
     pub(crate) fn intrinsic_string(&self) -> Result<Option<Self>, Error> {
         match self {
             Self::Object(object) => {
+                // Typed arrays have the prototype's own toString and valueOf.
+                if let Some(text) = object.typed_text()? {
+                    return Ok(Some(Self::text(&text)));
+                }
                 if object.has("toString".into())? || object.has("valueOf".into())? {
                     return Ok(None);
                 }

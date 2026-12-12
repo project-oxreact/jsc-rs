@@ -180,6 +180,25 @@ fn a_date_result_is_refused_rather_than_snapshotted_as_a_plain_object() {
 }
 
 #[test]
+fn a_buffer_or_typed_array_result_is_refused_rather_than_snapshotted() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    for text in [
+        "new ArrayBuffer(2)",
+        "new Uint8Array([1, 2])",
+        "({bytes: new Float64Array(1)})",
+        "[new Uint8Array(1)]",
+    ] {
+        let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {
+            panic!("{text} threw");
+        };
+        assert_eq!(ctx.store_result(value), Err(Failure::Unsupported), "{text}");
+    }
+    drop(ctx);
+    OpaqueJSContext::release(id);
+}
+
+#[test]
 fn custom_global_classes_are_rejected_without_inspection() {
     let mut marker = 0_u8;
     assert!(JSGlobalContextCreate(std::ptr::from_mut(&mut marker).cast()).is_null());

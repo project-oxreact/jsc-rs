@@ -1,0 +1,875 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// The constructor argument order, ToIndex coercions and error messages below
+// are adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/JSArrayBufferConstructor.cpp
+//   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewConstructorInlines.h
+//   Source/JavaScriptCore/runtime/ExceptionHelpers.h (JSValue::toIndex)
+//
+// The first two files are covered by:
+//
+// Copyright (C) 2013, 2016 Apple Inc. All rights reserved.
+// Copyright (C) 2013-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2020 Sony Interactive Entertainment Inc.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// ExceptionHelpers.h is covered by:
+//
+// Copyright (C) 2008-2021 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+//
+// 1.  Redistributions of source code must retain the above copyright
+//     notice, this list of conditions and the following disclaimer.
+// 2.  Redistributions in binary form must reproduce the above copyright
+//     notice, this list of conditions and the following disclaimer in the
+//     documentation and/or other materials provided with the distribution.
+// 3.  Neither the name of Apple Inc. ("Apple") nor the names of
+//     its contributors may be used to endorse or promote products derived
+//     from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE AND ITS CONTRIBUTORS "AS IS" AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL APPLE OR ITS CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+// THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+//! `ArrayBuffer` and the numeric typed arrays as traced heap objects.
+//!
+//! Like a Date, each is an ordinary object cell with its internal slots in a
+//! side table keyed by the cell's handle, pruned when a collection finds the
+//! cell dead. An `ArrayBuffer` slot holds the shared [`crate::buffers`]
+//! storage; a view slot holds a [`crate::buffers::TypedArray`] over the same
+//! storage, so every view of a buffer sees every write. A view also owns a
+//! hidden, non-enumerable property keyed by a private symbol that holds its
+//! buffer object. That edge keeps the buffer cell alive for as long as a view
+//! needs it and gives `view.buffer` a stable identity.
+//!
+//! Integer-indexed access, `length`, `byteLength`, `byteOffset` and `buffer`
+//! are answered before the ordinary property lookup, as the integer-indexed
+//! exotic object requires. This realm has no typed array prototypes, so a name
+//! that those prototypes define and this engine cannot run is refused
+//! explicitly instead of reading as `undefined`.
+//!
+//! Storage is bounded: one buffer reserves at most [`MAX_BUFFER_BYTES`], all
+//! live buffers at most [`MAX_LIVE_BYTES`], and a request that fits neither is
+//! `Unsupported`. A request beyond what JavaScriptCore can address throws the
+//! RangeError it throws.
+
+use super::*;
+use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
+use crate::property::{Descriptor, SymbolId};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
+
+/// The most bytes one buffer may reserve, its `maxByteLength` if resizable.
+pub(crate) const MAX_BUFFER_BYTES: usize = 1 << 24;
+/// The most bytes all live buffers of a realm may reserve together.
+pub(crate) const MAX_LIVE_BYTES: usize = 1 << 27;
+/// Largest typed array whose elements are joined into a string.
+pub(crate) const MAX_STRING_ELEMENTS: usize = 1 << 16;
+/// JavaScriptCore's `MAX_ARRAY_BUFFER_SIZE` on 64-bit targets.
+const ADDRESSABLE_BYTES: u64 = 1 << 34;
+
+/// What the typed array prototypes and `Object.prototype` define. Reading one
+/// of these needs a function value, which this engine does not have.
+const SHARED_NAMES: [&str; 12] = [
+    "constructor",
+    "toString",
+    "toLocaleString",
+    "valueOf",
+    "hasOwnProperty",
+    "propertyIsEnumerable",
+    "isPrototypeOf",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+];
+const VIEW_METHODS: [&str; 33] = [
+    "copyWithin",
+    "sort",
+    "every",
+    "filter",
+    "entries",
+    "includes",
+    "fill",
+    "find",
+    "findLast",
+    "findIndex",
+    "findLastIndex",
+    "forEach",
+    "indexOf",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "map",
+    "reduce",
+    "reduceRight",
+    "reverse",
+    "set",
+    "slice",
+    "some",
+    "subarray",
+    "toReversed",
+    "toSorted",
+    "with",
+    "at",
+    "values",
+    "setFromBase64",
+    "setFromHex",
+    "toBase64",
+    "toHex",
+];
+const BUFFER_METHODS: [&str; 4] = ["slice", "resize", "transfer", "transferToFixedLength"];
+/// Own accessors and constants of a view that no assignment can change.
+const VIEW_READ_ONLY: [&str; 5] = [
+    "length",
+    "byteLength",
+    "byteOffset",
+    "buffer",
+    "BYTES_PER_ELEMENT",
+];
+const BUFFER_READ_ONLY: [&str; 4] = ["byteLength", "maxByteLength", "resizable", "detached"];
+
+#[derive(Clone)]
+pub(super) enum Slot {
+    Buffer {
+        buffer: ArrayBuffer,
+        reserved: usize,
+    },
+    View(TypedArray),
+}
+
+#[derive(Default)]
+pub(super) struct TypedStore {
+    slots: RefCell<HashMap<Value, Slot>>,
+    reserved: Cell<usize>,
+    edge: Cell<Option<SymbolId>>,
+}
+
+impl TypedStore {
+    fn get(&self, id: Value) -> Option<Slot> {
+        self.slots.borrow().get(&id).cloned()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.slots.borrow().is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.borrow().len()
+    }
+
+    fn insert(&self, id: Value, slot: Slot) {
+        self.slots.borrow_mut().insert(id, slot);
+    }
+
+    pub(super) fn retain_live(&self, space: &crate::objects::ObjectSpace) {
+        let mut freed = 0usize;
+        self.slots.borrow_mut().retain(|id, slot| {
+            let live = space.vm().is_live(*id).unwrap_or(true);
+            if let (false, Slot::Buffer { reserved, .. }) = (live, &*slot) {
+                freed += *reserved;
+            }
+            live
+        });
+        self.reserved.set(self.reserved.get().saturating_sub(freed));
+    }
+}
+
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+fn unsupported() -> Error {
+    Error::Unsupported {
+        offset: 0,
+        opcode: "op_get_by_val",
+    }
+}
+
+fn number(value: usize) -> R {
+    Word::from_number_purified(value as f64).into()
+}
+
+fn name_of(key: &[u16]) -> Option<String> {
+    String::from_utf16(key).ok()
+}
+
+/// `CanonicalNumericIndexString`: the number a property name spells exactly as
+/// `ToString` would print it, or `None` for any other name.
+fn canonical_numeric(key: &[u16]) -> Option<f64> {
+    if key == [u16::from(b'-'), u16::from(b'0')] {
+        return Some(-0.0);
+    }
+    let first = u8::try_from(*key.first()?).ok()?;
+    if !(first.is_ascii_digit() || matches!(first, b'-' | b'I' | b'N')) {
+        return None;
+    }
+    let value = crate::number::to_number(key);
+    let spelled = crate::number_format::to_string(value);
+    spelled
+        .encode_utf16()
+        .eq(key.iter().copied())
+        .then_some(value)
+}
+
+/// `IsValidIntegerIndex` for a canonical numeric name.
+fn valid_index(value: f64, length: usize) -> Option<u64> {
+    let integral = value == value.trunc() && !(value == 0.0 && value.is_sign_negative());
+    (integral && value >= 0.0 && value < length as f64).then_some(value as u64)
+}
+
+/// `ToNumber` for a value stored into an element or used as a length. Only
+/// conversions that run no user code are available.
+pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
+    let R::Object(object) = value else {
+        return value.try_to_number();
+    };
+    if let Some(time) = object.date_value() {
+        return Ok(time);
+    }
+    if let Some(text) = object.typed_text()? {
+        return Ok(crate::number::to_number(
+            &text.encode_utf16().collect::<Vec<_>>(),
+        ));
+    }
+    if object.has_array_storage() || object.error_string()?.is_some() {
+        let text = value.intrinsic_string()?.ok_or_else(unsupported)?;
+        return text.try_to_number();
+    }
+    if object.has("toString".into())? || object.has("valueOf".into())? {
+        return Err(unsupported());
+    }
+    Ok(f64::NAN)
+}
+
+/// `ToIndex`, naming the argument in its RangeErrors.
+fn to_index(rt: &Runtime<'_>, name: &str, value: &R, site: Site<'_>) -> Result<u64, Error> {
+    let number = element_number(value)?;
+    let integer = if number.is_nan() { 0.0 } else { number.trunc() };
+    if integer < 0.0 {
+        return Err(rt.throw_range_error(&format!("{name} cannot be negative"), site));
+    }
+    if integer > buffers::MAX_SAFE_INTEGER as f64 {
+        return Err(rt.throw_range_error(&format!("{name} larger than (2 ** 53) - 1"), site));
+    }
+    Ok(integer as u64)
+}
+
+impl Realm {
+    fn edge_key(&self) -> PropertyKey {
+        let symbol = self.typed.edge.get().unwrap_or_else(|| {
+            let symbol = self.space.new_symbol();
+            self.typed.edge.set(Some(symbol));
+            symbol
+        });
+        PropertyKey::Symbol(symbol)
+    }
+
+    /// Reserves `bytes` of buffer storage, collecting first if the realm is
+    /// at its limit. Returns false when the request cannot be met.
+    fn reserve(&self, bytes: usize) -> Result<bool, Error> {
+        if bytes > MAX_BUFFER_BYTES {
+            return Ok(false);
+        }
+        if self.typed.reserved.get() + bytes > MAX_LIVE_BYTES {
+            self.space.vm().collect().map_err(|_| Error::Heap)?;
+            self.prune();
+        }
+        let used = self.typed.reserved.get();
+        if used + bytes > MAX_LIVE_BYTES {
+            return Ok(false);
+        }
+        self.typed.reserved.set(used + bytes);
+        Ok(true)
+    }
+
+    fn unreserve(&self, bytes: usize) {
+        self.typed
+            .reserved
+            .set(self.typed.reserved.get().saturating_sub(bytes));
+    }
+
+    fn new_cell(self: &Rc<Self>, slot: Slot) -> Result<ObjectRef, Error> {
+        self.collect()?;
+        let roots = self.prototypes()?;
+        let id = self
+            .space
+            .new_object(Some(roots.object))
+            .map_err(|_| Error::Heap)?;
+        self.typed.insert(id, slot);
+        self.root(id)
+    }
+
+    /// A buffer object over `buffer`, which has reserved `reserved` bytes.
+    fn new_buffer_object(
+        self: &Rc<Self>,
+        buffer: ArrayBuffer,
+        reserved: usize,
+    ) -> Result<ObjectRef, Error> {
+        self.new_cell(Slot::Buffer { buffer, reserved })
+            .inspect_err(|_| self.unreserve(reserved))
+    }
+
+    /// A view object over `buffer_object`.
+    fn new_view_object(
+        self: &Rc<Self>,
+        buffer_object: &ObjectRef,
+        view: TypedArray,
+    ) -> Result<R, Error> {
+        let object = self.new_cell(Slot::View(view))?;
+        let hidden = Descriptor::data(
+            Some(buffer_object.0.id),
+            Some(false),
+            Some(false),
+            Some(false),
+        );
+        self.space
+            .define_own_property(object.0.id, &self.edge_key(), &hidden)
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(object))
+    }
+
+    fn buffer_object_of(self: &Rc<Self>, view: Value) -> Result<R, Error> {
+        let property = self
+            .space
+            .get_own_property(view, &self.edge_key())
+            .map_err(|_| Error::Heap)?;
+        let id = property
+            .as_ref()
+            .and_then(|p| p.value())
+            .ok_or(Error::Heap)?;
+        self.load(*id)
+    }
+}
+
+impl ObjectRef {
+    fn typed_slot(&self) -> Option<Slot> {
+        let store = &self.0.realm.typed;
+        if store.is_empty() {
+            None
+        } else {
+            store.get(self.0.id)
+        }
+    }
+
+    /// Whether this is an `ArrayBuffer` or a typed array.
+    pub(crate) fn is_typed(&self) -> bool {
+        self.typed_slot().is_some()
+    }
+
+    /// Whether this is an `ArrayBuffer`.
+    pub(crate) fn is_array_buffer(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::Buffer { .. }))
+    }
+
+    /// Whether this is a typed array, as `ArrayBuffer.isView` asks.
+    pub(crate) fn is_typed_view(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::View(_)))
+    }
+
+    /// The string conversion of the object, `ToString`, without a size limit: the
+    /// joined elements of a view, or `[object ArrayBuffer]`.
+    pub(super) fn typed_join(&self) -> Option<String> {
+        Some(match self.typed_slot()? {
+            Slot::Buffer { .. } => "[object ArrayBuffer]".to_owned(),
+            Slot::View(view) => (0..view.length() as u64)
+                .map(|index| match view.get(index) {
+                    Some(buffers::Value::Number(n)) => crate::number_format::to_string(n),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        })
+    }
+
+    /// [`Self::typed_join`], failing where the result would be too long to be a string.
+    pub(in crate::interpreter) fn typed_text(&self) -> Result<Option<String>, Error> {
+        if self.typed_text_too_long() {
+            return Err(Error::StringLimit);
+        }
+        Ok(self.typed_join())
+    }
+
+    /// Whether converting this object to a string would exceed the limit.
+    pub(crate) fn typed_text_too_long(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::View(v)) if v.length() > MAX_STRING_ELEMENTS)
+    }
+
+    fn is_own(&self, key: &[u16]) -> Result<bool, Error> {
+        self.0
+            .realm
+            .space
+            .has_own_property(self.0.id, &PropertyKey::string(key))
+            .map_err(|_| Error::Heap)
+    }
+
+    /// A read the typed object answers itself, or `None` for an ordinary lookup.
+    pub(super) fn typed_get(&self, key: &[u16]) -> Result<Option<R>, Error> {
+        let Some(slot) = self.typed_slot() else {
+            return Ok(None);
+        };
+        let name = name_of(key);
+        let name = name.as_deref();
+        let value = match &slot {
+            Slot::View(view) => {
+                if let Some(index) = canonical_numeric(key) {
+                    return Ok(Some(match valid_index(index, view.length()) {
+                        Some(index) => match view.get(index) {
+                            Some(buffers::Value::Number(n)) => Word::from_number_purified(n).into(),
+                            _ => Word::UNDEFINED.into(),
+                        },
+                        None => Word::UNDEFINED.into(),
+                    }));
+                }
+                match name {
+                    Some("length") => number(view.length()),
+                    Some("byteLength") => number(view.byte_length()),
+                    Some("byteOffset") => number(view.byte_offset()),
+                    Some("BYTES_PER_ELEMENT") => number(view.element_type().size()),
+                    Some("buffer") => self.0.realm.buffer_object_of(self.0.id)?,
+                    _ => return self.typed_reserved(key, name, &VIEW_METHODS),
+                }
+            }
+            Slot::Buffer { buffer, .. } => match name {
+                Some("byteLength") => number(buffer.byte_length()),
+                Some("maxByteLength") => {
+                    number(buffer.max_byte_length().unwrap_or(buffer.byte_length()))
+                }
+                Some("resizable") => Word::from_bool(buffer.is_resizable()).into(),
+                Some("detached") => Word::from_bool(buffer.is_detached()).into(),
+                _ => return self.typed_reserved(key, name, &BUFFER_METHODS),
+            },
+        };
+        Ok(Some(value))
+    }
+
+    /// A name the prototypes define and the engine cannot run is refused,
+    /// unless the script has given the object its own property of that name.
+    fn typed_reserved(
+        &self,
+        key: &[u16],
+        name: Option<&str>,
+        methods: &[&str],
+    ) -> Result<Option<R>, Error> {
+        let reserved = name.is_some_and(|n| SHARED_NAMES.contains(&n) || methods.contains(&n));
+        if reserved && !self.is_own(key)? {
+            return Err(unsupported());
+        }
+        Ok(None)
+    }
+
+    /// A write the typed object answers itself. True when it was handled.
+    pub(super) fn typed_put(
+        &self,
+        key: &PropertyKey,
+        value: &R,
+        strict: bool,
+    ) -> Result<bool, Error> {
+        let (Some(slot), Some(units)) = (self.typed_slot(), key.as_string()) else {
+            return Ok(false);
+        };
+        if let Slot::View(view) = &slot
+            && let Some(index) = canonical_numeric(units)
+        {
+            // The value converts first, even when the index turns out invalid.
+            let number = element_number(value)?;
+            if let Some(index) = valid_index(index, view.length()) {
+                view.set_number(index, number).map_err(|_| unsupported())?;
+            }
+            return Ok(true);
+        }
+        let read_only: &[&str] = match slot {
+            Slot::View(_) => &VIEW_READ_ONLY,
+            Slot::Buffer { .. } => &BUFFER_READ_ONLY,
+        };
+        if name_of(units).is_some_and(|name| read_only.contains(&name.as_str())) {
+            if strict {
+                self.0
+                    .realm
+                    .refuse("TypeError", "Attempted to assign to readonly property.");
+                return Err(Error::Property);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// `[[HasProperty]]` for the names a typed object answers itself.
+    pub(super) fn typed_has(&self, key: &PropertyKey) -> Option<bool> {
+        let (slot, units) = (self.typed_slot()?, key.as_string()?);
+        let name = name_of(units);
+        let name = name.as_deref();
+        match slot {
+            Slot::View(view) => {
+                if let Some(index) = canonical_numeric(units) {
+                    return Some(valid_index(index, view.length()).is_some());
+                }
+                name.filter(|n| {
+                    VIEW_READ_ONLY.contains(n)
+                        || VIEW_METHODS.contains(n)
+                        || SHARED_NAMES.contains(n)
+                })
+                .map(|_| true)
+            }
+            Slot::Buffer { .. } => name
+                .filter(|n| {
+                    BUFFER_READ_ONLY.contains(n)
+                        || BUFFER_METHODS.contains(n)
+                        || SHARED_NAMES.contains(n)
+                })
+                .map(|_| true),
+        }
+    }
+
+    /// `[[Delete]]` of an element: a valid one cannot be deleted.
+    pub(super) fn typed_delete(&self, key: &PropertyKey) -> Option<bool> {
+        let Some(Slot::View(view)) = self.typed_slot() else {
+            return None;
+        };
+        let index = canonical_numeric(key.as_string()?)?;
+        Some(valid_index(index, view.length()).is_none())
+    }
+}
+
+impl Runtime<'_> {
+    fn buffer_error(&self, error: buffers::Error, site: Site<'_>) -> Error {
+        match error {
+            buffers::Error::Type(error) => self.throw_type_error(&error.to_string(), site),
+            buffers::Error::Range(error) => self.throw_range_error(&error.to_string(), site),
+        }
+    }
+
+    /// Checks a request for `bytes` of storage and reserves it.
+    fn allocate(&self, bytes: u64, site: Site<'_>) -> Result<usize, Error> {
+        if bytes > ADDRESSABLE_BYTES {
+            return Err(self.throw_range_error("Out of memory", site));
+        }
+        let bytes = usize::try_from(bytes).map_err(|_| self.unsupported(site))?;
+        if self.realm().reserve(bytes)? {
+            Ok(bytes)
+        } else {
+            Err(self.unsupported(site))
+        }
+    }
+
+    fn requires_new(&self, name: &str, construct: bool, site: Site<'_>) -> Result<(), Error> {
+        if construct {
+            return Ok(());
+        }
+        Err(self.throw_type_error(
+            &format!("calling {name} constructor without new is invalid"),
+            site,
+        ))
+    }
+
+    /// `ArrayBuffer.prototype.resize(newLength)`.
+    pub(crate) fn resize_array_buffer(
+        &self,
+        object: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
+            return Err(self.unsupported(site));
+        };
+        if !buffer.is_resizable() {
+            let error = buffers::TypeError::NotResizable;
+            return Err(self.throw_type_error(&error.to_string(), site));
+        }
+        let wanted = args.first().unwrap_or(&UNDEFINED);
+        let length = to_index(self, "newLength", wanted, site)?;
+        if buffer.is_detached() {
+            let error = buffers::TypeError::ReceiverDetached;
+            return Err(self.throw_type_error(&error.to_string(), site));
+        }
+        // The shared message omits the length that this one reports.
+        let limit = buffer.max_byte_length().unwrap_or(0);
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if length > limit {
+            return Err(self.throw_range_error(
+                &format!("ArrayBuffer resize failed with new byte length {length}"),
+                site,
+            ));
+        }
+        buffer
+            .resize(length)
+            .map_err(|error| self.buffer_error(error, site))?;
+        Ok(UNDEFINED)
+    }
+
+    /// `new ArrayBuffer(length, { maxByteLength })`.
+    pub(crate) fn construct_array_buffer(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.requires_new("ArrayBuffer", construct, site)?;
+        let mut length = 0;
+        let mut max = None;
+        if let Some(first) = args.first() {
+            length = to_index(self, "length", first, site)?;
+            if let Some(R::Object(options)) = args.get(1) {
+                let wanted = options.get(&"maxByteLength".encode_utf16().collect::<Vec<_>>())?;
+                if !wanted.as_scalar().is_some_and(Word::is_undefined) {
+                    max = Some(to_index(self, "maxByteLength", &wanted, site)?);
+                }
+            }
+        }
+        if max.is_some_and(|max| max < length) {
+            return Err(
+                self.throw_range_error("ArrayBuffer length exceeds maxByteLength option", site)
+            );
+        }
+        let reserved = self.allocate(max.unwrap_or(length), site)?;
+        let buffer = match max {
+            None => ArrayBuffer::new(reserved),
+            Some(_) => ArrayBuffer::new_resizable(length as usize, reserved)
+                .map_err(|error| self.buffer_error(error, site))?,
+        };
+        self.realm()
+            .new_buffer_object(buffer, reserved)
+            .map(R::Object)
+    }
+
+    /// `new Int8Array(...)` and the other numeric typed array constructors.
+    pub(crate) fn construct_typed_array(
+        &self,
+        element: ElementType,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let name = format!("{}Array", element.name());
+        self.requires_new(&name, construct, site)?;
+        let Some(first) = args.first() else {
+            return self.fresh_view(element, 0, site);
+        };
+        let R::Object(source) = first else {
+            let length = to_index(self, "length", first, site)?;
+            return self.fresh_view(element, length, site);
+        };
+        match source.typed_slot() {
+            Some(Slot::Buffer { buffer, .. }) => {
+                self.view_over(element, source, &buffer, &args[1..], site)
+            }
+            Some(Slot::View(view)) => self.copy_of_view(element, &view, site),
+            None => self.copy_of_list(element, source, site),
+        }
+    }
+
+    /// A zeroed view of `length` elements over a buffer of its own.
+    fn fresh_view(&self, element: ElementType, length: u64, site: Site<'_>) -> Result<R, Error> {
+        let bytes = length.saturating_mul(element.size() as u64);
+        let reserved = self.allocate(bytes, site)?;
+        let buffer = ArrayBuffer::new(reserved);
+        let view = TypedArray::new(&buffer, element, 0, Some(length as usize))
+            .map_err(|error| self.buffer_error(error, site))?;
+        let object = self.realm().new_buffer_object(buffer, reserved)?;
+        self.realm().new_view_object(&object, view)
+    }
+
+    /// The `(buffer, byteOffset, length)` form.
+    fn view_over(
+        &self,
+        element: ElementType,
+        object: &ObjectRef,
+        buffer: &ArrayBuffer,
+        rest: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let mut offset = 0;
+        if let Some(argument) = rest.first() {
+            offset = to_index(self, "byteOffset", argument, site)?;
+            if offset % element.size() as u64 != 0 {
+                return Err(self.throw_range_error(
+                    "byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0",
+                    site,
+                ));
+            }
+        }
+        let mut length = None;
+        if let Some(argument) = rest.get(1)
+            && !argument.as_scalar().is_some_and(Word::is_undefined)
+        {
+            length = Some(to_index(self, "length", argument, site)?);
+        }
+        let fits = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        let view = TypedArray::new(buffer, element, fits(offset), length.map(fits))
+            .map_err(|error| self.buffer_error(error, site))?;
+        self.realm().new_view_object(object, view)
+    }
+
+    /// The typed array form: a copy over a fresh buffer.
+    fn copy_of_view(
+        &self,
+        element: ElementType,
+        source: &TypedArray,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let length = source.length() as u64;
+        if source.is_out_of_bounds() {
+            let error = buffers::TypeError::Detached;
+            return Err(self.throw_type_error(&error.to_string(), site));
+        }
+        let made = self.fresh_view(element, length, site)?;
+        let R::Object(object) = &made else {
+            return Err(Error::Heap);
+        };
+        if let Some(Slot::View(target)) = object.typed_slot() {
+            target
+                .set_from_typed_array(source, 0)
+                .map_err(|error| self.buffer_error(error, site))?;
+        }
+        Ok(made)
+    }
+
+    /// The array and array-like forms: a copy of the elements.
+    fn copy_of_list(
+        &self,
+        element: ElementType,
+        source: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let length = if source.has_array_storage() {
+            u64::from(source.array_length()?)
+        } else {
+            let value = source.get(&"length".encode_utf16().collect::<Vec<_>>())?;
+            let number = element_number(&value)?;
+            if number.is_nan() || number <= 0.0 {
+                0
+            } else {
+                number.trunc().min(buffers::MAX_SAFE_INTEGER as f64) as u64
+            }
+        };
+        let made = self.fresh_view(element, length, site)?;
+        let R::Object(object) = &made else {
+            return Err(Error::Heap);
+        };
+        let Some(Slot::View(target)) = object.typed_slot() else {
+            return Err(Error::Heap);
+        };
+        for index in 0..length {
+            let item = if source.has_array_storage() {
+                source.array_get(index as u32)?
+            } else {
+                source.get(&index.to_string().encode_utf16().collect::<Vec<_>>())?
+            };
+            let number = element_number(&item)?;
+            target
+                .set_number(index, number)
+                .map_err(|error| self.buffer_error(error, site))?;
+        }
+        Ok(made)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SITE: Site<'static> = Site {
+        offset: 0,
+        text: &[],
+    };
+
+    fn count(value: f64) -> R {
+        Word::from_number_purified(value).into()
+    }
+
+    // A view keeps its buffer cell alive through the hidden edge, and a dead buffer returns its
+    // reservation and its slot after a collection, however many are made in between.
+    #[test]
+    fn dead_buffers_release_their_slots_and_reservations() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        let view = runtime
+            .construct_typed_array(ElementType::Uint8, &[count(16.0)], true, SITE)
+            .unwrap();
+        for _ in 0..4_000 {
+            runtime
+                .construct_array_buffer(&[count(1024.0 * 1024.0)], true, SITE)
+                .unwrap();
+        }
+        assert!(realm.typed.reserved.get() <= MAX_LIVE_BYTES);
+        realm.space.vm().collect().unwrap();
+        realm.prune();
+        // The view and the buffer only it refers to are all that is left.
+        assert_eq!(realm.typed.len(), 2);
+        assert_eq!(realm.typed.reserved.get(), 16);
+        let R::Object(view) = view else { panic!() };
+        view.put("0".into(), count(7.0), false, true).unwrap();
+        let buffer = view
+            .get(&"buffer".encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        assert!(buffer.object().unwrap().is_array_buffer());
+        assert_eq!(
+            view.typed_join().as_deref(),
+            Some("7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0")
+        );
+    }
+
+    // A request over either limit is refused without leaving a reservation behind.
+    #[test]
+    fn refused_requests_reserve_nothing() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        for bytes in [MAX_BUFFER_BYTES as f64 + 1.0, 4e9] {
+            let result = runtime.construct_array_buffer(&[count(bytes)], true, SITE);
+            assert!(matches!(result, Err(Error::Unsupported { .. })), "{bytes}");
+        }
+        assert_eq!(realm.typed.reserved.get(), 0);
+        assert_eq!(realm.typed.len(), 0);
+        let held: Vec<R> = (0..MAX_LIVE_BYTES / MAX_BUFFER_BYTES)
+            .map(|_| {
+                runtime
+                    .construct_array_buffer(&[count(MAX_BUFFER_BYTES as f64)], true, SITE)
+                    .unwrap()
+            })
+            .collect();
+        let result = runtime.construct_array_buffer(&[count(1.0)], true, SITE);
+        assert!(matches!(result, Err(Error::Unsupported { .. })));
+        assert_eq!(realm.typed.reserved.get(), MAX_LIVE_BYTES);
+        drop(held);
+        runtime
+            .construct_array_buffer(&[count(1.0)], true, SITE)
+            .unwrap();
+    }
+}
