@@ -1,0 +1,1837 @@
+// SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
+//
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b,
+// Source/JavaScriptCore/wasm/WasmFunctionParser.h. See the notice in the
+// parent module (`wasm_validate.rs`), which applies to this file.
+
+//! The function body validator: a port of `FunctionParser::parse`,
+//! `parseTopLevelBody`, the opcode handlers and `parseUnreachableExpression`.
+//!
+//! The control flow of the engine's parser is kept: a *reachable* loop that
+//! types every instruction, and an *unreachable* loop, entered after
+//! `unreachable`, `br`, `br_table` and `return`, that only decodes
+//! immediates and keeps count of the blocks it opens so that it knows which
+//! `end` returns to reachable code.
+
+use super::opcodes::{self, MemoryOp, Num};
+use super::{Error, ErrorKind};
+use crate::wasm::Reader;
+use crate::wasm_module::{ConstExpr, ExternalKind, Module, RefType, ValueType};
+
+/// The largest number of locals, parameters included, that the engine accepts
+/// in one function (`maxFunctionLocals`).
+pub const MAX_FUNCTION_LOCALS: usize = 50_000;
+
+/// `br_table` targets are collected in a `Vector<ControlType*>` by the
+/// engine, whose storage cannot exceed `INT32_MAX` bytes, so a table of more
+/// than this many pointers cannot be allocated.
+const MAX_BR_TABLE_TARGETS: u32 = i32::MAX as u32 / 8;
+
+type Res<T> = Result<T, Error>;
+
+/// A type on the operand stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ty {
+    I32,
+    I64,
+    F32,
+    F64,
+    /// A nullable `funcref`.
+    FuncRef,
+    /// A nullable `externref`.
+    ExternRef,
+    /// The non-null reference `ref.func` produces, to the function type of the
+    /// given index. It is a subtype of [`Ty::FuncRef`].
+    NonNullFuncRef(u32),
+}
+
+impl Ty {
+    fn from_value(value: ValueType) -> Ty {
+        match value {
+            ValueType::I32 => Ty::I32,
+            ValueType::I64 => Ty::I64,
+            ValueType::F32 => Ty::F32,
+            ValueType::F64 => Ty::F64,
+            ValueType::Ref(RefType::FuncRef) => Ty::FuncRef,
+            ValueType::Ref(RefType::ExternRef) => Ty::ExternRef,
+        }
+    }
+
+    fn from_ref(reference: RefType) -> Ty {
+        Ty::from_value(ValueType::Ref(reference))
+    }
+
+    fn from_num(num: Num) -> Ty {
+        match num {
+            Num::I32 => Ty::I32,
+            Num::I64 => Ty::I64,
+            Num::F32 => Ty::F32,
+            Num::F64 => Ty::F64,
+        }
+    }
+
+    fn is_ref(self) -> bool {
+        matches!(self, Ty::FuncRef | Ty::ExternRef | Ty::NonNullFuncRef(_))
+    }
+
+    /// Whether a value of type `self` may be used where `other` is expected.
+    fn is_subtype_of(self, other: Ty) -> bool {
+        self == other || matches!((self, other), (Ty::NonNullFuncRef(_), Ty::FuncRef))
+    }
+
+    /// The type as the engine prints a `Type`.
+    fn describe(self) -> String {
+        match self {
+            Ty::I32 => "I32".into(),
+            Ty::I64 => "I64".into(),
+            Ty::F32 => "F32".into(),
+            Ty::F64 => "F64".into(),
+            Ty::FuncRef => "(ref null func)".into(),
+            Ty::ExternRef => "(ref null extern)".into(),
+            Ty::NonNullFuncRef(index) => format!("(ref <func:{index}>)"),
+        }
+    }
+
+    /// The type's `TypeKind`, as the engine prints it.
+    fn kind(self) -> &'static str {
+        match self {
+            Ty::I32 => "I32",
+            Ty::I64 => "I64",
+            Ty::F32 => "F32",
+            Ty::F64 => "F64",
+            Ty::FuncRef | Ty::ExternRef => "RefNull",
+            Ty::NonNullFuncRef(_) => "Ref",
+        }
+    }
+}
+
+/// A block's signature.
+#[derive(Clone, Copy, Debug)]
+enum Sig {
+    /// No parameters and no result.
+    Void,
+    /// No parameters and one result.
+    Value(Ty),
+    /// The function type of the given index.
+    Type(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    TopLevel,
+    Block,
+    Loop,
+    If,
+    /// An `if` after its `else` (and so no longer accepts another `else`).
+    Else,
+}
+
+struct Control {
+    kind: Kind,
+    sig: Sig,
+    /// Height of the operand stack below this block's values: its parameters
+    /// are the first entries of its slice.
+    begin: usize,
+}
+
+enum Flow {
+    Next,
+    Unreachable,
+    Done,
+}
+
+/// Why a block type or value type could not be read.
+enum TypeFailure {
+    Malformed,
+    Unsupported(&'static str),
+}
+
+/// Module-wide facts the bodies depend on.
+pub(super) struct Context<'m, 'a> {
+    module: &'m Module<'a>,
+    /// Functions `ref.func` may name: those that appear in an export, a global
+    /// initializer or an element segment.
+    declared: Vec<u64>,
+}
+
+impl<'m, 'a> Context<'m, 'a> {
+    pub(super) fn new(module: &'m Module<'a>) -> Self {
+        let functions = module.function_types.len();
+        let mut declared = vec![0u64; functions.div_ceil(64)];
+        let mut declare = |index: u32| {
+            let index = index as usize;
+            if let Some(word) = declared.get_mut(index / 64) {
+                *word |= 1 << (index % 64);
+            }
+        };
+        for export in &module.exports {
+            if export.kind == ExternalKind::Func {
+                declare(export.index);
+            }
+        }
+        for global in &module.globals {
+            if let Some(ConstExpr::RefFunc(index)) = global.init {
+                declare(index);
+            }
+        }
+        for element in &module.elements {
+            for item in &element.items {
+                if let ConstExpr::RefFunc(index) = item {
+                    declare(*index);
+                }
+            }
+        }
+        Context { module, declared }
+    }
+
+    fn is_declared(&self, index: u32) -> bool {
+        let index = index as usize;
+        self.declared
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    pub(super) fn validate(&self, bytes: &[u8], index: usize) -> Result<(), Error> {
+        let fail = |message: &str| Error {
+            kind: ErrorKind::Validation,
+            function: index,
+            offset: 0,
+            message: message.into(),
+        };
+        let body = self
+            .module
+            .function_bodies
+            .get(index)
+            .and_then(|range| bytes.get(range.clone()))
+            .ok_or_else(|| fail("the function body is not part of the module"))?;
+        let type_index = self
+            .module
+            .function_types
+            .get(self.module.imported_function_count + index)
+            .map(|&index| index as usize)
+            .filter(|&index| index < self.module.types.len())
+            .ok_or_else(|| fail("the function has no type"))?;
+        Validator::new(self, body, index, type_index).run()
+    }
+}
+
+struct Validator<'c, 'm, 'a> {
+    context: &'c Context<'m, 'a>,
+    module: &'m Module<'a>,
+    reader: Reader<'c>,
+    function: usize,
+    locals: Vec<Ty>,
+    stack: Vec<Ty>,
+    controls: Vec<Control>,
+    /// Height of the operand stack at the start of the innermost block.
+    begin: usize,
+    /// Number of blocks opened since the code became unreachable, counting the
+    /// one it became unreachable in.
+    unreachable_blocks: u32,
+}
+
+impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
+    fn new(
+        context: &'c Context<'m, 'a>,
+        body: &'c [u8],
+        function: usize,
+        type_index: usize,
+    ) -> Self {
+        let module = context.module;
+        Validator {
+            context,
+            module,
+            reader: Reader::new(body),
+            function,
+            locals: Vec::new(),
+            stack: Vec::new(),
+            controls: vec![Control {
+                kind: Kind::TopLevel,
+                sig: Sig::Type(type_index),
+                begin: 0,
+            }],
+            begin: 0,
+            unreachable_blocks: 0,
+        }
+    }
+
+    // ----- errors -----
+
+    fn error(&self, kind: ErrorKind, offset: usize, message: String) -> Error {
+        Error {
+            kind,
+            function: self.function,
+            offset,
+            message,
+        }
+    }
+
+    /// A parse failure at the current position.
+    fn malformed(&self, message: impl Into<String>) -> Error {
+        self.error(ErrorKind::Parse, self.reader.offset(), message.into())
+    }
+
+    /// A validation failure.
+    fn invalid(&self, message: impl Into<String>) -> Error {
+        self.error(ErrorKind::Validation, 0, message.into())
+    }
+
+    fn unsupported(&self, message: impl Into<String>) -> Error {
+        self.error(ErrorKind::Unsupported, self.reader.offset(), message.into())
+    }
+
+    // ----- signatures -----
+
+    fn function_type(&self, index: usize) -> Option<&'m crate::wasm_module::FuncType> {
+        self.module.types.get(index)
+    }
+
+    fn param_count(&self, sig: Sig) -> usize {
+        match sig {
+            Sig::Void | Sig::Value(_) => 0,
+            Sig::Type(index) => self.function_type(index).map_or(0, |ty| ty.params.len()),
+        }
+    }
+
+    fn param(&self, sig: Sig, index: usize) -> Ty {
+        match sig {
+            Sig::Type(type_index) => self
+                .function_type(type_index)
+                .and_then(|ty| ty.params.get(index))
+                .map_or(Ty::I32, |&value| Ty::from_value(value)),
+            Sig::Void | Sig::Value(_) => Ty::I32,
+        }
+    }
+
+    fn result_count(&self, sig: Sig) -> usize {
+        match sig {
+            Sig::Void => 0,
+            Sig::Value(_) => 1,
+            Sig::Type(index) => self.function_type(index).map_or(0, |ty| ty.results.len()),
+        }
+    }
+
+    fn result(&self, sig: Sig, index: usize) -> Ty {
+        match sig {
+            Sig::Value(ty) => ty,
+            Sig::Type(type_index) => self
+                .function_type(type_index)
+                .and_then(|ty| ty.results.get(index))
+                .map_or(Ty::I32, |&value| Ty::from_value(value)),
+            Sig::Void => Ty::I32,
+        }
+    }
+
+    /// The signature as the engine prints it: `(I32, I64) -> [F32]`.
+    fn describe_sig(&self, sig: Sig) -> String {
+        let list = |count: usize, get: &dyn Fn(usize) -> Ty| {
+            (0..count)
+                .map(|i| get(i).kind())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "({}) -> [{}]",
+            list(self.param_count(sig), &|i| self.param(sig, i)),
+            list(self.result_count(sig), &|i| self.result(sig, i))
+        )
+    }
+
+    // ----- control stack -----
+
+    fn branch_arity(&self, control: usize) -> usize {
+        let control = &self.controls[control];
+        if control.kind == Kind::Loop {
+            self.param_count(control.sig)
+        } else {
+            self.result_count(control.sig)
+        }
+    }
+
+    fn branch_type(&self, control: usize, index: usize) -> Ty {
+        let control = &self.controls[control];
+        if control.kind == Kind::Loop {
+            self.param(control.sig, index)
+        } else {
+            self.result(control.sig, index)
+        }
+    }
+
+    // ----- operand stack -----
+
+    fn pop(&mut self, what: &str) -> Res<Ty> {
+        if self.stack.len() == self.begin {
+            return Err(self.malformed(format!("can't pop empty stack in {what}")));
+        }
+        self.stack
+            .pop()
+            .ok_or_else(|| self.malformed(format!("can't pop empty stack in {what}")))
+    }
+
+    /// The value `depth` entries below the top (1 is the top), if it belongs
+    /// to the current block.
+    fn peek(&self, depth: usize, what: &str) -> Res<Ty> {
+        let available = self.stack.len() - self.begin;
+        if available < depth {
+            return Err(self.malformed(format!("can't pop empty stack in {what}")));
+        }
+        Ok(self.stack[self.stack.len() - depth])
+    }
+
+    fn push(&mut self, ty: Ty) {
+        self.stack.push(ty);
+    }
+
+    // ----- immediates -----
+
+    fn var_u32(&mut self, what: &str) -> Res<u32> {
+        self.reader
+            .parse_var_uint32()
+            .ok_or_else(|| self.malformed(what))
+    }
+
+    fn local_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't get index for local")?;
+        if index as usize >= self.locals.len() {
+            return Err(self.invalid(format!(
+                "attempt to use unknown local {index}, the number of locals is {}",
+                self.locals.len()
+            )));
+        }
+        Ok(index)
+    }
+
+    fn global_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't get global's index")?;
+        let count = self.module.globals.len();
+        if index as usize >= count {
+            return Err(self.invalid(format!("{index} of unknown global, limit is {count}")));
+        }
+        Ok(index)
+    }
+
+    fn function_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't parse function index")?;
+        let space = self.module.function_types.len();
+        if index as usize >= space {
+            return Err(self.malformed(format!(
+                "function index {index} exceeds function index space {space}"
+            )));
+        }
+        Ok(index)
+    }
+
+    fn table_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't parse table index")?;
+        self.check_table(index)?;
+        Ok(index)
+    }
+
+    fn check_table(&self, index: u32) -> Res<()> {
+        let count = self.module.tables.len();
+        if index as usize >= count {
+            return Err(self.invalid(format!("table index {index} is invalid, limit is {count}")));
+        }
+        Ok(())
+    }
+
+    fn element_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't parse element index")?;
+        let count = self.module.elements.len();
+        if index as usize >= count {
+            return Err(self.invalid(format!(
+                "element index {index} is invalid, limit is {count}"
+            )));
+        }
+        Ok(index)
+    }
+
+    fn data_segment_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't parse data segment index")?;
+        let count = self.module.data_count.unwrap_or(0);
+        if index >= count {
+            return Err(self.invalid(format!(
+                "data segment index {index} is invalid, limit is {count}"
+            )));
+        }
+        Ok(index)
+    }
+
+    fn memory_index(&mut self) -> Res<u32> {
+        let index = self.var_u32("can't get memory index")?;
+        if index as usize >= self.module.memories.len() {
+            return Err(self.invalid(format!("memory index {index} is out of range")));
+        }
+        Ok(index)
+    }
+
+    /// A branch target of `br`, `br_if` and friends. `unreachable_blocks` is
+    /// the number of blocks the unreachable code has opened, which are not on
+    /// the control stack.
+    fn branch_target(&mut self, unreachable_blocks: u32) -> Res<u32> {
+        let target = self.var_u32("can't get br / br_if's target")?;
+        let mut size = self.controls.len() as u64;
+        if unreachable_blocks > 0 {
+            size += u64::from(unreachable_blocks - 1);
+        }
+        if u64::from(target) >= size {
+            return Err(self.malformed(format!(
+                "br / br_if's target {target} exceeds control stack size {size}"
+            )));
+        }
+        Ok(target)
+    }
+
+    fn call_indirect_immediates(&mut self) -> Res<(u32, u32)> {
+        if self.module.tables.is_empty() {
+            return Err(
+                self.malformed("call_indirect is only valid when a table is defined or imported")
+            );
+        }
+        let signature = self.var_u32("can't get call_indirect's signature index")?;
+        let table = self.var_u32("can't get call_indirect's table index")?;
+        let tables = self.module.tables.len();
+        if table as usize >= tables {
+            return Err(self.malformed(format!(
+                "call_indirect's table index {table} invalid, limit is {tables}"
+            )));
+        }
+        let types = self.module.types.len();
+        if signature as usize >= types {
+            return Err(self.malformed(format!(
+                "call_indirect's signature index {signature} exceeds known signatures {types}"
+            )));
+        }
+        if self.module.tables[table as usize].element != RefType::FuncRef {
+            return Err(self.malformed("call_indirect is only valid when a table has type funcref"));
+        }
+        Ok((signature, table))
+    }
+
+    /// The `memarg` of a load or store. The messages differ between reachable
+    /// and unreachable code, which `reachable` selects.
+    fn memarg(&mut self, op: &MemoryOp, reachable: bool) -> Res<()> {
+        let verb = if op.is_store { "store" } else { "load" };
+        if self.module.memories.is_empty() {
+            return Err(if reachable {
+                self.invalid(format!("{verb} instruction without memory"))
+            } else {
+                self.malformed("load/store instruction without memory")
+            });
+        }
+        let Some(mut alignment) = self.reader.parse_var_uint32() else {
+            return Err(self.malformed(if reachable {
+                format!("can't get {verb} alignment")
+            } else {
+                format!(
+                    "can't get first immediate for {} in unreachable context",
+                    op.name
+                )
+            }));
+        };
+        if alignment >= 1 << 7 {
+            return Err(
+                self.malformed(format!("byte alignment immediate {alignment} is too large"))
+            );
+        }
+        let has_memory_index = alignment & (1 << 6) != 0;
+        alignment &= 0b11_1111;
+        let memory = if has_memory_index {
+            self.memory_index()? as usize
+        } else {
+            0
+        };
+        if alignment > op.log2_alignment {
+            return Err(self.malformed(if reachable {
+                format!(
+                    "byte alignment {} exceeds {verb}'s natural alignment {}",
+                    1u64 << alignment,
+                    1u64 << op.log2_alignment
+                )
+            } else {
+                format!(
+                    "byte alignment {} exceeds {}'s natural alignment {}",
+                    1u64 << alignment,
+                    op.name,
+                    1u64 << op.log2_alignment
+                )
+            }));
+        }
+        let offset = self
+            .reader
+            .parse_var_uint64()
+            .ok_or_else(|| self.malformed("can't get memory offset"))?;
+        if memory < self.module.memories.len() && offset > u64::from(u32::MAX) {
+            return Err(self.invalid(format!(
+                "memory offset {offset} is out of range for an i32 memory"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The immediates of `select` with a type: the vector of one result type.
+    fn annotated_select_type(&mut self) -> Res<Ty> {
+        let count = self.var_u32("select can't parse the size of annotation vector")?;
+        if count != 1 {
+            return Err(self.malformed("select invalid result arity for"));
+        }
+        match self.value_type() {
+            Ok(ty) => Ok(ty),
+            Err(TypeFailure::Malformed) => Err(self.malformed("select can't parse annotations")),
+            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
+        }
+    }
+
+    // ----- types -----
+
+    /// A value type, as in a local declaration or `select`'s annotation.
+    fn value_type(&mut self) -> Result<Ty, TypeFailure> {
+        let Some(kind) = self.reader.parse_int7() else {
+            return Err(TypeFailure::Malformed);
+        };
+        // The byte, as a signed 7 bit value, is a negative type kind.
+        match kind {
+            -1 => Ok(Ty::I32),
+            -2 => Ok(Ty::I64),
+            -3 => Ok(Ty::F32),
+            -4 => Ok(Ty::F64),
+            -16 => Ok(Ty::FuncRef),
+            -17 => Ok(Ty::ExternRef),
+            kind if is_other_valid_kind(kind) => Err(TypeFailure::Unsupported(
+                "v128 and typed references are not supported",
+            )),
+            _ => Err(TypeFailure::Malformed),
+        }
+    }
+
+    /// A block type: nothing, one value type, or a function type index.
+    fn block_signature(&mut self) -> Result<Sig, TypeFailure> {
+        if let Some(kind) = self.reader.peek_int7() {
+            match kind {
+                -64 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok(Sig::Void);
+                }
+                -1 | -2 | -3 | -4 | -16 | -17 => {
+                    return self.value_type().map(Sig::Value);
+                }
+                kind if is_other_valid_kind(kind) => {
+                    return Err(TypeFailure::Unsupported(
+                        "v128 and typed references are not supported in block types",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let Some(index) = self.reader.parse_var_int64() else {
+            return Err(TypeFailure::Malformed);
+        };
+        if index < 0 || index as u64 >= self.module.types.len() as u64 {
+            return Err(TypeFailure::Malformed);
+        }
+        Ok(Sig::Type(index as usize))
+    }
+
+    /// Reads a block type, failing with `message` when it is malformed.
+    fn block_type(&mut self, message: &str) -> Res<Sig> {
+        match self.block_signature() {
+            Ok(sig) => Ok(sig),
+            Err(TypeFailure::Malformed) => Err(self.malformed(message)),
+            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
+        }
+    }
+
+    // ----- block checks -----
+
+    /// Checks the parameters of a block about to be entered, and widens them to
+    /// the declared types.
+    fn check_arguments_and_widen(&mut self, sig: Sig) -> Res<()> {
+        let count = self.param_count(sig);
+        let available = self.stack.len() - self.begin;
+        if available < count {
+            return Err(self.invalid(format!(
+                "Too few values on stack for block. Block expects {count}, but only {available} were present. Block has signature: {}",
+                self.describe_sig(sig)
+            )));
+        }
+        let offset = self.stack.len() - count;
+        for i in 0..count {
+            let expected = self.param(sig, i);
+            let actual = self.stack[offset + i];
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "Block expects the argument at index {i} to be {} but argument has type {}",
+                    expected.describe(),
+                    actual.describe()
+                )));
+            }
+            self.stack[offset + i] = expected;
+        }
+        Ok(())
+    }
+
+    /// Checks the values at the end of a block against its results, and widens
+    /// them.
+    fn check_results_and_widen(&mut self, sig: Sig) -> Res<()> {
+        let count = self.result_count(sig);
+        let available = self.stack.len() - self.begin;
+        if count != available {
+            return Err(self.invalid(format!(
+                " block with type: {} returns: {count} but stack has: {available} values",
+                self.describe_sig(sig)
+            )));
+        }
+        for i in 0..count {
+            let expected = self.result(sig, i);
+            let actual = self.stack[self.begin + i];
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "control flow returns with unexpected type. {} is not a {}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+            self.stack[self.begin + i] = expected;
+        }
+        Ok(())
+    }
+
+    /// Checks a branch to `control` (an index into the control stack).
+    fn check_branch_target(&mut self, control: usize, conditional: bool) -> Res<()> {
+        let arity = self.branch_arity(control);
+        if arity == 0 {
+            return Ok(());
+        }
+        let available = self.stack.len() - self.begin;
+        if available < arity {
+            let place = if self.controls[control].kind == Kind::TopLevel {
+                "branch out of function"
+            } else {
+                "branch to block"
+            };
+            return Err(self.invalid(format!(
+                "{place} on expression stack of size {available}, but block, {} expects {arity} values",
+                self.describe_sig(self.controls[control].sig)
+            )));
+        }
+        let offset = self.stack.len() - arity;
+        for i in 0..arity {
+            let expected = self.branch_type(control, i);
+            let actual = self.stack[offset + i];
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "branch's stack type is not a subtype of block's type branch target type. Stack value has type {} but branch target expects a value of {} at index {i}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+            if conditional {
+                self.stack[offset + i] = expected;
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the innermost block: its results must be on the stack.
+    fn end_block_and_check_results(&mut self, control: &Control) -> Res<()> {
+        self.check_results_and_widen(control.sig)?;
+        self.begin = self.controls.last().map_or(0, |parent| parent.begin);
+        Ok(())
+    }
+
+    // ----- the function -----
+
+    pub(super) fn run(mut self) -> Result<(), Error> {
+        self.parse_locals()?;
+        loop {
+            let flow = if self.unreachable_blocks > 0 {
+                self.step_unreachable()?
+            } else {
+                self.step()?
+            };
+            match flow {
+                Flow::Next => {}
+                Flow::Unreachable => self.unreachable_blocks = 1,
+                Flow::Done => break,
+            }
+            if self.controls.is_empty() {
+                break;
+            }
+        }
+        if !self.reader.at_end() {
+            return Err(self.malformed("function body size doesn't match the expected size"));
+        }
+        Ok(())
+    }
+
+    fn parse_locals(&mut self) -> Res<()> {
+        let Some(signature) = self.function_type(match self.controls[0].sig {
+            Sig::Type(index) => index,
+            Sig::Void | Sig::Value(_) => 0,
+        }) else {
+            return Err(self.invalid("type signature was not a function signature"));
+        };
+        let groups = self.var_u32("can't get local groups count")?;
+        self.locals
+            .extend(signature.params.iter().map(|&value| Ty::from_value(value)));
+        let mut total = signature.params.len() as u64;
+        for group in 0..groups {
+            let count = self.var_u32(&format!(
+                "can't get Function's number of locals in group {group}"
+            ))?;
+            total += u64::from(count);
+            if total > MAX_FUNCTION_LOCALS as u64 {
+                return Err(self.malformed(format!(
+                    "Function's number of locals is too big {total} maximum {MAX_FUNCTION_LOCALS}"
+                )));
+            }
+            let ty = match self.value_type() {
+                Ok(ty) => ty,
+                Err(TypeFailure::Malformed) => {
+                    return Err(
+                        self.malformed(format!("can't get Function local's type in group {group}"))
+                    );
+                }
+                Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
+            };
+            self.locals.extend(std::iter::repeat_n(ty, count as usize));
+        }
+        Ok(())
+    }
+
+    // ----- reachable code -----
+
+    fn step(&mut self) -> Res<Flow> {
+        let Some(op) = self.reader.parse_uint8() else {
+            return Err(self.malformed("can't decode opcode"));
+        };
+        match op {
+            0x00 => return Ok(Flow::Unreachable),
+            0x01 => {}
+            0x02 => self.block()?,
+            0x03 => self.loop_()?,
+            0x04 => self.if_()?,
+            0x05 => self.else_()?,
+            0x0b => return self.end(),
+            0x0c | 0x0d => return self.branch(op == 0x0d),
+            0x0e => {
+                self.br_table()?;
+                return Ok(Flow::Unreachable);
+            }
+            0x0f => {
+                self.check_branch_target(0, false)?;
+                return Ok(Flow::Unreachable);
+            }
+            0x10 => self.call()?,
+            0x11 => self.call_indirect()?,
+            0x1a => {
+                self.pop("can't drop on empty stack")?;
+            }
+            0x1b => self.select()?,
+            0x1c => self.annotated_select()?,
+            0x20 => {
+                let index = self.local_index()?;
+                self.push(self.locals[index as usize]);
+            }
+            0x21 => self.set_local()?,
+            0x22 => self.tee_local()?,
+            0x23 => {
+                let index = self.global_index()?;
+                self.push(Ty::from_value(self.module.globals[index as usize].ty.value));
+            }
+            0x24 => self.set_global()?,
+            0x25 => self.table_get()?,
+            0x26 => self.table_set()?,
+            0x28..=0x3e => self.memory_access(op)?,
+            0x3f => self.memory_size()?,
+            0x40 => self.memory_grow()?,
+            0x41 => {
+                if self.reader.parse_var_int32().is_none() {
+                    return Err(self.malformed("can't parse 32-bit constant"));
+                }
+                self.push(Ty::I32);
+            }
+            0x42 => {
+                if self.reader.parse_var_int64().is_none() {
+                    return Err(self.malformed("can't parse 64-bit constant"));
+                }
+                self.push(Ty::I64);
+            }
+            0x43 => {
+                if self.reader.parse_uint32().is_none() {
+                    return Err(self.malformed("can't parse 32-bit floating-point constant"));
+                }
+                self.push(Ty::F32);
+            }
+            0x44 => {
+                if self.reader.parse_uint64().is_none() {
+                    return Err(self.malformed("can't parse 64-bit floating-point constant"));
+                }
+                self.push(Ty::F64);
+            }
+            0xd0 => self.ref_null()?,
+            0xd1 => self.ref_is_null()?,
+            0xd2 => self.ref_func()?,
+            0xfc => self.extended()?,
+            _ => {
+                if let Some(numeric) = opcodes::numeric(op) {
+                    self.numeric(numeric)?;
+                } else if is_unsupported_opcode(op) {
+                    return Err(self.unsupported(unsupported_message(op)));
+                } else {
+                    return Err(self.malformed(format!("invalid opcode {op}")));
+                }
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn numeric(&mut self, op: &opcodes::NumericOp) -> Res<()> {
+        match op.rhs {
+            Some(rhs) => {
+                let available = self.stack.len() - self.begin;
+                if available == 0 {
+                    return Err(self.malformed("can't pop empty stack in binary right"));
+                }
+                if available < 2 {
+                    return Err(self.malformed("can't pop empty stack in binary left"));
+                }
+                let right = self.stack[self.stack.len() - 1];
+                let left = self.stack[self.stack.len() - 2];
+                if left != Ty::from_num(op.lhs) {
+                    return Err(self.invalid(format!("{} left value type mismatch", op.name)));
+                }
+                if right != Ty::from_num(rhs) {
+                    return Err(self.invalid(format!("{} right value type mismatch", op.name)));
+                }
+                self.stack.truncate(self.stack.len() - 2);
+            }
+            None => {
+                if self.stack.len() == self.begin {
+                    return Err(self.malformed("can't pop empty stack in unary"));
+                }
+                if self.stack[self.stack.len() - 1] != Ty::from_num(op.lhs) {
+                    return Err(self.invalid(format!("{} value type mismatch", op.name)));
+                }
+                self.stack.pop();
+            }
+        }
+        self.push(Ty::from_num(op.result));
+        Ok(())
+    }
+
+    fn block(&mut self) -> Res<()> {
+        let sig = self.block_type("can't get block's signature")?;
+        self.check_arguments_and_widen(sig)?;
+        self.enter(Kind::Block, sig);
+        Ok(())
+    }
+
+    fn loop_(&mut self) -> Res<()> {
+        let sig = self.block_type("can't get loop's signature")?;
+        self.check_arguments_and_widen(sig)?;
+        self.enter(Kind::Loop, sig);
+        Ok(())
+    }
+
+    fn if_(&mut self) -> Res<()> {
+        let sig = self.block_type("can't get if's signature")?;
+        let condition = self.pop("if condition")?;
+        if condition != Ty::I32 {
+            return Err(self.invalid(format!(
+                "if condition must be i32, got {}",
+                condition.describe()
+            )));
+        }
+        self.check_arguments_and_widen(sig)?;
+        self.enter(Kind::If, sig);
+        Ok(())
+    }
+
+    /// Pushes a block's parameter types: what the `else` branch of an `if`
+    /// starts from, since the parameters were widened to these types when the
+    /// `if` was entered.
+    fn push_parameters(&mut self, sig: Sig) {
+        for i in 0..self.param_count(sig) {
+            self.push(self.param(sig, i));
+        }
+    }
+
+    /// Opens a block whose parameters are the top of the operand stack.
+    fn enter(&mut self, kind: Kind, sig: Sig) {
+        let begin = self.stack.len() - self.param_count(sig);
+        self.controls.push(Control { kind, sig, begin });
+        self.begin = begin;
+    }
+
+    fn else_(&mut self) -> Res<()> {
+        if self.controls.len() == 1 {
+            return Err(self.malformed("can't use else block at the top-level of a function"));
+        }
+        let top = self.controls.len() - 1;
+        if self.controls[top].kind != Kind::If {
+            return Err(self.invalid("else block isn't associated to an if"));
+        }
+        self.check_results_and_widen(self.controls[top].sig)?;
+        self.stack.truncate(self.begin);
+        self.push_parameters(self.controls[top].sig);
+        self.controls[top].kind = Kind::Else;
+        Ok(())
+    }
+
+    fn end(&mut self) -> Res<Flow> {
+        let Some(control) = self.controls.pop() else {
+            return Err(self.malformed("can't decode opcode"));
+        };
+        if control.kind == Kind::If {
+            self.check_results_and_widen(control.sig)?;
+            self.stack.truncate(self.begin);
+            self.push_parameters(control.sig);
+        }
+        self.end_block_and_check_results(&control)?;
+        if self.controls.is_empty() {
+            Ok(Flow::Done)
+        } else {
+            Ok(Flow::Next)
+        }
+    }
+
+    fn branch(&mut self, is_br_if: bool) -> Res<Flow> {
+        let target = self.branch_target(0)?;
+        if is_br_if {
+            let condition = self.pop("br / br_if condition")?;
+            if condition != Ty::I32 {
+                return Err(self.invalid(format!(
+                    "conditional branch with non-i32 condition {}",
+                    condition.describe()
+                )));
+            }
+        }
+        let control = self.controls.len() - 1 - target as usize;
+        self.check_branch_target(control, is_br_if)?;
+        Ok(if is_br_if {
+            Flow::Next
+        } else {
+            Flow::Unreachable
+        })
+    }
+
+    fn br_table(&mut self) -> Res<()> {
+        let count = self.var_u32("can't get the number of targets for br_table")?;
+        if count == u32::MAX {
+            return Err(self.malformed(format!("br_table's number of targets is too big {count}")));
+        }
+        if count > MAX_BR_TABLE_TARGETS {
+            return Err(self.malformed(format!(
+                "can't allocate memory for {count} br_table targets"
+            )));
+        }
+        let size = self.controls.len();
+        let targets_start = self.reader.offset();
+        // The engine goes on reading targets after the first bad one and only
+        // then reports it.
+        let mut failure: Option<String> = None;
+        for i in 0..count {
+            match self.reader.parse_var_uint32() {
+                None => {
+                    failure.get_or_insert_with(|| format!("can't get {i}th target for br_table"));
+                    if self.reader.at_end() {
+                        break;
+                    }
+                }
+                Some(target) if target as usize >= size => {
+                    failure.get_or_insert_with(|| {
+                        format!(
+                            "br_table's {i}th target {target} exceeds control stack size {size}"
+                        )
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(message) = failure {
+            return Err(self.malformed(message));
+        }
+        let default = self.var_u32("can't get default target for br_table")?;
+        if default as usize >= size {
+            return Err(self.malformed(format!(
+                "br_table's default target {default} exceeds control stack size {size}"
+            )));
+        }
+        let default = size - 1 - default as usize;
+        let condition = self.pop("br_table condition")?;
+        if condition != Ty::I32 {
+            return Err(self.invalid(format!(
+                "br_table with non-i32 condition {}",
+                condition.describe()
+            )));
+        }
+        // Read the targets again; they were all valid.
+        let mut targets = Reader::new(self.reader.source().get(targets_start..).unwrap_or(&[]));
+        for i in 0..count {
+            let Some(target) = targets.parse_var_uint32() else {
+                break;
+            };
+            let control = size - 1 - target as usize;
+            let (expected, actual) = (self.branch_arity(default), self.branch_arity(control));
+            if expected != actual {
+                return Err(self.invalid(format!(
+                    "br_table target type size mismatch. Default has size: {expected}but target: {i} has size: {actual}"
+                )));
+            }
+            self.check_branch_target(control, false)?;
+        }
+        self.check_branch_target(default, false)
+    }
+
+    fn call(&mut self) -> Res<()> {
+        let index = self.function_index()?;
+        let type_index = self.module.function_types[index as usize] as usize;
+        let sig = Sig::Type(type_index);
+        let params = self.param_count(sig);
+        let available = self.stack.len() - self.begin;
+        if params > available {
+            return Err(self.malformed(format!(
+                "call function index {index} has {params} arguments, but the expression stack currently holds {available} values"
+            )));
+        }
+        let first = self.stack.len() - params;
+        for i in 0..params {
+            let actual = self.stack[self.stack.len() - 1 - i];
+            let expected = self.param(sig, params - i - 1);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "argument type mismatch in call, got {}, expected {}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+        }
+        self.stack.truncate(first);
+        for i in 0..self.result_count(sig) {
+            self.push(self.result(sig, i));
+        }
+        Ok(())
+    }
+
+    fn call_indirect(&mut self) -> Res<()> {
+        let (signature, _table) = self.call_indirect_immediates()?;
+        let sig = Sig::Type(signature as usize);
+        let arguments = self.param_count(sig) + 1;
+        let available = self.stack.len() - self.begin;
+        if arguments > available {
+            return Err(self.malformed(format!(
+                "call_indirect expects {arguments} arguments, but the expression stack currently holds {available} values"
+            )));
+        }
+        let callee = self.stack[self.stack.len() - 1];
+        if callee != Ty::I32 {
+            return Err(self.invalid(format!(
+                "call_indirect index to type {} expected I32",
+                callee.kind()
+            )));
+        }
+        for i in 1..arguments {
+            let actual = self.stack[self.stack.len() - 1 - i];
+            let expected = self.param(sig, arguments - i - 1);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "argument type mismatch in call_indirect, got {}, expected {}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+        }
+        self.stack.truncate(self.stack.len() - arguments);
+        for i in 0..self.result_count(sig) {
+            self.push(self.result(sig, i));
+        }
+        Ok(())
+    }
+
+    fn select(&mut self) -> Res<()> {
+        let condition = self.peek(1, "select condition")?;
+        let zero = self.peek(2, "select zero")?;
+        let non_zero = self.peek(3, "select non-zero")?;
+        if non_zero.is_ref() || zero.is_ref() {
+            return Err(self.malformed("can't use ref-types with unannotated select"));
+        }
+        if condition != Ty::I32 {
+            return Err(self.invalid(format!(
+                "select condition must be i32, got {}",
+                condition.describe()
+            )));
+        }
+        if non_zero != zero {
+            return Err(self.invalid(format!(
+                "select result types must match, got {} and {}",
+                non_zero.describe(),
+                zero.describe()
+            )));
+        }
+        self.stack.truncate(self.stack.len() - 3);
+        self.push(zero);
+        Ok(())
+    }
+
+    fn annotated_select(&mut self) -> Res<()> {
+        let target = self.annotated_select_type()?;
+        let condition = self.pop("select condition")?;
+        let zero = self.pop("select zero")?;
+        let non_zero = self.pop("select non-zero")?;
+        if condition != Ty::I32 {
+            return Err(self.invalid(format!(
+                "select condition must be i32, got {}",
+                condition.describe()
+            )));
+        }
+        for value in [non_zero, zero] {
+            if !value.is_subtype_of(target) {
+                return Err(self.invalid(format!(
+                    "select result types must match, got {} and {}",
+                    value.describe(),
+                    target.describe()
+                )));
+            }
+        }
+        self.push(target);
+        Ok(())
+    }
+
+    fn set_local(&mut self) -> Res<()> {
+        let index = self.local_index()?;
+        let value = self.pop("set_local")?;
+        let local = self.locals[index as usize];
+        if !value.is_subtype_of(local) {
+            return Err(self.invalid(format!(
+                "set_local to type {} expected {}",
+                value.describe(),
+                local.describe()
+            )));
+        }
+        Ok(())
+    }
+
+    fn tee_local(&mut self) -> Res<()> {
+        let index = self.local_index()?;
+        if self.stack.len() == self.begin {
+            return Err(self.malformed("can't tee_local on empty expression stack"));
+        }
+        let value = self.stack.pop().unwrap_or(Ty::I32);
+        let local = self.locals[index as usize];
+        if !value.is_subtype_of(local) {
+            return Err(self.invalid(format!(
+                "set_local to type {} expected {}",
+                value.describe(),
+                local.describe()
+            )));
+        }
+        self.push(local);
+        Ok(())
+    }
+
+    fn set_global(&mut self) -> Res<()> {
+        let index = self.global_index()?;
+        let global = self.module.globals[index as usize].ty;
+        if !global.mutable {
+            return Err(self.invalid(format!("set_global {index} is immutable")));
+        }
+        let value = self.pop("set_global value")?;
+        let ty = Ty::from_value(global.value);
+        if !value.is_subtype_of(ty) {
+            return Err(self.invalid(format!(
+                "set_global {index} with type {} with a variable of type {}",
+                ty.kind(),
+                value.kind()
+            )));
+        }
+        Ok(())
+    }
+
+    fn table_element(&self, table: u32) -> Ty {
+        Ty::from_ref(self.module.tables[table as usize].element)
+    }
+
+    fn table_get(&mut self) -> Res<()> {
+        let table = self.table_index()?;
+        let index = self.pop("table.get")?;
+        if index != Ty::I32 {
+            return Err(self.invalid(format!(
+                "table.get index to type {} expected I32",
+                index.describe()
+            )));
+        }
+        self.push(self.table_element(table));
+        Ok(())
+    }
+
+    fn table_set(&mut self) -> Res<()> {
+        let table = self.table_index()?;
+        let value = self.pop("table.set")?;
+        let index = self.pop("table.set")?;
+        if index != Ty::I32 {
+            return Err(self.invalid(format!(
+                "table.set index to type {} expected I32",
+                index.describe()
+            )));
+        }
+        let element = self.table_element(table);
+        if !value.is_subtype_of(element) {
+            return Err(self.invalid(format!(
+                "table.set value to type {} expected {}",
+                value.describe(),
+                element.describe()
+            )));
+        }
+        Ok(())
+    }
+
+    fn memory_access(&mut self, op: u8) -> Res<()> {
+        let Some(access) = opcodes::memory(op) else {
+            return Err(self.malformed(format!("invalid opcode {op}")));
+        };
+        self.memarg(access, true)?;
+        let value_type = Ty::from_num(access.value);
+        if access.is_store {
+            let value = self.pop("store value")?;
+            let pointer = self.pop("store pointer")?;
+            if pointer != Ty::I32 {
+                return Err(self.invalid(format!("{} pointer type mismatch", access.name)));
+            }
+            if value != value_type {
+                return Err(self.invalid(format!("{} value type mismatch", access.name)));
+            }
+        } else {
+            let pointer = self.pop("load pointer")?;
+            if pointer != Ty::I32 {
+                return Err(self.invalid(format!("{} pointer type mismatch", access.name)));
+            }
+            self.push(value_type);
+        }
+        Ok(())
+    }
+
+    fn memory_size(&mut self) -> Res<()> {
+        if self.module.memories.is_empty() {
+            return Err(
+                self.malformed("current_memory is only valid if a memory is defined or imported")
+            );
+        }
+        self.memory_index()?;
+        self.push(Ty::I32);
+        Ok(())
+    }
+
+    fn memory_grow(&mut self) -> Res<()> {
+        if self.module.memories.is_empty() {
+            return Err(
+                self.malformed("grow_memory is only valid if a memory is defined or imported")
+            );
+        }
+        self.memory_index()?;
+        let delta = self.pop("expect an i32 argument to grow_memory on the stack")?;
+        if delta != Ty::I32 {
+            return Err(self.invalid(format!(
+                "grow_memory with non-i32 delta argument has type: {}",
+                delta.describe()
+            )));
+        }
+        self.push(Ty::I32);
+        Ok(())
+    }
+
+    /// The type operand of `ref.null`: `funcref` or `externref`.
+    fn ref_null_type(&mut self) -> Result<Ty, TypeFailure> {
+        let Some(heap_type) = self.reader.parse_var_int32() else {
+            return Err(TypeFailure::Malformed);
+        };
+        match heap_type {
+            -16 => Ok(Ty::FuncRef),
+            -17 => Ok(Ty::ExternRef),
+            // The other heap types, and indices of defined types.
+            -23..=-12 => Err(TypeFailure::Unsupported(
+                "typed and garbage collected references are not supported",
+            )),
+            index if index >= 0 && (index as usize) < self.module.types.len() => {
+                Err(TypeFailure::Unsupported(
+                    "typed and garbage collected references are not supported",
+                ))
+            }
+            _ => Err(TypeFailure::Malformed),
+        }
+    }
+
+    fn ref_null(&mut self) -> Res<()> {
+        match self.ref_null_type() {
+            Ok(ty) => {
+                self.push(ty);
+                Ok(())
+            }
+            Err(TypeFailure::Malformed) => {
+                Err(self.malformed("ref.null heaptype must be funcref, externref or type_idx"))
+            }
+            Err(TypeFailure::Unsupported(what)) => Err(self.unsupported(what)),
+        }
+    }
+
+    fn ref_is_null(&mut self) -> Res<()> {
+        let value = self.peek(1, "ref.is_null")?;
+        if !value.is_ref() {
+            return Err(self.invalid(format!(
+                "ref.is_null to type {} expected a reference type",
+                value.describe()
+            )));
+        }
+        self.stack.pop();
+        self.push(Ty::I32);
+        Ok(())
+    }
+
+    fn ref_func(&mut self) -> Res<()> {
+        let index = match self.function_index() {
+            Ok(index) => index,
+            Err(_) => return Err(self.malformed("can't get index for ref.func")),
+        };
+        if !self.context.is_declared(index) {
+            return Err(self.invalid(format!("ref.func index {index} isn't declared")));
+        }
+        self.push(Ty::NonNullFuncRef(
+            self.module.function_types[index as usize],
+        ));
+        Ok(())
+    }
+
+    /// The instructions behind the `0xfc` prefix.
+    fn extended(&mut self) -> Res<()> {
+        let op = self.var_u32("can't parse 0xfc extended opcode")?;
+        match op {
+            0..=7 => {
+                let (operand, result) = match op {
+                    0 | 1 => (Ty::F32, Ty::I32),
+                    2 | 3 => (Ty::F64, Ty::I32),
+                    4 | 5 => (Ty::F32, Ty::I64),
+                    _ => (Ty::F64, Ty::I64),
+                };
+                let value = self.pop("unary")?;
+                if value != operand {
+                    return Err(self.invalid(format!(
+                        "trunc-saturated value type mismatch. Expected: {} but expression stack has {}",
+                        operand.describe(),
+                        value.describe()
+                    )));
+                }
+                self.push(result);
+            }
+            8 => {
+                // memory.init
+                self.data_segment_index()?;
+                self.memory_index()?;
+                self.require_memory()?;
+                self.pop_three_i32(
+                    "memory.init",
+                    [
+                        "memory.init dst address",
+                        "memory.init src address",
+                        "memory.init length",
+                    ],
+                )?;
+            }
+            9 => {
+                self.data_segment_index()?;
+            }
+            10 => {
+                // memory.copy
+                self.memory_index()?;
+                self.memory_index()?;
+                self.require_memory()?;
+                self.pop_three_i32(
+                    "memory.copy",
+                    [
+                        "memory.copy dstAddress",
+                        "memory.copy targetValue",
+                        "memory.copy size",
+                    ],
+                )?;
+            }
+            11 => {
+                // memory.fill
+                self.require_memory()?;
+                self.memory_index()?;
+                self.pop_three_i32(
+                    "memory.fill",
+                    [
+                        "memory.fill dstAddress",
+                        "memory.fill targetValue",
+                        "memory.fill size",
+                    ],
+                )?;
+            }
+            12 => {
+                // table.init
+                let element = self.element_index()?;
+                let table = self.table_index()?;
+                let element_type = Ty::from_ref(self.module.elements[element as usize].element);
+                let table_type = self.table_element(table);
+                if !element_type.is_subtype_of(table_type) {
+                    return Err(self.invalid(format!(
+                        "table.init requires table's type \"{}\" and element's type \"{}\" are the same",
+                        table_type.describe(),
+                        element_type.describe()
+                    )));
+                }
+                self.pop_three_i32(
+                    "table.init",
+                    [
+                        "table.init dst_offset",
+                        "table.init src_offset",
+                        "table.init length",
+                    ],
+                )?;
+            }
+            13 => {
+                self.element_index()?;
+            }
+            14 => {
+                // table.copy
+                let destination = self.var_u32("can't parse destination table index")?;
+                self.check_table(destination)?;
+                let source = self.var_u32("can't parse source table index")?;
+                self.check_table(source)?;
+                let source_type = self.table_element(source);
+                let destination_type = self.table_element(destination);
+                if !source_type.is_subtype_of(destination_type) {
+                    return Err(self.invalid(format!(
+                        "type mismatch at table.copy. got {} and {}",
+                        source_type.describe(),
+                        destination_type.describe()
+                    )));
+                }
+                self.pop_three_i32(
+                    "table.copy",
+                    [
+                        "table.copy dst_offset",
+                        "table.copy src_offset",
+                        "table.copy length",
+                    ],
+                )?;
+            }
+            15 => {
+                // table.grow
+                let table = self.table_index()?;
+                let delta = self.pop("table.grow")?;
+                let fill = self.pop("table.grow")?;
+                let element = self.table_element(table);
+                if !fill.is_subtype_of(element) {
+                    return Err(self.invalid(format!(
+                        "table.grow expects fill value of type {} got {}",
+                        element.describe(),
+                        fill.describe()
+                    )));
+                }
+                if delta != Ty::I32 {
+                    return Err(self.invalid(format!(
+                        "table.grow expects an i32 delta value, got {}",
+                        delta.describe()
+                    )));
+                }
+                self.push(Ty::I32);
+            }
+            16 => {
+                self.table_index()?;
+                self.push(Ty::I32);
+            }
+            17 => {
+                // table.fill
+                let table = self.table_index()?;
+                let count = self.pop("table.fill")?;
+                let fill = self.pop("table.fill")?;
+                let offset = self.pop("table.fill")?;
+                let element = self.table_element(table);
+                if !fill.is_subtype_of(element) {
+                    return Err(self.invalid(format!(
+                        "table.fill expects fill value of type {} got {}",
+                        element.describe(),
+                        fill.describe()
+                    )));
+                }
+                if offset != Ty::I32 {
+                    return Err(self.invalid(format!(
+                        "table.fill expects an I32 offset value, got {}",
+                        offset.describe()
+                    )));
+                }
+                if count != Ty::I32 {
+                    return Err(self.invalid(format!(
+                        "table.fill expects an I32 count value, got {}",
+                        count.describe()
+                    )));
+                }
+            }
+            19..=22 => {
+                return Err(self.unsupported("wide arithmetic is not supported"));
+            }
+            _ => return Err(self.malformed(format!("invalid 0xfc extended op {op}"))),
+        }
+        Ok(())
+    }
+
+    fn require_memory(&self) -> Res<()> {
+        if self.module.memories.is_empty() {
+            return Err(self.invalid("memory must be present"));
+        }
+        Ok(())
+    }
+
+    /// Pops the three `i32` operands of a bulk memory or table instruction,
+    /// the last one first. `names` are the operands from the deepest.
+    fn pop_three_i32(&mut self, instruction: &str, names: [&str; 3]) -> Res<()> {
+        let third = self.pop(instruction)?;
+        let second = self.pop(instruction)?;
+        let first = self.pop(instruction)?;
+        for (value, name) in [(first, names[0]), (second, names[1]), (third, names[2])] {
+            if value != Ty::I32 {
+                return Err(
+                    self.invalid(format!("{name} to type {} expected I32", value.describe()))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // ----- unreachable code -----
+
+    fn step_unreachable(&mut self) -> Res<Flow> {
+        let Some(op) = self.reader.parse_uint8() else {
+            return Err(self.malformed("can't decode opcode"));
+        };
+        match op {
+            0x00 | 0x01 | 0x0f | 0x1a | 0x1b | 0xd1 => {}
+            0x05 => self.else_unreachable()?,
+            0x0b => self.end_unreachable()?,
+            0x02..=0x04 => {
+                self.unreachable_blocks += 1;
+                let name = ["Block", "Loop", "If"][usize::from(op - 2)];
+                if let Err(failure) = self.block_signature() {
+                    return Err(match failure {
+                        TypeFailure::Malformed => self.malformed(format!(
+                            "can't get inline type for {name} in unreachable context"
+                        )),
+                        TypeFailure::Unsupported(what) => self.unsupported(what),
+                    });
+                }
+            }
+            0x0c | 0x0d => {
+                self.branch_target(self.unreachable_blocks)?;
+            }
+            0x0e => self.br_table_unreachable()?,
+            0x10 => {
+                self.function_index()?;
+            }
+            0x11 => {
+                self.call_indirect_immediates()?;
+            }
+            0x1c => {
+                self.annotated_select_type()?;
+            }
+            0x20..=0x22 => {
+                self.local_index()?;
+            }
+            0x23 | 0x24 => {
+                self.global_index()?;
+            }
+            0x25 | 0x26 => {
+                self.table_index()?;
+            }
+            0x28..=0x3e => {
+                let Some(access) = opcodes::memory(op) else {
+                    return Err(self.malformed(format!("invalid opcode {op}")));
+                };
+                self.memarg(access, false)?;
+            }
+            0x3f | 0x40 => {
+                if self.module.memories.is_empty() {
+                    return Err(self.malformed(
+                        "grow_memory/current_memory is only valid if a memory is defined or imported",
+                    ));
+                }
+                self.memory_index()?;
+            }
+            0x41 => {
+                if self.reader.parse_var_int32().is_none() {
+                    return Err(
+                        self.malformed("can't get immediate for I32Const in unreachable context")
+                    );
+                }
+            }
+            0x42 => {
+                if self.reader.parse_var_int64().is_none() {
+                    return Err(
+                        self.malformed("can't get immediate for I64Const in unreachable context")
+                    );
+                }
+            }
+            0x43 => {
+                if self.reader.parse_uint32().is_none() {
+                    return Err(self.malformed("can't parse 32-bit floating-point constant"));
+                }
+            }
+            0x44 => {
+                if self.reader.parse_uint64().is_none() {
+                    return Err(self.malformed("can't parse 64-bit floating-point constant"));
+                }
+            }
+            0xd0 => {
+                if let Err(failure) = self.ref_null_type() {
+                    return Err(match failure {
+                        TypeFailure::Malformed => {
+                            self.malformed("can't get heap type for RefNull in unreachable context")
+                        }
+                        TypeFailure::Unsupported(what) => self.unsupported(what),
+                    });
+                }
+            }
+            0xd2 => {
+                let index = self.function_index()?;
+                if !self.context.is_declared(index) {
+                    return Err(self.invalid(format!("ref.func index {index} isn't declared")));
+                }
+            }
+            0xfc => self.extended_unreachable()?,
+            _ => {
+                if opcodes::numeric(op).is_some() {
+                    // No immediates.
+                } else if is_unsupported_opcode(op) {
+                    return Err(self.unsupported(unsupported_message(op)));
+                } else {
+                    return Err(self.malformed(format!("invalid opcode {op}")));
+                }
+            }
+        }
+        // `unreachable_blocks` only reaches zero here through an `end` or an
+        // `else`; either way the code is reachable again, or the function is
+        // finished.
+        Ok(if self.controls.is_empty() {
+            Flow::Done
+        } else {
+            Flow::Next
+        })
+    }
+
+    fn else_unreachable(&mut self) -> Res<()> {
+        if self.unreachable_blocks > 1 {
+            return Ok(());
+        }
+        self.unreachable_blocks = 0;
+        let top = self.controls.len() - 1;
+        if self.controls[top].kind != Kind::If {
+            return Err(self.invalid("else block isn't associated to an if"));
+        }
+        self.stack.truncate(self.begin);
+        self.push_parameters(self.controls[top].sig);
+        self.controls[top].kind = Kind::Else;
+        Ok(())
+    }
+
+    fn end_unreachable(&mut self) -> Res<()> {
+        if self.unreachable_blocks == 1 {
+            let Some(control) = self.controls.pop() else {
+                return Err(self.malformed("can't decode opcode"));
+            };
+            if control.kind == Kind::If {
+                self.stack.truncate(self.begin);
+                self.push_parameters(control.sig);
+                self.end_block_and_check_results(&control)?;
+            } else {
+                self.stack.truncate(self.begin);
+                for i in 0..self.result_count(control.sig) {
+                    self.push(self.result(control.sig, i));
+                }
+                self.begin = self.controls.last().map_or(0, |parent| parent.begin);
+            }
+        }
+        self.unreachable_blocks -= 1;
+        Ok(())
+    }
+
+    fn br_table_unreachable(&mut self) -> Res<()> {
+        let count =
+            self.var_u32("can't get the number of targets for br_table in unreachable context")?;
+        if count == u32::MAX {
+            return Err(self.malformed(format!("br_table's number of targets is too big {count}")));
+        }
+        for i in 0..count {
+            if self.reader.parse_var_uint32().is_none() {
+                return Err(self.malformed(format!(
+                    "can't get {i}th target for br_table in unreachable context"
+                )));
+            }
+        }
+        self.var_u32("can't get default target for br_table in unreachable context")?;
+        Ok(())
+    }
+
+    fn extended_unreachable(&mut self) -> Res<()> {
+        let op = self.var_u32("can't parse extended 0xfc opcode")?;
+        match op {
+            0..=7 => {}
+            8 => {
+                self.data_segment_index()?;
+                self.memory_index()?;
+            }
+            9 => {
+                self.data_segment_index()?;
+            }
+            10 => {
+                self.memory_index()?;
+                self.memory_index()?;
+            }
+            11 => {
+                self.memory_index()?;
+            }
+            12 => {
+                self.element_index()?;
+                self.table_index()?;
+            }
+            13 => {
+                self.element_index()?;
+            }
+            14 => {
+                let destination = self.var_u32("can't parse destination table index")?;
+                self.check_table(destination)?;
+                let source = self.var_u32("can't parse source table index")?;
+                self.check_table(source)?;
+            }
+            15..=17 => {
+                self.table_index()?;
+            }
+            19..=22 => return Err(self.unsupported("wide arithmetic is not supported")),
+            _ => return Err(self.malformed(format!("invalid extended 0xfc op {op}"))),
+        }
+        Ok(())
+    }
+}
+
+/// Whether the signed 7 bit value `kind` is a type kind this validator does
+/// not model but the engine knows: `v128`, the typed reference prefixes and
+/// the heap types of the garbage collection proposal.
+fn is_other_valid_kind(kind: i8) -> bool {
+    matches!(kind, -5 | -15..=-12 | -23..=-18 | -28 | -29)
+}
+
+/// Opcodes the engine decodes that this validator does not model.
+fn is_unsupported_opcode(op: u8) -> bool {
+    matches!(
+        op,
+        0x06..=0x0a | 0x12..=0x15 | 0x18 | 0x19 | 0x1f | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
+    )
+}
+
+fn unsupported_message(op: u8) -> &'static str {
+    match op {
+        0x06..=0x0a | 0x18 | 0x19 | 0x1f => "exception handling is not supported",
+        0x12..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
+        0xfb => "garbage collection instructions are not supported",
+        0xfd => "SIMD instructions are not supported",
+        _ => "atomic instructions are not supported",
+    }
+}

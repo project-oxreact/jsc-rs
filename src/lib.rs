@@ -44,4 +44,5 @@ pub mod uri;
 pub mod values;
 pub mod wasm;
 pub mod wasm_module;
+pub mod wasm_validate;
 pub mod yarr;
