@@ -6,4 +6,5 @@ pub mod decimal;
 pub mod numeric;
 pub mod regexp;
 pub mod uri;
+pub mod values;
 pub mod wasm;
