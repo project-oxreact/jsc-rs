@@ -94,7 +94,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "string-symbol-customization.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported symbol property key"),
     ),
     (
         "symbol-and-string-constructor.js",
@@ -130,7 +130,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-seal-and-freeze.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported symbol property key"),
     ),
     (
         "symbol-species.js",
