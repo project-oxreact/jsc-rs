@@ -47,6 +47,9 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(Math),
     Object(ObjectMethod),
+    Array,
+    ArrayOf,
+    NewObject,
     NumberMethod(NumberMethod),
     StringMethod(StringMethod),
     IsArray,
@@ -150,6 +153,8 @@ impl Compiler<'_> {
         Some(match name {
             "print" if self.shell => Host::Print,
             "String" => Host::String,
+            "Array" => Host::Array,
+            "Object" => Host::NewObject,
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
             "parseInt" => Host::ParseInt,
@@ -178,6 +183,7 @@ impl Compiler<'_> {
             && self.binding(name).is_none()
         {
             match name.as_str() {
+                "Array" if key == "of" => return Some(Host::ArrayOf),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Number" => {
@@ -365,6 +371,14 @@ impl Builtin {
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Math(math) => math.apply_math(args),
+            Host::Array | Host::ArrayOf => {
+                return runtime.construct_array(
+                    args,
+                    matches!(self.host, Host::ArrayOf),
+                    self.offset,
+                );
+            }
+            Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
                 let call = source.get(self.call.0..self.call.1).unwrap_or_default();
                 return object_builtins::call(method, args, runtime, self.offset, call);

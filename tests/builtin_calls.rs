@@ -377,3 +377,61 @@ fn string_builtins_handle_large_rope_receivers() {
         );
     }
 }
+
+const CONSTRUCTORS: &str = r#"
+let sparse = new Array(4294967295);
+let singleton = Array.of(3);
+let obj = new Object;
+let n = 1;
+let many = Array(n++, n++, n++);
+
+function check(x) {
+    try { new Array(x); }
+    catch (e) {
+        if (e.name === "RangeError" && e.message === "Array length must be a positive integer of safe magnitude.")
+            return 1;
+    }
+}
+let caught = check(-1) + check(3.25) + check(NaN) + check(Infinity) + check(4294967296);
+if (!(sparse.length === 4294967295 && !(0 in sparse) && !(4294967294 in sparse)
+    && singleton.length === 1 && singleton[0] === 3 && (new Array).length === 0
+    && many.join() === "1,2,3" && n === 4 && Array(-0).length === 0
+    && Array("5")[0] === "5" && Array(true)[0] === true && new Array(null)[0] === null
+    && Array.isArray(new Object(singleton)) && Object(obj) === obj
+    && Object(null) !== Object(undefined) && caught === 5))
+    throw new Error("constructor mismatch");
+true
+"#;
+
+#[test]
+fn constructor_lengths_holes_and_identity() {
+    assert_eq!(value(CONSTRUCTORS), Word::TRUE.into());
+    assert_eq!(
+        value("function Array(n){return n+5} Array(3)"),
+        Word::from_i32(8).into()
+    );
+    assert!(
+        compile(
+            &"function Array(){} new Array(3)"
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC"]
+fn constructor_behavior_matches_native() {
+    let output = Command::new("timeout")
+        .arg("15s")
+        .arg(std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned shell"))
+        .args(["-e", CONSTRUCTORS])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(value(CONSTRUCTORS), Word::TRUE.into());
+}

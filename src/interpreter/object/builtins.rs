@@ -105,6 +105,39 @@ fn index_key(index: usize) -> PropertyKey {
 }
 
 impl Runtime<'_> {
+    /// With a single numeric argument Array creates holes. Array.of
+    /// always stores its arguments, even a single number.
+    pub(crate) fn construct_array(&self, args: &[R], of: bool, offset: usize) -> Result<R, Error> {
+        if !of
+            && let [R::Scalar(word)] = args
+            && let Some(length) = word.as_number()
+        {
+            let size = length as u32;
+            if f64::from(size) != length {
+                return Err(self.throw(
+                    "RangeError",
+                    "Array length must be a positive integer of safe magnitude.",
+                    Site { offset, text: &[] },
+                ));
+            }
+            return self.realm.create(Some(size));
+        }
+        self.array(args.to_vec())
+    }
+
+    pub(crate) fn construct_object(&self, value: Option<&R>, offset: usize) -> Result<R, Error> {
+        match value {
+            None => self.realm.create(None),
+            Some(value) if is_nullish(value) => self.realm.create(None),
+            Some(value @ R::Object(_)) => Ok(value.clone()),
+            // Boxed primitive objects need their own internal slots.
+            _ => Err(Error::Unsupported {
+                offset,
+                opcode: "op_call",
+            }),
+        }
+    }
+
     /// Runs `method` on `args`. A JavaScript exception is
     /// [`Error::Thrown`] at the call's own offset, so a handler in the calling
     /// function can catch it.
