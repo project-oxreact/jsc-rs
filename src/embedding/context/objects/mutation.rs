@@ -12,7 +12,7 @@ use std::{collections::HashSet, sync::Arc};
 const READ_ONLY: u32 = 1 << 1;
 const DONT_ENUM: u32 = 1 << 2;
 const DONT_DELETE: u32 = 1 << 3;
-const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104]; // "length"
+pub(super) const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104]; // "length"
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Slot {

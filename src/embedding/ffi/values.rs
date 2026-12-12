@@ -171,7 +171,7 @@ integer_conversion!(JSValueToUInt32, to_uint32, u32);
 integer_conversion!(JSValueToInt64, to_int64, i64);
 integer_conversion!(JSValueToUInt64, to_uint64, u64);
 
-fn copy_units(units: &[u16]) -> JSStringRef {
+pub(super) fn copy_units(units: &[u16]) -> JSStringRef {
     // SAFETY: A slice is aligned, non-null even when empty and readable for
     // its length. JSStringCreateWithCharacters copies it before returning.
     unsafe { JSStringCreateWithCharacters(units.as_ptr(), units.len()) }

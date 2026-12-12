@@ -8,8 +8,10 @@ use crate::api_string::JSStringRef;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
+mod names;
 mod objects;
 mod values;
+pub use names::*;
 pub use objects::*;
 pub use values::*;
 

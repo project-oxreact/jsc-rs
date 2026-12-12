@@ -36,6 +36,10 @@
 //! until final release. Protect and unprotect count roots for cells, but this
 //! subset has no tracing collector. JSStringRef inputs are borrowed for the
 //! call. JSValueToStringCopy returns a separately owned JSStringRef.
+//! JSObjectCopyPropertyNames snapshots enumerable own string keys in property
+//! order. The array owns one reference to each name and survives mutation and
+//! context release. Retain a borrowed name with JSStringRetain to keep it
+//! after the last JSPropertyNameArrayRelease.
 //! An uncaught throw returns a null pointer and writes the thrown value to
 //! the optional exception slot. For other failures, the context supplies
 //! opaque exception markers with object type and no properties.

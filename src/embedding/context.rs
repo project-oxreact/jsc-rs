@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod objects;
-pub(super) use objects::{MAX_PROPERTIES, Object};
+pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning context has been released.
-fn fresh_id() -> Option<usize> {
+pub(super) fn fresh_id() -> Option<usize> {
     static NEXT: AtomicUsize = AtomicUsize::new(1 << 48);
     NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
         (n < (1 << 49)).then_some(n + 8)

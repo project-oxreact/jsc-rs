@@ -38,6 +38,34 @@ pub(in crate::embedding) enum Object {
     Boxed(Value),
 }
 
+/// No references to objects or property values escape with the key list.
+/// String wrappers have one virtual index per UTF-16 unit, even for a pair
+/// of surrogates. Store just the count until a particular name is requested.
+pub(in crate::embedding) enum PropertyNames {
+    Keys(Vec<Arc<[u16]>>),
+    Indices(usize),
+}
+
+impl PropertyNames {
+    pub(in crate::embedding) fn len(&self) -> usize {
+        match self {
+            Self::Keys(keys) => keys.len(),
+            Self::Indices(length) => *length,
+        }
+    }
+
+    pub(in crate::embedding) fn get(&self, index: usize) -> Option<std::borrow::Cow<'_, [u16]>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Keys(keys) => Some(Cow::Borrowed(keys.get(index)?)),
+            Self::Indices(length) if index < *length => {
+                Some(Cow::Owned(index.to_string().encode_utf16().collect()))
+            }
+            Self::Indices(_) => None,
+        }
+    }
+}
+
 impl Object {
     pub(in crate::embedding) fn unbox(&self) -> Result<&Value, Failure> {
         match self {
@@ -166,6 +194,34 @@ impl Snapshot {
 }
 
 impl OpaqueJSContext {
+    pub(in crate::embedding) fn property_names(&self, id: usize) -> Option<PropertyNames> {
+        // decode holds a stable version while a concurrent writer uses
+        // Arc::make_mut. Visit stored keys only, even for a sparse array.
+        let object = match self.decode(id)? {
+            Value::Object(object) => object,
+            Value::Exception(_) => return Some(PropertyNames::Keys(Vec::new())),
+            _ => return None,
+        };
+        match object.as_ref() {
+            Object::Data {
+                array, properties, ..
+            } => {
+                let mut keys = Vec::new();
+                for key in &properties.ordered {
+                    if *array && key.as_ref() == mutation::LENGTH {
+                        continue;
+                    }
+                    if properties.lookup.get(key)?.enumerable() {
+                        keys.push(key.clone());
+                    }
+                }
+                Some(PropertyNames::Keys(keys))
+            }
+            Object::Boxed(Value::String(text)) => Some(PropertyNames::Indices(text.len())),
+            Object::Boxed(_) => Some(PropertyNames::Keys(Vec::new())),
+        }
+    }
+
     pub(super) fn snapshot(&self, object: ObjectRef) -> Result<usize, Failure> {
         let mut graph = Snapshot::default();
         let root = graph.object(object)?;

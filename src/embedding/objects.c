@@ -341,3 +341,120 @@ void compare_mutation(void)
 #endif
     JSGlobalContextRelease(ctx);
 }
+
+static void dump_names(JSPropertyNameArrayRef names)
+{
+    assert(names);
+    size_t count = JSPropertyNameArrayGetCount(names);
+    printf("names %zu", count);
+    for (size_t i = 0; i < count; ++i) {
+        JSStringRef name = JSPropertyNameArrayGetNameAtIndex(names, i);
+        assert(name && JSPropertyNameArrayGetNameAtIndex(names, i) == name);
+        const JSChar *p = JSStringGetCharactersPtr(name);
+        printf(" %zu:", JSStringGetLength(name));
+        for (size_t j = 0; j < JSStringGetLength(name); ++j)
+            printf("%04x", (unsigned)p[j]);
+    }
+    putchar('\n');
+#ifdef RUST_SUBSET
+    // Native lookup requires an in-range index.
+    assert(!JSPropertyNameArrayGetNameAtIndex(names, count));
+    assert(!JSPropertyNameArrayGetNameAtIndex(names, SIZE_MAX));
+#endif
+}
+
+static void compare_keys(JSContextRef ctx, JSObjectRef obj)
+{
+    JSPropertyNameArrayRef names = JSObjectCopyPropertyNames(ctx, obj);
+    dump_names(names);
+    JSPropertyNameArrayRelease(names);
+}
+
+void compare_names(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+#ifndef RUST_SUBSET
+    // Native JSPropertyNameArrayRelease locks the VM through a borrowed
+    // pointer. Keep the group alive after releasing its context.
+    JSContextGroupRef group = JSContextGroupRetain(JSContextGetGroup(ctx));
+#endif
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    JSValueProtect(ctx, obj);
+    compare_keys(ctx, obj);
+    JSValueRef value = JSValueMakeUndefined(ctx);
+    set(ctx, obj, "length", value, 0);
+    set(ctx, obj, "y", obj, kJSPropertyAttributeDontDelete);
+    set(ctx, obj, "z", value, kJSPropertyAttributeReadOnly);
+    set(ctx, obj, "hidden", value, kJSPropertyAttributeDontEnum);
+    set(ctx, obj, "hidden", obj, 0);
+    set(ctx, obj, "01", value, 0);
+    set(ctx, obj, "12", value, 0);
+    set(ctx, obj, "3", value, kJSPropertyAttributeDontEnum);
+    set(ctx, obj, "2", value, 0);
+    set(ctx, obj, "", value, 0);
+    const JSChar raw[] = { 0xd800, 0, 'x', 0xdc00 };
+    JSStringRef key = JSStringCreateWithCharacters(raw, 4);
+    JSObjectSetProperty(ctx, obj, key, value, 0, NULL);
+    JSPropertyNameArrayRef original = JSObjectCopyPropertyNames(ctx, obj);
+    assert(original && JSPropertyNameArrayGetCount(original) == 8);
+    JSPropertyNameArrayRef retained = JSPropertyNameArrayRetain(original);
+    assert(retained == original);
+    JSPropertyNameArrayRelease(original);
+    JSStringRef borrowed = JSPropertyNameArrayGetNameAtIndex(retained, 7);
+    assert(borrowed && JSStringIsEqual(borrowed, key));
+    dump_names(retained);
+
+    assert(JSObjectDeleteProperty(ctx, obj, key, NULL));
+    JSStringRelease(key);
+    assert(erase(ctx, obj, "length") && !erase(ctx, obj, "y"));
+    set(ctx, obj, "length", value, 0);
+    set(ctx, obj, "z", obj, kJSPropertyAttributeDontEnum);
+    set(ctx, obj, "1", obj, 0);
+    compare_keys(ctx, obj);
+    JSPropertyNameArrayRef late = JSObjectCopyPropertyNames(ctx, obj);
+    assert(erase(ctx, obj, "1"));
+
+    JSObjectRef arr = JSObjectMakeArray(ctx, 0, NULL, NULL);
+    set(ctx, arr, "other", value, 0);
+    set(ctx, arr, "2", value, kJSPropertyAttributeDontEnum);
+    JSObjectSetPropertyAtIndex(ctx, arr, UINT32_MAX, value, NULL);
+    JSObjectSetPropertyAtIndex(ctx, arr, UINT32_MAX - 1, value, NULL);
+    JSObjectSetPropertyAtIndex(ctx, arr, 1, value, NULL);
+    compare_keys(ctx, arr);
+    set(ctx, arr, "length", JSValueMakeNumber(ctx, 2), 0);
+    compare_keys(ctx, arr);
+    JSValueRef text = evaluate(ctx, "'\\ud83d\\ude00\\0\\udfff'", false);
+    compare_keys(ctx, JSValueToObject(ctx, text, NULL));
+    compare_keys(ctx, object(ctx, evaluate(ctx, "{let a=[,undefined,,1]; a.x=0; a;}", false)));
+    JSStringRef json = JSStringCreateWithUTF8CString("{\"b\":1,\"4\":1,\"a\":2,\"b\":3}");
+    compare_keys(ctx, object(ctx, JSValueMakeFromJSONString(ctx, json)));
+    JSStringRelease(json);
+#ifdef RUST_SUBSET
+    JSGlobalContextRef other = JSGlobalContextCreate(NULL);
+    assert(!JSObjectCopyPropertyNames(other, obj));
+    assert(!JSObjectCopyPropertyNames(ctx, (JSObjectRef)value));
+    assert(!JSPropertyNameArrayRetain((JSPropertyNameArrayRef)obj));
+    assert(!JSPropertyNameArrayGetNameAtIndex((JSPropertyNameArrayRef)ctx, 0));
+    JSGlobalContextRelease(other);
+#endif
+    JSValueUnprotect(ctx, obj);
+    JSGlobalContextRelease(ctx);
+
+    dump_names(retained);
+    dump_names(late);
+    assert(JSPropertyNameArrayGetNameAtIndex(retained, 7) == borrowed);
+    JSStringRef saved = JSStringRetain(borrowed);
+    JSPropertyNameArrayRelease(retained);
+    JSPropertyNameArrayRelease(late);
+#ifndef RUST_SUBSET
+    JSContextGroupRelease(group);
+#else
+    assert(!JSPropertyNameArrayRetain(retained));
+    assert(!JSPropertyNameArrayGetCount(retained));
+    assert(!JSPropertyNameArrayGetNameAtIndex(retained, 0));
+#endif
+    assert(JSStringGetLength(saved) == 4);
+    for (size_t i = 0; i < 4; ++i)
+        assert(JSStringGetCharactersPtr(saved)[i] == raw[i]);
+    JSStringRelease(saved);
+}
