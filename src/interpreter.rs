@@ -344,6 +344,12 @@ where
                         self.write(reg(1)?, item)?;
                     }
                 }
+                "new_reg_exp" => {
+                    let RuntimeValue::RegExp { source, flags } = read(1)? else {
+                        return Err(unsupported);
+                    };
+                    self.write(reg(0)?, realm.create_regex(&source, flags, inst.offset())?)?;
+                }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {
                     let n = read(1)?.try_to_number()?;

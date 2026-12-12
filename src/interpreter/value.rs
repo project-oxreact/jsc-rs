@@ -4,6 +4,7 @@
 // Operations.cpp and JSCJSValueInlines.h. See WEBKIT-LICENSES and COPYING.LIB.
 
 use super::{Error, ObjectRef, Word};
+use crate::regexp::Flags;
 use crate::rope::{MAX_STRING_LENGTH, Rope, RopeError};
 use crate::{number, number_format};
 use std::borrow::Cow;
@@ -27,6 +28,12 @@ pub enum RuntimeValue {
     Object(ObjectRef),
     String(Arc<[u16]>),
     Rope(Rope),
+    /// Compiler-only regex literal metadata consumed by `op_new_reg_exp`.
+    /// It never denotes a script-visible value.
+    RegExp {
+        source: Arc<[u16]>,
+        flags: Flags,
+    },
 }
 
 impl PartialEq for RuntimeValue {
@@ -36,6 +43,16 @@ impl PartialEq for RuntimeValue {
             (Self::Object(a), Self::Object(b)) => a == b,
             (Self::String(a), Self::String(b)) => Arc::ptr_eq(a, b) || a == b,
             (Self::Rope(a), Self::Rope(b)) if a.shares_storage(b) => true,
+            (
+                Self::RegExp {
+                    source: a,
+                    flags: af,
+                },
+                Self::RegExp {
+                    source: b,
+                    flags: bf,
+                },
+            ) => af == bf && (Arc::ptr_eq(a, b) || a == b),
             _ if self.is_string_like() && other.is_string_like() => {
                 self.compare_strings(other, "eq") == Some(true)
             }
@@ -64,7 +81,7 @@ impl RuntimeValue {
     pub fn as_scalar(&self) -> Option<Word> {
         match self {
             Self::Scalar(w) => Some(*w),
-            Self::String(_) | Self::Object(_) | Self::Rope(_) => None,
+            Self::String(_) | Self::Object(_) | Self::Rope(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -82,7 +99,7 @@ impl RuntimeValue {
     pub fn as_rope(&self) -> Option<&Rope> {
         match self {
             Self::Rope(rope) => Some(rope),
-            Self::Scalar(_) | Self::Object(_) | Self::String(_) => None,
+            Self::Scalar(_) | Self::Object(_) | Self::String(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -91,7 +108,7 @@ impl RuntimeValue {
     pub fn as_utf16(&self) -> Option<&[u16]> {
         match self {
             Self::String(text) => Some(text),
-            Self::Scalar(_) | Self::Object(_) | Self::Rope(_) => None,
+            Self::Scalar(_) | Self::Object(_) | Self::Rope(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -100,7 +117,7 @@ impl RuntimeValue {
         match self {
             Self::String(text) => Some(text.len()),
             Self::Rope(rope) => Some(rope.len()),
-            Self::Scalar(_) | Self::Object(_) => None,
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -109,7 +126,7 @@ impl RuntimeValue {
         match self {
             Self::String(text) => text.get(index).copied(),
             Self::Rope(rope) => rope.get(index),
-            Self::Scalar(_) | Self::Object(_) => None,
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -131,7 +148,7 @@ impl RuntimeValue {
                     rope.flatten(limit).map(Cow::Owned).map_err(rope_error)
                 }
             }
-            Self::Scalar(_) | Self::Object(_) => {
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
                 let units: Vec<u16> = self.to_string().encode_utf16().collect();
                 if units.len() > limit {
                     Err(Error::StringLimit)
@@ -151,7 +168,7 @@ impl RuntimeValue {
     /// flattening limit instead of returning a silently wrong NaN.
     pub fn try_to_number(&self) -> Result<f64, Error> {
         match self {
-            Self::Object(_) => Ok(f64::NAN),
+            Self::Object(_) | Self::RegExp { .. } => Ok(f64::NAN),
             Self::Scalar(word) => Ok(super::number(*word)),
             Self::String(_) | Self::Rope(_) => {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
@@ -174,7 +191,9 @@ impl RuntimeValue {
     pub(crate) fn to_js_string(&self) -> Self {
         match self {
             Self::String(_) | Self::Rope(_) => self.clone(),
-            Self::Scalar(_) | Self::Object(_) => Self::text(&self.to_string()),
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+                Self::text(&self.to_string())
+            }
         }
     }
 
@@ -182,14 +201,14 @@ impl RuntimeValue {
     /// code, which the bytecode evaluator does not support.
     pub(super) fn to_js_string_primitive(&self) -> Option<Self> {
         match self {
-            Self::Object(_) => None,
+            Self::Object(_) | Self::RegExp { .. } => None,
             Self::String(_) | Self::Rope(_) | Self::Scalar(_) => Some(self.to_js_string()),
         }
     }
 
     pub fn truthy(&self) -> bool {
         match self {
-            Self::Object(_) => true,
+            Self::Object(_) | Self::RegExp { .. } => true,
             Self::Scalar(word) => super::truthy(*word),
             Self::String(units) => !units.is_empty(),
             Self::Rope(rope) => !rope.is_empty(),
@@ -199,7 +218,7 @@ impl RuntimeValue {
     pub(super) fn type_name(&self) -> Self {
         Self::text(match self {
             Self::String(_) | Self::Rope(_) => "string",
-            Self::Object(_) => "object",
+            Self::Object(_) | Self::RegExp { .. } => "object",
             Self::Scalar(w) if w.is_undefined() => "undefined",
             Self::Scalar(w) if w.is_boolean() => "boolean",
             Self::Scalar(w) if w.is_null() => "object",
@@ -211,7 +230,7 @@ impl RuntimeValue {
         match self {
             Self::Rope(rope) => Ok(rope),
             Self::String(units) => Rope::from_units(&units).map_err(rope_error),
-            Self::Scalar(_) | Self::Object(_) => {
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
                 let units: Vec<u16> = self.to_string().encode_utf16().collect();
                 Rope::from_units(&units).map_err(rope_error)
             }
@@ -225,7 +244,9 @@ impl RuntimeValue {
                 let units = rope.flatten(rope.len()).map_err(rope_error)?;
                 output.extend_from_slice(&units);
             }
-            Self::Scalar(_) | Self::Object(_) => unreachable!("strings were normalized first"),
+            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+                unreachable!("strings were normalized first")
+            }
         }
         Ok(())
     }
@@ -398,7 +419,7 @@ fn string_units(value: &RuntimeValue) -> StringUnits<'_> {
     match value {
         RuntimeValue::String(units) => StringUnits::Flat(units.iter()),
         RuntimeValue::Rope(rope) => StringUnits::Rope { rope, index: 0 },
-        RuntimeValue::Scalar(_) | RuntimeValue::Object(_) => {
+        RuntimeValue::Scalar(_) | RuntimeValue::Object(_) | RuntimeValue::RegExp { .. } => {
             unreachable!("caller checked string storage")
         }
     }
@@ -411,6 +432,9 @@ impl fmt::Display for RuntimeValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Object(o) => o.display(f),
+            Self::RegExp { source, flags } => {
+                write!(f, "/{}/{}", String::from_utf16_lossy(source), flags)
+            }
             Self::String(units) => f.write_str(&String::from_utf16_lossy(units)),
             Self::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
                 Ok(units) => f.write_str(&String::from_utf16_lossy(&units)),

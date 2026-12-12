@@ -337,6 +337,7 @@ impl Runtime<'_> {
             R::String(text) => Subject::String(text),
             R::Scalar(_) => Subject::Primitive,
             R::Rope(_) => unreachable!("host arguments are flattened before dispatch"),
+            R::RegExp { .. } => unreachable!("regexp metadata is not a script value"),
         }
     }
 
@@ -434,6 +435,7 @@ impl Runtime<'_> {
                 }
                 R::Scalar(_) => {}
                 R::Rope(_) => return Err(Error::StringLimit),
+                R::RegExp { .. } => return Err(self.unsupported(site)),
             }
         }
         Ok(target.clone())

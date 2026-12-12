@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+//
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). The regular expression
+// object storage and exec-result construction are adapted from WebKit at
+// revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/RegExpObject.cpp
+//   Source/JavaScriptCore/runtime/RegExpObjectInlines.h
+//   Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp
+//   Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+//
+// Those files are available under the GNU Lesser General Public License,
+// version 2 or later. See COPYING.LIB in this repository.
+//
+// Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+// Copyright (C) 2003-2018 Apple Inc. All rights reserved.
+// Copyright (C) 2003-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2003-2023 Apple Inc. All rights reserved.
+// Copyright (C) 2012-2026 Apple Inc. All rights reserved.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+//! Per-realm compiled `RegExp` storage and the `test`/`exec` object behavior.
+//!
+//! Regex literals are ordinary traced objects with `source`, `flags` and
+//! `lastIndex` properties. Their compiled matcher is cached in the owning
+//! realm under the object's handle; it neither keeps the object alive nor
+//! escapes into a global table. A collection prunes entries whose regex object
+//! is no longer live.
+
+use super::*;
+use crate::regex_exec::RegExp;
+use crate::regexp::{Flags, flags_string};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+const LAST_INDEX: &str = "lastIndex";
+const SOURCE: &str = "source";
+const FLAGS: &str = "flags";
+const INDEX: &str = "index";
+const INPUT: &str = "input";
+const INDICES: &str = "indices";
+const GROUPS: &str = "groups";
+
+#[derive(Default)]
+pub(super) struct RegexStore {
+    map: RefCell<HashMap<Value, Rc<RefCell<RegExp>>>>,
+}
+
+impl RegexStore {
+    pub(super) fn retain_live(&self, space: &crate::objects::ObjectSpace) {
+        self.map
+            .borrow_mut()
+            .retain(|id, _| space.vm().is_live(*id).unwrap_or(true));
+    }
+
+    fn get(&self, id: Value) -> Option<Rc<RefCell<RegExp>>> {
+        self.map.borrow().get(&id).cloned()
+    }
+
+    fn insert(&self, id: Value, regex: RegExp) -> Rc<RefCell<RegExp>> {
+        let regex = Rc::new(RefCell::new(regex));
+        self.map.borrow_mut().insert(id, regex.clone());
+        regex
+    }
+}
+
+fn unsupported(offset: usize) -> Error {
+    Error::Unsupported {
+        offset,
+        opcode: "op_call",
+    }
+}
+
+fn to_length(value: f64) -> usize {
+    if value.is_nan() || value <= 0.0 {
+        0
+    } else {
+        value.trunc().min(9_007_199_254_740_991.0) as usize
+    }
+}
+
+fn property(key: &str) -> PropertyKey {
+    PropertyKey::from(key)
+}
+
+impl Realm {
+    pub(crate) fn create_regex(
+        self: &Rc<Self>,
+        source: &[u16],
+        flags: Flags,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let regex = RegExp::new_with_flags(source, flags).map_err(|_| Error::Unsupported {
+            offset,
+            opcode: "op_new_reg_exp",
+        })?;
+        let R::Object(object) = self.create(None)? else {
+            return Err(Error::Property);
+        };
+        self.set_regex_property(&object, SOURCE, R::String(source.into()), false)?;
+        self.set_regex_property(
+            &object,
+            FLAGS,
+            R::String(flags_string(flags).as_str().encode_utf16().collect()),
+            false,
+        )?;
+        self.set_regex_property(&object, LAST_INDEX, Word::from_i32(0).into(), true)?;
+        for (name, flag) in [
+            ("global", Flags::GLOBAL),
+            ("ignoreCase", Flags::IGNORE_CASE),
+            ("multiline", Flags::MULTILINE),
+            ("dotAll", Flags::DOT_ALL),
+            ("sticky", Flags::STICKY),
+            ("hasIndices", Flags::HAS_INDICES),
+        ] {
+            self.set_regex_property(
+                &object,
+                name,
+                Word::from_bool(flags.contains(flag)).into(),
+                false,
+            )?;
+        }
+        for name in ["unicode", "unicodeSets"] {
+            self.set_regex_property(&object, name, Word::from_bool(false).into(), false)?;
+        }
+        self.regexes.insert(object.identity(), regex);
+        Ok(R::Object(object))
+    }
+
+    fn set_regex_property(
+        self: &Rc<Self>,
+        object: &ObjectRef,
+        key: &str,
+        value: R,
+        writable: bool,
+    ) -> Result<(), Error> {
+        let value = self.store(value)?;
+        let descriptor = crate::property::Descriptor::data(
+            Some(value),
+            Some(writable),
+            Some(false),
+            Some(false),
+        );
+        self.space
+            .define_own_property(object.identity(), &PropertyKey::from(key), &descriptor)
+            .map_err(|_| Error::Property)
+    }
+}
+
+impl ObjectRef {
+    fn last_index(&self, offset: usize) -> Result<usize, Error> {
+        match self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())? {
+            R::Object(_) => Err(unsupported(offset)),
+            value => Ok(to_length(value.to_number())),
+        }
+    }
+
+    fn set_last_index(&self, value: usize) -> Result<(), Error> {
+        self.put(
+            property(LAST_INDEX),
+            Word::from_number_purified(value as f64).into(),
+            false,
+            true,
+        )
+    }
+
+    fn regex_test(&self, input: &[u16], offset: usize) -> Result<bool, Error> {
+        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
+            return Err(unsupported(offset));
+        };
+        let mut regex = regex.borrow_mut();
+        let uses_last_index = regex.uses_last_index();
+        if uses_last_index {
+            regex.last_index = self.last_index(offset)?;
+        }
+        let matched = regex.test(input).map_err(|_| unsupported(offset))?;
+        let end = regex.last_index;
+        drop(regex);
+        if uses_last_index {
+            self.set_last_index(end)?;
+        }
+        Ok(matched)
+    }
+
+    fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
+            return Err(unsupported(offset));
+        };
+        let mut regex = regex.borrow_mut();
+        let uses_last_index = regex.uses_last_index();
+        if uses_last_index {
+            regex.last_index = self.last_index(offset)?;
+        }
+        let matched = regex.exec(input).map_err(|_| unsupported(offset))?;
+        let end = regex.last_index;
+        drop(regex);
+        if uses_last_index {
+            self.set_last_index(end)?;
+        }
+        match matched {
+            None => Ok(R::Scalar(Word::NULL)),
+            Some(matched) => self.exec_result(&matched, input, offset),
+        }
+    }
+
+    fn exec_result(
+        &self,
+        matched: &crate::regex_exec::ExecResult,
+        input: &[u16],
+        offset: usize,
+    ) -> Result<R, Error> {
+        let count = u32::try_from(matched.captures.len()).map_err(|_| unsupported(offset))?;
+        let R::Object(array) = self.0.realm.create(Some(count))? else {
+            return Err(unsupported(offset));
+        };
+
+        for (index, slot) in matched.captures.iter().enumerate() {
+            let value = match slot {
+                Some((start, end)) => R::String(input[*start..*end].into()),
+                None => R::Scalar(Word::UNDEFINED),
+            };
+            array.put(PropertyKey::from(index.to_string()), value, true, false)?;
+        }
+        array.put(
+            property(INDEX),
+            Word::from_number_purified(matched.index as f64).into(),
+            true,
+            false,
+        )?;
+        array.put(property(INPUT), R::String(input.into()), true, false)?;
+        if let Some(indices) = &matched.indices {
+            let count = u32::try_from(indices.len()).map_err(|_| unsupported(offset))?;
+            let R::Object(indices_array) = self.0.realm.create(Some(count))? else {
+                return Err(unsupported(offset));
+            };
+            for (index, slot) in indices.iter().enumerate() {
+                let value = match slot {
+                    Some((start, end)) => {
+                        let R::Object(pair) = self.0.realm.create(Some(2))? else {
+                            return Err(unsupported(offset));
+                        };
+                        pair.put(
+                            PropertyKey::from("0"),
+                            Word::from_number_purified(*start as f64).into(),
+                            true,
+                            false,
+                        )?;
+                        pair.put(
+                            PropertyKey::from("1"),
+                            Word::from_number_purified(*end as f64).into(),
+                            true,
+                            false,
+                        )?;
+                        R::Object(pair)
+                    }
+                    None => R::Scalar(Word::UNDEFINED),
+                };
+                indices_array.put(PropertyKey::from(index.to_string()), value, true, false)?;
+            }
+            array.put(property(INDICES), R::Object(indices_array), true, false)?;
+        }
+        array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
+        Ok(R::Object(array))
+    }
+}
+
+impl R {
+    pub(crate) fn is_regexp(&self) -> bool {
+        matches!(
+            self,
+            R::Object(object) if object.0.realm.regexes.get(object.0.id).is_some()
+        )
+    }
+
+    pub(crate) fn regex_test(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        match self {
+            R::Object(object) => Ok(Word::from_bool(object.regex_test(input, offset)?).into()),
+            _ => Err(unsupported(offset)),
+        }
+    }
+
+    pub(crate) fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        match self {
+            R::Object(object) => object.regex_exec(input, offset),
+            _ => Err(unsupported(offset)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn cache_is_per_realm_and_pruned_with_the_object() {
+        let first = Rc::<Realm>::default();
+        let second = Rc::<Realm>::default();
+        let R::Object(regex) = first
+            .create_regex(&"a".encode_utf16().collect::<Vec<_>>(), Flags::GLOBAL, 0)
+            .unwrap()
+        else {
+            panic!("create returned an object")
+        };
+        let id = regex.identity();
+
+        assert!(
+            regex
+                .regex_test(&"ba".encode_utf16().collect::<Vec<_>>(), 0)
+                .unwrap()
+        );
+        assert!(first.regexes.get(id).is_some());
+        assert!(second.regexes.get(id).is_none());
+
+        drop(regex);
+        first.space.vm().collect().unwrap();
+        first.regexes.retain_live(&first.space);
+        assert!(first.regexes.get(id).is_none());
+    }
+}

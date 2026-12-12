@@ -145,7 +145,10 @@ impl Compiler<'_> {
                 let host = self.method(p, *object, property).ok_or_else(unsupported)?;
                 if matches!(
                     host,
-                    Host::StringMethod(_) | Host::ArrayMethod(_) | Host::NumberMethod(_)
+                    Host::StringMethod(_)
+                        | Host::ArrayMethod(_)
+                        | Host::NumberMethod(_)
+                        | Host::RegExpMethod(_)
                 ) {
                     // The host ABI omits `this`. Pass the evaluated receiver
                     // as a hidden first argument, before any argument effects.

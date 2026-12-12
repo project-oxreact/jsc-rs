@@ -54,6 +54,13 @@ pub(super) enum Host {
     StringMethod(StringMethod),
     IsArray,
     ArrayMethod(ArrayMethod),
+    RegExpMethod(RegExpMethod),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RegExpMethod {
+    Test,
+    Exec,
 }
 
 #[derive(Clone, Copy)]
@@ -230,6 +237,12 @@ impl Compiler<'_> {
             "toExponential" => return Some(Host::NumberMethod(NumberMethod::Exponential)),
             _ => {}
         }
+        if key == "test" {
+            return Some(Host::RegExpMethod(RegExpMethod::Test));
+        }
+        if key == "exec" {
+            return Some(Host::RegExpMethod(RegExpMethod::Exec));
+        }
         Some(Host::StringMethod(match key {
             "toString" => StringMethod::ToString,
             "valueOf" => StringMethod::ValueOf,
@@ -337,6 +350,28 @@ fn number_receiver_error(value: &RuntimeValue, runtime: &Runtime<'_>, site: Site
         &format!("{callee} is not a function. (In '{call}', '{callee}' is undefined)"),
         site,
     )
+}
+
+fn regex_receiver_error(runtime: &Runtime<'_>, site: Site<'_>) -> Error {
+    let callee = callee_text(site);
+    let call = call_text(site);
+    runtime.throw_type_error(
+        &format!("{callee} is not a function. (In '{call}', '{callee}' is undefined)"),
+        site,
+    )
+}
+
+fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<Vec<u16>, Error> {
+    if matches!(value, RuntimeValue::Object(_)) {
+        return Err(Error::Unsupported {
+            offset,
+            opcode: "op_call",
+        });
+    }
+    let text = value.to_js_string();
+    text.as_utf16()
+        .map(<[u16]>::to_vec)
+        .ok_or(Error::StringLimit)
 }
 
 impl Builtin {
@@ -508,6 +543,16 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 };
                 return method.call(value, &args[1..], &runtime, site);
+            }
+            Host::RegExpMethod(method) => {
+                if !first.is_regexp() {
+                    return Err(regex_receiver_error(&runtime, site));
+                }
+                let input = regexp_input(argument(args, 1), self.offset)?;
+                return match method {
+                    RegExpMethod::Test => first.regex_test(&input, self.offset),
+                    RegExpMethod::Exec => first.regex_exec(&input, self.offset),
+                };
             }
             Host::StringMethod(method) => {
                 if first.is_array() {

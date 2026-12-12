@@ -6,6 +6,7 @@
 mod array;
 mod iteration;
 mod prototypes;
+mod regex;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word};
 use crate::{
@@ -36,6 +37,9 @@ pub(super) struct Realm {
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
+    // Compiled regular expressions belong to the realm and to the lifetime
+    // of the regex object that produced them.
+    regexes: regex::RegexStore,
 }
 
 // Separate storage excludes object references and therefore realm cycles.
@@ -102,6 +106,7 @@ impl Realm {
             self.strings
                 .borrow_mut()
                 .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+            self.regexes.retain_live(&self.space);
         }
         Ok(())
     }
@@ -164,7 +169,7 @@ impl Realm {
         let text = match value {
             R::Scalar(word) => return Ok(Value::Scalar(word)),
             R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => return Ok(o.0.id),
-            R::Object(_) => return Err(Error::Heap),
+            R::Object(_) | R::RegExp { .. } => return Err(Error::Heap),
             R::String(text) => StoredString::Flat(text),
             R::Rope(rope) => StoredString::Rope(rope),
         };
@@ -301,6 +306,7 @@ impl R {
                 Ok(PropertyKey::string(&*units))
             }
             R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
+            R::RegExp { .. } => Err(Error::Property),
         }
     }
 

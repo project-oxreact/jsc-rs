@@ -26,6 +26,7 @@ mod direct;
 mod enumeration;
 mod object_builtins;
 mod properties;
+mod regex_literal;
 use builtins::{Builtin, Host};
 
 use crate::bytecode::{
@@ -564,6 +565,7 @@ impl<'a> Compiler<'a> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::String(units) => self.constant(RuntimeValue::String(units.as_slice().into())),
+            ExprKind::RegExp { pattern, flags } => self.regex_literal(pattern, *flags, offset),
             ExprKind::Template {
                 chunks,
                 substitutions,

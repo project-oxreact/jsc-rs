@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+//
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). Regex literal object
+// allocation and the op_new_reg_exp operand layout are adapted from WebKit at
+// revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/runtime/RegExpObject.cpp
+//   Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
+//
+// The adapted files are covered by the GNU Lesser General Public License,
+// version 2 or later; see COPYING.LIB.
+//
+// RegExpObject.cpp:
+//   Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+//   Copyright (C) 2003-2023 Apple Inc. All rights reserved.
+//
+// NodesCodegen.cpp:
+//   Copyright (C) 1999-2002 Harri Porten (porten@kde.org)
+//   Copyright (C) 2001 Peter Kelly (pmk@post.com)
+//   Copyright (C) 2003-2022 Apple Inc. All rights reserved.
+//   Copyright (C) 2007 Cameron Zwarich (cwzwarich@uwaterloo.ca)
+//   Copyright (C) 2007 Maks Orlovich
+//   Copyright (C) 2007 Eric Seidel <eric@webkit.org>
+//   Copyright (C) 2012 Igalia, S.L.
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+//! Regex literal allocation for the bytecode compiler.
+//!
+//! The literal is an ordinary traced object. Its source and flags are data
+//! properties; the per-realm regex cache is filled lazily by `test`/`exec`.
+//! The pattern is validated here with the same Yarr front end used at runtime
+//! so unsupported syntax fails before any bytecode runs.
+
+use super::*;
+use crate::regex_exec::RegExp;
+use crate::regexp::Flags;
+
+impl Compiler<'_> {
+    pub(super) fn regex_literal(
+        &mut self,
+        pattern: &[u16],
+        flags: Flags,
+        offset: usize,
+    ) -> Result<i32> {
+        RegExp::new_with_flags(pattern, flags).map_err(|_| Error::Unsupported {
+            offset,
+            feature: "regular expression",
+        })?;
+
+        let metadata = self.constant(RuntimeValue::RegExp {
+            source: pattern.into(),
+            flags,
+        })?;
+        let dst = self.local()?;
+        self.emit("op_new_reg_exp", &[Register(dst), Register(metadata)])?;
+        Ok(dst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compiler::compile;
+    use crate::interpreter::RuntimeValue;
+
+    fn run(source: &str) -> Vec<String> {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let mut lines = Vec::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            })
+            .unwrap();
+        lines
+    }
+
+    #[test]
+    fn literals_expose_test_exec_captures_and_last_index() {
+        let lines = run(r#"
+            let r=/a/g;
+            print(r.source, r.flags, r.global, r.lastIndex);
+            print(r.test("ba"), r.lastIndex);
+            let m=/a/g.exec("ba");
+            print(m[0], m.index, m.length, m.input, r.lastIndex);
+            let c=/(a)?b/.exec("b");
+            print(c[0], c[1], c.index);
+            let g=/a/g;
+            let first=g.exec("aba");
+            let second=g.exec("aba");
+            let end=g.exec("aba");
+            print(first.index, second.index, end, g.lastIndex);
+            let s=/a/y; s.lastIndex=1;
+            print(s.exec("ba")[0], s.lastIndex);
+            s.lastIndex=0;
+            print(s.exec("ba"), s.lastIndex);
+            let n=/a/; n.lastIndex=1;
+            print(n.exec("ba")[0], n.lastIndex, n.test("ba"), n.lastIndex);
+            let q=/a/g;
+            try { q.source="b"; } catch(e) {}
+            try { q.flags="i"; } catch(e) {}
+            print(q.source, q.flags, q.test("a"), q.lastIndex);
+            q.lastIndex=7;
+            print(q.lastIndex);
+            let fake={source:"a",flags:"g"};
+            try { fake.test("a"); print("no"); } catch(e) { print(e.name); }
+            try { fake.exec("a"); print("no"); } catch(e) { print(e.name); }
+        "#);
+        assert_eq!(
+            lines,
+            [
+                "a g true 0",
+                "true 2",
+                "a 1 1 ba 2",
+                "b undefined 0",
+                "0 2 null 0",
+                "a 2",
+                "null 0",
+                "a 1 true 1",
+                "a g true 1",
+                "7",
+                "TypeError",
+                "TypeError",
+            ]
+        );
+    }
+
+    #[test]
+    fn unsupported_literal_syntax_is_rejected_at_compile_time() {
+        for source in [r"/(?<=a)b/", r"/\k<name>/", r"/a/u", r"/a/v"] {
+            assert!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
+                "{source}"
+            );
+        }
+        assert!(compile(&r"/a/.source".encode_utf16().collect::<Vec<_>>()).is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_regex_literals_test_exec_and_last_index() {
+        let source = r#"
+            let r=/a/g;
+            print(r.source, r.flags, r.global, r.lastIndex);
+            print(r.test("ba"), r.lastIndex);
+            let m=/a/g.exec("ba");
+            print(m[0], m.index, m.length, m.input, r.lastIndex);
+            let c=/(a)?b/.exec("b");
+            print(c[0], c[1], c.index);
+            let g=/a/g;
+            let first=g.exec("aba");
+            let second=g.exec("aba");
+            let end=g.exec("aba");
+            print(first.index, second.index, end, g.lastIndex);
+            let s=/a/y; s.lastIndex=1;
+            print(s.exec("ba")[0], s.lastIndex);
+            s.lastIndex=0;
+            print(s.exec("ba"), s.lastIndex);
+            let n=/a/; n.lastIndex=1;
+            print(n.exec("ba")[0], n.lastIndex, n.test("ba"), n.lastIndex);
+            let q=/a/g;
+            try { q.source="b"; } catch(e) {}
+            try { q.flags="i"; } catch(e) {}
+            print(q.source, q.flags, q.test("a"), q.lastIndex);
+            q.lastIndex=7;
+            print(q.lastIndex);
+            let fake={source:"a",flags:"g"};
+            try { fake.test("a"); print("no"); } catch(e) { print(e.name); }
+            try { fake.exec("a"); print("no"); } catch(e) { print(e.name); }
+        "#;
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", source])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let mut actual = String::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                actual.push_str(
+                    &args
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+                actual.push('\n');
+            })
+            .unwrap();
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    #[test]
+    fn plain_objects_cannot_spoof_the_regexp_brand() {
+        for method in ["test", "exec"] {
+            let source = format!(
+                "let fake={{source:'a',flags:'g'}}; let name='';                  try {{ fake.{method}('a') }} catch(e) {{ name=e.name }} name"
+            );
+            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            let RuntimeValue::String(name) = script.execute_value(100_000).unwrap() else {
+                panic!("catch name is a string")
+            };
+            assert_eq!(String::from_utf16(&name).unwrap(), "TypeError");
+        }
+    }
+
+    #[test]
+    fn regex_literals_use_new_reg_exp_with_a_constant_operand() {
+        use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value};
+
+        let script = compile(&r"/a/g".encode_utf16().collect::<Vec<_>>()).unwrap();
+        let ops = crate::bytecode::instructions(&script.bytecode().bytes)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        let op = ops
+            .iter()
+            .find(|op| op.opcode().name == "op_new_reg_exp")
+            .expect("genuine new regexp opcode");
+        let mut operands = op.operands();
+        let Value::Register(dst) = operands.next().unwrap().value else {
+            panic!("regexp destination is not a register")
+        };
+        let Value::Register(source) = operands.next().unwrap().value else {
+            panic!("regexp metadata is not a register")
+        };
+        assert!(dst < 0);
+        assert!(source >= FIRST_CONSTANT_REGISTER);
+        let index = (source - FIRST_CONSTANT_REGISTER) as usize;
+        assert!(matches!(
+            script.main.constants[index],
+            RuntimeValue::RegExp { .. }
+        ));
+        assert!(!ops.iter().any(|op| op.opcode().name == "op_new_object"));
+    }
+
+    #[test]
+    fn lookahead_literals_use_the_integrated_matcher() {
+        let script = compile(
+            &r#"
+                let r=/(?=(a+))a/;
+                let m=r.exec("aa");
+                print(m[0], m[1], m.index, r.lastIndex);
+                let n=/(?!(a)b)(a)c/.exec("ac");
+                print(n[0], n[1], n[2], n.index);
+            "#
+            .encode_utf16()
+            .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut lines = Vec::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            })
+            .unwrap();
+        assert_eq!(lines, ["a aa 0 0", "ac undefined a 0"]);
+    }
+}
