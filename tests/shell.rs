@@ -160,3 +160,51 @@ fn thrown_errors_and_stack_exhaustion() {
     );
     assert_eq!(out.stderr, b"Exception: Error: stop\n");
 }
+
+fn native_shell() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("NATIVE_JSC") {
+        return std::path::PathBuf::from(path);
+    }
+    if let Some(release) = std::env::var_os("WEBKIT_RELEASE") {
+        return std::path::PathBuf::from(release).join("bin").join("jsc");
+    }
+    panic!("set NATIVE_JSC or WEBKIT_RELEASE to the pinned jsc shell");
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC or WEBKIT_RELEASE"]
+fn array_builtins_match_native() {
+    let script = r#"
+let a=[1,,3];
+print(Array.isArray(a), Array.isArray({}), Array.isArray(null), Array.isArray("x"), Array.isArray([]));
+print(a.length, a.join("-"), a.join(), a.join(""));
+print(a.push(4,5), a.length, a.join(","));
+print(a.pop(), a.length, a.join(","));
+print(a.shift(), a.length, a.join(","));
+print(a.unshift(9,8), a.length, a.join(","));
+print(a.reverse()===a, a.length, a.join(","));
+let b=[1,,,4]; b.reverse(); print(b.length, 1 in b, 2 in b, b.join(","));
+let c=[undefined,null,1]; print(c.join("-"));
+let n=0; print([n++,2].push(n++,n++), n);
+let m=0; print([m++,2].unshift(m++), m);
+let cyclic=[1];cyclic.push(cyclic);try {cyclic.join("-")} catch(e){print(e.name,e.message)}
+let nested=[[1,2],[3]]; print(nested.join("|"));
+let h=[]; let count=0; while(count<3){h.push(count); count++;} print(h.length,h.join(","));
+"#;
+    let native = Command::new(native_shell())
+        .args(["-e", script])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success() && native.stderr.is_empty(),
+        "{native:?}"
+    );
+    let ours = run(script);
+    assert!(
+        ours.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ours.stderr)
+    );
+    assert!(ours.stderr.is_empty());
+    assert_eq!(ours.stdout, native.stdout);
+}

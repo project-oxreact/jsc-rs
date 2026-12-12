@@ -35,6 +35,8 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(Math),
     StringMethod(StringMethod),
+    IsArray,
+    ArrayMethod(ArrayMethod),
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +81,16 @@ impl Math {
             Self::Max | Self::Min => unreachable!(),
         })
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ArrayMethod {
+    Push,
+    Pop,
+    Shift,
+    Unshift,
+    Join,
+    Reverse,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +151,7 @@ impl Compiler<'_> {
             && self.binding(name).is_none()
         {
             match name.as_str() {
+                "Array" if key == "isArray" => return Some(Host::IsArray),
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -172,6 +185,12 @@ impl Compiler<'_> {
         }
         Some(Host::StringMethod(match key {
             "toString" | "valueOf" => StringMethod::Identity,
+            "push" => return Some(Host::ArrayMethod(ArrayMethod::Push)),
+            "pop" => return Some(Host::ArrayMethod(ArrayMethod::Pop)),
+            "shift" => return Some(Host::ArrayMethod(ArrayMethod::Shift)),
+            "unshift" => return Some(Host::ArrayMethod(ArrayMethod::Unshift)),
+            "join" => return Some(Host::ArrayMethod(ArrayMethod::Join)),
+            "reverse" => return Some(Host::ArrayMethod(ArrayMethod::Reverse)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -254,6 +273,23 @@ impl Builtin {
             }
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
+            }
+            Host::IsArray => Word::from_bool(first.is_array()),
+            Host::ArrayMethod(method) => {
+                if !first.is_array() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                return match method {
+                    ArrayMethod::Push => first.array_push(&args[1..]),
+                    ArrayMethod::Pop => first.array_pop(),
+                    ArrayMethod::Shift => first.array_shift(),
+                    ArrayMethod::Unshift => first.array_unshift(&args[1..]),
+                    ArrayMethod::Join => first.array_join(&args[1..]),
+                    ArrayMethod::Reverse => first.array_reverse(),
+                };
             }
             Host::StringMethod(method) => {
                 let RuntimeValue::String(receiver) = first else {
@@ -351,5 +387,88 @@ mod tests {
             "let s=' 2a '; Number.isInteger(parseInt(s.trim(),16)) && typeof print === 'undefined'";
         let script = compile_with_shell(&source.encode_utf16().collect::<Vec<_>>(), false).unwrap();
         assert_eq!(script.execute(100).unwrap().as_bool(), Some(true));
+    }
+}
+
+#[cfg(test)]
+mod array_tests {
+    use crate::{compiler::compile, interpreter};
+
+    fn run(source: &str) -> Vec<String> {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let mut lines = Vec::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            })
+            .unwrap();
+        lines
+    }
+
+    #[test]
+    fn direct_array_methods_preserve_holes_and_argument_order() {
+        let lines = run(r#"
+            let a=[1,,3];
+            print(Array.isArray(a), Array.isArray({}), Array.isArray(null), Array.isArray("x"));
+            print(a.length, a.join("-"), a.join(""));
+            print(a.push(4,5), a.length, a.join(","));
+            print(a.pop(), a.length, a.join(","));
+            print(a.shift(), a.length, a.join(","));
+            print(a.unshift(9,8), a.length, a.join(","));
+            print(a.reverse()===a, a.length, a.join(","));
+            let b=[1,,,4]; b.reverse(); print(b.length, 1 in b, 2 in b, b.join(","));
+            let n=0; print([n++,2].push(n++,n++), n);
+            let nested=[[1,2],[3]]; print(nested.join("|"));
+            "#);
+        assert_eq!(
+            lines,
+            [
+                "true false false false",
+                "3 1--3 13",
+                "5 5 1,,3,4,5",
+                "5 4 1,,3,4",
+                "1 3 ,3,4",
+                "5 5 9,8,,3,4",
+                "true 5 4,3,,8,9",
+                "4 false false 4,,,1",
+                "4 3",
+                "1,2|3",
+            ]
+        );
+    }
+
+    #[test]
+    fn sparse_structural_methods_do_not_walk_the_missing_prefix() {
+        let lines = run(r#"
+            let a=[];
+            a.length=1000000000;
+            a[999999999]=1;
+            a.shift();
+            print(a.length, a[999999998]);
+            a.unshift(7);
+            print(a.length, a[0], a[999999999]);
+            a.reverse();
+            print(a.length, a[0], a[999999999]);
+            "#);
+        assert_eq!(lines, ["999999999 1", "1000000000 7 1", "1000000000 1 7",]);
+    }
+
+    #[test]
+    fn join_rejects_arrays_beyond_the_work_limit() {
+        let script = compile(
+            &"let a=[]; a.length=1048577; a.join();"
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(matches!(
+            script.execute_value(10_000),
+            Err(interpreter::Error::StringLimit)
+        ));
     }
 }

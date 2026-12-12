@@ -3,6 +3,7 @@
 //! externally held results root objects. Heap edges are handles, so storing
 //! an object inside itself does not introduce a reference-count cycle.
 
+mod array;
 use super::{Error, RuntimeValue as R, Word};
 use crate::{handles::Value, objects::ObjectSpace, property::PropertyKey};
 use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};

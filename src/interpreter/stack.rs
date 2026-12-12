@@ -134,7 +134,19 @@ pub(crate) fn execute_script<B: Copy>(
                 }
                 active.pc = resume;
                 match target {
-                    Callee::Host(builtin) => active.frame().write(dst, host(builtin, &args)?)?,
+                    Callee::Host(builtin) => match host(builtin, &args) {
+                        Ok(value) => active.frame().write(dst, value)?,
+                        Err(Error::StackOverflow) => {
+                            let value = realm.exception(
+                                "RangeError",
+                                RuntimeValue::text("Maximum call stack size exceeded."),
+                            )?;
+                            if unwind(&mut stack, &mut available, offset, value)?.is_some() {
+                                return Err(Error::StackOverflow);
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    },
                     Callee::Function(index) => {
                         active.dst = dst;
                         active.call_site = offset;

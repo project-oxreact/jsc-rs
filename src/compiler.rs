@@ -735,7 +735,7 @@ impl<'a> Compiler<'a> {
                     },
                     ExprKind::Member { object, property } => {
                         let host = self.method(p, *object, property).ok_or_else(unsupported)?;
-                        if matches!(host, Host::StringMethod(_)) {
+                        if matches!(host, Host::StringMethod(_) | Host::ArrayMethod(_)) {
                             // The host ABI omits `this`. Pass the evaluated receiver
                             // as a hidden first argument, before any argument effects.
                             let receiver = self.expr(p, *object, next)?;
