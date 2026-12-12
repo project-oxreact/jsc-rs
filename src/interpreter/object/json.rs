@@ -265,6 +265,7 @@ impl super::Runtime<'_> {
                 _ if word.is_null() => Node::Null,
                 _ => Node::Undefined,
             },
+            cell if realm.callbacks.borrow().contains_key(&cell) => Node::Undefined,
             cell => match realm.strings.borrow().get(&cell) {
                 Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
                 Some(super::StoredString::Rope(rope)) => Node::String(

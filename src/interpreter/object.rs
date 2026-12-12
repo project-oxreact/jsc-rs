@@ -4,6 +4,7 @@
 //! an object inside itself does not introduce a reference-count cycle.
 
 mod array;
+mod callback;
 mod define_property;
 mod iteration;
 mod prototypes;
@@ -45,6 +46,7 @@ pub(super) struct Realm {
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,
+    callbacks: RefCell<HashMap<Value, callback::Callback>>,
 }
 
 // Separate storage excludes object references and therefore realm cycles.
@@ -112,6 +114,9 @@ impl Realm {
                 .borrow_mut()
                 .retain(|id, _| vm.is_live(*id).unwrap_or(true));
             self.regexes.retain_live(&self.space);
+            self.callbacks
+                .borrow_mut()
+                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
             self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         }
         Ok(())

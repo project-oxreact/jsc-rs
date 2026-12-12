@@ -17,6 +17,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 pub(crate) enum Callee<B> {
     Host(B),
     Function(usize),
+    Parameter(i32),
 }
 
 /// Ranges are half-open bytecode offsets in a single block. An inner
@@ -46,6 +47,7 @@ struct Activation<'a, B> {
     // Stack index of the lexical parent, which can differ from the caller.
     // The direct-only call model guarantees it outlives this activation.
     parent: Option<usize>,
+    generation: usize,
     registers: Vec<RuntimeValue>,
     pc: usize,
     call_site: usize,
@@ -75,6 +77,7 @@ impl<'a, B> Activation<'a, B> {
         Ok(Self {
             block,
             parent,
+            generation: 0,
             registers,
             pc: 0,
             call_site: 0,
@@ -115,6 +118,7 @@ pub(crate) fn execute_script<B: Copy>(
     let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = vec![entry];
+    let mut generation = 0usize;
     loop {
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
@@ -129,6 +133,26 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
+            Exit::NewCallback {
+                offset,
+                resume,
+                dst,
+                index,
+            } => {
+                if functions
+                    .get(index)
+                    .is_none_or(|child| child.level != block.level + 1)
+                {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "op_new_func_exp",
+                    });
+                }
+                active.pc = resume;
+                let owner = active.generation;
+                let callback = realm.callback(index, stack.len() - 1, owner)?;
+                stack.last_mut().unwrap().frame().write(dst, callback)?;
+            }
             Exit::Return(value) => {
                 available += active.registers.len();
                 stack.pop();
@@ -227,16 +251,48 @@ pub(crate) fn execute_script<B: Copy>(
                             Err(error) => return Err(error),
                         }
                     }
-                    Callee::Function(index) => {
+                    Callee::Function(_) | Callee::Parameter(_) => {
                         active.dst = dst;
                         active.call_site = offset;
-                        let callee = functions.get(index).ok_or_else(|| unsupported.clone())?;
-                        let parent = callee
-                            .level
-                            .checked_sub(1)
-                            .and_then(|level| block.level.checked_sub(level))
-                            .and_then(|hops| ancestor(&stack, hops))
-                            .ok_or(unsupported)?;
+                        let (index, parent) = match target {
+                            Callee::Function(index) => {
+                                let callee =
+                                    functions.get(index).ok_or_else(|| unsupported.clone())?;
+                                let parent = callee
+                                    .level
+                                    .checked_sub(1)
+                                    .and_then(|level| block.level.checked_sub(level))
+                                    .and_then(|hops| ancestor(&stack, hops))
+                                    .ok_or_else(|| unsupported.clone())?;
+                                (index, parent)
+                            }
+                            Callee::Parameter(reg) => {
+                                let value = active.frame().read(reg)?;
+                                let Some(info) =
+                                    value.object().ok().and_then(|obj| obj.callback_info())
+                                else {
+                                    let value = realm.exception(
+                                        "TypeError",
+                                        RuntimeValue::text("Value is not a function"),
+                                    )?;
+                                    if let Some(value) =
+                                        unwind(&mut stack, &mut available, offset, value)?
+                                    {
+                                        return Err(Error::Thrown { offset, value });
+                                    }
+                                    continue;
+                                };
+                                if stack
+                                    .get(info.parent)
+                                    .is_none_or(|frame| frame.generation != info.generation)
+                                {
+                                    return Err(unsupported);
+                                }
+                                (info.index, info.parent)
+                            }
+                            Callee::Host(_) => unreachable!(),
+                        };
+                        let callee = functions.get(index).ok_or(unsupported)?;
                         let child = if stack.len() > MAX_CALLS {
                             Err(Error::StackOverflow)
                         } else {
@@ -256,6 +312,9 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             Err(e) => return Err(e),
                         };
+                        let mut child = child;
+                        generation = generation.checked_add(1).ok_or(Error::StackOverflow)?;
+                        child.generation = generation;
                         available -= child.registers.len();
                         stack.push(child);
                     }

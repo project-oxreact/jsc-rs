@@ -243,6 +243,7 @@ impl RuntimeValue {
     pub(super) fn type_name(&self) -> Self {
         Self::text(match self {
             Self::String(_) | Self::Rope(_) => "string",
+            Self::Object(object) if object.is_callback() => "function",
             Self::Object(_) | Self::RegExp { .. } => "object",
             Self::Scalar(w) if w.is_undefined() => "undefined",
             Self::Scalar(w) if w.is_boolean() => "boolean",

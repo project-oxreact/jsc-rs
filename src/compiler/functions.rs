@@ -151,7 +151,6 @@ fn reject_escaping_functions_and_shadowed_callees() {
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
-        "function f(){} function g(f){return f()}",
         "function f(){} function g(){return f();var f}",
         "function f(){} {f(); let f=1;}",
         "function f(){return print(1)} let print=0;",

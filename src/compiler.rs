@@ -272,7 +272,7 @@ impl<'a> Compiler<'a> {
             // Formal bindings are writable. For duplicate sloppy formals,
             // the last slot wins even when the caller supplied fewer values.
             let reg = self.snapshot(argument)?;
-            self.scopes[self.base].insert(name.clone(), Entry::local(self.level, reg, true));
+            self.scopes[self.base].insert(name.clone(), Entry::parameter(self.level, reg));
         }
         self.hoist_vars(p, body)?;
         self.reserve_lexicals(p, body)?;

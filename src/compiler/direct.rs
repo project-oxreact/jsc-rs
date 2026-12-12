@@ -111,6 +111,10 @@ impl Compiler<'_> {
             }
             ExprKind::Identifier(name) => match self.resolve(name)? {
                 Some(Binding::Function(index)) => Callee::Function(index),
+                Some(Binding::Local { slot, .. }) if self.is_parameter(name) => {
+                    // Evaluate the callee before any argument can reassign it.
+                    Callee::Parameter(self.load(slot)?)
+                }
                 // Shell execution already uses separate interpreted frames.
                 // These hints cannot enable a tier or skip argument effects.
                 None if self.shell
@@ -150,7 +154,27 @@ impl Compiler<'_> {
             _ => return Err(unsupported()),
         };
         for &arg in arguments {
-            inputs.push(self.expr(p, arg, next)?)
+            let input = match &p.expr(arg).kind {
+                ExprKind::Function(id) | ExprKind::Arrow { function: id, .. }
+                    if !matches!(callee, Callee::Host(_)) =>
+                {
+                    let index = self.direct_function(p, *id, None, next)?;
+                    let dst = self.local()?;
+                    // The owning activation provides the lexical scope. The
+                    // scope register is reserved for the bytecode layout.
+                    self.emit(
+                        "op_new_func_exp",
+                        &[
+                            Register(dst),
+                            Register(self.completion),
+                            Unsigned(u32::try_from(index).map_err(|_| Error::Limit)?),
+                        ],
+                    )?;
+                    dst
+                }
+                _ => self.expr(p, arg, next)?,
+            };
+            inputs.push(input);
         }
         if let Some(label) = skip_arguments {
             self.out.bind(label)?;
@@ -169,7 +193,10 @@ impl Compiler<'_> {
     ) -> Result<i32> {
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
-        let target = self.local()?;
+        let target = match callee {
+            Callee::Parameter(reg) => reg,
+            _ => self.local()?,
+        };
         for src in inputs.iter().rev() {
             let arg = self.local()?;
             self.mov(arg, *src)?;
@@ -194,6 +221,7 @@ impl Compiler<'_> {
                 construct,
             }),
             Callee::Function(index) => Callee::Function(index),
+            Callee::Parameter(reg) => Callee::Parameter(reg),
         };
         self.calls.insert(site.offset(), (target, callee));
         Ok(dst)

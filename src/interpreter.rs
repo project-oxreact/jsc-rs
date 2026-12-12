@@ -94,6 +94,12 @@ pub struct Frame<'a, T = Word> {
 }
 
 enum Exit {
+    NewCallback {
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        index: usize,
+    },
     Return(RuntimeValue),
     Scope {
         offset: usize,
@@ -195,6 +201,10 @@ impl Frame<'_> {
                     "op_get_from_scope"
                 },
             }),
+            Exit::NewCallback { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_new_func_exp",
+            }),
             Exit::Call { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_call",
@@ -281,6 +291,14 @@ where
                     return Err(Error::Thrown {
                         offset: inst.offset(),
                         value: read(0)?,
+                    });
+                }
+                "new_func_exp" => {
+                    return Ok(Exit::NewCallback {
+                        offset: inst.offset(),
+                        resume: pc,
+                        dst: reg(0)?,
+                        index: inst.operands().nth(2).ok_or(unsupported)?.raw as usize,
                     });
                 }
                 "ret" => return read(0).map(Exit::Return),

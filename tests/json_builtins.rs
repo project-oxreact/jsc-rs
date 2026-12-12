@@ -425,20 +425,13 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     ("json-surrogate-pair.js", None),
     ("json-stringify-no-arguments.js", None),
     ("json-stringify-integer.js", None),
-    // Arrow functions are function values.
-    (
-        "json-parse-recursive-error-check-in-debug.js",
-        Some("Unsupported call target"),
-    ),
-    ("json-parse-syntax.js", Some("Unsupported call target")),
+    ("json-parse-recursive-error-check-in-debug.js", None),
+    ("json-parse-syntax.js", None),
     (
         "json-stringify-stack-overflow.js",
-        Some("Unsupported call target"),
+        Some("Unsupported object property"),
     ),
-    (
-        "self-reference-json-stringify-overflow.js",
-        Some("Unsupported call target"),
-    ),
+    ("self-reference-json-stringify-overflow.js", None),
     // Proxy, `new String`, function values.
     (
         "json-stringify-gap-calculation-should-be-after-replacer-check.js",
