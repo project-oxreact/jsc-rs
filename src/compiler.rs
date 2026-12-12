@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Adapted call emission from WebKit Source/JavaScriptCore/bytecompiler/
+// BytecodeGenerator.cpp. See compiler/WEBKIT-LICENSES for the original terms.
 //! Compile scalar scripts to the pinned JSC instruction format.
 //!
 //! Each expression evaluates into a constant or a fresh local. In particular,
 //! a load of a mutable binding must survive side effects in the right operand.
-//! The resulting block is for the Rust interpreter, without native VM metadata.
+//! Each top-level function declaration compiles to a separate code block.
+//! Names resolve statically at direct calls, including mutual recursion.
+//! Function objects, nested declarations, captured script variables, mutable
+//! function bindings, this and arguments are outside the scalar model.
+//! Blocks target the Rust interpreter, without native VM metadata.
 
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
     Value::{self, Register, Unsigned},
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
-use crate::interpreter::{self, Frame};
+use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT};
 use crate::parser::{
     self, AssignOp, BinaryOp, DeclKind, Declaration, ExprId, ExprKind, ForInit, Program, StmtId,
     StmtKind, UnaryOp, UpdateOp,
@@ -42,39 +48,29 @@ impl From<EmitError> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 pub struct Script {
-    code: Bytecode,
-    constants: Vec<Word>,
-    locals: usize,
-    calls: HashMap<usize, (i32, Builtin)>,
+    main: Block<Builtin>,
+    functions: Vec<Block<Builtin>>,
 }
 
 impl Script {
+    /// The script entry stream. Each declared function has its own stream.
     pub fn bytecode(&self) -> &Bytecode {
-        &self.code
+        &self.main.code
     }
     pub fn execute(&self, budget: usize) -> std::result::Result<Word, interpreter::Error> {
         self.execute_with_output(budget, |_| {})
     }
 
     /// Run with a host print callback. Each invocation receives the evaluated arguments.
+    /// The budget counts bytecode instructions across all activations. Execution
+    /// allows 256 nested calls and at most 2^20 live frame registers in total.
     pub fn execute_with_output(
         &self,
         budget: usize,
         mut print: impl FnMut(&[Word]),
     ) -> std::result::Result<Word, interpreter::Error> {
-        let mut locals = vec![Word::EMPTY; self.locals];
-        Frame {
-            locals: &mut locals,
-            arguments: &[],
-            constants: &self.constants,
-            jumps: &self.code.out_of_line,
-        }
-        .execute_with_calls(&self.code.bytes, budget, |pc, reg, args| {
-            let &(callee, builtin) = self.calls.get(&pc)?;
-            if reg != callee {
-                return None;
-            }
-            Some(builtin.apply(args, &mut print))
+        interpreter::execute_script(&self.main, &self.functions, budget, |builtin, args| {
+            builtin.apply(args, &mut print)
         })
     }
 }
@@ -127,12 +123,23 @@ impl Builtin {
     }
 }
 
-struct Compiler {
+#[derive(Clone, Copy)]
+enum Binding {
+    Local { reg: i32, mutable: bool },
+    Pending,
+    Function(usize),
+    Captured,
+}
+
+type Scope = HashMap<String, Binding>;
+
+struct Compiler<'a> {
+    globals: Option<&'a Scope>,
     out: Emitter,
     constants: Vec<Word>,
     locals: i32,
-    calls: HashMap<usize, (i32, Builtin)>,
-    scopes: Vec<HashMap<String, (i32, bool)>>,
+    calls: HashMap<usize, (i32, Callee<Builtin>)>,
+    scopes: Vec<Scope>,
     loops: Vec<(Label, Label)>,
     completion: i32,
 }
@@ -147,29 +154,180 @@ fn opcode(name: &str) -> u8 {
 
 pub fn compile(source: &[u16]) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
-    let mut c = Compiler {
-        out: Emitter::new(),
-        constants: vec![],
-        locals: 1,
-        calls: HashMap::new(),
-        scopes: vec![HashMap::new()],
-        loops: vec![],
-        completion: -1,
-    };
-    c.emit("op_enter", &[])?;
+    let mut script = Compiler::new(None);
+    let mut declarations = Vec::new();
+    // Resolve all declarations before emitting any calls. A function handle
+    // is meaningful only in the per-block call table, never as a scalar.
     for &stmt in &tree.body {
-        c.statement(&tree, stmt, 0)?
+        if let StmtKind::Function(id) = tree.stmt(stmt).kind {
+            let function = tree.function(id);
+            let name = function.name.as_ref().expect("declaration has a name");
+            if matches!(
+                name.as_str(),
+                "undefined" | "NaN" | "Infinity" | "arguments"
+            ) || script.scopes[0]
+                .insert(name.clone(), Binding::Function(declarations.len()))
+                .is_some()
+            {
+                return Err(Error::Binding {
+                    offset: function.span.start.offset,
+                    name: name.clone(),
+                });
+            }
+            declarations.push(function);
+        }
     }
-    c.emit("op_ret", &[Register(c.completion)])?;
+    script.body(&tree, &tree.body, &[])?;
+    let mut functions = Vec::with_capacity(declarations.len());
+    for function in declarations {
+        let mut compiler = Compiler::new(Some(&script.scopes[0]));
+        compiler.body(&tree, &function.body, &function.params)?;
+        functions.push(compiler.finish(function.params.len())?);
+    }
     Ok(Script {
-        code: c.out.finish()?,
-        constants: c.constants,
-        locals: c.locals as usize,
-        calls: c.calls,
+        main: script.finish(0)?,
+        functions,
     })
 }
 
-impl Compiler {
+impl<'a> Compiler<'a> {
+    fn new(globals: Option<&'a Scope>) -> Self {
+        Self {
+            globals,
+            out: Emitter::new(),
+            constants: vec![],
+            locals: 1,
+            calls: HashMap::new(),
+            scopes: vec![Scope::new()],
+            loops: vec![],
+            completion: -1,
+        }
+    }
+
+    fn finish(self, parameters: usize) -> Result<Block<Builtin>> {
+        Ok(Block {
+            code: self.out.finish()?,
+            constants: self.constants,
+            locals: self.locals as usize,
+            parameters,
+            calls: self.calls,
+        })
+    }
+
+    fn body(&mut self, p: &Program, body: &[StmtId], params: &[String]) -> Result<()> {
+        self.emit("op_enter", &[])?;
+        for (index, name) in params.iter().enumerate() {
+            let argument = i32::try_from(FIRST_ARGUMENT + index).map_err(|_| Error::Limit)?;
+            if argument >= FIRST_CONSTANT_REGISTER {
+                return Err(Error::Limit);
+            }
+            // Formal bindings are writable. For duplicate sloppy formals,
+            // the last slot wins even when the caller supplied fewer values.
+            let reg = self.snapshot(argument)?;
+            self.scopes[0].insert(name.clone(), Binding::Local { reg, mutable: true });
+        }
+        self.hoist_vars(p, body)?;
+        self.reserve_lexicals(p, body);
+        // A function has no statement completion value. Its string directives
+        // have already been handled by the parser and need no runtime value.
+        let mut prologue = self.globals.is_some();
+        for &stmt in body {
+            if prologue
+                && let StmtKind::Expression(id) = p.stmt(stmt).kind
+                && matches!(p.expr(id).kind, ExprKind::String(_))
+            {
+                continue;
+            }
+            prologue = false;
+            self.statement(p, stmt, 0)?;
+        }
+        let result = if self.globals.is_some() {
+            self.constant(Word::UNDEFINED)?
+        } else {
+            self.completion
+        };
+        self.emit("op_ret", &[Register(result)])
+    }
+
+    fn hoist_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+        let mut pending = body.to_vec();
+        while let Some(id) = pending.pop() {
+            let decl = match &p.stmt(id).kind {
+                StmtKind::Declaration(decl) => decl,
+                StmtKind::Block(items) => {
+                    pending.extend(items);
+                    continue;
+                }
+                StmtKind::If {
+                    consequent,
+                    alternate,
+                    ..
+                } => {
+                    pending.push(*consequent);
+                    pending.extend(alternate);
+                    continue;
+                }
+                StmtKind::While { body, .. } => {
+                    pending.push(*body);
+                    continue;
+                }
+                StmtKind::For { init, body, .. } => {
+                    pending.push(*body);
+                    let Some(ForInit::Declaration(decl)) = init else {
+                        continue;
+                    };
+                    decl
+                }
+                _ => continue,
+            };
+            if decl.kind != DeclKind::Var {
+                continue;
+            }
+            for b in &decl.bindings {
+                if matches!(self.scopes[0].get(&b.name), Some(Binding::Local { .. })) {
+                    continue;
+                }
+                if self.scopes[0].contains_key(&b.name)
+                    || (self.globals.is_some() && b.name == "arguments")
+                    || (self.globals.is_none()
+                        && matches!(
+                            b.name.as_str(),
+                            "print" | "Math" | "undefined" | "NaN" | "Infinity"
+                        ))
+                {
+                    return Err(Error::Binding {
+                        offset: b.span.start.offset,
+                        name: b.name.clone(),
+                    });
+                }
+                let reg = self.local()?;
+                self.scopes[0].insert(b.name.clone(), Binding::Local { reg, mutable: true });
+            }
+        }
+        Ok(())
+    }
+
+    // A local lexical shadows outer functions and builtins throughout its
+    // scope. Reject reads during initialization instead of calling through it.
+    fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) {
+        for &id in body {
+            if let StmtKind::Declaration(decl) = &p.stmt(id).kind {
+                self.reserve(decl);
+            }
+        }
+    }
+
+    fn reserve(&mut self, decl: &Declaration) {
+        if decl.kind != DeclKind::Var {
+            for b in &decl.bindings {
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .insert(b.name.clone(), Binding::Pending);
+            }
+        }
+    }
+
     fn local(&mut self) -> Result<i32> {
         self.locals = self.locals.checked_add(1).ok_or(Error::Limit)?;
         Ok(-self.locals)
@@ -198,8 +356,14 @@ impl Compiler {
         Ok(dst)
     }
 
-    fn binding(&self, name: &str) -> Option<(i32, bool)> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+    fn binding(&self, name: &str) -> Option<Binding> {
+        if let Some(binding) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+            return Some(*binding);
+        }
+        self.globals?.get(name).map(|binding| match binding {
+            Binding::Function(index) => Binding::Function(*index),
+            _ => Binding::Captured,
+        })
     }
 
     fn target(&self, p: &Program, id: ExprId) -> Result<i32> {
@@ -212,7 +376,7 @@ impl Compiler {
             });
         };
         match self.binding(name) {
-            Some((reg, true)) => Ok(reg),
+            Some(Binding::Local { reg, mutable: true }) => Ok(reg),
             _ => Err(Error::Binding {
                 offset,
                 name: name.clone(),
@@ -281,8 +445,27 @@ impl Compiler {
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
             ExprKind::Identifier(name) => {
-                if let Some((reg, _)) = self.binding(name) {
-                    return self.snapshot(reg);
+                match self.binding(name) {
+                    Some(Binding::Local { reg, .. }) => return self.snapshot(reg),
+                    Some(Binding::Captured) => {
+                        return Err(Error::Unsupported {
+                            offset,
+                            feature: "captured variable",
+                        });
+                    }
+                    Some(Binding::Function(_)) => {
+                        return Err(Error::Unsupported {
+                            offset,
+                            feature: "function value",
+                        });
+                    }
+                    Some(Binding::Pending) => {
+                        return Err(Error::Binding {
+                            offset,
+                            name: name.clone(),
+                        });
+                    }
+                    None => {}
                 }
                 match name.as_str() {
                     "undefined" => self.constant(Word::UNDEFINED),
@@ -390,17 +573,17 @@ impl Compiler {
                     offset,
                     feature: "call target",
                 };
-                let builtin = match &p.expr(*callee).kind {
-                    ExprKind::Identifier(name)
-                        if name == "print" && self.binding(name).is_none() =>
-                    {
-                        Builtin::Print
-                    }
+                let callee = match &p.expr(*callee).kind {
+                    ExprKind::Identifier(name) => match self.binding(name) {
+                        Some(Binding::Function(index)) => Callee::Function(index),
+                        None if name == "print" => Callee::Host(Builtin::Print),
+                        _ => return Err(unsupported()),
+                    },
                     ExprKind::Member {
                         object,
                         property: parser::Property::Named(key),
                     } if matches!(&p.expr(*object).kind,ExprKind::Identifier(name) if name=="Math" && self.binding(name).is_none()) => {
-                        match key.as_str() {
+                        Callee::Host(match key.as_str() {
                             "abs" => Builtin::Abs,
                             "round" => Builtin::Round,
                             "floor" => Builtin::Floor,
@@ -413,7 +596,7 @@ impl Compiler {
                             "imul" => Builtin::Imul,
                             "clz32" => Builtin::Clz32,
                             _ => return Err(unsupported()),
-                        }
+                        })
                     }
                     _ => return Err(unsupported()),
                 };
@@ -436,11 +619,11 @@ impl Compiler {
                         Register(dst),
                         Register(target),
                         Unsigned(argc),
-                        Unsigned(this.unsigned_abs() + 5),
+                        Unsigned(this.unsigned_abs() + FIRST_ARGUMENT as u32 - 1),
                         Unsigned(0),
                     ],
                 )?;
-                self.calls.insert(site.offset(), (target, builtin));
+                self.calls.insert(site.offset(), (target, callee));
                 Ok(dst)
             }
             ExprKind::Update {
@@ -461,6 +644,10 @@ impl Compiler {
                 )?;
                 if *prefix { self.snapshot(dst) } else { Ok(old) }
             }
+            ExprKind::Function(_) => Err(Error::Unsupported {
+                offset,
+                feature: "function expression",
+            }),
             _ => Err(Error::Unsupported {
                 offset,
                 feature: "non-scalar expression",
@@ -471,10 +658,21 @@ impl Compiler {
     fn declaration(&mut self, p: &Program, decl: &Declaration, depth: u16) -> Result<()> {
         for b in &decl.bindings {
             let offset = b.span.start.offset;
-            // Do not silently resolve a shadowed name against an outer
-            // scope until the compiler emits temporal dead zone checks.
-            if self.binding(&b.name).is_some()
-                || matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
+            if decl.kind == DeclKind::Var {
+                // op_enter already initialized hoisted vars. A bare var
+                // declaration must not erase a parameter or an earlier write.
+                if let Some(init) = b.init {
+                    let Binding::Local { reg, .. } = self.scopes[0][&b.name] else {
+                        unreachable!()
+                    };
+                    let value = self.expr(p, init, depth)?;
+                    self.mov(reg, value)?;
+                }
+                continue;
+            }
+            if self.globals.is_none()
+                && self.scopes.len() == 1
+                && matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
             {
                 return Err(Error::Binding {
                     offset,
@@ -485,13 +683,14 @@ impl Compiler {
                 Some(e) => self.expr(p, e, depth)?,
                 None => self.constant(Word::UNDEFINED)?,
             };
-            let dst = self.snapshot(val)?;
-            let scope = if decl.kind == DeclKind::Var {
-                0
-            } else {
-                self.scopes.len() - 1
-            };
-            self.scopes[scope].insert(b.name.clone(), (dst, decl.kind != DeclKind::Const));
+            let reg = self.snapshot(val)?;
+            self.scopes.last_mut().unwrap().insert(
+                b.name.clone(),
+                Binding::Local {
+                    reg,
+                    mutable: decl.kind != DeclKind::Const,
+                },
+            );
         }
         Ok(())
     }
@@ -505,13 +704,25 @@ impl Compiler {
         let offset = stmt.span.start.offset;
         match &stmt.kind {
             StmtKind::Empty => {}
+            StmtKind::Throw(_)
+            | StmtKind::Try { .. }
+            | StmtKind::DoWhile { .. }
+            | StmtKind::Debugger => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "statement",
+                });
+            }
             StmtKind::Expression(e) => {
                 let value = self.expr(p, *e, next)?;
-                self.mov(self.completion, value)?;
+                if self.globals.is_none() {
+                    self.mov(self.completion, value)?;
+                }
             }
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
             StmtKind::Block(body) => {
                 self.scopes.push(HashMap::new());
+                self.reserve_lexicals(p, body);
                 for &s in body {
                     self.statement(p, s, next)?
                 }
@@ -525,8 +736,10 @@ impl Compiler {
                 let no = self.out.new_label();
                 let end = self.out.new_label();
                 let check = self.expr(p, *test, next)?;
-                let undefined = self.constant(Word::UNDEFINED)?;
-                self.mov(self.completion, undefined)?;
+                if self.globals.is_none() {
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    self.mov(self.completion, undefined)?;
+                }
                 self.out
                     .branch(opcode("op_jfalse"), &[Register(check)], no)?;
                 self.statement(p, *consequent, next)?;
@@ -563,15 +776,20 @@ impl Compiler {
                             Some(ForInit::Expression(e)) => {
                                 self.expr(p, *e, next)?;
                             }
-                            Some(ForInit::Declaration(d)) => self.declaration(p, d, next)?,
+                            Some(ForInit::Declaration(d)) => {
+                                self.reserve(d);
+                                self.declaration(p, d, next)?;
+                            }
                             None => {}
                         }
                         (*test, *update)
                     }
                     _ => unreachable!(),
                 };
-                let undefined = self.constant(Word::UNDEFINED)?;
-                self.mov(self.completion, undefined)?;
+                if self.globals.is_none() {
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    self.mov(self.completion, undefined)?;
+                }
                 let start = self.out.new_label();
                 let step = self.out.new_label();
                 let stop = self.out.new_label();
@@ -592,16 +810,27 @@ impl Compiler {
                 self.out.bind(stop)?;
                 self.scopes.pop();
             }
-            _ => {
+            StmtKind::Return(value) => {
+                let reg = match value {
+                    Some(e) => self.expr(p, *e, next)?,
+                    None => self.constant(Word::UNDEFINED)?,
+                };
+                self.emit("op_ret", &[Register(reg)])?;
+            }
+            StmtKind::Function(_) if self.globals.is_none() => {}
+            StmtKind::Function(_) => {
                 return Err(Error::Unsupported {
                     offset,
-                    feature: "function statement",
+                    feature: "nested function declaration",
                 });
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod functions;
 
 #[cfg(test)]
 mod tests {

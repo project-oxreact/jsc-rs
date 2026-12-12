@@ -25,8 +25,11 @@
  */
 //! Scalar instruction execution for the pinned JavaScriptCore bytecode format.
 //! Arithmetic follows runtime/CommonSlowPaths.cpp. No cells, profiling,
-//! exception handlers or object coercions cross this boundary. Host calls
-//! use a separate binding table supplied by the compiler.
+//! exception handlers or object coercions cross this boundary. Calls suspend
+//! the current frame and resume it after the result reaches its destination.
+
+mod stack;
+pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, execute_script};
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
 use crate::numeric::{to_int32, to_uint32};
@@ -39,6 +42,7 @@ pub enum Error {
     InvalidValue(u64),
     Unsupported { offset: usize, opcode: &'static str },
     BudgetExceeded(usize),
+    StackOverflow,
     MissingReturn,
 }
 
@@ -56,6 +60,17 @@ pub struct Frame<'a> {
     pub arguments: &'a [Word],
     pub constants: &'a [Word],
     pub jumps: &'a std::collections::BTreeMap<usize, i32>,
+}
+
+enum Exit {
+    Return(Word),
+    Call {
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        callee: i32,
+        args: Vec<Word>,
+    },
 }
 
 pub(crate) fn number(value: Word) -> f64 {
@@ -158,21 +173,23 @@ impl Frame<'_> {
 
     /// Execute a single scalar function. Validate all branch destinations
     /// before mutating the frame. An execution error can leave partial writes.
-    pub fn execute(&mut self, stream: &[u8], budget: usize) -> Result<Word, Error> {
-        self.execute_with_calls(stream, budget, |_, _, _| None)
+    pub fn execute(&mut self, stream: &[u8], mut budget: usize) -> Result<Word, Error> {
+        bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
+        match self.resume(stream, 0, &mut budget)? {
+            Exit::Return(value) => Ok(value),
+            Exit::Call { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_call",
+            }),
+        }
     }
 
-    pub(crate) fn execute_with_calls(
-        &mut self,
-        stream: &[u8],
-        budget: usize,
-        mut call: impl FnMut(usize, i32, &[Word]) -> Option<Word>,
-    ) -> Result<Word, Error> {
+    // Compiler-owned streams were validated once by Emitter::finish.
+    fn resume(&mut self, stream: &[u8], mut pc: usize, budget: &mut usize) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
-        bytecode::validate_branches(stream, lookup)?;
-        let mut pc = 0;
-        for _ in 0..budget {
+        while *budget != 0 {
+            *budget -= 1;
             if pc == stream.len() {
                 return Err(Error::MissingReturn);
             }
@@ -189,7 +206,7 @@ impl Frame<'_> {
             let read = |i| self.read(reg(i)?);
             pc = inst.next_offset();
             match op {
-                "ret" => return read(0),
+                "ret" => return read(0).map(Exit::Return),
                 "call" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;
@@ -197,7 +214,9 @@ impl Frame<'_> {
                     let offset = inst.operands().nth(3).unwrap().raw as usize;
                     // CallFrame::headerSizeInRegisters is five on JSVALUE64.
                     // The first slot is this. Arguments grow toward register 0.
-                    let end = offset.checked_sub(6).ok_or_else(|| unsupported.clone())?;
+                    let end = offset
+                        .checked_sub(FIRST_ARGUMENT)
+                        .ok_or_else(|| unsupported.clone())?;
                     if count == 0 || end >= self.locals.len() || count - 1 > end {
                         return Err(unsupported);
                     }
@@ -205,8 +224,13 @@ impl Frame<'_> {
                     for slot in (end - (count - 1)..end).rev() {
                         args.push(self.read(!(slot as i32))?);
                     }
-                    let value = call(inst.offset(), callee, &args).ok_or(unsupported)?;
-                    self.write(dst, value)?;
+                    return Ok(Exit::Call {
+                        offset: inst.offset(),
+                        resume: pc,
+                        dst,
+                        callee,
+                        args,
+                    });
                 }
                 "nop" => {}
                 "enter" => self.locals.fill(Word::UNDEFINED),

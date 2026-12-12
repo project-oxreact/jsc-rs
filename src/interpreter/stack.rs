@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
+// Original Rust code is BSD-3-Clause. Frame layout and call/return behavior
+// adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
+// llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
+
+use super::{Error, Exit, Frame, Word};
+use crate::emitter::Bytecode;
+use std::collections::HashMap;
+
+// In JSVALUE64 five header registers precede 'this'. Keep the layout for
+// argument addressing, but store control state separately from scalar words.
+pub(crate) const FIRST_ARGUMENT: usize = 6;
+const MAX_CALLS: usize = 256;
+const MAX_STACK_WORDS: usize = 1 << 20;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Callee<B> {
+    Host(B),
+    Function(usize),
+}
+
+/// Immutable after emission. Each block owns its call sites and constants.
+pub(crate) struct Block<B> {
+    pub code: Bytecode,
+    pub constants: Vec<Word>,
+    pub locals: usize,
+    pub parameters: usize,
+    pub calls: HashMap<usize, (i32, Callee<B>)>,
+}
+
+struct Activation<'a, B> {
+    block: &'a Block<B>,
+    registers: Vec<Word>,
+    pc: usize,
+    // When suspended, this is the destination in this frame for op_ret.
+    dst: i32,
+}
+
+impl<'a, B> Activation<'a, B> {
+    fn new(block: &'a Block<B>, args: &[Word], available: usize) -> Result<Self, Error> {
+        let size = block
+            .locals
+            .checked_add(FIRST_ARGUMENT)
+            .and_then(|n| n.checked_add(block.parameters))
+            .filter(|&n| n <= available)
+            .ok_or(Error::StackOverflow)?;
+        let mut registers = vec![Word::UNDEFINED; size];
+        let formals = &mut registers[block.locals + FIRST_ARGUMENT..];
+        // All actuals were evaluated. Without an arguments object, surplus
+        // arguments are unobservable here. Missing parameters stay undefined.
+        let count = args.len().min(formals.len());
+        formals[..count].copy_from_slice(&args[..count]);
+        Ok(Self {
+            block,
+            registers,
+            pc: 0,
+            dst: 0,
+        })
+    }
+
+    fn frame(&mut self) -> Frame<'_> {
+        let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
+        Frame {
+            locals,
+            arguments,
+            constants: &self.block.constants,
+            jumps: &self.block.code.out_of_line,
+        }
+    }
+}
+
+// JavaScript recursion never recurses through Rust. Bound both the number
+// of calls and their aggregate register storage, including the script.
+pub(crate) fn execute_script<B: Copy>(
+    main: &Block<B>,
+    functions: &[Block<B>],
+    mut budget: usize,
+    mut host: impl FnMut(B, &[Word]) -> Word,
+) -> Result<Word, Error> {
+    let entry = Activation::new(main, &[], MAX_STACK_WORDS)?;
+    let mut available = MAX_STACK_WORDS - entry.registers.len();
+    let mut stack = vec![entry];
+    loop {
+        let active = stack.last_mut().expect("script frame");
+        let block = active.block;
+        let pc = active.pc;
+        match active.frame().resume(&block.code.bytes, pc, &mut budget)? {
+            Exit::Return(value) => {
+                available += active.registers.len();
+                stack.pop();
+                let Some(caller) = stack.last_mut() else {
+                    return Ok(value);
+                };
+                let dst = caller.dst;
+                caller.frame().write(dst, value)?;
+            }
+            Exit::Call {
+                offset,
+                resume,
+                dst,
+                callee,
+                args,
+            } => {
+                let unsupported = Error::Unsupported {
+                    offset,
+                    opcode: "op_call",
+                };
+                let Some(&(reg, target)) = block.calls.get(&offset) else {
+                    return Err(unsupported);
+                };
+                if reg != callee {
+                    return Err(unsupported);
+                }
+                active.pc = resume;
+                match target {
+                    Callee::Host(builtin) => active.frame().write(dst, host(builtin, &args))?,
+                    Callee::Function(index) => {
+                        active.dst = dst;
+                        if stack.len() > MAX_CALLS {
+                            return Err(Error::StackOverflow);
+                        }
+                        let block = functions.get(index).ok_or(unsupported)?;
+                        let child = Activation::new(block, &args, available)?;
+                        available -= child.registers.len();
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+    }
+}
