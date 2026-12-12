@@ -43,9 +43,9 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-//! Bounded `Array.from` for strings, arrays and plain array-like objects.
-//! The compiler emits the mapping loop. Species constructors and custom iterators
-//! are outside this path.
+//! Bounded `Array.from` for strings, collections, iterators, arrays, numeric
+//! typed arrays and plain array-like objects. The compiler emits the mapping
+//! loop. Species constructors and custom iterators are outside this path.
 
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
@@ -60,10 +60,12 @@ impl Realm {
     /// `Array.from(items)`, without a map function.
     ///
     /// Strings yield one element per Unicode code point, preserving surrogate
-    /// pairs. Arrays and other array-like objects are read with their own
-    /// `length` and indexed `Get`, so holes and inherited values behave like
-    /// the intrinsic array iteration path. The returned array is ordinary and
-    /// fresh; species constructors are not consulted.
+    /// pairs. `Map` and `Set`, their iterators, array iterators and numeric
+    /// typed arrays are drained through the intrinsic iterators. Arrays and
+    /// other array-like objects are read with their own `length` and indexed
+    /// `Get`, so holes and inherited values behave like the intrinsic array
+    /// iteration path. The returned array is ordinary and fresh; species
+    /// constructors are not consulted.
     pub(crate) fn array_from(self: &Rc<Self>, args: &[R], site: Site<'_>) -> Result<R, Error> {
         if !is_undefined(argument(args, 1)) {
             return Err(unsupported(site));

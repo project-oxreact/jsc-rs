@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `Map`, `Set` and `Array` iterators: `keys`, `values`, `entries` and the
-//! iterator's `next`, plus what `for-of`, array destructuring, `Array.from` and
-//! the `Map` and `Set` constructors do with a collection or an iterator.
+//! `Map`, `Set`, `Array` and numeric typed-array iterators: `keys`, `values`,
+//! `entries` and the iterator's `next`, plus what `for-of`, array destructuring,
+//! `Array.from` and the `Map` and `Set` constructors do with a collection, an
+//! array, a typed array or an iterator.
 //!
 //! An iterator is a cell of its own (see `objects/collection.rs`): a live
-//! cursor over the collection's table or the array's changing length and
-//! indexed properties, and a traced reference to its target. It behaves as the
-//! native iterators do:
+//! cursor over the collection's table or the array or typed array's changing
+//! length and indexed elements, and a traced reference to its target. It
+//! behaves as the native iterators do:
 //!
 //! - entries added to a collection after the iterator was made, or after it
-//!   started, are seen; array length growth and element changes are seen;
+//!   started, are seen; array and typed-array length growth and element
+//!   changes are seen;
 //! - deleted entries or array elements that have not been reached are skipped
 //!   or read as `undefined` according to the target's semantics;
 //! - a key deleted and added again is visited again, at the end;
 //! - after `clear`, the entries added since are visited;
 //! - once it reports `done` it stays done and no longer holds the target.
 //!
-//! A `Map` is iterated as `[key, value]` pairs, a `Set` as its values, and an
-//! array as its indexes, values or `[index, value]` pairs, as their intrinsic
-//! iterators do. Iterating a collection, an array iterator, or an iterator,
-//! goes through the same intrinsic `op_iterator_open` and `op_iterator_next`
-//! path as arrays, so nothing here looks up a method or runs user code.
+//! A `Map` is iterated as `[key, value]` pairs, a `Set` as its values, an array
+//! as its indexes, values or `[index, value]` pairs, and a typed array as its
+//! view-relative indexes, values or pairs, as their intrinsic iterators do. A
+//! typed array whose buffer has detached or shrunk below the view reports the
+//! native `TypeError` on `next`, and a fixed-length view can resume after the
+//! buffer grows back. Iterating a collection, an array iterator, or an
+//! iterator, goes through the same intrinsic `op_iterator_open` and
+//! `op_iterator_next` path as arrays, so nothing here looks up a method or runs
+//! user code.
 //!
 //! # Limits
 //!
@@ -276,8 +282,8 @@ impl Realm {
     }
 
     /// The iterator `for-of` and destructuring use: a new one over a `Map`
-    /// (entries) or `Set` (values), an array iterator itself, an iterator
-    /// itself, and `None` for anything else.
+    /// (entries), a `Set` (values) or a typed array (values), an array
+    /// iterator itself, an iterator itself, and `None` for anything else.
     pub(super) fn open_collection_iteration(
         self: &Rc<Self>,
         source: &R,
@@ -302,9 +308,9 @@ impl Realm {
         }
     }
 
-    /// Every item of a collection, collection iterator or array iterator, for
-    /// `Array.from`. `None` when the object is none of those. Fails past
-    /// [`MAX_DRAIN_ITEMS`].
+    /// Every item of a collection, collection iterator, array iterator or
+    /// typed array, for `Array.from`. `None` when the object is none of those.
+    /// Fails past [`MAX_DRAIN_ITEMS`].
     pub(super) fn drain_collection(
         self: &Rc<Self>,
         source: &ObjectRef,

@@ -112,8 +112,9 @@ impl Realm {
         )?))
     }
 
-    /// The state register of a loop over `source`: a collection iterator or an
-    /// array iterator (or the iterator itself), otherwise the source.
+    /// The state register of a loop over `source`: a collection iterator, an
+    /// array iterator or a typed-array iterator (or the iterator itself),
+    /// otherwise the source.
     pub(in crate::interpreter) fn open_iteration(
         self: &Rc<Self>,
         source: &R,

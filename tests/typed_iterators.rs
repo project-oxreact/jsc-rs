@@ -91,6 +91,13 @@ for (let x of mutated) {
         mutated[1] = 9;
 }
 show('mutateLoop', mutatedOutput);
+show('set', Array.from(new Set(new Uint8Array([3, 1, 3]))));
+try {
+    new Map(new Uint8Array([1, 2]));
+    print('map:no-throw');
+} catch (e) {
+    print('map:' + e.name);
+}
 print('protoSame:' + (Object.getPrototypeOf(new Uint8Array(1).values()) ===
       Object.getPrototypeOf([].values())));
 print('display:' + String(new Uint8Array(1).values()));
@@ -124,6 +131,8 @@ const EXPECTED: &[&str] = &[
     "float32:len=2[1.5,-2.25,]",
     "float64:len=2[1.5,-2.25,]",
     "mutateLoop:len=3[1,9,3,]",
+    "set:len=2[3,1,]",
+    "map:TypeError",
     "protoSame:true",
     "display:[object Array Iterator]",
 ];
@@ -213,6 +222,7 @@ caught('valuesNext', function () { return view.values().next().done; });
 caught('forof', function () { let r = 0; for (let x of view) r += x; return r; });
 caught('from', function () { return Array.from(view).length; });
 caught('fromCb', function () { return Array.from(view, function (x) { return x; }).length; });
+caught('setOob', function () { return new Set(view).size; });
 var buffer2 = new ArrayBuffer(8, {maxByteLength: 16});
 var view2 = new Uint8Array(buffer2, 0, 8);
 view2[0] = 1;
@@ -232,6 +242,7 @@ const EXPECTED_OOB_CREATE: &[&str] = &[
     "forof:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
     "from:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
     "fromCb:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "setOob:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
     "inb:1",
     "afterOobNext:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
     "fromIterOob:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
