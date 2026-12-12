@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Rust implementations of JavaScriptCore engine components.
+pub mod api_string;
 pub mod bigint;
 pub mod buffers;
 pub mod bytecode;
