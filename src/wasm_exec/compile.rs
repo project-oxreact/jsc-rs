@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Translation of validated function bodies into the executor's instruction
+//! list.
+//!
+//! The executor does not walk the binary encoding. Each body is translated
+//! once, at instantiation, into a flat list of [`Op`]s in which
+//!
+//! * every branch carries its absolute target, the number of values it keeps
+//!   and the operand height it unwinds to, so a branch is a copy and a jump;
+//! * `block`, `loop`, `end` and `nop` have disappeared;
+//! * immediates are decoded.
+//!
+//! The translation needs the operand height at every point, which it tracks
+//! from each instruction's stack effect. Like the validator, it does not look
+//! inside unreachable code: after an unconditional branch it only decodes
+//! immediates until the block that contains it ends.
+//!
+//! Everything here assumes the body passed [`crate::wasm_validate`]. A body
+//! that contradicts that fails with [`InstantiateError::Inconsistent`] rather
+//! than panicking.
+
+use crate::wasm::Reader;
+use crate::wasm_module::{Module, ValueType};
+
+use super::{InstantiateError, numeric};
+
+/// A branch: where to go, how many values to carry, and the operand height
+/// (relative to the function's operand base) to unwind to first.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Branch {
+    pub target: u32,
+    pub keep: u32,
+    pub height: u32,
+}
+
+/// One executor instruction.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Op {
+    Unreachable,
+    /// Unconditional jump with no stack effect (the end of a `then` arm).
+    Jump(u32),
+    /// Pops the condition of an `if` and jumps when it is zero.
+    IfFalse(u32),
+    Br(Branch),
+    BrIf(Branch),
+    /// `count` targets and a default, at `targets[start..=start + count]`.
+    BrTable {
+        start: u32,
+        count: u32,
+    },
+    /// The end of the function: moves its results to the frame base.
+    Return,
+    Call(u32),
+    /// `ty` is the canonical id of the expected type.
+    CallIndirect {
+        ty: u32,
+        table: u32,
+    },
+    Drop,
+    Select,
+    LocalGet(u32),
+    LocalSet(u32),
+    LocalTee(u32),
+    GlobalGet(u32),
+    GlobalSet(u32),
+    Load {
+        op: u8,
+        offset: u32,
+    },
+    Store {
+        op: u8,
+        offset: u32,
+    },
+    MemorySize,
+    MemoryGrow,
+    MemoryInit(u32),
+    DataDrop(u32),
+    MemoryCopy,
+    MemoryFill,
+    Const(u64),
+    Numeric(u8),
+    TruncSat(u8),
+}
+
+/// A translated function.
+#[derive(Debug)]
+pub(super) struct Func {
+    /// Canonical id of its type: equal for structurally equal types.
+    pub type_id: u32,
+    pub params: u32,
+    pub results: u32,
+    /// Declared locals, not counting the parameters.
+    pub locals: u32,
+    /// The most operand slots its code ever holds.
+    pub max_height: u32,
+    pub code: Vec<Op>,
+    pub targets: Vec<Branch>,
+}
+
+/// What translation needs to know about the module.
+pub(super) struct Env<'a> {
+    pub module: &'a Module<'a>,
+    /// Canonical type id of every type index.
+    pub canonical: &'a [u32],
+    /// Whether the type at each index mentions no reference types.
+    pub numeric_only: &'a [bool],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Function,
+    Block,
+    Loop,
+    If,
+}
+
+/// A pending forward branch whose target is not known yet.
+enum Fixup {
+    Op(usize),
+    Target(usize),
+}
+
+struct Control {
+    kind: Kind,
+    /// Operand height below the block's parameters.
+    height: u32,
+    params: u32,
+    results: u32,
+    /// For a loop, the index of its first instruction.
+    start: usize,
+    fixups: Vec<Fixup>,
+    /// The `IfFalse` of an `if` whose `else` has not been seen.
+    if_false: Option<usize>,
+}
+
+fn inconsistent(what: &str) -> InstantiateError {
+    InstantiateError::Inconsistent(what.to_string())
+}
+
+fn unsupported(what: &str) -> InstantiateError {
+    InstantiateError::Unsupported(what.to_string())
+}
+
+type Res<T> = Result<T, InstantiateError>;
+
+struct Compiler<'a> {
+    env: &'a Env<'a>,
+    reader: Reader<'a>,
+    code: Vec<Op>,
+    targets: Vec<Branch>,
+    controls: Vec<Control>,
+    height: u32,
+    max_height: u32,
+    /// Whether the current position can be reached.
+    live: bool,
+    /// While not live, how many blocks opened since then are still open.
+    nested_dead: u32,
+}
+
+/// Translates the function at `index` (among the module's own functions).
+pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
+    let module = env.module;
+    let body = module
+        .function_bodies
+        .get(index)
+        .and_then(|range| bytes.get(range.clone()))
+        .ok_or_else(|| inconsistent("function body outside the module"))?;
+    let type_index = module
+        .function_types
+        .get(module.imported_function_count + index)
+        .map(|&index| index as usize)
+        .ok_or_else(|| inconsistent("function without a type"))?;
+    let ty = module
+        .types
+        .get(type_index)
+        .ok_or_else(|| inconsistent("function type out of range"))?;
+    if !env.numeric_only.get(type_index).copied().unwrap_or(false) {
+        return Err(unsupported(
+            "functions with reference-typed parameters or results",
+        ));
+    }
+    let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("too many parameters"))?;
+    let results = u32::try_from(ty.results.len()).map_err(|_| inconsistent("too many results"))?;
+    let type_id = env
+        .canonical
+        .get(type_index)
+        .copied()
+        .ok_or_else(|| inconsistent("type id out of range"))?;
+
+    let mut reader = Reader::new(body);
+    let locals = read_locals(&mut reader)?;
+    let mut compiler = Compiler {
+        env,
+        reader,
+        code: Vec::new(),
+        targets: Vec::new(),
+        controls: vec![Control {
+            kind: Kind::Function,
+            height: 0,
+            params: 0,
+            results,
+            start: 0,
+            fixups: Vec::new(),
+            if_false: None,
+        }],
+        height: 0,
+        max_height: 0,
+        live: true,
+        nested_dead: 0,
+    };
+    compiler.run()?;
+    Ok(Func {
+        type_id,
+        params,
+        results,
+        locals,
+        max_height: compiler.max_height,
+        code: compiler.code,
+        targets: compiler.targets,
+    })
+}
+
+/// Reads the local declarations and returns the count of declared locals.
+fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
+    let groups = reader
+        .parse_var_uint32()
+        .ok_or_else(|| inconsistent("local declarations"))?;
+    let mut total = 0u32;
+    for _ in 0..groups {
+        let count = reader
+            .parse_var_uint32()
+            .ok_or_else(|| inconsistent("local declarations"))?;
+        let ty = reader
+            .parse_uint8()
+            .ok_or_else(|| inconsistent("local declarations"))?;
+        if !matches!(ty, 0x7c..=0x7f) {
+            return Err(unsupported("reference-typed or vector locals"));
+        }
+        total = total
+            .checked_add(count)
+            .ok_or_else(|| inconsistent("too many locals"))?;
+    }
+    Ok(total)
+}
+
+impl Compiler<'_> {
+    fn run(&mut self) -> Res<()> {
+        while !self.controls.is_empty() {
+            let op = self
+                .reader
+                .parse_uint8()
+                .ok_or_else(|| inconsistent("body ended inside the code"))?;
+            self.instruction(op)?;
+        }
+        Ok(())
+    }
+
+    fn var_u32(&mut self) -> Res<u32> {
+        self.reader
+            .parse_var_uint32()
+            .ok_or_else(|| inconsistent("immediate"))
+    }
+
+    fn here(&self) -> Res<u32> {
+        u32::try_from(self.code.len()).map_err(|_| inconsistent("function too large"))
+    }
+
+    /// Appends `op`, which pops `pops` values and pushes `pushes`, when the
+    /// position is reachable.
+    fn emit(&mut self, op: Op, pops: u32, pushes: u32) -> Res<()> {
+        if !self.live {
+            return Ok(());
+        }
+        self.height = self
+            .height
+            .checked_sub(pops)
+            .ok_or_else(|| inconsistent("operand stack underflow"))?;
+        self.height = self
+            .height
+            .checked_add(pushes)
+            .ok_or_else(|| inconsistent("operand stack overflow"))?;
+        self.max_height = self.max_height.max(self.height);
+        self.here()?;
+        self.code.push(op);
+        Ok(())
+    }
+
+    fn become_dead(&mut self) {
+        self.live = false;
+    }
+
+    /// The branch to the label `depth` levels out, registering a fix-up when
+    /// its target is a forward one. `at` says what to fix up.
+    fn branch(&mut self, depth: u32, at: Fixup) -> Res<Branch> {
+        let index = self
+            .controls
+            .len()
+            .checked_sub(1)
+            .and_then(|last| last.checked_sub(depth as usize))
+            .ok_or_else(|| inconsistent("branch depth"))?;
+        let Some(control) = self.controls.get_mut(index) else {
+            return Err(inconsistent("branch depth"));
+        };
+        if control.kind == Kind::Loop {
+            Ok(Branch {
+                target: u32::try_from(control.start).map_err(|_| inconsistent("function size"))?,
+                keep: control.params,
+                height: control.height,
+            })
+        } else {
+            control.fixups.push(at);
+            Ok(Branch {
+                target: 0,
+                keep: control.results,
+                height: control.height,
+            })
+        }
+    }
+
+    /// Reads a block type. In unreachable code only the encoding is skipped:
+    /// nothing there is checked.
+    fn block_type(&mut self) -> Res<(u32, u32)> {
+        if !self.live {
+            if let Some(-64 | -4..=-1 | -17 | -16) = self.reader.peek_int7() {
+                let _ = self.reader.parse_int7();
+            } else {
+                let _ = self.reader.parse_var_int64();
+            }
+            return Ok((0, 0));
+        }
+        if let Some(kind) = self.reader.peek_int7() {
+            match kind {
+                -64 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok((0, 0));
+                }
+                -4..=-1 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok((0, 1));
+                }
+                -16 | -17 => return Err(unsupported("reference-typed block types")),
+                _ => {}
+            }
+        }
+        let index = self
+            .reader
+            .parse_var_int64()
+            .ok_or_else(|| inconsistent("block type"))?;
+        let index = usize::try_from(index).map_err(|_| inconsistent("block type index"))?;
+        let ty = self
+            .env
+            .module
+            .types
+            .get(index)
+            .ok_or_else(|| inconsistent("block type index"))?;
+        if !self.env.numeric_only.get(index).copied().unwrap_or(false) {
+            return Err(unsupported("reference-typed block types"));
+        }
+        let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("block type size"));
+        Ok((count(ty.params.len())?, count(ty.results.len())?))
+    }
+
+    fn memory_arg(&mut self) -> Res<u32> {
+        let _alignment = self.var_u32()?;
+        self.var_u32()
+    }
+
+    fn open(&mut self, kind: Kind, params: u32, results: u32) -> Res<()> {
+        let height = self
+            .height
+            .checked_sub(params)
+            .ok_or_else(|| inconsistent("block parameters"))?;
+        let start = self.code.len();
+        self.controls.push(Control {
+            kind,
+            height,
+            params,
+            results,
+            start,
+            fixups: Vec::new(),
+            if_false: None,
+        });
+        Ok(())
+    }
+
+    fn patch(&mut self, fixups: Vec<Fixup>, target: u32) -> Res<()> {
+        for fixup in fixups {
+            match fixup {
+                Fixup::Op(index) => match self.code.get_mut(index) {
+                    Some(Op::Br(branch) | Op::BrIf(branch)) => branch.target = target,
+                    Some(Op::Jump(destination)) => *destination = target,
+                    _ => return Err(inconsistent("fix-up of a non-branch")),
+                },
+                Fixup::Target(index) => match self.targets.get_mut(index) {
+                    Some(branch) => branch.target = target,
+                    None => return Err(inconsistent("fix-up of a missing target")),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self, op: u8) -> Res<()> {
+        match op {
+            0x00 => {
+                self.emit(Op::Unreachable, 0, 0)?;
+                self.become_dead();
+            }
+            0x01 => {}
+            0x02..=0x04 => {
+                let (params, results) = self.block_type()?;
+                if !self.live {
+                    self.nested_dead += 1;
+                    return Ok(());
+                }
+                let kind = match op {
+                    0x02 => Kind::Block,
+                    0x03 => Kind::Loop,
+                    _ => Kind::If,
+                };
+                if kind == Kind::If {
+                    let at = self.code.len();
+                    self.emit(Op::IfFalse(0), 1, 0)?;
+                    self.open(kind, params, results)?;
+                    if let Some(control) = self.controls.last_mut() {
+                        control.if_false = Some(at);
+                    }
+                } else {
+                    self.open(kind, params, results)?;
+                }
+            }
+            0x05 => self.else_arm()?,
+            0x0b => self.end()?,
+            0x0c => {
+                let depth = self.var_u32()?;
+                if self.live {
+                    let at = Fixup::Op(self.code.len());
+                    let branch = self.branch(depth, at)?;
+                    self.emit(Op::Br(branch), 0, 0)?;
+                    self.become_dead();
+                }
+            }
+            0x0d => {
+                let depth = self.var_u32()?;
+                if self.live {
+                    let at = Fixup::Op(self.code.len());
+                    let branch = self.branch(depth, at)?;
+                    self.emit(Op::BrIf(branch), 1, 0)?;
+                }
+            }
+            0x0e => self.branch_table()?,
+            0x0f => {
+                if self.live {
+                    let depth = u32::try_from(self.controls.len().saturating_sub(1))
+                        .map_err(|_| inconsistent("control depth"))?;
+                    let at = Fixup::Op(self.code.len());
+                    let branch = self.branch(depth, at)?;
+                    self.emit(Op::Br(branch), 0, 0)?;
+                    self.become_dead();
+                }
+            }
+            0x10 => {
+                let function = self.var_u32()?;
+                if self.live {
+                    let (params, results) = self.function_arity(function)?;
+                    self.emit(Op::Call(function), params, results)?;
+                }
+            }
+            0x11 => {
+                let type_index = self.var_u32()? as usize;
+                let table = self.var_u32()?;
+                if !self.live {
+                    return Ok(());
+                }
+                let ty = self
+                    .env
+                    .module
+                    .types
+                    .get(type_index)
+                    .ok_or_else(|| inconsistent("call_indirect type"))?;
+                if !self
+                    .env
+                    .numeric_only
+                    .get(type_index)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return Err(unsupported("call_indirect with reference types"));
+                }
+                let id = self
+                    .env
+                    .canonical
+                    .get(type_index)
+                    .copied()
+                    .ok_or_else(|| inconsistent("call_indirect type id"))?;
+                let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("params"))?;
+                let results =
+                    u32::try_from(ty.results.len()).map_err(|_| inconsistent("results"))?;
+                self.emit(
+                    Op::CallIndirect { ty: id, table },
+                    params
+                        .checked_add(1)
+                        .ok_or_else(|| inconsistent("params"))?,
+                    results,
+                )?;
+            }
+            0x1a => self.emit(Op::Drop, 1, 0)?,
+            0x1b => self.emit(Op::Select, 3, 1)?,
+            0x1c => {
+                let count = self.var_u32()?;
+                for _ in 0..count {
+                    let ty = self
+                        .reader
+                        .parse_uint8()
+                        .ok_or_else(|| inconsistent("select type"))?;
+                    if !matches!(ty, 0x7c..=0x7f) {
+                        return Err(unsupported("select with a reference type"));
+                    }
+                }
+                self.emit(Op::Select, 3, 1)?;
+            }
+            0x20 => {
+                let index = self.var_u32()?;
+                self.emit(Op::LocalGet(index), 0, 1)?;
+            }
+            0x21 => {
+                let index = self.var_u32()?;
+                self.emit(Op::LocalSet(index), 1, 0)?;
+            }
+            0x22 => {
+                let index = self.var_u32()?;
+                self.emit(Op::LocalTee(index), 1, 1)?;
+            }
+            0x23 => {
+                let index = self.var_u32()?;
+                self.emit(Op::GlobalGet(index), 0, 1)?;
+            }
+            0x24 => {
+                let index = self.var_u32()?;
+                self.emit(Op::GlobalSet(index), 1, 0)?;
+            }
+            0x25 | 0x26 => return Err(unsupported("table.get and table.set")),
+            0x28..=0x35 => {
+                let offset = self.memory_arg()?;
+                self.emit(Op::Load { op, offset }, 1, 1)?;
+            }
+            0x36..=0x3e => {
+                let offset = self.memory_arg()?;
+                self.emit(Op::Store { op, offset }, 2, 0)?;
+            }
+            0x3f | 0x40 => {
+                let memory = self
+                    .reader
+                    .parse_uint8()
+                    .ok_or_else(|| inconsistent("memory index"))?;
+                if memory != 0 {
+                    return Err(inconsistent("memory index"));
+                }
+                if op == 0x3f {
+                    self.emit(Op::MemorySize, 0, 1)?;
+                } else {
+                    self.emit(Op::MemoryGrow, 1, 1)?;
+                }
+            }
+            0x41 => {
+                let value = self
+                    .reader
+                    .parse_var_int32()
+                    .ok_or_else(|| inconsistent("i32 constant"))?;
+                self.emit(Op::Const(u64::from(value as u32)), 0, 1)?;
+            }
+            0x42 => {
+                let value = self
+                    .reader
+                    .parse_var_int64()
+                    .ok_or_else(|| inconsistent("i64 constant"))?;
+                self.emit(Op::Const(value as u64), 0, 1)?;
+            }
+            0x43 => {
+                let bits = self
+                    .reader
+                    .parse_uint32()
+                    .ok_or_else(|| inconsistent("f32 constant"))?;
+                self.emit(Op::Const(u64::from(bits)), 0, 1)?;
+            }
+            0x44 => {
+                let bits = self
+                    .reader
+                    .parse_uint64()
+                    .ok_or_else(|| inconsistent("f64 constant"))?;
+                self.emit(Op::Const(bits), 0, 1)?;
+            }
+            0xd0..=0xd2 => return Err(unsupported("reference instructions")),
+            0xfc => self.extended()?,
+            _ => match numeric::operands(op) {
+                Some(operands) => self.emit(Op::Numeric(op), operands, 1)?,
+                None => {
+                    return Err(unsupported(&format!("opcode {op:#04x}")));
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn function_arity(&self, function: u32) -> Res<(u32, u32)> {
+        let module = self.env.module;
+        let type_index = module
+            .function_types
+            .get(function as usize)
+            .map(|&index| index as usize)
+            .ok_or_else(|| inconsistent("callee index"))?;
+        let ty = module
+            .types
+            .get(type_index)
+            .ok_or_else(|| inconsistent("callee type"))?;
+        if !self
+            .env
+            .numeric_only
+            .get(type_index)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Err(unsupported("calls with reference types"));
+        }
+        let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("callee arity"));
+        Ok((count(ty.params.len())?, count(ty.results.len())?))
+    }
+
+    fn extended(&mut self) -> Res<()> {
+        let sub = self.var_u32()?;
+        match sub {
+            0..=7 => self.emit(Op::TruncSat(sub as u8), 1, 1),
+            8 => {
+                let segment = self.var_u32()?;
+                let memory = self
+                    .reader
+                    .parse_uint8()
+                    .ok_or_else(|| inconsistent("memory index"))?;
+                if memory != 0 {
+                    return Err(inconsistent("memory index"));
+                }
+                self.emit(Op::MemoryInit(segment), 3, 0)
+            }
+            9 => {
+                let segment = self.var_u32()?;
+                self.emit(Op::DataDrop(segment), 0, 0)
+            }
+            10 => {
+                let (a, b) = (self.reader.parse_uint8(), self.reader.parse_uint8());
+                if a != Some(0) || b != Some(0) {
+                    return Err(inconsistent("memory index"));
+                }
+                self.emit(Op::MemoryCopy, 3, 0)
+            }
+            11 => {
+                if self.reader.parse_uint8() != Some(0) {
+                    return Err(inconsistent("memory index"));
+                }
+                self.emit(Op::MemoryFill, 3, 0)
+            }
+            12..=17 => Err(unsupported("table instructions")),
+            _ => Err(unsupported("extended opcode")),
+        }
+    }
+
+    fn branch_table(&mut self) -> Res<()> {
+        let count = self.var_u32()?;
+        let live = self.live;
+        let start = self.targets.len();
+        // The labels are read one at a time and the table grows with them, so
+        // a huge count in a short body fails at the end of the body instead
+        // of allocating.
+        for _ in 0..=count {
+            let depth = self.var_u32()?;
+            if live {
+                let at = Fixup::Target(self.targets.len());
+                let branch = self.branch(depth, at)?;
+                self.targets.push(branch);
+            }
+        }
+        if live {
+            let start = u32::try_from(start).map_err(|_| inconsistent("table size"))?;
+            self.emit(Op::BrTable { start, count }, 1, 0)?;
+            self.become_dead();
+        }
+        Ok(())
+    }
+
+    fn else_arm(&mut self) -> Res<()> {
+        if self.nested_dead > 0 {
+            return Ok(());
+        }
+        let live = self.live;
+        let jump_at = self.code.len();
+        if live {
+            self.here()?;
+            self.code.push(Op::Jump(0));
+        }
+        let here = self.here()?;
+        let Some(control) = self.controls.last_mut() else {
+            return Err(inconsistent("else without a block"));
+        };
+        let Some(if_false) = control.if_false.take() else {
+            return Err(inconsistent("else without an if"));
+        };
+        if live {
+            control.fixups.push(Fixup::Op(jump_at));
+        }
+        self.height = control
+            .height
+            .checked_add(control.params)
+            .ok_or_else(|| inconsistent("height"))?;
+        self.live = true;
+        match self.code.get_mut(if_false) {
+            Some(Op::IfFalse(target)) => *target = here,
+            _ => return Err(inconsistent("if without a condition")),
+        }
+        Ok(())
+    }
+
+    fn end(&mut self) -> Res<()> {
+        if self.nested_dead > 0 {
+            self.nested_dead -= 1;
+            return Ok(());
+        }
+        let Some(control) = self.controls.pop() else {
+            return Err(inconsistent("end without a block"));
+        };
+        if let Some(if_false) = control.if_false {
+            let here = self.here()?;
+            match self.code.get_mut(if_false) {
+                Some(Op::IfFalse(target)) => *target = here,
+                _ => return Err(inconsistent("if without a condition")),
+            }
+        }
+        let here = self.here()?;
+        self.patch(control.fixups, here)?;
+        if control.kind == Kind::Function {
+            self.code.push(Op::Return);
+            return Ok(());
+        }
+        self.height = control
+            .height
+            .checked_add(control.results)
+            .ok_or_else(|| inconsistent("height"))?;
+        self.max_height = self.max_height.max(self.height);
+        self.live = true;
+        Ok(())
+    }
+}
+
+/// Whether `ty` is one of the four numeric value types.
+pub(super) fn is_numeric(ty: ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64
+    )
+}

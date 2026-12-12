@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The instruction loop and the machine state it runs on.
+//!
+//! Calls do not recurse on the host stack: the callee's frame is pushed onto
+//! an explicit frame list and the loop carries on, so wasm recursion depth is
+//! bounded by [`Limits`](super::Limits) alone. The operand stack is one
+//! `Vec<u64>` holding, for each frame, its parameters, its locals and then its
+//! operands.
+
+use std::ops::Range;
+
+use super::compile::{Branch, Func, Op};
+use super::{Trap, numeric};
+
+/// The size of a WebAssembly page.
+pub(super) const PAGE_SIZE: usize = 65536;
+
+/// The largest memory a 32-bit memory can have, in pages.
+pub(super) const MAX_PAGES: usize = 65536;
+
+/// A suspended caller.
+#[derive(Clone, Copy)]
+struct Frame {
+    func: usize,
+    pc: usize,
+    base: usize,
+    sp0: usize,
+}
+
+/// Everything an instance can change.
+pub(super) struct State {
+    stack: Vec<u64>,
+    frames: Vec<Frame>,
+    pub memory: Vec<u8>,
+    /// The most pages the memory may reach: its declared maximum or the
+    /// engine's, whichever is smaller, and no more than the configured limit.
+    pub max_pages: usize,
+    pub globals: Vec<u64>,
+    /// Function indices; `None` is a null entry.
+    pub tables: Vec<Vec<Option<u32>>>,
+    /// Data segments by index; an active or dropped one is empty.
+    pub data: Vec<Vec<u8>>,
+    /// Remaining budget of calls and backward branches.
+    pub fuel: u64,
+    pub max_depth: usize,
+    pub max_slots: usize,
+}
+
+impl State {
+    pub(super) fn new(max_depth: usize, max_slots: usize) -> State {
+        State {
+            stack: Vec::new(),
+            frames: Vec::new(),
+            memory: Vec::new(),
+            max_pages: 0,
+            globals: Vec::new(),
+            tables: Vec::new(),
+            data: Vec::new(),
+            fuel: u64::MAX,
+            max_depth,
+            max_slots,
+        }
+    }
+
+    fn pop(&mut self) -> Result<u64, Trap> {
+        self.stack.pop().ok_or(Trap::Inconsistent)
+    }
+
+    fn push(&mut self, value: u64) {
+        self.stack.push(value);
+    }
+
+    fn tick(&mut self) -> Result<(), Trap> {
+        match self.fuel.checked_sub(1) {
+            Some(fuel) => {
+                self.fuel = fuel;
+                Ok(())
+            }
+            None => Err(Trap::OutOfFuel),
+        }
+    }
+
+    /// Opens the frame of `callee`, whose arguments are on top of the stack.
+    /// Returns its base and the base of its operands.
+    fn enter(&mut self, callee: &Func) -> Result<(usize, usize), Trap> {
+        let params = callee.params as usize;
+        let base = self
+            .stack
+            .len()
+            .checked_sub(params)
+            .ok_or(Trap::Inconsistent)?;
+        let sp0 = base
+            .saturating_add(params)
+            .saturating_add(callee.locals as usize);
+        if sp0.saturating_add(callee.max_height as usize) > self.max_slots {
+            return Err(Trap::StackOverflow);
+        }
+        self.tick()?;
+        self.stack.resize(sp0, 0);
+        Ok((base, sp0))
+    }
+
+    /// Moves the top `keep` values down to operand height `height` and drops
+    /// what was between.
+    fn unwind(&mut self, sp0: usize, branch: Branch) -> Result<(), Trap> {
+        let len = self.stack.len();
+        let keep = branch.keep as usize;
+        let to = sp0.saturating_add(branch.height as usize);
+        let from = len.checked_sub(keep).ok_or(Trap::Inconsistent)?;
+        if from < to {
+            return Err(Trap::Inconsistent);
+        }
+        if from != to {
+            self.stack.copy_within(from..len, to);
+            self.stack.truncate(to + keep);
+        }
+        Ok(())
+    }
+
+    // ----- memory -----
+
+    fn access(&self, base: u32, offset: u32, size: usize) -> Result<Range<usize>, Trap> {
+        let start = u64::from(base) + u64::from(offset);
+        let start = usize::try_from(start).map_err(|_| Trap::OutOfBoundsMemory)?;
+        let end = start.checked_add(size).ok_or(Trap::OutOfBoundsMemory)?;
+        if end > self.memory.len() {
+            return Err(Trap::OutOfBoundsMemory);
+        }
+        Ok(start..end)
+    }
+
+    fn load<const N: usize>(&self, base: u32, offset: u32) -> Result<[u8; N], Trap> {
+        let range = self.access(base, offset, N)?;
+        self.memory
+            .get(range)
+            .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+            .ok_or(Trap::Inconsistent)
+    }
+
+    fn store<const N: usize>(
+        &mut self,
+        base: u32,
+        offset: u32,
+        bytes: [u8; N],
+    ) -> Result<(), Trap> {
+        let range = self.access(base, offset, N)?;
+        match self.memory.get_mut(range) {
+            Some(target) if target.len() == N => {
+                target.copy_from_slice(&bytes);
+                Ok(())
+            }
+            _ => Err(Trap::Inconsistent),
+        }
+    }
+
+    fn load_op(&mut self, op: u8, offset: u32) -> Result<(), Trap> {
+        let base = self.pop()? as u32;
+        let value = match op {
+            0x28 | 0x2a | 0x34 | 0x35 => {
+                let word = u32::from_le_bytes(self.load::<4>(base, offset)?);
+                match op {
+                    0x34 => i64::from(word as i32) as u64,
+                    _ => u64::from(word),
+                }
+            }
+            0x29 | 0x2b => u64::from_le_bytes(self.load::<8>(base, offset)?),
+            0x2c => {
+                i64::from(i8::from_le_bytes(self.load::<1>(base, offset)?)) as u64 & 0xffff_ffff
+            }
+            0x2d | 0x31 => u64::from(u8::from_le_bytes(self.load::<1>(base, offset)?)),
+            0x2e => {
+                i64::from(i16::from_le_bytes(self.load::<2>(base, offset)?)) as u64 & 0xffff_ffff
+            }
+            0x2f | 0x33 => u64::from(u16::from_le_bytes(self.load::<2>(base, offset)?)),
+            0x30 => i64::from(i8::from_le_bytes(self.load::<1>(base, offset)?)) as u64,
+            0x32 => i64::from(i16::from_le_bytes(self.load::<2>(base, offset)?)) as u64,
+            _ => return Err(Trap::Inconsistent),
+        };
+        self.push(value);
+        Ok(())
+    }
+
+    fn store_op(&mut self, op: u8, offset: u32) -> Result<(), Trap> {
+        let value = self.pop()?;
+        let base = self.pop()? as u32;
+        match op {
+            0x36 | 0x38 | 0x3e => self.store(base, offset, (value as u32).to_le_bytes()),
+            0x37 | 0x39 => self.store(base, offset, value.to_le_bytes()),
+            0x3a | 0x3c => self.store(base, offset, (value as u8).to_le_bytes()),
+            0x3b | 0x3d => self.store(base, offset, (value as u16).to_le_bytes()),
+            _ => Err(Trap::Inconsistent),
+        }
+    }
+
+    fn bulk(len: usize, start: u32, count: u32) -> Result<Range<usize>, Trap> {
+        let end = u64::from(start) + u64::from(count);
+        if end > len as u64 {
+            return Err(Trap::OutOfBoundsMemory);
+        }
+        Ok(start as usize..end as usize)
+    }
+
+    fn memory_grow(&mut self) -> Result<(), Trap> {
+        let delta = self.pop()? as u32 as usize;
+        let pages = self.memory.len() / PAGE_SIZE;
+        let new_pages = pages.saturating_add(delta);
+        let new_len = new_pages
+            .checked_mul(PAGE_SIZE)
+            .filter(|_| new_pages <= self.max_pages);
+        let result = match new_len {
+            Some(new_len)
+                if self
+                    .memory
+                    .try_reserve_exact(new_len - self.memory.len())
+                    .is_ok() =>
+            {
+                self.memory.resize(new_len, 0);
+                pages as u32
+            }
+            _ => u32::MAX,
+        };
+        self.push(u64::from(result));
+        Ok(())
+    }
+
+    fn memory_init(&mut self, segment: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let source = self.pop()? as u32;
+        let target = self.pop()? as u32;
+        let data = self.data.get(segment as usize).ok_or(Trap::Inconsistent)?;
+        let from = Self::bulk(data.len(), source, count)?;
+        let to = Self::bulk(self.memory.len(), target, count)?;
+        match (data.get(from), self.memory.get_mut(to)) {
+            (Some(from), Some(to)) if from.len() == to.len() => {
+                to.copy_from_slice(from);
+                Ok(())
+            }
+            _ => Err(Trap::Inconsistent),
+        }
+    }
+
+    fn memory_copy(&mut self) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let source = self.pop()? as u32;
+        let target = self.pop()? as u32;
+        let from = Self::bulk(self.memory.len(), source, count)?;
+        let to = Self::bulk(self.memory.len(), target, count)?;
+        self.memory.copy_within(from, to.start);
+        Ok(())
+    }
+
+    fn memory_fill(&mut self) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let value = self.pop()? as u8;
+        let target = self.pop()? as u32;
+        let range = Self::bulk(self.memory.len(), target, count)?;
+        if let Some(bytes) = self.memory.get_mut(range) {
+            bytes.fill(value);
+        }
+        Ok(())
+    }
+}
+
+/// Runs `funcs[function]` on `args` and returns its results.
+pub(super) fn run(
+    funcs: &[Func],
+    state: &mut State,
+    function: usize,
+    args: &[u64],
+) -> Result<Vec<u64>, Trap> {
+    state.stack.clear();
+    state.frames.clear();
+    state.stack.extend_from_slice(args);
+    let mut func_index = function;
+    let mut func = funcs.get(function).ok_or(Trap::Inconsistent)?;
+    let (mut base, mut sp0) = state.enter(func)?;
+    let mut pc = 0usize;
+
+    // Opens a call to `$callee`, saving the current frame.
+    macro_rules! call {
+        ($callee:expr) => {{
+            let callee: usize = $callee;
+            let next = funcs.get(callee).ok_or(Trap::Inconsistent)?;
+            if state.frames.len() + 1 >= state.max_depth {
+                return Err(Trap::StackOverflow);
+            }
+            state.frames.push(Frame {
+                func: func_index,
+                pc,
+                base,
+                sp0,
+            });
+            (base, sp0) = state.enter(next)?;
+            func = next;
+            func_index = callee;
+            pc = 0;
+        }};
+    }
+
+    // Takes `$branch`, spending fuel when it goes backwards.
+    macro_rules! branch {
+        ($branch:expr) => {{
+            let branch: Branch = $branch;
+            if (branch.target as usize) < pc {
+                state.tick()?;
+            }
+            state.unwind(sp0, branch)?;
+            pc = branch.target as usize;
+        }};
+    }
+
+    loop {
+        let op = *func.code.get(pc).ok_or(Trap::Inconsistent)?;
+        pc += 1;
+        match op {
+            Op::Unreachable => return Err(Trap::Unreachable),
+            Op::Jump(target) => pc = target as usize,
+            Op::IfFalse(target) => {
+                if state.pop()? as u32 == 0 {
+                    pc = target as usize;
+                }
+            }
+            Op::Br(target) => branch!(target),
+            Op::BrIf(target) => {
+                if state.pop()? as u32 != 0 {
+                    branch!(target);
+                }
+            }
+            Op::BrTable { start, count } => {
+                let selector = (state.pop()? as u32).min(count);
+                let index = (start as usize).saturating_add(selector as usize);
+                let target = *func.targets.get(index).ok_or(Trap::Inconsistent)?;
+                branch!(target);
+            }
+            Op::Return => {
+                let results = func.results as usize;
+                let len = state.stack.len();
+                let from = len.checked_sub(results).ok_or(Trap::Inconsistent)?;
+                if from < base {
+                    return Err(Trap::Inconsistent);
+                }
+                state.stack.copy_within(from..len, base);
+                state.stack.truncate(base + results);
+                match state.frames.pop() {
+                    None => return Ok(std::mem::take(&mut state.stack)),
+                    Some(frame) => {
+                        func_index = frame.func;
+                        func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
+                        pc = frame.pc;
+                        base = frame.base;
+                        sp0 = frame.sp0;
+                    }
+                }
+            }
+            Op::Call(callee) => call!(callee as usize),
+            Op::CallIndirect { ty, table } => {
+                let index = state.pop()? as u32;
+                let entry = state
+                    .tables
+                    .get(table as usize)
+                    .and_then(|entries| entries.get(index as usize))
+                    .copied()
+                    .ok_or(Trap::OutOfBoundsCallIndirect)?;
+                let callee = entry.ok_or(Trap::BadSignature)? as usize;
+                if funcs.get(callee).map(|f| f.type_id) != Some(ty) {
+                    return Err(Trap::BadSignature);
+                }
+                call!(callee);
+            }
+            Op::Drop => {
+                state.pop()?;
+            }
+            Op::Select => {
+                let condition = state.pop()? as u32;
+                let second = state.pop()?;
+                let first = state.pop()?;
+                state.push(if condition != 0 { first } else { second });
+            }
+            Op::LocalGet(index) => {
+                let value = *state
+                    .stack
+                    .get(base + index as usize)
+                    .ok_or(Trap::Inconsistent)?;
+                state.push(value);
+            }
+            Op::LocalSet(index) => {
+                let value = state.pop()?;
+                *state
+                    .stack
+                    .get_mut(base + index as usize)
+                    .ok_or(Trap::Inconsistent)? = value;
+            }
+            Op::LocalTee(index) => {
+                let value = *state.stack.last().ok_or(Trap::Inconsistent)?;
+                *state
+                    .stack
+                    .get_mut(base + index as usize)
+                    .ok_or(Trap::Inconsistent)? = value;
+            }
+            Op::GlobalGet(index) => {
+                let value = *state
+                    .globals
+                    .get(index as usize)
+                    .ok_or(Trap::Inconsistent)?;
+                state.push(value);
+            }
+            Op::GlobalSet(index) => {
+                let value = state.pop()?;
+                *state
+                    .globals
+                    .get_mut(index as usize)
+                    .ok_or(Trap::Inconsistent)? = value;
+            }
+            Op::Load { op, offset } => state.load_op(op, offset)?,
+            Op::Store { op, offset } => state.store_op(op, offset)?,
+            Op::MemorySize => {
+                let pages = state.memory.len() / PAGE_SIZE;
+                state.push(pages as u64);
+            }
+            Op::MemoryGrow => state.memory_grow()?,
+            Op::MemoryInit(segment) => state.memory_init(segment)?,
+            Op::DataDrop(segment) => {
+                let data = state
+                    .data
+                    .get_mut(segment as usize)
+                    .ok_or(Trap::Inconsistent)?;
+                *data = Vec::new();
+            }
+            Op::MemoryCopy => state.memory_copy()?,
+            Op::MemoryFill => state.memory_fill()?,
+            Op::Const(value) => state.push(value),
+            Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
+            Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,
+        }
+    }
+}
