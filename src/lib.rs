@@ -11,6 +11,7 @@ pub mod collections;
 pub mod compiler;
 pub mod date_legacy;
 pub mod date_parse;
+pub mod date_utc;
 pub mod decimal;
 pub mod embedding;
 pub mod emitter;
