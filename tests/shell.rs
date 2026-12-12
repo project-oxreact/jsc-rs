@@ -89,3 +89,12 @@ fn exponentiation_semantics() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"512 NaN 1 NaN\n-Infinity Infinity 0 NaN\n");
 }
+
+#[test]
+fn post_test_loop_runs_before_its_condition() {
+    let out = run(
+        "let n=0,s=0; do {n++;if(n==2)continue;s+=n;}while(n<2);debugger; do {var k=7; break;}while(++n);print(n,s,k)",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"2 1 7\n");
+}

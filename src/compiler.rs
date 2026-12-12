@@ -269,7 +269,7 @@ impl<'a> Compiler<'a> {
                     pending.extend(alternate);
                     continue;
                 }
-                StmtKind::While { body, .. } => {
+                StmtKind::While { body, .. } | StmtKind::DoWhile { body, .. } => {
                     pending.push(*body);
                     continue;
                 }
@@ -708,11 +708,9 @@ impl<'a> Compiler<'a> {
         let stmt = p.stmt(id);
         let offset = stmt.span.start.offset;
         match &stmt.kind {
-            StmtKind::Empty => {}
-            StmtKind::Throw(_)
-            | StmtKind::Try { .. }
-            | StmtKind::DoWhile { .. }
-            | StmtKind::Debugger => {
+            // Without an attached debugger a debugger statement has no effect.
+            StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::Throw(_) | StmtKind::Try { .. } => {
                 return Err(Error::Unsupported {
                     offset,
                     feature: "statement",
@@ -770,9 +768,12 @@ impl<'a> Compiler<'a> {
                     },
                 )?;
             }
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+            StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::For { body, .. } => {
                 self.scopes.push(HashMap::new());
                 let (test, update) = match &stmt.kind {
+                    StmtKind::DoWhile { .. } => (None, None),
                     StmtKind::While { test, .. } => (Some(*test), None),
                     StmtKind::For {
                         init, test, update, ..
@@ -811,7 +812,13 @@ impl<'a> Compiler<'a> {
                 if let Some(update) = update {
                     self.expr(p, update, next)?;
                 }
-                self.out.branch(opcode("op_jmp"), &[], start)?;
+                if let StmtKind::DoWhile { test, .. } = stmt.kind {
+                    let check = self.expr(p, test, next)?;
+                    self.out
+                        .branch(opcode("op_jtrue"), &[Register(check)], start)?;
+                } else {
+                    self.out.branch(opcode("op_jmp"), &[], start)?;
+                }
                 self.out.bind(stop)?;
                 self.scopes.pop();
             }
