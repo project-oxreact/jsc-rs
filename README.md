@@ -69,8 +69,15 @@ The shell handles numbers, booleans, null, undefined, UTF-16 strings,
 templates, plain objects and dense or sparse arrays. It supports direct
 function calls, recursion, branches, loops, `throw` and `try`/`catch`.
 Selected `Math`, `Number`, `String`, `Array` and `Object` operations run
-through builtins. Large string concatenations and repetitions can share
-storage through [ropes](src/rope.rs).
+through builtins. Regular expression literals support direct `test()` and
+`exec()` calls for a subset of patterns. Large string concatenations and
+repetitions can share storage through [ropes](src/rope.rs).
+
+The [WebAssembly interpreter](src/wasm_exec.rs) is available through the
+Rust library. It can instantiate self-contained modules, run start functions
+and call exported functions with typed arguments. It supports numeric
+operations, control flow, tables and one linear memory. Integration with
+the JavaScript `WebAssembly` API is still ahead.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
@@ -87,8 +94,8 @@ A library module can pass its own tests before scripts can use it.
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust bytecode interpreter and inline cache components | Low-level interpreter parity, profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
 | Machine code | Bytecode analysis provides a starting point | B3 and Air backends, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
-| Regular expressions | Pattern parsing, Yarr matching and replacement components | Full Unicode and capture semantics, JavaScript integration and regular expression JIT |
-| WebAssembly | Binary decoding, module parsing and instruction validation | Instantiation, imports, memories, tables, JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
+| Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
+| WebAssembly | Decoding, validation and a standalone interpreter for a subset of modules | Imports, shared memory, advanced reference types, JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
 
 The target is to run the complete engine without a native JavaScriptCore
@@ -126,7 +133,9 @@ support through the system ICU library.
 Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
 handles, contexts, syntax checking, script evaluation, primitive conversions,
-object and array snapshots, and JSON parsing and serialization.
+object and array creation, property reads and writes, and JSON parsing and
+serialization. Returned objects are context-owned snapshots. Changes through
+the C API are visible through other handles to the same object.
 
 Evaluations currently use independent global environments. Keep a context
 alive while using its values and use each handle only with the library that
