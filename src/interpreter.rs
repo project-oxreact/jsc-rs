@@ -36,7 +36,7 @@ pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 
-use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
+use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER};
 use crate::number_format::NumberFormatError;
 use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
@@ -244,10 +244,7 @@ where
             let op = opcode
                 .strip_prefix("op_")
                 .ok_or_else(|| unsupported.clone())?;
-            let reg = |i| match inst.operands().nth(i).map(|slot| slot.value) {
-                Some(Value::Register(id)) => Ok(id),
-                _ => Err(unsupported.clone()),
-            };
+            let reg = |i| inst.register(i).ok_or_else(|| unsupported.clone());
             let read = |i| self.read(reg(i)?);
             pc = inst.next_offset();
             match op {

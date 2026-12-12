@@ -65,6 +65,15 @@ fn every_instruction_at_every_width_and_truncation() {
             assert_eq!(item.next_offset(), stream.len() - 1);
             assert_eq!(item.operands().len(), slots.len());
             assert!(item.operands().all(|slot| slot.raw == 1));
+            for (i, slot) in item.operands().enumerate() {
+                let register = match slot.value {
+                    Value::Register(reg) => Some(reg),
+                    _ => None,
+                };
+                assert_eq!(item.register(i), register, "{op:?} {width:?} {i}");
+            }
+            assert_eq!(item.register(slots.len()), None);
+            assert_eq!(item.register(usize::MAX), None);
             assert_eq!(item.metadata_id(), op.has_metadata().then_some(1));
             assert_eq!(item.as_get_by_id().is_some(), op.id == GET_BY_ID);
         }
@@ -115,7 +124,10 @@ fn register_boundaries_and_integer_conversion() {
         ] {
             // op_get_argument: VirtualRegister, int, unsigned.
             let bytes = encode(width, 52, &[raw as u32, u32::MAX, 0]);
-            let mut slots = decode_at(&bytes, 0).unwrap().operands();
+            let instruction = decode_at(&bytes, 0).unwrap();
+            assert_eq!(instruction.register(0), Some(expected));
+            assert_eq!(instruction.register(1), None);
+            let mut slots = instruction.operands();
             assert_eq!(slots.next().unwrap().value, Value::Register(expected));
             assert_eq!(slots.next().unwrap().value, Value::Int(integer));
         }

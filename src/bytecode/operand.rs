@@ -68,6 +68,15 @@ pub enum Value {
     },
 }
 
+#[inline]
+pub(super) fn register_offset(signed: i32, first_constant: i32) -> i32 {
+    if signed >= first_constant {
+        FIRST_CONSTANT_REGISTER + (signed - first_constant)
+    } else {
+        signed
+    }
+}
+
 impl OperandSpec {
     pub(super) fn decode(&'static self, bytes: &[u8]) -> Operand {
         use OperandKind::*;
@@ -85,10 +94,7 @@ impl OperandSpec {
         };
 
         let value = match self.kind {
-            VirtualRegister if signed >= first_constant => {
-                Value::Register(FIRST_CONSTANT_REGISTER + (signed - first_constant))
-            }
-            VirtualRegister => Value::Register(signed),
+            VirtualRegister => Value::Register(register_offset(signed, first_constant)),
             BoundLabel => Value::BranchOffset(signed),
             // Fits<int>::convert deduces TargetType1 from the unsigned stream
             // element. Only BoundLabel converts through the signed slot type.

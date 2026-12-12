@@ -240,6 +240,24 @@ impl<'a> Instruction<'a> {
             .map(|(spec, bytes)| spec.decode(bytes))
     }
 
+    /// Decode one virtual register without materializing a general operand.
+    /// decode_at already checked the entire instruction against its schema.
+    #[inline]
+    pub(crate) fn register(self, index: usize) -> Option<i32> {
+        if self.opcode.operands.get(index)?.kind != OperandKind::VirtualRegister {
+            return None;
+        }
+        let start = self.width.header_size() + index * self.width as usize;
+        let bytes = &self.bytes[start..];
+        Some(match self.width {
+            Width::Narrow => operand::register_offset(i32::from(bytes[0] as i8), 16),
+            Width::Wide16 => {
+                operand::register_offset(i32::from(i16::from_le_bytes([bytes[0], bytes[1]])), 64)
+            }
+            Width::Wide32 => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        })
+    }
+
     pub fn metadata_id(self) -> Option<u32> {
         if !self.opcode.has_metadata() {
             return None;
