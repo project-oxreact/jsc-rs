@@ -35,6 +35,7 @@ fn checking_never_executes_or_requires_scalar_lowering() {
         "1n",
         "[1]",
         "print(1)",
+        "function f(){} noInline(f)",
         r"pr\u0069nt(1)",
     ] {
         assert_eq!(check_syntax(&source(text)), Ok(()), "{text}");

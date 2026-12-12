@@ -98,3 +98,15 @@ fn post_test_loop_runs_before_its_condition() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"2 1 7\n");
 }
+
+#[test]
+fn shell_optimization_controls_respect_shadowing() {
+    let out = run(
+        "function f(x){return x+1} noInline(f); noDFG(f); noFTL(f); neverInlineFunction(f); print(f(4));",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"5\n");
+    let out = run("function noInline(x){return x+3} print(noInline(4))");
+    assert_eq!(out.stdout, b"7\n");
+    assert!(!run("noInline(missing)").status.success());
+}

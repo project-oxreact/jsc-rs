@@ -136,6 +136,7 @@ enum Binding {
 type Scope = HashMap<String, Binding>;
 
 struct Compiler<'a> {
+    shell: bool,
     globals: Option<&'a Scope>,
     out: Emitter,
     constants: Vec<Word>,
@@ -154,9 +155,14 @@ fn opcode(name: &str) -> u8 {
         .id
 }
 
+/// Compile with the standalone shell's print and optimization controls.
 pub fn compile(source: &[u16]) -> Result<Script> {
+    compile_with_shell(source, true)
+}
+
+pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
-    let mut script = Compiler::new(None);
+    let mut script = Compiler::new(None, shell);
     let mut declarations = Vec::new();
     // Resolve all declarations before emitting any calls. A function handle
     // is meaningful only in the per-block call table, never as a scalar.
@@ -182,7 +188,7 @@ pub fn compile(source: &[u16]) -> Result<Script> {
     script.body(&tree, &tree.body, &[])?;
     let mut functions = Vec::with_capacity(declarations.len());
     for function in declarations {
-        let mut compiler = Compiler::new(Some(&script.scopes[0]));
+        let mut compiler = Compiler::new(Some(&script.scopes[0]), shell);
         compiler.body(&tree, &function.body, &function.params)?;
         functions.push(compiler.finish(function.params.len())?);
     }
@@ -193,9 +199,10 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(globals: Option<&'a Scope>) -> Self {
+    fn new(globals: Option<&'a Scope>, shell: bool) -> Self {
         Self {
             globals,
+            shell,
             out: Emitter::new(),
             constants: vec![],
             locals: 1,
@@ -580,7 +587,21 @@ impl<'a> Compiler<'a> {
                 let callee = match &p.expr(*callee).kind {
                     ExprKind::Identifier(name) => match self.binding(name) {
                         Some(Binding::Function(index)) => Callee::Function(index),
-                        None if name == "print" => Callee::Host(Builtin::Print),
+                        None if self.shell && name == "print" => Callee::Host(Builtin::Print),
+                        // Shell execution already uses separate interpreted frames.
+                        // These hints cannot enable a tier or skip argument effects.
+                        None if self.shell
+                            && matches!(
+                                name.as_str(),
+                                "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
+                            )
+                            && matches!(arguments.as_slice(), [arg] if matches!(
+                                &p.expr(*arg).kind, ExprKind::Identifier(id)
+                                    if matches!(self.binding(id), Some(Binding::Function(_)))
+                            )) =>
+                        {
+                            return self.constant(Word::UNDEFINED);
+                        }
                         _ => return Err(unsupported()),
                     },
                     ExprKind::Member {

@@ -16,7 +16,7 @@
 //! owned by the context. These markers have object type and no properties.
 //! Successful calls leave the caller's exception slot untouched.
 
-use crate::parser::{self, ExprKind};
+use crate::parser;
 use crate::values::{Kind, ValueBits};
 use crate::{compiler, interpreter};
 
@@ -109,26 +109,12 @@ fn check_syntax(source: &[u16]) -> Result<(), Failure> {
 }
 
 fn evaluate(source: &[u16], budget: usize) -> Result<ValueBits, Failure> {
-    let script = compiler::compile(source).map_err(|error| match error {
+    let script = compiler::compile_with_shell(source, false).map_err(|error| match error {
         compiler::Error::Parse(_) => Failure::Syntax,
         compiler::Error::Binding { .. } => Failure::Binding,
         compiler::Error::Unsupported { .. } => Failure::Unsupported,
         compiler::Error::Limit | compiler::Error::Emit(_) => Failure::Execution,
     })?;
-
-    // The compiler also targets the shell, where print is a builtin. The
-    // default C context has no print function. Inspect decoded identifiers
-    // so escaped spellings cannot silently invoke the shell's output sink.
-    if source.contains(&u16::from(b'(')) {
-        let program = parser::parse(source).map_err(|_| Failure::Syntax)?;
-        for expr in &program.expressions {
-            if let ExprKind::Call { callee, .. } = expr.kind
-                && matches!(&program.expr(callee).kind, ExprKind::Identifier(name) if name == "print")
-            {
-                return Err(Failure::Unsupported);
-            }
-        }
-    }
 
     let result = script.execute(budget).map_err(|error| match error {
         interpreter::Error::Unsupported { .. } => Failure::Unsupported,
