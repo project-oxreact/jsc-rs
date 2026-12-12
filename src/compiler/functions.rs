@@ -133,11 +133,15 @@ fn register_limit_counts_only_live_activations() {
 }
 
 #[test]
-fn reject_closures_function_values_and_shadowed_callees() {
+fn reject_escaping_functions_and_shadowed_callees() {
     for text in [
-        "let x=1; function f(){return x} f()",
-        "function f(){x=1} var x; f()",
-        "function f(){function g(){return 2} return g()}",
+        "function f(x){function g(){return x} return g}",
+        "let saved; function f(){function g(){} saved=g} f()",
+        "function f(){function g(){} return {g}}",
+        "function f(){function g(){} return [g]}",
+        "function f(){function g(){} return g.call(null)}",
+        "function f(){function g(){} return g()} g()",
+        "function f(){function g(){} return function(){return g()}}",
         "function f(){return function(){return 1}}",
         "function f(){return this}",
         "function f(){return arguments[0]}",
@@ -318,7 +322,7 @@ const TDZ_ERRORS: &[&str] = &[
     "f(); const f=()=>1",
     "typeof f; const f=function(){}",
     "const n=f(),f=()=>1",
-    "const f=(function(){return f()})()",
+    "const f=(function(){return f})()",
     "const f=()=>1; {f();const f=()=>2}",
     "function f(){} {typeof f; const f=()=>2}",
     "function run(){return f()} run(); const f=()=>1",
@@ -329,7 +333,7 @@ const TDZ_ERRORS: &[&str] = &[
 ];
 
 #[test]
-fn reject_strict_early_errors_and_pending_function_bindings() {
+fn strict_early_errors_and_runtime_tdz_errors() {
     for source in STRICT_ERRORS {
         assert!(
             matches!(
@@ -340,11 +344,19 @@ fn reject_strict_early_errors_and_pending_function_bindings() {
         );
     }
     for source in TDZ_ERRORS {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(Error::Binding { .. })
-            ),
+        let Err(interpreter::Error::Thrown {
+            value: RuntimeValue::Object(error),
+            ..
+        }) = script(source).execute_value(1000)
+        else {
+            panic!("expected a runtime TDZ exception for {source}")
+        };
+        assert_eq!(
+            error
+                .get(&"name".encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string(),
+            "ReferenceError",
             "{source}"
         );
     }
@@ -353,17 +365,15 @@ fn reject_strict_early_errors_and_pending_function_bindings() {
 #[test]
 fn reject_unsupported_lexical_contexts_explicitly() {
     for (source, expected) in [
-        ("let x=1; (()=>x)()", "captured variable"),
-        ("const x=1; (function(){return x})()", "captured variable"),
-        (
-            "function f(x){return (function(){x++;return x})()} f(1)",
-            "captured variable",
-        ),
         (
             "(function(x){return (()=>arguments[0])()})(4)",
             "arguments object",
         ),
         ("(()=>typeof arguments)()", "arguments object"),
+        (
+            "(function(){typeof arguments;let arguments=1})()",
+            "arguments object",
+        ),
         (
             "(function arguments(){return typeof arguments})()",
             "arguments object",
@@ -395,10 +405,11 @@ fn bound_nesting_across_literal_bodies() {
 #[test]
 fn reject_closures_and_dynamic_function_values() {
     for source in [
-        "function f(x){const g=()=>x;return g()} f(1)",
-        "const outer=x=>{const f=()=>typeof x;return f()};outer(1)",
+        "function f(x){const g=()=>x;return g} f(1)",
+        "const outer=x=>{const f=()=>typeof x;return f};outer(1)",
         "const outer=x=>()=>x;outer(1)",
-        "try{throw 2}catch(x){(()=>x)()}",
+        "const f=(function(){return f()})()",
+        "let g;try{throw 2}catch(x){g=()=>x}",
         "let Number=42; (()=>Number(1))()",
         "let Math=0; (()=>Math.abs(-1))()",
         "let f=x=>x; f(1)",
@@ -481,3 +492,5 @@ fn native_direct_calls_and_early_errors() {
         STRICT_ERRORS.len() + TDZ_ERRORS.len()
     );
 }
+
+mod captures;

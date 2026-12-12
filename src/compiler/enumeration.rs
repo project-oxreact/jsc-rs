@@ -22,7 +22,7 @@ impl Compiler<'_> {
             if decl.kind == DeclKind::Var {
                 self.declaration(p, decl, depth)?;
             } else {
-                self.reserve(decl);
+                self.reserve(p, decl)?;
             }
         }
         let source = self.expr(p, right, depth)?;
@@ -100,43 +100,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(stop)?;
         self.mov(state, undefined)?;
-        self.scopes.pop();
+        self.leave_scope();
         Ok(())
-    }
-
-    // The reference is evaluated after a successful step, once per item.
-    // A single lexical register suffices while captured bindings are rejected.
-    fn bind_item(&mut self, p: &Program, left: &ForInit, item: i32, depth: u16) -> Result<()> {
-        let dst = match left {
-            ForInit::Declaration(decl) => {
-                let binding = &decl.bindings[0];
-                if decl.kind != DeclKind::Var {
-                    self.scopes.last_mut().unwrap().insert(
-                        binding.name.clone(),
-                        Binding::Local {
-                            reg: item,
-                            mutable: decl.kind == DeclKind::Let,
-                        },
-                    );
-                    return Ok(());
-                }
-                let Some(Binding::Local { reg, mutable: true }) = self.binding(&binding.name)
-                else {
-                    return Err(Error::Binding {
-                        offset: binding.span.start.offset,
-                        name: binding.name.clone(),
-                    });
-                };
-                reg
-            }
-            ForInit::Expression(id) => {
-                if let ExprKind::Member { object, property } = &p.expr(*id).kind {
-                    let pair = self.member(p, *object, property, depth)?;
-                    return self.set_member(pair, item, false);
-                }
-                self.target(p, *id)?
-            }
-        };
-        self.mov(dst, item)
     }
 }

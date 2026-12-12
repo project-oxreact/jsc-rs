@@ -110,7 +110,10 @@ fn coercions_updates_and_typeof() {
             "{src}"
         );
     }
-    assert!(compile(&"typeof x; let x='';".encode_utf16().collect::<Vec<_>>()).is_err());
+    assert_eq!(
+        value("try {typeof x; let x=''} catch(e) {e.name}").to_string(),
+        "ReferenceError"
+    );
     for (src, expected) in [
         ("Number() + Number('0b11') + +'0x10'", 19.0),
         ("Math.max('3','9') - '2'", 7.0),

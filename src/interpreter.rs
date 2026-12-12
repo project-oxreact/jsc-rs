@@ -94,6 +94,14 @@ pub struct Frame<'a, T = Word> {
 
 enum Exit {
     Return(RuntimeValue),
+    Scope {
+        offset: usize,
+        resume: usize,
+        hops: u32,
+        slot: i32,
+        local: i32,
+        store: bool,
+    },
     Call {
         offset: usize,
         resume: usize,
@@ -178,6 +186,14 @@ impl Frame<'_> {
         bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
         match self.resume(stream, 0, &mut budget, &Rc::default())? {
             Exit::Return(value) => value.try_into(),
+            Exit::Scope { offset, store, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: if store {
+                    "op_put_to_scope"
+                } else {
+                    "op_get_from_scope"
+                },
+            }),
             Exit::Call { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_call",
@@ -267,6 +283,22 @@ where
                     });
                 }
                 "ret" => return read(0).map(Exit::Return),
+                "get_from_scope" | "put_to_scope" => {
+                    // The compiler resolves a captured binding to a static
+                    // link distance and a local index in the defining frame.
+                    let store = op == "put_to_scope";
+                    let mut fields = inst.operands().skip(4);
+                    let hops = fields.next().ok_or_else(|| unsupported.clone())?.raw;
+                    let index = fields.next().ok_or_else(|| unsupported.clone())?.raw;
+                    return Ok(Exit::Scope {
+                        offset: inst.offset(),
+                        resume: pc,
+                        hops,
+                        slot: !i32::try_from(index).map_err(|_| unsupported.clone())?,
+                        local: reg(if store { 2 } else { 0 })?,
+                        store,
+                    });
+                }
                 "call" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;

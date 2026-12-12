@@ -16,6 +16,95 @@ fn eval(source: &str) -> RuntimeValue {
 const CASES: &[(&str, &str)] = &[
     (
         r#"
+        let x=[1], a='', b='', sum=0;
+        try { for (let x of x) {} } catch(e) { a=e.name }
+        try { for (const x of [1]) x++ } catch(e) { b=e.name }
+        for (let x of [1,2]) sum+=(()=>++x)();
+        print(a,b,sum,x[0]);
+    "#,
+        "ReferenceError TypeError 5 1",
+    ),
+    (
+        r#"
+        function run() {
+            let key, value, out='';
+            function iterate() {
+                for (key in {a:1,b:2}) { const add=()=>out+=key; add() }
+                for (value of [3,4]) { const push=()=>out+=value; push() }
+            }
+            iterate();
+            print(out,key,value);
+        }
+        run();
+    "#,
+        "ab34 b 4",
+    ),
+    (
+        r#"
+        function run() {
+            let result='';
+            function step() { for (x of [1,2]) result+=x }
+            step();
+            result+=':'+x+':';
+            let x;
+            step();
+            for (let i of [1,2]) {
+                try { for (let y in (()=>y)()) {} } catch(e) { result+=i+e.name }
+            }
+            print(result,x);
+        }
+        run();
+    "#,
+        "12:2:121ReferenceError2ReferenceError 2",
+    ),
+    (
+        r#"
+        let result='';
+        function step() { for (key in {a:1}) result+=key }
+        try { step() } catch(e) { result+=e.name }
+        let key;
+        step();
+        function local() {
+            try { for (x of []) {} result+=x } catch(e) { result+=e.name }
+            let x;
+            try { for (y of [1]) {} } catch(e) { result+=e.name }
+            const y=2;
+        }
+        local();
+        print(result,key);
+    "#,
+        "ReferenceErroraReferenceErrorTypeError a",
+    ),
+    (
+        r#"
+        function run() {
+            let o=new Object(), a=new Array(1,2), s='';
+            Object.setPrototypeOf(o,{up:3});
+            Object.freeze(o);
+            function write() { 'use strict'; for (o.x of a) {} }
+            for (const n of a) {
+                const read=()=>n+o.up;
+                try { write() } catch(e) { s+=e.name+read() }
+            }
+            print(s,o.x);
+        }
+        run();
+    "#,
+        "TypeError4TypeError5 undefined",
+    ),
+    (
+        r#"
+        function run() {
+            let b=true;
+            function fail() { for (let k in {a:1}) b.toFixed(2) }
+            try { fail() } catch(e) { print(e.name,e.message) }
+        }
+        run();
+    "#,
+        "TypeError b.toFixed is not a function. (In 'b.toFixed(2)', 'b.toFixed' is undefined)",
+    ),
+    (
+        r#"
         let o={a:1,b:2,c:3}, s='';
         for (const k in o) {
             if (k==='a') { delete o.b; o.b=9; o.d=4; }
@@ -319,8 +408,6 @@ fn lexical_and_unsupported_targets_are_checked() {
         "for (const x of xs) {}",
         "for (k in obj) {}",
         "for (missing in {}) {}",
-        "let x=[1]; for(let x of x) {}",
-        "for(const x of [1])x++",
         "for(let x of [1]){} x",
     ] {
         assert!(
@@ -332,7 +419,7 @@ fn lexical_and_unsupported_targets_are_checked() {
         );
     }
     for src in [
-        "for(let x of [1]) (()=>x)()",
+        "let saved; for(let x of [1]) saved=()=>x",
         "for(f() in {}){}",
         "for(let x of [1]){try{}finally{}}",
     ] {

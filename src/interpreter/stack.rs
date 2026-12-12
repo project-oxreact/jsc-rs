@@ -33,6 +33,7 @@ pub(crate) struct Handler {
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
     pub code: Bytecode,
+    pub level: u32,
     pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
@@ -42,6 +43,9 @@ pub(crate) struct Block<B> {
 
 struct Activation<'a, B> {
     block: &'a Block<B>,
+    // Stack index of the lexical parent, which can differ from the caller.
+    // The direct-only call model guarantees it outlives this activation.
+    parent: Option<usize>,
     registers: Vec<RuntimeValue>,
     pc: usize,
     call_site: usize,
@@ -50,7 +54,12 @@ struct Activation<'a, B> {
 }
 
 impl<'a, B> Activation<'a, B> {
-    fn new(block: &'a Block<B>, args: &[RuntimeValue], available: usize) -> Result<Self, Error> {
+    fn new(
+        block: &'a Block<B>,
+        args: &[RuntimeValue],
+        available: usize,
+        parent: Option<usize>,
+    ) -> Result<Self, Error> {
         let size = block
             .locals
             .checked_add(FIRST_ARGUMENT)
@@ -65,6 +74,7 @@ impl<'a, B> Activation<'a, B> {
         formals[..count].clone_from_slice(&args[..count]);
         Ok(Self {
             block,
+            parent,
             registers,
             pc: 0,
             call_site: 0,
@@ -83,6 +93,16 @@ impl<'a, B> Activation<'a, B> {
     }
 }
 
+// Follow lexical links, never dynamic caller frames. In particular, a
+// recursive or sibling call reuses the current function's parent.
+fn ancestor<B>(stack: &[Activation<'_, B>], hops: u32) -> Option<usize> {
+    let mut index = stack.len().checked_sub(1)?;
+    for _ in 0..hops {
+        index = stack.get(index)?.parent?;
+    }
+    Some(index)
+}
+
 // JavaScript recursion never recurses through Rust. Bound both the number
 // of calls and their aggregate register storage, including the script.
 pub(crate) fn execute_script<B: Copy>(
@@ -92,7 +112,7 @@ pub(crate) fn execute_script<B: Copy>(
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::default();
-    let entry = Activation::new(main, &[], MAX_STACK_WORDS)?;
+    let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = vec![entry];
     loop {
@@ -117,6 +137,35 @@ pub(crate) fn execute_script<B: Copy>(
                 };
                 let dst = caller.dst;
                 caller.frame().write(dst, value)?;
+            }
+            Exit::Scope {
+                offset,
+                resume,
+                hops,
+                slot,
+                local,
+                store,
+            } => {
+                active.pc = resume;
+                let owner =
+                    ancestor(&stack, hops)
+                        .filter(|_| hops > 0)
+                        .ok_or(Error::Unsupported {
+                            offset,
+                            opcode: if store {
+                                "op_put_to_scope"
+                            } else {
+                                "op_get_from_scope"
+                            },
+                        })?;
+                let current = stack.len() - 1;
+                let (src, from, dst, to) = if store {
+                    (current, local, owner, slot)
+                } else {
+                    (owner, slot, current, local)
+                };
+                let value = stack[src].frame().read(from)?;
+                stack[dst].frame().write(to, value)?;
             }
             Exit::Call {
                 offset,
@@ -181,11 +230,17 @@ pub(crate) fn execute_script<B: Copy>(
                     Callee::Function(index) => {
                         active.dst = dst;
                         active.call_site = offset;
-                        let block = functions.get(index).ok_or(unsupported)?;
+                        let callee = functions.get(index).ok_or_else(|| unsupported.clone())?;
+                        let parent = callee
+                            .level
+                            .checked_sub(1)
+                            .and_then(|level| block.level.checked_sub(level))
+                            .and_then(|hops| ancestor(&stack, hops))
+                            .ok_or(unsupported)?;
                         let child = if stack.len() > MAX_CALLS {
                             Err(Error::StackOverflow)
                         } else {
-                            Activation::new(block, &args, available)
+                            Activation::new(callee, &args, available, Some(parent))
                         };
                         let child = match child {
                             Ok(child) => child,

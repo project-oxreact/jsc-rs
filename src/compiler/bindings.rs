@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
+// Original Rust code is BSD-3-Clause. Scope operand layout follows WebKit
+// Source/JavaScriptCore/bytecompiler/BytecodeGenerator.cpp and runtime/
+// GetPutInfo.h. Assignment check ordering follows bytecompiler/NodesCodegen.cpp
+// (AssignResolveNode, ForInNode and ForOfNode). See WEBKIT-LICENSES,
+// ../bytecode/WEBKIT-LICENSES
+// and the repository's COPYING.LIB.
+
+use super::*;
+
+/// Absolute function nesting level, independent of block nesting or recursion.
+#[derive(Clone, Copy)]
+pub(super) struct Slot {
+    level: u32,
+    reg: i32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Binding {
+    Local { slot: Slot, mutable: bool },
+    Function(usize),
+    Arguments,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Entry {
+    pub(super) binding: Binding,
+    ready: Option<Slot>,
+    captured: bool,
+    // Deferred constant for a local store compiled before its initializer.
+    skip_rhs: Option<i32>,
+}
+
+pub(super) type Scope = HashMap<String, Entry>;
+
+impl Entry {
+    pub(super) fn local(level: u32, reg: i32, mutable: bool) -> Self {
+        Self {
+            binding: Binding::Local {
+                slot: Slot { level, reg },
+                mutable,
+            },
+            ready: None,
+            captured: false,
+            skip_rhs: None,
+        }
+    }
+
+    pub(super) fn function(index: usize) -> Self {
+        Self {
+            binding: Binding::Function(index),
+            ready: None,
+            captured: false,
+            skip_rhs: None,
+        }
+    }
+}
+
+impl Compiler<'_> {
+    pub(super) fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+        for &id in body {
+            if let StmtKind::Declaration(decl) = &p.stmt(id).kind {
+                self.reserve(p, decl)?;
+            }
+        }
+        Ok(())
+    }
+
+    // Hoisted bodies may run either side of a lexical initializer. A separate
+    // flag distinguishes TDZ from an initialized binding containing undefined.
+    pub(super) fn reserve(&mut self, p: &Program, decl: &Declaration) -> Result<()> {
+        if decl.kind == DeclKind::Var {
+            return Ok(());
+        }
+        for b in &decl.bindings {
+            let mut entry = if decl.kind == DeclKind::Const
+                && b.init.is_some_and(|id| {
+                    matches!(
+                        p.expr(id).kind,
+                        ExprKind::Function(_) | ExprKind::Arrow { .. }
+                    )
+                }) {
+                Entry::function(self.reserve_function())
+            } else {
+                Entry::local(self.level, self.local()?, decl.kind == DeclKind::Let)
+            };
+            let ready = self.local()?;
+            // op_enter clears body slots. Blocks in loops may be re-entered.
+            if self.scopes.len() > self.base + 1 {
+                let clear = self.constant(Word::FALSE)?;
+                self.mov(ready, clear)?;
+            }
+            entry.ready = Some(Slot {
+                level: self.level,
+                reg: ready,
+            });
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .insert(b.name.clone(), entry);
+        }
+        Ok(())
+    }
+
+    pub(super) fn declaration(
+        &mut self,
+        p: &Program,
+        decl: &Declaration,
+        depth: u16,
+    ) -> Result<()> {
+        for b in &decl.bindings {
+            let offset = b.span.start.offset;
+            let invalid = || Error::Binding {
+                offset,
+                name: b.name.clone(),
+            };
+            if decl.kind == DeclKind::Var {
+                // A var initializer may assign a shadowing catch parameter.
+                if let Some(init) = b.init {
+                    let Some(Binding::Local {
+                        slot,
+                        mutable: true,
+                    }) = self.binding(&b.name)
+                    else {
+                        return Err(invalid());
+                    };
+                    let value = self.expr(p, init, depth)?;
+                    self.store(slot, value)?;
+                }
+                continue;
+            }
+            if self.is_script()
+                && self.scopes.len() == 1
+                && matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
+            {
+                return Err(invalid());
+            }
+            let entry = self.scopes.last().unwrap()[&b.name];
+            match entry.binding {
+                Binding::Function(index) => {
+                    let (ExprKind::Function(id) | ExprKind::Arrow { function: id, .. }) =
+                        p.expr(b.init.ok_or_else(invalid)?).kind
+                    else {
+                        return Err(invalid());
+                    };
+                    self.direct_function(p, id, Some(index), depth)?;
+                }
+                Binding::Local { slot, .. } => {
+                    let value = match b.init {
+                        Some(id) => self.expr(p, id, depth)?,
+                        None => self.constant(Word::UNDEFINED)?,
+                    };
+                    self.mov(slot.reg, value)?;
+                }
+                Binding::Arguments => return Err(invalid()),
+            }
+            self.mark_initialized(b)?;
+        }
+        Ok(())
+    }
+
+    fn mark_initialized(&mut self, b: &parser::Binding) -> Result<()> {
+        let ready = self
+            .scopes
+            .last_mut()
+            .unwrap()
+            .get_mut(&b.name)
+            .and_then(|entry| entry.ready.take())
+            .ok_or_else(|| Error::Binding {
+                offset: b.span.start.offset,
+                name: b.name.clone(),
+            })?;
+        let initialized = self.constant(Word::TRUE)?;
+        self.mov(ready.reg, initialized)
+    }
+
+    pub(super) fn leave_scope(&mut self) {
+        for entry in self.scopes.pop().unwrap().into_values() {
+            if let Some(reg) = entry.skip_rhs {
+                self.constants[(reg - FIRST_CONSTANT_REGISTER) as usize] =
+                    Word::from_bool(entry.captured).into();
+            }
+        }
+    }
+
+    fn scope_index(&self, name: &str) -> Option<usize> {
+        // Do not cross a function boundary to resolve an implicit arguments
+        // object. Explicit parameters and lexical shadows are ordinary locals.
+        let first = if name == "arguments" { self.base } else { 0 };
+        let index = first
+            + self.scopes[first..]
+                .iter()
+                .rposition(|s| s.contains_key(name))?;
+        // Before a body-level arguments declaration initializes, the
+        // pinned shell can expose the implicit arguments object.
+        if name == "arguments"
+            && !self.is_script()
+            && index == self.base
+            && self.scopes[index][name].ready.is_some()
+        {
+            return None;
+        }
+        Some(index)
+    }
+
+    fn implicit(&self, name: &str) -> Option<Binding> {
+        (!self.is_script() && name == "arguments").then_some(Binding::Arguments)
+    }
+
+    /// Name checks for shadowing must not evaluate the binding.
+    pub(super) fn binding(&self, name: &str) -> Option<Binding> {
+        self.scope_index(name)
+            .map(|index| self.scopes[index][name].binding)
+            .or_else(|| self.implicit(name))
+    }
+
+    fn reference(&mut self, name: &str) -> Option<(usize, Entry)> {
+        let scope = self.scope_index(name)?;
+        let entry = self.scopes[scope].get_mut(name)?;
+        if scope < self.base {
+            entry.captured = true;
+        }
+        Some((scope, *entry))
+    }
+
+    pub(super) fn resolve(&mut self, name: &str) -> Result<Option<Binding>> {
+        let Some((_, entry)) = self.reference(name) else {
+            return Ok(self.implicit(name));
+        };
+        self.check_tdz(name, entry)?;
+        Ok(Some(entry.binding))
+    }
+
+    fn check_tdz(&mut self, name: &str, entry: Entry) -> Result<()> {
+        if let Some(ready) = entry.ready {
+            let flag = self.load(ready)?;
+            let initialized = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(flag)], initialized)?;
+            self.throw_error(
+                "ReferenceError",
+                &format!("Cannot access '{name}' before initialization."),
+            )?;
+            self.out.bind(initialized)?;
+        }
+        Ok(())
+    }
+
+    fn throw_error(&mut self, kind: &str, message: &str) -> Result<()> {
+        let kind = interpreter::ERROR_NAMES
+            .iter()
+            .position(|n| *n == kind)
+            .unwrap();
+        let msg = self.constant(RuntimeValue::text(message))?;
+        self.emit(
+            "op_throw_static_error",
+            &[Register(msg), Unsigned(kind as u32)],
+        )
+    }
+
+    // Scope is implicit in the activation. The depth operand counts static
+    // links and offset is the zero-based slot in the owner's locals.
+    fn access(&mut self, slot: Slot, local: i32, store: bool) -> Result<()> {
+        let info = Value::GetPutInfo {
+            resolve_type: 4,        // ResolvedClosureVar
+            initialization_mode: 2, // NotInitialization
+            resolve_mode: 0,        // ThrowIfNotFound
+            strict: self.strict,
+        };
+        let hops = Unsigned(self.level - slot.level);
+        let offset = Unsigned(!slot.reg as u32);
+        if store {
+            self.emit(
+                "op_put_to_scope",
+                &[
+                    Register(0),
+                    Unsigned(0),
+                    Register(local),
+                    info,
+                    hops,
+                    offset,
+                ],
+            )
+        } else {
+            self.emit(
+                "op_get_from_scope",
+                &[
+                    Register(local),
+                    Register(0),
+                    Unsigned(0),
+                    info,
+                    hops,
+                    offset,
+                    Unsigned(0),
+                ],
+            )
+        }
+    }
+
+    pub(super) fn load(&mut self, slot: Slot) -> Result<i32> {
+        if self.level == slot.level {
+            return self.snapshot(slot.reg);
+        }
+        let dst = self.local()?;
+        self.access(slot, dst, false)?;
+        Ok(dst)
+    }
+
+    fn store(&mut self, slot: Slot, value: i32) -> Result<()> {
+        if self.level == slot.level {
+            self.mov(slot.reg, value)
+        } else {
+            self.access(slot, value, true)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Name(&'a str, usize),
+    Member((i32, i32)),
+}
+
+impl Compiler<'_> {
+    fn target<'p>(&mut self, p: &'p Program, id: ExprId, depth: u16) -> Result<Target<'p>> {
+        let e = p.expr(id);
+        let offset = e.span.start.offset;
+        match &e.kind {
+            ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
+            ExprKind::Member { object, property } => {
+                Ok(Target::Member(self.member(p, *object, property, depth)?))
+            }
+            _ => Err(Error::Unsupported {
+                offset,
+                feature: "assignment target",
+            }),
+        }
+    }
+
+    // Evaluate a loop target once per successful step. A fresh lexical
+    // binding can reuse its register because no function can escape the step.
+    pub(super) fn bind_item(
+        &mut self,
+        p: &Program,
+        left: &ForInit,
+        item: i32,
+        depth: u16,
+    ) -> Result<()> {
+        let target = match left {
+            ForInit::Declaration(decl) => {
+                let b = &decl.bindings[0];
+                if decl.kind != DeclKind::Var {
+                    let Binding::Local { slot, .. } = self.scopes.last().unwrap()[&b.name].binding
+                    else {
+                        return Err(Error::Binding {
+                            offset: b.span.start.offset,
+                            name: b.name.clone(),
+                        });
+                    };
+                    self.mov(slot.reg, item)?;
+                    return self.mark_initialized(b);
+                }
+                Target::Name(&b.name, b.span.start.offset)
+            }
+            ForInit::Expression(id) => self.target(p, *id, depth)?,
+        };
+        if let Target::Name(name, _) = target
+            && let Some((scope, entry)) = self.reference(name)
+        {
+            // JSC's loop header writes a local directly, without a preceding
+            // read or TDZ check. Global lexical stores check the TDZ. Keep
+            // the check on later reads since the loop may be empty.
+            if scope == 0 {
+                self.check_tdz(name, entry)?;
+            } else if let Some(ready) = entry.ready
+                && matches!(entry.binding, Binding::Local { mutable: true, .. })
+            {
+                let initialized = self.constant(Word::TRUE)?;
+                self.store(ready, initialized)?;
+            }
+        }
+        self.write_target(target, item)
+    }
+
+    fn read_target(&mut self, target: Target<'_>) -> Result<i32> {
+        match target {
+            Target::Name(name, offset) => self.identifier(name, offset),
+            Target::Member(pair) => self.get_member(pair),
+        }
+    }
+
+    fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
+        match target {
+            Target::Member(pair) => self.set_member(pair, value, false),
+            Target::Name(name, offset) => match self.binding(name) {
+                Some(Binding::Local {
+                    slot,
+                    mutable: true,
+                }) => self.store(slot, value),
+                Some(Binding::Local { mutable: false, .. }) => {
+                    self.throw_error("TypeError", "Attempted to assign to readonly property.")
+                }
+                Some(Binding::Arguments) => Err(Error::Unsupported {
+                    offset,
+                    feature: "arguments object",
+                }),
+                _ => Err(Error::Binding {
+                    offset,
+                    name: name.into(),
+                }),
+            },
+        }
+    }
+
+    // JSC checks a captured lexical before evaluating a simple assignment's
+    // RHS. An uncaptured local or script global checks after the RHS. A later
+    // function literal can still capture a local, so patch that choice on
+    // scope exit. Only stores preceding initialization need this distinction.
+    fn assignment_rhs(
+        &mut self,
+        p: &Program,
+        target: Target<'_>,
+        value: ExprId,
+        depth: u16,
+    ) -> Result<i32> {
+        let Target::Name(name, _) = target else {
+            return self.expr(p, value, depth);
+        };
+        let Some((index, entry)) = self.reference(name) else {
+            return self.expr(p, value, depth);
+        };
+        if entry.ready.is_none() {
+            return self.expr(p, value, depth);
+        }
+        if index != 0 && index < self.base {
+            self.check_tdz(name, entry)?;
+            return self.expr(p, value, depth);
+        }
+        let check = self.out.new_label();
+        if index != 0 {
+            let marker = if let Some(reg) = entry.skip_rhs {
+                reg
+            } else {
+                let reg = self.constant(Word::FALSE)?;
+                self.scopes[index].get_mut(name).unwrap().skip_rhs = Some(reg);
+                reg
+            };
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(marker)], check)?;
+        }
+        let rhs = self.expr(p, value, depth)?;
+        self.out.bind(check)?;
+        self.check_tdz(name, entry)?;
+        Ok(rhs)
+    }
+
+    // A compound operation must first snapshot the old value, since the
+    // RHS can call another function that writes the same slot.
+    pub(super) fn assignment(
+        &mut self,
+        p: &Program,
+        op: AssignOp,
+        id: ExprId,
+        value: ExprId,
+        depth: u16,
+    ) -> Result<i32> {
+        let target = self.target(p, id, depth)?;
+        if op == AssignOp::Assign {
+            let rhs = self.assignment_rhs(p, target, value, depth)?;
+            self.write_target(target, rhs)?;
+            return Ok(rhs);
+        }
+        let left = self.read_target(target)?;
+        let binary = match op {
+            AssignOp::Add => BinaryOp::Add,
+            AssignOp::Sub => BinaryOp::Sub,
+            AssignOp::Pow => BinaryOp::Pow,
+            AssignOp::Mul => BinaryOp::Mul,
+            AssignOp::Div => BinaryOp::Div,
+            AssignOp::Rem => BinaryOp::Rem,
+            AssignOp::BitAnd => BinaryOp::BitAnd,
+            AssignOp::BitXor => BinaryOp::BitXor,
+            AssignOp::BitOr => BinaryOp::BitOr,
+            AssignOp::Shl => BinaryOp::Shl,
+            AssignOp::Shr => BinaryOp::Shr,
+            AssignOp::UShr => BinaryOp::UShr,
+            AssignOp::And | AssignOp::Or | AssignOp::Nullish => {
+                let skip = match op {
+                    AssignOp::And => "op_jfalse",
+                    AssignOp::Or => "op_jtrue",
+                    _ => "op_jnundefined_or_null",
+                };
+                let done = self.out.new_label();
+                self.out.branch(opcode(skip), &[Register(left)], done)?;
+                let rhs = self.expr(p, value, depth)?;
+                self.write_target(target, rhs)?;
+                self.mov(left, rhs)?;
+                self.out.bind(done)?;
+                return Ok(left);
+            }
+            AssignOp::Assign => unreachable!(),
+        };
+        let rhs = self.expr(p, value, depth)?;
+        let result = self.binary(binary, left, rhs, p.expr(id).span.start.offset)?;
+        self.write_target(target, result)?;
+        Ok(result)
+    }
+
+    pub(super) fn update(
+        &mut self,
+        p: &Program,
+        op: UpdateOp,
+        id: ExprId,
+        prefix: bool,
+        depth: u16,
+    ) -> Result<i32> {
+        let target = self.target(p, id, depth)?;
+        let dst = self.read_target(target)?;
+        let old = self.local()?;
+        self.emit("op_to_number", &[Register(old), Register(dst), Unsigned(0)])?;
+        self.emit(
+            if op == UpdateOp::Increment {
+                "op_inc"
+            } else {
+                "op_dec"
+            },
+            &[Register(dst), Unsigned(0)],
+        )?;
+        self.write_target(target, dst)?;
+        Ok(if prefix { dst } else { old })
+    }
+}

@@ -5,13 +5,11 @@
 //!
 //! Each expression evaluates into a constant or a fresh local. In particular,
 //! a load of a mutable binding must survive side effects in the right operand.
-//! Direct calls target separate code blocks for top-level declarations,
-//! immediately invoked functions and function literals bound by const.
-//! These targets can call themselves and already initialized functions.
-//! Forward references to lexical functions fail compilation, including
-//! references from hoisted declarations that might run before initialization.
-//! Function objects, nested declarations, captured script variables, mutable
-//! function bindings, this and arguments are outside the current execution model.
+//! Non-escaping declarations, immediately invoked functions and const-bound
+//! literals use static links to live lexical parents. Outer variables stay in
+//! their defining registers. Reads and writes in a potentially uninitialized
+//! scope check the binding at runtime, including calls through a lexical name.
+//! Function values, mutable function bindings, this and arguments are unsupported.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -21,6 +19,7 @@
 //! For-in snapshots enumerable string keys and rechecks each before use.
 //! For-of supports only intrinsic arrays and primitive strings.
 
+mod bindings;
 mod builtins;
 mod direct;
 mod enumeration;
@@ -28,6 +27,7 @@ mod object_builtins;
 mod properties;
 mod regex_literal;
 mod uri;
+use bindings::{Binding, Entry, Scope};
 use builtins::{Builtin, Host};
 
 use crate::bytecode::{
@@ -150,23 +150,13 @@ impl Script {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Binding {
-    Local { reg: i32, mutable: bool },
-    Pending,
-    Function(usize),
-    Captured,
-    Arguments,
-}
-
-type Scope = HashMap<String, Binding>;
-
 struct Compiler<'a> {
     shell: bool,
     strict: bool,
     // The first scope owned by this activation. Earlier scopes belong to
     // outer blocks or to a private function-expression name.
     base: usize,
+    level: u32,
     functions: &'a mut Vec<Option<Block<Builtin>>>,
     out: Emitter,
     constants: Vec<RuntimeValue>,
@@ -225,6 +215,7 @@ impl<'a> Compiler<'a> {
             shell,
             strict: false,
             base,
+            level: 0,
             scopes,
             functions,
             out: Emitter::new(),
@@ -237,9 +228,11 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn finish(self, parameters: usize) -> Result<Block<Builtin>> {
-        self.scopes.truncate(self.base);
+    fn finish(mut self, parameters: usize) -> Result<Block<Builtin>> {
+        debug_assert_eq!(self.scopes.len(), self.base + 1);
+        self.leave_scope();
         Ok(Block {
+            level: self.level,
             code: self.out.finish()?,
             constants: self.constants,
             locals: self.locals as usize,
@@ -259,13 +252,11 @@ impl<'a> Compiler<'a> {
             // Formal bindings are writable. For duplicate sloppy formals,
             // the last slot wins even when the caller supplied fewer values.
             let reg = self.snapshot(argument)?;
-            self.scopes[self.base].insert(name.clone(), Binding::Local { reg, mutable: true });
+            self.scopes[self.base].insert(name.clone(), Entry::local(self.level, reg, true));
         }
         self.hoist_vars(p, body)?;
-        self.reserve_lexicals(p, body);
-        if self.is_script() {
-            self.compile_declarations(p, body)?;
-        }
+        self.reserve_lexicals(p, body)?;
+        self.compile_declarations(p, body, depth)?;
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
         let mut prologue = !self.is_script();
@@ -342,7 +333,9 @@ impl<'a> Compiler<'a> {
             }
             for b in &decl.bindings {
                 if matches!(
-                    self.scopes[self.base].get(&b.name),
+                    self.scopes[self.base]
+                        .get(&b.name)
+                        .map(|entry| entry.binding),
                     Some(Binding::Local { .. })
                 ) {
                     continue;
@@ -360,32 +353,10 @@ impl<'a> Compiler<'a> {
                     });
                 }
                 let reg = self.local()?;
-                self.scopes[self.base]
-                    .insert(b.name.clone(), Binding::Local { reg, mutable: true });
+                self.scopes[self.base].insert(b.name.clone(), Entry::local(self.level, reg, true));
             }
         }
         Ok(())
-    }
-
-    // A local lexical shadows outer functions and builtins throughout its
-    // scope. Reject reads during initialization instead of calling through it.
-    fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) {
-        for &id in body {
-            if let StmtKind::Declaration(decl) = &p.stmt(id).kind {
-                self.reserve(decl);
-            }
-        }
-    }
-
-    fn reserve(&mut self, decl: &Declaration) {
-        if decl.kind != DeclKind::Var {
-            for b in &decl.bindings {
-                self.scopes
-                    .last_mut()
-                    .unwrap()
-                    .insert(b.name.clone(), Binding::Pending);
-            }
-        }
     }
 
     fn local(&mut self) -> Result<i32> {
@@ -414,55 +385,6 @@ impl<'a> Compiler<'a> {
         let dst = self.local()?;
         self.mov(dst, src)?;
         Ok(dst)
-    }
-
-    fn binding(&self, name: &str) -> Option<Binding> {
-        let (outer, local) = self.scopes.split_at(self.base);
-        if let Some(binding) = local.iter().rev().find_map(|s| s.get(name)) {
-            return Some(*binding);
-        }
-        // An ordinary function has its own arguments object. An arrow
-        // would need its enclosing arguments binding. Neither may resolve
-        // to a same-named static function outside the local scopes.
-        if !self.is_script() && name == "arguments" {
-            return Some(Binding::Arguments);
-        }
-        // Only a static code-block index can cross a frame boundary.
-        // Retain pending names so a shadow cannot expose an outer builtin.
-        outer
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name))
-            .map(|binding| match binding {
-                Binding::Local { .. } => Binding::Captured,
-                _ => *binding,
-            })
-    }
-
-    fn target(&self, p: &Program, id: ExprId) -> Result<i32> {
-        let expr = p.expr(id);
-        let offset = expr.span.start.offset;
-        let ExprKind::Identifier(name) = &expr.kind else {
-            return Err(Error::Unsupported {
-                offset,
-                feature: "assignment target",
-            });
-        };
-        match self.binding(name) {
-            Some(Binding::Local { reg, mutable: true }) => Ok(reg),
-            Some(Binding::Captured) => Err(Error::Unsupported {
-                offset,
-                feature: "captured variable",
-            }),
-            Some(Binding::Arguments) => Err(Error::Unsupported {
-                offset,
-                feature: "arguments object",
-            }),
-            _ => Err(Error::Binding {
-                offset,
-                name: name.clone(),
-            }),
-        }
     }
 
     fn binary(&mut self, op: BinaryOp, l: i32, r: i32, offset: usize) -> Result<i32> {
@@ -516,24 +438,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
-        match self.binding(name) {
-            Some(Binding::Local { reg, .. }) => return self.snapshot(reg),
-            Some(Binding::Captured) => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "captured variable",
-                });
-            }
+        match self.resolve(name)? {
+            Some(Binding::Local { slot, .. }) => return self.load(slot),
             Some(Binding::Function(_)) => {
                 return Err(Error::Unsupported {
                     offset,
                     feature: "function value",
-                });
-            }
-            Some(Binding::Pending) => {
-                return Err(Error::Binding {
-                    offset,
-                    name: name.to_owned(),
                 });
             }
             Some(Binding::Arguments) => {
@@ -613,7 +523,10 @@ impl<'a> Compiler<'a> {
                     && let ExprKind::Identifier(name) = &p.expr(*argument).kind
                 {
                     let known = match self.binding(name) {
-                        Some(Binding::Function(_)) => Some("function"),
+                        Some(Binding::Function(_)) => {
+                            self.resolve(name)?;
+                            Some("function")
+                        }
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
@@ -702,66 +615,7 @@ impl<'a> Compiler<'a> {
                 Ok(dst)
             }
             ExprKind::Assignment { op, target, value } => {
-                let member = match &p.expr(*target).kind {
-                    ExprKind::Member { object, property } => {
-                        Some(self.member(p, *object, property, next)?)
-                    }
-                    _ => None,
-                };
-                let dst = match member {
-                    Some(pair) if *op == AssignOp::Assign => {
-                        let val = self.expr(p, *value, next)?;
-                        self.set_member(pair, val, false)?;
-                        return Ok(val);
-                    }
-                    Some(pair) => self.get_member(pair)?,
-                    None => self.target(p, *target)?,
-                };
-                let result = if *op == AssignOp::Assign {
-                    self.expr(p, *value, next)?
-                } else {
-                    let binary = match op {
-                        AssignOp::Add => BinaryOp::Add,
-                        AssignOp::Sub => BinaryOp::Sub,
-                        AssignOp::Pow => BinaryOp::Pow,
-                        AssignOp::Mul => BinaryOp::Mul,
-                        AssignOp::Div => BinaryOp::Div,
-                        AssignOp::Rem => BinaryOp::Rem,
-                        AssignOp::BitAnd => BinaryOp::BitAnd,
-                        AssignOp::BitXor => BinaryOp::BitXor,
-                        AssignOp::BitOr => BinaryOp::BitOr,
-                        AssignOp::Shl => BinaryOp::Shl,
-                        AssignOp::Shr => BinaryOp::Shr,
-                        AssignOp::UShr => BinaryOp::UShr,
-                        AssignOp::And | AssignOp::Or | AssignOp::Nullish => {
-                            let skip = match op {
-                                AssignOp::And => "op_jfalse",
-                                AssignOp::Or => "op_jtrue",
-                                _ => "op_jnundefined_or_null",
-                            };
-                            let done = self.out.new_label();
-                            self.out.branch(opcode(skip), &[Register(dst)], done)?;
-                            let right = self.expr(p, *value, next)?;
-                            self.mov(dst, right)?;
-                            if let Some(pair) = member {
-                                self.set_member(pair, right, false)?;
-                            }
-                            self.out.bind(done)?;
-                            // Later operands can mutate the same binding.
-                            return self.snapshot(dst);
-                        }
-                        AssignOp::Assign => unreachable!(),
-                    };
-                    let left = self.snapshot(dst)?;
-                    let right = self.expr(p, *value, next)?;
-                    self.binary(binary, left, right, offset)?
-                };
-                if let Some(pair) = member {
-                    self.set_member(pair, result, false)?;
-                } else {
-                    self.mov(dst, result)?;
-                }
-                Ok(result)
+                self.assignment(p, *op, *target, *value, next)
             }
             // Preserve construction mode for RegExp identity and specialize only
             // direct construction of unshadowed globals.
@@ -791,32 +645,7 @@ impl<'a> Compiler<'a> {
                 op,
                 argument,
                 prefix,
-            } => {
-                let member = match &p.expr(*argument).kind {
-                    ExprKind::Member { object, property } => {
-                        Some(self.member(p, *object, property, next)?)
-                    }
-                    _ => None,
-                };
-                let dst = match member {
-                    Some(pair) => self.get_member(pair)?,
-                    None => self.target(p, *argument)?,
-                };
-                let old = self.local()?;
-                self.emit("op_to_number", &[Register(old), Register(dst), Unsigned(0)])?;
-                self.emit(
-                    if *op == UpdateOp::Increment {
-                        "op_inc"
-                    } else {
-                        "op_dec"
-                    },
-                    &[Register(dst), Unsigned(0)],
-                )?;
-                if let Some(pair) = member {
-                    self.set_member(pair, dst, false)?;
-                }
-                if *prefix { self.snapshot(dst) } else { Ok(old) }
-            }
+            } => self.update(p, *op, *argument, *prefix, next),
             ExprKind::This => Err(Error::Unsupported {
                 offset,
                 feature: "this",
@@ -887,58 +716,6 @@ impl<'a> Compiler<'a> {
         let count = i32::try_from(count).map_err(|_| Error::Limit)?;
         self.emit("op_strcat", &[Register(first), Register(first), Int(count)])?;
         Ok(first)
-    }
-
-    fn declaration(&mut self, p: &Program, decl: &Declaration, depth: u16) -> Result<()> {
-        for b in &decl.bindings {
-            let offset = b.span.start.offset;
-            if decl.kind == DeclKind::Var {
-                // op_enter already initialized hoisted vars. A bare var
-                // declaration must not erase a parameter or an earlier write.
-                if let Some(init) = b.init {
-                    // A var initializer inside a catch can assign its shadowing parameter.
-                    let Some(Binding::Local { reg, mutable: true }) = self.binding(&b.name) else {
-                        return Err(Error::Binding {
-                            offset,
-                            name: b.name.clone(),
-                        });
-                    };
-                    let value = self.expr(p, init, depth)?;
-                    self.mov(reg, value)?;
-                }
-                continue;
-            }
-            if self.is_script()
-                && self.scopes.len() == 1
-                && matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
-            {
-                return Err(Error::Binding {
-                    offset,
-                    name: b.name.clone(),
-                });
-            }
-            if decl.kind == DeclKind::Const
-                && let Some(init) = b.init
-                && let ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } =
-                    p.expr(init).kind
-            {
-                self.direct_function(p, id, Some(&b.name), depth)?;
-                continue;
-            }
-            let val = match b.init {
-                Some(e) => self.expr(p, e, depth)?,
-                None => self.constant(Word::UNDEFINED)?,
-            };
-            let reg = self.snapshot(val)?;
-            self.scopes.last_mut().unwrap().insert(
-                b.name.clone(),
-                Binding::Local {
-                    reg,
-                    mutable: decl.kind != DeclKind::Const,
-                },
-            );
-        }
-        Ok(())
     }
 
     fn statement(&mut self, p: &Program, id: StmtId, depth: u16) -> Result<()> {
@@ -1013,17 +790,11 @@ impl<'a> Compiler<'a> {
                 reset(self)?;
                 let mut scope = Scope::new();
                 if let Some(name) = name {
-                    scope.insert(
-                        name.clone(),
-                        Binding::Local {
-                            reg: binding,
-                            mutable: true,
-                        },
-                    );
+                    scope.insert(name.clone(), Entry::local(self.level, binding, true));
                 }
                 self.scopes.push(scope);
                 self.statement(p, *block, next)?;
-                self.scopes.pop();
+                self.leave_scope();
                 self.out.bind(done)?;
             }
             StmtKind::Try { .. } => {
@@ -1041,11 +812,11 @@ impl<'a> Compiler<'a> {
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
             StmtKind::Block(body) => {
                 self.scopes.push(HashMap::new());
-                self.reserve_lexicals(p, body);
+                self.reserve_lexicals(p, body)?;
                 for &s in body {
                     self.statement(p, s, next)?
                 }
-                self.scopes.pop();
+                self.leave_scope();
             }
             StmtKind::If {
                 test,
@@ -1099,7 +870,7 @@ impl<'a> Compiler<'a> {
                                 self.expr(p, *e, next)?;
                             }
                             Some(ForInit::Declaration(d)) => {
-                                self.reserve(d);
+                                self.reserve(p, d)?;
                                 self.declaration(p, d, next)?;
                             }
                             None => {}
@@ -1136,7 +907,7 @@ impl<'a> Compiler<'a> {
                     self.out.branch(opcode("op_jmp"), &[], start)?;
                 }
                 self.out.bind(stop)?;
-                self.scopes.pop();
+                self.leave_scope();
             }
             StmtKind::Return(value) => {
                 let reg = match value {
@@ -1145,13 +916,7 @@ impl<'a> Compiler<'a> {
                 };
                 self.emit("op_ret", &[Register(reg)])?;
             }
-            StmtKind::Function(_) if self.is_script() => {}
-            StmtKind::Function(_) => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "nested function declaration",
-                });
-            }
+            StmtKind::Function(_) => {}
         }
         Ok(())
     }
@@ -1403,7 +1168,7 @@ mod tests {
     #[test]
     fn static_failures() {
         assert!(compile_str("let x = ;").is_err());
-        assert!(compile_str("const x=1; x++").is_err());
+        assert!(compile_str("const f=()=>1; f=2").is_err());
         assert!(compile_str("unknown + 1").is_err());
         assert!(compile_str("({a(){}})").is_err());
     }

@@ -4,13 +4,13 @@
 
 //! Reserve a code block before compiling its body so recursion needs no
 //! runtime function object. An expression body sees the lexical environment
-//! at its definition. No register from that environment is accessible.
+//! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
 use crate::parser::{Function, FunctionId};
 
 impl Compiler<'_> {
-    fn reserve_function(&mut self) -> usize {
+    pub(super) fn reserve_function(&mut self) -> usize {
         let slot = self.functions.len();
         self.functions.push(None);
         slot
@@ -19,7 +19,12 @@ impl Compiler<'_> {
     // A declaration may run before any script statement, even when its
     // source follows a const initializer. Reserve all declaration names
     // for mutual recursion and compile with all script lexicals pending.
-    pub(super) fn compile_declarations(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+    pub(super) fn compile_declarations(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        depth: u16,
+    ) -> Result<()> {
         let mut declarations = Vec::new();
         for &stmt in body {
             if let StmtKind::Function(id) = p.stmt(stmt).kind {
@@ -29,8 +34,8 @@ impl Compiler<'_> {
                 if matches!(
                     name.as_str(),
                     "undefined" | "NaN" | "Infinity" | "arguments"
-                ) || self.scopes[0]
-                    .insert(name.clone(), Binding::Function(slot))
+                ) || self.scopes[self.base]
+                    .insert(name.clone(), Entry::function(slot))
                     .is_some()
                 {
                     return Err(Error::Binding {
@@ -42,7 +47,7 @@ impl Compiler<'_> {
             }
         }
         for (slot, function) in declarations {
-            self.compile_function(p, function, slot, 0)?;
+            self.compile_function(p, function, slot, depth + 1)?;
         }
         Ok(())
     }
@@ -51,24 +56,16 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         id: FunctionId,
-        binding: Option<&str>,
+        reserved: Option<usize>,
         depth: u16,
     ) -> Result<usize> {
         let function = p.function(id);
-        let slot = self.reserve_function();
-        // Evaluating a function literal cannot call its body. The const
-        // binding is therefore initialized by the time the body can run.
-        if let Some(name) = binding {
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .insert(name.into(), Binding::Function(slot));
-        }
+        let slot = reserved.unwrap_or_else(|| self.reserve_function());
         // A named expression has a private name outside its parameter and
         // var scopes. It is invisible even to its own call's arguments.
         if let Some(name) = &function.name {
             self.scopes
-                .push(Scope::from([(name.clone(), Binding::Function(slot))]));
+                .push(Scope::from([(name.clone(), Entry::function(slot))]));
         }
         self.compile_function(p, function, slot, depth)?;
         if function.name.is_some() {
@@ -85,6 +82,7 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         let mut child = Compiler::new(self.scopes, self.functions, self.shell);
+        child.level = self.level + 1;
         child.strict = function.strict;
         child.body(p, &function.body, &function.params, depth)?;
         self.functions[slot] = Some(child.finish(function.params.len())?);
@@ -111,20 +109,8 @@ impl Compiler<'_> {
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 Callee::Function(self.direct_function(p, *id, None, next)?)
             }
-            ExprKind::Identifier(name) => match self.binding(name) {
+            ExprKind::Identifier(name) => match self.resolve(name)? {
                 Some(Binding::Function(index)) => Callee::Function(index),
-                Some(Binding::Pending) => {
-                    return Err(Error::Binding {
-                        offset,
-                        name: name.clone(),
-                    });
-                }
-                Some(Binding::Captured) => {
-                    return Err(Error::Unsupported {
-                        offset,
-                        feature: "captured variable",
-                    });
-                }
                 // Shell execution already uses separate interpreted frames.
                 // These hints cannot enable a tier or skip argument effects.
                 None if self.shell
@@ -132,10 +118,9 @@ impl Compiler<'_> {
                         name.as_str(),
                         "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
                     )
-                    && matches!(arguments, [arg] if matches!(
-                        &p.expr(*arg).kind, ExprKind::Identifier(id)
-                            if matches!(self.binding(id), Some(Binding::Function(_)))
-                    )) =>
+                    && let [arg] = arguments
+                    && let ExprKind::Identifier(id) = &p.expr(*arg).kind
+                    && matches!(self.resolve(id)?, Some(Binding::Function(_))) =>
                 {
                     return self.constant(Word::UNDEFINED);
                 }
