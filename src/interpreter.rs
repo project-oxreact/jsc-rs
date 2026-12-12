@@ -283,6 +283,31 @@ where
                         args,
                     });
                 }
+                "strcat" => {
+                    let base = reg(1)?;
+                    let count = inst.operands().nth(2).unwrap().raw as usize;
+                    // The engine caps live frame registers at 2^20; reject a
+                    // count that could not name a register array at all.
+                    if count == 0 || count > (1 << 20) {
+                        return Err(unsupported);
+                    }
+                    let mut result = self
+                        .read(base)?
+                        .to_js_string_primitive()
+                        .ok_or_else(|| unsupported.clone())?;
+                    for index in 1..count {
+                        let offset = i32::try_from(index).map_err(|_| unsupported.clone())?;
+                        let register = base
+                            .checked_sub(offset)
+                            .ok_or_else(|| unsupported.clone())?;
+                        let next = self
+                            .read(register)?
+                            .to_js_string_primitive()
+                            .ok_or_else(|| unsupported.clone())?;
+                        result = result.concat(&next)?;
+                    }
+                    self.write(reg(0)?, result)?;
+                }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {
                     let n = read(1)?.to_number();
@@ -375,7 +400,9 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
-                        "to_string" => a.to_js_string(),
+                        "to_string" => a
+                            .to_js_string_primitive()
+                            .ok_or_else(|| unsupported.clone())?,
                         "negate" => Word::from_number_purified(-a.to_number()).into(),
                         "not" => Word::from_bool(!a.truthy()).into(),
                         "bitnot" => Word::from_i32(!to_int32(a.to_number())).into(),

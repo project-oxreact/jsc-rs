@@ -67,6 +67,15 @@ impl RuntimeValue {
         }
     }
 
+    /// ToString for a primitive operand. Object coercion would invoke user
+    /// code, which the bytecode evaluator does not support.
+    pub(super) fn to_js_string_primitive(&self) -> Option<Self> {
+        match self {
+            Self::Object(_) => None,
+            Self::String(_) | Self::Scalar(_) => Some(self.to_js_string()),
+        }
+    }
+
     pub fn truthy(&self) -> bool {
         match self {
             Self::Object(_) => true,
@@ -95,7 +104,7 @@ impl RuntimeValue {
         }
     }
 
-    fn concat(&self, other: &Self) -> Result<Self, Error> {
+    pub(super) fn concat(&self, other: &Self) -> Result<Self, Error> {
         // Cap flat results so repeated doubling fails before exhausting memory.
         const MAX_UNITS: usize = 1 << 24;
         let (a, b) = (self.units(), other.units());

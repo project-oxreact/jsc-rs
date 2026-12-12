@@ -22,7 +22,7 @@ use builtins::{Builtin, Host};
 
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
-    Value::{self, Register, Unsigned},
+    Value::{self, Int, Register, Unsigned},
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
 pub use crate::interpreter::RuntimeValue;
@@ -470,6 +470,14 @@ impl<'a> Compiler<'a> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::String(units) => self.constant(RuntimeValue::String(units.as_slice().into())),
+            ExprKind::Template {
+                chunks,
+                substitutions,
+            } => self.template(p, chunks, substitutions, next, offset),
+            ExprKind::TaggedTemplate { .. } => Err(Error::Unsupported {
+                offset,
+                feature: "tagged template",
+            }),
             ExprKind::Object(_) | ExprKind::ObjectLiteral(_) | ExprKind::Array(_) => {
                 self.literal(p, e, next)
             }
@@ -823,6 +831,63 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn template(
+        &mut self,
+        p: &Program,
+        chunks: &[parser::TemplateChunk],
+        substitutions: &[ExprId],
+        depth: u16,
+        offset: usize,
+    ) -> Result<i32> {
+        if substitutions.is_empty() {
+            let text = chunks[0].cooked.as_deref().ok_or(Error::Unsupported {
+                offset,
+                feature: "tagged template escape",
+            })?;
+            return self.constant(RuntimeValue::String(text.into()));
+        }
+
+        // Reserve the op_strcat operand block first. op_strcat reads src,
+        // src - 1, ... in allocation order, so every segment must stay
+        // contiguous even when an expression allocates its own temporaries.
+        let count = substitutions.len()
+            + chunks
+                .iter()
+                .filter(|chunk| chunk.cooked.as_deref().is_some_and(|text| !text.is_empty()))
+                .count();
+        let mut slots = Vec::with_capacity(count);
+        for _ in 0..count {
+            slots.push(self.local()?);
+        }
+
+        let mut slot = slots.iter();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let text = chunk.cooked.as_deref().ok_or(Error::Unsupported {
+                offset,
+                feature: "tagged template escape",
+            })?;
+            if !text.is_empty() {
+                let dst = *slot.next().expect("template string slot");
+                let src = self.constant(RuntimeValue::String(text.into()))?;
+                self.mov(dst, src)?;
+            }
+            if let Some(&substitution) = substitutions.get(index) {
+                let dst = *slot.next().expect("template substitution slot");
+                let src = self.expr(p, substitution, depth)?;
+                self.emit("op_to_string", &[Register(dst), Register(src)])?;
+            }
+        }
+        debug_assert!(slot.next().is_none());
+
+        let first = slots[0];
+        if count == 1 {
+            return Ok(first);
+        }
+        let count = i32::try_from(count).map_err(|_| Error::Limit)?;
+        self.emit("op_strcat", &[Register(first), Register(first), Int(count)])?;
+        Ok(first)
+    }
+
     fn declaration(&mut self, p: &Program, decl: &Declaration, depth: u16) -> Result<()> {
         for b in &decl.bindings {
             let offset = b.span.start.offset;
@@ -1138,6 +1203,183 @@ mod tests {
             .unwrap();
         assert_eq!(collected, [Some(1), Some(2), Some(4), Some(-12)]);
         assert_eq!(end.as_number().unwrap().to_bits(), (-0.0f64).to_bits());
+    }
+
+    fn eval_value(text: &str) -> RuntimeValue {
+        compile_str(text).unwrap().execute_value(10_000).unwrap()
+    }
+
+    fn template_units(text: &str) -> Vec<u16> {
+        match eval_value(text) {
+            RuntimeValue::String(units) => units.to_vec(),
+            other => panic!("expected a string, got {other:?}"),
+        }
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn template_literals_preserve_utf16_and_order() {
+        for (source, expected) in [
+            ("``", ""),
+            ("`abc`", "abc"),
+            ("`a${1}b`", "a1b"),
+            ("`${1}${2}${3}`", "123"),
+            (
+                "`${true}${null}${undefined}${1.5}${-0}${NaN}${Infinity}`",
+                "truenullundefined1.50NaNInfinity",
+            ),
+            ("let x=0; `${x++}${x++}${x}`", "012"),
+            ("`a${`b${1}c`}d`", "ab1cd"),
+            ("`a${''}b${''}c`", "abc"),
+        ] {
+            assert_eq!(template_units(source), utf16(expected), "{source}");
+        }
+
+        assert_eq!(
+            template_units("`\\u{1F600}${'\\uD83D'}\\uDE00`"),
+            vec![0xD83D, 0xDE00, 0xD83D, 0xDE00]
+        );
+    }
+
+    #[test]
+    fn templates_reject_tags_and_object_coercion() {
+        assert!(matches!(
+            compile_str("tag`x`"),
+            Err(Error::Unsupported {
+                feature: "tagged template",
+                ..
+            })
+        ));
+        assert!(matches!(
+            compile_str("function tag(x){return x} tag`x`"),
+            Err(Error::Unsupported {
+                feature: "tagged template",
+                ..
+            })
+        ));
+        assert!(matches!(
+            compile_str("`${{}}`").unwrap().execute_value(10_000),
+            Err(interpreter::Error::Unsupported {
+                opcode: "op_to_string",
+                ..
+            })
+        ));
+        assert!(matches!(
+            compile_str("`${[]}`").unwrap().execute_value(10_000),
+            Err(interpreter::Error::Unsupported {
+                opcode: "op_to_string",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn template_uses_a_contiguous_strcat_register_block() {
+        let code = compile_str("let x=1,y=2; `a${x}b${y}c`").unwrap();
+        let ops = crate::bytecode::instructions(&code.bytecode().bytes)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+
+        let conversions: Vec<i32> = ops
+            .iter()
+            .filter(|op| op.opcode().name == "op_to_string")
+            .map(|op| match op.operands().next().unwrap().value {
+                Value::Register(register) => register,
+                other => panic!("unexpected op_to_string operand: {other:?}"),
+            })
+            .collect();
+
+        let strcat = ops
+            .iter()
+            .find(|op| op.opcode().name == "op_strcat")
+            .expect("template concatenation");
+        let mut operands = strcat.operands();
+        let Value::Register(dst) = operands.next().unwrap().value else {
+            panic!("op_strcat destination is not a register")
+        };
+        let Value::Register(src) = operands.next().unwrap().value else {
+            panic!("op_strcat source is not a register")
+        };
+        let Value::Int(count) = operands.next().unwrap().value else {
+            panic!("op_strcat count is not an int")
+        };
+
+        assert_eq!(dst, src);
+        assert_eq!(count, 5);
+        assert_eq!(conversions, [src - 1, src - 3]);
+        for index in 0..count {
+            assert!(src - index < 0, "op_strcat operand is not a local");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_template_literals() {
+        let cases: &[(&str, &str)] = &[
+            ("", r"``"),
+            ("", r"`abc`"),
+            ("", r"`a${1}b`"),
+            ("", r"`${1}${2}${3}`"),
+            (
+                "",
+                r"`${true}${null}${undefined}${1.5}${-0}${NaN}${Infinity}`",
+            ),
+            ("let x=0;", r"`${x++}${x++}${x}`"),
+            ("", r"`a${`b${1}c`}d`"),
+            ("", r"`\u{1F600}${'\uD83D'}\uDE00`"),
+            ("", r"`${'x'}\uD800`"),
+        ];
+
+        let mut native = String::from(
+            "function hex(s) {\n\
+             let out = '';\n\
+             for (let i = 0; i < s.length; ++i) {\n\
+                 let unit = s.charCodeAt(i).toString(16);\n\
+                 while (unit.length < 4) unit = '0' + unit;\n\
+                 out += unit;\n\
+             }\n\
+             return out || '-';\n\
+             }\n",
+        );
+        let mut source = String::new();
+        for (prefix, expression) in cases {
+            native.push_str(&format!("{{ {prefix} print(hex({expression})); }}\n"));
+            source.push_str(&format!("{{ {prefix} print({expression}); }}\n"));
+        }
+
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", &native])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+
+        let mut actual = String::new();
+        compile_str(&source)
+            .unwrap()
+            .execute_value_with_output(1_000_000, |args| {
+                let units = args
+                    .first()
+                    .and_then(RuntimeValue::as_utf16)
+                    .expect("string");
+                actual.push_str(&hex_units(units));
+                actual.push('\n');
+            })
+            .unwrap();
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    fn hex_units(units: &[u16]) -> String {
+        if units.is_empty() {
+            return "-".to_owned();
+        }
+        units.iter().map(|unit| format!("{unit:04x}")).collect()
     }
 
     #[test]
