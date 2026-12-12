@@ -168,6 +168,8 @@ impl Compiler<'_> {
             "encodeURIComponent" => Host::Uri(UriBuiltin::EncodeComponent),
             "decodeURI" => Host::Uri(UriBuiltin::Decode),
             "decodeURIComponent" => Host::Uri(UriBuiltin::DecodeComponent),
+            "escape" => Host::Uri(UriBuiltin::Escape),
+            "unescape" => Host::Uri(UriBuiltin::Unescape),
             _ => return None,
         })
     }

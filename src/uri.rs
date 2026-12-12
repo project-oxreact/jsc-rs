@@ -14,6 +14,8 @@
 //     globalFuncDecodeURIComponent        lines 653-657
 //     globalFuncEncodeURI                 lines 659-668
 //     globalFuncEncodeURIComponent        lines 670-677
+//     globalFuncEscape                    lines 679-715
+//     globalFuncUnescape                  lines 719-781
 //
 //   Source/WTF/icu/unicode/utf8.h
 //     U8_COUNT_TRAIL_BYTES, U8_NEXT and U8_APPEND_UNSAFE
@@ -68,9 +70,11 @@
 //! JavaScriptCore message "String contained an illegal UTF-16 sequence.".
 //! Decoding mirrors the strict path of `JSC::decode`: a percent escape that is
 //! truncated, is not followed by two hexadecimal digits, or does not form a
-//! well-formed UTF-8 scalar value is rejected with "URI error". The
-//! non-strict `unescape` extensions (such as `%uXXXX`) are not part of these
-//! functions and are therefore rejected as malformed.
+//! well-formed UTF-8 scalar value is rejected with "URI error".
+//!
+//! The legacy [`escape`] and [`unescape`] functions are separate: they operate
+//! on UTF-16 code units, use the `%uXXXX` extension and leave malformed
+//! escapes unchanged, matching JavaScriptCore's non-strict decoding path.
 
 use core::fmt;
 
@@ -100,6 +104,81 @@ impl fmt::Display for UriError {
 }
 
 impl std::error::Error for UriError {}
+
+/// Characters left unescaped by the legacy `escape` function.
+const ESCAPE_UNESCAPED: [bool; 128] =
+    ascii_table(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*+-./@_");
+
+/// Legacy `escape`: percent-encode each UTF-16 code unit.
+///
+/// ASCII characters outside the legacy unescaped set use `%XX`. Code units at
+/// or above U+0100 use `%uXXXX`. Surrogate code units are encoded one at a
+/// time, so unpaired surrogates are preserved through a round trip with
+/// [`unescape`].
+#[must_use]
+pub fn escape(input: &[u16]) -> Vec<u16> {
+    let mut output = Vec::with_capacity(input.len());
+    for &unit in input {
+        if unit < 0x80 && ESCAPE_UNESCAPED[unit as usize] {
+            output.push(unit);
+        } else if unit <= 0xFF {
+            output.push(u16::from(b'%'));
+            output.push(u16::from(UPPER_HEX_DIGITS[(unit as usize >> 4) & 0xF]));
+            output.push(u16::from(UPPER_HEX_DIGITS[unit as usize & 0xF]));
+        } else {
+            output.push(u16::from(b'%'));
+            output.push(u16::from(b'u'));
+            for shift in [12, 8, 4, 0] {
+                output.push(u16::from(UPPER_HEX_DIGITS[(unit as usize >> shift) & 0xF]));
+            }
+        }
+    }
+    output
+}
+
+/// Legacy `unescape`: decode `%XX` and `%uXXXX` escapes, leaving malformed
+/// escapes literal.
+///
+/// This is the non-strict legacy decoder, not `decodeURIComponent`: invalid or
+/// truncated escapes are copied unchanged, surrogate code units are accepted,
+/// and no UTF-8 validation is performed.
+#[must_use]
+pub fn unescape(input: &[u16]) -> Vec<u16> {
+    let mut output = Vec::with_capacity(input.len());
+    let mut index = 0;
+    while index < input.len() {
+        if input[index] == u16::from(b'%') {
+            if index + 6 <= input.len()
+                && input[index + 1] == u16::from(b'u')
+                && is_ascii_hex_digit(input[index + 2])
+                && is_ascii_hex_digit(input[index + 3])
+                && is_ascii_hex_digit(input[index + 4])
+                && is_ascii_hex_digit(input[index + 5])
+            {
+                let unit = (u16::from(hex_value(input[index + 2])) << 12)
+                    | (u16::from(hex_value(input[index + 3])) << 8)
+                    | (u16::from(hex_value(input[index + 4])) << 4)
+                    | u16::from(hex_value(input[index + 5]));
+                output.push(unit);
+                index += 6;
+                continue;
+            }
+            if index + 3 <= input.len()
+                && is_ascii_hex_digit(input[index + 1])
+                && is_ascii_hex_digit(input[index + 2])
+            {
+                let unit = (u16::from(hex_value(input[index + 1])) << 4)
+                    | u16::from(hex_value(input[index + 2]));
+                output.push(unit);
+                index += 3;
+                continue;
+            }
+        }
+        output.push(input[index]);
+        index += 1;
+    }
+    output
+}
 
 /// Builds an ASCII membership table at compile time.
 ///
@@ -420,7 +499,7 @@ pub fn decode_uri_component(input: &[u16]) -> Result<Vec<u16>, UriError> {
 mod tests {
     use super::{
         DECODE_URI_RESERVED, ENCODE_URI_COMPONENT_UNESCAPED, ENCODE_URI_UNESCAPED, UriError,
-        decode_uri, decode_uri_component, encode_uri, encode_uri_component,
+        decode_uri, decode_uri_component, encode_uri, encode_uri_component, escape, unescape,
     };
 
     fn utf16(text: &str) -> Vec<u16> {
@@ -970,5 +1049,30 @@ mod tests {
         let encoded = encode_uri(&input).expect("valid UTF-16");
         assert_eq!(encoded.len(), 12_000);
         assert_eq!(decode_uri(&encoded), Ok(input));
+    }
+
+    #[test]
+    fn legacy_escape_round_trips_every_utf16_code_unit() {
+        for unit in 0..=u16::MAX {
+            let encoded = escape(&[unit]);
+            assert_eq!(unescape(&encoded), vec![unit], "{unit:04X}");
+        }
+    }
+
+    #[test]
+    fn legacy_escape_and_unescape_follow_old_rules() {
+        assert_eq!(escape(&utf16("abc*+-./@_")), utf16("abc*+-./@_"));
+        assert_eq!(
+            escape(&utf16(" ~\u{00A9}\u{0100}")),
+            utf16("%20%7E%A9%u0100")
+        );
+        assert_eq!(escape(&[0xD800, 0xDC00]), utf16("%uD800%uDC00"));
+        assert_eq!(unescape(&utf16("%u0041%42%2520")), utf16("AB%20"));
+        assert_eq!(unescape(&utf16("%")), utf16("%"));
+        assert_eq!(unescape(&utf16("%2")), utf16("%2"));
+        assert_eq!(unescape(&utf16("%GG")), utf16("%GG"));
+        assert_eq!(unescape(&utf16("%u12")), utf16("%u12"));
+        assert_eq!(unescape(&utf16("%uZZZZ")), utf16("%uZZZZ"));
+        assert_eq!(unescape(&utf16("%uD800")), vec![0xD800]);
     }
 }

@@ -191,6 +191,20 @@ struct Compiler<'a> {
     completion: i32,
 }
 
+fn number_constant(name: &str) -> Option<f64> {
+    Some(match name {
+        "EPSILON" => f64::EPSILON,
+        "MAX_SAFE_INTEGER" => 9_007_199_254_740_991.0,
+        "MIN_SAFE_INTEGER" => -9_007_199_254_740_991.0,
+        "MAX_VALUE" => f64::MAX,
+        "MIN_VALUE" => f64::from_bits(1),
+        "POSITIVE_INFINITY" => f64::INFINITY,
+        "NEGATIVE_INFINITY" => f64::NEG_INFINITY,
+        "NaN" => f64::NAN,
+        _ => return None,
+    })
+}
+
 fn opcode(name: &str) -> u8 {
     OPCODES
         .iter()
@@ -547,7 +561,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn math_constant(
+    fn static_constant(
         &mut self,
         p: &Program,
         object: ExprId,
@@ -556,7 +570,7 @@ impl<'a> Compiler<'a> {
         let ExprKind::Identifier(name) = &p.expr(object).kind else {
             return Ok(None);
         };
-        if name != "Math" || self.binding(name).is_some() {
+        if self.binding(name).is_some() {
             return Ok(None);
         }
         let literal;
@@ -574,7 +588,12 @@ impl<'a> Compiler<'a> {
             }
             crate::parser::Property::Private(_) => return Ok(None),
         };
-        let Some(value) = math_builtins::constant(key) else {
+        let value = match name.as_str() {
+            "Math" => math_builtins::constant(key),
+            "Number" => number_constant(key),
+            _ => return Ok(None),
+        };
+        let Some(value) = value else {
             return Ok(None);
         };
         self.constant(Word::from_number_purified(value)).map(Some)
@@ -610,7 +629,7 @@ impl<'a> Compiler<'a> {
                         false,
                     );
                 }
-                if let Some(value) = self.math_constant(p, *object, property)? {
+                if let Some(value) = self.static_constant(p, *object, property)? {
                     return Ok(value);
                 }
                 let pair = self.member(p, *object, property, next)?;

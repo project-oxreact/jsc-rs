@@ -15,6 +15,8 @@ pub(super) enum UriBuiltin {
     EncodeComponent,
     Decode,
     DecodeComponent,
+    Escape,
+    Unescape,
 }
 
 fn string_units(value: &RuntimeValue) -> Result<Vec<u16>, Error> {
@@ -42,6 +44,10 @@ pub(super) fn call(
         UriBuiltin::EncodeComponent => crate::uri::encode_uri_component(&input),
         UriBuiltin::Decode => crate::uri::decode_uri(&input),
         UriBuiltin::DecodeComponent => crate::uri::decode_uri_component(&input),
+        UriBuiltin::Escape => return Ok(RuntimeValue::String(crate::uri::escape(&input).into())),
+        UriBuiltin::Unescape => {
+            return Ok(RuntimeValue::String(crate::uri::unescape(&input).into()));
+        }
     };
     match result {
         Ok(units) => Ok(RuntimeValue::String(units.into())),
