@@ -82,8 +82,15 @@ pub enum ExprKind {
     Bool(bool),
     Null,
     This,
-    /// Only used as the base of a property access in a method or its arrows.
+    /// Base of a property access, or the callee of a derived constructor's super call.
     Super,
+    NewTarget,
+    Class(Class),
+    /// A private brand check, distinct from a normal binary `in`.
+    PrivateIn {
+        name: String,
+        object: ExprId,
+    },
     Identifier(String),
     /// An array element or call/constructor argument with a leading ellipsis.
     Spread(ExprId),
@@ -177,6 +184,45 @@ pub enum ObjectProperty {
 pub enum Property {
     Named(String),
     Computed(ExprId),
+    /// Includes the leading '#', as do private class keys and brand checks.
+    Private(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Class {
+    /// Required on declarations, optional on expressions.
+    pub name: Option<String>,
+    pub extends: Option<ExprId>,
+    /// Source order, omitting empty semicolons and implicit constructors.
+    pub elements: Vec<ClassElement>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassElement {
+    pub is_static: bool,
+    pub kind: ClassElementKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClassKey {
+    Public(ObjectKey),
+    Private(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClassElementKind {
+    Constructor(FunctionId),
+    Method {
+        key: ClassKey,
+        kind: MethodKind,
+        function: FunctionId,
+    },
+    Field {
+        key: ClassKey,
+        initializer: Option<ExprId>,
+    },
+    StaticBlock(Vec<StmtId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +301,7 @@ pub struct Stmt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
     Empty,
+    Class(Class),
     Expression(ExprId),
     Declaration(Declaration),
     Function(FunctionId),

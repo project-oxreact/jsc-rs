@@ -12,6 +12,7 @@ const CONDITIONAL: u8 = 3;
 const OR: u8 = 4;
 const AND: u8 = 5;
 const BIT_OR: u8 = 6;
+const RELATIONAL: u8 = 10;
 const POWER: u8 = 14;
 const PREFIX: u8 = POWER + 1;
 
@@ -34,12 +35,12 @@ fn binary(token: &Token) -> Option<(BinaryOp, u8)> {
         "!=" => (Ne, 9),
         "===" => (StrictEq, 9),
         "!==" => (StrictNe, 9),
-        "<" => (Lt, 10),
-        "<=" => (Le, 10),
-        ">" => (Gt, 10),
-        ">=" => (Ge, 10),
-        "in" => (In, 10),
-        "instanceof" => (Instanceof, 10),
+        "<" => (Lt, RELATIONAL),
+        "<=" => (Le, RELATIONAL),
+        ">" => (Gt, RELATIONAL),
+        ">=" => (Ge, RELATIONAL),
+        "in" => (In, RELATIONAL),
+        "instanceof" => (Instanceof, RELATIONAL),
         "<<" => (Shl, 11),
         ">>" => (Shr, 11),
         ">>>" => (UShr, 11),
@@ -197,7 +198,20 @@ impl Parser<'_> {
             return Ok(self.add_expr(start, kind));
         }
         let prefix = unary(&self.token);
-        let mut left = self.prefix(start, prefix)?;
+        let mut left = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
+            if !allow_in || min > RELATIONAL {
+                return Err(self.error("unexpected private name"));
+            }
+            let name = self.private_reference()?;
+            if !self.word("in") {
+                return Err(self.error("expected 'in' after private name"));
+            }
+            self.bump();
+            let object = self.expression(RELATIONAL + 1, true)?;
+            self.add_expr(start, ExprKind::PrivateIn { name, object })
+        } else {
+            self.prefix(start, prefix)?
+        };
         if prefix.is_some() && self.at("**") {
             return Err(self.error("parenthesize unary operand before '**'"));
         }
@@ -263,6 +277,20 @@ impl Parser<'_> {
             self.bump();
             let argument = self.expression(PREFIX, true)?;
             if op == UnaryOp::Delete
+                && matches!(
+                    self.program.expr(argument).kind,
+                    ExprKind::Member {
+                        property: Property::Private(_),
+                        ..
+                    }
+                )
+            {
+                return Err(ParseError {
+                    span: self.span_since(start),
+                    message: "cannot delete a private member".into(),
+                });
+            }
+            if op == UnaryOp::Delete
                 && self.strict()
                 && matches!(self.program.expr(argument).kind, ExprKind::Identifier(_))
             {
@@ -286,18 +314,56 @@ impl Parser<'_> {
                 },
             ));
         }
+        let mut base = self.member()?;
+        if !self.token.line_break_before
+            && let Some(op) = update(&self.token)
+        {
+            self.check_target(base)?;
+            self.bump();
+            base = self.add_expr(
+                start,
+                ExprKind::Update {
+                    op,
+                    argument: base,
+                    prefix: false,
+                },
+            );
+        }
+        Ok(base)
+    }
+
+    // Heritage admits a left-hand-side expression, excluding postfix
+    // operators and unparenthesized unary and binary expressions.
+    pub(super) fn member(&mut self) -> Parsed<ExprId> {
         // As in Parser::parseMemberExpression, a pending new consumes
         // the next argument list after any intervening property accesses.
         let mut constructors = Vec::new();
-        while self.word("new") {
-            constructors.push(self.token.span.start);
+        let mut base_start;
+        let mut base = loop {
+            base_start = self.token.span.start;
+            if !self.word("new") {
+                break self.primary(base_start)?;
+            }
             self.bump();
-        }
-        let mut base_start = self.token.span.start;
-        let mut base = self.primary(base_start)?;
+            if self.eat(".") {
+                if self.context == Context::Script || !self.contextual("target") {
+                    return Err(self.error("invalid new.target"));
+                }
+                self.bump();
+                break self.add_expr(base_start, ExprKind::NewTarget);
+            }
+            constructors.push(base_start);
+        };
         loop {
             let kind = if self.eat(".") {
-                let property = Property::Named(self.property_name()?);
+                let property = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
+                    if matches!(self.program.expr(base).kind, ExprKind::Super) {
+                        return Err(self.error("cannot access a private name on super"));
+                    }
+                    Property::Private(self.private_reference()?)
+                } else {
+                    Property::Named(self.property_name()?)
+                };
                 ExprKind::Member {
                     object: base,
                     property,
@@ -310,6 +376,11 @@ impl Parser<'_> {
                     property: Property::Computed(key),
                 }
             } else if self.eat("(") {
+                if !constructors.is_empty()
+                    && matches!(self.program.expr(base).kind, ExprKind::Super)
+                {
+                    return Err(self.error("cannot construct super directly"));
+                }
                 let mut arguments = Vec::new();
                 while !self.at(")") {
                     arguments.push(self.element()?);
@@ -350,20 +421,6 @@ impl Parser<'_> {
                 },
             );
         }
-        if !self.token.line_break_before
-            && let Some(op) = update(&self.token)
-        {
-            self.check_target(base)?;
-            self.bump();
-            base = self.add_expr(
-                start,
-                ExprKind::Update {
-                    op,
-                    argument: base,
-                    prefix: false,
-                },
-            );
-        }
         Ok(base)
     }
 
@@ -375,9 +432,20 @@ impl Parser<'_> {
             return Ok(id);
         } else if self.word("function") {
             ExprKind::Function(self.function(false)?)
-        } else if self.word("super") && self.scopes[self.function_scope].allows_super_property {
+        } else if self.word("class") {
+            ExprKind::Class(self.class(false)?)
+        } else if self.word("super") {
+            if matches!(self.context, Context::Script | Context::Function)
+                && self.private_scopes.len() == self.scopes[self.function_scope].enclosing_classes
+            {
+                return Err(self.error("super requires a method or class initializer"));
+            }
             self.bump();
-            if !self.at(".") && !self.at("[") {
+            if self.at("(") {
+                if self.context != Context::DerivedConstructor {
+                    return Err(self.error("super call requires a derived constructor"));
+                }
+            } else if !self.at(".") && !self.at("[") {
                 return Err(self.error("expected a super property access"));
             }
             ExprKind::Super
@@ -386,6 +454,11 @@ impl Parser<'_> {
         } else if self.eat("{") {
             self.object()?
         } else if possible_identifier(&self.token) {
+            if matches!(self.context, Context::Field | Context::StaticBlock)
+                && matches!(&self.token.kind, TokenKind::Identifier(name) if name == "arguments")
+            {
+                return Err(self.error("cannot use arguments in a class initializer"));
+            }
             ExprKind::Identifier(self.identifier()?)
         } else if matches!(self.token.kind, TokenKind::Template { .. }) {
             return self.template(false);
@@ -497,7 +570,7 @@ impl Parser<'_> {
         Ok(ExprKind::Array(elements))
     }
 
-    fn object_key(&mut self) -> Parsed<ObjectKey> {
+    pub(super) fn object_key(&mut self) -> Parsed<ObjectKey> {
         if self.eat("[") {
             let key = self.expression(ASSIGN, true)?;
             self.expect("]")?;
@@ -555,7 +628,7 @@ impl Parser<'_> {
         }
         let key = self.object_key()?;
         if kind != MethodKind::Ordinary || self.at("(") {
-            let function = self.method(start, kind)?;
+            let function = self.method(start, kind, false)?;
             return Ok(ObjectProperty::Method {
                 key,
                 kind,

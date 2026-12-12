@@ -16,6 +16,12 @@ impl Compiler<'_> {
         let key = match key {
             Property::Named(key) => self.constant(RuntimeValue::text(key))?,
             Property::Computed(id) => self.expr(p, *id, depth)?,
+            Property::Private(_) => {
+                return Err(Error::Unsupported {
+                    offset: p.expr(object).span.start.offset,
+                    feature: "private field access",
+                });
+            }
         };
         Ok((base, key))
     }

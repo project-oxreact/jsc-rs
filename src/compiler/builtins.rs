@@ -124,6 +124,7 @@ impl Compiler<'_> {
     pub(super) fn method(&self, p: &Program, object: ExprId, property: &Property) -> Option<Host> {
         let literal;
         let key = match property {
+            Property::Private(_) => return None,
             Property::Named(name) => name.as_str(),
             Property::Computed(id) => {
                 let ExprKind::String(units) = &p.expr(*id).kind else {

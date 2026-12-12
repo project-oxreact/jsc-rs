@@ -9,12 +9,14 @@
 //! parameters, classic for, for-in, for-of, while and do-while loops, lexical
 //! and var declarations, if/else, unlabeled jumps, returns, throw, try, new,
 //! templates, regexp literals, arrays, object literals and spread elements.
+//! Classes support heritage, methods and accessors with simple parameters,
+//! fields, static blocks, private names and private brand checks.
 //! Strict directives apply to scripts and function bodies.
 //! Automatic semicolon insertion uses the lexer's line breaks, including
 //! those inside comments. Regexp checks cover flags and pattern structure,
 //! but do not implement the full Yarr grammar.
 //!
-//! Excludes modules, classes, async/generator functions, block-level
+//! Excludes modules, decorators, async/generator functions, block-level
 //! functions, destructuring, rest parameters, labels, switch, for-await-of
 //! and optional chains.
 //! Assignment and update targets must be identifiers or members, even in
@@ -25,6 +27,7 @@
 //! deeper trees. Consumers should traverse those iteratively or limit depth.
 
 pub mod ast;
+mod class;
 mod expression;
 mod pattern;
 mod statement;
@@ -75,6 +78,8 @@ pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
             ..Program::default()
         },
         scopes: vec![Scope::default()],
+        private_scopes: Vec::new(),
+        context: Context::Script,
         function_scope: 0,
         loops: 0,
         depth: 0,
@@ -107,12 +112,24 @@ fn strict_prologue(mut lexer: Lexer<'_>) -> bool {
 
 #[derive(Default)]
 struct Scope {
-    // Only consulted on the current function's outer scope.
-    allows_super_property: bool,
+    // Class depth at the nearest ordinary function boundary. JSC allows
+    // super properties in computed names inside a more deeply nested class.
+    enclosing_classes: usize,
     lexical: HashSet<String>,
     // VarDeclaredNames also includes vars in nested blocks. The function's
     // outer scope includes its simple parameter names for collision checks.
     vars: HashSet<String>,
+}
+
+// Arrows capture the nearest non-arrow super and new.target bindings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    Script,
+    Function,
+    Method,
+    DerivedConstructor,
+    Field,
+    StaticBlock,
 }
 
 struct Parser<'a> {
@@ -123,6 +140,8 @@ struct Parser<'a> {
     end: Position,
     program: Program,
     scopes: Vec<Scope>,
+    private_scopes: Vec<class::PrivateScope>,
+    context: Context,
     // Index zero is the script. Each function starts a fresh var boundary.
     function_scope: usize,
     loops: usize,
@@ -201,6 +220,9 @@ impl Parser<'_> {
 
     fn identifier(&mut self) -> Parsed<String> {
         match self.token.kind {
+            TokenKind::Keyword("await") if self.context == Context::StaticBlock => {
+                Err(self.error("cannot use await in a static block"))
+            }
             TokenKind::Identifier(_) => {
                 let TokenKind::Identifier(name) = self.bump() else {
                     unreachable!()

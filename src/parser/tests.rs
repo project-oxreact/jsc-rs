@@ -237,6 +237,10 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "f(",
         "!",
         "for(;;)",
+        "class C extends ",
+        "class C { static {",
+        "class C { m(){",
+        "class C { x = ",
         "for(x of y)",
         "for(x in y)",
         "({m(){return ",
@@ -252,6 +256,48 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
 }
 
 const VALID: &[&str] = &[
+    "class C{}",
+    "class await {}",
+    "let C=class C extends mixin(Base).Derived { constructor(x){super(x)} };",
+    "(class extends (a || b) {m(){}}).prototype",
+    "new class { x = 1; m(){return this.x} }().m()",
+    "class A extends class { m(){} } { n(){super.m()} }",
+    "class C extends null { constructor(){return new.target} }",
+    "class A { constructor(){} static constructor(){} ['constructor'](){} }",
+    "class A { static get constructor(){} static ['prototype'](){} prototype(){} }",
+    "class C { ; static; static = 1; static(){} static static(){} static static; }",
+    "class C { get(){} set(){} async(){} async\nm(){} }",
+    "class C { get x(){return this.v} set x(v){this.v = v} }",
+    "class C { get [x](){} static set 3n(v){} 's'(){} 1.2(){} default(){} }",
+    "class C { x\ny = 2\nz = /a/.test(s)\nstatic a = super.x; [k] = 3 }",
+    "class C { x = new.target; y = () => super.m(); z = function(){return arguments} }",
+    "class C { [arguments](){} m(){return arguments} }",
+    "class C { [super.x](){} }",
+    "class C { [()=>super.x]; }",
+    "class A extends B { constructor(x){(()=>super(x))(); this.x = x} static m(){return super.m()} }",
+    "class A extends B { 'constructor'(){super()} }",
+    "class C { static { let a; var b; super.x; this.y=new.target; } static { let b; } } let b;",
+    "class C { static { function f(){return arguments} for(;;) break; } }",
+    "for(;;){class C { static {while(1)break;} } break}",
+    "class C { static { this.await = this.arguments } }",
+    "class C { m(){return this.#x} #x; static #other = 1 }",
+    "class C { #x; m(o){o.#x++; this.#x = o.#x; return #x in o && #x in this} }",
+    "class C { #x; test(o){return 1 == #x in o + a} }",
+    "class C { #x; [#x in obj](){} y = this.#x }",
+    "class C { static #x; static { if (#x in this) this.#x=2 } }",
+    "class C { #m(x){return x} get #value(){return this.#m(1)} set #value(v){} }",
+    "class C { static set #x(v){} static get #x(){} static #prototype; }",
+    "class C { get #x(){} set #x(v){} get #x(){} }",
+    "class C { #class; #𐐀; m(){return this.#class + this.#𐐀} }",
+    r"class C { #\u0078; m(){return this.#x} }",
+    "class C { m(o){return class Inner { read(){return o.#x} }} #x; }",
+    "class C { m(o){return class Inner extends o.#x { #x; }} #x; }",
+    "class C { m(o){function f(){return o.#x} return f} #x; }",
+    "class C { m(o){return class Inner { #x; read(){return o.#x} }} #x; }",
+    "{ class C{} } let C; let D = class Named {}; var Named;",
+    "try{}catch(C){{class C{}}}",
+    "class C {}; 077; var static; var implements;",
+    "let c = class { m(){return 1} }; 077;",
     "[...a]",
     "f(...args)",
     "({x})",
@@ -400,6 +446,91 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "class C {} 077;",
+    "class C {} static;",
+    "class {}",
+    "class extends B {}",
+    "class C",
+    "class C extends {}",
+    "class C extends x+y {}",
+    "class C extends ++x {}",
+    "class C extends x++ {}",
+    "class C extends await x {}",
+    "if(x) class A{}",
+    "while(x) class A{}",
+    "class eval {}",
+    "class arguments {}",
+    "let C=class yield{}",
+    "class static {}",
+    "class let {}",
+    "class C{} class C{}",
+    "let C; class C{}",
+    "class C{} var C;",
+    "class C{} function C(){}",
+    "function f(C){class C{}}",
+    "try{}catch(C){class C{}}",
+    "class C { m(eval){} }",
+    "class C { m(x,x){} }",
+    "class C { m(){ var arguments; } }",
+    "class C { m(){delete x} }",
+    "class C { x = 077 }",
+    "class C { x=arguments }",
+    "class C { x=()=>arguments }",
+    "class C { x=1, y=2 }",
+    "class C { x y }",
+    "class C { [x,y](){} }",
+    "class C { constructor(){} 'constructor'(){} }",
+    "class C { get constructor(){} }",
+    "class C { constructor; }",
+    "class C { static constructor=1 }",
+    "class C { static prototype(){} }",
+    "class C { static get prototype(){} }",
+    "class C { static 'prototype'; }",
+    "class C { set x(){} }",
+    "class C { get x(a){} }",
+    "class C { get x; }",
+    "class C { static { return; } }",
+    "function f(){class C { static { return 1 } }}",
+    "while (x) {class C { static { continue } }}",
+    "class C { static { arguments } }",
+    "class C { static { var await; } }",
+    "class C { static { var x; let x; } }",
+    "class C { static { super() } }",
+    "class C { x = super() }",
+    "class C { constructor(){super()} }",
+    "class C extends B { static constructor(){super()} }",
+    "class C extends B { ['constructor'](){super()} }",
+    "class C extends B { m(){super()} }",
+    "class C extends B { constructor(){function f(){super()}} }",
+    "class C extends B { constructor(){new super()} }",
+    "class C { [new.target](){} }",
+    "class C { [super()](){} }",
+    "class C { m(){return super} }",
+    "class C { m(){function f(){return super.x}} }",
+    "class C { #constructor; }",
+    "class C { #constructor(){} }",
+    "class C { get #constructor(){} }",
+    "class C { #x; #x; }",
+    r"class C { #x; #\u0078(){} }",
+    "class C { #x; static #x; }",
+    "class C { #x; get #x(){} }",
+    "class C { get #x(){} static set #x(v){} }",
+    "class C { get #x(){} get #x(){} }",
+    "class C { m(){return this.#x} }",
+    "class C { #x; m(){delete this.#x} }",
+    "class C { #x; m(){return super.#x} }",
+    "class C { #x; m(){return #x} }",
+    "class C { #x; m(o){return 1 + #x in o} }",
+    "class C { #x; m(o){return #x in #x in o} }",
+    "class C extends obj.#x { #x; }",
+    "class C extends (class {m(){return C.#x}}) {static #x}",
+    "class C { m(){class D {#x;} return this.#x} }",
+    "class C { #x; } C.#x",
+    "class C { #x; m(){return ({#x:1})} }",
+    "new.target",
+    "super()",
+    "#x in obj",
+    "obj.#x",
     "for (const x;;);",
     "for (let a,b of xs);",
     "for (var x,y in o);",
@@ -639,7 +770,12 @@ const UNSUPPORTED: &[&str] = &[
     "function f(a=1){}",
     "function f(...a){}",
     "{function f(){}}",
-    "class C{}",
+    "class C{async f(){}}",
+    "class C{*f(){}}",
+    "class C{m(a=1){}}",
+    "class C{constructor(...args){}}",
+    "class C{m({x}){}}",
+    "@dec class C{}",
     "a?.b",
     "var {a}=x",
     "let [a]=x",
@@ -708,6 +844,67 @@ fn native_syntax() {
         "&&=",
         "??=",
     ];
+    for modifier in ["", "static "] {
+        for name in [
+            "m",
+            "constructor",
+            "prototype",
+            "['constructor']",
+            "#x",
+            "#constructor",
+            "static",
+            "get",
+            "1n",
+        ] {
+            for (prefix, suffix) in [
+                ("", ";"),
+                ("", " = 1;"),
+                ("", "(){}"),
+                ("get ", "(){}"),
+                ("set ", "(v){}"),
+                ("get ", "(a){}"),
+                ("set ", "(){}"),
+            ] {
+                scripts.push(format!("class C {{{modifier}{prefix}{name}{suffix}}}"));
+            }
+        }
+    }
+    for heritage in ["", " extends B"] {
+        for head in [
+            "constructor()",
+            "m()",
+            "static m()",
+            "get x()",
+            "static",
+            "static constructor()",
+        ] {
+            for expr in [
+                "super()",
+                "super.x",
+                "super[0]()",
+                "()=>super()",
+                "function f(){super.x}",
+                "new.target",
+                "arguments",
+            ] {
+                scripts.push(format!("class C{heritage} {{ {head} {{ {expr}; }} }}"));
+            }
+        }
+    }
+    let private = [
+        "#x;",
+        "#x(){}",
+        "get #x(){}",
+        "set #x(v){}",
+        "static #x;",
+        "static get #x(){}",
+        "static set #x(v){}",
+    ];
+    for first in private {
+        for second in private {
+            scripts.push(format!("class C {{ {first} {second} }}"));
+        }
+    }
     for a in ops {
         for b in ops {
             scripts.push(format!("x {a} y {b} z"));
@@ -1130,6 +1327,8 @@ fn spread_has_an_operand_and_does_not_consume_list_separators() {
 fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
     use crate::compiler::{Error, compile};
     for src in [
+        "class C {}",
+        "(class { #x; m(){return this.#x} })",
         "for (const x of xs) {}",
         "for (k in obj) {}",
         "({m(){}})",
@@ -1143,5 +1342,109 @@ fn extended_syntax_stops_at_the_scalar_compiler_boundary() {
             ),
             "{src}"
         );
+    }
+}
+
+#[test]
+fn class_members_preserve_order_staticness_and_strict_method_scopes() {
+    let src = "class C extends A.B { ; #x = 1; constructor(v){super(v)} get x(){return this.#x} static [k](a){return a} static {let n;} }";
+    let p = script(src).unwrap();
+    assert!(!p.strict);
+    let stmt = p.stmt(p.body[0]);
+    assert_eq!(stmt.span.range(), 0..src.len());
+    let StmtKind::Class(class) = &stmt.kind else {
+        panic!()
+    };
+    assert_eq!(class.name.as_deref(), Some("C"));
+    assert_eq!(&src[p.expr(class.extends.unwrap()).span.range()], "A.B");
+    let [field, ctor, getter, method, block] = &class.elements[..] else {
+        panic!()
+    };
+    assert!(!field.is_static && !ctor.is_static && !getter.is_static);
+    assert!(method.is_static && block.is_static);
+    assert_eq!(&src[field.span.range()], "#x = 1;");
+    let ClassElementKind::Field {
+        key: ClassKey::Private(name),
+        initializer: Some(init),
+    } = &field.kind
+    else {
+        panic!()
+    };
+    assert_eq!(name, "#x");
+    assert_eq!(p.expr(*init).kind, ExprKind::Number(1.0));
+    assert_eq!(p.functions.len(), 3);
+    assert!(p.functions.iter().all(|f| f.strict));
+    let ClassElementKind::Constructor(id) = ctor.kind else {
+        panic!()
+    };
+    let constructor = p.function(id);
+    assert_eq!(constructor.params, ["v"]);
+    let ExprKind::Call { callee, .. } = p.expr(expression(&p, constructor.body[0])).kind else {
+        panic!()
+    };
+    assert_eq!(p.expr(callee).kind, ExprKind::Super);
+    let ClassElementKind::Method {
+        kind: MethodKind::Getter,
+        function,
+        ..
+    } = getter.kind
+    else {
+        panic!()
+    };
+    let StmtKind::Return(Some(value)) = p.stmt(p.function(function).body[0]).kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&p.expr(value).kind, ExprKind::Member {property: Property::Private(name), ..} if name == "#x")
+    );
+    assert_eq!(&src[method.span.range()], "static [k](a){return a}");
+    let ClassElementKind::Method {
+        key: ClassKey::Public(ObjectKey::Computed(key)),
+        function,
+        ..
+    } = method.kind
+    else {
+        panic!()
+    };
+    assert_eq!(p.expr(key).kind, ExprKind::Identifier("k".into()));
+    assert_eq!(p.function(function).params, ["a"]);
+    let ClassElementKind::StaticBlock(body) = &block.kind else {
+        panic!()
+    };
+    assert!(matches!(p.stmt(body[0]).kind, StmtKind::Declaration(_)));
+}
+
+#[test]
+fn anonymous_class_and_private_in_keep_relational_precedence() {
+    let p = script("(class { test(o){return ok && #x in o + 1} #x; })").unwrap();
+    let ExprKind::Class(class) = &p.expr(expression(&p, p.body[0])).kind else {
+        panic!()
+    };
+    assert!(class.name.is_none() && class.extends.is_none());
+    let ClassElementKind::Method { function, .. } = class.elements[0].kind else {
+        panic!()
+    };
+    let StmtKind::Return(Some(value)) = p.stmt(p.function(function).body[0]).kind else {
+        panic!()
+    };
+    let (_, check) = binary(&p, value, BinaryOp::And);
+    let ExprKind::PrivateIn { name, object } = &p.expr(check).kind else {
+        panic!()
+    };
+    assert_eq!(name, "#x");
+    binary(&p, *object, BinaryOp::Add);
+}
+
+#[test]
+fn private_diagnostics_retain_utf16_spans_across_nested_classes() {
+    for (prefix, suffix) in [
+        ("class C { f(){return class { m(){return this.", "} }} }"),
+        ("class C { #𐐀;\r\n  ", "; }"),
+        ("class C extends obj.", " { #𐐀; }"),
+    ] {
+        let error = script(&format!("{prefix}#𐐀{suffix}")).unwrap_err();
+        let start = prefix.encode_utf16().count();
+        assert_eq!(error.span.range(), start..start + 3);
+        assert!(error.message.contains("#𐐀"));
     }
 }

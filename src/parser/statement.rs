@@ -8,7 +8,7 @@ use super::*;
 
 enum Body {
     Ordinary,
-    Method,
+    Method { derived_constructor: bool },
     ArrowBlock,
     ArrowExpression { allow_in: bool },
 }
@@ -29,7 +29,7 @@ impl Parser<'_> {
             || self.token.line_break_before
     }
 
-    fn semicolon(&mut self) -> Parsed<()> {
+    pub(super) fn semicolon(&mut self) -> Parsed<()> {
         if !self.can_end() {
             return Err(self.error("expected ';' or a line break"));
         }
@@ -48,6 +48,11 @@ impl Parser<'_> {
             self.expect("}")?;
             self.scopes.pop();
             StmtKind::Block(body)
+        } else if self.word("class") {
+            if !list_item {
+                return Err(self.error("class declarations require a statement list"));
+            }
+            StmtKind::Class(self.class(true)?)
         } else if self.word("function") {
             if !list_item || self.scopes.len() != self.function_scope + 1 {
                 return Err(self.error("function declarations require a script or function body"));
@@ -125,7 +130,16 @@ impl Parser<'_> {
                     (&binding, &self.program.stmt(block).kind)
                 {
                     for &id in body {
-                        if let StmtKind::Declaration(d) = &self.program.stmt(id).kind
+                        let item = self.program.stmt(id);
+                        if let StmtKind::Class(class) = &item.kind
+                            && class.name.as_ref() == Some(name)
+                        {
+                            return Err(ParseError {
+                                span: item.span,
+                                message: "duplicate catch binding".into(),
+                            });
+                        }
+                        if let StmtKind::Declaration(d) = &item.kind
                             && d.kind != DeclKind::Var
                             && let Some(b) = d.bindings.iter().find(|b| &b.name == name)
                         {
@@ -169,7 +183,7 @@ impl Parser<'_> {
             self.semicolon()?;
             StmtKind::Debugger
         } else if self.word("return") {
-            if self.function_scope == 0 {
+            if self.function_scope == 0 || self.context == Context::StaticBlock {
                 return Err(self.error("return requires an enclosing function"));
             }
             self.bump();
@@ -314,7 +328,7 @@ impl Parser<'_> {
         }
     }
 
-    fn declare(&mut self, kind: DeclKind, name: &str, span: Span) -> Parsed<()> {
+    pub(super) fn declare(&mut self, kind: DeclKind, name: &str, span: Span) -> Parsed<()> {
         let conflict = if kind == DeclKind::Var {
             let mut conflict = false;
             for scope in &mut self.scopes[self.function_scope..] {
@@ -406,7 +420,12 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    pub(super) fn method(&mut self, start: Position, kind: MethodKind) -> Parsed<FunctionId> {
+    pub(super) fn method(
+        &mut self,
+        start: Position,
+        kind: MethodKind,
+        derived_constructor: bool,
+    ) -> Parsed<FunctionId> {
         let params = match kind {
             MethodKind::Ordinary => self.parameters()?,
             MethodKind::Getter | MethodKind::Setter => {
@@ -420,7 +439,14 @@ impl Parser<'_> {
                 params
             }
         };
-        self.function_body(start, None, params, Body::Method)
+        self.function_body(
+            start,
+            None,
+            params,
+            Body::Method {
+                derived_constructor,
+            },
+        )
     }
 
     pub(super) fn arrow(&mut self, allow_in: bool) -> Parsed<ExprKind> {
@@ -466,13 +492,25 @@ impl Parser<'_> {
             }
         }
 
+        let outer_context = self.context;
+        self.context = match kind {
+            Body::Ordinary => Context::Function,
+            Body::Method {
+                derived_constructor: true,
+            } => Context::DerivedConstructor,
+            Body::Method { .. } => Context::Method,
+            Body::ArrowBlock | Body::ArrowExpression { .. } => match outer_context {
+                // A nested arrow can return and inherits the block's super binding.
+                Context::StaticBlock => Context::Method,
+                other => other,
+            },
+        };
         let mut scope = Scope {
-            allows_super_property: match kind {
-                Body::Ordinary => false,
-                Body::Method => true,
+            enclosing_classes: match kind {
                 Body::ArrowBlock | Body::ArrowExpression { .. } => {
-                    self.scopes[self.function_scope].allows_super_property
+                    self.scopes[self.function_scope].enclosing_classes
                 }
+                _ => self.private_scopes.len(),
             },
             ..Scope::default()
         };
@@ -485,7 +523,7 @@ impl Parser<'_> {
                     span: *span,
                     message: if strict {
                         "duplicate strict-mode parameter"
-                    } else if matches!(kind, Body::Method) {
+                    } else if matches!(kind, Body::Method { .. }) {
                         "duplicate method parameter"
                     } else {
                         "duplicate arrow parameter"
@@ -514,6 +552,7 @@ impl Parser<'_> {
         self.scopes.pop();
         self.function_scope = outer_scope;
         self.loops = outer_loops;
+        self.context = outer_context;
         self.lexer.mode = outer_mode;
         if block {
             self.expect("}")?;
@@ -532,7 +571,7 @@ impl Parser<'_> {
 
 // A body's own directive can retroactively restrict names that were lexed
 // under the containing script's sloppy keyword rules.
-fn check_strict_binding(name: &str, span: Span) -> Parsed<()> {
+pub(super) fn check_strict_binding(name: &str, span: Span) -> Parsed<()> {
     if matches!(
         name,
         "eval"

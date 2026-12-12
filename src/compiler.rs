@@ -868,6 +868,12 @@ impl<'a> Compiler<'a> {
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::Class(_) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "class declaration",
+                });
+            }
             StmtKind::ForIn { .. } | StmtKind::ForOf { .. } => {
                 return Err(Error::Unsupported {
                     offset,
