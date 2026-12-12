@@ -13,5 +13,11 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = []
+# Local time zones for Date through the system ICU, loaded at run time (Linux only). Off by
+# default: without it the crate has no time zone support and no `unsafe` ICU bindings.
+system-icu = []
+
 [lints]
 workspace = true

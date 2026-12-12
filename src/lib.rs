@@ -13,6 +13,8 @@ pub mod compiler;
 pub mod date_legacy;
 pub mod date_parse;
 pub mod date_utc;
+#[cfg(feature = "system-icu")]
+pub mod date_zone;
 pub mod decimal;
 pub mod embedding;
 pub mod emitter;
