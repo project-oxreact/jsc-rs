@@ -198,8 +198,8 @@ impl Compiler<'_> {
                     // Evaluate the callee before any argument can reassign it.
                     Callee::Register(self.load(slot)?)
                 }
-                // Shell execution already uses separate interpreted frames.
-                // These hints cannot enable a tier or skip argument effects.
+                // Shell hints have no effect on interpreted frames. Resolve
+                // local values too so a read before initialization still throws.
                 None if self.shell
                     && matches!(
                         name.as_str(),
@@ -207,7 +207,10 @@ impl Compiler<'_> {
                     )
                     && let [arg] = arguments
                     && let ExprKind::Identifier(id) = &p.expr(*arg).kind
-                    && matches!(self.resolve(id)?, Some(Binding::Function(_))) =>
+                    && matches!(
+                        self.resolve(id)?,
+                        Some(Binding::Function(_) | Binding::Local { .. })
+                    ) =>
                 {
                     return self.constant(Word::UNDEFINED);
                 }

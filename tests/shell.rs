@@ -108,6 +108,10 @@ fn shell_optimization_controls_respect_shadowing() {
     );
     assert!(out.status.success(), "{out:?}");
     assert_eq!(out.stdout, b"5\n");
+    let out = run("function outer(){try{noInline(f)}catch(e){print(e.name)}
+         const f=function f(x){return x+1}; print(noInline(f),f(4))} outer()");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"ReferenceError\nundefined 5\n");
     let out = run("function noInline(x){return x+3} print(noInline(4))");
     assert_eq!(out.stdout, b"7\n");
     assert!(!run("noInline(missing)").status.success());
