@@ -110,6 +110,7 @@ caught('abrupt', function () {
 });
 show('resume', Array.from(cursor, x => x + 1));
 show('exhausted', Array.from(cursor, x => x));
+show("arrayIterator", Array.from([7, 8].entries(), pair => pair[0] + pair[1]));
 show('arrowString', Array.from('ab', (x, index) => x + index));
 "#;
 
@@ -149,6 +150,7 @@ const EXPECTED: &[&str] = &[
     "abrupt:Error|step3",
     "resume:len=1[5,]",
     "exhausted:len=0[]",
+    "arrayIterator:len=2[7,9,]",
     "arrowString:len=2[a0,b1,]",
 ];
 

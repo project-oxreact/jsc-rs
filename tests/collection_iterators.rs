@@ -174,10 +174,7 @@ fn shadowed_names_are_not_the_builtins() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Array, string and typed array iterators are not provided.
-        "[1].keys()",
-        "[1].values()",
-        "[1].entries()",
+        // Typed array iterators are not provided.
         "new Uint8Array(2).values()",
         // Spread, the iterator protocol and iterator helpers.
         "[...new Set([1])]",

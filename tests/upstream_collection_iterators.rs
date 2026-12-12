@@ -75,8 +75,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-iterator-creation-fail.js", Passes),
     ("map-iterator-check-before-fail.js", Passes),
     // Array iterators (`[].entries()`), which are not provided.
-    ("map-iterators-next.js", Fails("opcode: \"op_call\"")),
-    ("set-iterators-next.js", Fails("opcode: \"op_call\"")),
+    ("map-iterators-next.js", Passes),
+    ("set-iterators-next.js", Passes),
     // Function values passed as callbacks.
     (
         "modify-map-during-iteration.js",

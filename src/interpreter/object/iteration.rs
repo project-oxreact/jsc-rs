@@ -109,8 +109,8 @@ impl Realm {
         )?))
     }
 
-    /// The state register of a loop over `source`: a collection iterator for
-    /// a `Map` or `Set` (or the iterator itself), otherwise the source.
+    /// The state register of a loop over `source`: a collection iterator or an
+    /// array iterator (or the iterator itself), otherwise the source.
     pub(in crate::interpreter) fn open_iteration(
         self: &Rc<Self>,
         source: &R,
@@ -208,7 +208,9 @@ impl R {
     ) -> Result<Option<(u32, R)>, Error> {
         match self {
             // The cursor register is not used: the iterator holds its place.
-            R::Object(iterator) if iterator.is_collection_iterator() => {
+            R::Object(iterator)
+                if iterator.is_collection_iterator() || iterator.is_array_iterator() =>
+            {
                 Ok(iterator.iterator_step()?.map(|item| (index, item)))
             }
             R::Object(array) => {

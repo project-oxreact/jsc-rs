@@ -162,10 +162,20 @@ pub(super) struct Cursor {
     entries: Entries<CollectionKey, Entry>,
 }
 
+/// The internal slots of an `Array` iterator: a live cursor over the array's
+/// changing length and indexed properties. The target is traced until the
+/// iterator reports the end, after which it is released for good.
+pub(super) struct ArrayCursor {
+    mode: IterationKind,
+    target: Option<Value>,
+    index: u32,
+}
+
 /// The slots of a cell that is a collection or one of its iterators.
 pub(super) enum Collection {
     Table(Table),
     Iterator(Cursor),
+    ArrayIterator(ArrayCursor),
 }
 
 impl Collection {
@@ -189,6 +199,7 @@ impl Collection {
                 ..
             }) => "Map Iterator",
             Self::Iterator(_) => "Set Iterator",
+            Self::ArrayIterator(_) => "Array Iterator",
         }
     }
 
@@ -205,6 +216,11 @@ impl Collection {
                     visit(target);
                 }
             }
+            Self::ArrayIterator(cursor) => {
+                if let Some(target) = cursor.target {
+                    visit(target);
+                }
+            }
         }
     }
 
@@ -213,7 +229,7 @@ impl Collection {
         const PER_ENTRY: usize = 128;
         match self {
             Self::Table(table) => table.table.size() * PER_ENTRY,
-            Self::Iterator(_) => 0,
+            Self::Iterator(_) | Self::ArrayIterator(_) => 0,
         }
     }
 }
@@ -364,6 +380,81 @@ impl ObjectSpace {
             })));
         })?;
         Ok(cell)
+    }
+
+    /// Allocates a live array iterator over `target`. The cursor re-reads the
+    /// array's length and elements on every step and keeps the array traced
+    /// until it reports the end. The result is unrooted.
+    pub fn new_array_iterator(
+        &self,
+        proto: Option<Value>,
+        target: Value,
+        mode: IterationKind,
+    ) -> Result<Value, ObjError> {
+        self.require_live(target)?;
+        let cell = self.alloc(proto, None, None)?;
+        self.vm.write(cell, |object| {
+            object.collection = Some(Box::new(Collection::ArrayIterator(ArrayCursor {
+                mode,
+                target: Some(target),
+                index: 0,
+            })));
+        })?;
+        Ok(cell)
+    }
+
+    /// What an array iterator yields, or `None` for any other value.
+    pub fn array_iterator(&self, cell: Value) -> Result<Option<IterationKind>, ObjError> {
+        if !cell.is_cell() {
+            return Ok(None);
+        }
+        Ok(self
+            .vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::ArrayIterator(cursor)) => Some(cursor.mode),
+                _ => None,
+            })?)
+    }
+
+    /// The live cursor state of an array iterator.
+    pub fn array_iterator_state(
+        &self,
+        cell: Value,
+    ) -> Result<Option<(IterationKind, Option<Value>, u32)>, ObjError> {
+        if !cell.is_cell() {
+            return Ok(None);
+        }
+        Ok(self
+            .vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::ArrayIterator(cursor)) => {
+                    Some((cursor.mode, cursor.target, cursor.index))
+                }
+                _ => None,
+            })?)
+    }
+
+    /// Move an array iterator to `index`, optionally releasing its target once
+    /// exhausted.
+    pub fn array_iterator_update(
+        &self,
+        cell: Value,
+        index: u32,
+        target: Option<Value>,
+    ) -> Result<(), ObjError> {
+        if !cell.is_cell() {
+            return Err(ObjError::NotAnObject);
+        }
+        self.vm
+            .write(cell, |object| match object.collection.as_deref_mut() {
+                Some(Collection::ArrayIterator(cursor)) => {
+                    cursor.index = index;
+                    cursor.target = target;
+                    Some(())
+                }
+                _ => None,
+            })?
+            .ok_or(ObjError::NotAnObject)
     }
 
     /// The collection an iterator walks and what it yields, or `None` for any

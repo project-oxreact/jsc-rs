@@ -314,6 +314,44 @@ fn step(space: &ObjectSpace, iterator: Value) -> Option<(Value, Value)> {
 }
 
 #[test]
+fn an_array_iterator_keeps_its_array_alive_until_it_ends() {
+    let space = ObjectSpace::new();
+    let (array, held);
+    let strong;
+    {
+        array = space.new_array(None, 0).unwrap();
+        let array_strong = Strong::new(space.vm(), Some(array)).unwrap();
+        held = space
+            .new_array_iterator(None, array, IterationKind::Values)
+            .unwrap();
+        strong = Strong::new(space.vm(), Some(held)).unwrap();
+        drop(array_strong);
+    }
+    assert_eq!(space.array_iterator(held), Ok(Some(IterationKind::Values)));
+    assert_eq!(space.collection_iterator(held), Ok(None));
+    assert_eq!(space.collection_kind(held), Ok(None));
+    assert_eq!(
+        space.array_iterator_state(held),
+        Ok(Some((IterationKind::Values, Some(array), 0)))
+    );
+    // Only the iterator is rooted, so its target keeps the array alive.
+    assert_eq!(collect(&space).freed_cells, 0);
+    assert!(alive(&space, array));
+    assert!(alive(&space, held));
+    // Exhaustion releases the target and then the array can be reclaimed.
+    space.array_iterator_update(held, 0, None).unwrap();
+    assert_eq!(collect(&space).freed_cells, 1);
+    assert!(!alive(&space, array));
+    assert!(alive(&space, held));
+    assert_eq!(
+        space.array_iterator_state(held),
+        Ok(Some((IterationKind::Values, None, 0)))
+    );
+    drop(strong);
+    assert_eq!(collect(&space).freed_cells, 1);
+}
+
+#[test]
 fn an_iterator_is_live_across_adds_deletes_and_clears() {
     let space = ObjectSpace::new();
     let scope = space.vm().scope().unwrap();

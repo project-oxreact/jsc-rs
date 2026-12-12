@@ -1,31 +1,33 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `Map` and `Set` iterators: `keys`, `values`, `entries` and the iterator's
-//! `next`, plus what `for-of`, array destructuring, `Array.from` and the
-//! `Map` and `Set` constructors do with a collection or an iterator.
+//! `Map`, `Set` and `Array` iterators: `keys`, `values`, `entries` and the
+//! iterator's `next`, plus what `for-of`, array destructuring, `Array.from` and
+//! the `Map` and `Set` constructors do with a collection or an iterator.
 //!
 //! An iterator is a cell of its own (see `objects/collection.rs`): a live
-//! cursor over the collection's table and a traced reference to the
-//! collection. It behaves as `JSMapIterator` and `JSSetIterator` do:
+//! cursor over the collection's table or the array's changing length and
+//! indexed properties, and a traced reference to its target. It behaves as the
+//! native iterators do:
 //!
-//! - entries added after the iterator was made, or after it started, are seen;
-//! - deleted entries that have not been reached are skipped;
+//! - entries added to a collection after the iterator was made, or after it
+//!   started, are seen; array length growth and element changes are seen;
+//! - deleted entries or array elements that have not been reached are skipped
+//!   or read as `undefined` according to the target's semantics;
 //! - a key deleted and added again is visited again, at the end;
 //! - after `clear`, the entries added since are visited;
-//! - once it reports `done` it stays done and no longer holds the collection.
+//! - once it reports `done` it stays done and no longer holds the target.
 //!
-//! A `Map` is iterated as `[key, value]` pairs and a `Set` as its values, as
-//! `Symbol.iterator` of each does. Iterating a collection, or iterating an
-//! iterator, goes through the same intrinsic `op_iterator_open` and
-//! `op_iterator_next` path as arrays, so nothing here looks up a method or runs
-//! user code.
+//! A `Map` is iterated as `[key, value]` pairs, a `Set` as its values, and an
+//! array as its indexes, values or `[index, value]` pairs, as their intrinsic
+//! iterators do. Iterating a collection, an array iterator, or an iterator,
+//! goes through the same intrinsic `op_iterator_open` and `op_iterator_next`
+//! path as arrays, so nothing here looks up a method or runs user code.
 //!
 //! # Limits
 //!
 //! `Symbol.iterator`, `return` and iterator helpers remain unsupported.
 //! The non-mapping form of `Array.from` drains its input, at
 //! most [`MAX_DRAIN_ITEMS`] items, so a collection (itself bounded) always fits.
-//! The iterators of arrays, strings and typed arrays are not provided: calling
-//! `keys`, `values` or `entries` on those is unsupported rather than faked.
+//! Typed-array iterators are not provided.
 
 use super::*;
 use crate::objects::{CollectionKind, IterationKind, IterationStep};
@@ -67,11 +69,14 @@ impl IteratorMethod {
             return Receiver::Missing;
         };
         match self {
-            Self::Next if object.is_collection_iterator() => Receiver::Valid,
+            Self::Next if object.is_collection_iterator() || object.is_array_iterator() => {
+                Receiver::Valid
+            }
             Self::Next => Receiver::Missing,
             _ if object.collection_kind().is_some() => Receiver::Valid,
-            // Arrays and typed arrays have these methods.
-            _ if object.is_typed() || object.is_array().unwrap_or(true) => Receiver::Unsupported,
+            _ if object.is_array().unwrap_or(false) => Receiver::Valid,
+            // Typed arrays have these methods natively.
+            _ if object.is_typed() => Receiver::Unsupported,
             _ => Receiver::Missing,
         }
     }
@@ -86,8 +91,19 @@ impl ObjectRef {
             .is_ok_and(|iterator| iterator.is_some())
     }
 
+    pub(crate) fn is_array_iterator(&self) -> bool {
+        let Root { realm, id, .. } = &*self.0;
+        realm
+            .space
+            .array_iterator(*id)
+            .is_ok_and(|mode| mode.is_some())
+    }
+
     /// The next item an iterator yields, or `None` when it is exhausted.
     pub(super) fn iterator_step(&self) -> Result<Option<R>, Error> {
+        if self.is_array_iterator() {
+            return self.array_iterator_step();
+        }
         let Root { realm, id, .. } = &*self.0;
         match realm
             .space
@@ -101,6 +117,48 @@ impl ObjectRef {
                 IterationKind::Entries => realm.pair(key, value)?,
             })),
         }
+    }
+
+    /// One live array-iterator step. Each call re-reads the target's length and
+    /// current indexed property. Reaching the end releases the target for good.
+    fn array_iterator_step(&self) -> Result<Option<R>, Error> {
+        let realm = &self.0.realm;
+        let Some((mode, target, index)) = realm
+            .space
+            .array_iterator_state(self.0.id)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Err(Error::Property);
+        };
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let R::Object(array) = realm.load(target)? else {
+            return Err(Error::Property);
+        };
+        let length = array.array_length()?;
+        if index >= length {
+            realm
+                .space
+                .array_iterator_update(self.0.id, index, None)
+                .map_err(|_| Error::Heap)?;
+            return Ok(None);
+        }
+        let value = array.array_get(index)?;
+        let item = match mode {
+            IterationKind::Keys => R::Scalar(Word::from_u32(index)),
+            IterationKind::Values => value,
+            IterationKind::Entries => {
+                let stored = realm.store(value)?;
+                realm.pair(Value::Scalar(Word::from_u32(index)), stored)?
+            }
+        };
+        let next = index.checked_add(1).ok_or(Error::StringLimit)?;
+        realm
+            .space
+            .array_iterator_update(self.0.id, next, Some(target))
+            .map_err(|_| Error::Heap)?;
+        Ok(Some(item))
     }
 }
 
@@ -142,9 +200,24 @@ impl Realm {
         Ok(R::Object(self.root(id)?))
     }
 
+    /// A fresh live iterator over the array `target`.
+    fn array_iterator(
+        self: &Rc<Self>,
+        target: &ObjectRef,
+        mode: IterationKind,
+    ) -> Result<R, Error> {
+        self.collect()?;
+        let roots = self.prototypes()?;
+        let id = self
+            .space
+            .new_array_iterator(Some(roots.array_iterator), target.0.id, mode)
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
     /// The iterator `for-of` and destructuring use: a new one over a `Map`
-    /// (entries) or `Set` (values), the iterator itself for an iterator, and
-    /// `None` for anything else.
+    /// (entries) or `Set` (values), an array iterator itself, an iterator
+    /// itself, and `None` for anything else.
     pub(super) fn open_collection_iteration(
         self: &Rc<Self>,
         source: &R,
@@ -152,7 +225,7 @@ impl Realm {
         let R::Object(object) = source else {
             return Ok(None);
         };
-        if object.is_collection_iterator() {
+        if object.is_collection_iterator() || object.is_array_iterator() {
             return Ok(Some(source.clone()));
         }
         match object.collection_kind() {
@@ -166,8 +239,9 @@ impl Realm {
         }
     }
 
-    /// Every item of a collection or an iterator, for `Array.from`. `None`
-    /// when the object is neither. Fails past [`MAX_DRAIN_ITEMS`].
+    /// Every item of a collection, collection iterator or array iterator, for
+    /// `Array.from`. `None` when the object is none of those. Fails past
+    /// [`MAX_DRAIN_ITEMS`].
     pub(super) fn drain_collection(
         self: &Rc<Self>,
         source: &ObjectRef,
@@ -248,7 +322,13 @@ impl Runtime<'_> {
             IteratorMethod::Entries => IterationKind::Entries,
             IteratorMethod::Next => return self.iterator_result(receiver),
         };
-        realm.collection_iterator(receiver, mode)
+        if receiver.collection_kind().is_some() {
+            return realm.collection_iterator(receiver, mode);
+        }
+        if receiver.is_array()? {
+            return realm.array_iterator(receiver, mode);
+        }
+        Err(Error::Property)
     }
 
     /// The `{ value, done }` object `next` returns.

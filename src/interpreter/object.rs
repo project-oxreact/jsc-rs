@@ -638,6 +638,9 @@ impl ObjectRef {
             Ok(Some((CollectionKind::Set, _))) => return f.write_str("[object Set Iterator]"),
             _ => {}
         }
+        if self.is_array_iterator() {
+            return f.write_str("[object Array Iterator]");
+        }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");
         }

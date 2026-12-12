@@ -19,10 +19,11 @@ pub(super) struct Prototypes {
     pub(super) set: Value,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
+    pub(super) array_iterator: Value,
 }
 
 impl Prototypes {
-    pub(super) fn roots(self) -> [Value; 11] {
+    pub(super) fn roots(self) -> [Value; 12] {
         [
             self.object,
             self.global,
@@ -35,6 +36,7 @@ impl Prototypes {
             self.set,
             self.map_iterator,
             self.set_iterator,
+            self.array_iterator,
         ]
     }
 }
@@ -194,6 +196,7 @@ impl Realm {
                 )?;
             }
         }
+        let array_iterator = space.new_object(Some(object))?;
         let roots = Prototypes {
             object,
             global,
@@ -206,6 +209,7 @@ impl Realm {
             set,
             map_iterator,
             set_iterator,
+            array_iterator,
         };
         for id in roots.roots() {
             space.vm().protect(id)?;

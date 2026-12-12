@@ -127,6 +127,7 @@ impl Snapshot {
             || object.is_typed()
             || object.collection_kind().is_some()
             || object.is_collection_iterator()
+            || object.is_array_iterator()
         {
             return Err(Failure::Unsupported);
         }
