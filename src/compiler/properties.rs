@@ -41,6 +41,7 @@ impl Compiler<'_> {
         value: i32,
         direct: bool,
     ) -> Result<()> {
+        // Strict is zero in WebKit runtime/ECMAMode.h. See WEBKIT-LICENSES.
         let op = if direct {
             "op_put_by_val_direct"
         } else {
@@ -48,7 +49,12 @@ impl Compiler<'_> {
         };
         self.emit(
             op,
-            &[Register(base), Register(key), Register(value), Unsigned(0)],
+            &[
+                Register(base),
+                Register(key),
+                Register(value),
+                Unsigned(u32::from(!self.strict)),
+            ],
         )
     }
 

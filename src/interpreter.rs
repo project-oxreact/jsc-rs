@@ -291,21 +291,54 @@ where
                     }
                     self.write(reg(0)?, realm.create(Some(n as u32))?)?;
                 }
-                "get_by_val" => self.write(reg(0)?, read(1)?.get(&read(2)?)?)?,
-                "put_by_val_direct" | "put_by_val" => {
-                    read(0)?
-                        .object()?
-                        .put(read(1)?.key()?, read(2)?, op == "put_by_val_direct")?;
-                }
-                "del_by_val" | "in_by_val" => {
-                    let base = read(1)?;
-                    let key = read(2)?.key()?;
-                    let result = if op == "in_by_val" {
-                        base.object()?.has(key)?
-                    } else {
-                        base.object()?.delete(key)?
-                    };
-                    self.write(reg(0)?, Word::from_bool(result).into())?;
+                "get_by_val" | "put_by_val_direct" | "put_by_val" | "del_by_val" | "in_by_val" => {
+                    let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
+                        let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
+                        match op {
+                            "get_by_val" => read(1)?.get(&read(2)?).map(Some),
+                            "put_by_val_direct" | "put_by_val" => {
+                                let base = read(0)?;
+                                let key = read(1)?.key()?;
+                                let value = read(2)?;
+                                if let RuntimeValue::Object(object) = base {
+                                    object.put(key, value, op == "put_by_val_direct")?;
+                                } else if strict()
+                                    || base.as_scalar().is_some_and(Word::is_undefined_or_null)
+                                {
+                                    return Err(Error::Property);
+                                }
+                                Ok(None)
+                            }
+                            _ => {
+                                let base = read(1)?;
+                                let key = read(2)?.key()?;
+                                let result = if op == "in_by_val" {
+                                    base.object()?.has(key)?
+                                } else {
+                                    let removed = base.delete_key(key)?;
+                                    if !removed && strict() {
+                                        return Err(Error::Property);
+                                    }
+                                    removed
+                                };
+                                Ok(Some(Word::from_bool(result).into()))
+                            }
+                        }
+                    })();
+                    match property_result {
+                        Ok(Some(result)) => self.write(reg(0)?, result)?,
+                        Ok(None) => {}
+                        Err(Error::Property) => {
+                            return Err(Error::Thrown {
+                                offset: inst.offset(),
+                                value: realm.exception(
+                                    "TypeError",
+                                    RuntimeValue::text("Invalid property operation"),
+                                )?,
+                            });
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 "nop" => {}
                 "enter" => self.locals.fill(T::from(Word::UNDEFINED)),

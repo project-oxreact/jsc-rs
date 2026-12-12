@@ -43,8 +43,9 @@ fn cyclic_results_outlive_the_call_stack() {
 #[test]
 #[ignore = "requires NATIVE_JSC"]
 fn compare_properties() {
+    let script = format!("{CASES}\n{INHERITANCE}");
     let compare = |bin: std::ffi::OsString| {
-        let out = Command::new(bin).args(["-e", CASES]).output().unwrap();
+        let out = Command::new(bin).args(["-e", &script]).output().unwrap();
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         out.stdout
     };
@@ -53,3 +54,27 @@ fn compare_properties() {
         compare(std::env::var_os("NATIVE_JSC").unwrap())
     );
 }
+
+#[test]
+fn inherited_properties_and_primitive_receivers() {
+    let out = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args(["-e", INHERITANCE])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"1 true\n3\n3 4 true 3\nundefined true false\nTypeError\nTypeError\nTypeError\n"
+    );
+}
+
+const INHERITANCE: &str = r#"
+    let p={x:1},o={}; o.__proto__=p;
+    print(o.x,'x' in o); p.x=3; print(o.x); o.x=4;
+    print(p.x,o.x,delete o.x,o.x);
+    let flag=true; flag.x=1; print(flag.x,delete flag[flag],delete 's'[0]);
+    function strictWrite(x){'use strict'; x.a=1}
+    try {strictWrite(0)}catch(e){print(e.name)}
+    try {delete null.a}catch(e){print(e.name)}
+    try {'x' in 4}catch(e){print(e.name)}
+    "#;

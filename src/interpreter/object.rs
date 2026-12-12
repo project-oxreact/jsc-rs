@@ -114,6 +114,23 @@ impl ObjectRef {
 
     pub(super) fn put(&self, key: PropertyKey, value: R, direct: bool) -> Result<(), Error> {
         let Root { realm, id } = &*self.0;
+        if !direct
+            && key == PropertyKey::from("__proto__")
+            && !realm
+                .space
+                .has_own_property(*id, &key)
+                .map_err(|_| Error::Heap)?
+        {
+            let prototype = match &value {
+                R::Object(o) if Rc::ptr_eq(&o.0.realm, realm) => Some(o.0.id),
+                R::Scalar(w) if w.is_null() => None,
+                _ => return Ok(()),
+            };
+            return match realm.space.set_prototype_of(*id, prototype) {
+                Ok(true) => Ok(()),
+                _ => Err(Error::Property),
+            };
+        }
         let cell = realm.store(value)?;
         let ok = if direct {
             realm.space.create_data_property(*id, &key, cell)
@@ -152,6 +169,16 @@ impl R {
 
     pub(super) fn key(&self) -> Result<PropertyKey, Error> {
         match self {
+            R::Object(o)
+                if o.0
+                    .realm
+                    .space
+                    .array_length(o.0.id)
+                    .map_err(|_| Error::Heap)?
+                    .is_none() =>
+            {
+                Ok(PropertyKey::from(self.to_string()))
+            }
             R::Object(_) => Err(Error::Property),
             R::String(s) => Ok(PropertyKey::string(s.as_ref())),
             R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
@@ -170,7 +197,18 @@ impl R {
                 .and_then(|n| s.get(n as usize))
                 .map(|unit| R::String(Arc::from([*unit])))
                 .unwrap_or_else(|| Word::UNDEFINED.into())),
+            R::Scalar(w) if !w.is_undefined_or_null() => Ok(Word::UNDEFINED.into()),
             _ => Err(Error::Property),
+        }
+    }
+
+    pub(super) fn delete_key(&self, key: PropertyKey) -> Result<bool, Error> {
+        match self {
+            R::Object(o) => o.delete(key),
+            R::String(s) => Ok(key != PropertyKey::from("length")
+                && key.array_index().is_none_or(|n| n as usize >= s.len())),
+            R::Scalar(w) if w.is_undefined_or_null() => Err(Error::Property),
+            _ => Ok(true),
         }
     }
 }

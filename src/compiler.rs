@@ -135,6 +135,7 @@ type Scope = HashMap<String, Binding>;
 
 struct Compiler<'a> {
     shell: bool,
+    strict: bool,
     globals: Option<&'a Scope>,
     out: Emitter,
     constants: Vec<RuntimeValue>,
@@ -162,6 +163,7 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
     let mut script = Compiler::new(None, shell);
+    script.strict = tree.strict;
     let mut declarations = Vec::new();
     // Resolve all declarations before emitting any calls. A function handle
     // is meaningful only in the per-block call table, never as a scalar.
@@ -188,6 +190,7 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     let mut functions = Vec::with_capacity(declarations.len());
     for function in declarations {
         let mut compiler = Compiler::new(Some(&script.scopes[0]), shell);
+        compiler.strict = function.strict;
         compiler.body(&tree, &function.body, &function.params)?;
         functions.push(compiler.finish(function.params.len())?);
     }
@@ -202,6 +205,7 @@ impl<'a> Compiler<'a> {
         Self {
             globals,
             shell,
+            strict: false,
             out: Emitter::new(),
             constants: vec![],
             locals: 1,
@@ -484,7 +488,12 @@ impl<'a> Compiler<'a> {
                 let dst = self.local()?;
                 self.emit(
                     "op_del_by_val",
-                    &[Register(dst), Register(base), Register(key), Unsigned(0)],
+                    &[
+                        Register(dst),
+                        Register(base),
+                        Register(key),
+                        Unsigned(u32::from(!self.strict)),
+                    ],
                 )?;
                 Ok(dst)
             }
