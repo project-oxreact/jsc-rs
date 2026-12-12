@@ -20,7 +20,7 @@ enum Site {
 }
 
 impl BindingElement {
-    pub(super) fn names<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
+    pub(crate) fn names<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
         match &self.pattern {
             BindingPattern::Identifier(name) => out.push((name, self.span)),
             BindingPattern::Array(items) => {

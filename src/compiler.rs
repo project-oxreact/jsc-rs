@@ -21,12 +21,16 @@
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
 //! For-of supports intrinsic arrays, arguments objects and primitive strings.
+//! Array patterns use the same intrinsic iteration as for-of.
+//! Object rest copies enumerable own string keys, with work charged to the
+//! instruction and key snapshot budgets. Non-simple parameters are unsupported.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
 
 mod arguments;
 mod bindings;
 mod builtins;
 mod date;
+mod destructuring;
 mod direct;
 mod enumeration;
 mod json_builtins;
@@ -301,8 +305,13 @@ impl<'a> Compiler<'a> {
     fn hoist_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         let mut pending = body.to_vec();
         while let Some(id) = pending.pop() {
+            let names;
             let decl = match &p.stmt(id).kind {
                 StmtKind::Declaration(decl) => decl,
+                StmtKind::PatternDeclaration(pattern) => {
+                    names = destructuring::declarations(pattern);
+                    &names
+                }
                 StmtKind::Try {
                     body,
                     handler,
@@ -332,19 +341,28 @@ impl<'a> Compiler<'a> {
                     pending.push(*body);
                     continue;
                 }
-                StmtKind::ForIn { left, body, .. } | StmtKind::ForOf { left, body, .. } => {
+                StmtKind::ForIn { left, body, .. }
+                | StmtKind::ForOf { left, body, .. }
+                | StmtKind::For {
+                    init: Some(left),
+                    body,
+                    ..
+                } => {
                     pending.push(*body);
-                    let ForInit::Declaration(decl) = left else {
-                        continue;
-                    };
-                    decl
+                    match left {
+                        ForInit::Declaration(decl) => decl,
+                        ForInit::PatternDeclaration(pattern) => {
+                            names = destructuring::declarations(pattern);
+                            &names
+                        }
+                        ForInit::Expression(_) => continue,
+                    }
                 }
-                StmtKind::For { init, body, .. } => {
+                StmtKind::For {
+                    init: None, body, ..
+                } => {
                     pending.push(*body);
-                    let Some(ForInit::Declaration(decl)) = init else {
-                        continue;
-                    };
-                    decl
+                    continue;
                 }
                 _ => continue,
             };
@@ -799,12 +817,7 @@ impl<'a> Compiler<'a> {
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
-            StmtKind::PatternDeclaration(_) => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "destructuring declaration",
-                });
-            }
+            StmtKind::PatternDeclaration(pattern) => self.pattern_declaration(p, pattern, next)?,
             StmtKind::Class(_) => {
                 return Err(Error::Unsupported {
                     offset,
@@ -946,11 +959,9 @@ impl<'a> Compiler<'a> {
                             Some(ForInit::Expression(e)) => {
                                 self.expr(p, *e, next)?;
                             }
-                            Some(ForInit::PatternDeclaration(_)) => {
-                                return Err(Error::Unsupported {
-                                    offset,
-                                    feature: "destructuring declaration",
-                                });
+                            Some(ForInit::PatternDeclaration(pattern)) => {
+                                self.reserve(p, &destructuring::declarations(pattern))?;
+                                self.pattern_declaration(p, pattern, next)?;
                             }
                             Some(ForInit::Declaration(d)) => {
                                 self.reserve(p, d)?;

@@ -121,6 +121,22 @@ impl Realm {
 }
 
 impl R {
+    pub(in crate::interpreter) fn has_own_key(&self, key: &PropertyKey) -> Result<bool, Error> {
+        match self {
+            R::Object(object) => object
+                .0
+                .realm
+                .space
+                .has_own_property(object.0.id, key)
+                .map_err(|_| Error::Heap),
+            R::String(_) | R::Rope(_) => Ok(key == &PropertyKey::from("length")
+                || key
+                    .array_index()
+                    .is_some_and(|n| (n as usize) < self.string_len().unwrap())),
+            _ => Ok(false),
+        }
+    }
+
     pub(in crate::interpreter) fn cursor(&self) -> Result<u32, Error> {
         self.as_scalar()
             .and_then(Word::get_u32)

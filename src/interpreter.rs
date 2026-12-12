@@ -433,6 +433,10 @@ where
                     self.write(reg(2)?, Word::from_u32(index).into())?;
                     self.write(reg(0)?, key)?;
                 }
+                "enumerator_has_own_property" => {
+                    let own = read(1)?.has_own_key(&read(3)?.key()?)?;
+                    self.write(reg(0)?, Word::from_bool(own).into())?;
+                }
                 "iterator_open" => {
                     let source = read(3)?;
                     realm.check_iterable(&source, inst.offset())?;
@@ -549,6 +553,12 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
+                        // Object coercion can run user code. Only primitive
+                        // string keys are representable on this path.
+                        "to_property_key" if a.is_string_like() || a.as_scalar().is_some() => {
+                            a.to_js_string()
+                        }
+                        "to_property_key" => return Err(unsupported),
                         "to_string" => a.intrinsic_string()?.ok_or_else(|| unsupported.clone())?,
                         "negate" => Word::from_number_purified(-a.try_to_number()?).into(),
                         "not" => Word::from_bool(!a.truthy()).into(),

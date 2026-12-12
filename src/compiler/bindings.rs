@@ -97,8 +97,12 @@ impl Entry {
 impl Compiler<'_> {
     pub(super) fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         for &id in body {
-            if let StmtKind::Declaration(decl) = &p.stmt(id).kind {
-                self.reserve(p, decl)?;
+            match &p.stmt(id).kind {
+                StmtKind::Declaration(decl) => self.reserve(p, decl)?,
+                StmtKind::PatternDeclaration(pattern) => {
+                    self.reserve(p, &destructuring::declarations(pattern))?
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -163,66 +167,94 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         for b in &decl.bindings {
-            let offset = b.span.start.offset;
-            let invalid = || Error::Binding {
-                offset,
-                name: b.name.clone(),
-            };
-            if decl.kind == DeclKind::Var {
-                // A var initializer may assign a shadowing catch parameter.
-                if let Some(init) = b.init {
-                    let Some(Binding::Local {
-                        slot,
-                        mutable: true,
-                    }) = self.binding(&b.name)
-                    else {
-                        return Err(invalid());
-                    };
-                    let value = self.expr(p, init, depth)?;
-                    self.store(slot, value)?;
-                }
-                continue;
-            }
-            if self.is_script()
-                && self.scopes.len() == 1
-                && matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
-            {
-                return Err(invalid());
-            }
-            let entry = self.scopes.last().unwrap()[&b.name];
-            match entry.binding {
-                Binding::Function(index) => {
-                    let (ExprKind::Function(id) | ExprKind::Arrow { function: id, .. }) =
-                        p.expr(b.init.ok_or_else(invalid)?).kind
-                    else {
-                        return Err(invalid());
-                    };
-                    self.direct_function(p, id, Some(index), depth)?;
-                }
-                Binding::Local { slot, .. } => {
-                    let value = match b.init {
-                        Some(id) => self.expr(p, id, depth)?,
-                        None => self.constant(Word::UNDEFINED)?,
-                    };
-                    self.mov(slot.reg, value)?;
-                }
-                Binding::Arguments => return Err(invalid()),
-            }
-            self.mark_initialized(b)?;
+            self.declarator(p, decl.kind, &b.name, b.span.start.offset, b.init, depth)?;
         }
         Ok(())
     }
 
-    fn mark_initialized(&mut self, b: &parser::Binding) -> Result<()> {
+    pub(super) fn declarator(
+        &mut self,
+        p: &Program,
+        kind: DeclKind,
+        name: &str,
+        offset: usize,
+        init: Option<ExprId>,
+        depth: u16,
+    ) -> Result<()> {
+        if kind == DeclKind::Var && init.is_none() {
+            return Ok(());
+        }
+        if kind == DeclKind::Const
+            && let Binding::Function(index) = self.scopes.last().unwrap()[name].binding
+        {
+            let invalid = || Error::Binding {
+                offset,
+                name: name.to_owned(),
+            };
+            let (ExprKind::Function(id) | ExprKind::Arrow { function: id, .. }) =
+                p.expr(init.ok_or_else(invalid)?).kind
+            else {
+                return Err(invalid());
+            };
+            self.direct_function(p, id, Some(index), depth)?;
+            return self.mark_initialized(name, offset);
+        }
+        let value = match init {
+            Some(id) => self.expr(p, id, depth)?,
+            None => self.constant(Word::UNDEFINED)?,
+        };
+        self.initialize_name(kind, name, offset, value)
+    }
+
+    // Initialization may write a const exactly once. A var initializer
+    // instead assigns an existing slot, including a shadowing catch parameter.
+    pub(super) fn initialize_name(
+        &mut self,
+        kind: DeclKind,
+        name: &str,
+        offset: usize,
+        value: i32,
+    ) -> Result<()> {
+        let invalid = || Error::Binding {
+            offset,
+            name: name.to_owned(),
+        };
+        if kind == DeclKind::Var {
+            let Some(Binding::Local {
+                slot,
+                mutable: true,
+            }) = self.binding(name)
+            else {
+                return Err(invalid());
+            };
+            return self.store(slot, value);
+        }
+        let Binding::Local { slot, .. } = self.scopes.last().unwrap()[name].binding else {
+            return Err(invalid());
+        };
+        self.mov(slot.reg, value)?;
+        self.mark_initialized(name, offset)
+    }
+
+    fn mark_initialized(&mut self, name: &str, offset: usize) -> Result<()> {
+        if self.is_script()
+            && self.scopes.len() == 1
+            && matches!(name, "undefined" | "NaN" | "Infinity")
+        {
+            return Err(Error::Binding {
+                offset,
+                name: name.to_owned(),
+            });
+        }
         let ready = self
             .scopes
             .last_mut()
             .unwrap()
-            .get_mut(&b.name)
+            .get_mut(name)
             .and_then(|entry| entry.ready.take())
             .ok_or_else(|| Error::Binding {
-                offset: b.span.start.offset,
-                name: b.name.clone(),
+                offset,
+                name: name.to_owned(),
             })?;
         let initialized = self.constant(Word::TRUE)?;
         self.mov(ready.reg, initialized)
@@ -291,7 +323,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn throw_error(&mut self, kind: &str, message: &str) -> Result<()> {
+    pub(super) fn throw_error(&mut self, kind: &str, message: &str) -> Result<()> {
         let kind = interpreter::ERROR_NAMES
             .iter()
             .position(|n| *n == kind)
@@ -424,23 +456,15 @@ impl Compiler<'_> {
     ) -> Result<()> {
         let target = match left {
             ForInit::PatternDeclaration(decl) => {
-                return Err(Error::Unsupported {
-                    offset: decl.bindings[0].span.start.offset,
-                    feature: "destructuring declaration",
-                });
+                // BytecodeGenerator::prepareLexicalScopeForNextForLoopIteration
+                // preserves header values across steps. Only the initial RHS
+                // and first step start with all lexical names in the TDZ.
+                return self.bind_pattern(p, decl.kind, &decl.bindings[0], item, depth);
             }
             ForInit::Declaration(decl) => {
                 let b = &decl.bindings[0];
                 if decl.kind != DeclKind::Var {
-                    let Binding::Local { slot, .. } = self.scopes.last().unwrap()[&b.name].binding
-                    else {
-                        return Err(Error::Binding {
-                            offset: b.span.start.offset,
-                            name: b.name.clone(),
-                        });
-                    };
-                    self.mov(slot.reg, item)?;
-                    return self.mark_initialized(b);
+                    return self.initialize_name(decl.kind, &b.name, b.span.start.offset, item);
                 }
                 Target::Name(&b.name, b.span.start.offset)
             }

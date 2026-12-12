@@ -263,18 +263,12 @@ fn bounded_patterns_and_nested_arrow_probes() {
 }
 
 #[test]
-fn compile_rejects_patterns_before_execution() {
+fn compile_rejects_non_simple_parameters() {
     use crate::compiler::{Error, compile};
     for source in [
-        "const [x] = [1]",
-        "var a=0, {}={};",
-        "for(let [x]=[1];x;);",
-        "for(let [x] of [[1]]);",
-        "for(const {x} in {});",
         "function f(x=1){} f()",
         "function f([a]){} f([1])",
         "((...xs)=>xs)(1)",
-        "if (false) { let {a}={a:1} }",
         "const f = function(x,...y){}",
     ] {
         assert!(
