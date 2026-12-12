@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
 //! Gregorian calendar arithmetic for ECMAScript `Date`.
 //!
 //! This module is a safe Rust port of the pure, time-zone-free date arithmetic in
@@ -925,18 +925,7 @@ pub fn ymdhms_to_milliseconds(
 // MathCommon.h.
 // ---------------------------------------------------------------------------
 
-/// `JSC::toInt32`: ECMA-262 `ToInt32`. NaN and the infinities give 0; other values are
-/// truncated toward zero and reduced modulo 2^32.
-#[must_use]
-pub fn to_int32(number: f64) -> i32 {
-    if !number.is_finite() {
-        return 0;
-    }
-    // The remainder of an integral double by 2^32 is exact and lies in (-2^32, 2^32), so the
-    // conversion to i64 is exact; truncating that to 32 bits is the modulo.
-    let wrapped = number.trunc() % 4_294_967_296.0;
-    wrapped as i64 as u32 as i32
-}
+pub use crate::numeric::to_int32;
 
 /// `JSC::makeDay` (DateConstructor.h): ECMA-262 `MakeDay(year, month, date)`. Returns the
 /// day number, or NaN if `year` or `month` is not finite or the resulting year does not

@@ -680,76 +680,11 @@ fn array_index(key: &[u16]) -> Option<u32> {
 }
 
 fn push_json_number(output: &mut String, number: f64) {
-    if !number.is_finite() {
-        output.push_str("null");
-        return;
-    }
-    if number == 0.0 {
-        output.push('0');
-        return;
-    }
-
-    if number.is_sign_negative() {
-        output.push('-');
-    }
-    let (digits, exponent) = shortest_decimal_digits(number.abs());
-    let digit_count = digits.len() as i32;
-    let decimal_point = exponent + 1;
-
-    if digit_count <= decimal_point && decimal_point <= 21 {
-        output.push_str(&digits);
-        for _ in 0..(decimal_point - digit_count) {
-            output.push('0');
-        }
-    } else if 0 < decimal_point && decimal_point <= 21 {
-        let split = decimal_point as usize;
-        output.push_str(&digits[..split]);
-        output.push('.');
-        output.push_str(&digits[split..]);
-    } else if -6 < decimal_point && decimal_point <= 0 {
-        output.push_str("0.");
-        for _ in 0..(-decimal_point) {
-            output.push('0');
-        }
-        output.push_str(&digits);
+    if number.is_finite() {
+        output.push_str(&crate::number_format::to_string(number));
     } else {
-        output.push_str(&digits[..1]);
-        if digit_count > 1 {
-            output.push('.');
-            output.push_str(&digits[1..]);
-        }
-        output.push('e');
-        let exponent = decimal_point - 1;
-        if exponent >= 0 {
-            output.push('+');
-        } else {
-            output.push('-');
-        }
-        output.push_str(&exponent.abs().to_string());
+        output.push_str("null");
     }
-}
-
-fn shortest_decimal_digits(value: f64) -> (String, i32) {
-    debug_assert!(value.is_finite() && value > 0.0);
-
-    for significant_digits in 1..=17 {
-        let formatted = format!("{:.*e}", significant_digits - 1, value);
-        if formatted.parse::<f64>() == Ok(value) {
-            let (mantissa, exponent) = formatted
-                .split_once('e')
-                .expect("LowerExp formatting writes an exponent");
-            let digits = mantissa
-                .chars()
-                .filter(|character| *character != '.')
-                .collect();
-            let exponent = exponent
-                .parse::<i32>()
-                .expect("LowerExp formatting writes a decimal exponent");
-            return (digits, exponent);
-        }
-    }
-
-    unreachable!("every finite f64 has a 17-digit round-tripping decimal")
 }
 
 fn push_quoted_json_string(output: &mut String, code_units: &[u16]) {
