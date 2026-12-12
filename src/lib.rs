@@ -15,6 +15,7 @@ pub mod embedding;
 pub mod emitter;
 pub mod handles;
 pub mod heap;
+pub mod inline_cache;
 pub mod interpreter;
 pub mod jobs;
 pub mod json;
