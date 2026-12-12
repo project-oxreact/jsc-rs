@@ -34,7 +34,8 @@ mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
     CollectionMethod, ERROR_NAMES, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
-    Receiver, ReflectMethod, Runtime, Site, TypedMethod, reflect_call,
+    Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod, reflect_call,
+    symbol_number_error, symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;
@@ -96,6 +97,9 @@ pub enum Error {
     BigIntRange(&'static str),
     /// BigInt string conversion failed with a SyntaxError.
     BigIntSyntax(&'static str),
+    /// A symbol was converted to a string or a number. The message becomes a
+    /// catchable TypeError.
+    SymbolType(&'static str),
     MissingReturn,
 }
 
@@ -304,7 +308,7 @@ fn in_error_message(
 
 fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Result<Error, Error> {
     let (name, message) = match error {
-        Error::BigIntType(message) => ("TypeError", message),
+        Error::BigIntType(message) | Error::SymbolType(message) => ("TypeError", message),
         Error::BigIntRange(message) => ("RangeError", message),
         Error::BigIntSyntax(message) => ("SyntaxError", message),
         error => return Ok(error),
@@ -402,8 +406,31 @@ where
         Ok(())
     }
 
-    // Compiler-owned streams were validated once by Emitter::finish.
+    // Runs the stream, throwing the TypeError of a symbol conversion from the
+    // instruction that attempted it, where a handler can catch it.
     fn resume(
+        &mut self,
+        stream: &[u8],
+        pc: usize,
+        budget: &mut usize,
+        realm: &Rc<object::Realm>,
+        arguments: &mut object::CallArguments,
+        source: SourceText<'_>,
+    ) -> Result<Exit, Error> {
+        let mut at = pc;
+        match self.resume_at(stream, pc, budget, realm, arguments, source, &mut at) {
+            Err(Error::SymbolType(message)) => Err(Error::Thrown {
+                offset: at,
+                value: realm.exception("TypeError", RuntimeValue::text(message))?,
+            }),
+            result => result,
+        }
+    }
+
+    // Compiler-owned streams were validated once by Emitter::finish. `at` is
+    // the offset of the instruction being run.
+    #[allow(clippy::too_many_arguments)]
+    fn resume_at(
         &mut self,
         stream: &[u8],
         mut pc: usize,
@@ -411,6 +438,7 @@ where
         realm: &Rc<object::Realm>,
         arguments: &mut object::CallArguments,
         source: SourceText<'_>,
+        at: &mut usize,
     ) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
@@ -420,6 +448,7 @@ where
                 return Err(Error::MissingReturn);
             }
             let inst = bytecode::decode_at(stream, pc)?;
+            *at = pc;
             let opcode = inst.opcode().name;
             let unsupported = Error::Unsupported { offset: pc, opcode };
             let op = opcode
@@ -800,8 +829,9 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
-                        // Object coercion can run user code. Only primitive
-                        // string keys are representable on this path.
+                        // A symbol key keeps its identity. Other primitives
+                        // become strings. Object coercion can run user code.
+                        "to_property_key" if matches!(a, RuntimeValue::Symbol(_)) => a,
                         "to_property_key"
                             if a.is_string_like() || a.as_scalar().is_some() || a.is_bigint() =>
                         {

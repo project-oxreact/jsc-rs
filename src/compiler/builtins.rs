@@ -28,7 +28,8 @@ use crate::{
     buffers::ElementType,
     interpreter::{
         CollectionMethod, Error, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
-        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, TypedMethod, reflect_call,
+        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod,
+        reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -108,6 +109,8 @@ pub(super) enum Host {
     },
     /// `keys`, `values`, `entries` and `next` of maps, sets and their iterators.
     CollectionIterator(IteratorMethod),
+    /// `Symbol(...)`, `Symbol.for` and `Symbol.keyFor`.
+    Symbol(SymbolMethod),
 }
 
 impl Host {
@@ -217,6 +220,7 @@ impl Compiler<'_> {
         Some(match name {
             "print" if self.shell => Host::Print,
             "String" => Host::String,
+            "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
             "Object" => Host::NewObject,
             "RegExp" => Host::RegExpConstructor,
@@ -332,6 +336,7 @@ impl Compiler<'_> {
                 "Reflect" => {
                     return ReflectMethod::from_name(key).map(Host::Reflect);
                 }
+                "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
                 "Math" => {
                     return math_builtins::method(key).map(Host::Math);
                 }
@@ -774,6 +779,9 @@ impl Builtin {
             }
             return runtime.typed_array_method(method, view, &args[1..], site);
         }
+        if let Some(error) = symbol_conversion_error(self.host, args) {
+            return Err(error);
+        }
         if converts_to_long_text(self.host, args) {
             return Err(Error::StringLimit);
         }
@@ -1064,6 +1072,18 @@ impl Builtin {
                 }
                 return runtime.collection_method(method, args, site);
             }
+            Host::Symbol(method) => {
+                if self.construct {
+                    return Err(runtime.throw_type_error(
+                        &format!(
+                            "function is not a constructor (evaluating '{}')",
+                            call_text(site)
+                        ),
+                        site,
+                    ));
+                }
+                return runtime.symbol_method(method, args, site);
+            }
             Host::CollectionIterator(method) => {
                 return match method.receiver(first) {
                     Receiver::Valid => runtime.iterator_method(method, args),
@@ -1071,6 +1091,14 @@ impl Builtin {
                 };
             }
             Host::StringMethod(method) => {
+                // A symbol has these two, and no other method of a string.
+                if let RuntimeValue::Symbol(symbol) = first {
+                    return match method {
+                        StringMethod::ToString => Ok(RuntimeValue::String(symbol.symbol_text())),
+                        StringMethod::ValueOf => Ok(first.clone()),
+                        _ => Err(number_receiver_error(first, &runtime, site)),
+                    };
+                }
                 if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =
                     (first.date_value(), method)
                 {
@@ -1209,6 +1237,52 @@ fn typed_method(host: Host) -> Option<TypedMethod> {
         Host::TypedSubarray => TypedMethod::Subarray,
         _ => return None,
     })
+}
+
+/// The TypeError for a call that converts a symbol argument to a number or a
+/// string. A symbol converts only through `String(symbol)` and `toString`.
+fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
+    let symbol = |index: usize| matches!(args.get(index), Some(RuntimeValue::Symbol(_)));
+    let number = || Some(crate::interpreter::symbol_number_error());
+    let string = || Some(crate::interpreter::symbol_string_error());
+    // Arrays share these method names and convert nothing.
+    let text_receiver = args.first().is_some_and(RuntimeValue::is_string_like);
+    match host {
+        Host::Number | Host::IsNaN | Host::IsFinite if symbol(0) => number(),
+        Host::Math(_) | Host::StringFromCharCode | Host::StringFromCodePoint
+            if args
+                .iter()
+                .any(|arg| matches!(arg, RuntimeValue::Symbol(_))) =>
+        {
+            number()
+        }
+        Host::ParseInt | Host::ParseFloat | Host::Uri(_) if symbol(0) => string(),
+        Host::ParseInt if symbol(1) => number(),
+        // The receiver is a string; the first argument is what it searches or
+        // measures with.
+        Host::StringMethod(
+            StringMethod::At
+            | StringMethod::CharAt
+            | StringMethod::CharCodeAt
+            | StringMethod::CodePointAt
+            | StringMethod::Slice
+            | StringMethod::Substr
+            | StringMethod::Substring
+            | StringMethod::Repeat
+            | StringMethod::PadStart
+            | StringMethod::PadEnd,
+        ) if text_receiver && symbol(1) => number(),
+        Host::StringMethod(
+            StringMethod::IndexOf
+            | StringMethod::LastIndexOf
+            | StringMethod::Includes
+            | StringMethod::StartsWith
+            | StringMethod::EndsWith
+            | StringMethod::Concat
+            | StringMethod::Split,
+        ) if text_receiver && symbol(1) => string(),
+        _ => None,
+    }
 }
 
 /// Whether the call would stringify a typed array too long to join.

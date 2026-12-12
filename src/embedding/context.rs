@@ -170,7 +170,7 @@ impl OpaqueJSContext {
                     .ok_or(Failure::Execution)
             }
             RuntimeValue::BigInt(n) => self.allocate(Value::BigInt(n)).ok_or(Failure::Execution),
-            RuntimeValue::RegExp { .. } => Err(Failure::Unsupported),
+            RuntimeValue::Symbol(_) | RuntimeValue::RegExp { .. } => Err(Failure::Unsupported),
         }
     }
 

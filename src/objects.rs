@@ -286,6 +286,13 @@ impl Object {
 impl Trace for Object {
     fn trace(&self, tracer: &mut Tracer<'_, Self>) {
         self.visit_values(&mut |value| value.trace(tracer));
+        // A symbol key keeps the symbol's cell, and so its description, alive
+        // for as long as the object has the property.
+        for (key, _) in self.props.iter() {
+            if let Some((index, generation)) = key.as_symbol().and_then(SymbolId::cell) {
+                tracer.visit_slot(index, generation);
+            }
+        }
     }
 
     fn cost(&self) -> usize {

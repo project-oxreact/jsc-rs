@@ -99,7 +99,7 @@ impl Runtime<'_> {
     fn method_start(&self, receiver: &R, site: Site<'_>) -> Result<Value, Error> {
         match receiver {
             R::Object(object) => Ok(object.0.id),
-            R::String(_) | R::Rope(_) | R::Scalar(_) | R::BigInt(_) => self
+            R::String(_) | R::Rope(_) | R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => self
                 .realm
                 .primitive_prototype(receiver)
                 .map_err(|_| unsupported(site)),
@@ -163,7 +163,7 @@ impl Runtime<'_> {
                 let units = receiver.try_string_units(HOST_STRING_LIMIT)?;
                 string_own_property(&key, &units)
             }
-            R::Scalar(_) | R::BigInt(_) => false,
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => false,
             R::RegExp { .. } => return Err(unsupported(site)),
         };
         Ok(Word::from_bool(found).into())
@@ -183,7 +183,7 @@ impl Runtime<'_> {
                 key.array_index()
                     .is_some_and(|index| (index as usize) < units.len())
             }
-            R::Scalar(_) | R::BigInt(_) => false,
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => false,
             R::RegExp { .. } => return Err(unsupported(site)),
         };
         Ok(Word::from_bool(enumerable).into())
@@ -266,7 +266,7 @@ fn value_text(value: &R) -> String {
             Err(_) => "an instance of String".to_owned(),
         },
         R::Object(_) | R::RegExp { .. } => "an instance of Object".to_owned(),
-        R::Scalar(_) | R::BigInt(_) => value.to_string(),
+        R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => value.to_string(),
     }
 }
 

@@ -47,6 +47,7 @@ pub(crate) enum ObjectMethod {
     GetOwnPropertyDescriptor,
     GetOwnPropertyDescriptors,
     GetOwnPropertyNames,
+    GetOwnPropertySymbols,
 }
 
 impl ObjectMethod {
@@ -72,6 +73,7 @@ impl ObjectMethod {
             "getOwnPropertyDescriptor" => Self::GetOwnPropertyDescriptor,
             "getOwnPropertyDescriptors" => Self::GetOwnPropertyDescriptors,
             "getOwnPropertyNames" => Self::GetOwnPropertyNames,
+            "getOwnPropertySymbols" => Self::GetOwnPropertySymbols,
             _ => return None,
         })
     }
@@ -267,6 +269,9 @@ impl Runtime<'_> {
     }
 
     fn regexp_flags(&self, value: &R, site: Site<'_>) -> Result<Flags, Error> {
+        if value.is_symbol() {
+            return Err(super::symbol_string_error());
+        }
         let text = value.to_js_string();
         let units = text.as_utf16().ok_or_else(|| self.unsupported(site))?;
         parse_flags(units).ok_or_else(|| {
@@ -279,6 +284,9 @@ impl Runtime<'_> {
     }
 
     fn regexp_units(&self, value: &R, site: Site<'_>) -> Result<Vec<u16>, Error> {
+        if value.is_symbol() {
+            return Err(super::symbol_string_error());
+        }
         let text = value.to_js_string();
         text.as_utf16()
             .map(<[u16]>::to_vec)
@@ -407,6 +415,9 @@ impl Runtime<'_> {
             ObjectMethod::GetOwnPropertyNames => {
                 super::define_property::get_own_names(self, args, site)
             }
+            ObjectMethod::GetOwnPropertySymbols => {
+                super::define_property::get_own_symbols(self, args, site)
+            }
         }
     }
 
@@ -489,7 +500,7 @@ impl Runtime<'_> {
         match value {
             R::Object(object) => Subject::Object(object),
             R::String(text) => Subject::String(text),
-            R::Scalar(_) | R::BigInt(_) => Subject::Primitive,
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => Subject::Primitive,
             R::Rope(_) => unreachable!("host arguments are flattened before dispatch"),
             R::RegExp { .. } => unreachable!("regexp metadata is not a script value"),
         }
@@ -587,7 +598,7 @@ impl Runtime<'_> {
                             .map_err(|error| self.fail(error, site))?;
                     }
                 }
-                R::Scalar(_) | R::BigInt(_) => {}
+                R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => {}
                 R::Rope(_) => return Err(Error::StringLimit),
                 R::RegExp { .. } => return Err(self.unsupported(site)),
             }
@@ -642,7 +653,7 @@ fn same_value(a: &R, b: &R) -> bool {
             _ => false,
         },
         (R::String(a), R::String(b)) => a == b,
-        (R::Object(a), R::Object(b)) => a == b,
+        (R::Object(a), R::Object(b)) | (R::Symbol(a), R::Symbol(b)) => a == b,
         _ => false,
     }
 }

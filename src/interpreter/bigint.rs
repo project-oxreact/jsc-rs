@@ -107,6 +107,7 @@ pub(super) fn compare_bigint_other(left: &BigInt, op: &str, right: &R) -> Result
                 .unwrap_or_else(|| right.to_js_string());
             return compare_bigint_other(left, op, &converted);
         }
+        R::Symbol(_) => return Err(super::object::symbol_number_error()),
         R::RegExp { .. } => None,
     };
     Ok(bigint_ordering(op, ordering))
@@ -332,7 +333,7 @@ pub(crate) fn to_bigint(value: &R) -> Result<BigInt, Error> {
         R::Scalar(word) if word.is_boolean() => {
             Ok(BigInt::from_u64(u64::from(word.as_bool() == Some(true))))
         }
-        R::Scalar(_) => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
+        R::Scalar(_) | R::Symbol(_) => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
         R::Object(_) => {
             let text = value
                 .intrinsic_string()?

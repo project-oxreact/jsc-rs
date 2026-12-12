@@ -306,6 +306,17 @@ impl<T> Tracer<'_, T> {
         self.marks[handle.0.index as usize] == handle.0.generation
     }
 
+    /// Reports a strong edge to the cell in slot `index` with `generation` in
+    /// this heap, for a payload that stores a cell's slot rather than a
+    /// [`Handle`].
+    pub fn visit_slot(&mut self, index: u32, generation: u32) {
+        self.visit(Handle(Key {
+            heap: self.heap,
+            index,
+            generation,
+        }));
+    }
+
     /// Reports a strong edge. Edges to collected or foreign cells are ignored
     /// and counted in [`Collection::stale_edges`].
     pub fn visit(&mut self, handle: Handle) {

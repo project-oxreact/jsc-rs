@@ -92,7 +92,7 @@ impl Realm {
                 self.array_from_indices(object, length)
             }
             // A number, boolean or BigInt has no own indexed properties or length.
-            R::Scalar(_) | R::BigInt(_) => self.create_dense_array(0),
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => self.create_dense_array(0),
             // Compiler-only regexp metadata is not a script-visible value.
             R::RegExp { .. } => Err(unsupported(site)),
         }
@@ -139,7 +139,7 @@ impl Realm {
                 Word::UNDEFINED
             }
             R::Object(object) => Word::from_u32(array_like_length(object)?),
-            R::Scalar(_) | R::BigInt(_) => Word::from_i32(0),
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => Word::from_i32(0),
             R::RegExp { .. } => return Err(unsupported(site)),
         };
         Ok(length.into())

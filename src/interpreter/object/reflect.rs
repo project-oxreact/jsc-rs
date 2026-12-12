@@ -114,6 +114,7 @@ pub(crate) fn call(
             .space
             .own_keys(object.0.id)
             .map_err(|error| define_property::fail(runtime, error, site))?;
+        let keys = runtime.realm().script_keys(keys);
         return define_property::array_of_keys(runtime, &keys, site);
     }
     let object = target(runtime, argument(args, 0), method, site)?;

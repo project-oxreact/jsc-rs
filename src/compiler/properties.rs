@@ -69,15 +69,6 @@ impl Compiler<'_> {
             ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
             ObjectKey::Numeric(id) => self.expr(p, *id, depth),
             ObjectKey::Computed(id) => {
-                if let ExprKind::Member { object, .. } = p.expr(*id).kind
-                    && matches!(&p.expr(object).kind, ExprKind::Identifier(name) if name == "Symbol")
-                    && self.binding("Symbol").is_none()
-                {
-                    return Err(Error::Unsupported {
-                        offset: p.expr(*id).span.start.offset,
-                        feature: "symbol property key",
-                    });
-                }
                 let raw = self.expr(p, *id, depth)?;
                 self.property_key(raw)
             }

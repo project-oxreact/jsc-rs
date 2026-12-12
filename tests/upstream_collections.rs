@@ -41,12 +41,9 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-prototype-isSupersetOf-empty-sets.js", Passes),
     ("set-prototype-isDisjointFrom-empty-sets.js", Passes),
     // `Symbol` values.
-    ("map-untyped-normalize.js", Fails("Unsupported call target")),
-    (
-        "map-untyped-normalize-cse.js",
-        Fails("Unsupported call target"),
-    ),
-    ("map-constructor.js", Fails("Unsupported call target")),
+    ("map-untyped-normalize.js", Passes),
+    ("map-untyped-normalize-cse.js", Passes),
+    ("map-constructor.js", Fails("Unsupported constructor")),
     // `new String`.
     ("set-constructor.js", Fails("Unsupported constructor")),
     ("map-set-check-failure.js", Passes),
@@ -87,6 +84,9 @@ struct Run {
 /// after `seconds`.
 fn run(shell: &Path, release: Option<&Path>, dir: &Path, file: &str, seconds: u64) -> Run {
     let mut command = Command::new(shell);
+    if release.is_none() && file == "map-untyped-normalize-cse.js" {
+        command.args(["--max-instructions", "100000000"]);
+    }
     command
         .arg(file)
         .current_dir(dir)

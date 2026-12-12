@@ -100,6 +100,7 @@ impl super::Runtime<'_> {
         let text = match value {
             // An array stringifies by joining its elements.
             R::Object(object) if object.is_array()? => value.array_join(&[])?,
+            R::Symbol(_) => return Err(super::symbol_string_error()),
             other => other.to_js_string(),
         };
         match text {
@@ -270,7 +271,11 @@ impl super::Runtime<'_> {
                 _ if word.is_null() => Node::Null,
                 _ => Node::Undefined,
             },
-            cell if realm.callbacks.borrow().contains_key(&cell) => Node::Undefined,
+            cell if realm.callbacks.borrow().contains_key(&cell)
+                || realm.symbol_id(cell).is_some() =>
+            {
+                Node::Undefined
+            }
             cell => match realm.strings.borrow().get(&cell) {
                 Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
                 Some(super::StoredString::Rope(rope)) => Node::String(
@@ -302,6 +307,7 @@ impl super::Runtime<'_> {
             R::BigInt(_) => {
                 return Err(Error::BigIntType("JSON.stringify cannot serialize BigInt."));
             }
+            R::Symbol(_) => Node::Undefined,
             R::RegExp { .. } => return Err(Error::Heap),
         })
     }
@@ -319,7 +325,7 @@ impl super::Runtime<'_> {
             },
             R::String(text) => text[..text.len().min(writer_gap_limit())].to_vec(),
             R::Rope(_) => value_prefix(space),
-            R::Object(_) | R::BigInt(_) | R::RegExp { .. } => Vec::new(),
+            R::Object(_) | R::BigInt(_) | R::Symbol(_) | R::RegExp { .. } => Vec::new(),
         }
     }
 

@@ -1,0 +1,46 @@
+symbol function Symbol(desc) Symbol() Symbol() Symbol(null) Symbol(12) Symbol()
+Symbol(desc) Symbol() desc undefined  undefined 12
+true true false false false false false false false false false
+true false a undefined []
+a undefined true undefined null
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a string
+TypeError: function is not a constructor (evaluating 'new Symbol()')
+TypeError: Cannot convert a symbol to a string
+TypeError: Cannot convert a symbol to a string
+TypeError: Symbol.keyFor requires that the first argument be a symbol
+TypeError: Symbol.keyFor requires that the first argument be a symbol
+t false true 1 true
+TypeError: Cannot convert a symbol to a number
+undefined undefined true
+TypeError: s.trim is not a function. (In 's.trim()', 's.trim' is undefined)
+TypeError: Cannot convert a symbol to a string
+a 1 b
+undefined {"b":1} [null,1] {"c":2} [null]
+1 2 true false str
+lit plain
+true undefined false 2
+1 true Symbol(k)
+2 str true
+ 4 1 z Symbol(a2) Symbol(a1)
+1,z 2
+forin 1
+forin z
+5 1 5 false
+2 1
+true false true
+{"str":3}
+2
+x y Symbol(a b) é

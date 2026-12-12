@@ -19,6 +19,7 @@ mod regex;
 mod regex_replace;
 mod set_algebra;
 mod string_split;
+mod symbols;
 mod typed;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
@@ -49,6 +50,9 @@ pub(in crate::interpreter) enum CollectionFunction {
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
+pub(crate) use symbols::{
+    SymbolMethod, to_number_error as symbol_number_error, to_string_error as symbol_string_error,
+};
 pub(crate) use typed::TypedMethod;
 
 #[derive(Default)]
@@ -64,6 +68,9 @@ pub(super) struct Realm {
     // BigInts are primitives but still need a traced cell when stored on an
     // object or in an array. Registers share the same immutable value.
     bigints: RefCell<HashMap<Value, Arc<crate::bigint::BigInt>>>,
+    // Symbols are heap cells that carry a description, and the registry
+    // behind `Symbol.for`.
+    symbols: symbols::SymbolStore,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
@@ -168,6 +175,7 @@ impl Realm {
         self.bigints
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.symbols.retain_live(&self.space);
         self.regexes.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
@@ -227,6 +235,9 @@ impl Realm {
         if let Some(value) = self.bigints.borrow().get(&id) {
             return Ok(R::BigInt(value.clone()));
         }
+        if self.symbol_id(id).is_some() {
+            return self.root(id).map(R::Symbol);
+        }
         self.root(id).map(R::Object)
     }
 
@@ -242,7 +253,7 @@ impl Realm {
         if let R::Scalar(word) = &value {
             return Ok(Value::Scalar(*word));
         }
-        if let R::Object(o) = &value {
+        if let R::Object(o) | R::Symbol(o) = &value {
             if Rc::ptr_eq(self, &o.0.realm) {
                 return Ok(o.0.id);
             }
@@ -269,7 +280,7 @@ impl Realm {
             R::BigInt(value) => {
                 self.bigints.borrow_mut().insert(id, value);
             }
-            R::Scalar(_) | R::Object(_) | R::RegExp { .. } => unreachable!(),
+            R::Scalar(_) | R::Object(_) | R::Symbol(_) | R::RegExp { .. } => unreachable!(),
         }
         Ok(id)
     }
@@ -373,6 +384,13 @@ impl ObjectRef {
         realm.load(value)
     }
 
+    /// Reads a symbol-keyed property of an object, through its prototypes.
+    pub(super) fn get_symbol(&self, key: &PropertyKey) -> Result<R, Error> {
+        let Root { realm, id, .. } = &*self.0;
+        let value = realm.space.get(*id, key, *id).map_err(|_| Error::Heap)?;
+        realm.load(value)
+    }
+
     /// A failed strict-mode write, sloppy writes being silent. `direct` is
     /// CreateDataProperty, which has no sloppy form.
     pub(super) fn put(
@@ -472,6 +490,7 @@ impl R {
                 Ok(PropertyKey::string(&*units))
             }
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
+            R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::RegExp { .. } => Err(Error::Property),
         }
     }
@@ -489,6 +508,7 @@ impl R {
                 Ok(PropertyKey::string(units.into_owned()))
             }
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
+            R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::Object(object) => {
                 if object.date_value().is_some()
                     || object.has("toString".into())?
@@ -523,7 +543,14 @@ impl R {
     pub(super) fn get(&self, property: &R) -> Result<R, Error> {
         let key = property.key()?;
         match self {
-            R::Object(o) => o.get(key.as_string().ok_or(Error::Property)?),
+            R::Object(o) => match key.as_string() {
+                Some(name) => o.get(name),
+                None => o.get_symbol(&key),
+            },
+            R::Symbol(symbol) if key == PropertyKey::from("description") => Ok(symbol
+                .symbol_description()
+                .map_or_else(|| Word::UNDEFINED.into(), R::String)),
+            R::Symbol(_) => Ok(Word::UNDEFINED.into()),
             R::String(s) if key == PropertyKey::from("length") => {
                 Ok(Word::from_u32(s.len() as u32).into())
             }

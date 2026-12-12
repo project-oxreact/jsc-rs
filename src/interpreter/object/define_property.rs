@@ -210,6 +210,7 @@ fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<Pro
             .realm()
             .space
             .own_keys(object.0.id)
+            .map(|keys| runtime.realm().script_keys(keys))
             .map_err(|error| fail(runtime, error, site)),
         R::String(_) | R::Rope(_) => {
             let length = target.string_len().unwrap_or(0);
@@ -225,7 +226,7 @@ fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<Pro
         R::Scalar(word) if word.is_undefined_or_null() => {
             Err(runtime.throw_type_error(&not_object_message(target, site), site))
         }
-        R::Scalar(_) | R::BigInt(_) => Ok(Vec::new()),
+        R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => Ok(Vec::new()),
         R::RegExp { .. } => Err(Error::Unsupported {
             offset: site.offset,
             opcode: "op_call",
@@ -283,7 +284,7 @@ fn own_descriptor(
         R::Scalar(word) if word.is_undefined_or_null() => {
             Err(runtime.throw_type_error(&not_object_message(target, site), site))
         }
-        R::Scalar(_) | R::BigInt(_) => Ok(UNDEFINED),
+        R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => Ok(UNDEFINED),
         R::RegExp { .. } => Err(Error::Unsupported {
             offset: site.offset,
             opcode: "op_call",
@@ -320,10 +321,23 @@ fn collect_descriptors(
         return Ok(Vec::new());
     };
     let realm = runtime.realm();
-    let keys = realm
-        .space
-        .enumerable_own_keys(object.0.id)
-        .map_err(|error| fail(runtime, error, site))?;
+    // Every enumerable own key, symbols after the strings.
+    let mut keys = Vec::new();
+    for key in realm.script_keys(
+        realm
+            .space
+            .own_keys(object.0.id)
+            .map_err(|error| fail(runtime, error, site))?,
+    ) {
+        let enumerable = realm
+            .space
+            .get_own_property(object.0.id, &key)
+            .map_err(|error| fail(runtime, error, site))?
+            .is_some_and(|property| property.enumerable());
+        if enumerable {
+            keys.push(key);
+        }
+    }
     let mut descriptors = Vec::with_capacity(keys.len());
     for property in keys {
         let raw = realm
@@ -408,6 +422,19 @@ pub(super) fn get_own_names(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -
     array_of_keys(runtime, &keys, site)
 }
 
+/// `Object.getOwnPropertySymbols`.
+pub(super) fn get_own_symbols(
+    runtime: &Runtime<'_>,
+    args: &[R],
+    site: Site<'_>,
+) -> Result<R, Error> {
+    let keys = own_keys(runtime, argument(args, 0), site)?
+        .into_iter()
+        .filter(|key| key.as_symbol().is_some())
+        .collect::<Vec<_>>();
+    array_of_keys(runtime, &keys, site)
+}
+
 pub(super) fn get_own_descriptors(
     runtime: &Runtime<'_>,
     args: &[R],
@@ -477,13 +504,11 @@ pub(super) fn array_of_keys(
         unreachable!("array creation yields an object")
     };
     for (index, key) in keys.iter().enumerate() {
-        let text = key.as_string().ok_or(Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_call",
-        })?;
-        let value = realm
-            .store(R::String(Arc::from(text)))
-            .map_err(|_| Error::Heap)?;
+        let item = match key {
+            PropertyKey::String(text) => R::String(Arc::from(&text[..])),
+            PropertyKey::Symbol(id) => realm.symbol_value(*id)?.ok_or(Error::Heap)?,
+        };
+        let value = realm.store(item).map_err(|_| Error::Heap)?;
         realm
             .space
             .create_data_property(object.0.id, &PropertyKey::from(index.to_string()), value)

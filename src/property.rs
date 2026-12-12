@@ -322,7 +322,31 @@ impl SymbolId {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// The identity of a symbol that is itself a heap cell, derived from the
+    /// cell's slot and generation. A cell is never reused under the same
+    /// generation, so the identity is unique for the life of the heap. `None`
+    /// when the slot index does not fit.
+    pub const fn for_cell(index: u32, generation: u32) -> Option<Self> {
+        if index >= 1 << 31 {
+            return None;
+        }
+        Some(Self(CELL_SYMBOL | (index as u64) << 32 | generation as u64))
+    }
+
+    /// The slot and generation of the cell this symbol lives in, or `None`
+    /// for an identity chosen with [`Self::new`].
+    pub const fn cell(self) -> Option<(u32, u32)> {
+        if self.0 & CELL_SYMBOL == 0 {
+            return None;
+        }
+        Some((((self.0 & !CELL_SYMBOL) >> 32) as u32, self.0 as u32))
+    }
 }
+
+/// Marks identities made by [`SymbolId::for_cell`]; [`SymbolId::new`] callers
+/// must keep it clear.
+const CELL_SYMBOL: u64 = 1 << 63;
 
 /// A JavaScript property key: a UTF-16 string or a symbol.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

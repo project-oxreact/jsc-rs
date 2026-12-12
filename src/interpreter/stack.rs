@@ -467,7 +467,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     return Err(Error::Thrown { offset, value });
                                 }
                             }
-                            Err(Error::BigIntType(message)) => {
+                            Err(Error::BigIntType(message) | Error::SymbolType(message)) => {
                                 let value =
                                     realm.exception("TypeError", RuntimeValue::text(message))?;
                                 if let Some(value) =

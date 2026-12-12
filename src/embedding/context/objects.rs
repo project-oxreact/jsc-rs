@@ -218,7 +218,9 @@ impl Snapshot {
                 self.charge(mutation::payload_units(Some(&value)))?;
                 (fresh_id().ok_or(Failure::Execution)?, value)
             }
-            RuntimeValue::RegExp { .. } => return Err(Failure::Unsupported),
+            RuntimeValue::Symbol(_) | RuntimeValue::RegExp { .. } => {
+                return Err(Failure::Unsupported);
+            }
         };
         self.entries.insert(id, value);
         Ok(id)

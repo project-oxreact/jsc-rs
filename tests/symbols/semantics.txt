@@ -1,0 +1,45 @@
+3 1 2 3 false true 2
+3 true true false
+Symbol(a) symbol true
+Symbol(a) symbol true
+a
+a
+b
+true a
+4 true true 1 -1 true false symbol
+true 4
+true Symbol(b)
+true false false
+b
+true false true false false
+true false closed
+3 kept true anon reg reg true
+1 onlykey v
+true shared
+dropped dropped
+true Symbol(a) {} [null,{}]
+1 true false true
+1
+false undefined
+sa sb undefined 1 2 3
+4 sa false
+true true true false true
+1 true
+true sa true new true false
+true def
+TypeError: Attempted to assign to readonly property. 1
+k 2 k,2 k
+in k
+TypeError: Cannot convert a symbol to a number TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a number TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a number TypeError: Cannot convert a symbol to a number TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string 2 undefined
+TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string TypeError: Symbol.keyFor requires that the first argument be a symbol TypeError: function is not a constructor (evaluating 'new Symbol("x")') Symbol(a) true
+Symbol(a) Symbol() Symbol(a) x y 1
+TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string TypeError: Cannot convert a symbol to a string 0
+own inherited true true 1 false
+1 2 2
+44850 300 s299
+150 1 undefined
+2 tagged 1 4 [1,2] 1,2
+1 on map 1 on set 1 0 1
+1 1 1

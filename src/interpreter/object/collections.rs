@@ -166,6 +166,13 @@ impl Realm {
                 }
                 CollectionKey::Cell(object.0.id.handle().ok_or(Error::Heap)?)
             }
+            // A symbol is its own cell, which is its identity.
+            R::Symbol(symbol) => {
+                if !Rc::ptr_eq(self, &symbol.0.realm) {
+                    return Err(Error::Heap);
+                }
+                CollectionKey::Cell(symbol.0.id.handle().ok_or(Error::Heap)?)
+            }
             // BigInt keys and compiler metadata need storage this collection
             // does not provide yet.
             R::BigInt(_) | R::RegExp { .. } => return Err(unsupported(site)),
@@ -326,7 +333,7 @@ impl Runtime<'_> {
                 }
                 Ok(())
             }
-            R::BigInt(_) => Err(unsupported(site)),
+            R::BigInt(_) | R::Symbol(_) => Err(unsupported(site)),
             R::Object(object) => {
                 let id = object.0.id;
                 if let Some(length) = realm.space.array_length(id).map_err(|_| Error::Heap)? {

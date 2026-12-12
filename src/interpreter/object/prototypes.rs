@@ -255,6 +255,8 @@ impl Realm {
             R::Scalar(w) if w.is_boolean() => Ok(roots.boolean),
             R::Scalar(w) if w.is_number() => Ok(roots.number),
             R::BigInt(_) => Ok(roots.bigint),
+            // Symbol.prototype has no members of its own here.
+            R::Symbol(_) => Ok(roots.object),
             _ => Err(Error::Property),
         }
     }
