@@ -4,3 +4,4 @@ pub mod bigint;
 pub mod decimal;
 pub mod numeric;
 pub mod regexp;
+pub mod wasm;
