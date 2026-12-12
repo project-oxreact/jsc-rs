@@ -373,7 +373,7 @@ impl ObjectRef {
         }
     }
 
-    pub(super) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
+    pub(crate) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
         if let Some(found) = self.typed_has(&key) {
             return Ok(found);
         }

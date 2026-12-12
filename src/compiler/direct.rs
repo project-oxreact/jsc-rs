@@ -169,6 +169,15 @@ impl Compiler<'_> {
                     // The host ABI omits `this`. Pass the evaluated receiver
                     // as a hidden first argument, before any argument effects.
                     let receiver = self.expr(p, *object, next)?;
+                    if let Host::ArrayIteration(method) = host {
+                        // Capture any property shadow before argument effects.
+                        self.emit_call(
+                            Callee::Host(Host::CheckArrayMethod(method)),
+                            &[receiver],
+                            call,
+                            false,
+                        )?;
+                    }
                     inputs.push(receiver);
                     if !arguments.is_empty() {
                         // Nullish member access fails before evaluating arguments.
@@ -193,6 +202,9 @@ impl Compiler<'_> {
         }
         if let Some(label) = skip_arguments {
             self.out.bind(label)?;
+        }
+        if let Callee::Host(Host::ArrayIteration(method)) = callee {
+            return self.array_iteration(method, &inputs, call);
         }
         self.emit_call(callee, &inputs, call, construct)
     }

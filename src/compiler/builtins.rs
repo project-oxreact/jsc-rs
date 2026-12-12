@@ -15,6 +15,7 @@
 
 use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
+    array_iteration::Iteration,
     date::{self, Date},
     json_builtins,
     math_builtins::{self, MathMethod},
@@ -73,6 +74,8 @@ pub(super) enum Host {
     Json(JsonMethod),
     StringMethod(StringMethod),
     IsArray,
+    ArrayIteration(Iteration),
+    CheckArrayMethod(Iteration),
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
     RegExpConstructor,
@@ -91,6 +94,7 @@ impl Host {
     pub(super) fn takes_receiver(self) -> bool {
         match self {
             Self::StringMethod(_)
+            | Self::ArrayIteration(_)
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
             | Self::CollectionMethod(_)
@@ -291,6 +295,9 @@ impl Compiler<'_> {
             "toPrecision" => return Some(Host::NumberMethod(NumberMethod::Precision)),
             "toExponential" => return Some(Host::NumberMethod(NumberMethod::Exponential)),
             _ => {}
+        }
+        if let Some(method) = Iteration::named(key) {
+            return Some(Host::ArrayIteration(method));
         }
         if key == "resize" {
             return Some(Host::BufferResize);
@@ -519,6 +526,47 @@ impl Builtin {
         zone: &mut date::Zone,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
+        if let Host::CheckArrayMethod(method) = self.host {
+            if let RuntimeValue::Object(o) = first
+                && o.is_array()?
+                && o.has(method.name().into())?
+            {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
+            return Ok(Word::UNDEFINED.into());
+        }
+        if let Host::ArrayIteration(method) = self.host {
+            let site = Site {
+                offset: self.offset,
+                text: source.get(self.call.0..self.call.1).unwrap_or_default(),
+            };
+            if !first.is_array() {
+                if matches!(first,RuntimeValue::Object(o) if o.is_typed() || o.collection_kind().is_some())
+                {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                return Err(number_receiver_error(first, &runtime, site));
+            }
+            if !matches!(argument(args,1),RuntimeValue::Object(o) if o.is_callback()) {
+                return Err(runtime.throw_type_error(
+                    &format!(
+                        "Array.prototype.{} callback must be a function",
+                        method.name()
+                    ),
+                    site,
+                ));
+            }
+            let RuntimeValue::Object(receiver) = first else {
+                unreachable!()
+            };
+            return receiver.get(&"length".encode_utf16().collect::<Vec<_>>());
+        }
         if matches!(self.host, Host::StringMethod(StringMethod::Repeat))
             && let Some(length) = first.string_len()
         {
@@ -688,6 +736,7 @@ impl Builtin {
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
+            Host::ArrayIteration(_) | Host::CheckArrayMethod(_) => unreachable!(),
             Host::IsArray => Word::from_bool(first.is_array()),
             Host::ArrayMethod(method) => {
                 if !first.is_array() {

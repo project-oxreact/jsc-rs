@@ -31,6 +31,7 @@
 //! storage; see `interpreter::object::typed` for what they support.
 
 mod arguments;
+mod array_iteration;
 mod bindings;
 mod builtins;
 mod date;
