@@ -162,20 +162,92 @@ fn string_completions_keep_the_engine_buffer_until_context_release() {
 }
 
 #[test]
-fn a_date_result_is_refused_rather_than_snapshotted_as_a_plain_object() {
+fn date_snapshots_preserve_time_identity_and_own_properties() {
     let id = OpaqueJSContext::create().unwrap();
     let ctx = OpaqueJSContext::lookup(id).unwrap();
-    for text in ["new Date(0)", "({when: new Date(0)})", "[1, new Date(NaN)]"] {
-        let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {
-            panic!("{text} threw");
-        };
-        assert_eq!(ctx.store_result(value), Err(Failure::Unsupported), "{text}");
-    }
-    let Completion::Normal(plain) = evaluate(&source("({when: 0})"), 1000).unwrap() else {
-        panic!("threw");
+    let program =
+        "let d=new Date(0); d.tag='ok'; d.self=d; d.setTime(-1.9); [d,d,new Date(d),new Date(NaN)]";
+    let Completion::Normal(value) = evaluate(&source(program), 1000).unwrap() else {
+        panic!("expected an array");
     };
-    assert!(ctx.store_result(plain).is_ok());
+    let array = ctx.store_result(value).unwrap();
+    let at = |key| ctx.get_property(array, &source(key)).unwrap();
+    let date = at("0");
+    assert_eq!(date, at("1"));
+    assert_ne!(date, at("2"));
+    assert_eq!(ctx.get_property(date, &source("self")), Ok(date));
+    assert!(ctx.has_property(date, &source("tag")));
+    assert_eq!(ctx.to_number(date), Ok(-1.0));
+    assert_eq!(ctx.to_number(at("2")), Ok(-1.0));
+    assert!(ctx.to_number(at("3")).unwrap().is_nan());
+    assert_eq!(
+        ctx.stringify_json(array, 0).unwrap().unwrap(),
+        r#"["1969-12-31T23:59:59.999Z","1969-12-31T23:59:59.999Z","1969-12-31T23:59:59.999Z",null]"#
+    );
+    let proto = ctx.prototype(date).unwrap();
+    assert_eq!(ctx.prototype(at("2")), Some(proto));
+    assert!(ctx.decode(proto).unwrap().date().is_none());
+    let sibling = OpaqueJSContext::create_in_group(OpaqueJSContext::group(id).unwrap()).unwrap();
     drop(ctx);
+    OpaqueJSContext::release(id);
+    let other = OpaqueJSContext::lookup(sibling).unwrap();
+    assert_eq!(other.to_number(date), Ok(-1.0));
+    let copy = other.make_date(&[date]).unwrap();
+    assert_ne!(other.prototype(copy), Some(proto));
+    assert_eq!(other.to_number(copy), Ok(-1.0));
+    OpaqueJSContext::release(sibling);
+}
+
+#[test]
+fn date_construction_checks_handles_and_keeps_nan_distinct_from_failure() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let zero = ctx.make_date(&[0]).unwrap();
+    assert_eq!(ctx.to_number(zero), Ok(0.0));
+    let invalid = ctx
+        .make_date(&[ctx.immediate(ValueBits::UNDEFINED).unwrap()])
+        .unwrap();
+    assert!(ctx.to_number(invalid).unwrap().is_nan());
+    assert_eq!(ctx.stringify_json(invalid, 0), Ok(Some("null".into())));
+    let text = ctx.string_input(invalid).unwrap();
+    assert_eq!(text.text().unwrap().as_ref(), source("Invalid Date"));
+    let symbol = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+    assert_eq!(ctx.make_date(&[symbol]), Err(Failure::Unsupported));
+    assert_eq!(ctx.make_date(&[usize::MAX]), Err(Failure::Unsupported));
+    assert_eq!(
+        ctx.make_date(&[0, 0, 0, 0, 0, 0, 0, usize::MAX]),
+        Err(Failure::Unsupported)
+    );
+    assert!(ctx.make_date(&[0, 0, 0, 0, 0, 0, 0, symbol]).is_ok());
+    assert!(ctx.make_date(&[ctx.make_object(None).unwrap()]).is_err());
+    let plain = ctx.make_object(None).unwrap();
+    ctx.set_prototype(plain, zero).unwrap();
+    assert!(ctx.decode(plain).unwrap().date().is_none());
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn thrown_date_can_be_copied_across_threads() {
+    let id = OpaqueJSContext::create().unwrap();
+    let token = std::thread::spawn(move || {
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let Completion::Thrown(value) =
+            evaluate(&source("throw new Date('2000-01-01T00:00:00Z')"), 1000).unwrap()
+        else {
+            panic!("expected a throw");
+        };
+        ctx.store_result(value).unwrap()
+    })
+    .join()
+    .unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    assert_eq!(ctx.to_number(token), Ok(946684800000.0));
+    let copy = ctx.make_date(&[token]).unwrap();
+    assert_ne!(copy, token);
+    assert_eq!(
+        ctx.stringify_json(copy, 0),
+        Ok(Some(r#""2000-01-01T00:00:00.000Z""#.into()))
+    );
     OpaqueJSContext::release(id);
 }
 
@@ -432,28 +504,34 @@ fn native_client() {
     use std::process::Command;
 
     let native = PathBuf::from(std::env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE"));
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/embedding-test");
-    let built = Command::new("timeout")
-        .arg("120s")
-        .arg(env!("CARGO"))
-        .args([
-            "rustc",
-            "--lib",
-            "--release",
-            "--crate-type=cdylib",
-            "--target-dir",
-        ])
-        .arg(&target)
-        .status()
-        .unwrap();
+    let icu = cfg!(feature = "system-icu");
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join(if icu {
+        "target/embedding-test-icu"
+    } else {
+        "target/embedding-test"
+    });
+    let mut cargo = Command::new("timeout");
+    cargo.arg("120s").arg(env!("CARGO")).args([
+        "rustc",
+        "--lib",
+        "--release",
+        "--crate-type=cdylib",
+    ]);
+    if icu {
+        cargo.args(["--features", "system-icu"]);
+    }
+    let built = cargo.arg("--target-dir").arg(&target).status().unwrap();
     assert!(built.success(), "cdylib build failed: {built}");
 
     // Keep implementations in different processes to prevent accidental
     // symbol interposition or sharing of incompatible context allocations.
-    let run = |dir: &Path, library: &str| {
+    let compile = |dir: &Path, library: &str| {
         let binary = target.join(format!("client-{library}"));
         let mut cc = Command::new("timeout");
         cc.args(["30s", "cc", "-std=c11", "-Wall", "-Wextra", "-Werror"]);
+        if icu {
+            cc.arg("-DDATE_SYSTEM_ICU");
+        }
         if library == "jsc_rs" {
             cc.arg("-DRUST_SUBSET");
         }
@@ -464,6 +542,7 @@ fn native_client() {
                 "src/embedding/client.c",
                 "src/embedding/values.c",
                 "src/embedding/objects.c",
+                "src/embedding/dates.c",
                 "-L",
             ])
             .arg(dir)
@@ -473,26 +552,48 @@ fn native_client() {
             .status()
             .unwrap();
         assert!(compiled.success(), "C compilation failed: {compiled}");
+        binary
+    };
+    let run = |dir: &Path, binary: &Path, tz: &str| {
         let output = Command::new("timeout")
             .arg("15s")
             .arg(binary)
+            .env("TZ", tz)
             .env("LD_LIBRARY_PATH", dir)
             .output()
             .unwrap();
         assert!(
             output.status.success() && output.stderr.is_empty(),
-            "{library}: {} {}",
+            "{binary:?} {tz}: {} {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap()
     };
 
-    let reference = run(&native.join("lib"), "JavaScriptCore");
-    let actual = run(&target.join("release"), "jsc_rs");
+    let native_dir = native.join("lib");
+    let rust_dir = target.join("release");
+    let native = compile(&native_dir, "JavaScriptCore");
+    let rust = compile(&rust_dir, "jsc_rs");
+    let zones: &[&str] = if icu {
+        &["UTC", "America/New_York", "Asia/Kathmandu"]
+    } else {
+        &["UTC"]
+    };
+    for tz in zones {
+        let reference = run(&native_dir, &native, tz);
+        let actual = run(&rust_dir, &rust, tz);
+        compare_client(&reference, &actual, tz);
+    }
+}
+
+fn compare_client(reference: &str, actual: &str, tz: &str) {
     const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
     const GROUP_CASES: usize = 1;
+    // Numeric, primitive, string, wrapper, component and snapshot cases.
+    const DATE_CASES: usize =
+        10 + 4 + 8 + 1 + 5 + 4 + if cfg!(feature = "system-icu") { 2 } else { 0 };
     const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3;
     const NAME_CASES: usize = 10 + 4;
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
@@ -549,11 +650,16 @@ fn native_client() {
             .count(),
         GROUP_CASES
     );
+    assert_eq!(
+        reference.lines().filter(|s| s.starts_with("date ")).count(),
+        DATE_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
         SCRIPTS
             + OBJECT_CASES
+            + DATE_CASES
             + GROUP_CASES
             + WRITE_CASES
             + NAME_CASES
@@ -563,6 +669,6 @@ fn native_client() {
     );
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {
-        assert_eq!(rust, native, "case {index}");
+        assert_eq!(rust, native, "{tz} case {index}");
     }
 }

@@ -322,11 +322,7 @@ impl OpaqueJSContext {
             let n = if null_input {
                 0.0
             } else {
-                values
-                    .get(&value)
-                    .ok_or(Failure::Unsupported)?
-                    .value
-                    .number()?
+                super::date::number(&values, value)?
             };
             return resize(&mut values, owner, n);
         }

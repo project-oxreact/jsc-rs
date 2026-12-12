@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
+// Original Rust glue is BSD-3-Clause. Adaptations of WebKit
+// Source/JavaScriptCore/runtime/{DateConstructor,DateConversion,DatePrototype}.cpp
+// retain their upstream terms. See src/embedding/NOTICE and COPYING.LIB.
+
+use super::prototypes::Intrinsic;
+use super::{Chain, Entry, Failure, Object, OpaqueJSContext, Properties, Value, Values, fresh_id};
+use crate::date_utc::UtcDate;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+// An ICU calendar is local to the operation. It never enters the group heap.
+#[cfg(feature = "system-icu")]
+fn zone() -> Result<crate::date_zone::DateCache, Failure> {
+    crate::date_zone::DateCache::host().map_err(|_| Failure::Unsupported)
+}
+
+fn parse(text: &[u16]) -> Result<UtcDate, Failure> {
+    #[cfg(feature = "system-icu")]
+    let time = zone()?.date_parse(text);
+    #[cfg(not(feature = "system-icu"))]
+    let time = crate::date_legacy::date_parse(text, |_, _| Default::default());
+    Ok(UtcDate::new(time))
+}
+
+fn components(args: &[f64]) -> Result<UtcDate, Failure> {
+    #[cfg(feature = "system-icu")]
+    let time = zone()?.date_from_components(args, crate::calendar::TimeType::LocalTime);
+    #[cfg(not(feature = "system-icu"))]
+    let time = crate::date_utc::date_utc(args);
+    Ok(UtcDate::new(time))
+}
+
+fn format_date(date: UtcDate) -> Result<String, Failure> {
+    if !date.get_time().is_finite() {
+        return Ok("Invalid Date".into());
+    }
+    #[cfg(feature = "system-icu")]
+    {
+        Ok(zone()?.to_date_time_string(date.get_time()))
+    }
+    #[cfg(not(feature = "system-icu"))]
+    {
+        use crate::calendar::{MONTH_NAME, WEEKDAY_NAME, ms_to_utc_gregorian_date_time};
+        let t = ms_to_utc_gregorian_date_time(date.get_time());
+        Ok(format!(
+            "{} {} {:02} {}{:04} {:02}:{:02}:{:02} GMT+0000 (Coordinated Universal Time)",
+            WEEKDAY_NAME[((t.week_day() + 6) % 7) as usize],
+            MONTH_NAME[t.month() as usize],
+            t.month_day(),
+            if t.year() < 0 { "-" } else { "" },
+            t.year().unsigned_abs(),
+            t.hour(),
+            t.minute(),
+            t.second()
+        ))
+    }
+}
+
+impl Value {
+    pub(in crate::embedding) fn date(&self) -> Option<UtcDate> {
+        if let Self::Object(object) = self
+            && let Object::Data { properties, .. } = object.as_ref()
+        {
+            return properties.date;
+        }
+        None
+    }
+}
+
+// Only the built-in conversions can run. A data slot with the same name
+// shadows the corresponding method, including on Date.prototype itself.
+fn methods<const N: usize>(
+    values: &Values,
+    id: usize,
+    names: [&str; N],
+    mut probes: Option<&mut usize>,
+) -> Result<[bool; N], Failure> {
+    let keys = names.map(|name| name.encode_utf16().collect::<Vec<_>>());
+    let mut available = [true; N];
+    for level in Chain::new(values, Some(id)) {
+        // A repeated Date under a long prototype chain must also fit the
+        // serializer's total lookup budget.
+        if let Some(left) = probes.as_deref_mut() {
+            *left = left.checked_sub(1).ok_or(Failure::Execution)?;
+        }
+        let (_, _, props) = level?;
+        for (found, key) in available.iter_mut().zip(&keys) {
+            *found &= !props.lookup.contains_key(key.as_slice());
+        }
+        if props.intrinsic == Some(Intrinsic::Date) {
+            return Ok(available);
+        }
+    }
+    Ok([false; N])
+}
+
+pub(super) fn uses_date_json(
+    values: &Values,
+    id: usize,
+    date: UtcDate,
+    probes: &mut usize,
+) -> Result<bool, Failure> {
+    let [json, number, text, iso] = methods(
+        values,
+        id,
+        ["toJSON", "valueOf", "toString", "toISOString"],
+        Some(probes),
+    )?;
+    if !json {
+        return Ok(false);
+    }
+    // A non-finite numeric primitive short-circuits before toISOString.
+    // If valueOf is shadowed, the string fallback cannot take that path.
+    if !date.get_time().is_finite() && number {
+        return Ok(true);
+    }
+    if (!number && !text) || !iso || !date.get_time().is_finite() {
+        return Err(Failure::Unsupported);
+    }
+    Ok(true)
+}
+
+fn value(values: &Values, id: usize) -> Result<&Value, Failure> {
+    if id == 0 {
+        return Ok(&Value::Null);
+    }
+    Ok(&values.get(&id).ok_or(Failure::Unsupported)?.value)
+}
+
+#[derive(Clone, Copy)]
+enum Hint {
+    Number,
+    String,
+}
+
+// Dates prefer a string for the default hint used by loose equality.
+fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
+    let input = value(values, id)?;
+    let Some(date) = input.date() else {
+        return Ok(input.clone());
+    };
+    let [numeric, string] = methods(values, id, ["valueOf", "toString"], None)?;
+    if numeric && matches!(hint, Hint::Number) {
+        return Ok(Value::Number(date.get_time()));
+    }
+    if string {
+        return Ok(Value::String(format_date(date)?.encode_utf16().collect()));
+    }
+    if numeric {
+        return Ok(Value::Number(date.get_time()));
+    }
+    Err(Failure::Unsupported)
+}
+
+pub(super) fn number(values: &Values, id: usize) -> Result<f64, Failure> {
+    primitive(values, id, Hint::Number)?.number()
+}
+
+fn construct(values: &Values, args: &[usize]) -> Result<UtcDate, Failure> {
+    // Validate even ignored arguments, without coercing any past the seventh.
+    for &id in args {
+        value(values, id)?;
+    }
+    match args {
+        [] => {
+            let ms = match SystemTime::now().duration_since(UNIX_EPOCH) {
+                Ok(elapsed) => elapsed.as_millis() as f64,
+                Err(before) => -(before.duration().as_secs_f64() * 1000.0).ceil(),
+            };
+            Ok(UtcDate::clipped(ms))
+        }
+        &[id] => {
+            let input = value(values, id)?;
+            // Copy the internal time directly, even when valueOf is shadowed.
+            if let Some(date) = input.date() {
+                return Ok(date);
+            }
+            let input = match input {
+                Value::Object(o) => o.unbox()?,
+                Value::Exception(_) => return Err(Failure::Unsupported),
+                other => other,
+            };
+            match input {
+                Value::String(text) => parse(text),
+                _ => Ok(UtcDate::clipped(input.number()?)),
+            }
+        }
+        _ => {
+            let mut fields = [0.0; 7];
+            for (field, &id) in fields.iter_mut().zip(args) {
+                *field = number(values, id)?;
+            }
+            components(&fields[..args.len().min(7)])
+        }
+    }
+}
+
+impl OpaqueJSContext {
+    pub(in crate::embedding) fn make_date(&self, args: &[usize]) -> Result<usize, Failure> {
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let date = construct(&values, args)?;
+        let id = fresh_id().ok_or(Failure::Execution)?;
+        let properties = Properties {
+            prototype: Some(self.prototypes.date),
+            date: Some(date),
+            ..Properties::default()
+        };
+        let object = Object::Data {
+            id,
+            array: false,
+            properties,
+        };
+        values.insert(
+            id,
+            Entry {
+                value: Value::Object(Arc::new(object)),
+                protections: 0,
+            },
+        );
+        Ok(id)
+    }
+
+    pub(in crate::embedding) fn to_number(&self, id: usize) -> Result<f64, Failure> {
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        number(&values, id)
+    }
+
+    pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        primitive(&values, id, Hint::String)
+    }
+
+    pub(in crate::embedding) fn equal(&self, a: usize, b: usize) -> Result<bool, Failure> {
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let (left, right) = (value(&values, a)?, value(&values, b)?);
+        if left.ty() == right.ty()
+            || matches!(left, Value::Null | Value::Undefined)
+            || matches!(right, Value::Null | Value::Undefined)
+        {
+            return left.equal(right);
+        }
+        primitive(&values, a, Hint::String)?.equal(&primitive(&values, b, Hint::String)?)
+    }
+}

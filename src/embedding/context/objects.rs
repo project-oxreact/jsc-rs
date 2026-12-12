@@ -12,6 +12,7 @@ use std::{
     sync::Arc,
 };
 
+mod date;
 mod json;
 mod mutation;
 mod prototypes;
@@ -28,7 +29,8 @@ const MAX_UNITS: usize = 1 << 20;
 #[derive(Clone, Debug, Default)]
 pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
-    intrinsic: bool,
+    intrinsic: Option<prototypes::Intrinsic>,
+    date: Option<crate::date_utc::UtcDate>,
     frozen: bool,
     legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
@@ -112,11 +114,7 @@ impl Snapshot {
 
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A snapshot of data properties would lose these internal slots.
-        if object.date_value().is_some()
-            || object.is_callback()
-            || object.is_typed()
-            || object.collection_kind().is_some()
-        {
+        if object.is_callback() || object.is_typed() || object.collection_kind().is_some() {
             return Err(Failure::Unsupported);
         }
         let key = object.identity();
@@ -211,11 +209,10 @@ impl Snapshot {
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
             }
-            let mut properties = Properties {
-                prototype: parent.map(|p| self.object(p)).transpose()?,
-                frozen,
-                ..Properties::default()
-            };
+            let prototype = parent.map(|p| self.object(p)).transpose()?;
+            let mut properties =
+                self.prototypes
+                    .snapshot_properties(prototype, object.date_value(), frozen);
             for key in keys {
                 let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
@@ -556,7 +553,7 @@ mod tests {
             Err(Failure::Execution)
         );
         for script in [
-            "Object.create(new Date(0))",
+            "Object.create(Object.preventExtensions({x:1}))",
             "Object.create(Object.seal({x:1}))",
             "let p=Object.getPrototypeOf({}); p.x=1; ({})",
             "let p=Object.getPrototypeOf([]); p.length=1; []",

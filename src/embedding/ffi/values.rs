@@ -3,7 +3,7 @@
 // Full original terms and notices are in src/embedding/NOTICE.
 
 use super::{
-    Failure, JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
+    JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
     value_ref,
 };
 use crate::{api_string::JSStringCreateWithCharacters, numeric, values::ValueBits};
@@ -116,10 +116,7 @@ pub unsafe extern "C" fn JSValueIsEqual(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return false;
     };
-    let result = match (ctx.decode(a.addr()), ctx.decode(b.addr())) {
-        (Some(a), Some(b)) => a.equal(&b),
-        _ => Err(Failure::Unsupported),
-    };
+    let result = ctx.equal(a.addr(), b.addr());
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
 }
@@ -139,10 +136,7 @@ pub unsafe extern "C" fn JSValueToNumber(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return f64::NAN;
     };
-    let result = ctx
-        .decode(value.addr())
-        .ok_or(Failure::Unsupported)
-        .and_then(|v| v.number());
+    let result = ctx.to_number(value.addr());
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(f64::NAN)
 }
@@ -193,8 +187,7 @@ pub unsafe extern "C" fn JSValueToStringCopy(
         return ptr::null_mut();
     };
     let result = ctx
-        .decode(value.addr())
-        .ok_or(Failure::Unsupported)
+        .string_input(value.addr())
         .and_then(|v| v.text().map(|units| copy_units(&units)));
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(ptr::null_mut())

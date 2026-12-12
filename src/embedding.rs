@@ -4,7 +4,7 @@
 
 //! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
-//! Scripts can return or throw primitives, plain objects and arrays. The
+//! Scripts can return or throw primitives, plain objects, arrays and Dates. The
 //! context snapshots string-keyed data properties, array lengths and direct
 //! prototype links, preserving aliases and data cycles. Each graph is limited
 //! to 4,096 objects, 16,384 properties and 1,048,576 UTF-16 units across keys
@@ -14,13 +14,13 @@
 //! Plain objects and arrays created by C, evaluation or JSON support mutable
 //! own data properties. Creation flags control writes, enumeration and deletion.
 //! A write must fit the limits above across all connected data objects, even
-//! through children and custom prototypes. Shared Object.prototype and
-//! Array.prototype links do not merge independent graph budgets. Explicit
+//! through children and custom prototypes. Shared Object, Array and Date
+//! prototype links do not merge independent graph budgets. Explicit
 //! data references to those objects count as ordinary edges.
 //!
 //! Reads follow live prototype links. Missing keys yield undefined. Writes
 //! respect inherited read-only properties. Deletion only affects own keys.
-//! The two shared prototypes provide identity, data storage, array length
+//! The shared prototypes provide identity, data storage, array length
 //! and the legacy __proto__ accessor. Built-in methods, arbitrary accessors,
 //! general object coercion and toJSON callbacks are outside this subset.
 //! Primitive wrappers expose read-only string length and indices and cannot
@@ -29,14 +29,22 @@
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
 //!
+//! Dates retain their millisecond time value independently of own properties.
+//! JSObjectMakeDate accepts up to 16,383 group values. It handles primitive,
+//! boxed primitive and Date arguments without invoking user code. The C API
+//! uses a fixed UTC zone by default and the host zone with `system-icu`.
+//! Local operations inside scripts still require `system-icu`. Date conversion
+//! and JSON recognize built-in behavior without exporting callable methods.
+//! A Date with the standard toJSON method produces an ISO string or null.
+//!
+//! Snapshots reject functions, maps, sets, array buffers and typed arrays,
+//! including nested instances, because copying data properties alone
+//! would discard their internal state.
 //! Sparse arrays charge stored keys and length only. Serialization looks up
-//! inherited array elements and limits index probes to 1,048,576 per call.
-//! JSON covers plain data. The snapshot has no enumerability metadata for
-//! special objects such as errors. Snapshots reject functions, dates, maps,
-//! sets, array buffers and typed arrays, including nested instances, because
-//! copying data properties alone would discard their internal state.
-//! JSON parsing accepts up to 8 Mi UTF-16
-//! units and 16,385 values including duplicates, subject to graph limits.
+//! inherited array elements and limits array and Date prototype probes to
+//! 1,048,576 per call. The snapshot has no enumerability metadata for special
+//! objects such as errors. JSON parsing accepts up to 8 Mi UTF-16 units and
+//! 16,385 values including duplicates, subject to graph limits.
 //! Serialization visits at most 65,536 expanded properties or array slots
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both
 //! directions allow 512 levels of nesting.

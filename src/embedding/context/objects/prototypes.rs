@@ -9,12 +9,20 @@ use super::{
 };
 use std::sync::Arc;
 
-/// Each context owns one pair of data-only intrinsic prototypes. Neither
-/// points into an interpreter realm, which only lives for one evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Intrinsic {
+    Object,
+    Array,
+    Date,
+}
+
+/// Each context owns distinct data-only intrinsic prototypes. None point
+/// into an interpreter realm, which only lives for one evaluation.
 #[derive(Clone, Copy)]
 pub(in crate::embedding::context) struct Prototypes {
     object: usize,
     array: usize,
+    pub(super) date: usize,
 }
 
 impl Prototypes {
@@ -22,19 +30,23 @@ impl Prototypes {
         let roots = Self {
             object: fresh_id()?,
             array: fresh_id()?,
+            date: fresh_id()?,
         };
         let object_props = Properties {
-            intrinsic: true,
+            intrinsic: Some(Intrinsic::Object),
             legacy_proto: true,
             ..Properties::default()
         };
         let mut array_props = roots.properties(false);
-        array_props.intrinsic = true;
+        array_props.intrinsic = Some(Intrinsic::Array);
+        let mut date_props = roots.properties(false);
+        date_props.intrinsic = Some(Intrinsic::Date);
         let zero = register_immediate(values, ValueBits::from_u32(0)).ok()?;
         array_props.add(LENGTH, Slot::plain(zero));
         for (id, array, properties) in [
             (roots.object, false, object_props),
             (roots.array, true, array_props),
+            (roots.date, false, date_props),
         ] {
             values.insert(
                 id,
@@ -58,10 +70,31 @@ impl Prototypes {
         }
     }
 
+    pub(super) fn snapshot_properties(
+        self,
+        prototype: Option<usize>,
+        time: Option<f64>,
+        frozen: bool,
+    ) -> Properties {
+        // The interpreter allocates a Date as an ordinary object with a
+        // private time slot. Supply its missing Date.prototype at export.
+        let prototype = if time.is_some() && prototype == Some(self.object) {
+            Some(self.date)
+        } else {
+            prototype
+        };
+        Properties {
+            prototype,
+            date: time.map(crate::date_utc::UtcDate::new),
+            frozen,
+            ..Properties::default()
+        }
+    }
+
     // Shared defaults must not merge every unrelated object in a context
     // into one budget. Explicit references in data slots still count.
     pub(super) fn shared(self, id: usize) -> bool {
-        id == self.object || id == self.array
+        id == self.object || id == self.array || id == self.date
     }
 
     pub(super) fn custom(self, prototype: Option<usize>) -> Option<usize> {
@@ -190,7 +223,7 @@ impl OpaqueJSContext {
         value: usize,
         setter: Setter,
     ) -> Result<(), Failure> {
-        let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        let (_, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
         let parent = match values.get(&value).map(|e| &e.value) {
             None if value == 0 => None,
             Some(Value::Object(o)) if matches!(o.as_ref(), Object::Data { .. }) => Some(value),
@@ -205,7 +238,7 @@ impl OpaqueJSContext {
         if parent == props.prototype {
             return Ok(());
         }
-        if (props.intrinsic && !array) || props.frozen {
+        if props.intrinsic == Some(Intrinsic::Object) || props.frozen {
             return Err(Failure::Unsupported);
         }
         for level in Chain::new(values, parent) {
@@ -217,7 +250,7 @@ impl OpaqueJSContext {
         // The caller can belong to a different global context, even after
         // the receiver's original context has gone away. Classify each
         // target from the group heap so the link accounting stays symmetric.
-        let custom = |id: &usize| !data(values.get(id)).is_some_and(|(_, p)| p.intrinsic);
+        let custom = |id: &usize| !data(values.get(id)).is_some_and(|(_, p)| p.intrinsic.is_some());
         let old = props.prototype.filter(custom);
         let new = parent.filter(custom);
         if let Some(target) = new {

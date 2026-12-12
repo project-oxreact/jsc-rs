@@ -9,7 +9,7 @@ use std::{collections::HashSet, sync::Arc};
 const MAX_INPUT_UNITS: usize = 8 << 20;
 const MAX_OUTPUT_BYTES: usize = 8 << 20;
 const MAX_EXPANDED_SLOTS: usize = 65_536;
-const MAX_INDEX_PROBES: usize = 1 << 20;
+const MAX_PROPERTY_PROBES: usize = 1 << 20;
 
 fn index_key(index: usize) -> Vec<u16> {
     index.to_string().encode_utf16().collect()
@@ -86,7 +86,7 @@ impl OpaqueJSContext {
             active: HashSet::new(),
             stack: Vec::new(),
             remaining: MAX_EXPANDED_SLOTS,
-            probes: MAX_INDEX_PROBES,
+            probes: MAX_PROPERTY_PROBES,
         };
         writer.write(id, value)?;
         writer.finish().map(Some)
@@ -170,6 +170,17 @@ impl Writer<'_> {
                 Object::Data {
                     array, properties, ..
                 } => {
+                    // Date.toJSON runs before cycle detection, even when
+                    // the Date has an enumerable property pointing to itself.
+                    if let Some(date) = properties.date
+                        && super::date::uses_date_json(self.values, id, date, &mut self.probes)?
+                    {
+                        if let Ok(iso) = date.to_iso_string() {
+                            return self.quote(&iso.encode_utf16().collect::<Vec<_>>());
+                        }
+                        self.output.push_str("null");
+                        return self.check_size();
+                    }
                     if self.active.len() >= json::MAX_NESTING_DEPTH || !self.active.insert(id) {
                         return Err(Failure::Execution);
                     }

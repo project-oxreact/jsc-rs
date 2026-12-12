@@ -16,6 +16,13 @@ pub extern "C" fn JSValueIsArray(ctx: JSContextRef, value: JSValueRef) -> bool {
     matches!(decode(ctx, value), Some(Value::Object(o)) if matches!(o.as_ref(), Object::Data { array: true, .. }))
 }
 
+/// Test for a Date time slot, including invalid Dates. Tokens are never dereferenced.
+// SAFETY: This is the unique JSValueRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSValueIsDate(ctx: JSContextRef, value: JSValueRef) -> bool {
+    decode(ctx, value).is_some_and(|v| v.date().is_some())
+}
+
 /// Return the same object, or a fresh wrapper for a non-nullish primitive.
 /// Null and undefined fail. Returned handles belong to this context group.
 ///
@@ -155,15 +162,51 @@ pub unsafe extern "C" fn JSObjectMakeArray(
     arguments: *const JSValueRef,
     exception: *mut JSValueRef,
 ) -> JSObjectRef {
+    // SAFETY: The caller supplies the argument array and slot described above.
+    unsafe {
+        construct(ctx, count, arguments, exception, |ctx, ids| {
+            ctx.make_object(Some(ids))
+        })
+    }
+}
+
+/// Construct a Date using the current time, a single value, or local
+/// calendar components. Invalid times produce a Date with a NaN time slot.
+///
+/// # Safety
+/// For a nonzero count below the property limit, non-null arguments must
+/// be an aligned, readable array of count initialized JSValueRefs kept
+/// immutable throughout the call. A non-null exception slot must be aligned,
+/// exclusively writable for one JSValueRef and disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeDate(
+    ctx: JSContextRef,
+    count: usize,
+    arguments: *const JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSObjectRef {
+    // SAFETY: The caller supplies the argument array and slot described above.
+    unsafe { construct(ctx, count, arguments, exception, OpaqueJSContext::make_date) }
+}
+
+/// # Safety
+/// Same argument array and exception slot requirements as JSObjectMakeArray.
+unsafe fn construct(
+    ctx: JSContextRef,
+    count: usize,
+    arguments: *const JSValueRef,
+    exception: *mut JSValueRef,
+    build: impl FnOnce(&OpaqueJSContext, &[usize]) -> Result<usize, Failure>,
+) -> JSObjectRef {
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null_mut();
     };
-    // Reserve one property for length. Reject excessive counts before
-    // constructing any slice, including when the byte size would overflow.
+    // Apply the array constructor limit to both calls before reading any input.
     let result = if count >= crate::embedding::context::MAX_PROPERTIES {
         Err(Failure::Execution)
     } else if count == 0 {
-        ctx.make_object(Some(&[]))
+        build(&ctx, &[])
     } else if arguments.is_null() {
         Err(Failure::Unsupported)
     } else {
@@ -171,7 +214,7 @@ pub unsafe extern "C" fn JSObjectMakeArray(
         // bounds the slice size, and the borrow ends before writing the slot.
         let args = unsafe { std::slice::from_raw_parts(arguments, count) };
         let ids: Vec<_> = args.iter().map(|arg| arg.addr()).collect();
-        ctx.make_object(Some(&ids))
+        build(&ctx, &ids)
     };
     // SAFETY: The caller guarantees exclusive slot access or null.
     value_ref(unsafe { finish(&ctx, exception, result) }).cast_mut()
