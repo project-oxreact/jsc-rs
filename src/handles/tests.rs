@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Tests for the VM session and its root handles.
+
+use super::*;
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+#[derive(Debug, Default)]
+struct Obj {
+    label: u32,
+    slots: Vec<Value>,
+}
+
+impl Trace for Obj {
+    fn trace(&self, tracer: &mut Tracer<'_, Self>) {
+        for &slot in &self.slots {
+            slot.trace(tracer);
+        }
+    }
+}
+
+type TestVm = Vm<Obj>;
+
+fn obj(vm: &TestVm, label: u32) -> Value {
+    vm.alloc(Obj {
+        label,
+        slots: Vec::new(),
+    })
+    .unwrap()
+}
+
+fn link(vm: &TestVm, from: Value, to: Value) {
+    vm.write(from, |o| o.slots.push(to)).unwrap();
+}
+
+fn alive(vm: &TestVm, value: Value) -> bool {
+    vm.is_live(value).unwrap()
+}
+
+fn collect(vm: &TestVm) -> Collection {
+    let report = vm.collect().unwrap();
+    vm.verify().unwrap();
+    report
+}
+
+#[test]
+fn values_separate_scalars_from_cells() {
+    let vm = TestVm::new();
+    let cell = obj(&vm, 1);
+    assert!(cell.is_cell() && cell.handle().is_some() && cell.bits().is_none());
+    assert!(!Value::int32(3).is_cell() && Value::int32(3).bits().is_some());
+    assert_eq!(Value::number(3.0), Value::int32(3));
+    assert_eq!(
+        Value::number(-0.0).bits().map(ValueBits::is_double),
+        Some(true)
+    );
+    assert_eq!(
+        Value::number(f64::from_bits(0xffff_0000_0000_0000))
+            .bits()
+            .map(ValueBits::is_double),
+        Some(true)
+    );
+
+    for scalar in [
+        ValueBits::UNDEFINED,
+        ValueBits::NULL,
+        ValueBits::TRUE,
+        ValueBits::FALSE,
+        ValueBits::from_i32(-5),
+        ValueBits::from_number_purified(2.5),
+    ] {
+        assert_eq!(Value::from_bits(scalar), Ok(Value::Scalar(scalar)));
+    }
+    // Sentinels, cell-shaped words, callees and malformed words are not JS scalars.
+    for bad in [
+        ValueBits::EMPTY,
+        ValueBits::DELETED,
+        ValueBits::from_raw(0x0000_7f12_3456_7890),
+        ValueBits::from_raw(0x3),
+        ValueBits::from_raw(0xe),
+        ValueBits::from_raw(0xfffe_0001_0000_0000),
+    ] {
+        assert_eq!(Value::from_bits(bad), Err(VmError::NotAScalar), "{bad:?}");
+    }
+}
+
+#[test]
+fn protect_follows_the_counted_set_rules() {
+    let vm = TestVm::new();
+    let cell = obj(&vm, 1);
+    let scalar = Value::int32(7);
+
+    // Scalars are ignored in both directions and change nothing.
+    let before = vm.stats().unwrap();
+    vm.protect(scalar).unwrap();
+    assert!(!vm.unprotect(scalar).unwrap());
+    assert_eq!(vm.protect_count(scalar).unwrap(), 0);
+    assert_eq!(vm.stats().unwrap(), before);
+
+    // Unprotecting something that was never protected is `false`, not an underflow.
+    assert!(!vm.unprotect(cell).unwrap());
+    assert_eq!(vm.protect_count(cell).unwrap(), 0);
+
+    for expected in 1..=3 {
+        vm.protect(cell).unwrap();
+        assert_eq!(vm.protect_count(cell).unwrap(), expected);
+        vm.verify().unwrap();
+    }
+    let stats = vm.stats().unwrap();
+    assert_eq!(
+        (
+            stats.protected_cells,
+            stats.protected_refs,
+            stats.heap_roots
+        ),
+        (1, 3, 1)
+    );
+    assert_eq!(collect(&vm).freed_cells, 0);
+
+    assert!(!vm.unprotect(cell).unwrap());
+    assert!(!vm.unprotect(cell).unwrap());
+    assert!(alive(&vm, cell));
+    assert_eq!(
+        collect(&vm).freed_cells,
+        0,
+        "one protect is still outstanding"
+    );
+    assert!(
+        vm.unprotect(cell).unwrap(),
+        "the last unprotect reports removal"
+    );
+    assert!(
+        !vm.unprotect(cell).unwrap(),
+        "an extra unprotect stays false"
+    );
+    assert_eq!(vm.protect_count(cell).unwrap(), 0);
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert!(!alive(&vm, cell));
+    assert_eq!(vm.protect(cell), Err(VmError::Stale));
+    assert_eq!(vm.unprotect(cell), Err(VmError::Stale));
+    assert_eq!(vm.protect_count(cell), Err(VmError::Stale));
+}
+
+#[test]
+fn protected_object_count_matches_heap_accounting() {
+    // Heap::protectedObjectCount counts protected cells once, plus every strong slot
+    // whose cell is not protected. Scalars count nowhere.
+    let vm = TestVm::new();
+    let (a, b) = (obj(&vm, 1), obj(&vm, 2));
+    let count = |vm: &TestVm| vm.stats().unwrap().protected_object_count;
+
+    let s1 = Strong::new(&vm, Some(a)).unwrap();
+    let s2 = Strong::new(&vm, Some(a)).unwrap();
+    let _s3 = Strong::new(&vm, Some(b)).unwrap();
+    let _scalar = Strong::new(&vm, Some(Value::int32(1))).unwrap();
+    assert_eq!(count(&vm), 3, "two slots on a plus one on b");
+
+    vm.protect(a).unwrap();
+    assert_eq!(count(&vm), 2, "a is counted once through the protect set");
+    vm.protect(a).unwrap();
+    assert_eq!(count(&vm), 2);
+    vm.unprotect(a).unwrap();
+    vm.unprotect(a).unwrap();
+    assert_eq!(count(&vm), 3);
+
+    drop(s1);
+    drop(s2);
+    assert_eq!(count(&vm), 1);
+    let stats = vm.stats().unwrap();
+    assert_eq!(
+        (stats.strong_slots, stats.strong_cells, stats.strong_scalars),
+        (2, 1, 1)
+    );
+    vm.verify().unwrap();
+}
+
+#[test]
+fn strong_slots_hold_cells_scalars_or_nothing() {
+    let vm = TestVm::new();
+    let cell = obj(&vm, 1);
+
+    let mut empty = Strong::new(&vm, None).unwrap();
+    assert!(!empty.is_set() && empty.get().is_none());
+    assert_eq!(vm.stats().unwrap().strong_slots, 1);
+
+    let scalar = Strong::new(&vm, Some(Value::TRUE)).unwrap();
+    assert_eq!(scalar.get(), Some(Value::TRUE));
+    let stats = vm.stats().unwrap();
+    assert_eq!(
+        (stats.strong_slots, stats.strong_scalars, stats.heap_roots),
+        (2, 1, 0)
+    );
+
+    empty.set(cell).unwrap();
+    assert_eq!(vm.stats().unwrap().heap_roots, 1);
+    assert_eq!(collect(&vm).freed_cells, 0);
+    assert_eq!(empty.get(), Some(cell));
+
+    empty.clear();
+    assert!(empty.get().is_none());
+    assert_eq!(vm.stats().unwrap().strong_slots, 1);
+    assert_eq!(collect(&vm).freed_cells, 1);
+    // A cleared strong allocates a fresh slot on the next set, like Strong::set(vm, ...).
+    empty.set(Value::int32(9)).unwrap();
+    assert_eq!(empty.get(), Some(Value::int32(9)));
+    assert_eq!(vm.stats().unwrap().strong_slots, 2);
+    drop(scalar);
+    drop(empty);
+    assert_eq!(vm.stats().unwrap(), Stats { ..Stats::default() });
+}
+
+#[test]
+fn strong_copies_swaps_and_reassignments_are_independent_slots() {
+    let vm = TestVm::new();
+    let (a, b) = (obj(&vm, 1), obj(&vm, 2));
+    let mut first = Strong::new(&vm, Some(a)).unwrap();
+    let second = first.try_clone().unwrap();
+    assert_eq!(second.get(), Some(a));
+    assert_eq!(vm.stats().unwrap().strong_slots, 2);
+    assert_eq!(vm.stats().unwrap().heap_roots, 2);
+
+    drop(first.try_clone().unwrap());
+    first.clear();
+    assert_eq!(
+        collect(&vm).freed_cells,
+        1,
+        "only b is unreachable; a is still held by the copy"
+    );
+    assert!(alive(&vm, a) && !alive(&vm, b));
+    assert!(
+        first.try_clone().unwrap().get().is_none(),
+        "copying a cleared strong is cleared"
+    );
+
+    let c = obj(&vm, 3);
+    let mut third = Strong::new(&vm, Some(c)).unwrap();
+    let mut fourth = second.try_clone().unwrap();
+    third.swap(&mut fourth).unwrap();
+    assert_eq!((third.get(), fourth.get()), (Some(a), Some(c)));
+
+    // Reassigning releases the old root immediately.
+    third.set(c).unwrap();
+    drop(second);
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert!(!alive(&vm, a));
+    vm.verify().unwrap();
+}
+
+#[test]
+fn strong_survives_collection_and_drop_releases() {
+    let vm = TestVm::new();
+    let (a, b) = (obj(&vm, 1), obj(&vm, 2));
+    link(&vm, a, b);
+    link(&vm, b, a);
+    let strong = Strong::new(&vm, Some(a)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(collect(&vm).live_cells, 2);
+    }
+    assert_eq!(vm.read(b, |o| o.label).unwrap(), 2);
+    drop(strong);
+    assert_eq!(collect(&vm).freed_cells, 2);
+    assert_eq!(vm.read(a, |o| o.label), Err(VmError::Stale));
+}
+
+#[test]
+fn weak_never_roots_and_goes_absent_for_good() {
+    let vm = TestVm::new();
+    let cell = obj(&vm, 1);
+    let weak = Weak::new(&vm, cell).unwrap();
+    assert_eq!(weak.get().unwrap(), Some(cell));
+    assert!(weak.was(cell) && !weak.was(Value::NULL));
+
+    let strong = Strong::new(&vm, Some(cell)).unwrap();
+    collect(&vm);
+    assert_eq!(
+        weak.get().unwrap(),
+        Some(cell),
+        "a strong slot keeps the target"
+    );
+    drop(strong);
+    let report = collect(&vm);
+    assert_eq!((report.freed_cells, report.weaks_cleared), (1, 1));
+    assert_eq!(weak.get().unwrap(), None);
+    assert!(weak.was(cell), "was() still remembers the old target");
+
+    // The slot is reused for a new cell; the weak must not see it.
+    let reused = obj(&vm, 2);
+    assert_eq!(
+        reused.handle().unwrap().index(),
+        cell.handle().unwrap().index()
+    );
+    assert_eq!(weak.get().unwrap(), None);
+    assert!(!weak.was(reused));
+    collect(&vm);
+    assert_eq!(weak.get().unwrap(), None);
+}
+
+#[test]
+fn weak_set_clear_and_drop_manage_registrations() {
+    let vm = TestVm::new();
+    let (a, b) = (obj(&vm, 1), obj(&vm, 2));
+    let keep = Strong::new(&vm, Some(a)).unwrap();
+    assert_eq!(
+        Weak::new(&vm, Value::int32(1)).err(),
+        Some(VmError::NotACell)
+    );
+
+    let mut weak = Weak::empty(&vm);
+    assert_eq!(weak.get().unwrap(), None);
+    assert_eq!(vm.stats().unwrap().weaks, 0);
+    weak.set(a).unwrap();
+    assert_eq!(vm.stats().unwrap().weaks, 1);
+    weak.set(b).unwrap();
+    assert_eq!(
+        vm.stats().unwrap().weaks,
+        1,
+        "set replaces the registration"
+    );
+    assert!(weak.was(b) && !weak.was(a));
+    collect(&vm);
+    assert_eq!(weak.get().unwrap(), None, "b was only weakly held");
+    assert!(weak.set(Value::NULL).is_err());
+    assert!(weak.was(b), "a failed set keeps the old target");
+
+    weak.set(a).unwrap();
+    assert_eq!(weak.get().unwrap(), Some(a));
+    weak.clear();
+    assert_eq!((weak.get().unwrap(), vm.stats().unwrap().weaks), (None, 0));
+    let second = Weak::new(&vm, a).unwrap();
+    drop(second);
+    assert_eq!(vm.stats().unwrap().weaks, 0);
+    drop(keep);
+    vm.verify().unwrap();
+}
+
+#[test]
+fn scopes_root_until_they_end_and_nest() {
+    let vm = TestVm::new();
+    let outer_cell;
+    let stray = obj(&vm, 0);
+    {
+        let outer = vm.scope().unwrap();
+        let a = outer
+            .alloc(Obj {
+                label: 1,
+                slots: vec![],
+            })
+            .unwrap();
+        outer_cell = a.value();
+        assert_eq!(
+            outer.root(Value::int32(5)).unwrap().value(),
+            Value::int32(5)
+        );
+        assert_eq!(vm.stats().unwrap().scoped_scalars, 1);
+        {
+            let inner = vm.scope().unwrap();
+            let b = inner
+                .alloc(Obj {
+                    label: 2,
+                    slots: vec![],
+                })
+                .unwrap();
+            link(&vm, a.value(), b.value());
+            assert_eq!(vm.stats().unwrap().scopes, 2);
+            assert_eq!((outer.len(), inner.len()), (2, 1));
+            let report = collect(&vm);
+            assert_eq!(report.freed_cells, 1, "only the stray cell is unrooted");
+            assert!(!alive(&vm, stray));
+        }
+        // The inner scope's root is gone but the edge from the outer cell keeps b.
+        assert_eq!(collect(&vm).freed_cells, 0);
+        vm.write(a.value(), |o| o.slots.clear()).unwrap();
+        assert_eq!(collect(&vm).freed_cells, 1);
+        assert_eq!(vm.stats().unwrap().scopes, 1);
+        assert!(alive(&vm, outer_cell));
+    }
+    assert_eq!(
+        vm.stats().unwrap(),
+        Stats {
+            heap_cells: 1,
+            ..Stats::default()
+        }
+    );
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert!(!alive(&vm, outer_cell));
+    assert!(vm.scope().unwrap().is_empty());
+}
+
+#[test]
+fn releases_requested_while_the_vm_is_busy_are_deferred() {
+    let vm = TestVm::new();
+    let cell = obj(&vm, 1);
+    let strong = Strong::new(&vm, Some(cell)).unwrap();
+    let scope = vm.scope().unwrap();
+    scope.root(cell).unwrap();
+    assert_eq!(vm.stats().unwrap().heap_roots, 2);
+
+    let result = vm.read(cell, |o| {
+        // Re-entering is an error, not a panic, and dropping guards still works.
+        assert_eq!(vm.alloc(Obj::default()).err(), Some(VmError::Busy));
+        assert_eq!(vm.stats().err(), Some(VmError::Busy));
+        drop(strong);
+        drop(scope);
+        o.label
+    });
+    assert_eq!(result, Ok(1));
+    // The queued releases land on the next VM operation.
+    assert_eq!(vm.stats().unwrap().heap_roots, 0);
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert_eq!(vm.stats().unwrap(), Stats::default());
+}
+
+#[test]
+fn values_and_guards_from_another_vm_are_rejected() {
+    let (one, two) = (TestVm::new(), TestVm::new());
+    let mine = obj(&one, 1);
+    let theirs = obj(&two, 2);
+
+    assert_eq!(one.protect(theirs), Err(VmError::WrongVm));
+    assert_eq!(one.unprotect(theirs), Err(VmError::WrongVm));
+    assert_eq!(one.protect_count(theirs), Err(VmError::WrongVm));
+    assert_eq!(one.read(theirs, |o| o.label), Err(VmError::WrongVm));
+    assert_eq!(one.write(theirs, |o| o.label), Err(VmError::WrongVm));
+    assert_eq!(one.is_live(theirs), Err(VmError::WrongVm));
+    assert_eq!(one.throw(theirs).err(), Some(VmError::WrongVm));
+    assert_eq!(
+        Strong::new(&one, Some(theirs)).err(),
+        Some(VmError::WrongVm)
+    );
+    assert_eq!(Weak::new(&one, theirs).err(), Some(VmError::WrongVm));
+    let scope = one.scope().unwrap();
+    assert_eq!(scope.root(theirs).err(), Some(VmError::WrongVm));
+
+    let mut strong = Strong::new(&one, Some(mine)).unwrap();
+    assert_eq!(strong.set(theirs), Err(VmError::WrongVm));
+    assert_eq!(
+        strong.get(),
+        Some(mine),
+        "a rejected set keeps the old value"
+    );
+    let mut other = Strong::new(&two, Some(theirs)).unwrap();
+    assert_eq!(strong.swap(&mut other), Err(VmError::WrongVm));
+    assert_eq!((strong.get(), other.get()), (Some(mine), Some(theirs)));
+    let mut weak = Weak::new(&one, mine).unwrap();
+    assert_eq!(weak.set(theirs), Err(VmError::WrongVm));
+    assert!(weak.was(mine));
+
+    // Scalars belong to nobody and work everywhere.
+    assert!(two.protect(Value::int32(1)).is_ok());
+    assert!(Strong::new(&two, Some(Value::UNDEFINED)).is_ok());
+    assert_eq!(one.stats().unwrap().heap_roots, 1);
+    assert_eq!(two.stats().unwrap().heap_roots, 1);
+    one.verify().unwrap();
+    two.verify().unwrap();
+}
+
+#[test]
+fn a_pending_exception_is_a_root_and_blocks_calls() {
+    let vm = TestVm::new();
+    let error = obj(&vm, 7);
+    assert!(!vm.has_exception().unwrap());
+    let thrown = vm.throw(error).unwrap();
+    assert!(vm.stats().unwrap().exception_pending);
+    assert_eq!(vm.exception().unwrap(), Some(error));
+    assert_eq!(vm.throw(Value::NULL).err(), Some(VmError::ExceptionPending));
+    for _ in 0..2 {
+        assert_eq!(
+            collect(&vm).freed_cells,
+            0,
+            "the pending exception roots its value"
+        );
+    }
+
+    // With an exception pending, a call returns early and never runs its body.
+    let mut ran = false;
+    let early = vm.call(|_| {
+        ran = true;
+        Ok(())
+    });
+    assert!(early.is_err() && !ran);
+    assert_eq!(vm.depth(), 0);
+
+    let caught = vm.catch(thrown).unwrap();
+    assert_eq!(caught.get(), Some(error));
+    assert!(!vm.has_exception().unwrap());
+    assert_eq!(
+        collect(&vm).freed_cells,
+        0,
+        "the catch strong keeps it alive"
+    );
+    drop(caught);
+    assert_eq!(collect(&vm).freed_cells, 1);
+
+    // Scalars can be thrown too; clearing unroots a cell exception.
+    let token = vm.throw(Value::int32(3)).unwrap();
+    assert_eq!(vm.catch(token).unwrap().get(), Some(Value::int32(3)));
+    let second = obj(&vm, 8);
+    let token = vm.throw(second).unwrap();
+    vm.clear_exception().unwrap();
+    assert!(vm.catch(token).unwrap().get().is_none(), "already cleared");
+    assert_eq!(collect(&vm).freed_cells, 1);
+    vm.verify().unwrap();
+}
+
+#[test]
+fn nested_calls_propagate_throws_and_track_depth() {
+    let vm = TestVm::new();
+    let trail = std::cell::RefCell::new(Vec::new());
+    let outcome = vm.call(|vm| {
+        trail.borrow_mut().push(("outer", vm.depth()));
+        let value: Result<u32, Thrown> = vm.call(|vm| {
+            trail.borrow_mut().push(("inner", vm.depth()));
+            let error = vm.alloc(Obj::default()).unwrap();
+            let thrown = vm.throw(error).unwrap();
+            assert_eq!(
+                vm.collect().unwrap().freed_cells,
+                0,
+                "unwinding keeps the exception alive"
+            );
+            Err(thrown)
+        });
+        // The inner call threw, so everything after it is skipped, like RETURN_IF_EXCEPTION.
+        let value = value?;
+        trail.borrow_mut().push(("unreachable", vm.depth()));
+        Ok(value)
+    });
+    let thrown = outcome.unwrap_err();
+    assert_eq!(*trail.borrow(), vec![("outer", 1), ("inner", 2)]);
+    assert_eq!(vm.depth(), 0);
+    let caught = vm.catch(thrown).unwrap();
+    assert!(caught.get().is_some_and(Value::is_cell));
+    assert_eq!(vm.call(|_| Ok(5)).unwrap(), 5);
+
+    // Depth is restored even if a body panics.
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _ = vm.call(|vm| -> Result<(), Thrown> {
+            assert_eq!(vm.depth(), 1);
+            panic!("boom");
+        });
+    }));
+    assert!(result.is_err());
+    assert_eq!(vm.depth(), 0);
+}
+
+#[test]
+fn explicit_collection_inside_nested_owned_calls() {
+    let vm = TestVm::new();
+    let outer_scope = vm.scope().unwrap();
+    let kept_outer = outer_scope
+        .alloc(Obj {
+            label: 1,
+            slots: vec![],
+        })
+        .unwrap();
+    let dropped_outer = obj(&vm, 2); // never rooted
+
+    let result = vm.call(|vm| {
+        let inner_scope = vm.scope().unwrap();
+        let kept_inner = inner_scope
+            .alloc(Obj {
+                label: 3,
+                slots: vec![],
+            })
+            .unwrap();
+        let protected = obj(vm, 4);
+        vm.protect(protected).unwrap();
+        let unrooted = obj(vm, 5);
+
+        let report = vm.collect().unwrap();
+        assert_eq!(
+            report.freed_cells, 2,
+            "the two unrooted cells go, at depth 1"
+        );
+        assert!(!alive(vm, dropped_outer) && !alive(vm, unrooted));
+        assert!(
+            alive(vm, kept_outer.value()) && alive(vm, kept_inner.value()) && alive(vm, protected)
+        );
+
+        // A deeper call collects again with all of the enclosing roots intact.
+        let depth = vm.call(|vm| {
+            assert_eq!(vm.collect().unwrap().freed_cells, 0);
+            Ok(vm.depth())
+        })?;
+        assert_eq!(depth, 2);
+        let inner_value = kept_inner.value();
+        drop(inner_scope);
+        Ok((inner_value, protected))
+    });
+    let (inner_value, protected) = result.unwrap();
+    // Outside the call the inner scope is gone; the protect count remains.
+    assert_eq!(collect(&vm).freed_cells, 1);
+    assert!(!alive(&vm, inner_value) && alive(&vm, protected) && alive(&vm, kept_outer.value()));
+    assert!(vm.unprotect(protected).unwrap());
+    drop(outer_scope);
+    assert_eq!(collect(&vm).freed_cells, 2);
+    assert_eq!(vm.stats().unwrap(), Stats::default());
+}
+
+#[test]
+fn collect_if_needed_follows_the_heap_budget() {
+    let vm = TestVm::with_config(Config {
+        min_bytes_per_cycle: 1,
+        growth_percent: 100,
+    });
+    assert!(vm.collect_if_needed().unwrap().is_none());
+    obj(&vm, 1);
+    let report = vm.collect_if_needed().unwrap().unwrap();
+    assert_eq!(report.freed_cells, 1);
+    assert!(vm.collect_if_needed().unwrap().is_none());
+}
+
+/// Outcomes recorded from the native shell (`release/bin/jsc`, WeakRef + `fullGC()` between
+/// tasks) for the matching reference patterns: a JS variable plays a Strong slot, an array
+/// entry plays one protect count, and a number plays a scalar that roots nothing.
+const JSC_GOLDEN: &str = "strong_copy step0: o=alive\n\
+protect_counts step0: o=alive\n\
+scalar_holds_nothing step0: o=cleared\n\
+weak_alone step0: o=cleared\n\
+strong_cycle step0: a=alive b=alive\n\
+strong_reassign step0: a=alive b=alive\n\
+strong_copy step1: o=alive\n\
+protect_counts step1: o=alive\n\
+strong_cycle step1: a=cleared b=cleared\n\
+strong_reassign step1: a=cleared b=alive\n\
+strong_copy step2: o=cleared\n\
+protect_counts step2: o=cleared\n\
+strong_reassign step2: a=cleared b=cleared";
+
+struct Case<'vm> {
+    name: &'static str,
+    weaks: Vec<(&'static str, Weak<'vm, Obj>)>,
+    steps: Vec<Box<dyn FnMut() + 'vm>>,
+}
+
+fn state_line(case: &Case<'_>, step: usize) -> String {
+    let states: Vec<String> = case
+        .weaks
+        .iter()
+        .map(|(name, weak)| {
+            let state = if weak.get().unwrap().is_some() {
+                "alive"
+            } else {
+                "cleared"
+            };
+            format!("{name}={state}")
+        })
+        .collect();
+    format!("{} step{step}: {}", case.name, states.join(" "))
+}
+
+#[test]
+fn matches_native_shell_outcomes() {
+    use std::cell::RefCell;
+    let owner = TestVm::new();
+    let vm = &owner;
+    let slots: Rc<RefCell<HashMap<&'static str, Strong<'_, Obj>>>> = Rc::default();
+    let mut cases: Vec<Case<'_>> = Vec::new();
+
+    macro_rules! strong {
+        ($key:expr, $value:expr) => {
+            slots
+                .borrow_mut()
+                .insert($key, Strong::new(vm, $value).unwrap());
+        };
+    }
+    let drop_slot = |key: &'static str| -> Box<dyn FnMut() + '_> {
+        let slots = Rc::clone(&slots);
+        Box::new(move || {
+            slots.borrow_mut().remove(key);
+        })
+    };
+    let noop = || -> Box<dyn FnMut() + '_> { Box::new(|| {}) };
+
+    // strong_copy: two slots on one object.
+    let o = obj(vm, 1);
+    strong!("copy.s1", Some(o));
+    let copy = slots.borrow()["copy.s1"].try_clone().unwrap();
+    slots.borrow_mut().insert("copy.s2", copy);
+    cases.push(Case {
+        name: "strong_copy",
+        weaks: vec![("o", Weak::new(vm, o).unwrap())],
+        steps: vec![noop(), drop_slot("copy.s1"), drop_slot("copy.s2")],
+    });
+
+    // protect_counts: two protects, released one at a time.
+    let o = obj(vm, 2);
+    vm.protect(o).unwrap();
+    vm.protect(o).unwrap();
+    let unprotect: Box<dyn FnMut() + '_> = Box::new(move || {
+        vm.unprotect(o).unwrap();
+    });
+    let unprotect_again: Box<dyn FnMut() + '_> = Box::new(move || {
+        vm.unprotect(o).unwrap();
+    });
+    cases.push(Case {
+        name: "protect_counts",
+        weaks: vec![("o", Weak::new(vm, o).unwrap())],
+        steps: vec![noop(), unprotect, unprotect_again],
+    });
+
+    // scalar_holds_nothing: scalar strongs and protects keep nothing alive.
+    let o = obj(vm, 3);
+    strong!("scalar.n", Some(Value::int32(42)));
+    strong!("scalar.u", Some(Value::UNDEFINED));
+    strong!("scalar.t", Some(Value::TRUE));
+    vm.protect(Value::int32(42)).unwrap();
+    cases.push(Case {
+        name: "scalar_holds_nothing",
+        weaks: vec![("o", Weak::new(vm, o).unwrap())],
+        steps: vec![noop()],
+    });
+
+    // weak_alone.
+    let o = obj(vm, 4);
+    cases.push(Case {
+        name: "weak_alone",
+        weaks: vec![("o", Weak::new(vm, o).unwrap())],
+        steps: vec![noop()],
+    });
+
+    // strong_cycle.
+    let (a, b) = (obj(vm, 5), obj(vm, 6));
+    link(vm, a, b);
+    link(vm, b, a);
+    strong!("cycle.s", Some(a));
+    cases.push(Case {
+        name: "strong_cycle",
+        weaks: vec![
+            ("a", Weak::new(vm, a).unwrap()),
+            ("b", Weak::new(vm, b).unwrap()),
+        ],
+        steps: vec![noop(), drop_slot("cycle.s")],
+    });
+
+    // strong_reassign: one slot moves from a to b, then to a scalar.
+    let (a, b) = (obj(vm, 7), obj(vm, 8));
+    strong!("re.s", Some(a));
+    strong!("re.keepB", Some(b));
+    let to_b: Box<dyn FnMut() + '_> = {
+        let slots = Rc::clone(&slots);
+        Box::new(move || {
+            let mut map = slots.borrow_mut();
+            map.get_mut("re.s").unwrap().set(b).unwrap();
+            map.remove("re.keepB");
+        })
+    };
+    let to_scalar: Box<dyn FnMut() + '_> = {
+        let slots = Rc::clone(&slots);
+        Box::new(move || {
+            slots
+                .borrow_mut()
+                .get_mut("re.s")
+                .unwrap()
+                .set(Value::int32(7))
+                .unwrap()
+        })
+    };
+    cases.push(Case {
+        name: "strong_reassign",
+        weaks: vec![
+            ("a", Weak::new(vm, a).unwrap()),
+            ("b", Weak::new(vm, b).unwrap()),
+        ],
+        steps: vec![noop(), to_b, to_scalar],
+    });
+
+    let mut lines: Vec<String> = Vec::new();
+    let max_steps = cases.iter().map(|c| c.steps.len()).max().unwrap();
+    for step in 0..max_steps {
+        for case in &mut cases {
+            if let Some(action) = case.steps.get_mut(step) {
+                action();
+            }
+        }
+        for _ in 0..2 {
+            collect(vm);
+        }
+        for case in &cases {
+            if step < case.steps.len() {
+                lines.push(state_line(case, step));
+            }
+        }
+    }
+    assert_eq!(lines.join("\n"), JSC_GOLDEN);
+    drop(cases);
+    slots.borrow_mut().clear();
+}

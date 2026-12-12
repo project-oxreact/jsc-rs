@@ -11,6 +11,7 @@ pub mod compiler;
 pub mod date_parse;
 pub mod decimal;
 pub mod emitter;
+pub mod handles;
 pub mod heap;
 pub mod interpreter;
 pub mod jobs;
