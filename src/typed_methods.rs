@@ -1,0 +1,1077 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND MIT
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// This file adapts the bulk TypedArray algorithms from WebKit:
+//
+//   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewPrototypeFunctions.h
+//     argumentClampedIndexFromStartOrEnd
+//     genericTypedArrayViewProtoFuncSet
+//     genericTypedArrayViewProtoFuncCopyWithin
+//     genericTypedArrayViewProtoFuncFill
+//     genericTypedArrayViewProtoFuncReverse
+//     genericTypedArrayViewProtoFuncSlice
+//     genericTypedArrayViewProtoFuncSubarray
+//
+//   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewInlines.h
+//     setFromTypedArray
+//     setWithSpecificType
+//
+//   Source/JavaScriptCore/runtime/JSArrayBufferView.h
+//     CopyType
+//
+//   Source/JavaScriptCore/runtime/TypedArrayAdaptors.h
+//     contentType and convertTo
+//
+// at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
+//
+// The TypedArray algorithms are covered by the following notice:
+//
+// Copyright (C) 2013-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2013-2023 Apple Inc. All rights reserved.
+// Copyright (C) 2015-2023 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Part of the TypedArray#fill code is derived from bun and is covered by:
+//
+// Copyright (C) 2022 Jarred Sumner. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+//! Bulk TypedArray operations over the existing [`TypedArray`] views.
+//!
+//! The methods here port the generic paths of `TypedArray.prototype.set`,
+//! `copyWithin`, `fill`, `reverse`, `slice` and `subarray`. They use the
+//! interior-mutable buffer storage from [`crate::buffers`], so mutating
+//! methods take `&self` and can be called through a shared view handle.
+//!
+//! `copyWithin`, `reverse` and same-layout `set` copies move raw bytes. This
+//! preserves NaN payloads, signed zero and every other bit pattern exactly as
+//! `memmove` does in JavaScriptCore. A `set` between different layouts uses
+//! the element conversion rules, and an overlapping source is snapshotted
+//! first so converted values are read before the destination changes.
+//! `slice` always creates a fixed-length copy; `subarray` shares the backing
+//! buffer and keeps auto-length behavior for a resizable buffer when both the
+//! source and the omitted end are auto-length.
+//!
+//! `start`, `target` and `offset` are already-coerced integer arguments.
+//! Passing `0` models an omitted target or start, and `end: None` models an
+//! omitted end. Detached or out-of-bounds views raise [`TypeError::Detached`]
+//! for the validated methods. `subarray` follows JavaScriptCore's separate
+//! path: a detached view raises `Detached`, while an out-of-bounds view raises
+//! [`RangeError::LengthOutOfRangeOfBuffer`].
+//!
+//! Species constructors, proxies, SharedArrayBuffer and concurrent resizes are
+//! out of scope. Resizable buffers are supported by reading the current view
+//! length at entry and by letting subarray construction retain the shared
+//! buffer and auto-length flag.
+
+use crate::buffers::{ArrayBuffer, ElementType, Error, RangeError, TypeError, TypedArray, Value};
+
+/// Returns the clamped start/end index used by the TypedArray prototype.
+///
+/// Negative values count from the end and clamp to zero; positive values clamp
+/// to `length`. The argument is already an integer after JavaScript coercion.
+fn clamped_index(index: i64, length: usize) -> usize {
+    if index < 0 {
+        let adjusted = length as i128 + i128::from(index);
+        if adjusted < 0 {
+            0
+        } else {
+            usize::try_from(adjusted).unwrap_or(length)
+        }
+    } else {
+        usize::try_from(index).unwrap_or(usize::MAX).min(length)
+    }
+}
+
+fn validated_length(array: &TypedArray) -> Result<usize, Error> {
+    if array.is_out_of_bounds() {
+        return Err(TypeError::Detached.into());
+    }
+    Ok(array.length())
+}
+
+fn is_integer(element: ElementType) -> bool {
+    !element.is_bigint() && !element.is_float()
+}
+
+/// Whether a `set` between these layouts can copy bytes without conversion.
+///
+/// This mirrors the memmove fast paths in `setFromTypedArray`: equal element
+/// types, the Uint8/Uint8Clamped pair, and same-size integer layouts whose
+/// destination is not Uint8Clamped.
+fn bit_preserving_copy(target: ElementType, source: ElementType) -> bool {
+    if target == source {
+        return true;
+    }
+    if matches!(target, ElementType::Uint8 | ElementType::Uint8Clamped)
+        && matches!(source, ElementType::Uint8 | ElementType::Uint8Clamped)
+    {
+        return true;
+    }
+    is_integer(target)
+        && is_integer(source)
+        && target != ElementType::Uint8Clamped
+        && target.size() == source.size()
+}
+
+impl TypedArray {
+    /// Implements `TypedArray.prototype.copyWithin`.
+    ///
+    /// `target` and `start` are clamped relative indices; `end: None` means the
+    /// captured length. The copy uses raw bytes, so overlapping ranges behave
+    /// like `memmove` and preserve element bit patterns.
+    pub fn copy_within(&self, target: i64, start: i64, end: Option<i64>) -> Result<(), Error> {
+        let length = validated_length(self)?;
+        let to = clamped_index(target, length);
+        let from = clamped_index(start, length);
+        let final_index = end.map_or(length, |end| clamped_index(end, length));
+        if final_index < from {
+            return Ok(());
+        }
+        let count = (length - to.max(from)).min(final_index - from);
+        if count == 0 {
+            return Ok(());
+        }
+        let size = self.element_type().size();
+        let byte_count = count
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let source_offset = from
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let target_offset = to
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let bytes = self
+            .raw_bytes(source_offset, byte_count)
+            .ok_or(TypeError::Detached)?;
+        self.write_raw_bytes(target_offset, &bytes)
+    }
+
+    /// Implements the typed-source branch of `TypedArray.prototype.set`.
+    ///
+    /// The source range must fit after `offset`; otherwise
+    /// [`RangeError::SetOutOfBounds`] is raised. A source and destination with
+    /// different content types raise [`TypeError::ContentTypeMismatch`]. Same
+    /// layout copies share the raw memmove path; other layouts convert element
+    /// by element from a snapshot, which also makes overlapping views safe.
+    pub fn set_from_typed_array(&self, source: &TypedArray, offset: i64) -> Result<(), Error> {
+        if offset < 0 {
+            return Err(RangeError::OffsetNegative.into());
+        }
+        let target_length = validated_length(self)?;
+        let source_length = validated_length(source)?;
+        let offset = usize::try_from(offset).map_err(|_| RangeError::SetOutOfBounds)?;
+        let end = offset
+            .checked_add(source_length)
+            .ok_or(RangeError::SetOutOfBounds)?;
+        if end > target_length {
+            return Err(RangeError::SetOutOfBounds.into());
+        }
+        if self.element_type().is_bigint() != source.element_type().is_bigint() {
+            return Err(TypeError::ContentTypeMismatch.into());
+        }
+        if source_length == 0 {
+            return Ok(());
+        }
+
+        let target_size = self.element_type().size();
+        let source_size = source.element_type().size();
+        if bit_preserving_copy(self.element_type(), source.element_type()) {
+            let byte_count = source_length
+                .checked_mul(source_size)
+                .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+            let bytes = source.raw_bytes(0, byte_count).ok_or(TypeError::Detached)?;
+            let target_offset = offset
+                .checked_mul(target_size)
+                .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+            return self.write_raw_bytes(target_offset, &bytes);
+        }
+
+        // A different element layout can overlap the destination even when the
+        // element sizes differ. Snapshot all source values before writing so
+        // each read observes the original bytes.
+        let mut values = Vec::with_capacity(source_length);
+        for index in 0..source_length {
+            let value = source.get(index as u64).ok_or(TypeError::Detached)?;
+            values.push(value);
+        }
+        for (index, value) in values.into_iter().enumerate() {
+            self.set((offset + index) as u64, value)?;
+        }
+        Ok(())
+    }
+
+    /// Implements `TypedArray.prototype.fill`.
+    ///
+    /// The value is converted once before the range is examined, matching
+    /// JavaScriptCore where a content-type error wins even for an empty range.
+    /// `start` and `end` use the same clamped relative indexing as
+    /// [`TypedArray::copy_within`].
+    pub fn fill(&self, value: Value, start: i64, end: Option<i64>) -> Result<(), Error> {
+        let length = validated_length(self)?;
+        self.validate_value(value)?;
+        let start = clamped_index(start, length);
+        let end = end.map_or(length, |end| clamped_index(end, length));
+        if start >= end {
+            return Ok(());
+        }
+        for index in start..end {
+            self.set(index as u64, value)?;
+        }
+        Ok(())
+    }
+
+    /// Implements `TypedArray.prototype.reverse`.
+    ///
+    /// Raw element bytes are swapped, preserving every bit of NaN payloads and
+    /// signed zero values.
+    pub fn reverse(&self) -> Result<(), Error> {
+        let length = validated_length(self)?;
+        if length <= 1 {
+            return Ok(());
+        }
+        let size = self.element_type().size();
+        let byte_count = length
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let bytes = self.raw_bytes(0, byte_count).ok_or(TypeError::Detached)?;
+        let mut reversed = Vec::with_capacity(byte_count);
+        for chunk in bytes.chunks_exact(size).rev() {
+            reversed.extend_from_slice(chunk);
+        }
+        self.write_raw_bytes(0, &reversed)
+    }
+
+    /// Implements `TypedArray.prototype.slice`.
+    ///
+    /// The result is a new fixed-length view over a fresh buffer, so it does not
+    /// share storage with the source. The copy preserves raw element bits.
+    pub fn slice(&self, start: i64, end: Option<i64>) -> Result<TypedArray, Error> {
+        let source_length = validated_length(self)?;
+        let begin = clamped_index(start, source_length);
+        let mut end = end.map_or(source_length, |end| clamped_index(end, source_length));
+        end = end.max(begin);
+        let initial_length = end - begin;
+        let size = self.element_type().size();
+        let byte_count = initial_length
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let buffer = ArrayBuffer::new(byte_count);
+        let result = TypedArray::new(&buffer, self.element_type(), 0, Some(initial_length))?;
+        if initial_length == 0 {
+            return Ok(result);
+        }
+
+        // JavaScriptCore re-reads the source length after species creation and
+        // clamps the copy. There are no intervening callbacks in this port, but
+        // keeping the recheck documents the resizable-buffer rule.
+        let updated_length = validated_length(self)?;
+        end = end.min(updated_length);
+        if begin >= end {
+            return Ok(result);
+        }
+        let copy_length = end - begin;
+        let copy_bytes = copy_length
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let source_offset = begin
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let bytes = self
+            .raw_bytes(source_offset, copy_bytes)
+            .ok_or(TypeError::Detached)?;
+        result.write_raw_bytes(0, &bytes)?;
+        Ok(result)
+    }
+
+    /// Implements `TypedArray.prototype.subarray`.
+    ///
+    /// The result shares the backing buffer. If the source and the omitted end
+    /// are both auto-length, the result is auto-length too and tracks later
+    /// resizes. A detached source raises `Detached`; an out-of-bounds source
+    /// raises [`RangeError::LengthOutOfRangeOfBuffer`], matching JavaScriptCore.
+    pub fn subarray(&self, start: i64, end: Option<i64>) -> Result<TypedArray, Error> {
+        if self.is_detached() {
+            return Err(TypeError::Detached.into());
+        }
+        if self.is_out_of_bounds() {
+            return Err(RangeError::LengthOutOfRangeOfBuffer.into());
+        }
+        let source_length = self.length();
+        let begin = clamped_index(start, source_length);
+        let count = if self.is_auto_length() && end.is_none() {
+            None
+        } else {
+            let end = end.map_or(source_length, |end| clamped_index(end, source_length));
+            Some(end.max(begin) - begin)
+        };
+        let size = self.element_type().size();
+        let element_offset = begin
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let byte_offset = self
+            .byte_offset_raw()
+            .checked_add(element_offset)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let buffer = self.buffer();
+        TypedArray::new(&buffer, self.element_type(), byte_offset, count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(element: ElementType, length: usize) -> (ArrayBuffer, TypedArray) {
+        let buffer = ArrayBuffer::new(length * element.size());
+        let view = TypedArray::new(&buffer, element, 0, Some(length)).expect("view");
+        (buffer, view)
+    }
+
+    fn numbers(view: &TypedArray) -> Vec<f64> {
+        (0..view.length())
+            .map(|index| {
+                view.get(index as u64)
+                    .and_then(Value::as_number)
+                    .expect("number")
+            })
+            .collect()
+    }
+
+    fn set_numbers(view: &TypedArray, values: &[f64]) {
+        for (index, value) in values.iter().enumerate() {
+            view.set_number(index as u64, *value).expect("set");
+        }
+    }
+
+    fn raw_u64(view: &TypedArray, index: usize) -> u64 {
+        let offset = index * view.element_type().size();
+        let bytes = view.raw_bytes(offset, 8).expect("raw element bytes");
+        let mut array = [0u8; 8];
+        array.copy_from_slice(&bytes);
+        u64::from_ne_bytes(array)
+    }
+
+    fn raw_u16(view: &TypedArray, index: usize) -> u16 {
+        let offset = index * view.element_type().size();
+        let bytes = view.raw_bytes(offset, 2).expect("raw element bytes");
+        let mut array = [0u8; 2];
+        array.copy_from_slice(&bytes);
+        u16::from_ne_bytes(array)
+    }
+
+    fn joined(view: &TypedArray) -> String {
+        numbers(view)
+            .into_iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn bigint_joined(view: &TypedArray) -> String {
+        (0..view.length())
+            .map(|index| match view.get(index as u64) {
+                Some(Value::BigInt64(value)) => value.to_string(),
+                Some(Value::BigUint64(value)) => value.to_string(),
+                _ => panic!("expected a BigInt element"),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn hex64(value: u64) -> String {
+        format!("{value:016x}")
+    }
+
+    fn hex16(value: u16) -> String {
+        format!("{value:04x}")
+    }
+
+    fn error_name(error: Error) -> &'static str {
+        match error {
+            Error::Type(_) => "TypeError",
+            Error::Range(_) => "RangeError",
+        }
+    }
+
+    fn native_jsc() -> std::path::PathBuf {
+        if let Some(path) = std::env::var_os("NATIVE_JSC") {
+            return std::path::PathBuf::from(path);
+        }
+        if let Some(release) = std::env::var_os("WEBKIT_RELEASE") {
+            return std::path::PathBuf::from(release).join("bin").join("jsc");
+        }
+        panic!("set NATIVE_JSC or WEBKIT_RELEASE to the pinned jsc shell");
+    }
+
+    #[test]
+    fn copy_within_overlaps_forward_and_backward() {
+        let (_buffer, array) = view(ElementType::Uint8, 5);
+        set_numbers(&array, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        array.copy_within(1, 0, Some(3)).unwrap();
+        assert_eq!(numbers(&array), vec![1.0, 1.0, 2.0, 3.0, 5.0]);
+
+        let (_buffer, array) = view(ElementType::Uint8, 5);
+        set_numbers(&array, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        array.copy_within(0, 1, Some(4)).unwrap();
+        assert_eq!(numbers(&array), vec![2.0, 3.0, 4.0, 4.0, 5.0]);
+
+        let (_buffer, array) = view(ElementType::Uint8, 5);
+        set_numbers(&array, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        array.copy_within(-2, -4, Some(-1)).unwrap();
+        assert_eq!(numbers(&array), vec![1.0, 2.0, 3.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn fill_clamps_and_rejects_content_mismatches() {
+        let (_buffer, array) = view(ElementType::Int32, 5);
+        set_numbers(&array, &[0.0, 0.0, 0.0, 0.0, 0.0]);
+        array.fill(Value::Number(7.0), 1, Some(3)).unwrap();
+        assert_eq!(numbers(&array), vec![0.0, 7.0, 7.0, 0.0, 0.0]);
+
+        array.fill(Value::Number(9.0), -2, None).unwrap();
+        assert_eq!(numbers(&array), vec![0.0, 7.0, 7.0, 9.0, 9.0]);
+
+        array.fill(Value::Number(4.0), 3, Some(1)).unwrap();
+        assert_eq!(numbers(&array), vec![0.0, 7.0, 7.0, 9.0, 9.0]);
+
+        let (_buffer, bigint) = view(ElementType::BigInt64, 2);
+        assert_eq!(
+            bigint.fill(Value::Number(1.0), 0, None),
+            Err(TypeError::NumberToBigInt.into())
+        );
+        let (_buffer, int32) = view(ElementType::Int32, 2);
+        assert_eq!(
+            int32.fill(Value::BigInt64(1), 0, None),
+            Err(TypeError::BigIntToNumber.into())
+        );
+    }
+
+    #[test]
+    fn reverse_and_bulk_copies_preserve_nan_payloads() {
+        let (_buffer, array) = view(ElementType::Float64, 3);
+        let payload_a = 0x7ff8_0000_0000_0001u64;
+        let payload_b = 0xfff8_0000_0000_0002u64;
+        array
+            .set(0, Value::Number(f64::from_bits(payload_a)))
+            .unwrap();
+        array.set(1, Value::Number(-0.0)).unwrap();
+        array
+            .set(2, Value::Number(f64::from_bits(payload_b)))
+            .unwrap();
+        array.reverse().unwrap();
+        assert_eq!(raw_u64(&array, 0), payload_b);
+        assert_eq!(raw_u64(&array, 1), (-0.0f64).to_bits());
+        assert_eq!(raw_u64(&array, 2), payload_a);
+
+        let sliced = array.slice(0, Some(2)).unwrap();
+        assert_eq!(raw_u64(&sliced, 0), payload_b);
+        assert_eq!(raw_u64(&sliced, 1), (-0.0f64).to_bits());
+
+        array.copy_within(1, 0, Some(2)).unwrap();
+        assert_eq!(raw_u64(&array, 1), payload_b);
+        assert_eq!(raw_u64(&array, 2), (-0.0f64).to_bits());
+    }
+
+    #[test]
+    fn set_from_typed_array_handles_overlap_and_layouts() {
+        let (_buffer, array) = view(ElementType::Uint8, 5);
+        set_numbers(&array, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        let source = array.subarray(0, Some(3)).unwrap();
+        array.set_from_typed_array(&source, 1).unwrap();
+        assert_eq!(numbers(&array), vec![1.0, 1.0, 2.0, 3.0, 5.0]);
+
+        let buffer = ArrayBuffer::new(16);
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(16)).unwrap();
+        let words = TypedArray::new(&buffer, ElementType::Uint32, 0, Some(2)).unwrap();
+        words
+            .set(0, Value::Number(f64::from(0x0403_0201u32)))
+            .unwrap();
+        words
+            .set(1, Value::Number(f64::from(0x0807_0605u32)))
+            .unwrap();
+        let source = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(4)).unwrap();
+        bytes.set_from_typed_array(&source, 2).unwrap();
+        assert_eq!(
+            numbers(&bytes),
+            vec![
+                1.0, 2.0, 1.0, 2.0, 3.0, 4.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+            ]
+        );
+    }
+
+    #[test]
+    fn set_from_typed_array_wraps_bigints_and_rejects_mixed_content() {
+        let (_buffer, target) = view(ElementType::BigUint64, 2);
+        let (_buffer, source) = view(ElementType::BigInt64, 2);
+        source.set_bigint64(0, -1).unwrap();
+        source.set_bigint64(1, i64::MIN).unwrap();
+        target.set_from_typed_array(&source, 0).unwrap();
+        assert_eq!(target.get(0), Some(Value::BigUint64(u64::MAX)));
+        assert_eq!(target.get(1), Some(Value::BigUint64(i64::MIN as u64)));
+
+        let (_buffer, number_target) = view(ElementType::Int32, 2);
+        assert_eq!(
+            number_target.set_from_typed_array(&source, 0),
+            Err(TypeError::ContentTypeMismatch.into())
+        );
+        let (_buffer, bigint_target) = view(ElementType::BigInt64, 2);
+        let (_buffer, number_source) = view(ElementType::Uint8, 2);
+        assert_eq!(
+            bigint_target.set_from_typed_array(&number_source, 0),
+            Err(TypeError::ContentTypeMismatch.into())
+        );
+    }
+
+    #[test]
+    fn set_offsets_are_checked() {
+        let (_buffer, target) = view(ElementType::Uint8, 4);
+        let (_buffer, source) = view(ElementType::Uint8, 3);
+        assert_eq!(
+            target.set_from_typed_array(&source, -1),
+            Err(RangeError::OffsetNegative.into())
+        );
+        assert_eq!(
+            target.set_from_typed_array(&source, 2),
+            Err(RangeError::SetOutOfBounds.into())
+        );
+        target.set_from_typed_array(&source, 1).unwrap();
+    }
+
+    #[test]
+    fn slice_clamps_bounds_and_does_not_share_storage() {
+        let (_buffer, array) = view(ElementType::Int16, 5);
+        set_numbers(&array, &[0.0, 1.0, 2.0, 3.0, 4.0]);
+        let sliced = array.slice(1, Some(4)).unwrap();
+        assert_eq!(numbers(&sliced), vec![1.0, 2.0, 3.0]);
+        array.set_number(1, 9.0).unwrap();
+        assert_eq!(numbers(&sliced), vec![1.0, 2.0, 3.0]);
+
+        let tail = array.slice(-2, None).unwrap();
+        assert_eq!(numbers(&tail), vec![3.0, 4.0]);
+        let empty = array.slice(3, Some(1)).unwrap();
+        assert_eq!(empty.length(), 0);
+        assert_eq!(array.slice(99, None).unwrap().length(), 0);
+    }
+
+    #[test]
+    fn subarray_shares_the_buffer_and_tracks_resizes() {
+        let buffer = ArrayBuffer::new(8);
+        let array = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(8)).unwrap();
+        set_numbers(&array, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        let middle = array.subarray(2, Some(5)).unwrap();
+        assert_eq!(middle.length(), 3);
+        assert_eq!(middle.byte_offset(), 2);
+        middle.set_number(0, 9.0).unwrap();
+        assert_eq!(array.get(2), Some(Value::Number(9.0)));
+
+        let resizable = ArrayBuffer::new_resizable(8, 16).unwrap();
+        let auto = TypedArray::new(&resizable, ElementType::Uint8, 2, None).unwrap();
+        assert!(auto.is_auto_length());
+        let child = auto.subarray(1, None).unwrap();
+        assert!(child.is_auto_length());
+        assert_eq!(child.byte_offset(), 3);
+        assert_eq!(child.length(), 5);
+        resizable.resize(12).unwrap();
+        assert_eq!(child.length(), 9);
+
+        let fixed = auto.subarray(1, Some(3)).unwrap();
+        assert!(!fixed.is_auto_length());
+        assert_eq!(fixed.length(), 2);
+        resizable.resize(4).unwrap();
+        assert!(fixed.is_out_of_bounds());
+        assert_eq!(fixed.length(), 0);
+    }
+
+    #[test]
+    fn detached_and_out_of_bounds_views_report_the_expected_errors() {
+        let buffer = ArrayBuffer::new(8);
+        let array = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(8)).unwrap();
+        buffer.detach();
+        assert_eq!(
+            array.copy_within(0, 1, None),
+            Err(TypeError::Detached.into())
+        );
+        assert_eq!(
+            array.fill(Value::Number(1.0), 0, None),
+            Err(TypeError::Detached.into())
+        );
+        assert_eq!(array.reverse(), Err(TypeError::Detached.into()));
+        assert_eq!(
+            array.slice(0, None).unwrap_err(),
+            TypeError::Detached.into()
+        );
+        assert_eq!(
+            array.subarray(0, None).unwrap_err(),
+            TypeError::Detached.into()
+        );
+
+        let resizable = ArrayBuffer::new_resizable(8, 8).unwrap();
+        let fixed = TypedArray::new(&resizable, ElementType::Uint8, 4, Some(2)).unwrap();
+        resizable.resize(2).unwrap();
+        assert!(fixed.is_out_of_bounds());
+        assert_eq!(
+            fixed.slice(0, None).unwrap_err(),
+            TypeError::Detached.into()
+        );
+        assert_eq!(
+            fixed.subarray(0, None).unwrap_err(),
+            RangeError::LengthOutOfRangeOfBuffer.into()
+        );
+    }
+
+    #[test]
+    #[ignore = "set NATIVE_JSC or WEBKIT_RELEASE to run against the pinned jsc shell"]
+    fn differential_bulk_methods_against_native_jsc() {
+        let script = r#"
+"use strict";
+function run(name, body) {
+    try { print(name + " " + body()); }
+    catch (error) { print(name + " ERR:" + error.name); }
+}
+run("copywithin", () => {
+    const a = new Uint8Array([1, 2, 3, 4, 5]); a.copyWithin(1, 0, 3);
+    const b = new Uint8Array([1, 2, 3, 4, 5]); b.copyWithin(0, 1, 4);
+    const c = new Uint8Array([1, 2, 3, 4, 5]); c.copyWithin(-2, -4, -1);
+    return [a.join(","), b.join(","), c.join(",")].join("|");
+});
+run("copywithinbits", () => {
+    const a = new Float64Array(3);
+    const data = new DataView(a.buffer);
+    data.setBigUint64(0, 0x7ff8000000000001n, true);
+    data.setBigUint64(8, 0x8000000000000000n, true);
+    data.setBigUint64(16, 0xfff8000000000002n, true);
+    a.copyWithin(1, 0, 2);
+    return [0, 1, 2].map(i => data.getBigUint64(i * 8, true).toString(16).padStart(16, "0")).join(",");
+});
+run("fill", () => {
+    const i = new Int32Array(5); i.fill(7, 1, 3);
+    const c = new Uint8ClampedArray(4); c.fill(300, 0, 2);
+    const f = new Float16Array(3); f.fill(1.5, -2);
+    const fbits = Array.from(new Uint16Array(f.buffer)).map(x => x.toString(16).padStart(4, "0")).join(",");
+    return [i.join(","), c.join(","), fbits].join("|");
+});
+run("fillbigint", () => {
+    const b = new BigInt64Array(3); b.fill(5n, 1, 3);
+    return [b[0], b[1], b[2]].map(String).join(",");
+});
+run("fillerrors", () => {
+    const out = [];
+    try { new BigInt64Array(1).fill(1); } catch (error) { out.push(error.name); }
+    try { new Int32Array(1).fill(1n); } catch (error) { out.push(error.name); }
+    return out.join(",");
+});
+run("reversebits", () => {
+    const a = new Float64Array(3);
+    const data = new DataView(a.buffer);
+    data.setBigUint64(0, 0x7ff8000000000001n, true);
+    data.setBigUint64(8, 0x8000000000000000n, true);
+    data.setBigUint64(16, 0xfff8000000000002n, true);
+    a.reverse();
+    return [0, 1, 2].map(i => data.getBigUint64(i * 8, true).toString(16).padStart(16, "0")).join(",");
+});
+run("slice", () => {
+    const a = new Int16Array([0, 1, 2, 3, 4]);
+    const r1 = a.slice(1, 4), r2 = a.slice(-2), r3 = a.slice(3, 1), r4 = a.slice(99);
+    return [r1.join(","), r2.join(","), r3.length, r4.length].join("|");
+});
+run("slicebits", () => {
+    const a = new Float64Array(3);
+    const data = new DataView(a.buffer);
+    data.setBigUint64(0, 0x7ff8000000000001n, true);
+    data.setBigUint64(8, 0x8000000000000000n, true);
+    data.setBigUint64(16, 0xfff8000000000002n, true);
+    const s = a.slice(0, 2);
+    const result = new DataView(s.buffer);
+    return [0, 1].map(i => result.getBigUint64(i * 8, true).toString(16).padStart(16, "0")).join(",");
+});
+run("sliceerrors", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 8 });
+    const a = new Uint8Array(b, 4, 2);
+    b.resize(2);
+    try { a.slice(0); } catch (error) { return error.name; }
+    return "none";
+});
+run("subarray", () => {
+    const a = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
+    const s = a.subarray(2, 5);
+    s[0] = 9;
+    return [a.join(","), s.length, s.byteOffset, s[0]].join("|");
+});
+run("subarrayresize", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 16 });
+    const a = new Uint8Array(b, 2);
+    const s = a.subarray(1);
+    const before = [s.length, s.byteOffset].join(",");
+    b.resize(12);
+    const after = [s.length, s.byteOffset].join(",");
+    const f = a.subarray(1, 3);
+    b.resize(4);
+    const shrunk = [s.length, s.byteOffset, f.length, f.byteOffset].join(",");
+    return [before, after, shrunk].join("|");
+});
+run("subarrayerrors", () => {
+    const out = [];
+    {
+        const b = new ArrayBuffer(8);
+        const a = new Uint8Array(b);
+        b.transfer();
+        try { a.subarray(0); } catch (error) { out.push(error.name); }
+    }
+    {
+        const b = new ArrayBuffer(8, { maxByteLength: 8 });
+        const a = new Uint8Array(b, 4, 2);
+        b.resize(2);
+        try { a.subarray(0); } catch (error) { out.push(error.name); }
+    }
+    return out.join(",");
+});
+run("setoverlap", () => {
+    const a = new Uint8Array([1, 2, 3, 4, 5]);
+    a.set(a.subarray(0, 3), 1);
+    return a.join(",");
+});
+run("setlayout", () => {
+    const b = new ArrayBuffer(16);
+    const words = new Uint32Array(b);
+    words[0] = 0x04030201;
+    words[1] = 0x08070605;
+    const bytes = new Uint8Array(b);
+    bytes.set(new Uint8Array(b, 0, 4), 2);
+    return bytes.join(",");
+});
+run("setbigint", () => {
+    const source = new BigInt64Array([-1n, -9223372036854775808n]);
+    const target = new BigUint64Array(2);
+    target.set(source);
+    return [target[0], target[1]].map(String).join(",");
+});
+run("seterrors", () => {
+    const out = [];
+    const a = new Uint8Array(4), s = new Uint8Array(3);
+    try { a.set(s, -1); } catch (error) { out.push(error.name); }
+    try { a.set(s, 2); } catch (error) { out.push(error.name); }
+    try { new BigInt64Array(2).set(new Uint8Array(2)); } catch (error) { out.push(error.name); }
+    try { new Int32Array(2).set(new BigInt64Array(2)); } catch (error) { out.push(error.name); }
+    return out.join(",");
+});
+run("resizablemutate", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 16 });
+    const a = new Uint8Array(b, 2);
+    a.fill(7, 0, 3);
+    a.copyWithin(1, 4, 6);
+    b.resize(12);
+    const view = new Uint8Array(b, 2, 6);
+    return [view.join(","), a.length, a.byteOffset].join("|");
+});
+run("setresize", () => {
+    const b = new ArrayBuffer(8, { maxByteLength: 8 });
+    const source = new Uint8Array(b, 4);
+    b.resize(2);
+    try { new Uint8Array(4).set(source); } catch (error) { return error.name; }
+    return "none";
+});
+"#;
+
+        let output = std::process::Command::new(native_jsc())
+            .arg("-e")
+            .arg(script)
+            .output()
+            .expect("run the pinned jsc shell");
+        assert!(
+            output.status.success(),
+            "jsc failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let native = String::from_utf8(output.stdout).expect("jsc output is utf8");
+
+        let mut ours = Vec::new();
+
+        let (_buffer, a) = view(ElementType::Uint8, 5);
+        set_numbers(&a, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        a.copy_within(1, 0, Some(3)).unwrap();
+        let (_buffer, b) = view(ElementType::Uint8, 5);
+        set_numbers(&b, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        b.copy_within(0, 1, Some(4)).unwrap();
+        let (_buffer, c) = view(ElementType::Uint8, 5);
+        set_numbers(&c, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        c.copy_within(-2, -4, Some(-1)).unwrap();
+        ours.push(format!(
+            "copywithin {}|{}|{}",
+            joined(&a),
+            joined(&b),
+            joined(&c)
+        ));
+
+        let (_buffer, bits) = view(ElementType::Float64, 3);
+        bits.set(0, Value::Number(f64::from_bits(0x7ff8_0000_0000_0001)))
+            .unwrap();
+        bits.set(1, Value::Number(-0.0)).unwrap();
+        bits.set(2, Value::Number(f64::from_bits(0xfff8_0000_0000_0002)))
+            .unwrap();
+        bits.copy_within(1, 0, Some(2)).unwrap();
+        ours.push(format!(
+            "copywithinbits {},{},{}",
+            hex64(raw_u64(&bits, 0)),
+            hex64(raw_u64(&bits, 1)),
+            hex64(raw_u64(&bits, 2))
+        ));
+
+        let (_buffer, int32) = view(ElementType::Int32, 5);
+        int32.fill(Value::Number(7.0), 1, Some(3)).unwrap();
+        let (_buffer, clamped) = view(ElementType::Uint8Clamped, 4);
+        clamped.fill(Value::Number(300.0), 0, Some(2)).unwrap();
+        let (_buffer, float16) = view(ElementType::Float16, 3);
+        float16.fill(Value::Number(1.5), -2, None).unwrap();
+        ours.push(format!(
+            "fill {}|{}|{},{},{}",
+            joined(&int32),
+            joined(&clamped),
+            hex16(raw_u16(&float16, 0)),
+            hex16(raw_u16(&float16, 1)),
+            hex16(raw_u16(&float16, 2))
+        ));
+
+        let (_buffer, bigint_fill) = view(ElementType::BigInt64, 3);
+        bigint_fill.fill(Value::BigInt64(5), 1, Some(3)).unwrap();
+        ours.push(format!("fillbigint {}", bigint_joined(&bigint_fill)));
+
+        let (_buffer, bigint_one) = view(ElementType::BigInt64, 1);
+        let (_buffer, int32_one) = view(ElementType::Int32, 1);
+        let fill_errors = [
+            bigint_one.fill(Value::Number(1.0), 0, None).unwrap_err(),
+            int32_one.fill(Value::BigInt64(1), 0, None).unwrap_err(),
+        ];
+        ours.push(format!(
+            "fillerrors {},{}",
+            error_name(fill_errors[0]),
+            error_name(fill_errors[1])
+        ));
+
+        let (_buffer, reverse) = view(ElementType::Float64, 3);
+        reverse
+            .set(0, Value::Number(f64::from_bits(0x7ff8_0000_0000_0001)))
+            .unwrap();
+        reverse.set(1, Value::Number(-0.0)).unwrap();
+        reverse
+            .set(2, Value::Number(f64::from_bits(0xfff8_0000_0000_0002)))
+            .unwrap();
+        reverse.reverse().unwrap();
+        ours.push(format!(
+            "reversebits {},{},{}",
+            hex64(raw_u64(&reverse, 0)),
+            hex64(raw_u64(&reverse, 1)),
+            hex64(raw_u64(&reverse, 2))
+        ));
+
+        let (_buffer, slice_source) = view(ElementType::Int16, 5);
+        set_numbers(&slice_source, &[0.0, 1.0, 2.0, 3.0, 4.0]);
+        let slice_one = slice_source.slice(1, Some(4)).unwrap();
+        let slice_two = slice_source.slice(-2, None).unwrap();
+        let slice_three = slice_source.slice(3, Some(1)).unwrap();
+        let slice_four = slice_source.slice(99, None).unwrap();
+        ours.push(format!(
+            "slice {}|{}|{}|{}",
+            joined(&slice_one),
+            joined(&slice_two),
+            slice_three.length(),
+            slice_four.length()
+        ));
+
+        let (_buffer, slice_bits_source) = view(ElementType::Float64, 3);
+        slice_bits_source
+            .set(0, Value::Number(f64::from_bits(0x7ff8_0000_0000_0001)))
+            .unwrap();
+        slice_bits_source.set(1, Value::Number(-0.0)).unwrap();
+        slice_bits_source
+            .set(2, Value::Number(f64::from_bits(0xfff8_0000_0000_0002)))
+            .unwrap();
+        let slice_bits = slice_bits_source.slice(0, Some(2)).unwrap();
+        ours.push(format!(
+            "slicebits {},{}",
+            hex64(raw_u64(&slice_bits, 0)),
+            hex64(raw_u64(&slice_bits, 1))
+        ));
+
+        let slice_buffer = ArrayBuffer::new_resizable(8, 8).unwrap();
+        let slice_oob = TypedArray::new(&slice_buffer, ElementType::Uint8, 4, Some(2)).unwrap();
+        slice_buffer.resize(2).unwrap();
+        ours.push(format!(
+            "sliceerrors {}",
+            error_name(slice_oob.slice(0, None).unwrap_err())
+        ));
+
+        let (_buffer, parent) = view(ElementType::Uint8, 8);
+        set_numbers(&parent, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        let middle = parent.subarray(2, Some(5)).unwrap();
+        middle.set_number(0, 9.0).unwrap();
+        let parent_first = middle
+            .get(0)
+            .and_then(Value::as_number)
+            .expect("number")
+            .to_string();
+        ours.push(format!(
+            "subarray {}|{}|{}|{}",
+            joined(&parent),
+            middle.length(),
+            middle.byte_offset(),
+            parent_first
+        ));
+
+        let resize_buffer = ArrayBuffer::new_resizable(8, 16).unwrap();
+        let auto = TypedArray::new(&resize_buffer, ElementType::Uint8, 2, None).unwrap();
+        let child = auto.subarray(1, None).unwrap();
+        let before = format!("{},{}", child.length(), child.byte_offset());
+        resize_buffer.resize(12).unwrap();
+        let after = format!("{},{}", child.length(), child.byte_offset());
+        let fixed = auto.subarray(1, Some(3)).unwrap();
+        resize_buffer.resize(4).unwrap();
+        let shrunk = format!(
+            "{},{},{},{}",
+            child.length(),
+            child.byte_offset(),
+            fixed.length(),
+            fixed.byte_offset()
+        );
+        ours.push(format!("subarrayresize {before}|{after}|{shrunk}"));
+
+        let detached_buffer = ArrayBuffer::new(8);
+        let detached = TypedArray::new(&detached_buffer, ElementType::Uint8, 0, Some(8)).unwrap();
+        detached_buffer.detach();
+        let oob_buffer = ArrayBuffer::new_resizable(8, 8).unwrap();
+        let oob = TypedArray::new(&oob_buffer, ElementType::Uint8, 4, Some(2)).unwrap();
+        oob_buffer.resize(2).unwrap();
+        ours.push(format!(
+            "subarrayerrors {},{}",
+            error_name(detached.subarray(0, None).unwrap_err()),
+            error_name(oob.subarray(0, None).unwrap_err())
+        ));
+
+        let (_buffer, overlap) = view(ElementType::Uint8, 5);
+        set_numbers(&overlap, &[1.0, 2.0, 3.0, 4.0, 5.0]);
+        let overlap_source = overlap.subarray(0, Some(3)).unwrap();
+        overlap.set_from_typed_array(&overlap_source, 1).unwrap();
+        ours.push(format!("setoverlap {}", joined(&overlap)));
+
+        let layout_buffer = ArrayBuffer::new(16);
+        let words = TypedArray::new(&layout_buffer, ElementType::Uint32, 0, Some(2)).unwrap();
+        words
+            .set(0, Value::Number(f64::from(0x0403_0201u32)))
+            .unwrap();
+        words
+            .set(1, Value::Number(f64::from(0x0807_0605u32)))
+            .unwrap();
+        let layout_bytes =
+            TypedArray::new(&layout_buffer, ElementType::Uint8, 0, Some(16)).unwrap();
+        let layout_source =
+            TypedArray::new(&layout_buffer, ElementType::Uint8, 0, Some(4)).unwrap();
+        layout_bytes
+            .set_from_typed_array(&layout_source, 2)
+            .unwrap();
+        ours.push(format!("setlayout {}", joined(&layout_bytes)));
+
+        let (_buffer, bigint_source) = view(ElementType::BigInt64, 2);
+        bigint_source.set_bigint64(0, -1).unwrap();
+        bigint_source.set_bigint64(1, i64::MIN).unwrap();
+        let (_buffer, bigint_target) = view(ElementType::BigUint64, 2);
+        bigint_target
+            .set_from_typed_array(&bigint_source, 0)
+            .unwrap();
+        ours.push(format!("setbigint {}", bigint_joined(&bigint_target)));
+
+        let (_buffer, set_target) = view(ElementType::Uint8, 4);
+        let (_buffer, set_source) = view(ElementType::Uint8, 3);
+        let (_buffer, mixed_target) = view(ElementType::BigInt64, 2);
+        let (_buffer, mixed_number_source) = view(ElementType::Uint8, 2);
+        let (_buffer, number_target) = view(ElementType::Int32, 2);
+        let (_buffer, mixed_bigint_source) = view(ElementType::BigInt64, 2);
+        let set_errors = [
+            set_target
+                .set_from_typed_array(&set_source, -1)
+                .unwrap_err(),
+            set_target.set_from_typed_array(&set_source, 2).unwrap_err(),
+            mixed_target
+                .set_from_typed_array(&mixed_number_source, 0)
+                .unwrap_err(),
+            number_target
+                .set_from_typed_array(&mixed_bigint_source, 0)
+                .unwrap_err(),
+        ];
+        ours.push(format!(
+            "seterrors {},{},{},{}",
+            error_name(set_errors[0]),
+            error_name(set_errors[1]),
+            error_name(set_errors[2]),
+            error_name(set_errors[3])
+        ));
+
+        let mutate_buffer = ArrayBuffer::new_resizable(8, 16).unwrap();
+        let mutate = TypedArray::new(&mutate_buffer, ElementType::Uint8, 2, None).unwrap();
+        mutate.fill(Value::Number(7.0), 0, Some(3)).unwrap();
+        mutate.copy_within(1, 4, Some(6)).unwrap();
+        mutate_buffer.resize(12).unwrap();
+        let mutate_view = TypedArray::new(&mutate_buffer, ElementType::Uint8, 2, Some(6)).unwrap();
+        ours.push(format!(
+            "resizablemutate {}|{}|{}",
+            joined(&mutate_view),
+            mutate.length(),
+            mutate.byte_offset()
+        ));
+
+        let set_resize_buffer = ArrayBuffer::new_resizable(8, 8).unwrap();
+        let set_resize_source =
+            TypedArray::new(&set_resize_buffer, ElementType::Uint8, 4, None).unwrap();
+        set_resize_buffer.resize(2).unwrap();
+        let (_buffer, set_resize_target) = view(ElementType::Uint8, 4);
+        ours.push(format!(
+            "setresize {}",
+            error_name(
+                set_resize_target
+                    .set_from_typed_array(&set_resize_source, 0)
+                    .unwrap_err()
+            )
+        ));
+
+        assert_eq!(ours.join("\n"), native.trim_end());
+    }
+}

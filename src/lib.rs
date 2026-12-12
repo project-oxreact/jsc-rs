@@ -34,6 +34,7 @@ pub mod regexp;
 pub mod shapes;
 pub mod string_replace;
 pub mod strings;
+pub mod typed_methods;
 pub mod uri;
 pub mod values;
 pub mod wasm;

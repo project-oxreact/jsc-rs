@@ -173,8 +173,8 @@
 //! throwing, and JSC's platform-specific `MAX_ARRAY_BUFFER_SIZE` limit is not
 //! enforced.
 //!
-//! SharedArrayBuffer, Atomics and the bulk TypedArray methods are out of
-//! scope.
+//! SharedArrayBuffer and Atomics are out of scope. Bulk TypedArray methods live
+//! in [`crate::typed_methods`].
 
 use core::fmt;
 use std::cell::RefCell;
@@ -332,6 +332,8 @@ pub enum TypeError {
     BigIntToNumber,
     /// A Number was supplied where a BigInt was required.
     NumberToBigInt,
+    /// A typed-array source and destination have different content types.
+    ContentTypeMismatch,
 }
 
 impl fmt::Display for TypeError {
@@ -345,6 +347,9 @@ impl fmt::Display for TypeError {
             Self::NotResizable => "ArrayBuffer is not resizable",
             Self::BigIntToNumber => "Conversion from 'BigInt' to 'number' is not allowed.",
             Self::NumberToBigInt => "Invalid argument type in ToBigInt operation",
+            Self::ContentTypeMismatch => {
+                "Content types of source and destination typed arrays are different"
+            }
         })
     }
 }
@@ -370,6 +375,10 @@ pub enum RangeError {
     LengthExceedsMaxByteLength,
     /// A resize request exceeds `maxByteLength`.
     ResizeFailed,
+    /// A `TypedArray.prototype.set` offset was negative.
+    OffsetNegative,
+    /// A `TypedArray.prototype.set` source range does not fit the target.
+    SetOutOfBounds,
 }
 
 impl fmt::Display for RangeError {
@@ -392,6 +401,10 @@ impl fmt::Display for RangeError {
                 formatter.write_str("ArrayBuffer length exceeds maxByteLength option")
             }
             Self::ResizeFailed => formatter.write_str("ArrayBuffer resize failed"),
+            Self::OffsetNegative => formatter.write_str("Offset should not be negative"),
+            Self::SetOutOfBounds => {
+                formatter.write_str("Range consisting of offset and length are out of bounds")
+            }
         }
     }
 }
@@ -1019,6 +1032,14 @@ impl TypedArray {
         Ok(())
     }
 
+    /// Checks that `value` can be converted to this view's element type.
+    ///
+    /// Bulk `fill` performs this conversion even when the selected range is
+    /// empty, so the content-type error wins over the empty range.
+    pub(crate) fn validate_value(&self, value: Value) -> Result<(), Error> {
+        encode_value(self.element, value, NATIVE_LITTLE_ENDIAN).map(|_| ())
+    }
+
     /// Writes a Number, rejecting BigInt elements.
     pub fn set_number(&self, index: u64, value: f64) -> Result<(), Error> {
         if self.element.is_bigint() {
@@ -1041,6 +1062,60 @@ impl TypedArray {
             return Err(TypeError::BigIntToNumber.into());
         }
         self.set(index, Value::BigUint64(value))
+    }
+
+    /// Copies raw view bytes without element conversion.
+    ///
+    /// `byte_offset` is relative to the view start and `byte_length` must fit
+    /// inside the current view. `None` means the range is unavailable because
+    /// the view is detached, out of bounds, or the range is invalid. Bulk
+    /// methods use this path to preserve NaN payloads, signed zero and every
+    /// other bit pattern for same-layout copies.
+    #[must_use]
+    pub(crate) fn raw_bytes(&self, byte_offset: usize, byte_length: usize) -> Option<Vec<u8>> {
+        let inner = self.buffer.borrow();
+        let view_bytes = self.view_length(&inner).checked_mul(self.element.size())?;
+        let range_end = byte_offset.checked_add(byte_length)?;
+        if range_end > view_bytes {
+            return None;
+        }
+        let start = self.byte_offset.checked_add(byte_offset)?;
+        let end = start.checked_add(byte_length)?;
+        inner.data.get(start..end).map(<[u8]>::to_vec)
+    }
+
+    /// Writes raw view bytes without element conversion.
+    ///
+    /// `byte_offset` is relative to the view start and the bytes must fit
+    /// inside the current view.
+    pub(crate) fn write_raw_bytes(&self, byte_offset: usize, bytes: &[u8]) -> Result<(), Error> {
+        let mut inner = self.buffer.borrow_mut();
+        if self.is_out_of_bounds_in(&inner) {
+            return Err(TypeError::Detached.into());
+        }
+        let view_bytes = self
+            .view_length(&inner)
+            .checked_mul(self.element.size())
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let range_end = byte_offset
+            .checked_add(bytes.len())
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        if range_end > view_bytes {
+            return Err(RangeError::LengthOutOfRangeOfBuffer.into());
+        }
+        let start = self
+            .byte_offset
+            .checked_add(byte_offset)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let end = start
+            .checked_add(bytes.len())
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let target = inner
+            .data
+            .get_mut(start..end)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        target.copy_from_slice(bytes);
+        Ok(())
     }
 }
 
