@@ -2,6 +2,7 @@
 //! Per-realm roots for shared prototype identities. The heap traces ordinary
 //! prototype links and accessor functions. No callback owns a strong realm.
 use super::*;
+use crate::interpreter::PrototypeKind;
 use crate::property::Descriptor;
 
 #[derive(Clone, Copy)]
@@ -21,6 +22,19 @@ impl Realm {
         let roots = self.init_prototypes().map_err(|_| Error::Heap)?;
         self.prototypes.set(Some(roots));
         Ok(roots)
+    }
+
+    /// The realm's real prototype identity for an unshadowed global.
+    pub(super) fn prototype_value(self: &Rc<Self>, kind: PrototypeKind) -> Result<R, Error> {
+        let roots = self.prototypes()?;
+        let id = match kind {
+            PrototypeKind::Array => roots.array,
+            PrototypeKind::Object => roots.object,
+            PrototypeKind::Number => roots.number,
+            PrototypeKind::String => roots.string,
+            PrototypeKind::Boolean => roots.boolean,
+        };
+        self.load(id)
     }
 
     fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {

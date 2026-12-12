@@ -44,6 +44,16 @@ use crate::number_format::NumberFormatError;
 use crate::numeric::{to_int32, to_uint32};
 use crate::values::ValueBits as Word;
 
+/// Prototype roots exposed through their unshadowed global constructors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrototypeKind {
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Decode(DecodeError),

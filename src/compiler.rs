@@ -508,6 +508,14 @@ impl<'a> Compiler<'a> {
                 self.literal(p, e, next)
             }
             ExprKind::Member { object, property } => {
+                if let Some(kind) = self.prototype_kind(p, *object, property) {
+                    return self.emit_call(
+                        Callee::Host(Host::Prototype(kind)),
+                        &[],
+                        (offset, e.span.end.offset),
+                        false,
+                    );
+                }
                 let pair = self.member(p, *object, property, next)?;
                 self.get_member(pair)
             }

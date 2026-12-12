@@ -17,7 +17,7 @@
 //! indexed properties and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};
-use crate::interpreter::{Error, RuntimeValue as R, Word};
+use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};
 use crate::objects::ObjError;
 use crate::property::PropertyKey;
 use crate::regexp::{Flags, parse_flags};
@@ -120,6 +120,11 @@ fn index_key(index: usize) -> PropertyKey {
 }
 
 impl Runtime<'_> {
+    /// The realm's real prototype object for an unshadowed global.
+    pub(crate) fn prototype_object(&self, kind: PrototypeKind) -> Result<R, Error> {
+        self.realm.prototype_value(kind)
+    }
+
     /// `Array.from` without a map function; the algorithm lives in
     /// `object/array/from.rs`.
     pub(crate) fn array_from(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {

@@ -20,7 +20,9 @@ use super::{
     uri::{self, UriBuiltin},
 };
 use crate::{
-    interpreter::{Error, JsonMethod, ObjectMethod, ReflectMethod, Runtime, Site, reflect_call},
+    interpreter::{
+        Error, JsonMethod, ObjectMethod, PrototypeKind, ReflectMethod, Runtime, Site, reflect_call,
+    },
     number, number_format, numeric, string_replace, strings,
 };
 use std::sync::Arc;
@@ -58,6 +60,7 @@ pub(super) enum Host {
     Array,
     ArrayOf,
     ArrayFrom,
+    Prototype(PrototypeKind),
     NewObject,
     NumberMethod(NumberMethod),
     Json(JsonMethod),
@@ -204,6 +207,40 @@ impl Compiler<'_> {
             "encodeURIComponent" => Host::Uri(UriBuiltin::EncodeComponent),
             "decodeURI" => Host::Uri(UriBuiltin::Decode),
             "decodeURIComponent" => Host::Uri(UriBuiltin::DecodeComponent),
+            _ => return None,
+        })
+    }
+
+    /// The real prototype object behind `X.prototype` when `X` is an
+    /// unshadowed global. Computed string keys resolve like named keys.
+    pub(super) fn prototype_kind(
+        &self,
+        p: &Program,
+        object: ExprId,
+        property: &Property,
+    ) -> Option<PrototypeKind> {
+        let ExprKind::Identifier(name) = &p.expr(object).kind else {
+            return None;
+        };
+        let is_prototype = match property {
+            Property::Named(key) => key == "prototype",
+            Property::Computed(id) => {
+                let ExprKind::String(units) = &p.expr(*id).kind else {
+                    return None;
+                };
+                String::from_utf16(units).ok()? == "prototype"
+            }
+            Property::Private(_) => false,
+        };
+        if !is_prototype || self.binding(name).is_some() {
+            return None;
+        }
+        Some(match name.as_str() {
+            "Array" => PrototypeKind::Array,
+            "Object" => PrototypeKind::Object,
+            "Number" => PrototypeKind::Number,
+            "String" => PrototypeKind::String,
+            "Boolean" => PrototypeKind::Boolean,
             _ => return None,
         })
     }
@@ -616,6 +653,7 @@ impl Builtin {
                 );
             }
             Host::ArrayFrom => return runtime.array_from(args, site),
+            Host::Prototype(kind) => return runtime.prototype_object(kind),
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
