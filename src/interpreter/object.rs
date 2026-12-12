@@ -7,6 +7,7 @@ mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
 mod callback;
+mod collections;
 mod define_property;
 mod iteration;
 mod object_prototype;
@@ -20,7 +21,7 @@ use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
     handles::Value,
-    objects::{ObjError, ObjectSpace},
+    objects::{CollectionKind, ObjError, ObjectSpace},
     property::PropertyKey,
 };
 use std::{
@@ -34,6 +35,7 @@ use std::{
 mod builtins;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
+pub(crate) use collections::CollectionMethod;
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
@@ -205,6 +207,14 @@ impl Realm {
     }
 
     fn store(self: &Rc<Self>, value: R) -> Result<Value, Error> {
+        self.store_with(value, true)
+    }
+
+    /// Like [`Self::store`], but collects only when `collect` is set. A caller
+    /// that stores several strings before rooting any of them collects once
+    /// first and passes `false` after, so a collection cannot free the
+    /// earlier cells.
+    fn store_with(self: &Rc<Self>, value: R, collect: bool) -> Result<Value, Error> {
         let text = match value {
             R::Scalar(word) => return Ok(Value::Scalar(word)),
             R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => return Ok(o.0.id),
@@ -212,7 +222,9 @@ impl Realm {
             R::String(text) => StoredString::Flat(text),
             R::Rope(rope) => StoredString::Rope(rope),
         };
-        self.collect()?;
+        if collect {
+            self.collect()?;
+        }
         let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
         self.strings.borrow_mut().insert(id, text);
         Ok(id)
@@ -303,6 +315,7 @@ impl ObjectRef {
             .space
             .get(*id, &PropertyKey::string(key), *id)
             .map_err(|error| match error {
+                // A getter on a prototype rejected its receiver.
                 ObjError::TypeError(message) => {
                     realm.refuse("TypeError", message);
                     Error::Property
@@ -527,6 +540,11 @@ impl ObjectRef {
         }
         if let Some(text) = self.typed_join() {
             return f.write_str(&text);
+        }
+        match self.0.realm.space.collection_kind(self.0.id) {
+            Ok(Some(CollectionKind::Map)) => return f.write_str("[object Map]"),
+            Ok(Some(CollectionKind::Set)) => return f.write_str("[object Set]"),
+            _ => {}
         }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");

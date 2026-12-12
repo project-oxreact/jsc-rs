@@ -482,7 +482,7 @@ impl Runtime<'_> {
     }
 
     /// A new array holding `items`.
-    fn array(&self, items: Vec<R>) -> Result<R, Error> {
+    pub(super) fn array(&self, items: Vec<R>) -> Result<R, Error> {
         let length = u32::try_from(items.len()).map_err(|_| Error::Heap)?;
         let array = self.realm.create(Some(length))?;
         let id = array.object()?.0.id;

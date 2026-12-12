@@ -180,7 +180,7 @@ fn a_date_result_is_refused_rather_than_snapshotted_as_a_plain_object() {
 }
 
 #[test]
-fn a_buffer_or_typed_array_result_is_refused_rather_than_snapshotted() {
+fn snapshots_refuse_values_with_unsupported_internal_slots() {
     let id = OpaqueJSContext::create().unwrap();
     let ctx = OpaqueJSContext::lookup(id).unwrap();
     for text in [
@@ -188,6 +188,9 @@ fn a_buffer_or_typed_array_result_is_refused_rather_than_snapshotted() {
         "new Uint8Array([1, 2])",
         "({bytes: new Float64Array(1)})",
         "[new Uint8Array(1)]",
+        "new Map([[1,2]])",
+        "({values:new Set([3])})",
+        "[()=>1]",
     ] {
         let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {
             panic!("{text} threw");

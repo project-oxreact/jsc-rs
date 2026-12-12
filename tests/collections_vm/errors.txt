@@ -1,0 +1,31 @@
+TypeError: calling Map constructor without new is invalid
+TypeError: calling Set constructor without new is invalid
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: Type error
+TypeError: new Set().get is not a function. (In 'new Set().get(1)', 'new Set().get' is undefined)
+TypeError: new Set().set is not a function. (In 'new Set().set(1, 2)', 'new Set().set' is undefined)
+TypeError: new Map().add is not a function. (In 'new Map().add(1)', 'new Map().add' is undefined)
+TypeError: ({}).get is not a function. (In '({}).get(1)', '({}).get' is undefined)
+TypeError: ({}).has is not a function. (In '({}).has(1)', '({}).has' is undefined)
+TypeError: undefined is not an object (evaluating 'u.get')
+TypeError: null is not an object (evaluating 'n.has')
+TypeError: [].set is not a function. (In '[].set(1,2)', '[].set' is undefined)
+TypeError: "x".get is not a function. (In '"x".get(1)', '"x".get' is undefined)
+TypeError: (5).delete is not a function. (In '(5).delete(1)', '(5).delete' is undefined)
+TypeError: undefined is not an object (evaluating 'z.set') 0
+TypeError: Map operation called on non-Map object
+TypeError: Set operation called on non-Set object
+true false true
+0
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+number
+1 true

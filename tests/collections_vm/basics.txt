@@ -1,0 +1,31 @@
+1,2,true,true,2
+2 1 true
+undefined0
+1true
+object object
+0,0,0,0
+3 0 0
+3 1
+2
+2
+2
+false
+undefined
+undefined
+[object Map] [object Set] [object Map] [object Map],[object Set]
+7 false false
+true[object Set]
+4 2
+1 false
+true true false 0
+2 3
+0 false
+1 true
+2 true
+2 2
+7
+3
+3 2
+[object Map]
+0 0
+1 0

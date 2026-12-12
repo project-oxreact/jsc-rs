@@ -44,6 +44,16 @@
 //! re-checks each property just before reading it, so getters may delete or
 //! hide the keys that follow. See the `integrity` module for details.
 //!
+//! # Maps and sets
+//!
+//! [`ObjectSpace::new_collection`] makes a `Map` or `Set` cell whose entries are
+//! stored in an ordered hash table keyed with SameValueZero (see the
+//! `collection` module). The entries hold [`Value`]s only and the tracer visits
+//! each of them, so a collection keeps exactly what it contains alive and a
+//! collection that reaches itself is reclaimed like any other cycle. Strings are
+//! cells created by the caller, so the caller derives each [`CollectionKey`]
+//! from the string's content.
+//!
 //! # Callbacks and re-entry
 //!
 //! Accessors are function objects holding a Rust [`Callback`]. Every internal
@@ -66,6 +76,7 @@
 //! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
 
 mod array_exotic;
+mod collection;
 mod integrity;
 mod storage;
 
@@ -74,6 +85,8 @@ use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
 pub(crate) use array_exotic::{Elements, Slot};
+use collection::Collection;
+pub use collection::{CollectionKey, CollectionKind, MAX_COLLECTION_ENTRIES};
 use core::fmt;
 pub use integrity::IntegrityLevel;
 use std::cell::Cell as StdCell;
@@ -212,6 +225,8 @@ pub struct Object {
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
     array: Option<Elements>,
+    /// Present for `Map` and `Set` objects: their entries.
+    collection: Option<Box<Collection>>,
 }
 
 impl fmt::Debug for Object {
@@ -221,6 +236,7 @@ impl fmt::Debug for Object {
             .field("extensible", &self.extensible)
             .field("callable", &self.function.is_some())
             .field("array", &self.array.is_some())
+            .field("collection", &self.collection.as_ref().map(|c| c.kind()))
             .finish_non_exhaustive()
     }
 }
@@ -255,12 +271,16 @@ impl Trace for Object {
                 capture.trace(tracer);
             }
         }
+        if let Some(collection) = &self.collection {
+            collection.trace(tracer);
+        }
     }
 
     fn cost(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.props.estimated_size()
             + self.array.as_ref().map_or(0, Elements::estimated_size)
+            + self.collection.as_ref().map_or(0, |c| c.estimated_size())
     }
 }
 
@@ -455,6 +475,7 @@ impl ObjectSpace {
             props: PropertyMap::default(),
             function,
             array,
+            collection: None,
         })?)
     }
 
@@ -846,6 +867,8 @@ impl ObjectSpace {
 mod array_differential;
 #[cfg(test)]
 mod array_tests;
+#[cfg(test)]
+mod collection_tests;
 #[cfg(test)]
 mod integrity_differential;
 #[cfg(test)]

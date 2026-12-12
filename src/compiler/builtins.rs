@@ -22,11 +22,12 @@ use super::{
     parser::Property,
     uri::{self, UriBuiltin},
 };
+use crate::objects::CollectionKind;
 use crate::{
     buffers::ElementType,
     interpreter::{
-        Error, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrototypeKind, ReflectMethod,
-        Runtime, Site, reflect_call,
+        CollectionMethod, Error, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrototypeKind,
+        ReflectMethod, Runtime, Site, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -80,6 +81,9 @@ pub(super) enum Host {
     IsView,
     BufferResize,
     TypedArray(ElementType),
+    /// `new Map` and `new Set`.
+    CollectionConstructor(CollectionKind),
+    CollectionMethod(CollectionMethod),
 }
 
 impl Host {
@@ -89,6 +93,7 @@ impl Host {
             Self::StringMethod(_)
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
+            | Self::CollectionMethod(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
             Self::BufferResize => true,
@@ -168,6 +173,8 @@ impl Compiler<'_> {
             "RegExp" => Host::RegExpConstructor,
             "ArrayBuffer" => Host::ArrayBuffer,
             _ if let Some(element) = typed_array_element(name) => Host::TypedArray(element),
+            "Map" => Host::CollectionConstructor(CollectionKind::Map),
+            "Set" => Host::CollectionConstructor(CollectionKind::Set),
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
             "parseInt" => Host::ParseInt,
@@ -283,6 +290,9 @@ impl Compiler<'_> {
         }
         if key == "resize" {
             return Some(Host::BufferResize);
+        }
+        if let Some(method) = CollectionMethod::from_name(key) {
+            return Some(Host::CollectionMethod(method));
         }
         if key == "test" {
             return Some(Host::RegExpMethod(RegExpMethod::Test));
@@ -729,6 +739,20 @@ impl Builtin {
             Host::IsView => Word::from_bool(
                 matches!(first, RuntimeValue::Object(object) if object.is_typed_view()),
             ),
+            Host::CollectionConstructor(kind) => {
+                return runtime.construct_collection(kind, args, self.construct, site);
+            }
+            Host::CollectionMethod(method) => {
+                // A method of the other collection, or of anything else, is
+                // not a function there.
+                if !first
+                    .collection_kind()
+                    .is_some_and(|kind| method.applies_to(kind))
+                {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return runtime.collection_method(method, args, site);
+            }
             Host::StringMethod(method) => {
                 if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =
                     (first.date_value(), method)

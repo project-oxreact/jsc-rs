@@ -3,6 +3,7 @@
 //! prototype links and accessor functions. No callback owns a strong realm.
 use super::*;
 use crate::interpreter::PrototypeKind;
+use crate::objects::CollectionKind;
 use crate::property::Descriptor;
 
 #[derive(Clone, Copy)]
@@ -12,6 +13,8 @@ pub(super) struct Prototypes {
     string: Value,
     number: Value,
     boolean: Value,
+    pub(super) map: Value,
+    pub(super) set: Value,
 }
 
 impl Realm {
@@ -84,8 +87,30 @@ impl Realm {
                 Some(false),
             ),
         )?;
+        let map = space.new_object(Some(object))?;
+        let set = space.new_object(Some(object))?;
+        for (prototype, kind) in [(map, CollectionKind::Map), (set, CollectionKind::Set)] {
+            let message = match kind {
+                CollectionKind::Map => "Map operation called on non-Map object",
+                CollectionKind::Set => "Set operation called on non-Set object",
+            };
+            let size = space.new_function(
+                Rc::new(move |space, call| {
+                    if space.collection_kind(call.this)? != Some(kind) {
+                        return Err(ObjError::TypeError(message));
+                    }
+                    Ok(Value::number(space.collection_size(call.this)? as f64))
+                }),
+                vec![],
+            )?;
+            space.define_own_property(
+                prototype,
+                &"size".into(),
+                &Descriptor::accessor(Some(size), None, Some(false), Some(true)),
+            )?;
+        }
         // These handles live until the entire realm and its VM are dropped.
-        for id in [object, array, string, number, boolean] {
+        for id in [object, array, string, number, boolean, map, set] {
             space.vm().protect(id)?;
         }
         Ok(Prototypes {
@@ -94,6 +119,8 @@ impl Realm {
             string,
             number,
             boolean,
+            map,
+            set,
         })
     }
 
