@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: LGPL-2.0-or-later AND BSD-2-Clause
+// Adapted from WebKit Source/JavaScriptCore/parser/Parser.cpp (expression
+// grammar) and ParserTokens.h (precedence). See NOTICE and COPYING.LIB.
+
+use super::*;
+
+pub(super) const COMMA: u8 = 1;
+pub(super) const ASSIGN: u8 = 2;
+const CONDITIONAL: u8 = 3;
+const OR: u8 = 4;
+const AND: u8 = 5;
+const BIT_OR: u8 = 6;
+const POWER: u8 = 14;
+const PREFIX: u8 = POWER + 1;
+
+fn binary(token: &Token) -> Option<(BinaryOp, u8)> {
+    use BinaryOp::*;
+    let text = match token.kind {
+        TokenKind::Punctuator(p) => p,
+        TokenKind::Keyword(k) if !token.escaped => k,
+        _ => return None,
+    };
+    Some(match text {
+        "," => (Comma, COMMA),
+        "||" => (Or, OR),
+        "??" => (Nullish, OR),
+        "&&" => (And, AND),
+        "|" => (BitOr, BIT_OR),
+        "^" => (BitXor, 7),
+        "&" => (BitAnd, 8),
+        "==" => (Eq, 9),
+        "!=" => (Ne, 9),
+        "===" => (StrictEq, 9),
+        "!==" => (StrictNe, 9),
+        "<" => (Lt, 10),
+        "<=" => (Le, 10),
+        ">" => (Gt, 10),
+        ">=" => (Ge, 10),
+        "in" => (In, 10),
+        "instanceof" => (Instanceof, 10),
+        "<<" => (Shl, 11),
+        ">>" => (Shr, 11),
+        ">>>" => (UShr, 11),
+        "+" => (Add, 12),
+        "-" => (Sub, 12),
+        "*" => (Mul, 13),
+        "/" => (Div, 13),
+        "%" => (Rem, 13),
+        "**" => (Pow, POWER),
+        _ => return None,
+    })
+}
+
+fn assignment(token: &Token) -> Option<AssignOp> {
+    use AssignOp::*;
+    let TokenKind::Punctuator(p) = token.kind else {
+        return None;
+    };
+    Some(match p {
+        "=" => Assign,
+        "+=" => Add,
+        "-=" => Sub,
+        "*=" => Mul,
+        "/=" => Div,
+        "%=" => Rem,
+        "**=" => Pow,
+        "<<=" => Shl,
+        ">>=" => Shr,
+        ">>>=" => UShr,
+        "&=" => BitAnd,
+        "|=" => BitOr,
+        "^=" => BitXor,
+        "&&=" => And,
+        "||=" => Or,
+        "??=" => Nullish,
+        _ => return None,
+    })
+}
+
+fn unary(token: &Token) -> Option<UnaryOp> {
+    use UnaryOp::*;
+    Some(match token.kind {
+        TokenKind::Punctuator("+") => Plus,
+        TokenKind::Punctuator("-") => Minus,
+        TokenKind::Punctuator("!") => Not,
+        TokenKind::Punctuator("~") => BitNot,
+        TokenKind::Keyword("typeof") if !token.escaped => Typeof,
+        TokenKind::Keyword("void") if !token.escaped => Void,
+        TokenKind::Keyword("delete") if !token.escaped => Delete,
+        _ => return None,
+    })
+}
+
+fn update(token: &Token) -> Option<UpdateOp> {
+    match token.kind {
+        TokenKind::Punctuator("++") => Some(UpdateOp::Increment),
+        TokenKind::Punctuator("--") => Some(UpdateOp::Decrement),
+        _ => None,
+    }
+}
+
+pub(super) fn continues_string(token: &Token) -> bool {
+    binary(token).is_some()
+        || assignment(token).is_some()
+        || matches!(
+            token.kind,
+            TokenKind::Punctuator("." | "?." | "[" | "(" | "?") | TokenKind::Template { .. }
+        )
+}
+
+impl Parser<'_> {
+    fn add_expr(&mut self, start: Position, kind: ExprKind) -> ExprId {
+        let id = ExprId(self.program.expressions.len());
+        self.program.expressions.push(Expr {
+            kind,
+            span: self.span_since(start),
+        });
+        id
+    }
+
+    fn check_target(&self, id: ExprId) -> Parsed<()> {
+        let expr = self.program.expr(id);
+        let message = match &expr.kind {
+            ExprKind::Identifier(name)
+                if self.strict() && matches!(name.as_str(), "arguments" | "eval") =>
+            {
+                "invalid strict-mode assignment target"
+            }
+            ExprKind::Identifier(_) | ExprKind::Member { .. } => return Ok(()),
+            _ => "invalid assignment or update target",
+        };
+        Err(ParseError {
+            span: expr.span,
+            message: message.into(),
+        })
+    }
+
+    // Climb binding powers. The comma operator and assignment expressions
+    // share this entry so list grammars can exclude unparenthesized commas.
+    pub(super) fn expression(&mut self, min: u8, allow_in: bool) -> Parsed<ExprId> {
+        self.enter()?;
+        let start = self.token.span.start;
+        let prefix = unary(&self.token);
+        let mut left = self.prefix(start, prefix)?;
+        if prefix.is_some() && self.at("**") {
+            return Err(self.error("parenthesize unary operand before '**'"));
+        }
+        let mut coalescing = None;
+        loop {
+            let kind = if min <= CONDITIONAL && self.eat("?") {
+                // The consequent allows 'in' even in a for initializer.
+                let consequent = self.expression(ASSIGN, true)?;
+                self.expect(":")?;
+                let alternate = self.expression(ASSIGN, allow_in)?;
+                ExprKind::Conditional {
+                    test: left,
+                    consequent,
+                    alternate,
+                }
+            } else if min <= ASSIGN
+                && let Some(op) = assignment(&self.token)
+            {
+                self.check_target(left)?;
+                self.bump();
+                let value = self.expression(ASSIGN, allow_in)?;
+                ExprKind::Assignment {
+                    op,
+                    target: left,
+                    value,
+                }
+            } else if let Some((op, precedence)) = binary(&self.token) {
+                if precedence < min || (!allow_in && op == BinaryOp::In) {
+                    break;
+                }
+                // Both sides of ?? are at most bitwise expressions. Keep
+                // && and || visible at this level to diagnose illegal mixes.
+                match op {
+                    BinaryOp::Comma => coalescing = None,
+                    BinaryOp::Or | BinaryOp::And | BinaryOp::Nullish => {
+                        let is_nullish = op == BinaryOp::Nullish;
+                        if coalescing.is_some_and(|previous| previous != is_nullish) {
+                            return Err(self.error("parenthesize mixed '??' and logical operators"));
+                        }
+                        coalescing = Some(is_nullish);
+                    }
+                    _ => {}
+                }
+                self.bump();
+                let right_min = match op {
+                    BinaryOp::Pow => precedence,
+                    BinaryOp::Nullish => BIT_OR,
+                    _ => precedence + 1,
+                };
+                let right = self.expression(right_min, allow_in)?;
+                ExprKind::Binary { op, left, right }
+            } else {
+                break;
+            };
+            left = self.add_expr(start, kind);
+        }
+        self.depth -= 1;
+        Ok(left)
+    }
+
+    fn prefix(&mut self, start: Position, prefix: Option<UnaryOp>) -> Parsed<ExprId> {
+        if let Some(op) = prefix {
+            self.bump();
+            let argument = self.expression(PREFIX, true)?;
+            if op == UnaryOp::Delete
+                && self.strict()
+                && matches!(self.program.expr(argument).kind, ExprKind::Identifier(_))
+            {
+                return Err(ParseError {
+                    span: self.span_since(start),
+                    message: "cannot delete a name in strict mode".into(),
+                });
+            }
+            return Ok(self.add_expr(start, ExprKind::Unary { op, argument }));
+        }
+        if let Some(op) = update(&self.token) {
+            self.bump();
+            let argument = self.expression(PREFIX, true)?;
+            self.check_target(argument)?;
+            return Ok(self.add_expr(
+                start,
+                ExprKind::Update {
+                    op,
+                    argument,
+                    prefix: true,
+                },
+            ));
+        }
+        let mut base = self.primary(start)?;
+        loop {
+            let kind = if self.eat(".") {
+                let property = Property::Named(self.property_name()?);
+                ExprKind::Member {
+                    object: base,
+                    property,
+                }
+            } else if self.eat("[") {
+                let key = self.expression(COMMA, true)?;
+                self.expect("]")?;
+                ExprKind::Member {
+                    object: base,
+                    property: Property::Computed(key),
+                }
+            } else if self.eat("(") {
+                let mut arguments = Vec::new();
+                while !self.at(")") {
+                    arguments.push(self.expression(ASSIGN, true)?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+                ExprKind::Call {
+                    callee: base,
+                    arguments,
+                }
+            } else {
+                break;
+            };
+            base = self.add_expr(start, kind);
+        }
+        if !self.token.line_break_before
+            && let Some(op) = update(&self.token)
+        {
+            self.check_target(base)?;
+            self.bump();
+            base = self.add_expr(
+                start,
+                ExprKind::Update {
+                    op,
+                    argument: base,
+                    prefix: false,
+                },
+            );
+        }
+        Ok(base)
+    }
+
+    fn primary(&mut self, start: Position) -> Parsed<ExprId> {
+        let kind = if self.eat("(") {
+            let id = self.expression(COMMA, true)?;
+            self.expect(")")?;
+            self.program.expressions[id.0].span = self.span_since(start);
+            return Ok(id);
+        } else if self.word("function") {
+            ExprKind::Function(self.function(false)?)
+        } else if self.eat("[") {
+            self.array()?
+        } else if self.eat("{") {
+            self.object()?
+        } else if matches!(
+            self.token.kind,
+            TokenKind::Identifier(_) | TokenKind::Keyword("let" | "await" | "yield")
+        ) {
+            ExprKind::Identifier(self.identifier()?)
+        } else {
+            let span = self.token.span;
+            let escaped = self.token.escaped;
+            if matches!(self.token.kind, TokenKind::Error(_) | TokenKind::Eof) {
+                return Err(self.error("expected an expression"));
+            }
+            match self.bump() {
+                TokenKind::Number { value, .. } => ExprKind::Number(value),
+                TokenKind::BigInt { digits, radix } => ExprKind::BigInt { digits, radix },
+                TokenKind::String(value) => ExprKind::String(value),
+                TokenKind::Keyword("true") if !escaped => ExprKind::Bool(true),
+                TokenKind::Keyword("false") if !escaped => ExprKind::Bool(false),
+                TokenKind::Keyword("this") if !escaped => ExprKind::This,
+                TokenKind::Keyword("null") if !escaped => ExprKind::Null,
+                _ => {
+                    return Err(ParseError {
+                        span,
+                        message: "expected a supported expression".into(),
+                    });
+                }
+            }
+        };
+        Ok(self.add_expr(start, kind))
+    }
+
+    fn array(&mut self) -> Parsed<ExprKind> {
+        let mut elements = Vec::new();
+        while !self.at("]") {
+            if self.eat(",") {
+                elements.push(None);
+                continue;
+            }
+            elements.push(Some(self.expression(ASSIGN, true)?));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("]")?;
+        Ok(ExprKind::Array(elements))
+    }
+
+    fn object(&mut self) -> Parsed<ExprKind> {
+        let mut properties = Vec::new();
+        while !self.at("}") {
+            let key = if matches!(self.token.kind, TokenKind::String(_)) {
+                let TokenKind::String(key) = self.bump() else {
+                    unreachable!()
+                };
+                key
+            } else {
+                self.property_name()?.encode_utf16().collect()
+            };
+            if key.iter().copied().eq("__proto__".encode_utf16()) {
+                return Err(self.error("prototype setters are unsupported"));
+            }
+            self.expect(":")?;
+            let value = self.expression(ASSIGN, true)?;
+            properties.push((key, value));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("}")?;
+        Ok(ExprKind::Object(properties))
+    }
+}

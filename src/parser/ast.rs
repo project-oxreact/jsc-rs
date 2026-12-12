@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Owned, flat syntax arenas. IDs are indices local to one Program.
+//! All spans are half-open UTF-16 source ranges.
+
+pub use crate::lexer::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExprId(pub usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StmtId(pub usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionId(pub usize);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Program {
+    pub body: Vec<StmtId>,
+    pub expressions: Vec<Expr>,
+    pub statements: Vec<Stmt>,
+    pub functions: Vec<Function>,
+    pub strict: bool,
+}
+
+impl Program {
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        &self.expressions[id.0]
+    }
+
+    pub fn stmt(&self, id: StmtId) -> &Stmt {
+        &self.statements[id.0]
+    }
+
+    pub fn function(&self, id: FunctionId) -> &Function {
+        &self.functions[id.0]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Function {
+    pub name: Option<String>,
+    pub params: Vec<String>,
+    pub body: Vec<StmtId>,
+    pub strict: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    Number(f64),
+    BigInt {
+        digits: String,
+        radix: u8,
+    },
+    String(Vec<u16>),
+    Bool(bool),
+    Null,
+    This,
+    Identifier(String),
+    /// None represents an elision.
+    Array(Vec<Option<ExprId>>),
+    /// Ordered literal data properties, including duplicate keys.
+    Object(Vec<(Vec<u16>, ExprId)>),
+    Function(FunctionId),
+    Unary {
+        op: UnaryOp,
+        argument: ExprId,
+    },
+    Update {
+        op: UpdateOp,
+        argument: ExprId,
+        prefix: bool,
+    },
+    /// Includes short-circuit And, Or and Nullish, and sequencing via Comma.
+    Binary {
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+    },
+    Conditional {
+        test: ExprId,
+        consequent: ExprId,
+        alternate: ExprId,
+    },
+    /// The target is always an Identifier or Member.
+    Assignment {
+        op: AssignOp,
+        target: ExprId,
+        value: ExprId,
+    },
+    Member {
+        object: ExprId,
+        property: Property,
+    },
+    Call {
+        callee: ExprId,
+        arguments: Vec<ExprId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Property {
+    Named(String),
+    Computed(ExprId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Plus,
+    Minus,
+    Not,
+    BitNot,
+    Typeof,
+    Void,
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateOp {
+    Increment,
+    Decrement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Comma,
+    Or,
+    And,
+    Nullish,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Eq,
+    Ne,
+    StrictEq,
+    StrictNe,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    Instanceof,
+    Shl,
+    Shr,
+    UShr,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Pow,
+    Shl,
+    Shr,
+    UShr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    And,
+    Or,
+    Nullish,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StmtKind {
+    Empty,
+    Expression(ExprId),
+    Declaration(Declaration),
+    Function(FunctionId),
+    Block(Vec<StmtId>),
+    If {
+        test: ExprId,
+        consequent: StmtId,
+        alternate: Option<StmtId>,
+    },
+    While {
+        test: ExprId,
+        body: StmtId,
+    },
+    For {
+        init: Option<ForInit>,
+        test: Option<ExprId>,
+        update: Option<ExprId>,
+        body: StmtId,
+    },
+    Break,
+    Continue,
+    Return(Option<ExprId>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ForInit {
+    Declaration(Declaration),
+    Expression(ExprId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub kind: DeclKind,
+    pub bindings: Vec<Binding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclKind {
+    Var,
+    Let,
+    Const,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Binding {
+    pub name: String,
+    pub init: Option<ExprId>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    pub span: Span,
+    pub message: String,
+}

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: LGPL-2.0-or-later
+// Adapted from WebKit Source/JavaScriptCore/parser/Parser.cpp and Parser.h.
+// Full upstream notices and license in parser/NOTICE and parser/COPYING.LIB.
+//! Parser for a subset of ECMAScript scripts. The flat arenas contain syntax,
+//! including unresolved names, in source order within each statement list.
+//! A parse error discards the entire program.
+//!
+//! Supports ordinary functions with simple parameters, classic for and while
+//! loops, lexical and var declarations, if/else, unlabeled jumps, returns,
+//! expressions, arrays and explicit data properties. Strict directives apply
+//! to scripts and function bodies. Automatic semicolon insertion uses the
+//! lexer's line breaks, including those inside comments.
+//!
+//! Excludes modules, classes, async/generator/arrow functions, block-level
+//! functions, destructuring, spread, labels, switch, do/while, for-in/of,
+//! exception handling, new, optional chains, regexps and templates. Object
+//! keys are names or strings. Prototype setters and methods are unsupported.
+//! Assignment and update targets must be identifiers or members, even in
+//! sloppy scripts where JSC defers certain call-target errors to runtime.
+//! Names and control flow are checked within a script, without a host global
+//! environment. The parser bounds recursive descent at 64 active expression
+//! and statement calls. Left-associative operator and member chains can form
+//! deeper trees. Consumers should traverse those iteratively or limit depth.
+
+pub mod ast;
+mod expression;
+mod statement;
+#[cfg(test)]
+mod tests;
+
+use crate::lexer::{Lexer, Mode, Position, Token, TokenKind};
+pub use ast::*;
+use std::collections::HashSet;
+use std::fmt;
+
+type Parsed<T> = Result<T, ParseError>;
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let p = self.span.start;
+        write!(f, "{} at {}:{}", self.message, p.line, p.column + 1)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Parse one script. Offsets and columns count UTF-16 units from zero.
+/// Lines start at one. No token or source storage is borrowed by the result.
+///
+/// ```
+/// use jsc_rs::parser::{parse, StmtKind};
+/// let source: Vec<_> = "let n = 1; n++;".encode_utf16().collect();
+/// let program = parse(&source).unwrap();
+/// assert!(matches!(program.stmt(program.body[0]).kind, StmtKind::Declaration(_)));
+/// ```
+pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
+    let mut lexer = Lexer::utf16(source);
+    let strict = strict_prologue(lexer.clone());
+    if strict {
+        lexer.mode = Mode::StrictScript;
+    }
+    let end = lexer.position();
+    let token = lexer.next_token();
+    let mut parser = Parser {
+        lexer,
+        token,
+        end,
+        program: Program {
+            strict,
+            ..Program::default()
+        },
+        scopes: vec![Scope::default()],
+        function_scope: 0,
+        loops: 0,
+        depth: 0,
+    };
+    parser.program.body = parser.statement_list()?;
+    if parser.token.kind != TokenKind::Eof {
+        return Err(parser.error("unexpected closing brace"));
+    }
+    Ok(parser.program)
+}
+
+// Probe just the directive prologue, then lex it in the chosen mode. This
+// catches legacy escapes even in directives preceding "use strict".
+fn strict_prologue(mut lexer: Lexer<'_>) -> bool {
+    let mut current = lexer.next_token();
+    while let TokenKind::String(value) = &current.kind {
+        let next = lexer.next_token();
+        let explicit = next.kind == TokenKind::Punctuator(";");
+        let ends = matches!(next.kind, TokenKind::Eof | TokenKind::Punctuator("}"));
+        if !explicit && !ends && (!next.line_break_before || expression::continues_string(&next)) {
+            return false;
+        }
+        if !current.escaped && value.iter().copied().eq("use strict".encode_utf16()) {
+            return true;
+        }
+        current = if explicit { lexer.next_token() } else { next };
+    }
+    false
+}
+
+#[derive(Default)]
+struct Scope {
+    lexical: HashSet<String>,
+    // VarDeclaredNames also includes vars in nested blocks. The function's
+    // outer scope includes its simple parameter names for collision checks.
+    vars: HashSet<String>,
+}
+
+struct Parser<'a> {
+    lexer: Lexer<'a>,
+    token: Token,
+    end: Position,
+    program: Program,
+    scopes: Vec<Scope>,
+    // Index zero is the script. Each function starts a fresh var boundary.
+    function_scope: usize,
+    loops: usize,
+    depth: usize,
+}
+
+impl Parser<'_> {
+    fn strict(&self) -> bool {
+        self.lexer.mode == Mode::StrictScript
+    }
+
+    fn error(&self, message: &str) -> ParseError {
+        let message = match self.token.kind {
+            TokenKind::Error(e) => format!("lexical error: {e:?}"),
+            _ => message.to_owned(),
+        };
+        ParseError {
+            span: self.token.span,
+            message,
+        }
+    }
+
+    fn enter(&mut self) -> Parsed<()> {
+        if self.depth >= 64 {
+            return Err(self.error("nesting limit exceeded"));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn span_since(&self, start: Position) -> Span {
+        Span {
+            start,
+            end: self.end,
+        }
+    }
+
+    fn bump(&mut self) -> TokenKind {
+        self.end = self.token.span.end;
+        std::mem::replace(&mut self.token, self.lexer.next_token()).kind
+    }
+
+    fn at(&self, punct: &str) -> bool {
+        matches!(self.token.kind, TokenKind::Punctuator(p) if p == punct)
+    }
+
+    fn word(&self, word: &str) -> bool {
+        !self.token.escaped && matches!(self.token.kind, TokenKind::Keyword(k) if k == word)
+    }
+
+    fn eat(&mut self, punct: &str) -> bool {
+        if !self.at(punct) {
+            return false;
+        }
+        self.bump();
+        true
+    }
+
+    fn expect(&mut self, punct: &str) -> Parsed<()> {
+        if self.eat(punct) {
+            Ok(())
+        } else {
+            Err(self.error(&format!("expected '{punct}'")))
+        }
+    }
+
+    fn identifier(&mut self) -> Parsed<String> {
+        match self.token.kind {
+            TokenKind::Identifier(_) => {
+                let TokenKind::Identifier(name) = self.bump() else {
+                    unreachable!()
+                };
+                Ok(name)
+            }
+            TokenKind::Keyword(k)
+                if k == "await" || (!self.strict() && matches!(k, "yield" | "let")) =>
+            {
+                self.bump();
+                Ok(k.into())
+            }
+            _ => Err(self.error("expected an identifier")),
+        }
+    }
+
+    fn property_name(&mut self) -> Parsed<String> {
+        if let TokenKind::Keyword(k) = self.token.kind {
+            self.bump();
+            Ok(k.into())
+        } else {
+            self.identifier()
+        }
+    }
+}

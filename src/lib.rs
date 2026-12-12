@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod number;
 pub mod number_format;
 pub mod numeric;
+pub mod parser;
 pub mod property;
 pub mod regexp;
 pub mod strings;
