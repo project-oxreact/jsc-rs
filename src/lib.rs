@@ -2,6 +2,7 @@
 //! Rust implementations of JavaScriptCore engine components.
 pub mod api_string;
 pub mod array;
+pub mod array_methods;
 pub mod bigint;
 pub mod buffers;
 pub mod bytecode;
