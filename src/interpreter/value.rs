@@ -165,7 +165,7 @@ impl RuntimeValue {
 impl fmt::Display for RuntimeValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Object(_) => f.write_str("[object Object]"),
+            Self::Object(o) => o.display(f),
             Self::String(units) => f.write_str(&String::from_utf16_lossy(units)),
             Self::Scalar(word) => {
                 if let Some(n) = word.as_number() {

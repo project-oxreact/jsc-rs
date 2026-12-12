@@ -147,3 +147,16 @@ fn budget_is_configurable_and_cannot_be_caught() {
         }));
     }
 }
+
+#[test]
+fn thrown_errors_and_stack_exhaustion() {
+    let out = run(
+        "function f(){f()} try{f()}catch(e){print(e.name,e.message)} try{throw new TypeError('bad')}catch(e){print(e.name,e.message)} throw Error('stop')",
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        out.stdout,
+        b"RangeError Maximum call stack size exceeded.\nTypeError bad\n"
+    );
+    assert_eq!(out.stderr, b"Exception: Error: stop\n");
+}

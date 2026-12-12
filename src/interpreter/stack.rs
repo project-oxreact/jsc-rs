@@ -100,27 +100,8 @@ pub(crate) fn execute_script<B: Copy>(
             .frame()
             .resume(&block.code.bytes, pc, &mut budget, &realm);
         if let Err(Error::Thrown { offset, value }) = result {
-            let mut site = offset;
-            loop {
-                let Some(frame) = stack.last_mut() else {
-                    return Err(Error::Thrown { offset, value });
-                };
-                if let Some(handler) = frame
-                    .block
-                    .handlers
-                    .iter()
-                    .find(|h| h.range.contains(&site))
-                {
-                    frame.pc = handler.target;
-                    frame.frame().write(handler.binding, value)?;
-                    break;
-                }
-                available += frame.registers.len();
-                stack.pop();
-                if let Some(caller) = stack.last() {
-                    // The saved return address may be outside the try body.
-                    site = caller.call_site;
-                }
+            if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
+                return Err(Error::Thrown { offset, value });
             }
             continue;
         }
@@ -157,11 +138,26 @@ pub(crate) fn execute_script<B: Copy>(
                     Callee::Function(index) => {
                         active.dst = dst;
                         active.call_site = offset;
-                        if stack.len() > MAX_CALLS {
-                            return Err(Error::StackOverflow);
-                        }
                         let block = functions.get(index).ok_or(unsupported)?;
-                        let child = Activation::new(block, &args, available)?;
+                        let child = if stack.len() > MAX_CALLS {
+                            Err(Error::StackOverflow)
+                        } else {
+                            Activation::new(block, &args, available)
+                        };
+                        let child = match child {
+                            Ok(child) => child,
+                            Err(Error::StackOverflow) => {
+                                let value = realm.exception(
+                                    "RangeError",
+                                    RuntimeValue::text("Maximum call stack size exceeded."),
+                                )?;
+                                if unwind(&mut stack, &mut available, offset, value)?.is_some() {
+                                    return Err(Error::StackOverflow);
+                                }
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
                         available -= child.registers.len();
                         stack.push(child);
                     }
@@ -169,4 +165,32 @@ pub(crate) fn execute_script<B: Copy>(
             }
         }
     }
+}
+
+// Returning Some means no handler claimed this exception. Always search the
+// call instruction itself, since its return address may be outside the range.
+fn unwind<B>(
+    stack: &mut Vec<Activation<'_, B>>,
+    available: &mut usize,
+    mut site: usize,
+    value: RuntimeValue,
+) -> Result<Option<RuntimeValue>, Error> {
+    while let Some(frame) = stack.last_mut() {
+        if let Some(handler) = frame
+            .block
+            .handlers
+            .iter()
+            .find(|h| h.range.contains(&site))
+        {
+            frame.pc = handler.target;
+            frame.frame().write(handler.binding, value)?;
+            return Ok(None);
+        }
+        *available += frame.registers.len();
+        stack.pop();
+        if let Some(caller) = stack.last() {
+            site = caller.call_site;
+        }
+    }
+    Ok(Some(value))
 }

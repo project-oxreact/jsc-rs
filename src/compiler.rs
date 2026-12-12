@@ -936,6 +936,24 @@ impl<'a> Compiler<'a> {
                 });
             }
             StmtKind::Throw(value) => {
+                // Only specialize unshadowed constructors with no options or
+                // additional arguments. Evaluate the message at the throw site.
+                if let ExprKind::Construct { callee, arguments }
+                | ExprKind::Call { callee, arguments } = &p.expr(*value).kind
+                    && arguments.len() <= 1
+                    && let ExprKind::Identifier(name) = &p.expr(*callee).kind
+                    && self.binding(name).is_none()
+                    && let Some(kind) = interpreter::ERROR_NAMES.iter().position(|n| n == name)
+                {
+                    let message = match arguments.first() {
+                        Some(id) => self.expr(p, *id, next)?,
+                        None => self.constant(Word::UNDEFINED)?,
+                    };
+                    return self.emit(
+                        "op_throw_static_error",
+                        &[Register(message), Unsigned(kind as u32)],
+                    );
+                }
                 let reg = self.expr(p, *value, next)?;
                 self.emit("op_throw", &[Register(reg)])?;
             }

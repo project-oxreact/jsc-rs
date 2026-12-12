@@ -10,6 +10,7 @@ use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};
 #[derive(Default)]
 pub(super) struct Realm {
     space: ObjectSpace,
+    errors: RefCell<std::collections::HashSet<Value>>,
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, Arc<[u16]>>>,
@@ -47,6 +48,9 @@ impl Realm {
     fn collect(&self) -> Result<(), Error> {
         let vm = self.space.vm();
         if vm.collect_if_needed().map_err(|_| Error::Heap)?.is_some() {
+            self.errors
+                .borrow_mut()
+                .retain(|id| vm.is_live(*id).unwrap_or(true));
             self.strings
                 .borrow_mut()
                 .retain(|id, _| vm.is_live(*id).unwrap_or(true));
@@ -167,6 +171,65 @@ impl R {
                 .map(|unit| R::String(Arc::from([*unit])))
                 .unwrap_or_else(|| Word::UNDEFINED.into())),
             _ => Err(Error::Property),
+        }
+    }
+}
+
+// Ordinals follow Source/JavaScriptCore/runtime/ErrorType.h at the pin.
+// See WEBKIT-LICENSES for the original notice. AggregateError and
+// SuppressedError have different constructor signatures.
+pub(crate) const ERROR_NAMES: [&str; 7] = [
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+];
+
+impl Realm {
+    pub(super) fn exception(self: &Rc<Self>, name: &'static str, message: R) -> Result<R, Error> {
+        let value = self.create(None)?;
+        let object = value.object()?;
+        let message = match message {
+            R::Object(_) => return Err(Error::Property),
+            R::Scalar(w) if w.is_undefined() => R::text(""),
+            other => other.to_js_string(),
+        };
+        for (key, item) in [("name", R::text(name)), ("message", message)] {
+            let cell = self.store(item)?;
+            let descriptor =
+                crate::property::Descriptor::data(Some(cell), Some(true), Some(false), Some(true));
+            self.space
+                .define_own_property(object.0.id, &key.into(), &descriptor)
+                .map_err(|_| Error::Property)?;
+        }
+        self.errors.borrow_mut().insert(object.0.id);
+        Ok(value)
+    }
+}
+
+impl ObjectRef {
+    pub(super) fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0.realm.errors.borrow().contains(&self.0.id) {
+            return f.write_str("[object Object]");
+        }
+        let field =
+            |key: &str, default: &str| match self.get(&key.encode_utf16().collect::<Vec<_>>()) {
+                Ok(R::Object(_)) => "[object Object]".to_owned(),
+                Ok(R::Scalar(w)) if w.is_undefined() => default.to_owned(),
+                Ok(x) => x.to_string(),
+                Err(_) => default.to_owned(),
+            };
+        let name = field("name", "Error");
+        let message = field("message", "");
+        if name.is_empty() {
+            f.write_str(&message)
+        } else if message.is_empty() {
+            f.write_str(&name)
+        } else {
+            write!(f, "{name}: {message}")
         }
     }
 }

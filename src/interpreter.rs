@@ -28,6 +28,7 @@
 //! across calls. The activation stack handles returns and thrown values.
 
 mod object;
+pub(crate) use object::ERROR_NAMES;
 pub use object::ObjectRef;
 use std::rc::Rc;
 mod stack;
@@ -238,6 +239,18 @@ where
             let read = |i| self.read(reg(i)?);
             pc = inst.next_offset();
             match op {
+                "throw_static_error" => {
+                    let kind = inst
+                        .operands()
+                        .nth(1)
+                        .ok_or_else(|| unsupported.clone())?
+                        .raw as usize;
+                    let name = ERROR_NAMES.get(kind).ok_or_else(|| unsupported.clone())?;
+                    return Err(Error::Thrown {
+                        offset: inst.offset(),
+                        value: realm.exception(name, read(0)?)?,
+                    });
+                }
                 "throw" => {
                     return Err(Error::Thrown {
                         offset: inst.offset(),
