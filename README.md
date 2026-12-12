@@ -67,22 +67,27 @@ for each call. It roots live objects in a tracing heap.
 
 The shell handles numbers, booleans, null, undefined, UTF-16 strings,
 templates, plain objects and dense or sparse arrays. It supports branches,
-loops, recursion, inline callbacks, mapped and strict `arguments`, `throw`
-and `try`/`catch`. A callback can keep its defining function's variables
-alive after a return. Captured frames count against the register limit
-until the script finishes.
+loops, destructuring declarations, recursion, default and rest parameters,
+mapped and strict `arguments`, `throw` and `try`/`catch`. Functions can be
+passed as arguments or returned as closures. Captured frames count against
+the register limit until the script finishes. Loop iterations can still
+share captured variables that should be distinct.
 
-Selected methods on `Math`, `Number`, `String`, `Array`, `Object` and
-`Reflect` run through builtins. Scripts can inspect and change property
-descriptors and prototype links, parse and serialize JSON data, and use
-UTC dates. Local time requires the `system-icu` feature. Regular expressions
-support a subset of patterns in `test`, `exec`, `match`, `search`, `replace`
-and `replaceAll`. Large strings can share storage through [ropes](src/rope.rs).
+Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
+`Reflect` operations, inspect property descriptors and change prototype
+links. Other supported features include JSON data, UTC dates, basic `Map`
+and `Set` operations, `ArrayBuffer` and indexed access through numeric
+typed arrays. Local time requires the `system-icu` feature.
+
+Regular expressions support a subset of patterns in `test`, `exec`, `match`,
+`search`, `split`, `replace` and `replaceAll`. Large strings can share
+storage through [ropes](src/rope.rs).
 
 The [WebAssembly interpreter](src/wasm_exec.rs) is available through the
-Rust library. It can instantiate modules with [host function imports](src/wasm_exec/host.rs),
-run start functions and call exports with typed arguments. It supports
-numeric operations, control flow, tables and one linear memory. Integration
+Rust library. It can instantiate modules with
+[host function imports](src/wasm_exec/host.rs), run start functions and call
+exports with typed arguments. It supports numeric operations, control flow,
+function and external reference tables, and one linear memory. Integration
 with the JavaScript `WebAssembly` API is still ahead.
 
 The parser accepts more syntax than the compiler can execute. General
@@ -140,14 +145,14 @@ Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
 handles, contexts, syntax checking, script evaluation, primitive conversions,
 object and array creation, property reads and writes, enumeration, prototype
-links and JSON parsing and serialization. Returned objects are context-owned
-snapshots. Changes through the C API are visible through other handles to
-the same object.
+links and JSON parsing and serialization.
 
-Evaluations currently use independent global environments. Keep a context
-alive while using its values and use each handle only with the library that
-issued it. See the [C client](src/embedding/client.c) and
-[embedding limits](src/embedding.rs) before integrating an application.
+Script results that contain plain objects and arrays become snapshots.
+Contexts in the same group can share handles to those snapshots and see
+each other's changes. Each evaluation still has an independent global
+environment. Keep a context alive while using it and use each handle only
+with its original group and library. See the [C client](src/embedding/client.c)
+and [embedding limits](src/embedding.rs) before integrating an application.
 
 ## Verification
 
