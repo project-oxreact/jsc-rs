@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use std::process::{Command, Output};
+
+fn run(source: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args(["-e", source])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn loop_and_output() {
+    let out =
+        run("let s=0; for(let i=0;i<100;i++)s+=i; print(s, Math.imul(-1,7), null, undefined, 1/0)");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"4950 -7 null undefined Infinity\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn syntax_failure_precedes_execution() {
+    let out = run("print(1); let a=;");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("SyntaxError")
+    );
+}
+
+#[test]
+#[ignore = "requires the NATIVE_JSC shell"]
+fn compare_shells() {
+    let mut script = String::from("let a = 0; let b = 0;");
+    for left in [
+        "1",
+        "-0",
+        "0.5",
+        "NaN",
+        "Infinity",
+        "-2147483649",
+        "null",
+        "true",
+        "undefined",
+    ] {
+        for right in ["-2", "0", "3.5", "false", "undefined"] {
+            script.push_str(&format!("a={left};b={right};"));
+            for op in [
+                "+", "-", "*", "/", "%", "<<", ">>", ">>>", "&", "|", "^", "==", "===", "!=",
+                "!==", "<", ">", ">=", "<=", "&&", "||", "??",
+            ] {
+                script.push_str(&format!("print(a {op} b);"));
+            }
+            script.push_str("print(Math.max(a,b),Math.min(a,b),Math.ceil(a),Math.floor(b),Math.sign(a),Math.round(a),Math.sqrt(a),Math.imul(a,b));");
+        }
+    }
+    script.push_str("for(let i=0;i<100;i++){if(i%3===0)continue;if(i>80)break;print(i*2)}");
+    let reference = || {
+        Command::new(std::env::var_os("NATIVE_JSC").unwrap())
+            .args(["-e", &script])
+            .output()
+            .unwrap()
+    };
+    let a = reference();
+    assert!(a.status.success() && a.stderr.is_empty() && !a.stdout.is_empty());
+    assert_eq!(a, reference());
+    let b = run(&script);
+    assert!(
+        b.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    assert!(b.stderr.is_empty());
+    let native = String::from_utf8(a.stdout).unwrap();
+    let rust = String::from_utf8(b.stdout).unwrap();
+    for (index, (left, right)) in native.lines().zip(rust.lines()).enumerate() {
+        assert_eq!(left, right, "line {index}");
+    }
+    assert_eq!(native.len(), rust.len());
+    assert!(native == rust);
+}
