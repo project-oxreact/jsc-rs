@@ -135,6 +135,7 @@ pub(super) enum ArrayMethod {
     ToSpliced,
     With,
     ToSorted,
+    Flat,
 }
 
 #[derive(Clone, Copy)]
@@ -331,6 +332,7 @@ impl Compiler<'_> {
             "toSpliced" => return Some(Host::ArrayMethod(ArrayMethod::ToSpliced)),
             "with" => return Some(Host::ArrayMethod(ArrayMethod::With)),
             "toSorted" => return Some(Host::ArrayMethod(ArrayMethod::ToSorted)),
+            "flat" => return Some(Host::ArrayMethod(ArrayMethod::Flat)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -760,6 +762,7 @@ impl Builtin {
                     ArrayMethod::ToSpliced => first.array_to_spliced(&args[1..]),
                     ArrayMethod::With => first.array_with(&args[1..]),
                     ArrayMethod::ToSorted => first.array_to_sorted(&args[1..]),
+                    ArrayMethod::Flat => first.array_flat(&args[1..]),
                 };
             }
             Host::NumberMethod(method) => {

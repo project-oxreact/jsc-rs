@@ -206,7 +206,7 @@ fn new_result(array: &ObjectRef, length: u32) -> Result<ObjectRef, Error> {
 
 /// Define an own data property on a fresh result. `CreateDataProperty` avoids
 /// inherited setters, as the copying methods require.
-fn put_data(result: &ObjectRef, index: u32, value: R) -> Result<(), Error> {
+pub(super) fn put_data(result: &ObjectRef, index: u32, value: R) -> Result<(), Error> {
     let realm = &result.0.realm;
     let cell = realm.store(value)?;
     match realm

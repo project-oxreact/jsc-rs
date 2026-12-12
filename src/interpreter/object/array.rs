@@ -82,6 +82,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod copying;
+mod flat;
 mod from;
 mod mutators;
 mod sort;
