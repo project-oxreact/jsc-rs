@@ -29,30 +29,23 @@ fn distinguishes_completion_from_failure() {
 }
 
 #[test]
-fn checking_never_executes_or_requires_primitive_lowering() {
+fn checking_never_executes_or_requires_lowering() {
     let infinite = source("while(true) {}");
     assert_eq!(check_syntax(&infinite), Ok(()));
     assert_eq!(evaluate(&infinite, 64), Err(Failure::Execution));
-    let id = OpaqueJSContext::create().unwrap();
-    let ctx = OpaqueJSContext::lookup(id).unwrap();
     for text in [
-        "({a:1})",
-        "throw ({a:1})",
         "1n",
-        "[1]",
-        "throw [1]",
         "print(1)",
         "function f(){} noInline(f)",
         r"pr\u0069nt(1)",
     ] {
         assert_eq!(check_syntax(&source(text)), Ok(()), "{text}");
-        // Even if the compiler supports objects, the C API must reject them.
-        let result = evaluate(&source(text), 100).and_then(|completion| match completion {
-            Completion::Normal(value) | Completion::Thrown(value) => ctx.store_primitive(value),
-        });
-        assert_eq!(result, Err(Failure::Unsupported), "{text}");
+        assert_eq!(
+            evaluate(&source(text), 100),
+            Err(Failure::Unsupported),
+            "{text}"
+        );
     }
-    OpaqueJSContext::release(id);
 }
 
 #[test]
@@ -105,7 +98,7 @@ fn thrown_scalars_keep_their_type_and_payload() {
         let Completion::Thrown(value) = evaluate(&input, 100).unwrap() else {
             panic!("expected an uncaught throw for {expr}");
         };
-        let token = ctx.store_primitive(value).unwrap();
+        let token = ctx.store_result(value).unwrap();
         assert_ne!(token, 0);
         assert_eq!(token, expected.raw() as usize, "{expr}");
         assert_eq!(
@@ -114,11 +107,11 @@ fn thrown_scalars_keep_their_type_and_payload() {
         );
     }
     assert_eq!(
-        ctx.store_primitive(ValueBits::EMPTY.into()),
+        ctx.store_result(ValueBits::EMPTY.into()),
         Err(Failure::Unsupported)
     );
     assert_eq!(
-        ctx.store_primitive(ValueBits::from_raw(0x1000).into()),
+        ctx.store_result(ValueBits::from_raw(0x1000).into()),
         Err(Failure::Unsupported)
     );
     OpaqueJSContext::release(id);
@@ -154,7 +147,7 @@ fn string_completions_keep_the_engine_buffer_until_context_release() {
             panic!("expected a string")
         };
         let weak = Arc::downgrade(units);
-        let token = ctx.store_primitive(value).unwrap();
+        let token = ctx.store_result(value).unwrap();
         let Some(Value::String(stored)) = ctx.decode(token) else {
             panic!("missing string")
         };
@@ -310,7 +303,12 @@ fn native_client() {
         let compiled = cc
             .arg("-I")
             .arg(native.join("JavaScriptCore/Headers"))
-            .args(["src/embedding/client.c", "src/embedding/values.c", "-L"])
+            .args([
+                "src/embedding/client.c",
+                "src/embedding/values.c",
+                "src/embedding/objects.c",
+                "-L",
+            ])
             .arg(dir)
             .arg(format!("-l{library}"))
             .arg("-o")
@@ -336,6 +334,7 @@ fn native_client() {
     let reference = run(&native.join("lib"), "JavaScriptCore");
     let actual = run(&target.join("release"), "jsc_rs");
     const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
+    const OBJECT_CASES: usize = 6;
     const INVALID_JSON: usize = 3;
     const VALUES: usize = 62;
     assert_eq!(
@@ -356,10 +355,17 @@ fn native_client() {
         reference.lines().filter(|s| s.starts_with("type=")).count(),
         VALUES
     );
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("objects "))
+            .count(),
+        OBJECT_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
-        SCRIPTS + INVALID_JSON + 2 * VALUES
+        SCRIPTS + OBJECT_CASES + INVALID_JSON + 2 * VALUES
     );
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {

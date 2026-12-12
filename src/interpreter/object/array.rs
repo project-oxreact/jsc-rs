@@ -18,7 +18,7 @@ fn length_key() -> PropertyKey {
 }
 
 impl ObjectRef {
-    fn is_array(&self) -> bool {
+    fn has_array_storage(&self) -> bool {
         self.0
             .realm
             .space
@@ -104,7 +104,7 @@ impl ObjectRef {
             }
             let value = self.array_get(index)?;
             let text = match &value {
-                R::Object(object) if object.is_array() => {
+                R::Object(object) if object.has_array_storage() => {
                     object.array_join_with(&comma, visited, remaining)?
                 }
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
@@ -124,7 +124,7 @@ impl ObjectRef {
 
 impl R {
     pub(crate) fn is_array(&self) -> bool {
-        matches!(self, R::Object(object) if object.is_array())
+        matches!(self, R::Object(object) if object.has_array_storage())
     }
 
     pub(crate) fn array_push(&self, args: &[R]) -> Result<R, Error> {

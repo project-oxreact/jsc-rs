@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+mod objects;
+pub(super) use objects::Object;
+
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning context has been released.
 fn fresh_id() -> Option<usize> {
@@ -102,22 +105,21 @@ impl OpaqueJSContext {
         self.failures[failure as usize]
     }
 
-    /// Share the engine's UTF-16 storage without going through a Unicode
-    /// scalar or C string conversion. Other non-scalar values, including
-    /// objects, have no representation at this boundary.
-    pub(super) fn store_primitive(&self, value: RuntimeValue) -> Result<usize, Failure> {
-        if let RuntimeValue::Rope(rope) = value {
-            let units = rope
-                .flatten(crate::interpreter::HOST_STRING_LIMIT)
-                .map_err(|_| Failure::Execution)?;
-            self.allocate(Value::String(units.into()))
-                .ok_or(Failure::Execution)
-        } else if let RuntimeValue::String(units) = value {
-            self.allocate(Value::String(units))
-                .ok_or(Failure::Execution)
-        } else {
-            let word = value.as_scalar().ok_or(Failure::Unsupported)?;
-            self.immediate(word).ok_or(Failure::Unsupported)
+    /// Share UTF-16 buffers directly, but detach objects from the local realm.
+    pub(super) fn store_result(&self, value: RuntimeValue) -> Result<usize, Failure> {
+        match value {
+            RuntimeValue::String(units) => self
+                .allocate(Value::String(units))
+                .ok_or(Failure::Execution),
+            RuntimeValue::Scalar(word) => self.immediate(word).ok_or(Failure::Unsupported),
+            RuntimeValue::Object(object) => self.snapshot(object),
+            RuntimeValue::Rope(r) => {
+                let units = r
+                    .flatten(crate::interpreter::HOST_STRING_LIMIT)
+                    .map_err(|_| Failure::Execution)?;
+                self.allocate(Value::String(units.into()))
+                    .ok_or(Failure::Execution)
+            }
         }
     }
 
@@ -158,7 +160,7 @@ impl OpaqueJSContext {
         let entry = values.get_mut(&id)?;
         if matches!(
             entry.value,
-            Value::String(_) | Value::Symbol(_) | Value::Exception(_)
+            Value::String(_) | Value::Symbol(_) | Value::Object(_) | Value::Exception(_)
         ) {
             entry.protections = if add {
                 entry.protections.checked_add(1)?

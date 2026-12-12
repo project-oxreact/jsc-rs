@@ -100,7 +100,7 @@ pub extern "C" fn JSValueIsStrictEqual(ctx: JSContextRef, a: JSValueRef, b: JSVa
     }
 }
 
-/// Compare primitive values with JavaScript's abstract equality rules.
+/// Compare primitives and wrappers, or test object identity.
 ///
 /// # Safety
 /// A non-null exception slot must be aligned and exclusively writable for one
@@ -124,7 +124,7 @@ pub unsafe extern "C" fn JSValueIsEqual(
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
 }
 
-/// Convert to a number, signaling an exception for a symbol or unknown token.
+/// Convert to a number, signaling an exception for unsupported coercions.
 ///
 /// # Safety
 /// A non-null exception slot must be aligned and exclusively writable for one

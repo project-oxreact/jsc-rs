@@ -112,6 +112,39 @@ impl Realm {
 }
 
 impl ObjectRef {
+    /// Identity within this result's realm, shared by independently rooted aliases.
+    pub(crate) fn identity(&self) -> Value {
+        self.0.id
+    }
+
+    pub(crate) fn is_array(&self) -> Result<bool, Error> {
+        let Root { realm, id } = &*self.0;
+        realm
+            .space
+            .array_length(*id)
+            .map(|length| length.is_some())
+            .map_err(|_| Error::Heap)
+    }
+
+    pub(crate) fn own_keys(&self) -> Result<Vec<PropertyKey>, Error> {
+        let Root { realm, id } = &*self.0;
+        realm.space.own_keys(*id).map_err(|_| Error::Heap)
+    }
+
+    /// Read an enumerated data property without invoking a getter.
+    pub(crate) fn own_data(&self, key: &PropertyKey) -> Result<R, Error> {
+        let Root { realm, id } = &*self.0;
+        let property = realm
+            .space
+            .get_own_property(*id, key)
+            .map_err(|_| Error::Heap)?;
+        let value = property
+            .as_ref()
+            .and_then(|p| p.value())
+            .ok_or(Error::Property)?;
+        realm.load(*value)
+    }
+
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
         let Root { realm, id } = &*self.0;

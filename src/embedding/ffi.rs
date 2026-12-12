@@ -5,9 +5,12 @@
 pub use super::context::OpaqueJSContext;
 use super::{Completion, Failure, INSTRUCTION_BUDGET, JSType, Value, check_syntax, evaluate};
 use crate::api_string::JSStringRef;
-mod values;
 use std::ffi::{c_int, c_void};
 use std::ptr;
+
+mod objects;
+mod values;
+pub use objects::*;
 pub use values::*;
 
 pub type JSGlobalContextRef = *mut OpaqueJSContext;
@@ -99,7 +102,7 @@ unsafe fn run<T>(
 /// Evaluate one independent script. A non-null this object is unsupported.
 /// The URL and starting line have no effect without diagnostic metadata.
 /// On success leave the exception slot untouched. On a throw return a null
-/// pointer and write the thrown primitive to the optional slot. Other errors
+/// pointer and write the thrown value to the optional slot. Other errors
 /// use an opaque exception marker instead.
 ///
 /// # Safety
@@ -122,12 +125,12 @@ pub unsafe extern "C" fn JSEvaluateScript(
             return Err(Failure::Unsupported);
         }
         match evaluate(source, INSTRUCTION_BUDGET)? {
-            Completion::Normal(value) => ctx.store_primitive(value).map(Some),
+            Completion::Normal(value) => ctx.store_result(value).map(Some),
             Completion::Thrown(value) => {
                 // A discarded throw needs no context allocation. JS null
                 // and undefined both have non-null handles when requested.
                 if !exception.is_null() {
-                    let id = ctx.store_primitive(value)?;
+                    let id = ctx.store_result(value)?;
                     // SAFETY: The caller grants exclusive access to one aligned slot.
                     unsafe { exception.write(ptr::without_provenance(id)) };
                 }

@@ -102,6 +102,7 @@ static void check_rejected(JSContextRef ctx, const char *text)
 }
 
 void compare_values(JSGlobalContextRef ctx);
+void compare_objects(void);
 
 int main(void)
 {
@@ -161,10 +162,7 @@ int main(void)
         snprintf(expression, sizeof expression, "(%d * 12345 - 765432) / %d", i, i - 128);
         compare(ctx, saved, JSStringCreateWithUTF8CString(expression));
     }
-    check_rejected(ctx, "({x: 1})");
-    check_rejected(ctx, "throw ({x: 1})");
-    check_rejected(ctx, "[1,2]");
-    check_rejected(ctx, "throw [1,2]");
+    compare_objects();
     check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));

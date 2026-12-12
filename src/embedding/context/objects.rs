@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The interpreter realm and its roots stay on the evaluating thread. Edges
+//! in the published graph are context tokens, so even cycles drop iteratively.
+
+use super::{Entry, Failure, OpaqueJSContext, RuntimeValue, Value, ValueBits, fresh_id};
+use crate::{handles, interpreter::ObjectRef, property::PropertyKey};
+use std::{collections::HashMap, sync::Arc};
+
+const MAX_OBJECTS: usize = 4096;
+const MAX_PROPERTIES: usize = 16_384;
+const MAX_UNITS: usize = 1 << 20;
+
+#[derive(Debug)]
+pub(in crate::embedding) enum Object {
+    Data {
+        array: bool,
+        properties: HashMap<Vec<u16>, usize>,
+    },
+    Boxed(Value),
+}
+
+impl Object {
+    pub(in crate::embedding) fn unbox(&self) -> Result<&Value, Failure> {
+        match self {
+            Self::Boxed(value) => Ok(value),
+            Self::Data { .. } => Err(Failure::Unsupported),
+        }
+    }
+}
+
+// Never put this builder in a context. ObjectRef contains an Rc and a
+// protected heap handle, both released before the C call returns.
+#[derive(Default)]
+struct Snapshot {
+    ids: HashMap<handles::Value, usize>,
+    pending: Vec<(usize, ObjectRef)>,
+    entries: HashMap<usize, Value>,
+    properties: usize,
+    units: usize,
+}
+
+impl Snapshot {
+    fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
+        let key = object.identity();
+        if let Some(id) = self.ids.get(&key) {
+            return Ok(*id);
+        }
+        if self.ids.len() >= MAX_OBJECTS {
+            return Err(Failure::Execution);
+        }
+        let id = fresh_id().ok_or(Failure::Execution)?;
+        // Assign identity before visiting any children, including self.
+        self.ids.insert(key, id);
+        self.pending.push((id, object));
+        Ok(id)
+    }
+
+    fn charge(&mut self, units: usize) -> Result<(), Failure> {
+        if units > MAX_UNITS - self.units {
+            return Err(Failure::Execution);
+        }
+        self.units += units;
+        Ok(())
+    }
+
+    fn value(&mut self, value: RuntimeValue) -> Result<usize, Failure> {
+        let (id, value) = match value {
+            RuntimeValue::Object(child) => return self.object(child),
+            RuntimeValue::Rope(r) => {
+                self.charge(r.len())?;
+                let units = r
+                    .flatten(crate::interpreter::HOST_STRING_LIMIT)
+                    .map_err(|_| Failure::Execution)?;
+                (
+                    fresh_id().ok_or(Failure::Execution)?,
+                    Value::String(units.into()),
+                )
+            }
+            RuntimeValue::String(text) => {
+                self.charge(text.len())?;
+                (fresh_id().ok_or(Failure::Execution)?, Value::String(text))
+            }
+            RuntimeValue::Scalar(word) => (
+                word.raw() as usize,
+                Value::scalar(word).ok_or(Failure::Unsupported)?,
+            ),
+        };
+        self.entries.insert(id, value);
+        Ok(id)
+    }
+
+    fn visit(&mut self) -> Result<(), Failure> {
+        while let Some((id, object)) = self.pending.pop() {
+            let array = object.is_array().map_err(|_| Failure::Execution)?;
+            // Enumerate present keys only. A sparse array may have length 2^32-1.
+            let keys = object.own_keys().map_err(|_| Failure::Execution)?;
+            if keys.len() > MAX_PROPERTIES - self.properties {
+                return Err(Failure::Execution);
+            }
+            self.properties += keys.len();
+            let mut properties = HashMap::with_capacity(keys.len());
+            for key in keys {
+                let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
+                let PropertyKey::String(units) = key else {
+                    return Err(Failure::Unsupported);
+                };
+                self.charge(units.len())?;
+                properties.insert(units, self.value(value)?);
+            }
+            let data = Object::Data { array, properties };
+            self.entries.insert(id, Value::Object(Arc::new(data)));
+        }
+        Ok(())
+    }
+}
+
+impl OpaqueJSContext {
+    pub(super) fn snapshot(&self, object: ObjectRef) -> Result<usize, Failure> {
+        let mut graph = Snapshot::default();
+        let root = graph.object(object)?;
+        graph.visit()?;
+
+        // Publish all nodes together, preserving existing immediate handles.
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        values
+            .try_reserve(graph.entries.len())
+            .map_err(|_| Failure::Execution)?;
+        for (id, value) in graph.entries {
+            values.entry(id).or_insert(Entry {
+                value,
+                protections: 0,
+            });
+        }
+        Ok(root)
+    }
+
+    pub(in crate::embedding) fn to_object(&self, id: usize) -> Result<usize, Failure> {
+        match self.decode(id).ok_or(Failure::Unsupported)? {
+            Value::Null | Value::Undefined => Err(Failure::Unsupported),
+            Value::Object(_) | Value::Exception(_) => Ok(id),
+            primitive => self
+                .allocate(Value::Object(Arc::new(Object::Boxed(primitive))))
+                .ok_or(Failure::Execution),
+        }
+    }
+
+    // A presence check must distinguish holes from stored undefined and
+    // must not allocate a value for each character of a boxed string.
+    fn property(&self, id: usize, key: &[u16]) -> Result<Option<Property>, Failure> {
+        let object = match self.decode(id) {
+            Some(Value::Object(object)) => object,
+            Some(Value::Exception(_)) => return Ok(None),
+            _ => return Err(Failure::Unsupported),
+        };
+        Ok(match object.as_ref() {
+            Object::Data { properties, .. } => properties.get(key).copied().map(Property::Handle),
+            Object::Boxed(Value::String(text)) => {
+                if key.iter().copied().eq("length".encode_utf16()) {
+                    Some(Property::Length(text.len()))
+                } else {
+                    crate::property::parse_array_index(key)
+                        .and_then(|i| text.get(i as usize))
+                        .copied()
+                        .map(Property::Unit)
+                }
+            }
+            Object::Boxed(_) => None,
+        })
+    }
+
+    pub(in crate::embedding) fn has_property(&self, id: usize, key: &[u16]) -> bool {
+        matches!(self.property(id, key), Ok(Some(_)))
+    }
+
+    pub(in crate::embedding) fn get_property(
+        &self,
+        id: usize,
+        key: &[u16],
+    ) -> Result<usize, Failure> {
+        match self.property(id, key)? {
+            Some(Property::Handle(token)) => Some(token),
+            Some(Property::Unit(unit)) => self.allocate(Value::String(Arc::from([unit]))),
+            Some(Property::Length(n)) => self.immediate(ValueBits::from_number_purified(n as f64)),
+            None => self.immediate(ValueBits::UNDEFINED),
+        }
+        .ok_or(Failure::Execution)
+    }
+}
+
+enum Property {
+    Handle(usize),
+    Unit(u16),
+    Length(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedding::{Completion, INSTRUCTION_BUDGET, evaluate};
+
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    fn result(program: &str) -> RuntimeValue {
+        let Completion::Normal(value) = evaluate(&units(program), INSTRUCTION_BUDGET).unwrap()
+        else {
+            panic!("unexpected throw");
+        };
+        value
+    }
+
+    #[test]
+    fn graph_limits_fail_without_publishing_partial_values() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let existing = ctx.store_result(result("({x:1})")).unwrap();
+        let count = ctx.values.lock().unwrap().len();
+        for script in [
+            format!("let a={{}}; for(let i=0;i<{MAX_OBJECTS};++i) a={{next:a}}; a"),
+            // The array length is an additional own property.
+            format!("let a=[]; for(let i=0;i<{MAX_PROPERTIES};++i) a[i]=i; a"),
+            // The key also counts toward the UTF-16 limit.
+            format!("let s='x'; while(s.length<{MAX_UNITS}) s+=s; ({{s}})"),
+        ] {
+            assert_eq!(
+                ctx.store_result(result(&script)),
+                Err(Failure::Execution),
+                "{script}"
+            );
+            assert_eq!(ctx.values.lock().unwrap().len(), count);
+            assert!(ctx.has_property(existing, &units("x")));
+        }
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn cyclic_graph_survives_evaluator_thread_and_drops_with_context() {
+        let id = OpaqueJSContext::create().unwrap();
+        let root = std::thread::spawn(move || {
+            let ctx = OpaqueJSContext::lookup(id).unwrap();
+            ctx.store_result(result("let x={}; let a=[x,,x]; x.a=a; a"))
+                .unwrap()
+        })
+        .join()
+        .unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        assert_eq!(ctx.protect(root, true), Some(1));
+        let child = ctx.get_property(root, &units("0")).unwrap();
+        assert_eq!(ctx.get_property(root, &units("2")), Ok(child));
+        assert_eq!(ctx.get_property(child, &units("a")), Ok(root));
+        assert!(!ctx.has_property(root, &units("1")));
+        let hole = ctx.get_property(root, &units("1")).unwrap();
+        assert!(matches!(ctx.decode(hole), Some(Value::Undefined)));
+        let weak = match ctx.decode(root).unwrap() {
+            Value::Object(object) => Arc::downgrade(&object),
+            _ => panic!("expected array"),
+        };
+        assert_eq!(ctx.protect(root, false), Some(0));
+        let other_id = OpaqueJSContext::create().unwrap();
+        let other = OpaqueJSContext::lookup(other_id).unwrap();
+        for invalid in [root, child, usize::MAX, 0] {
+            assert!(!other.has_property(invalid, &units("0")));
+            assert_eq!(
+                other.get_property(invalid, &units("0")),
+                Err(Failure::Unsupported)
+            );
+            assert_eq!(other.to_object(invalid), Err(Failure::Unsupported));
+        }
+        drop(ctx);
+        OpaqueJSContext::release(id);
+        assert!(weak.upgrade().is_none());
+        OpaqueJSContext::release(other_id);
+    }
+}

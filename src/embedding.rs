@@ -2,12 +2,19 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSBase, JSContextRef,
 // JSValueRef and APICast.h. See embedding/NOTICE for paths and original terms.
 
-//! Initial Linux x86-64 context and evaluation API for independent primitive scripts.
+//! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
-//! Scripts can return or throw numbers, booleans, null, undefined and UTF-16
-//! strings. The value API can also construct unique symbols. This subset does
-//! not maintain a global environment across evaluations or implement custom
-//! classes, objects, host functions, or debugger metadata. Syntax checking
+//! Scripts can return or throw primitives, plain objects and arrays. The
+//! context snapshots own string-keyed data properties, including array length,
+//! preserving aliases and cycles. Each graph is limited to 4,096 objects,
+//! 16,384 properties and 1,048,576 UTF-16 units across keys and string values.
+//! Exceeding a limit fails evaluation without publishing a partial graph.
+//!
+//! Property reads cover own data only. Missing keys yield undefined. Primitive
+//! wrappers expose string length and indices. There is no prototype lookup,
+//! mutation, accessor execution, general object coercion or object JSON support.
+//! This subset does not maintain a global environment across evaluations or
+//! implement custom classes, host functions or debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
 //! Each create or retain owns one reference. Keep a reference alive while
@@ -31,6 +38,7 @@ use crate::{compiler, interpreter, number, number_format};
 use std::sync::Arc;
 
 mod context;
+use context::Object;
 
 #[allow(unsafe_code)]
 mod ffi;
@@ -73,6 +81,7 @@ enum Value {
     Number(f64),
     String(Arc<[u16]>),
     Symbol(Arc<Option<Box<[u16]>>>),
+    Object(Arc<Object>),
     Exception(Failure),
 }
 
@@ -98,7 +107,7 @@ impl Value {
             Self::Number(_) => JSType::Number,
             Self::String(_) => JSType::String,
             Self::Symbol(_) => JSType::Symbol,
-            Self::Exception(_) => JSType::Object,
+            Self::Object(_) | Self::Exception(_) => JSType::Object,
         }
     }
 
@@ -109,6 +118,7 @@ impl Value {
             Self::Boolean(b) => f64::from(*b),
             Self::Number(n) => *n,
             Self::String(text) => number::to_number(text),
+            Self::Object(object) => object.unbox()?.number()?,
             Self::Symbol(_) => return Err(Failure::Unsupported),
         })
     }
@@ -119,7 +129,7 @@ impl Value {
             Self::Boolean(b) => *b,
             Self::Number(n) => *n != 0.0 && !n.is_nan(),
             Self::String(text) => !text.is_empty(),
-            Self::Symbol(_) | Self::Exception(_) => true,
+            Self::Symbol(_) | Self::Object(_) | Self::Exception(_) => true,
         }
     }
 
@@ -131,6 +141,7 @@ impl Value {
             Self::Boolean(false) => "false",
             Self::Number(n) => &number_format::to_string(*n),
             Self::String(text) => return Ok(std::borrow::Cow::Borrowed(text)),
+            Self::Object(object) => return object.unbox()?.text(),
             Self::Symbol(_) | Self::Exception(_) => return Err(Failure::Unsupported),
         };
         Ok(std::borrow::Cow::Owned(text.encode_utf16().collect()))
@@ -143,6 +154,7 @@ impl Value {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Symbol(a), Self::Symbol(b)) => Arc::ptr_eq(a, b),
+            (Self::Object(a), Self::Object(b)) => Arc::ptr_eq(a, b),
             (Self::Exception(a), Self::Exception(b)) => a == b,
             _ => false,
         }
@@ -156,6 +168,7 @@ impl Value {
         match (self, other) {
             (Null, Undefined) | (Undefined, Null) => Ok(true),
             (Null | Undefined, _) | (_, Null | Undefined) => Ok(false),
+            (Object(o), primitive) | (primitive, Object(o)) => o.unbox()?.equal(primitive),
             // General ToPrimitive for objects is outside this API subset.
             (Exception(_), _) | (_, Exception(_)) => Err(Failure::Unsupported),
             (Symbol(_), _) | (_, Symbol(_)) => Ok(false),
