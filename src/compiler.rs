@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn templates_reject_tags_and_object_coercion() {
+    fn templates_convert_arrays_and_reject_tags_and_custom_coercion() {
         assert!(matches!(
             compile_str("tag`x`"),
             Err(Error::Unsupported {
@@ -1263,8 +1263,16 @@ mod tests {
                 ..
             })
         ));
+        for (source, expected) in [("`${[]}`", ""), ("`${[1,2]}`", "1,2")] {
+            assert_eq!(
+                compile_str(source).unwrap().execute_value(10_000).unwrap(),
+                RuntimeValue::text(expected)
+            );
+        }
         assert!(matches!(
-            compile_str("`${[]}`").unwrap().execute_value(10_000),
+            compile_str("let a=[]; a.join=0; `${a}`")
+                .unwrap()
+                .execute_value(10_000),
             Err(interpreter::Error::Unsupported {
                 opcode: "op_to_string",
                 ..
