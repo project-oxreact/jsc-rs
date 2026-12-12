@@ -17,6 +17,7 @@ pub mod interpreter;
 pub mod jobs;
 pub mod json;
 pub mod lexer;
+pub mod liveness;
 pub mod number;
 pub mod number_format;
 pub mod numeric;
