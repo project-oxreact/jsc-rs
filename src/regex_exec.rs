@@ -624,7 +624,7 @@ impl Iterator for MatchAll<'_> {
 /// Unicode branch is not reachable through a successfully constructed
 /// [`RegExp`], but keeping it here documents the exact object rule and avoids
 /// a second advance helper if the matcher gains those flags.
-fn advance_string_index(input: &[u16], index: usize, full_unicode: bool) -> usize {
+pub fn advance_string_index(input: &[u16], index: usize, full_unicode: bool) -> usize {
     if !full_unicode {
         return index.saturating_add(1);
     }

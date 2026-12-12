@@ -31,6 +31,7 @@ pub mod objects;
 pub mod parser;
 pub mod property;
 pub mod regex_exec;
+pub mod regex_replace;
 pub mod regexp;
 pub mod shapes;
 pub mod string_replace;

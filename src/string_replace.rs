@@ -205,13 +205,13 @@ impl std::error::Error for ReplaceError {}
 /// the substitution contributes no code units.
 pub type NamedCaptureLookup<'a> = dyn Fn(&[u16]) -> Option<Vec<u16>> + 'a;
 
-struct LimitedBuffer {
+pub(crate) struct LimitedBuffer {
     units: Vec<u16>,
     limit: usize,
 }
 
 impl LimitedBuffer {
-    fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Self {
             units: Vec::new(),
             limit,
@@ -222,7 +222,7 @@ impl LimitedBuffer {
         self.units.len()
     }
 
-    fn push(&mut self, units: &[u16]) -> Result<(), ReplaceError> {
+    pub(crate) fn push(&mut self, units: &[u16]) -> Result<(), ReplaceError> {
         let length = self
             .units
             .len()
@@ -242,7 +242,7 @@ impl LimitedBuffer {
         self.push(&[unit])
     }
 
-    fn finish(self) -> Vec<u16> {
+    pub(crate) fn finish(self) -> Vec<u16> {
         self.units
     }
 }
