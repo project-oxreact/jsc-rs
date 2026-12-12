@@ -1,0 +1,705 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A small, safe, non-moving tracing heap for JS-like cells.
+//!
+//! This is an initial building block, not a replacement for JavaScriptCore's
+//! heap. It models a handful of JSC concepts with new code; no WebKit source
+//! text is copied or translated, so only the repository BSD-3-Clause license
+//! applies. The concepts and where they live in the pinned WebKit revision
+//! (6468bf53e0a3a1fb364fc0bd894b35dbc50af01b), under
+//! `Source/JavaScriptCore/heap/`:
+//!
+//! * `Heap.cpp` (`collectIfNecessaryOrDefer`, the end-of-cycle sizing code):
+//!   collection is requested at safepoints when bytes allocated this cycle
+//!   exceed an allowance derived from the size after the last collection.
+//! * `SlotVisitor.cpp`: marking drains an explicit worklist, never the native
+//!   stack.
+//! * `WeakSet.h`, `WeakImpl.h`, `WeakBlock.cpp`: weak handles are not roots.
+//!   After marking, a live handle whose target is unmarked becomes dead and
+//!   stays dead until its owner releases it.
+//! * `Strong.h`, `HandleSet.h` and the kit's "Concrete boundaries" table:
+//!   strong roots are explicit registrations, and every handle carries a slot
+//!   and generation so stale ones are rejected, never reused.
+//! * The weak-map marking constraint in `Heap.cpp` (`createCoreConstraints`):
+//!   an ephemeron value is marked only once its key is. Here that is solved
+//!   with a waiting list released when a key is processed, which reaches the
+//!   same fixpoint without rescanning.
+//!
+//! # Model
+//!
+//! * Cells hold a payload `T: Trace` and never move. [`Handle`] is
+//!   `(heap id, slot, generation)`. Freeing a slot bumps its generation; a slot
+//!   whose generation would wrap is retired for good instead of reused.
+//! * The only roots are those added with [`Heap::add_root`].
+//! * [`Heap::collect`] is stop-the-world mark and sweep over the whole heap.
+//!   There are no generations, write barriers, concurrency or finalizers, and
+//!   no extra-memory accounting beyond [`Trace::cost`].
+//! * Payloads report edges from [`Trace::trace`]. Weak map style edges are
+//!   reported with [`Tracer::ephemeron`]; the payload prunes dead entries in
+//!   [`Trace::prune`], which runs after marking and before sweeping.
+//! * [`Heap::alloc`] never collects. Call [`Heap::collect_if_needed`] at points
+//!   where every live handle is reachable from a root.
+//! * Nothing here knows about `JSValue`, the VM or native clients.
+
+use core::fmt;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_HEAP_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Why a heap operation was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapError {
+    /// The cell was collected, or its slot was reused or retired.
+    StaleHandle,
+    /// The handle, root or weak id belongs to another heap.
+    WrongHeap,
+    /// The root was already released.
+    StaleRoot,
+    /// The weak handle was already released.
+    StaleWeak,
+    /// The heap has no slot indices left.
+    Exhausted,
+}
+
+impl fmt::Display for HeapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::StaleHandle => "handle names a cell that no longer exists",
+            Self::WrongHeap => "handle belongs to a different heap",
+            Self::StaleRoot => "root was already released",
+            Self::StaleWeak => "weak handle was already released",
+            Self::Exhausted => "heap has no free slot indices",
+        })
+    }
+}
+
+impl core::error::Error for HeapError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    heap: u32,
+    index: u32,
+    generation: u32,
+}
+
+/// A stable reference to a cell. Copyable, and never dangling: a handle to a
+/// collected cell is detected by its generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Handle(Key);
+
+impl Handle {
+    /// The slot index. Not unique over time; compare whole handles.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0.index
+    }
+
+    /// The slot generation, never zero.
+    #[must_use]
+    pub const fn generation(self) -> u32 {
+        self.0.generation
+    }
+}
+
+/// A registered strong root. Dropping it does not release anything; call
+/// [`Heap::remove_root`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RootId(Key);
+
+/// A registered weak handle. Call [`Heap::release_weak`] when done with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WeakId(Key);
+
+/// What a payload must provide to live in the heap.
+pub trait Trace: Sized {
+    /// Reports every outgoing edge. Strong edges go through [`Tracer::visit`];
+    /// weak-map style (key, value) pairs through [`Tracer::ephemeron`].
+    fn trace(&self, tracer: &mut Tracer<'_, Self>);
+
+    /// Called once per surviving cell after marking and before sweeping, so the
+    /// payload can drop edges to cells that are about to be freed. Must not
+    /// make a dead cell reachable (it can only read liveness).
+    fn prune(&mut self, _live: &Liveness<'_>) {}
+
+    /// Bytes charged to the allocation budget when the cell is allocated.
+    fn cost(&self) -> usize {
+        size_of::<Self>()
+    }
+}
+
+struct Cell<T> {
+    value: T,
+    cost: usize,
+}
+
+struct Entry<V> {
+    generation: u32,
+    value: Option<V>,
+}
+
+/// Slot storage with generations. Generation 0 is never issued.
+struct Slab<V> {
+    entries: Vec<Entry<V>>,
+    free: Vec<u32>,
+    len: usize,
+}
+
+impl<V> Slab<V> {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            free: Vec::new(),
+            len: 0,
+        }
+    }
+
+    fn insert(&mut self, value: V) -> Result<(u32, u32), HeapError> {
+        let slot = if let Some(index) = self.free.pop() {
+            let entry = &mut self.entries[index as usize];
+            entry.value = Some(value);
+            (index, entry.generation)
+        } else {
+            let index = u32::try_from(self.entries.len()).map_err(|_| HeapError::Exhausted)?;
+            self.entries.push(Entry {
+                generation: 1,
+                value: Some(value),
+            });
+            (index, 1)
+        };
+        self.len += 1;
+        Ok(slot)
+    }
+
+    fn get(&self, index: u32, generation: u32) -> Option<&V> {
+        let entry = self.entries.get(index as usize)?;
+        if entry.generation == generation {
+            entry.value.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn get_mut(&mut self, index: u32, generation: u32) -> Option<&mut V> {
+        let entry = self.entries.get_mut(index as usize)?;
+        if entry.generation == generation {
+            entry.value.as_mut()
+        } else {
+            None
+        }
+    }
+
+    fn remove(&mut self, index: u32, generation: u32) -> Option<V> {
+        self.get(index, generation)?;
+        self.take(index)
+    }
+
+    // Empties a slot known to be occupied. A slot at the last generation is retired.
+    fn take(&mut self, index: u32) -> Option<V> {
+        let entry = &mut self.entries[index as usize];
+        let value = entry.value.take()?;
+        self.len -= 1;
+        if let Some(next) = entry.generation.checked_add(1) {
+            entry.generation = next;
+            self.free.push(index);
+        }
+        Some(value)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, u32, &V)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| Some((i as u32, e.generation, e.value.as_ref()?)))
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = (u32, u32, &mut V)> {
+        self.entries
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, e)| Some((i as u32, e.generation, e.value.as_mut()?)))
+    }
+
+    // Drops every occupied slot for which `keep` is false.
+    fn retain(&mut self, mut keep: impl FnMut(u32, &V) -> bool) {
+        for index in 0..self.entries.len() {
+            let drop_it = match &self.entries[index].value {
+                Some(value) => !keep(index as u32, value),
+                None => false,
+            };
+            if drop_it {
+                self.take(index as u32);
+            }
+        }
+    }
+
+    fn retired(&self) -> usize {
+        self.entries.len() - self.len - self.free.len()
+    }
+
+    fn is_consistent(&self) -> bool {
+        let occupied = self.entries.iter().filter(|e| e.value.is_some()).count();
+        let mut seen = vec![false; self.entries.len()];
+        let free_ok = self.free.iter().all(|&i| {
+            let i = i as usize;
+            let fresh = i < seen.len() && !seen[i] && self.entries[i].value.is_none();
+            if fresh {
+                seen[i] = true;
+            }
+            fresh
+        });
+        occupied == self.len
+            && free_ok
+            && self.len + self.free.len() <= self.entries.len()
+            && self.entries.iter().all(|e| e.generation != 0)
+    }
+}
+
+/// Read-only view of what survived marking, given to [`Trace::prune`].
+pub struct Liveness<'a> {
+    heap: u32,
+    marks: &'a [u32],
+}
+
+impl Liveness<'_> {
+    /// Whether `handle` names a cell that survives this collection.
+    #[must_use]
+    pub fn is_live(&self, handle: Handle) -> bool {
+        let key = handle.0;
+        key.heap == self.heap && self.marks.get(key.index as usize) == Some(&key.generation)
+    }
+}
+
+/// The marking interface given to [`Trace::trace`].
+pub struct Tracer<'a, T> {
+    heap: u32,
+    cells: &'a Slab<Cell<T>>,
+    // marks[i] is the generation of the marked cell in slot i, or 0 when unmarked.
+    marks: &'a mut [u32],
+    work: &'a mut Vec<u32>,
+    waiting: &'a mut HashMap<u32, Vec<Handle>>,
+    stale_edges: usize,
+    ephemeron_marks: usize,
+}
+
+impl<T> Tracer<'_, T> {
+    fn is_valid(&mut self, handle: Handle) -> bool {
+        let key = handle.0;
+        let valid = key.heap == self.heap && self.cells.get(key.index, key.generation).is_some();
+        if !valid {
+            self.stale_edges += 1;
+        }
+        valid
+    }
+
+    // Marks a validated handle. Returns whether it was newly marked.
+    fn mark(&mut self, handle: Handle) -> bool {
+        let slot = &mut self.marks[handle.0.index as usize];
+        if *slot != 0 {
+            return false;
+        }
+        *slot = handle.0.generation;
+        self.work.push(handle.0.index);
+        true
+    }
+
+    fn is_marked(&self, handle: Handle) -> bool {
+        self.marks[handle.0.index as usize] == handle.0.generation
+    }
+
+    /// Reports a strong edge. Edges to collected or foreign cells are ignored
+    /// and counted in [`Collection::stale_edges`].
+    pub fn visit(&mut self, handle: Handle) {
+        if self.is_valid(handle) {
+            self.mark(handle);
+        }
+    }
+
+    /// Reports an ephemeron: `value` is kept alive only while `key` is alive by
+    /// some other path. The key is not kept alive by this call.
+    pub fn ephemeron(&mut self, key: Handle, value: Handle) {
+        let key_ok = self.is_valid(key);
+        let value_ok = self.is_valid(value);
+        if !key_ok || !value_ok {
+            return;
+        }
+        if self.is_marked(key) {
+            self.ephemeron_marks += usize::from(self.mark(value));
+        } else {
+            self.waiting.entry(key.0.index).or_default().push(value);
+        }
+    }
+}
+
+/// Tuning for the allocation budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// The allowance never falls below this many bytes per cycle.
+    pub min_bytes_per_cycle: usize,
+    /// After a collection the allowance is this percentage of the surviving
+    /// bytes, so 100 lets the heap double before the next request.
+    pub growth_percent: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            min_bytes_per_cycle: 1 << 20,
+            growth_percent: 100,
+        }
+    }
+}
+
+/// What one collection did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Collection {
+    /// Cells swept.
+    pub freed_cells: usize,
+    /// Bytes swept.
+    pub freed_bytes: usize,
+    /// Cells that survived.
+    pub live_cells: usize,
+    /// Bytes that survived.
+    pub live_bytes: usize,
+    /// Weak handles that went dead.
+    pub weaks_cleared: usize,
+    /// Cells first marked by an ephemeron whose key was marked.
+    pub ephemeron_marks: usize,
+    /// Edges that named a collected or foreign cell. Nonzero means a payload kept
+    /// a handle it should have pruned.
+    pub stale_edges: usize,
+}
+
+enum WeakState {
+    Live(Handle),
+    Dead,
+}
+
+/// The heap. See the module documentation for the model and its limits.
+pub struct Heap<T: Trace> {
+    id: u32,
+    config: Config,
+    cells: Slab<Cell<T>>,
+    marks: Vec<u32>,
+    roots: Slab<Handle>,
+    weaks: Slab<WeakState>,
+    live_bytes: usize,
+    allocated_since_collect: usize,
+    allowance: usize,
+    collections: u64,
+}
+
+impl<T: Trace> Default for Heap<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Trace> Heap<T> {
+    /// An empty heap with the default [`Config`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_config(Config::default())
+    }
+
+    /// An empty heap with the given budget.
+    #[must_use]
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            id: NEXT_HEAP_ID.fetch_add(1, Ordering::Relaxed),
+            config,
+            cells: Slab::new(),
+            marks: Vec::new(),
+            roots: Slab::new(),
+            weaks: Slab::new(),
+            live_bytes: 0,
+            allocated_since_collect: 0,
+            allowance: config.min_bytes_per_cycle,
+            collections: 0,
+        }
+    }
+
+    fn cell(&self, key: Key) -> Result<&Cell<T>, HeapError> {
+        if key.heap != self.id {
+            return Err(HeapError::WrongHeap);
+        }
+        self.cells
+            .get(key.index, key.generation)
+            .ok_or(HeapError::StaleHandle)
+    }
+
+    /// Allocates a cell. Never collects.
+    pub fn alloc(&mut self, value: T) -> Result<Handle, HeapError> {
+        let cost = value.cost();
+        let (index, generation) = self.cells.insert(Cell { value, cost })?;
+        self.marks.resize(self.cells.entries.len(), 0);
+        self.live_bytes = self.live_bytes.saturating_add(cost);
+        self.allocated_since_collect = self.allocated_since_collect.saturating_add(cost);
+        Ok(Handle(Key {
+            heap: self.id,
+            index,
+            generation,
+        }))
+    }
+
+    /// The payload of a live cell.
+    pub fn get(&self, handle: Handle) -> Result<&T, HeapError> {
+        self.cell(handle.0).map(|cell| &cell.value)
+    }
+
+    /// The payload of a live cell, mutably. There are no write barriers because
+    /// every collection marks the whole heap.
+    pub fn get_mut(&mut self, handle: Handle) -> Result<&mut T, HeapError> {
+        self.cell(handle.0)?;
+        let key = handle.0;
+        let cell = self.cells.get_mut(key.index, key.generation);
+        cell.map(|c| &mut c.value).ok_or(HeapError::StaleHandle)
+    }
+
+    /// Whether `handle` names a live cell of this heap.
+    #[must_use]
+    pub fn contains(&self, handle: Handle) -> bool {
+        self.cell(handle.0).is_ok()
+    }
+
+    /// Registers a strong root for a live cell. Each call is a separate
+    /// registration, released separately.
+    pub fn add_root(&mut self, handle: Handle) -> Result<RootId, HeapError> {
+        self.cell(handle.0)?;
+        let (index, generation) = self.roots.insert(handle)?;
+        Ok(RootId(Key {
+            heap: self.id,
+            index,
+            generation,
+        }))
+    }
+
+    /// The cell a root protects.
+    pub fn root_target(&self, root: RootId) -> Result<Handle, HeapError> {
+        if root.0.heap != self.id {
+            return Err(HeapError::WrongHeap);
+        }
+        let target = self.roots.get(root.0.index, root.0.generation);
+        target.copied().ok_or(HeapError::StaleRoot)
+    }
+
+    /// Releases a root. A second release, or one with a stale id, is an error.
+    pub fn remove_root(&mut self, root: RootId) -> Result<(), HeapError> {
+        self.root_target(root)?;
+        self.roots.remove(root.0.index, root.0.generation);
+        Ok(())
+    }
+
+    /// Registers a weak handle. It does not keep the cell alive.
+    pub fn new_weak(&mut self, handle: Handle) -> Result<WeakId, HeapError> {
+        self.cell(handle.0)?;
+        let (index, generation) = self.weaks.insert(WeakState::Live(handle))?;
+        Ok(WeakId(Key {
+            heap: self.id,
+            index,
+            generation,
+        }))
+    }
+
+    /// The target of a weak handle, or `None` once a collection found it dead.
+    pub fn weak_get(&self, weak: WeakId) -> Result<Option<Handle>, HeapError> {
+        match self.weaks.get(weak.0.index, weak.0.generation) {
+            _ if weak.0.heap != self.id => Err(HeapError::WrongHeap),
+            Some(WeakState::Live(handle)) => Ok(Some(*handle)),
+            Some(WeakState::Dead) => Ok(None),
+            None => Err(HeapError::StaleWeak),
+        }
+    }
+
+    /// Releases a weak handle, live or dead.
+    pub fn release_weak(&mut self, weak: WeakId) -> Result<(), HeapError> {
+        self.weak_get(weak)?;
+        self.weaks.remove(weak.0.index, weak.0.generation);
+        Ok(())
+    }
+
+    /// Whether bytes allocated since the last collection exceed the allowance.
+    #[must_use]
+    pub const fn should_collect(&self) -> bool {
+        self.allocated_since_collect > self.allowance
+    }
+
+    /// Collects if the budget is exhausted. Call only at a safepoint.
+    pub fn collect_if_needed(&mut self) -> Option<Collection> {
+        self.should_collect().then(|| self.collect())
+    }
+
+    /// Runs a full stop-the-world collection.
+    pub fn collect(&mut self) -> Collection {
+        let before = self.cells.len;
+        let bytes_before = self.live_bytes;
+        let mut work = Vec::new();
+        let mut waiting = HashMap::new();
+        let mut tracer = Tracer {
+            heap: self.id,
+            cells: &self.cells,
+            marks: &mut self.marks,
+            work: &mut work,
+            waiting: &mut waiting,
+            stale_edges: 0,
+            ephemeron_marks: 0,
+        };
+        for (_, _, &root) in self.roots.iter() {
+            tracer.visit(root);
+        }
+        let cells = tracer.cells;
+        while let Some(index) = tracer.work.pop() {
+            // A key being processed releases the ephemeron values that waited on it.
+            if let Some(values) = tracer.waiting.remove(&index) {
+                for value in values {
+                    tracer.ephemeron_marks += usize::from(tracer.mark(value));
+                }
+            }
+            if let Some(entry) = cells.entries.get(index as usize)
+                && let Some(cell) = &entry.value
+            {
+                cell.value.trace(&mut tracer);
+            }
+        }
+        let (stale_edges, ephemeron_marks) = (tracer.stale_edges, tracer.ephemeron_marks);
+
+        // Weak processing, after marking has reached its fixpoint.
+        let marks = &self.marks;
+        let mut weaks_cleared = 0;
+        for (_, _, weak) in self.weaks.iter_mut() {
+            if let WeakState::Live(target) = weak
+                && marks[target.0.index as usize] != target.0.generation
+            {
+                *weak = WeakState::Dead;
+                weaks_cleared += 1;
+            }
+        }
+
+        let live = Liveness {
+            heap: self.id,
+            marks: &self.marks,
+        };
+        for (index, _, cell) in self.cells.iter_mut() {
+            if self.marks[index as usize] != 0 {
+                cell.value.prune(&live);
+            }
+        }
+
+        let mut surviving_bytes = 0_usize;
+        self.cells.retain(|index, cell| {
+            let keep = marks[index as usize] != 0;
+            if keep {
+                surviving_bytes = surviving_bytes.saturating_add(cell.cost);
+            }
+            keep
+        });
+        self.marks.fill(0);
+
+        // Recomputed rather than subtracted, so saturation in `alloc` cannot leave drift.
+        let freed_bytes = bytes_before.saturating_sub(surviving_bytes);
+        self.live_bytes = surviving_bytes;
+        self.allocated_since_collect = 0;
+        self.allowance = self.config.min_bytes_per_cycle.max(
+            self.live_bytes
+                .saturating_mul(self.config.growth_percent)
+                .saturating_div(100),
+        );
+        self.collections += 1;
+        Collection {
+            freed_cells: before - self.cells.len,
+            freed_bytes,
+            live_cells: self.cells.len,
+            live_bytes: self.live_bytes,
+            weaks_cleared,
+            ephemeron_marks,
+            stale_edges,
+        }
+    }
+
+    /// Number of live cells.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.cells.len
+    }
+
+    /// Whether the heap has no live cells.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.cells.len == 0
+    }
+
+    /// Bytes charged to live cells.
+    #[must_use]
+    pub const fn live_bytes(&self) -> usize {
+        self.live_bytes
+    }
+
+    /// Bytes allocated since the last collection.
+    #[must_use]
+    pub const fn allocated_since_collect(&self) -> usize {
+        self.allocated_since_collect
+    }
+
+    /// Bytes that may be allocated per cycle before [`Self::should_collect`] is true.
+    #[must_use]
+    pub const fn allowance(&self) -> usize {
+        self.allowance
+    }
+
+    /// Completed collections.
+    #[must_use]
+    pub const fn collections(&self) -> u64 {
+        self.collections
+    }
+
+    /// Registered strong roots.
+    #[must_use]
+    pub const fn root_count(&self) -> usize {
+        self.roots.len
+    }
+
+    /// Registered weak handles, live or dead.
+    #[must_use]
+    pub const fn weak_count(&self) -> usize {
+        self.weaks.len
+    }
+
+    /// Cell slots that exhausted their generations and will never be reused.
+    #[must_use]
+    pub fn retired_slots(&self) -> usize {
+        self.cells.retired()
+    }
+
+    /// Checks the structural invariants that must hold between collections.
+    pub fn verify(&self) -> Result<(), &'static str> {
+        if !self.cells.is_consistent() || !self.roots.is_consistent() || !self.weaks.is_consistent()
+        {
+            return Err("slab bookkeeping is inconsistent");
+        }
+        if self.marks.len() != self.cells.entries.len() || self.marks.iter().any(|&m| m != 0) {
+            return Err("mark bits are set or missized outside a collection");
+        }
+        let bytes = self
+            .cells
+            .iter()
+            .fold(0_usize, |sum, (_, _, c)| sum.saturating_add(c.cost));
+        if bytes != self.live_bytes {
+            return Err("live byte count does not match the cells");
+        }
+        let valid =
+            |h: &Handle| h.0.heap == self.id && self.cells.get(h.0.index, h.0.generation).is_some();
+        if !self.roots.iter().all(|(_, _, h)| valid(h)) {
+            return Err("a root names a dead cell");
+        }
+        let weak_ok = self.weaks.iter().all(|(_, _, w)| match w {
+            WeakState::Live(h) => valid(h),
+            WeakState::Dead => true,
+        });
+        if !weak_ok {
+            return Err("a live weak handle names a dead cell");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

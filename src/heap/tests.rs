@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Tests for the tracing heap: handle safety, forced collections of cycles, weak
+//! handles, roots, ephemerons, the allocation budget and the invariants, plus a
+//! model check against a naive reachability oracle.
+
+use super::*;
+use std::cell::Cell as StdCell;
+use std::rc::Rc;
+
+#[derive(Debug, Default)]
+struct Node {
+    tag: usize,
+    edges: Vec<Handle>,
+    entries: Vec<(Handle, Handle)>,
+    cost: usize,
+    keep_stale: bool,
+    _drops: Option<DropCounter>,
+}
+
+/// Counts how many times a payload holding it is dropped.
+#[derive(Debug)]
+struct DropCounter(Rc<StdCell<usize>>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+impl Trace for Node {
+    fn trace(&self, tracer: &mut Tracer<'_, Self>) {
+        for &edge in &self.edges {
+            tracer.visit(edge);
+        }
+        for &(key, value) in &self.entries {
+            tracer.ephemeron(key, value);
+        }
+    }
+
+    fn prune(&mut self, live: &Liveness<'_>) {
+        if !self.keep_stale {
+            self.entries
+                .retain(|&(key, value)| live.is_live(key) && live.is_live(value));
+        }
+    }
+
+    fn cost(&self) -> usize {
+        self.cost
+    }
+}
+
+type TestHeap = Heap<Node>;
+
+fn config(min: usize, growth: usize) -> Config {
+    Config {
+        min_bytes_per_cycle: min,
+        growth_percent: growth,
+    }
+}
+
+fn node(heap: &mut TestHeap, tag: usize) -> Handle {
+    heap.alloc(Node {
+        tag,
+        cost: 100,
+        ..Node::default()
+    })
+    .unwrap()
+}
+
+fn link(heap: &mut TestHeap, from: Handle, to: Handle) {
+    heap.get_mut(from).unwrap().edges.push(to);
+}
+
+fn full_collect(heap: &mut TestHeap) -> Collection {
+    let report = heap.collect();
+    heap.verify().unwrap();
+    assert_eq!(report.stale_edges, 0);
+    report
+}
+
+#[test]
+fn handles_are_generational_and_checked() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    assert_eq!(heap.get(a).unwrap().tag, 1);
+    assert!(heap.contains(a) && a.generation() >= 1);
+
+    let report = full_collect(&mut heap);
+    assert_eq!((report.freed_cells, report.live_cells), (1, 0));
+    assert_eq!(heap.get(a).unwrap_err(), HeapError::StaleHandle);
+    assert_eq!(heap.get_mut(a).unwrap_err(), HeapError::StaleHandle);
+    assert!(!heap.contains(a));
+
+    // The slot is reused with a new generation, and the old handle stays stale.
+    let b = node(&mut heap, 2);
+    assert_eq!(b.index(), a.index());
+    assert_eq!(b.generation(), a.generation() + 1);
+    assert_ne!(a, b);
+    assert!(heap.get(a).is_err());
+    assert_eq!(heap.get(b).unwrap().tag, 2);
+
+    // Handles from another heap are refused outright.
+    let mut other = TestHeap::new();
+    let foreign = node(&mut other, 9);
+    assert_eq!(heap.get(foreign).unwrap_err(), HeapError::WrongHeap);
+    assert_eq!(heap.add_root(foreign).unwrap_err(), HeapError::WrongHeap);
+    assert_eq!(heap.new_weak(foreign).unwrap_err(), HeapError::WrongHeap);
+    assert!(!heap.contains(foreign));
+}
+
+#[test]
+fn a_slot_at_its_last_generation_is_retired() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    heap.cells.entries[a.index() as usize].generation = u32::MAX;
+    let last = Handle(Key {
+        generation: u32::MAX,
+        ..a.0
+    });
+    assert!(heap.contains(last));
+    let report = full_collect(&mut heap);
+    assert_eq!(report.freed_cells, 1);
+    assert_eq!(heap.retired_slots(), 1);
+    // The retired slot is never handed out again, so `last` can never become valid.
+    for tag in 0..4 {
+        let fresh = node(&mut heap, tag);
+        assert_ne!(fresh.index(), last.index());
+    }
+    assert!(!heap.contains(last));
+    full_collect(&mut heap);
+    assert_eq!(heap.retired_slots(), 1);
+}
+
+#[test]
+fn unrooted_cycles_are_collected_and_rooted_ones_survive() {
+    let drops = Rc::new(StdCell::new(0));
+    let mut heap = TestHeap::new();
+    let mut ring = Vec::new();
+    for tag in 0..5 {
+        let h = heap
+            .alloc(Node {
+                tag,
+                cost: 100,
+                _drops: Some(DropCounter(Rc::clone(&drops))),
+                ..Node::default()
+            })
+            .unwrap();
+        ring.push(h);
+    }
+    for i in 0..ring.len() {
+        link(&mut heap, ring[i], ring[(i + 1) % ring.len()]);
+    }
+    link(&mut heap, ring[0], ring[0]); // plus a self edge
+
+    let root = heap.add_root(ring[2]).unwrap();
+    for _ in 0..3 {
+        let report = full_collect(&mut heap);
+        assert_eq!((report.freed_cells, report.live_cells), (0, 5));
+    }
+    assert_eq!(drops.get(), 0);
+
+    heap.remove_root(root).unwrap();
+    let report = full_collect(&mut heap);
+    assert_eq!((report.freed_cells, report.live_cells), (5, 0));
+    assert_eq!(drops.get(), 5, "each payload is dropped exactly once");
+    assert!(ring.iter().all(|&h| !heap.contains(h)));
+    full_collect(&mut heap);
+    assert_eq!(drops.get(), 5);
+}
+
+#[test]
+fn collection_is_iterative_not_recursive() {
+    let mut heap = TestHeap::new();
+    let head = node(&mut heap, 0);
+    let mut tail = head;
+    for tag in 1..200_000 {
+        let next = node(&mut heap, tag);
+        link(&mut heap, tail, next);
+        tail = next;
+    }
+    let root = heap.add_root(head).unwrap();
+    assert_eq!(full_collect(&mut heap).live_cells, 200_000);
+    heap.remove_root(root).unwrap();
+    assert_eq!(full_collect(&mut heap).freed_cells, 200_000);
+    assert!(heap.is_empty());
+}
+
+#[test]
+fn roots_are_explicit_counted_and_stale_ids_rejected() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    let first = heap.add_root(a).unwrap();
+    let second = heap.add_root(a).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(heap.root_count(), 2);
+    assert_eq!(heap.root_target(first).unwrap(), a);
+
+    heap.remove_root(first).unwrap();
+    assert_eq!(
+        full_collect(&mut heap).live_cells,
+        1,
+        "the second root still protects it"
+    );
+    assert_eq!(heap.remove_root(first).unwrap_err(), HeapError::StaleRoot);
+    assert_eq!(heap.root_target(first).unwrap_err(), HeapError::StaleRoot);
+
+    heap.remove_root(second).unwrap();
+    assert_eq!(heap.remove_root(second).unwrap_err(), HeapError::StaleRoot);
+    assert_eq!(full_collect(&mut heap).freed_cells, 1);
+
+    // A reused root slot has a new generation, so the old id stays dead.
+    let b = node(&mut heap, 2);
+    let third = heap.add_root(b).unwrap();
+    assert!(third.0.index == first.0.index || third.0.index == second.0.index);
+    assert_eq!(heap.remove_root(first).unwrap_err(), HeapError::StaleRoot);
+    assert_eq!(heap.remove_root(second).unwrap_err(), HeapError::StaleRoot);
+    assert_eq!(heap.add_root(a).unwrap_err(), HeapError::StaleHandle);
+
+    let mut other = TestHeap::new();
+    assert_eq!(other.remove_root(third).unwrap_err(), HeapError::WrongHeap);
+    assert_eq!(other.root_target(third).unwrap_err(), HeapError::WrongHeap);
+    heap.remove_root(third).unwrap();
+    assert_eq!(heap.root_count(), 0);
+}
+
+#[test]
+fn weak_handles_clear_and_do_not_keep_cells_alive() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    let b = node(&mut heap, 2);
+    link(&mut heap, a, b);
+    let weak_a = heap.new_weak(a).unwrap();
+    let weak_b = heap.new_weak(b).unwrap();
+    let root = heap.add_root(a).unwrap();
+
+    let report = full_collect(&mut heap);
+    assert_eq!(report.weaks_cleared, 0);
+    assert_eq!(heap.weak_get(weak_a).unwrap(), Some(a));
+    assert_eq!(heap.weak_get(weak_b).unwrap(), Some(b));
+
+    heap.remove_root(root).unwrap();
+    let report = full_collect(&mut heap);
+    assert_eq!((report.weaks_cleared, report.freed_cells), (2, 2));
+    assert_eq!(heap.weak_get(weak_a).unwrap(), None);
+    assert_eq!(heap.weak_get(weak_b).unwrap(), None);
+    assert_eq!(
+        heap.weak_count(),
+        2,
+        "a dead weak handle is still registered until released"
+    );
+
+    // The target's slot is reused; the dead weak handle must not see the new cell.
+    let c = node(&mut heap, 3);
+    assert!(c.index() == a.index() || c.index() == b.index());
+    assert_eq!(heap.weak_get(weak_a).unwrap(), None);
+    full_collect(&mut heap);
+    assert_eq!(heap.weak_get(weak_a).unwrap(), None);
+
+    heap.release_weak(weak_a).unwrap();
+    assert_eq!(heap.weak_get(weak_a).unwrap_err(), HeapError::StaleWeak);
+    assert_eq!(heap.release_weak(weak_a).unwrap_err(), HeapError::StaleWeak);
+    heap.release_weak(weak_b).unwrap();
+    assert_eq!(heap.weak_count(), 0);
+    assert_eq!(heap.new_weak(a).unwrap_err(), HeapError::StaleHandle);
+
+    let other = TestHeap::new();
+    assert_eq!(other.weak_get(weak_a).unwrap_err(), HeapError::WrongHeap);
+}
+
+#[test]
+fn a_weak_handle_is_cleared_only_after_marking_reaches_its_fixpoint() {
+    // `w` is reachable only through an ephemeron whose key is reachable through a long chain,
+    // so a weak pass that ran too early would clear it.
+    let mut heap = TestHeap::new();
+    let map = node(&mut heap, 0);
+    let value = node(&mut heap, 1);
+    let mut key = node(&mut heap, 2);
+    let first = key;
+    for tag in 3..50 {
+        let next = node(&mut heap, tag);
+        link(&mut heap, next, key); // chain runs from `next` down to `first`
+        key = next;
+    }
+    heap.get_mut(map).unwrap().entries.push((first, value));
+    let weak = heap.new_weak(value).unwrap();
+    let roots = [heap.add_root(map).unwrap(), heap.add_root(key).unwrap()];
+    let report = full_collect(&mut heap);
+    assert_eq!(report.weaks_cleared, 0);
+    assert_eq!(report.ephemeron_marks, 1);
+    assert_eq!(heap.weak_get(weak).unwrap(), Some(value));
+    heap.remove_root(roots[1]).unwrap();
+    assert_eq!(full_collect(&mut heap).weaks_cleared, 1);
+}
+
+#[test]
+fn ephemeron_chains_resolve_in_any_order() {
+    for n in [1_usize, 2, 50, 20_000] {
+        let mut heap = TestHeap::new();
+        let map = node(&mut heap, 0);
+        let keys: Vec<Handle> = (0..=n).map(|tag| node(&mut heap, tag + 1)).collect();
+        // Entry i keeps key i+1 alive when key i is. Insert in the order that is worst for a
+        // single forward pass.
+        for i in (0..n).rev() {
+            heap.get_mut(map)
+                .unwrap()
+                .entries
+                .push((keys[i], keys[i + 1]));
+        }
+        let weak_last = heap.new_weak(keys[n]).unwrap();
+        let map_root = heap.add_root(map).unwrap();
+        let head_root = heap.add_root(keys[0]).unwrap();
+
+        let report = full_collect(&mut heap);
+        assert_eq!(report.live_cells, n + 2);
+        assert_eq!(report.ephemeron_marks, n);
+        assert_eq!(heap.weak_get(weak_last).unwrap(), Some(keys[n]));
+        assert_eq!(heap.get(map).unwrap().entries.len(), n);
+
+        heap.remove_root(head_root).unwrap();
+        let report = full_collect(&mut heap);
+        assert_eq!((report.live_cells, report.freed_cells), (1, n + 1));
+        assert_eq!(heap.weak_get(weak_last).unwrap(), None);
+        assert!(
+            heap.get(map).unwrap().entries.is_empty(),
+            "prune removed every dead entry"
+        );
+        heap.remove_root(map_root).unwrap();
+        full_collect(&mut heap);
+        assert!(heap.is_empty());
+    }
+}
+
+#[test]
+fn an_ephemeron_does_not_keep_its_key_alive() {
+    let mut heap = TestHeap::new();
+    let map = node(&mut heap, 0);
+    let key = node(&mut heap, 1);
+    let value = node(&mut heap, 2);
+    link(&mut heap, value, key); // the value points back at the key
+    heap.get_mut(map).unwrap().entries.push((key, value));
+    let root = heap.add_root(map).unwrap();
+    let report = full_collect(&mut heap);
+    assert_eq!((report.live_cells, report.freed_cells), (1, 2));
+    assert!(heap.get(map).unwrap().entries.is_empty());
+    heap.remove_root(root).unwrap();
+    full_collect(&mut heap);
+}
+
+#[test]
+fn stale_edges_are_ignored_and_reported() {
+    let mut heap = TestHeap::new();
+    let map = node(&mut heap, 0);
+    let key = node(&mut heap, 1);
+    let value = node(&mut heap, 2);
+    heap.get_mut(map).unwrap().entries.push((key, value));
+    heap.get_mut(map).unwrap().keep_stale = true; // a payload that forgets to prune
+    let _root = heap.add_root(map).unwrap();
+    let first = heap.collect();
+    assert_eq!((first.freed_cells, first.stale_edges), (2, 0));
+    let second = heap.collect();
+    assert_eq!(second.stale_edges, 2);
+    assert_eq!(second.live_cells, 1);
+    heap.verify().unwrap();
+}
+
+#[test]
+fn budget_requests_a_collection_only_past_the_allowance() {
+    let mut heap = TestHeap::with_config(config(1000, 100));
+    assert_eq!(heap.allowance(), 1000);
+    for tag in 0..10 {
+        node(&mut heap, tag);
+    }
+    assert_eq!(heap.allocated_since_collect(), 1000);
+    assert!(!heap.should_collect());
+    assert!(heap.collect_if_needed().is_none());
+    node(&mut heap, 10);
+    assert!(heap.should_collect());
+    let report = heap.collect_if_needed().unwrap();
+    assert_eq!(report.freed_cells, 11);
+    assert_eq!(
+        (heap.allocated_since_collect(), heap.allowance()),
+        (0, 1000)
+    );
+    assert_eq!(heap.collections(), 1);
+
+    // Survivors raise the allowance in proportion to the growth setting.
+    let kept: Vec<Handle> = (0..30).map(|tag| node(&mut heap, tag)).collect();
+    for &h in &kept {
+        heap.add_root(h).unwrap();
+    }
+    heap.collect();
+    assert_eq!((heap.live_bytes(), heap.allowance()), (3000, 3000));
+    for tag in 0..30 {
+        node(&mut heap, tag);
+    }
+    assert!(!heap.should_collect());
+    node(&mut heap, 99);
+    assert!(heap.should_collect());
+
+    let mut half = TestHeap::with_config(config(10, 50));
+    let kept = node(&mut half, 0);
+    half.add_root(kept).unwrap();
+    half.collect();
+    assert_eq!(half.allowance(), 50);
+    half.verify().unwrap();
+}
+
+#[test]
+fn byte_accounting_saturates_instead_of_overflowing() {
+    let mut heap = TestHeap::with_config(config(0, 1000));
+    for _ in 0..2 {
+        heap.alloc(Node {
+            cost: usize::MAX,
+            ..Node::default()
+        })
+        .unwrap();
+    }
+    assert_eq!(heap.live_bytes(), usize::MAX);
+    heap.verify().unwrap();
+    heap.collect();
+    assert_eq!((heap.live_bytes(), heap.allowance()), (0, 0));
+    heap.verify().unwrap();
+}
+
+#[test]
+fn verify_detects_corruption() {
+    let mut heap = TestHeap::new();
+    let a = node(&mut heap, 1);
+    let root = heap.add_root(a).unwrap();
+    let weak = heap.new_weak(a).unwrap();
+    heap.verify().unwrap();
+
+    heap.live_bytes += 1;
+    assert!(heap.verify().is_err());
+    heap.live_bytes -= 1;
+
+    heap.marks[0] = 1;
+    assert!(heap.verify().is_err());
+    heap.marks[0] = 0;
+
+    heap.cells.remove(a.index(), a.generation()); // a root and a weak now name a dead cell
+    assert!(heap.verify().is_err());
+    heap.live_bytes = 0;
+    heap.roots.remove(root.0.index, root.0.generation);
+    assert!(
+        heap.verify().is_err(),
+        "the weak handle still points at the dead cell"
+    );
+    heap.weaks.remove(weak.0.index, weak.0.generation);
+    heap.verify().unwrap();
+}
+
+/// Scenario outcomes recorded from the native shell
+/// (`release/bin/jsc diff.js`, WeakRef + WeakMap + `fullGC()` in later tasks) for the
+/// same graphs. See `jsc_scenarios` below for the Rust twin of each scenario.
+const JSC_GOLDEN: &str = "cycle_unrooted held: a=cleared b=cleared\n\
+cycle_rooted held: a=alive b=alive\n\
+ephemeron_key_dead held: k=cleared v=cleared\n\
+ephemeron_key_live held: k=alive v=alive\n\
+ephemeron_chain held: k1=alive k2=alive k3=alive v3=alive\n\
+ephemeron_map_dead held: k=alive v=cleared\n\
+ephemeron_self_cycle held: k=cleared\n\
+cycle_unrooted released: a=cleared b=cleared\n\
+cycle_rooted released: a=cleared b=cleared\n\
+ephemeron_key_dead released: k=cleared v=cleared\n\
+ephemeron_key_live released: k=cleared v=cleared\n\
+ephemeron_chain released: k1=cleared k2=cleared k3=cleared v3=cleared\n\
+ephemeron_map_dead released: k=cleared v=cleared\n\
+ephemeron_self_cycle released: k=cleared";
+
+struct Scenario {
+    name: &'static str,
+    roots: Vec<RootId>,
+    weaks: Vec<(&'static str, WeakId)>,
+}
+
+fn describe(heap: &TestHeap, scenario: &Scenario, stage: &str) -> String {
+    let states: Vec<String> = scenario
+        .weaks
+        .iter()
+        .map(|&(name, weak)| {
+            let state = if heap.weak_get(weak).unwrap().is_some() {
+                "alive"
+            } else {
+                "cleared"
+            };
+            format!("{name}={state}")
+        })
+        .collect();
+    format!("{} {stage}: {}", scenario.name, states.join(" "))
+}
+
+fn jsc_scenarios(heap: &mut TestHeap) -> Vec<Scenario> {
+    let mut scenarios = Vec::new();
+    let mut tag = 0;
+    let mut fresh = |heap: &mut TestHeap| {
+        tag += 1;
+        node(heap, tag)
+    };
+    let mut add = |heap: &mut TestHeap, name, held: &[Handle], weak: &[(&'static str, Handle)]| {
+        let roots = held.iter().map(|&h| heap.add_root(h).unwrap()).collect();
+        let weaks = weak
+            .iter()
+            .map(|&(n, h)| (n, heap.new_weak(h).unwrap()))
+            .collect();
+        scenarios.push(Scenario { name, roots, weaks });
+    };
+    let entry = |heap: &mut TestHeap, map: Handle, k: Handle, v: Handle| {
+        heap.get_mut(map).unwrap().entries.push((k, v));
+    };
+
+    // const a = {}, b = {a}; a.b = b;
+    let (a, b) = (fresh(heap), fresh(heap));
+    link(heap, a, b);
+    link(heap, b, a);
+    add(heap, "cycle_unrooted", &[], &[("a", a), ("b", b)]);
+
+    let (a, b) = (fresh(heap), fresh(heap));
+    link(heap, a, b);
+    link(heap, b, a);
+    add(heap, "cycle_rooted", &[a], &[("a", a), ("b", b)]);
+
+    // wm.set(k, v) where v = {k}
+    let (map, k, v) = (fresh(heap), fresh(heap), fresh(heap));
+    link(heap, v, k);
+    entry(heap, map, k, v);
+    add(heap, "ephemeron_key_dead", &[map], &[("k", k), ("v", v)]);
+
+    let (map, k, v) = (fresh(heap), fresh(heap), fresh(heap));
+    link(heap, v, k);
+    entry(heap, map, k, v);
+    add(heap, "ephemeron_key_live", &[map, k], &[("k", k), ("v", v)]);
+
+    // wm.set(k3, v3); wm.set(k2, k3); wm.set(k1, k2); only k1 held.
+    let (map, k1, k2, k3, v3) = (
+        fresh(heap),
+        fresh(heap),
+        fresh(heap),
+        fresh(heap),
+        fresh(heap),
+    );
+    entry(heap, map, k3, v3);
+    entry(heap, map, k2, k3);
+    entry(heap, map, k1, k2);
+    add(
+        heap,
+        "ephemeron_chain",
+        &[map, k1],
+        &[("k1", k1), ("k2", k2), ("k3", k3), ("v3", v3)],
+    );
+
+    // The map itself is unreachable, so its entries keep nothing alive.
+    let (map, k, v) = (fresh(heap), fresh(heap), fresh(heap));
+    entry(heap, map, k, v);
+    add(heap, "ephemeron_map_dead", &[k], &[("k", k), ("v", v)]);
+
+    // wm.set(k, k)
+    let (map, k) = (fresh(heap), fresh(heap));
+    entry(heap, map, k, k);
+    add(heap, "ephemeron_self_cycle", &[map], &[("k", k)]);
+    scenarios
+}
+
+#[test]
+fn matches_native_shell_outcomes() {
+    let mut heap = TestHeap::new();
+    let mut scenarios = jsc_scenarios(&mut heap);
+    let mut lines = Vec::new();
+
+    for _ in 0..2 {
+        full_collect(&mut heap);
+    }
+    lines.extend(scenarios.iter().map(|s| describe(&heap, s, "held")));
+
+    for scenario in &mut scenarios {
+        for root in scenario.roots.drain(..) {
+            heap.remove_root(root).unwrap();
+        }
+    }
+    for _ in 0..2 {
+        full_collect(&mut heap);
+    }
+    lines.extend(scenarios.iter().map(|s| describe(&heap, s, "released")));
+    assert_eq!(lines.join("\n"), JSC_GOLDEN);
+    assert!(heap.is_empty());
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Naive oracle: closure over strong edges from the roots, re-run after every ephemeron whose
+/// key became reachable, until nothing changes.
+fn reference_reachable(
+    edges: &[Vec<usize>],
+    entries: &[Vec<(usize, usize)>],
+    roots: &[usize],
+) -> Vec<bool> {
+    let mut marked = vec![false; edges.len()];
+    let mut stack: Vec<usize> = roots.to_vec();
+    loop {
+        while let Some(n) = stack.pop() {
+            if !marked[n] {
+                marked[n] = true;
+                stack.extend(&edges[n]);
+            }
+        }
+        for map in 0..edges.len() {
+            if marked[map] {
+                for &(k, v) in &entries[map] {
+                    if marked[k] && !marked[v] {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        if stack.is_empty() {
+            return marked;
+        }
+    }
+}
+
+#[test]
+fn random_graphs_match_the_reference_oracle() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for trial in 0..400 {
+        let n = 2 + rng.below(40);
+        let mut heap = TestHeap::new();
+        let handles: Vec<Handle> = (0..n).map(|tag| node(&mut heap, tag)).collect();
+        let mut edges = vec![Vec::new(); n];
+        let mut entries = vec![Vec::new(); n];
+        for _ in 0..rng.below(2 * n) {
+            let (from, to) = (rng.below(n), rng.below(n));
+            edges[from].push(to);
+            link(&mut heap, handles[from], handles[to]);
+        }
+        for _ in 0..rng.below(2 * n) {
+            let (map, k, v) = (rng.below(n), rng.below(n), rng.below(n));
+            entries[map].push((k, v));
+            heap.get_mut(handles[map])
+                .unwrap()
+                .entries
+                .push((handles[k], handles[v]));
+        }
+        let mut roots: Vec<(usize, RootId)> = (0..rng.below(4))
+            .map(|_| {
+                let i = rng.below(n);
+                (i, heap.add_root(handles[i]).unwrap())
+            })
+            .collect();
+        let weaks: Vec<WeakId> = handles.iter().map(|&h| heap.new_weak(h).unwrap()).collect();
+
+        for round in 0..3 {
+            let root_nodes: Vec<usize> = roots.iter().map(|&(i, _)| i).collect();
+            let expected = reference_reachable(&edges, &entries, &root_nodes);
+            let report = full_collect(&mut heap);
+            for i in 0..n {
+                assert_eq!(
+                    heap.contains(handles[i]),
+                    expected[i],
+                    "trial {trial} round {round} node {i}"
+                );
+                assert_eq!(heap.weak_get(weaks[i]).unwrap().is_some(), expected[i]);
+            }
+            assert_eq!(report.live_cells, expected.iter().filter(|&&m| m).count());
+            assert_eq!(heap.len(), report.live_cells);
+            if let Some((_, root)) = roots.pop() {
+                heap.remove_root(root).unwrap();
+            }
+        }
+    }
+}
