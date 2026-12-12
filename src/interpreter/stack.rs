@@ -41,6 +41,9 @@ pub(crate) struct Block<B> {
     pub parameters: usize,
     pub handlers: Vec<Handler>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
+    /// Source span of each `in` expression, keyed by its instruction offset.
+    /// Exceptions from the operator quote the expression like JavaScriptCore.
+    pub in_spans: HashMap<usize, (usize, usize)>,
 }
 
 struct Activation<'a, B> {
@@ -169,6 +172,7 @@ pub(crate) fn execute_script<B: Copy>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
+    source: &[u16],
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::default();
@@ -184,7 +188,17 @@ pub(crate) fn execute_script<B: Copy>(
         let block = active.block;
         let pc = active.pc;
         let (mut frame, arguments) = active.frame();
-        let result = frame.resume(&block.code.bytes, pc, &mut budget, &realm, arguments);
+        let result = frame.resume(
+            &block.code.bytes,
+            pc,
+            &mut budget,
+            &realm,
+            arguments,
+            super::SourceText {
+                text: source,
+                in_spans: Some(&block.in_spans),
+            },
+        );
         if let Err(Error::Thrown { offset, value }) = result {
             if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
                 return Err(Error::Thrown { offset, value });

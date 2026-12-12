@@ -432,6 +432,50 @@ impl R {
         }
     }
 
+    /// `ToPropertyKey` for the `in` operator.
+    ///
+    /// Unlike [`Self::key`], arrays and regular expressions contribute their
+    /// intrinsic string forms. Objects whose conversion needs a user call are
+    /// reported as unsupported rather than silently using a default string.
+    pub(super) fn in_key(&self) -> Result<PropertyKey, Error> {
+        match self {
+            R::String(s) => Ok(PropertyKey::string(s.as_ref())),
+            R::Rope(_) => {
+                let units = self.try_string_units(HOST_STRING_LIMIT)?;
+                Ok(PropertyKey::string(units.into_owned()))
+            }
+            R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
+            R::Object(object) => {
+                if object.date_value().is_some()
+                    || object.has("toString".into())?
+                    || object.has("valueOf".into())?
+                {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "op_in_by_val",
+                    });
+                }
+                if let Some(text) = self.intrinsic_string()? {
+                    let units = text.try_string_units(HOST_STRING_LIMIT)?;
+                    return Ok(PropertyKey::string(units.into_owned()));
+                }
+                // An array left over after the intrinsic path has a custom
+                // `join`; calling it needs the general call machinery.
+                if self.is_array() {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "op_in_by_val",
+                    });
+                }
+                Ok(PropertyKey::from(self.to_string()))
+            }
+            R::RegExp { .. } => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_in_by_val",
+            }),
+        }
+    }
+
     pub(super) fn get(&self, property: &R) -> Result<R, Error> {
         let key = property.key()?;
         match self {

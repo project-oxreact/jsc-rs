@@ -202,6 +202,94 @@ fn binary(op: &str, a: Word, b: Word) -> Option<Word> {
     Some(Word::from_number_purified(value))
 }
 
+// JavaScriptCore's invalidParameterInSourceAppender quotes the source
+// expression and, when "in" is unambiguous, names the right-hand operand.
+// See runtime/ExceptionHelpers.cpp at the pinned revision.
+fn in_positions(text: &[u16]) -> (Option<usize>, Option<usize>) {
+    let mut first = None;
+    let mut last = None;
+    for (index, pair) in text.windows(2).enumerate() {
+        if pair == [u16::from(b'i'), u16::from(b'n')] {
+            first.get_or_insert(index);
+            last = Some(index);
+        }
+    }
+    (first, last)
+}
+
+fn error_description(value: &RuntimeValue) -> Result<Vec<u16>, Error> {
+    let mut out = Vec::new();
+    if value.is_string_like() {
+        out.push(u16::from(b'"'));
+        out.extend_from_slice(&value.try_string_units(HOST_STRING_LIMIT)?);
+        out.push(u16::from(b'"'));
+    } else {
+        out.extend(value.to_string().encode_utf16());
+    }
+    Ok(out)
+}
+
+// `deprecatedIsSpaceOrNewline`, as used by the pinned source appender.
+fn is_in_whitespace(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09..=0x0D
+            | 0x20
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+    )
+}
+
+fn trim_in_whitespace(mut text: &[u16]) -> &[u16] {
+    while text.first().is_some_and(|unit| is_in_whitespace(*unit)) {
+        text = &text[1..];
+    }
+    while text.last().is_some_and(|unit| is_in_whitespace(*unit)) {
+        text = &text[..text.len() - 1];
+    }
+    text
+}
+
+fn in_error_message(
+    value: &RuntimeValue,
+    source: &[u16],
+    span: Option<(usize, usize)>,
+) -> Result<Vec<u16>, Error> {
+    let Some(text) = span.and_then(|(start, end)| source.get(start..end)) else {
+        let mut message = error_description(value)?;
+        message.extend(" is not an Object.".encode_utf16());
+        return Ok(message);
+    };
+    let mut message = Vec::new();
+    match in_positions(text) {
+        (Some(first), Some(last)) if first == last => {
+            let right = trim_in_whitespace(&text[last + 2..]);
+            if right.is_empty() {
+                message.extend(error_description(value)?);
+            } else {
+                message.extend_from_slice(right);
+            }
+        }
+        _ => message.extend(error_description(value)?),
+    }
+    message.extend(" is not an Object. (evaluating '".encode_utf16());
+    message.extend_from_slice(text);
+    message.extend("')".encode_utf16());
+    Ok(message)
+}
+
+/// Source text and `in` expression spans for exception messages.
+#[derive(Clone, Copy)]
+struct SourceText<'a> {
+    text: &'a [u16],
+    in_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
+}
+
 impl Frame<'_> {
     /// Execute a single scalar function. Validate all branch destinations
     /// before mutating the frame. An execution error can leave partial writes.
@@ -213,6 +301,10 @@ impl Frame<'_> {
             &mut budget,
             &Rc::default(),
             &mut object::CallArguments::default(),
+            SourceText {
+                text: &[],
+                in_spans: None,
+            },
         )? {
             Exit::Return(value) => value.try_into(),
             Exit::Scope { offset, store, .. } => Err(Error::Unsupported {
@@ -280,6 +372,7 @@ where
         budget: &mut usize,
         realm: &Rc<object::Realm>,
         arguments: &mut object::CallArguments,
+        source: SourceText<'_>,
     ) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
@@ -505,6 +598,32 @@ where
                     self.write(reg(0)?, realm.create(Some(n as u32))?)?;
                 }
                 "get_by_val" | "put_by_val_direct" | "put_by_val" | "del_by_val" | "in_by_val" => {
+                    if op == "in_by_val" {
+                        let base = read(1)?;
+                        let RuntimeValue::Object(object) = &base else {
+                            let span = source
+                                .in_spans
+                                .and_then(|spans| spans.get(&inst.offset()))
+                                .copied();
+                            let message = in_error_message(&base, source.text, span)?;
+                            let value = realm
+                                .exception("TypeError", RuntimeValue::String(message.into()))?;
+                            return Err(Error::Thrown {
+                                offset: inst.offset(),
+                                value,
+                            });
+                        };
+                        let key = read(2)?.in_key().map_err(|error| match error {
+                            Error::Unsupported { .. } => Error::Unsupported {
+                                offset: inst.offset(),
+                                opcode: "op_in_by_val",
+                            },
+                            error => error,
+                        })?;
+                        let result = object.has(key)?;
+                        self.write(reg(0)?, Word::from_bool(result).into())?;
+                        continue;
+                    }
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
                         match op {
@@ -525,17 +644,12 @@ where
                             _ => {
                                 let base = read(1)?;
                                 let key = read(2)?.key()?;
-                                let result = if op == "in_by_val" {
-                                    base.object()?.has(key)?
-                                } else {
-                                    let removed = base.delete_key(key)?;
-                                    if !removed && strict() {
-                                        realm.refuse("TypeError", "Unable to delete property.");
-                                        return Err(Error::Property);
-                                    }
-                                    removed
-                                };
-                                Ok(Some(Word::from_bool(result).into()))
+                                let removed = base.delete_key(key)?;
+                                if !removed && strict() {
+                                    realm.refuse("TypeError", "Unable to delete property.");
+                                    return Err(Error::Property);
+                                }
+                                Ok(Some(Word::from_bool(removed).into()))
                             }
                         }
                     })();

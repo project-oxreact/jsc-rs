@@ -167,6 +167,7 @@ impl Script {
             &self.main,
             &self.functions,
             budget,
+            &self.source,
             |builtin, args, runtime| {
                 builtin.call(args, &mut print, runtime, &self.source, &mut zone)
             },
@@ -194,6 +195,8 @@ struct Compiler<'a> {
     loops: Vec<(Label, Label)>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
+    // Source spans for `in`, which quotes the failed expression.
+    in_spans: HashMap<usize, (usize, usize)>,
 }
 
 fn number_constant(name: &str) -> Option<f64> {
@@ -272,6 +275,7 @@ impl<'a> Compiler<'a> {
             loops: vec![],
             handlers: vec![],
             completion: -1,
+            in_spans: HashMap::new(),
         }
     }
 
@@ -286,6 +290,7 @@ impl<'a> Compiler<'a> {
             parameters,
             calls: self.calls,
             handlers: self.handlers,
+            in_spans: self.in_spans,
         })
     }
 
@@ -717,6 +722,10 @@ impl<'a> Compiler<'a> {
                 let left = self.expr(p, *left, next)?;
                 if *op == BinaryOp::In {
                     let base = self.expr(p, *right, next)?;
+                    self.in_spans.insert(
+                        self.out.position(),
+                        (e.span.start.offset, e.span.end.offset),
+                    );
                     let dst = self.local()?;
                     self.emit(
                         "op_in_by_val",
