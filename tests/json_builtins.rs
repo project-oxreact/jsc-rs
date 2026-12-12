@@ -439,7 +439,7 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
     // Symbol, boxed primitives and BigInt.
     (
         "json-stringify-space-fast-path.js",
-        Some("Unsupported call target"),
+        Some("Unsupported constructor"),
     ),
     // Arrow functions as replacers and `toJSON`.
     (
