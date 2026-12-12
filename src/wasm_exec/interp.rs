@@ -10,7 +10,21 @@
 use std::ops::Range;
 
 use super::compile::{Branch, Func, Op};
-use super::{Trap, numeric};
+use super::host::{Caller, HostError, Linked};
+use super::{Trap, Value, numeric};
+
+/// Why execution stopped before the function returned.
+#[derive(Debug)]
+pub(super) enum Stop {
+    Trap(Trap),
+    Host(HostError),
+}
+
+impl From<Trap> for Stop {
+    fn from(trap: Trap) -> Stop {
+        Stop::Trap(trap)
+    }
+}
 
 /// The size of a WebAssembly page.
 pub(super) const PAGE_SIZE: usize = 65536;
@@ -114,6 +128,50 @@ impl State {
             self.stack.copy_within(from..len, to);
             self.stack.truncate(to + keep);
         }
+        Ok(())
+    }
+
+    /// Calls the host function behind import `import` with the arguments on
+    /// top of the stack, and pushes its results.
+    fn call_host(&mut self, linked: &mut Linked, import: usize) -> Result<(), Stop> {
+        let slot = *linked.slots.get(import).ok_or(Trap::Inconsistent)?;
+        let host = linked.hosts.get_mut(slot).ok_or(Trap::Inconsistent)?;
+        self.tick()?;
+        let base = self
+            .stack
+            .len()
+            .checked_sub(host.params.len())
+            .ok_or(Trap::Inconsistent)?;
+        let mut args = Vec::with_capacity(host.params.len());
+        for (&bits, &ty) in self
+            .stack
+            .get(base..)
+            .ok_or(Trap::Inconsistent)?
+            .iter()
+            .zip(&host.params)
+        {
+            args.push(Value::from_bits(ty, bits).ok_or(Trap::Inconsistent)?);
+        }
+        self.stack.truncate(base);
+        let results = {
+            let mut caller = Caller {
+                memory: self.memory.as_mut_slice(),
+            };
+            (host.call)(&mut caller, &args).map_err(Stop::Host)?
+        };
+        let matches = results.len() == host.results.len()
+            && results
+                .iter()
+                .zip(&host.results)
+                .all(|(value, &ty)| value.ty() == ty);
+        if !matches {
+            return Err(Stop::Host(HostError::bad_results(format!(
+                "the host function returned {} values where {} of the declared types were expected",
+                results.len(),
+                host.results.len()
+            ))));
+        }
+        self.stack.extend(results.iter().map(|value| value.bits()));
         Ok(())
     }
 
@@ -261,16 +319,24 @@ impl State {
     }
 }
 
-/// Runs `funcs[function]` on `args` and returns its results.
+/// Runs function `function` of the function index space (the imported
+/// functions first, then `funcs`) on `args` and returns its results.
 pub(super) fn run(
     funcs: &[Func],
+    linked: &mut Linked,
     state: &mut State,
     function: usize,
     args: &[u64],
-) -> Result<Vec<u64>, Trap> {
+) -> Result<Vec<u64>, Stop> {
+    let imported = linked.slots.len();
     state.stack.clear();
     state.frames.clear();
     state.stack.extend_from_slice(args);
+    if function < imported {
+        state.call_host(linked, function)?;
+        return Ok(std::mem::take(&mut state.stack));
+    }
+    let function = function - imported;
     let mut func_index = function;
     let mut func = funcs.get(function).ok_or(Trap::Inconsistent)?;
     let (mut base, mut sp0) = state.enter(func)?;
@@ -282,7 +348,7 @@ pub(super) fn run(
             let callee: usize = $callee;
             let next = funcs.get(callee).ok_or(Trap::Inconsistent)?;
             if state.frames.len() + 1 >= state.max_depth {
-                return Err(Trap::StackOverflow);
+                return Err(Trap::StackOverflow.into());
             }
             state.frames.push(Frame {
                 func: func_index,
@@ -313,7 +379,7 @@ pub(super) fn run(
         let op = *func.code.get(pc).ok_or(Trap::Inconsistent)?;
         pc += 1;
         match op {
-            Op::Unreachable => return Err(Trap::Unreachable),
+            Op::Unreachable => return Err(Trap::Unreachable.into()),
             Op::Jump(target) => pc = target as usize,
             Op::IfFalse(target) => {
                 if state.pop()? as u32 == 0 {
@@ -337,7 +403,7 @@ pub(super) fn run(
                 let len = state.stack.len();
                 let from = len.checked_sub(results).ok_or(Trap::Inconsistent)?;
                 if from < base {
-                    return Err(Trap::Inconsistent);
+                    return Err(Trap::Inconsistent.into());
                 }
                 state.stack.copy_within(from..len, base);
                 state.stack.truncate(base + results);
@@ -353,6 +419,7 @@ pub(super) fn run(
                 }
             }
             Op::Call(callee) => call!(callee as usize),
+            Op::CallHost(import) => state.call_host(linked, import as usize)?,
             Op::CallIndirect { ty, table } => {
                 let index = state.pop()? as u32;
                 let entry = state
@@ -362,10 +429,17 @@ pub(super) fn run(
                     .copied()
                     .ok_or(Trap::OutOfBoundsCallIndirect)?;
                 let callee = entry.ok_or(Trap::BadSignature)? as usize;
-                if funcs.get(callee).map(|f| f.type_id) != Some(ty) {
-                    return Err(Trap::BadSignature);
+                if callee < imported {
+                    if linked.type_ids.get(callee) != Some(&ty) {
+                        return Err(Trap::BadSignature.into());
+                    }
+                    state.call_host(linked, callee)?;
+                } else {
+                    if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
+                        return Err(Trap::BadSignature.into());
+                    }
+                    call!(callee - imported);
                 }
-                call!(callee);
             }
             Op::Drop => {
                 state.pop()?;

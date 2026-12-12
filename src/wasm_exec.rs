@@ -98,13 +98,61 @@
 //!
 //! # What is refused
 //!
-//! The module must be import-free. Reference types as parameters, results,
+//! [`Instance::new`] takes only import-free modules; a module with imports is
+//! refused unless it is instantiated with [`Instance::with_imports`], which
+//! links function imports only (see Host functions below). An imported
+//! table, memory or global is refused either way. Reference types as
+//! parameters, results,
 //! locals or globals, `externref` tables, `table.get`, `table.set`,
 //! `ref.null`, `ref.is_null`, `ref.func` and the table instructions other
 //! than `call_indirect`, and everything [`crate::wasm_validate`] does not
 //! model (SIMD, atomics, exceptions, tail calls, GC), fail
 //! [`Instance::new`] with [`InstantiateError::Unsupported`] before anything
 //! runs; no function is ever executed partially.
+//!
+//! # Host functions
+//!
+//! [`Instance::with_imports`] links the module's function imports against an
+//! [`Imports`] of [`HostFunction`]s: Rust closures with a declared signature
+//! that may keep state of their own, read and write the instance's memory
+//! through [`Caller`], and fail with a [`HostError`]. A host function is
+//! reachable by direct call, through `call_indirect`, as an export and as the
+//! start function. Its arguments and results are typed and checked exactly;
+//! it cannot re-enter the instance. A host failure ends the call as
+//! [`CallError::Host`] (or [`InstantiateError::Host`] from the start
+//! function) and leaves the instance usable, with everything done before it
+//! kept. A host call costs one unit of fuel.
+//!
+//! ```
+//! use jsc_rs::wasm_exec::{HostFunction, Imports, Instance, Value};
+//! use jsc_rs::wasm_module::ValueType;
+//!
+//! // (module (import "env" "twice" (func (param i32) (result i32)))
+//! //   (func (export "run") (param i32) (result i32)
+//! //     local.get 0 call 0 i32.const 1 i32.add))
+//! let module = [
+//!     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x01, 0x7f, 0x01,
+//!     0x7f, 0x02, 0x0d, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x05, 0x74, 0x77, 0x69, 0x63, 0x65, 0x00,
+//!     0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a,
+//!     0x0b, 0x01, 0x09, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x01, 0x6a, 0x0b,
+//! ];
+//! let mut imports = Imports::new();
+//! imports.function(
+//!     "env",
+//!     "twice",
+//!     HostFunction::new(&[ValueType::I32], &[ValueType::I32], |_, args| match args {
+//!         [Value::I32(v)] => Ok(vec![Value::I32(v * 2)]),
+//!         _ => unreachable!("the arguments have the declared types"),
+//!     }),
+//! );
+//! let mut instance = Instance::with_imports(&module, imports).unwrap();
+//! assert_eq!(instance.call("run", &[Value::I32(20)]).unwrap(), [Value::I32(41)]);
+//! ```
+//!
+//! Link failures use the engine's messages where it has them: a module the
+//! imports lack is `import env:f must be an object` and a function they lack
+//! is `import function env:f must be callable`. The signature check is this
+//! crate's own, because JavaScript functions have no signature.
 //!
 //! # Bounds
 //!
@@ -122,18 +170,28 @@
 //! engine would keep growing, and a module whose memory starts larger than
 //! the limit is refused. A call stack deeper than [`Limits::max_call_depth`]
 //! traps with [`Trap::StackOverflow`]; the engine's depth depends on the
-//! machine stack. Floating point results that are NaN carry whatever payload
-//! the host produces.
+//! machine stack, and with host calls in the frames the number of host calls
+//! made before the overflow differs too. Floating point results that are NaN
+//! carry whatever payload the host produces.
+//!
+//! A host function returns exactly its declared result types. The engine
+//! coerces what a JavaScript function returns (`undefined` to `0`, a string
+//! to a number) and throws a `TypeError` for a `BigInt` where a number is
+//! wanted; this crate reports [`HostErrorKind::BadResults`] instead. A host
+//! failure carries a message, not a JavaScript value, and a host function
+//! cannot call back into the instance.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use crate::wasm_module::{
-    self, ConstExpr, DataMode, ElementMode, ExternalKind, FuncType, GlobalType, RefType, ValueType,
+    self, ConstExpr, DataMode, ElementMode, ExternalKind, FuncType, GlobalType, ImportDesc,
+    RefType, ValueType,
 };
 use crate::wasm_validate::{self, ValidateError};
 
 mod compile;
+mod host;
 mod interp;
 mod numeric;
 
@@ -142,11 +200,18 @@ mod builder;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]
+mod host_differential;
+#[cfg(test)]
+mod host_tests;
+#[cfg(test)]
 mod programs;
 #[cfg(test)]
 mod tests;
 
-use interp::{MAX_PAGES, PAGE_SIZE, State};
+pub use host::{Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind};
+
+use host::{Linked, Linker};
+use interp::{MAX_PAGES, PAGE_SIZE, State, Stop};
 
 /// Caps on what an instance may consume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +366,10 @@ pub enum InstantiateError {
     Segment(String),
     /// The start function trapped.
     Start(Trap),
+    /// An import could not be linked.
+    Link(LinkError),
+    /// The start function called a host function that failed.
+    Host(HostError),
     /// The translator's own invariants failed; see [`Trap::Inconsistent`].
     Inconsistent(String),
 }
@@ -313,6 +382,8 @@ impl fmt::Display for InstantiateError {
             InstantiateError::Limit(what) => write!(f, "over a limit: {what}"),
             InstantiateError::Segment(message) => f.write_str(message),
             InstantiateError::Start(trap) => write!(f, "start function trapped: {trap}"),
+            InstantiateError::Link(error) => write!(f, "{error}"),
+            InstantiateError::Host(error) => write!(f, "host function failed: {error}"),
             InstantiateError::Inconsistent(what) => write!(f, "internal inconsistency: {what}"),
         }
     }
@@ -346,6 +417,9 @@ pub enum CallError {
     /// The function trapped. The instance stays usable; what the function
     /// wrote to memory and globals before trapping stays written.
     Trap(Trap),
+    /// A host function failed, and with it the call. The instance stays
+    /// usable, and everything done before the failure stays done.
+    Host(HostError),
 }
 
 impl fmt::Display for CallError {
@@ -365,6 +439,7 @@ impl fmt::Display for CallError {
                 "argument {index} should be {expected:?} but is {found:?}"
             ),
             CallError::Trap(trap) => write!(f, "{trap}"),
+            CallError::Host(error) => write!(f, "{error}"),
         }
     }
 }
@@ -380,6 +455,7 @@ struct ExportEntry {
 /// An instantiated module.
 pub struct Instance {
     funcs: Vec<compile::Func>,
+    linked: Linked,
     state: State,
     types: Vec<FuncType>,
     function_types: Vec<u32>,
@@ -414,15 +490,94 @@ fn evaluate(expr: ConstExpr, globals: &[u64]) -> Result<u64, InstantiateError> {
     }
 }
 
+/// Links every function import of `module` against `imports`.
+fn link_imports(
+    module: &wasm_module::Module<'_>,
+    imports: Imports,
+    canonical: &[u32],
+    numeric_only: &[bool],
+) -> Result<Linked, InstantiateError> {
+    let mut linker = Linker::new(imports);
+    let mut slots = Vec::new();
+    let mut type_ids = Vec::new();
+    for (position, import) in module.imports.iter().enumerate() {
+        let type_index = match import.desc {
+            ImportDesc::Func(type_index) => type_index as usize,
+            ImportDesc::Table(_) => return Err(unsupported("table imports")),
+            ImportDesc::Memory(_) => return Err(unsupported("memory imports")),
+            ImportDesc::Global(_) => return Err(unsupported("global imports")),
+        };
+        let ty = module
+            .types
+            .get(type_index)
+            .ok_or_else(|| inconsistent("import type"))?;
+        if !numeric_only.get(type_index).copied().unwrap_or(false) {
+            return Err(unsupported("imported functions with reference types"));
+        }
+        let slot = linker
+            .link(
+                position,
+                import.module,
+                import.name,
+                (&ty.params, &ty.results),
+            )
+            .map_err(InstantiateError::Link)?;
+        slots.push(slot);
+        type_ids.push(
+            canonical
+                .get(type_index)
+                .copied()
+                .ok_or_else(|| inconsistent("import type id"))?,
+        );
+    }
+    Ok(Linked {
+        hosts: linker.hosts,
+        slots,
+        type_ids,
+    })
+}
+
 impl Instance {
-    /// Instantiates `bytes` with the default [`Limits`].
+    /// Instantiates an import-free `bytes` with the default [`Limits`]. A
+    /// module that imports anything is refused as unsupported; use
+    /// [`with_imports`](Instance::with_imports) to link it.
     pub fn new(bytes: &[u8]) -> Result<Instance, InstantiateError> {
         Instance::with_limits(bytes, Limits::default())
     }
 
-    /// Instantiates `bytes`: parses, validates, translates, initialises and
-    /// runs the start function.
+    /// Instantiates an import-free `bytes`: parses, validates, translates,
+    /// initialises and runs the start function.
     pub fn with_limits(bytes: &[u8], limits: Limits) -> Result<Instance, InstantiateError> {
+        Instance::build(bytes, None, limits)
+    }
+
+    /// Instantiates `bytes`, linking its function imports against `imports`,
+    /// with the default [`Limits`].
+    pub fn with_imports(bytes: &[u8], imports: Imports) -> Result<Instance, InstantiateError> {
+        Instance::with_imports_and_limits(bytes, imports, Limits::default())
+    }
+
+    /// Instantiates `bytes`, linking its function imports against `imports`.
+    ///
+    /// The imports are linked in the module's order, before anything else, so
+    /// the first one that cannot be linked is the one reported. Only function
+    /// imports are supported; a module that imports a table, a memory or a
+    /// global is refused as unsupported, and so is an imported function whose
+    /// type mentions a reference type. Entries of `imports` that the module
+    /// does not import are ignored.
+    pub fn with_imports_and_limits(
+        bytes: &[u8],
+        imports: Imports,
+        limits: Limits,
+    ) -> Result<Instance, InstantiateError> {
+        Instance::build(bytes, Some(imports), limits)
+    }
+
+    fn build(
+        bytes: &[u8],
+        imports: Option<Imports>,
+        limits: Limits,
+    ) -> Result<Instance, InstantiateError> {
         let module = wasm_module::parse(bytes).map_err(|error| match error.kind {
             wasm_module::ErrorKind::Unsupported => unsupported(&error.to_string()),
             wasm_module::ErrorKind::Malformed => {
@@ -434,7 +589,7 @@ impl Instance {
             _ => InstantiateError::Invalid(ValidateError::Function(error)),
         })?;
 
-        if !module.imports.is_empty() {
+        if imports.is_none() && !module.imports.is_empty() {
             return Err(unsupported("imports: the module must be import-free"));
         }
         if module.memories.len() > 1 {
@@ -461,6 +616,11 @@ impl Instance {
                     .all(|&value| compile::is_numeric(value))
             })
             .collect();
+
+        let linked = match imports {
+            Some(imports) => link_imports(&module, imports, &canonical, &numeric_only)?,
+            None => Linked::none(),
+        };
 
         let env = compile::Env {
             module: &module,
@@ -555,7 +715,7 @@ impl Instance {
             for (slot, item) in target.iter_mut().zip(&segment.items) {
                 *slot = match *item {
                     ConstExpr::RefFunc(function) => {
-                        if function as usize >= funcs.len() {
+                        if function as usize >= linked.slots.len() + funcs.len() {
                             return Err(inconsistent("element segment function"));
                         }
                         Some(function)
@@ -609,6 +769,7 @@ impl Instance {
 
         let mut instance = Instance {
             funcs,
+            linked,
             state,
             types: module.types.clone(),
             function_types: module.function_types.clone(),
@@ -620,16 +781,18 @@ impl Instance {
         if let Some(start) = module.start {
             instance
                 .invoke(start as usize, &[])
-                .map_err(InstantiateError::Start)?;
+                .map_err(|stop| match stop {
+                    Stop::Trap(trap) => InstantiateError::Start(trap),
+                    Stop::Host(error) => InstantiateError::Host(error),
+                })?;
         }
         Ok(instance)
     }
 
-    /// Runs function `index` (in the function index space; with no imports
-    /// that is also the index among the translated functions).
-    fn invoke(&mut self, index: usize, args: &[u64]) -> Result<Vec<u64>, Trap> {
+    /// Runs function `index` of the function index space, imports first.
+    fn invoke(&mut self, index: usize, args: &[u64]) -> Result<Vec<u64>, Stop> {
         self.state.fuel = self.fuel;
-        interp::run(&self.funcs, &mut self.state, index, args)
+        interp::run(&self.funcs, &mut self.linked, &mut self.state, index, args)
     }
 
     fn entry(&self, name: &str) -> Option<&ExportEntry> {
@@ -689,7 +852,10 @@ impl Instance {
         }
         let result_types = ty.results.clone();
         let slots: Vec<u64> = args.iter().map(|arg| arg.bits()).collect();
-        let results = self.invoke(index, &slots).map_err(CallError::Trap)?;
+        let results = self.invoke(index, &slots).map_err(|stop| match stop {
+            Stop::Trap(trap) => CallError::Trap(trap),
+            Stop::Host(error) => CallError::Host(error),
+        })?;
         if results.len() != result_types.len() {
             return Err(CallError::Trap(Trap::Inconsistent));
         }

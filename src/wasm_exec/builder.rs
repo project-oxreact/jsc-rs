@@ -273,6 +273,7 @@ pub(super) struct Module {
     elements: Vec<Vec<u8>>,
     data: Vec<Vec<u8>>,
     imports: Vec<Vec<u8>>,
+    imported_funcs: u32,
     pub data_count: Option<u32>,
 }
 
@@ -281,9 +282,10 @@ impl Module {
         Module::default()
     }
 
-    /// The index the next [`func`](Module::func) will get.
+    /// The index the next [`func`](Module::func) will get. Imports come
+    /// first in the function index space, so add them before the functions.
     pub fn next_index(&self) -> u32 {
-        self.funcs.len() as u32
+        self.imported_funcs + self.funcs.len() as u32
     }
 
     /// Adds a function type and returns its index.
@@ -312,7 +314,7 @@ impl Module {
         body.push(0x0b);
         self.funcs.push(ty);
         self.bodies.push(body);
-        (self.funcs.len() - 1) as u32
+        self.imported_funcs + self.funcs.len() as u32 - 1
     }
 
     /// Adds a function with a freshly interned type and exports it as `name`.
@@ -405,14 +407,29 @@ impl Module {
         self.data.push(bytes);
     }
 
-    /// An import of a function of type `ty`.
-    pub fn import_func(&mut self, module: &str, name: &str, ty: u32) {
+    /// An import of a function of type `ty`; it takes the next index in the
+    /// function index space, so import before defining functions. Returns that
+    /// index.
+    pub fn import_func(&mut self, module: &str, name: &str, ty: u32) -> u32 {
         let mut bytes = uleb(module.len() as u64);
         bytes.extend_from_slice(module.as_bytes());
         bytes.extend(uleb(name.len() as u64));
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(0);
         bytes.extend(uleb(u64::from(ty)));
+        self.imports.push(bytes);
+        self.imported_funcs += 1;
+        self.imported_funcs - 1
+    }
+
+    /// An import of a memory of the given limits (for the refusal tests).
+    pub fn import_memory(&mut self, module: &str, name: &str, min: u32) {
+        let mut bytes = uleb(module.len() as u64);
+        bytes.extend_from_slice(module.as_bytes());
+        bytes.extend(uleb(name.len() as u64));
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(2);
+        bytes.extend(limits(min, None));
         self.imports.push(bytes);
     }
 

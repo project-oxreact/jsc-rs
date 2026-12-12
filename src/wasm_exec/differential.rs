@@ -34,16 +34,16 @@ use super::builder::{Code, F32, F64, I32, I64, Module, VOID};
 use super::programs;
 use super::*;
 
-const TIME_LIMIT: Duration = Duration::from_secs(120);
+pub(super) const TIME_LIMIT: Duration = Duration::from_secs(120);
 
 /// A module and the calls to make on it.
-struct Case {
-    name: String,
-    bytes: Vec<u8>,
-    calls: Vec<(String, Vec<Value>)>,
+pub(super) struct Case {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub calls: Vec<(String, Vec<Value>)>,
 }
 
-fn shell() -> PathBuf {
+pub(super) fn shell() -> PathBuf {
     let Some(path) = std::env::var_os("NATIVE_JSC") else {
         panic!("NATIVE_JSC must name a native jsc executable to run the differential tests");
     };
@@ -56,7 +56,7 @@ fn shell() -> PathBuf {
     path
 }
 
-const SCRIPT: &str = r#"
+pub(super) const SCRIPT: &str = r#"
 var data = read(arguments[0], "binary");
 var view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 var position = 0;
@@ -140,9 +140,9 @@ async function main() {
 main().catch(function (e) { print("FATAL " + e); });
 "#;
 
-static RUN: AtomicU32 = AtomicU32::new(0);
+pub(super) static RUN: AtomicU32 = AtomicU32::new(0);
 
-fn run_shell(shell: &Path, script: &Path, input: &Path) -> String {
+pub(super) fn run_shell(shell: &Path, script: &Path, input: &Path) -> String {
     let mut command = Command::new(shell);
     command
         .arg(script)
@@ -198,6 +198,14 @@ fn run_shell(shell: &Path, script: &Path, input: &Path) -> String {
 fn encode(cases: &[Case]) -> Vec<u8> {
     let mut input = (cases.len() as u32).to_le_bytes().to_vec();
     for case in cases {
+        encode_case(&mut input, case);
+    }
+    input
+}
+
+/// Appends one case: its module bytes and then its calls.
+pub(super) fn encode_case(input: &mut Vec<u8>, case: &Case) {
+    {
         input.extend((case.bytes.len() as u32).to_le_bytes());
         input.extend(&case.bytes);
         input.extend((case.calls.len() as u32).to_le_bytes());
@@ -217,7 +225,6 @@ fn encode(cases: &[Case]) -> Vec<u8> {
             }
         }
     }
-    input
 }
 
 /// What the native engine observed for each case, one line per case.
@@ -245,7 +252,7 @@ fn native_observations(cases: &[Case]) -> Vec<String> {
     lines
 }
 
-fn describe(value: Value) -> String {
+pub(super) fn describe(value: Value) -> String {
     let number = |x: f64| {
         if x.is_nan() {
             "nan".to_string()
@@ -261,7 +268,7 @@ fn describe(value: Value) -> String {
     }
 }
 
-fn describe_results(values: &[Value]) -> String {
+pub(super) fn describe_results(values: &[Value]) -> String {
     match values {
         [] => "u".to_string(),
         [one] => describe(*one),
@@ -275,7 +282,7 @@ fn describe_results(values: &[Value]) -> String {
     }
 }
 
-fn trap_text(trap: Trap) -> String {
+pub(super) fn trap_text(trap: Trap) -> String {
     let class = if trap.is_range_error() {
         "RangeError"
     } else {
@@ -623,17 +630,17 @@ fn numeric_operators_match_the_native_engine() {
 
 // ----- random expressions -----
 
-struct Random(u64);
+pub(super) struct Random(pub u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub fn below(&mut self, bound: usize) -> usize {
         (self.next() % bound as u64) as usize
     }
 }

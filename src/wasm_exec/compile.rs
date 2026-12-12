@@ -50,7 +50,10 @@ pub(super) enum Op {
     },
     /// The end of the function: moves its results to the frame base.
     Return,
+    /// A function of the module, by index among the module's own functions.
     Call(u32),
+    /// An imported function, by import index.
+    CallHost(u32),
     /// `ty` is the canonical id of the expected type.
     CallIndirect {
         ty: u32,
@@ -463,7 +466,12 @@ impl Compiler<'_> {
                 let function = self.var_u32()?;
                 if self.live {
                     let (params, results) = self.function_arity(function)?;
-                    self.emit(Op::Call(function), params, results)?;
+                    let imported = self.env.module.imported_function_count;
+                    let op = match (function as usize).checked_sub(imported) {
+                        Some(own) => Op::Call(own as u32),
+                        None => Op::CallHost(function),
+                    };
+                    self.emit(op, params, results)?;
                 }
             }
             0x11 => {
