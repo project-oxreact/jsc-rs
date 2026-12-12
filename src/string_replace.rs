@@ -429,7 +429,7 @@ pub fn replace(
     replace_with_limit(input, search, replacement, MAX_STRING_LENGTH)
 }
 
-fn replace_with_limit(
+pub(crate) fn replace_with_limit(
     input: &[u16],
     search: &[u16],
     replacement: &[u16],
@@ -513,7 +513,7 @@ pub fn replace_all(
     replace_all_with_limit(input, search, replacement, MAX_STRING_LENGTH)
 }
 
-fn replace_all_with_limit(
+pub(crate) fn replace_all_with_limit(
     input: &[u16],
     search: &[u16],
     replacement: &[u16],

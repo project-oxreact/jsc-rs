@@ -16,7 +16,10 @@
 //! retain the scalar interface. Concatenation supports flat strings of up
 //! to 2^24 UTF-16 code units.
 
+mod builtins;
 mod properties;
+use builtins::{Builtin, Host};
+
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
     Value::{self, Register, Unsigned},
@@ -115,72 +118,7 @@ impl Script {
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         interpreter::execute_script(&self.main, &self.functions, budget, |builtin, args| {
-            Ok(match builtin {
-                Builtin::Print => {
-                    print(args)?;
-                    Word::UNDEFINED.into()
-                }
-                Builtin::String => args
-                    .first()
-                    .map_or_else(|| RuntimeValue::text(""), RuntimeValue::to_js_string),
-                Builtin::Number => {
-                    Word::from_number_purified(args.first().map_or(0.0, RuntimeValue::to_number))
-                        .into()
-                }
-                Builtin::Boolean => {
-                    Word::from_bool(args.first().is_some_and(RuntimeValue::truthy)).into()
-                }
-                builtin => builtin.apply_math(args).into(),
-            })
-        })
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Builtin {
-    Print,
-    String,
-    Number,
-    Boolean,
-    Abs,
-    Round,
-    Floor,
-    Ceil,
-    Trunc,
-    Sqrt,
-    Sign,
-    Max,
-    Min,
-    Imul,
-    Pow,
-    Clz32,
-}
-
-impl Builtin {
-    fn apply_math(self, args: &[RuntimeValue]) -> Word {
-        use crate::numeric;
-        let mut numbers = args.iter().map(RuntimeValue::to_number);
-        if matches!(self, Self::Max) {
-            return Word::from_number_purified(numbers.fold(f64::NEG_INFINITY, numeric::max));
-        }
-        if matches!(self, Self::Min) {
-            return Word::from_number_purified(numbers.fold(f64::INFINITY, numeric::min));
-        }
-        let x = numbers.next().unwrap_or(f64::NAN);
-        Word::from_number_purified(match self {
-            Self::Abs => x.abs(),
-            Self::Round => numeric::round(x),
-            Self::Floor => x.floor(),
-            Self::Ceil => x.ceil(),
-            Self::Trunc => x.trunc(),
-            Self::Sqrt => x.sqrt(),
-            Self::Sign => numeric::sign(x),
-            Self::Pow => numeric::pow(x, numbers.next().unwrap_or(f64::NAN)),
-            Self::Imul => numeric::to_int32(x)
-                .wrapping_mul(numeric::to_int32(numbers.next().unwrap_or(f64::NAN)))
-                as f64,
-            Self::Clz32 => numeric::to_uint32(x).leading_zeros() as f64,
-            _ => unreachable!(),
+            builtin.call(args, &mut print)
         })
     }
 }
@@ -260,16 +198,6 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
 }
 
 impl<'a> Compiler<'a> {
-    fn builtin(&self, name: &str) -> Option<Builtin> {
-        match name {
-            "print" if self.shell => Some(Builtin::Print),
-            "String" => Some(Builtin::String),
-            "Number" => Some(Builtin::Number),
-            "Boolean" => Some(Builtin::Boolean),
-            _ => None,
-        }
-    }
-
     fn new(globals: Option<&'a Scope>, shell: bool) -> Self {
         Self {
             globals,
@@ -766,6 +694,8 @@ impl<'a> Compiler<'a> {
                     offset,
                     feature: "call target",
                 };
+                let mut inputs = Vec::new();
+                let mut skip_arguments = None;
                 let callee = match &p.expr(*callee).kind {
                     ExprKind::Identifier(name) => match self.binding(name) {
                         Some(Binding::Function(index)) => Callee::Function(index),
@@ -786,31 +716,33 @@ impl<'a> Compiler<'a> {
                         None => Callee::Host(self.builtin(name).ok_or_else(unsupported)?),
                         _ => return Err(unsupported()),
                     },
-                    ExprKind::Member {
-                        object,
-                        property: parser::Property::Named(key),
-                    } if matches!(&p.expr(*object).kind,ExprKind::Identifier(name) if name=="Math" && self.binding(name).is_none()) => {
-                        Callee::Host(match key.as_str() {
-                            "abs" => Builtin::Abs,
-                            "round" => Builtin::Round,
-                            "floor" => Builtin::Floor,
-                            "ceil" => Builtin::Ceil,
-                            "trunc" => Builtin::Trunc,
-                            "sqrt" => Builtin::Sqrt,
-                            "sign" => Builtin::Sign,
-                            "max" => Builtin::Max,
-                            "min" => Builtin::Min,
-                            "pow" => Builtin::Pow,
-                            "imul" => Builtin::Imul,
-                            "clz32" => Builtin::Clz32,
-                            _ => return Err(unsupported()),
-                        })
+                    ExprKind::Member { object, property } => {
+                        let host = self.method(p, *object, property).ok_or_else(unsupported)?;
+                        if matches!(host, Host::StringMethod(_)) {
+                            // The host ABI omits `this`. Pass the evaluated receiver
+                            // as a hidden first argument, before any argument effects.
+                            let receiver = self.expr(p, *object, next)?;
+                            inputs.push(receiver);
+                            if !arguments.is_empty() {
+                                // Nullish member access fails before evaluating arguments.
+                                let failure = self.out.new_label();
+                                self.out.branch(
+                                    opcode("op_jundefined_or_null"),
+                                    &[Register(receiver)],
+                                    failure,
+                                )?;
+                                skip_arguments = Some(failure);
+                            }
+                        }
+                        Callee::Host(host)
                     }
                     _ => return Err(unsupported()),
                 };
-                let mut inputs = Vec::new();
                 for &arg in arguments {
                     inputs.push(self.expr(p, arg, next)?)
+                }
+                if let Some(label) = skip_arguments {
+                    self.out.bind(label)?;
                 }
                 let dst = self.local()?;
                 // Reserve a symbolic callee in the side table. No VM pointer is embedded.
@@ -831,6 +763,13 @@ impl<'a> Compiler<'a> {
                         Unsigned(0),
                     ],
                 )?;
+                let callee = match callee {
+                    Callee::Host(host) => Callee::Host(Builtin {
+                        host,
+                        offset: site.offset(),
+                    }),
+                    Callee::Function(index) => Callee::Function(index),
+                };
                 self.calls.insert(site.offset(), (target, callee));
                 Ok(dst)
             }
