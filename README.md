@@ -67,11 +67,15 @@ for each call. It roots live objects in a tracing heap.
 
 The shell handles numbers, booleans, null, undefined, UTF-16 strings,
 templates, plain objects and dense or sparse arrays. It supports branches,
-loops, destructuring declarations, recursion, default and rest parameters,
-mapped and strict `arguments`, `throw` and `try`/`catch`. Functions can be
-passed as arguments or returned as closures. Captured frames count against
-the register limit until the script finishes. Loop iterations can still
-share captured variables that should be distinct.
+loops, recursion, destructuring in declarations and parameters, default
+and rest parameters, mapped and strict `arguments`, `throw` and `try`/`catch`.
+
+Functions can be passed to array methods such as `map`, `filter` and `reduce`,
+or returned as closures. Captured frames count against the register limit
+until the interpreter reclaims them. Loop iterations can still share
+captured variables that should be distinct. Arrow functions inherit
+`this` from their enclosing scope. Primitive receivers in non-strict
+functions still need boxing support.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -144,10 +148,10 @@ support through the system ICU library.
 Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
 handles, contexts, syntax checking, script evaluation, primitive conversions,
-object and array creation, property reads and writes, enumeration, prototype
-links and JSON parsing and serialization.
+object, array and Date creation, property reads and writes, enumeration,
+prototype links and JSON parsing and serialization.
 
-Script results that contain plain objects and arrays become snapshots.
+The C API takes snapshots of plain objects, arrays and dates returned by scripts.
 Contexts in the same group can share handles to those snapshots and see
 each other's changes. Each evaluation still has an independent global
 environment. Keep a context alive while using it and use each handle only
