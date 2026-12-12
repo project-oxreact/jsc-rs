@@ -591,7 +591,7 @@ fn native_client() {
 }
 
 fn compare_client(reference: &str, actual: &str, tz: &str) {
-    const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
+    const SCRIPTS: usize = 332 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
     const GROUP_CASES: usize = 1;
     // Numeric, primitive, string, wrapper, component and snapshot cases.
@@ -603,7 +603,16 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
     const JSON_CASES: usize = (8 + 1 + 4 + 8) * 4;
     const INVALID_JSON: usize = 3;
-    const VALUES: usize = 62;
+    // BigInts from signed, unsigned, double, string and script inputs.
+    const BIGINTS: usize = 7 + 5 + 8 + 14 + 3;
+    const VALUES: usize = 62 + BIGINTS;
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("type=7 "))
+            .count(),
+        BIGINTS
+    );
     assert_eq!(
         reference
             .lines()

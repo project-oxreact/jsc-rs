@@ -14,7 +14,7 @@ static void describe(JSContextRef ctx, JSValueRef value, JSValueRef sentinel)
     JSValueRef exception = sentinel;
     double n = JSValueToNumber(ctx, value, &exception);
     assert(exception == sentinel);
-    if (JSValueIsString(ctx, value)) {
+    if (JSValueIsString(ctx, value) || JSValueIsBigInt(ctx, value)) {
         JSStringRef text = JSValueToStringCopy(ctx, value, &exception);
         assert(text && exception == sentinel);
         const JSChar *units = JSStringGetCharactersPtr(text);
@@ -88,19 +88,6 @@ static void check_string_lifetime(bool throws)
     JSStringRelease(copy);
 }
 
-static void check_rejected(JSContextRef ctx, const char *text)
-{
-    JSStringRef source = JSStringCreateWithUTF8CString(text);
-    JSValueRef exception = NULL;
-    assert(JSCheckScriptSyntax(ctx, source, NULL, 1, &exception) && !exception);
-#ifdef RUST_SUBSET
-    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, &exception));
-    assert(exception && JSValueGetType(ctx, exception) == kJSTypeObject);
-    assert(!JSEvaluateScript(ctx, source, NULL, NULL, 1, NULL));
-#endif
-    JSStringRelease(source);
-}
-
 void compare_values(JSGlobalContextRef ctx);
 void compare_json(void);
 void compare_objects(void);
@@ -127,6 +114,7 @@ int main(void)
 
     const char *scripts[] = {
         "", ";", "undefined", "void 12", "null", "true", "false", "NaN", "0/0",
+        "1n", "0n", "throw -18446744073709551617n", "2n ** 1024n",
         "0", "-0", "1 / -0", "Infinity", "-Infinity", "5e-324", "1.7976931348623157e308",
         "0x10 + 0b11", "9007199254740993", "(-1 >>> 0)", "3.25 * -2", "1 < 2",
         "null == undefined", "true !== 1", "false || 7", "null ?? 12", "true ? 1 : 0",
@@ -176,7 +164,6 @@ int main(void)
     compare_groups();
     compare_dates();
     compare_regexps();
-    check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));
 #ifdef RUST_SUBSET

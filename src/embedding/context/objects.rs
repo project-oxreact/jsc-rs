@@ -168,7 +168,7 @@ impl Snapshot {
         self.properties += 1;
         self.charge(key.len())?;
         let key: Arc<[u16]> = key.into();
-        properties.units += key.len() + mutation::string_units(self.entries.get(&id));
+        properties.units += key.len() + mutation::payload_units(self.entries.get(&id));
         let slot = if properties.regexp.is_some() && regexp::is_last_index(&key) {
             Slot::last_index(id, properties.frozen)
         } else if properties.frozen {
@@ -210,9 +210,12 @@ impl Snapshot {
                 word.raw() as usize,
                 Value::scalar(word).ok_or(Failure::Unsupported)?,
             ),
-            RuntimeValue::BigInt(_) | RuntimeValue::RegExp { .. } => {
-                return Err(Failure::Unsupported);
+            RuntimeValue::BigInt(n) => {
+                let value = Value::BigInt(n);
+                self.charge(mutation::payload_units(Some(&value)))?;
+                (fresh_id().ok_or(Failure::Execution)?, value)
             }
+            RuntimeValue::RegExp { .. } => return Err(Failure::Unsupported),
         };
         self.entries.insert(id, value);
         Ok(id)
@@ -495,6 +498,61 @@ mod tests {
         );
         assert_eq!(ctx.make_regexp(&[plain]), Err(Failure::Unsupported));
         assert_eq!(ctx.delete_property(plain, &units("lastIndex")), Ok(true));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn bigint_payloads_are_budgeted_before_publishing_and_on_writes() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let shift = crate::bigint::MAX_BIT_LENGTH - 1;
+        let big = ctx
+            .store_result(result(&format!("1n << {shift}n")))
+            .unwrap();
+        assert_eq!(ctx.to_number(big), Ok(f64::INFINITY));
+        assert_eq!(ctx.to_uint64(big), Ok(0));
+        let boxed = ctx.to_object(big).unwrap();
+        let count = ctx.values.lock().unwrap().len();
+        // Sixteen maximum-width values alone fill the entire graph budget.
+        // The array also needs space for its indices and length.
+        let script = format!("let n=1n<<{shift}n; let a=[]; for(let i=0;i<16;i++) a[i]=n; a");
+        assert_eq!(ctx.store_result(result(&script)), Err(Failure::Execution));
+        assert_eq!(ctx.make_object(Some(&[big; 16])), Err(Failure::Execution));
+        assert_eq!(ctx.make_object(Some(&[boxed; 16])), Err(Failure::Execution));
+        assert_eq!(ctx.values.lock().unwrap().len(), count);
+        let array = ctx.make_object(Some(&[big; 15])).unwrap();
+        let key = units("15");
+        assert_eq!(
+            ctx.set_property(array, &key, boxed, 0),
+            Err(Failure::Execution)
+        );
+        assert!(!ctx.has_property(array, &key));
+        assert_eq!(ctx.delete_property(array, &units("0")), Ok(true));
+        ctx.set_property(array, &key, boxed, 0).unwrap();
+        assert_eq!(ctx.get_property(array, &key), Ok(boxed));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn json_rejects_bigints_only_when_visited() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let obj = ctx.store_result(result("({nested:[0n]})")).unwrap();
+        let array = ctx.get_property(obj, &units("nested")).unwrap();
+        let zero = ctx.get_property(array, &units("0")).unwrap();
+        let boxed = ctx.to_object(zero).unwrap();
+        assert!(!ctx.decode(zero).unwrap().truthy());
+        assert!(ctx.decode(boxed).unwrap().truthy());
+        for token in [zero, boxed, array, obj] {
+            assert_eq!(ctx.stringify_json(token, 0), Err(Failure::Unsupported));
+        }
+        assert_eq!(ctx.delete_property(array, &units("0")), Ok(true));
+        ctx.set_property(obj, &units("hidden"), zero, 1 << 2)
+            .unwrap();
+        assert_eq!(
+            ctx.stringify_json(obj, 0),
+            Ok(Some(r#"{"nested":[null]}"#.into()))
+        );
         OpaqueJSContext::release(id);
     }
 

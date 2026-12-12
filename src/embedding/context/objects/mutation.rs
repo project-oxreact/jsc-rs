@@ -82,9 +82,12 @@ pub(super) fn edit(values: &mut Values, id: usize) -> Option<&mut Properties> {
     }
 }
 
-pub(super) fn string_units(entry: Option<&Value>) -> usize {
+pub(super) fn payload_units(entry: Option<&Value>) -> usize {
     match entry {
         Some(Value::String(text)) => text.len(),
+        Some(value) => value
+            .as_bigint()
+            .map_or(0, |n| n.bit_length().div_ceil(64) * 4),
         _ => 0,
     }
 }
@@ -155,7 +158,7 @@ impl Cost {
             if let Some((owner, target)) = removed
                 && owner == id
             {
-                self.units -= string_units(values.get(&target).map(|e| &e.value));
+                self.units -= payload_units(values.get(&target).map(|e| &e.value));
             }
             if self.objects > MAX_OBJECTS
                 || self.properties > MAX_PROPERTIES
@@ -243,7 +246,7 @@ fn remove_slot(
     key: &[u16],
     target: usize,
 ) -> Result<(), Failure> {
-    let units = string_units(values.get(&target).map(|e| &e.value));
+    let units = payload_units(values.get(&target).map(|e| &e.value));
     let props = edit(values, owner).ok_or(Failure::Unsupported)?;
     props.lookup.remove(key);
     props.units -= key.len() + units;
@@ -265,7 +268,7 @@ impl OpaqueJSContext {
             }
             for (i, &arg) in args.iter().enumerate() {
                 let token = validated(&values, arg)?;
-                properties.units += string_units(values.get(&token).map(|e| &e.value));
+                properties.units += payload_units(values.get(&token).map(|e| &e.value));
                 if properties.units > MAX_UNITS {
                     return Err(Failure::Execution);
                 }
@@ -349,8 +352,8 @@ impl OpaqueJSContext {
         if old.is_some_and(|s| s.flags & READ_ONLY != 0 || s.id == value) {
             return Ok(());
         }
-        let old_units = string_units(old.and_then(|s| values.get(&s.id)).map(|e| &e.value));
-        let units = string_units(values.get(&value).map(|e| &e.value));
+        let old_units = payload_units(old.and_then(|s| values.get(&s.id)).map(|e| &e.value));
+        let units = payload_units(values.get(&value).map(|e| &e.value));
         let growth = if array {
             let len = length(&values, props)?;
             parse_array_index(key).filter(|&i| i >= len)

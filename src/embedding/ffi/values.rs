@@ -6,7 +6,8 @@ use super::{
     JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
     value_ref,
 };
-use crate::{api_string::JSStringCreateWithCharacters, numeric, values::ValueBits};
+use crate::embedding::{Failure, bigint};
+use crate::{api_string::JSStringCreateWithCharacters, bigint::BigInt, values::ValueBits};
 use std::{ptr, sync::Arc};
 
 fn make(ctx: JSContextRef, word: ValueBits) -> JSValueRef {
@@ -35,6 +36,64 @@ pub extern "C" fn JSValueMakeBoolean(ctx: JSContextRef, value: bool) -> JSValueR
 #[unsafe(no_mangle)]
 pub extern "C" fn JSValueMakeNumber(ctx: JSContextRef, value: f64) -> JSValueRef {
     make(ctx, ValueBits::from_number_purified(value))
+}
+
+fn store_bigint(ctx: &OpaqueJSContext, n: BigInt) -> Result<usize, Failure> {
+    ctx.allocate(Value::BigInt(Arc::new(n)))
+        .ok_or(Failure::Execution)
+}
+
+macro_rules! bigint_constructor {
+    ($name:ident, $ty:ty, $convert:expr) => {
+        /// Create an exact BigInt. Non-integral and non-finite doubles fail.
+        ///
+        /// # Safety
+        /// A non-null exception slot must be aligned and exclusively writable
+        /// for one JSValueRef, disjoint from any input.
+        // SAFETY: Each invocation exports a distinct JSValueRef.h constructor with its declared ABI.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            ctx: JSContextRef,
+            value: $ty,
+            exception: *mut JSValueRef,
+        ) -> JSValueRef {
+            let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+                return ptr::null();
+            };
+            let result = ($convert)(value).and_then(|n| store_bigint(&ctx, n));
+            // SAFETY: The caller guarantees exclusive slot access or null.
+            value_ref(unsafe { finish(&ctx, exception, result) })
+        }
+    };
+}
+
+bigint_constructor!(JSBigIntCreateWithInt64, i64, |n| Ok(BigInt::from_i64(n)));
+bigint_constructor!(JSBigIntCreateWithUInt64, u64, |n| Ok(BigInt::from_u64(n)));
+bigint_constructor!(JSBigIntCreateWithDouble, f64, bigint::from_double);
+
+/// Parse an integer string, borrowing its UTF-16 contents only during this call.
+///
+/// # Safety
+/// A non-null string must be a live JSStringRef from this library for the call.
+/// A non-null exception slot must be aligned and exclusively writable for one
+/// JSValueRef, disjoint from the borrowed input.
+// SAFETY: This is the unique JSValueRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSBigIntCreateWithString(
+    ctx: JSContextRef,
+    string: JSStringRef,
+    exception: *mut JSValueRef,
+) -> JSValueRef {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return ptr::null();
+    };
+    // SAFETY: The caller keeps the immutable string alive throughout parsing.
+    let result = unsafe { string.as_ref() }
+        .ok_or(Failure::Unsupported)
+        .and_then(|s| bigint::parse(s.units()))
+        .and_then(|n| store_bigint(&ctx, n));
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    value_ref(unsafe { finish(&ctx, exception, result) })
 }
 
 /// Copy a string's code units into the context group. Null means the empty string.
@@ -142,7 +201,7 @@ pub unsafe extern "C" fn JSValueToNumber(
 }
 
 macro_rules! integer_conversion {
-    ($name:ident, $convert:ident, $ty:ty) => {
+    ($name:ident, $ty:ty) => {
         /// Truncate and reduce modulo the width of the target integer.
         ///
         /// # Safety
@@ -155,15 +214,19 @@ macro_rules! integer_conversion {
             value: JSValueRef,
             exception: *mut JSValueRef,
         ) -> $ty {
-            // SAFETY: JSValueToNumber has the same exception slot contract.
-            numeric::$convert(unsafe { JSValueToNumber(ctx, value, exception) })
+            let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+                return 0;
+            };
+            let result = ctx.to_uint64(value.addr());
+            // SAFETY: The caller guarantees exclusive slot access or null.
+            unsafe { finish(&ctx, exception, result) }.unwrap_or(0) as $ty
         }
     };
 }
-integer_conversion!(JSValueToInt32, to_int32, i32);
-integer_conversion!(JSValueToUInt32, to_uint32, u32);
-integer_conversion!(JSValueToInt64, to_int64, i64);
-integer_conversion!(JSValueToUInt64, to_uint64, u64);
+integer_conversion!(JSValueToInt32, i32);
+integer_conversion!(JSValueToUInt32, u32);
+integer_conversion!(JSValueToInt64, i64);
+integer_conversion!(JSValueToUInt64, u64);
 
 pub(super) fn copy_units(units: &[u16]) -> JSStringRef {
     // SAFETY: A slice is aligned, non-null even when empty and readable for

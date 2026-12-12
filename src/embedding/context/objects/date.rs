@@ -224,9 +224,9 @@ impl OpaqueJSContext {
         Ok(id)
     }
 
-    pub(in crate::embedding) fn to_number(&self, id: usize) -> Result<f64, Failure> {
+    pub(in crate::embedding) fn numeric_input(&self, id: usize) -> Result<Value, Failure> {
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        number(&values, id)
+        primitive(&values, id, Hint::Number)
     }
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {

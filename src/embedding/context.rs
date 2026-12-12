@@ -134,7 +134,7 @@ impl OpaqueJSContext {
         self.failures[failure as usize]
     }
 
-    /// Share UTF-16 buffers directly, but detach objects from the local realm.
+    /// Share immutable strings and BigInts and detach objects from the local realm.
     pub(super) fn store_result(&self, value: RuntimeValue) -> Result<usize, Failure> {
         match value {
             RuntimeValue::String(units) => self
@@ -149,7 +149,8 @@ impl OpaqueJSContext {
                 self.allocate(Value::String(units.into()))
                     .ok_or(Failure::Execution)
             }
-            RuntimeValue::BigInt(_) | RuntimeValue::RegExp { .. } => Err(Failure::Unsupported),
+            RuntimeValue::BigInt(n) => self.allocate(Value::BigInt(n)).ok_or(Failure::Execution),
+            RuntimeValue::RegExp { .. } => Err(Failure::Unsupported),
         }
     }
 
@@ -185,7 +186,11 @@ impl OpaqueJSContext {
         let entry = values.get_mut(&id)?;
         if matches!(
             entry.value,
-            Value::String(_) | Value::Symbol(_) | Value::Object(_) | Value::Exception(_)
+            Value::String(_)
+                | Value::Symbol(_)
+                | Value::BigInt(_)
+                | Value::Object(_)
+                | Value::Exception(_)
         ) {
             entry.protections = if add {
                 entry.protections.checked_add(1)?

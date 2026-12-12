@@ -8,7 +8,8 @@
 //! and regular expressions. The context snapshots string-keyed data properties,
 //! array lengths and direct prototype links, preserving aliases and data cycles.
 //! Each graph is limited to 4,096 objects, 16,384 properties and 1,048,576
-//! UTF-16 units across keys and string values.
+//! UTF-16 units across keys and string values. Each stored BigInt magnitude
+//! counts four units per 64-bit limb, including through a primitive wrapper.
 //! Exceeding a limit fails evaluation without publishing a partial graph.
 //!
 //! Plain objects and arrays created by C, evaluation or JSON support mutable
@@ -28,6 +29,12 @@
 //! Snapshots reject partially restricted objects and changes to the shared
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
+//!
+//! BigInts are immutable group-owned values with the runtime's 1,048,576-bit
+//! magnitude limit. String construction accepts up to 8 Mi UTF-16 units.
+//! Integer conversions use the low bits directly, while JSValueToNumber
+//! rounds to binary64. Implicit numeric conversion and JSON serialization
+//! of a BigInt fail, including when the BigInt is boxed.
 //!
 //! Dates retain their millisecond time value independently of own properties.
 //! JSObjectMakeDate accepts up to 16,383 group values. It handles primitive,
@@ -97,6 +104,7 @@ use crate::values::{Kind, ValueBits};
 use crate::{compiler, interpreter, number, number_format};
 use std::sync::Arc;
 
+mod bigint;
 mod context;
 use context::Object;
 
@@ -119,7 +127,7 @@ enum Failure {
     Execution,
 }
 
-/// JSValueRef.h type discriminants. This subset cannot construct BigInts.
+/// JSValueRef.h type discriminants.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JSType {
@@ -139,6 +147,7 @@ enum Value {
     Null,
     Boolean(bool),
     Number(f64),
+    BigInt(Arc<crate::bigint::BigInt>),
     String(Arc<[u16]>),
     Symbol(Arc<Option<Box<[u16]>>>),
     Object(Arc<Object>),
@@ -166,6 +175,7 @@ impl Value {
             Self::Null => JSType::Null,
             Self::Boolean(_) => JSType::Boolean,
             Self::Number(_) => JSType::Number,
+            Self::BigInt(_) => JSType::BigInt,
             Self::String(_) => JSType::String,
             Self::Symbol(_) => JSType::Symbol,
             Self::Object(_) | Self::Exception(_) => JSType::Object,
@@ -180,7 +190,7 @@ impl Value {
             Self::Number(n) => *n,
             Self::String(text) => number::to_number(text),
             Self::Object(object) => object.unbox()?.number()?,
-            Self::Symbol(_) => return Err(Failure::Unsupported),
+            Self::BigInt(_) | Self::Symbol(_) => return Err(Failure::Unsupported),
         })
     }
 
@@ -188,6 +198,7 @@ impl Value {
         match self {
             Self::Undefined | Self::Null => false,
             Self::Boolean(b) => *b,
+            Self::BigInt(n) => !n.is_zero(),
             Self::Number(n) => *n != 0.0 && !n.is_nan(),
             Self::String(text) => !text.is_empty(),
             Self::Symbol(_) | Self::Object(_) | Self::Exception(_) => true,
@@ -201,6 +212,7 @@ impl Value {
             Self::Boolean(true) => "true",
             Self::Boolean(false) => "false",
             Self::Number(n) => &number_format::to_string(*n),
+            Self::BigInt(n) => &n.to_string(),
             Self::String(text) => return Ok(std::borrow::Cow::Borrowed(text)),
             Self::Object(object) => return object.unbox()?.text(),
             Self::Symbol(_) | Self::Exception(_) => return Err(Failure::Unsupported),
@@ -213,6 +225,7 @@ impl Value {
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Boolean(a), Self::Boolean(b)) => a == b,
             (Self::Number(a), Self::Number(b)) => a == b,
+            (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Symbol(a), Self::Symbol(b)) => Arc::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => match (a.as_ref(), b.as_ref()) {
@@ -237,6 +250,7 @@ impl Value {
             // General ToPrimitive for objects is outside this API subset.
             (Exception(_), _) | (_, Exception(_)) => Err(Failure::Unsupported),
             (Symbol(_), _) | (_, Symbol(_)) => Ok(false),
+            (BigInt(n), v) | (v, BigInt(n)) => bigint::equal(n, v),
             _ => Ok(self.number()? == other.number()?),
         }
     }

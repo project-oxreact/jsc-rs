@@ -60,8 +60,12 @@ static void conversions(JSContextRef ctx, JSValueRef v)
     dump_string(text);
     printf(" json=");
     ex = sentinel;
-    dump_string(JSValueCreateJSONString(ctx, v, 4, &ex));
-    assert(!ex);
+    JSStringRef json = JSValueCreateJSONString(ctx, v, 4, &ex);
+    if (JSValueIsBigInt(ctx, v))
+        assert(!json && ex && ex != sentinel && JSValueIsObject(ctx, ex));
+    else
+        assert(!ex);
+    dump_string(json);
     putchar('\n');
 }
 
@@ -119,13 +123,97 @@ static void invalid_handles(JSGlobalContextRef ctx)
 }
 #endif
 
+static JSValueRef script_value(JSContextRef, const char *);
+
+static void invalid_bigint(JSContextRef ctx, JSStringRef input)
+{
+    JSValueRef ex = NULL;
+    assert(!JSBigIntCreateWithString(ctx, input, &ex) && ex && JSValueIsObject(ctx, ex));
+    assert(!JSBigIntCreateWithString(ctx, input, NULL));
+    JSStringRelease(input);
+}
+
+static void bigint_errors(JSContextRef ctx)
+{
+    const char *bad[] = { "+", "-", "0x", "-0x1", "+0B10", "0o8", "0b2", "1n", "1.0", "1e2", "1_0", "1 2", "NaN", "Infinity" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i)
+        invalid_bigint(ctx, JSStringCreateWithUTF8CString(bad[i]));
+    const JSChar nul[] = { '1', 0, '2' };
+    const JSChar surrogate[] = { '1', 0xd800 };
+    invalid_bigint(ctx, JSStringCreateWithCharacters(nul, 3));
+    invalid_bigint(ctx, JSStringCreateWithCharacters(surrogate, 2));
+
+    const double fractional[] = { 0.5, -1.25, 0x1p-1074, 0x1.fffffffffffffp51, NAN, INFINITY, -INFINITY };
+    for (size_t i = 0; i < sizeof fractional / sizeof *fractional; ++i) {
+        JSValueRef ex = NULL;
+        assert(!JSBigIntCreateWithDouble(ctx, fractional[i], &ex) && ex && JSValueIsObject(ctx, ex));
+        assert(!JSBigIntCreateWithDouble(ctx, fractional[i], NULL));
+    }
+}
+
+static void bigint_snapshot(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    JSGlobalContextRef peer = JSGlobalContextCreateInGroup(JSContextGetGroup(ctx), NULL);
+    JSObjectRef root = JSValueToObject(ctx, script_value(ctx,
+        "{let n = (1n << 128n) + 9007199254740993n; [n, {x: n}, -n];}"), NULL);
+    assert(root);
+    JSValueProtect(ctx, root);
+    JSValueRef big = JSObjectGetPropertyAtIndex(ctx, root, 0, NULL);
+    assert(big && JSValueIsBigInt(ctx, big));
+    JSValueProtect(ctx, big);
+    JSGlobalContextRelease(ctx);
+    JSObjectRef child = JSValueToObject(peer, JSObjectGetPropertyAtIndex(peer, root, 1, NULL), NULL);
+    JSStringRef key = JSStringCreateWithUTF8CString("x");
+    assert(JSValueIsStrictEqual(peer, big, JSObjectGetProperty(peer, child, key, NULL)));
+    JSStringRelease(key);
+    JSValueRef negative = JSObjectGetPropertyAtIndex(peer, root, 2, NULL);
+    assert(JSValueToInt64(peer, negative, NULL) == -INT64_C(9007199254740993));
+    assert(JSValueToUInt32(peer, negative, NULL) == UINT32_MAX);
+    JSObjectRef boxed = JSValueToObject(peer, big, NULL);
+    assert(boxed && JSValueIsObject(peer, boxed) && !JSValueIsBigInt(peer, boxed));
+    assert(JSValueIsEqual(peer, boxed, big, NULL) && !JSValueIsStrictEqual(peer, boxed, big));
+    assert(JSValueToUInt64(peer, boxed, NULL) == UINT64_C(9007199254740993));
+    assert(JSValueToNumber(peer, boxed, NULL) == 0x1p128);
+    const JSValueRef rejects[] = { root, child, boxed, big };
+    for (size_t i = 0; i < sizeof rejects / sizeof *rejects; ++i) {
+        JSValueRef ex = NULL;
+        assert(!JSValueCreateJSONString(peer, rejects[i], 0, &ex) && ex && JSValueIsObject(peer, ex));
+        assert(!JSValueCreateJSONString(peer, rejects[i], 0, NULL));
+    }
+    JSValueRef one = JSBigIntCreateWithInt64(peer, 1, NULL);
+    JSValueRef ex = NULL;
+    assert(!JSObjectMakeDate(peer, 1, &one, &ex) && ex);
+    key = JSStringCreateWithUTF8CString("length");
+    ex = NULL;
+    JSObjectSetProperty(peer, root, key, one, 0, &ex);
+    assert(ex && JSValueToUInt32(peer, JSObjectGetProperty(peer, root, key, NULL), NULL) == 3);
+    JSStringRelease(key);
+#ifdef RUST_SUBSET
+    JSGlobalContextRef foreign = JSGlobalContextCreate(NULL);
+    ex = NULL;
+    assert(!JSValueIsBigInt(foreign, big) && !JSValueToUInt64(foreign, big, &ex) && ex);
+    ex = NULL;
+    assert(!JSBigIntCreateWithString(foreign, NULL, &ex) && ex);
+    JSGlobalContextRelease(foreign);
+#endif
+    JSValueUnprotect(peer, root);
+    JSStringRef text = JSValueToStringCopy(peer, big, NULL);
+    JSValueUnprotect(peer, big);
+    JSGlobalContextRelease(peer);
+    assert(text && JSStringIsEqualToUTF8CString(text, "340282366920938463463383614631022952449"));
+    JSStringRelease(text);
+}
+
 void compare_values(JSGlobalContextRef ctx)
 {
     ownership();
+    bigint_errors(ctx);
+    bigint_snapshot();
 #ifdef RUST_SUBSET
     invalid_handles(ctx);
 #endif
-    JSValueRef values[80];
+    JSValueRef values[128];
     size_t count = 0;
 #define ADD(value) do { \
     assert(count < sizeof values / sizeof *values); \
@@ -172,6 +260,34 @@ void compare_values(JSGlobalContextRef ctx)
         else
             printf("invalid json %zu\n", i);
     }
+    JSValueRef sentinel = values[0];
+    JSValueRef ex = sentinel;
+    size_t start = count;
+    const int64_t signed_ints[] = { 0, -1, 1, INT32_MIN, INT32_MAX, INT64_MIN, INT64_MAX };
+    for (size_t i = 0; i < sizeof signed_ints / sizeof *signed_ints; ++i)
+        ADD(JSBigIntCreateWithInt64(ctx, signed_ints[i], &ex));
+    const uint64_t unsigned_ints[] = { UINT32_MAX, UINT64_C(4294967296), UINT64_C(9007199254740993), UINT64_C(1) << 63, UINT64_MAX };
+    for (size_t i = 0; i < sizeof unsigned_ints / sizeof *unsigned_ints; ++i)
+        ADD(JSBigIntCreateWithUInt64(ctx, unsigned_ints[i], &ex));
+    const double integral[] = { -0., 1., -1., 0x1p52, 0x1p53, 0x1.0000000000001p64, -0x1p100, 0x1.fffffffffffffp1023 };
+    for (size_t i = 0; i < sizeof integral / sizeof *integral; ++i)
+        ADD(JSBigIntCreateWithDouble(ctx, integral[i], &ex));
+    const char *integers[] = {
+        "", " \t", "\xef\xbb\xbf+001\xe2\x80\xa8", "-0", "0b11", "0O77", "0xFF",
+        "-9223372036854775809", "18446744073709551615", "18446744073709551617",
+        "9007199254740993", "9007199254740995", "-9007199254740995", "0x10000000080000000"
+    };
+    for (size_t i = 0; i < sizeof integers / sizeof *integers; ++i) {
+        JSStringRef text = JSStringCreateWithUTF8CString(integers[i]);
+        ADD(JSBigIntCreateWithString(ctx, text, &ex));
+        JSStringRelease(text);
+    }
+    ADD(script_value(ctx, "9007199254740993n"));
+    ADD(script_value(ctx, "-((1n << 200n) + 3n)"));
+    ADD(script_value(ctx, "1n << 1024n"));
+    assert(ex == sentinel);
+    for (size_t i = start; i < count; ++i)
+        assert(JSValueIsBigInt(ctx, values[i]) && JSValueGetType(ctx, values[i]) == kJSTypeBigInt);
 #undef ADD
 
     for (size_t i = 0; i < count; ++i) {

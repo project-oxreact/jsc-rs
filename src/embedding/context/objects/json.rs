@@ -163,7 +163,7 @@ impl Writer<'_> {
             Value::Boolean(b) => self.output.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) => json::push_json_number(&mut self.output, *n),
             Value::String(s) => self.quote(s)?,
-            Value::Exception(_) => return Err(Failure::Unsupported),
+            Value::BigInt(_) | Value::Exception(_) => return Err(Failure::Unsupported),
             Value::Object(object) => match object.as_ref() {
                 Object::Boxed(Value::Symbol(_)) => self.output.push_str("{}"),
                 Object::Boxed(primitive) => return self.write(id, primitive),
