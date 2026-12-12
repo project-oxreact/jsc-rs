@@ -89,7 +89,8 @@
 //! - `test` uses the same search and `lastIndex` updates as `exec`.
 //! - `String.prototype.match` delegates to `exec` for a non-global pattern. A
 //!   global pattern starts at zero and collects the matched strings; an empty
-//!   match advances by one UTF-16 code unit before the next search.
+//!   match advances by one UTF-16 code unit, or one code point under `u`,
+//!   before the next search.
 //! - `String.prototype.matchAll` requires a global pattern, copies the current
 //!   `lastIndex` into an internal clone, and leaves the original object's
 //!   `lastIndex` untouched. Its iterator uses the same zero-width advance.
@@ -97,10 +98,11 @@
 //!   pair per capture slot. A group that did not participate is `None`, as is
 //!   the whole `indices` array when `d` is absent.
 //!
-//! The `u` and `v` flags are rejected, because [`crate::yarr`] is the legacy
-//! (non-Unicode) matcher. Consequently every empty-match advance is exactly one
-//! code unit; the Unicode advance helper is retained for the flag value that
-//! the object layer would use if the matcher gained Unicode support.
+//! Unicode mode (`u`) is passed through to [`crate::yarr`], whose supported
+//! subset matches UTF-16 surrogate pairs as single code points. Unicode Sets
+//! (`v`) is still rejected because the matcher does not implement its set
+//! syntax. Empty-match advances use [`advance_string_index`] so `u` patterns
+//! never stop between a high and low surrogate.
 //!
 //! All input and capture offsets are UTF-16 code-unit indices. Results that
 //! expose text borrow it from the caller when possible; the global `match`
@@ -330,11 +332,12 @@ impl RegExp {
 
     /// Compile a pattern with an already parsed flag set.
     ///
-    /// The Unicode flags are rejected rather than silently ignored because the
-    /// integrated Yarr matcher is the legacy, non-Unicode engine.
+    /// Unicode Sets (`v`) is rejected rather than silently run as legacy
+    /// Unicode. Unicode mode (`u`) is implemented by the integrated Yarr
+    /// matcher for its supported subset.
     pub fn new_with_flags(pattern: &[u16], flags: Flags) -> Result<Self, CompileError> {
-        if flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS) {
-            return Err(CompileError::Unsupported("Unicode flags"));
+        if flags.contains(Flags::UNICODE_SETS) {
+            return Err(CompileError::Unsupported("Unicode Sets flag"));
         }
 
         let yarr_flags = yarr::Flags {
@@ -343,6 +346,7 @@ impl RegExp {
             ignore_case: flags.contains(Flags::IGNORE_CASE),
             multiline: flags.contains(Flags::MULTILINE),
             dot_all: flags.contains(Flags::DOT_ALL),
+            unicode: flags.contains(Flags::UNICODE),
             sticky: flags.contains(Flags::STICKY),
         };
         let regex = yarr::Regex::new_utf16(pattern, yarr_flags)?;
@@ -620,10 +624,8 @@ impl Iterator for MatchAll<'_> {
 /// `advanceStringIndex` in `RegExpObjectInlines.h`.
 ///
 /// The non-Unicode path increments by one. The Unicode path keeps a surrogate
-/// pair together. The integrated Yarr matcher rejects `u` and `v`, so the
-/// Unicode branch is not reachable through a successfully constructed
-/// [`RegExp`], but keeping it here documents the exact object rule and avoids
-/// a second advance helper if the matcher gains those flags.
+/// pair together. Unicode Sets (`v`) is still rejected, but Unicode mode (`u`)
+/// reaches this helper through the integrated Yarr matcher.
 pub fn advance_string_index(input: &[u16], index: usize, full_unicode: bool) -> usize {
     if !full_unicode {
         return index.saturating_add(1);
@@ -855,9 +857,10 @@ mod tests {
         assert!(!pattern.sticky());
         assert!(pattern.has_indices());
 
+        assert!(RegExp::new("a", "u").is_ok());
         assert_eq!(
-            RegExp::new("a", "u").unwrap_err(),
-            CompileError::Unsupported("Unicode flags")
+            RegExp::new("a", "v").unwrap_err(),
+            CompileError::Unsupported("Unicode Sets flag")
         );
         assert_eq!(
             RegExp::new("a", "uv").unwrap_err(),

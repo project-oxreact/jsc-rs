@@ -171,6 +171,37 @@ impl Realm {
             CompileError::InvalidRegularExpressionFlags => {
                 "Invalid flags supplied to RegExp constructor.".to_owned()
             }
+            CompileError::InvalidUnicodeEscape => {
+                "Invalid regular expression: invalid escaped character for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::InvalidUnicodeEscapeSequence => {
+                "Invalid regular expression: invalid Unicode \\u escape".to_owned()
+            }
+            CompileError::InvalidUnicodeCodePointEscape => {
+                "Invalid regular expression: invalid Unicode code point \\u{} escape".to_owned()
+            }
+            CompileError::InvalidControlEscape => {
+                "Invalid regular expression: invalid \\c escape for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidBackreference => {
+                "Invalid regular expression: invalid backreference for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidOctalEscape => {
+                "Invalid regular expression: invalid octal escape for Unicode pattern".to_owned()
+            }
+            CompileError::InvalidRange => {
+                "Invalid regular expression: invalid range in character class for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::IncompleteQuantifier => {
+                "Invalid regular expression: incomplete {} quantifier for Unicode pattern"
+                    .to_owned()
+            }
+            CompileError::UnmatchedBracket => {
+                "Invalid regular expression: unmatched ] or } bracket for Unicode pattern"
+                    .to_owned()
+            }
             CompileError::Unsupported(feature) => {
                 format!("Unsupported regular expression feature: {feature}")
             }
@@ -217,9 +248,13 @@ impl Realm {
                 false,
             )?;
         }
-        for name in ["unicode", "unicodeSets"] {
-            self.set_regex_property(&object, name, Word::from_bool(false).into(), false)?;
-        }
+        self.set_regex_property(
+            &object,
+            "unicode",
+            Word::from_bool(flags.contains(Flags::UNICODE)).into(),
+            false,
+        )?;
+        self.set_regex_property(&object, "unicodeSets", Word::from_bool(false).into(), false)?;
         self.regexes.insert(object.identity(), regex);
         Ok(R::Object(object))
     }

@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn unsupported_literal_syntax_is_rejected_at_compile_time() {
-        for source in [r"/(?<=a)b/", r"/\k<name>/", r"/a/u", r"/a/v"] {
+        for source in [r"/(?<=a)b/", r"/\k<name>/", r"/a/v"] {
             assert!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
                 "{source}"
@@ -290,7 +290,7 @@ mod tests {
             try { new RegExp("(?<=a)"); } catch(e) { kind=e.name }
             print(kind);
             kind="";
-            try { new RegExp("a","u"); } catch(e) { kind=e.name }
+            try { new RegExp("a","v"); } catch(e) { kind=e.name }
             print(kind);
             kind="";
             let long="g";
@@ -535,6 +535,90 @@ mod tests {
             actual.push('\n');
         }
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    const UNICODE_HOST_SCRIPT: &str = r#"
+        let r=/😀+/u;
+        print(r.source, r.flags, r.unicode, r.unicodeSets, r.test("😀😀"));
+        let c=new RegExp("\\u{1F600}","u");
+        print(c.test("😀"), c.unicode, c.flags);
+        let d=/(?:)/gu; d.lastIndex=1;
+        let m=d.exec("😀");
+        print(m.index, m[0].length, d.lastIndex);
+        let s=/😀/yu; s.lastIndex=1;
+        print(s.exec("a😀")[0], s.lastIndex);
+        print("a😀b".match(/😀/gu).join("|"));
+        print("a😀b".replace(/😀/gu,"X"));
+        print("a😀b".split(/😀/u).join("|"));
+        print("a😀b".split(/(😀)/u).join("|"));
+        print("a😀b".search(/😀/u), /😀/u.test("a😀b"));
+        let lone=new RegExp("\uD800","u");
+        print(lone.test("\uD800"), lone.test("😀"));
+        let paired=/\uD800/u;
+        print(paired.test("\uD800"), paired.test("😀"));
+    "#;
+
+    #[test]
+    fn unicode_literals_and_constructor_reach_the_matcher() {
+        assert_eq!(
+            run(UNICODE_HOST_SCRIPT),
+            [
+                "😀+ u true false true",
+                "true true u",
+                "1 0 1",
+                "😀 3",
+                "😀",
+                "aXb",
+                "a|b",
+                "a|😀|b",
+                "1 true",
+                "true false",
+                "true false",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_unicode_host_matches() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", UNICODE_HOST_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(UNICODE_HOST_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    #[test]
+    fn unicode_property_escapes_and_unicode_sets_stay_catchable_errors() {
+        let lines = run(r#"
+            let property="";
+            try { new RegExp("\\p{Letter}","u"); } catch(e) { property=e.name }
+            print(property);
+            let sets="";
+            try { new RegExp("a","v"); } catch(e) { sets=e.name }
+            print(sets);
+            let badEscape="";
+            try { new RegExp("\\q","u"); } catch(e) { badEscape=e.name+": "+e.message }
+            print(badEscape);
+        "#);
+        assert_eq!(
+            lines,
+            [
+                "SyntaxError",
+                "SyntaxError",
+                "SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern",
+            ]
+        );
     }
 
     #[test]

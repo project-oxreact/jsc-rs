@@ -1,10 +1,11 @@
-//! Legacy ECMAScript regular expressions, adapted from WebKit's Yarr.
+//! ECMAScript regular expressions, adapted from WebKit's Yarr.
 //!
-//! This module ports the baseline (non-Unicode) syntax accepted by
-//! `Source/JavaScriptCore/yarr/YarrParser.h` and a backtracking interpreter for
-//! that syntax following `YarrInterpreter.cpp`. Patterns and input are UTF-16
-//! code units, matching the legacy matching rules where a surrogate is an
-//! ordinary code unit. All offsets are checked slice indices; there is no
+//! This module ports the baseline syntax accepted by
+//! `Source/JavaScriptCore/yarr/YarrParser.h` plus the initial Unicode-mode
+//! subset supported by the backtracking interpreter. Patterns and input are
+//! UTF-16 code units. Without `u`, a surrogate is an ordinary code unit; with
+//! `u`, surrogate pairs and Unicode escapes form code points and atoms consume
+//! whole code points. All offsets are checked slice indices; there is no
 //! unsafe code.
 //!
 //! Supported syntax:
@@ -15,11 +16,15 @@
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
-//! - `d`, `g`, `i`, `m`, `s`, and `y` flags.
+//! - `d`, `g`, `i`, `m`, `s`, `u`, and `y` flags.
 //!
-//! Lookbehind, named groups and backreferences, inline modifiers, and the
-//! Unicode (`u`) / Unicode Sets (`v`) flags are rejected with
-//! [`CompileError::Unsupported`] rather than silently approximated.
+//! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
+//! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
+//! code-point `.` and quantified atoms, and code-point boundary rules for
+//! sticky and global search. Property escapes (`\p{...}`), Unicode Sets (`v`),
+//! lookbehind, named groups and backreferences, and inline modifiers remain
+//! rejected with [`CompileError::Unsupported`] rather than silently
+//! approximated.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -119,6 +124,7 @@ pub struct Flags {
     pub ignore_case: bool,
     pub multiline: bool,
     pub dot_all: bool,
+    pub unicode: bool,
     pub sticky: bool,
 }
 
@@ -133,8 +139,9 @@ impl Flags {
                 'i' => std::mem::replace(&mut parsed.ignore_case, true),
                 'm' => std::mem::replace(&mut parsed.multiline, true),
                 's' => std::mem::replace(&mut parsed.dot_all, true),
+                'u' => std::mem::replace(&mut parsed.unicode, true),
                 'y' => std::mem::replace(&mut parsed.sticky, true),
-                'u' | 'v' => return Err(CompileError::Unsupported("Unicode flags")),
+                'v' => return Err(CompileError::Unsupported("Unicode Sets flag")),
                 _ => return Err(CompileError::InvalidRegularExpressionFlags),
             };
             if duplicate {
@@ -159,6 +166,15 @@ pub enum CompileError {
     CharacterClassRangeOutOfOrder,
     EscapeUnterminated,
     InvalidRegularExpressionFlags,
+    InvalidUnicodeEscape,
+    InvalidUnicodeEscapeSequence,
+    InvalidUnicodeCodePointEscape,
+    InvalidControlEscape,
+    InvalidBackreference,
+    InvalidOctalEscape,
+    InvalidRange,
+    IncompleteQuantifier,
+    UnmatchedBracket,
     Unsupported(&'static str),
 }
 
@@ -178,6 +194,25 @@ impl Display for CompileError {
             }
             Self::EscapeUnterminated => write!(f, "unterminated escape"),
             Self::InvalidRegularExpressionFlags => write!(f, "invalid regular expression flags"),
+            Self::InvalidUnicodeEscape => {
+                write!(f, "invalid escaped character for Unicode pattern")
+            }
+            Self::InvalidUnicodeEscapeSequence => {
+                write!(f, r"invalid Unicode \u escape")
+            }
+            Self::InvalidUnicodeCodePointEscape => {
+                write!(f, r"invalid Unicode code point \u{{}} escape")
+            }
+            Self::InvalidControlEscape => {
+                write!(f, r"invalid \c escape for Unicode pattern")
+            }
+            Self::InvalidBackreference => write!(f, "invalid backreference for Unicode pattern"),
+            Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
+            Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
+            Self::IncompleteQuantifier => {
+                write!(f, "incomplete {{}} quantifier for Unicode pattern")
+            }
+            Self::UnmatchedBracket => write!(f, "unmatched ] or }} bracket for Unicode pattern"),
             Self::Unsupported(feature) => {
                 write!(f, "unsupported regular expression feature: {feature}")
             }
@@ -243,13 +278,17 @@ impl Match {
 
 #[derive(Clone, Debug)]
 struct CharacterClass {
-    ranges: Vec<(u16, u16)>,
+    ranges: Vec<(u32, u32)>,
     negated: bool,
 }
 
 impl CharacterClass {
-    fn matches(&self, ch: u16, ignore_case: bool) -> bool {
-        let target = if ignore_case { canonicalize(ch) } else { ch };
+    fn matches(&self, ch: u32, ignore_case: bool, unicode: bool) -> bool {
+        let target = if ignore_case {
+            canonicalize_with(ch, unicode)
+        } else {
+            ch
+        };
         let inside = self
             .ranges
             .iter()
@@ -269,7 +308,7 @@ enum BuiltInClass {
 }
 
 impl BuiltInClass {
-    fn ranges(self) -> Vec<(u16, u16)> {
+    fn ranges(self) -> Vec<(u32, u32)> {
         match self {
             Self::Digit => DIGIT_RANGES.to_vec(),
             Self::NotDigit => complement_ranges(&DIGIT_RANGES),
@@ -281,14 +320,16 @@ impl BuiltInClass {
     }
 }
 
-const DIGIT_RANGES: [(u16, u16); 1] = [(b'0' as u16, b'9' as u16)];
-const WORD_RANGES: [(u16, u16); 4] = [
-    (b'0' as u16, b'9' as u16),
-    (b'A' as u16, b'Z' as u16),
-    (b'_' as u16, b'_' as u16),
-    (b'a' as u16, b'z' as u16),
+const MAX_CODE_POINT: u32 = 0x10_ffff;
+
+const DIGIT_RANGES: [(u32, u32); 1] = [(b'0' as u32, b'9' as u32)];
+const WORD_RANGES: [(u32, u32); 4] = [
+    (b'0' as u32, b'9' as u32),
+    (b'A' as u32, b'Z' as u32),
+    (b'_' as u32, b'_' as u32),
+    (b'a' as u32, b'z' as u32),
 ];
-const SPACE_RANGES: [(u16, u16); 10] = [
+const SPACE_RANGES: [(u32, u32); 10] = [
     (0x0009, 0x000d),
     (0x0020, 0x0020),
     (0x00a0, 0x00a0),
@@ -300,29 +341,33 @@ const SPACE_RANGES: [(u16, u16); 10] = [
     (0x3000, 0x3000),
     (0xfeff, 0xfeff),
 ];
-const NEWLINE_RANGES: [(u16, u16); 3] = [(0x000a, 0x000a), (0x000d, 0x000d), (0x2028, 0x2029)];
+const NEWLINE_RANGES: [(u32, u32); 3] = [(0x000a, 0x000a), (0x000d, 0x000d), (0x2028, 0x2029)];
 
-fn complement_ranges(ranges: &[(u16, u16)]) -> Vec<(u16, u16)> {
+fn complement_ranges(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     let mut next = 0u32;
     for &(lo, hi) in ranges {
-        if next < lo as u32 {
-            out.push((next as u16, lo - 1));
+        if next < lo {
+            out.push((next, lo - 1));
         }
-        next = hi as u32 + 1;
+        next = hi + 1;
     }
-    if next <= u16::MAX as u32 {
-        out.push((next as u16, u16::MAX));
+    if next <= MAX_CODE_POINT {
+        out.push((next, MAX_CODE_POINT));
     }
     out
 }
 
-fn normalize_ranges(mut ranges: Vec<(u16, u16)>, ignore_case: bool) -> Vec<(u16, u16)> {
+fn normalize_ranges(
+    mut ranges: Vec<(u32, u32)>,
+    ignore_case: bool,
+    unicode: bool,
+) -> Vec<(u32, u32)> {
     if ignore_case {
         let mut canonical = Vec::with_capacity(ranges.len());
         for &(lo, hi) in &ranges {
             for ch in lo..=hi {
-                let folded = canonicalize(ch);
+                let folded = canonicalize_with(ch, unicode);
                 canonical.push((folded, folded));
             }
         }
@@ -330,10 +375,10 @@ fn normalize_ranges(mut ranges: Vec<(u16, u16)>, ignore_case: bool) -> Vec<(u16,
     }
 
     ranges.sort_unstable();
-    let mut merged: Vec<(u16, u16)> = Vec::with_capacity(ranges.len());
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
     for (lo, hi) in ranges {
         if let Some(last) = merged.last_mut()
-            && last.1 as u32 + 1 >= lo as u32
+            && last.1 + 1 >= lo
         {
             if hi > last.1 {
                 last.1 = hi;
@@ -345,45 +390,121 @@ fn normalize_ranges(mut ranges: Vec<(u16, u16)>, ignore_case: bool) -> Vec<(u16,
     merged
 }
 
-fn is_line_terminator(ch: u16) -> bool {
+fn is_line_terminator(ch: u32) -> bool {
     NEWLINE_RANGES.iter().any(|&(lo, hi)| lo <= ch && ch <= hi)
 }
 
-fn is_word_character(ch: u16) -> bool {
+fn is_word_character(ch: u32) -> bool {
     WORD_RANGES.iter().any(|&(lo, hi)| lo <= ch && ch <= hi)
 }
 
 /// `Canonicalize` from ES2015 21.2.2.8.2, as generated by
 /// `YarrCanonicalizeUCS2.js`. A lone surrogate has no case mapping.
-fn canonicalize(ch: u16) -> u16 {
+fn canonicalize(ch: u32) -> u32 {
     if (0xd800..=0xdfff).contains(&ch) {
         return ch;
     }
-    let Some(character) = char::from_u32(ch as u32) else {
+    let Some(character) = char::from_u32(ch) else {
         return ch;
     };
     let mut upper = character.to_uppercase();
     let Some(first) = upper.next() else {
         return ch;
     };
-    if upper.next().is_some() || first as u32 > u16::MAX as u32 {
+    if upper.next().is_some() {
         return ch;
     }
-    let mapped = first as u16;
-    if ch >= 128 && mapped < 128 {
+    let mapped = first as u32;
+    if mapped > u16::MAX as u32 || (ch >= 128 && mapped < 128) {
         return ch;
     }
     mapped
 }
 
-fn canonically_equivalent(a: u16, b: u16) -> bool {
-    a == b || canonicalize(a) == canonicalize(b)
+fn canonicalize_unicode(ch: u32) -> u32 {
+    if (0xd800..=0xdfff).contains(&ch) || matches!(ch, 0x0130 | 0x0131) {
+        return ch;
+    }
+    let Some(character) = char::from_u32(ch) else {
+        return ch;
+    };
+    let mut upper = character.to_uppercase();
+    let Some(first) = upper.next() else {
+        return ch;
+    };
+    if upper.next().is_some() {
+        return ch;
+    }
+    let mut lower = first.to_lowercase();
+    let Some(first) = lower.next() else {
+        return ch;
+    };
+    if lower.next().is_some() {
+        return ch;
+    }
+    first as u32
+}
+
+fn canonicalize_with(ch: u32, unicode: bool) -> u32 {
+    if unicode {
+        canonicalize_unicode(ch)
+    } else {
+        canonicalize(ch)
+    }
+}
+
+fn canonically_equivalent(a: u32, b: u32, unicode: bool) -> bool {
+    a == b || canonicalize_with(a, unicode) == canonicalize_with(b, unicode)
+}
+
+fn is_high_surrogate(unit: u16) -> bool {
+    (0xd800..=0xdbff).contains(&unit)
+}
+
+fn is_low_surrogate(unit: u16) -> bool {
+    (0xdc00..=0xdfff).contains(&unit)
+}
+
+fn combine_surrogates(high: u16, low: u16) -> u32 {
+    0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(low) - 0xdc00)
+}
+
+/// Decode one input code point. In Unicode mode a surrogate pair is one code
+/// point; otherwise every UTF-16 code unit is its own value.
+fn code_point_at(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
+    let first = *input.get(position)?;
+    if unicode {
+        if position > 0 && is_low_surrogate(first) && is_high_surrogate(input[position - 1]) {
+            return None;
+        }
+        if is_high_surrogate(first)
+            && let Some(&second) = input.get(position + 1)
+            && is_low_surrogate(second)
+        {
+            return Some((combine_surrogates(first, second), 2));
+        }
+    }
+    Some((u32::from(first), 1))
+}
+
+fn advance_position(input: &[u16], position: usize, unicode: bool) -> usize {
+    if unicode
+        && position < input.len()
+        && is_high_surrogate(input[position])
+        && input
+            .get(position + 1)
+            .is_some_and(|&unit| is_low_surrogate(unit))
+    {
+        position + 2
+    } else {
+        position + 1
+    }
 }
 
 #[derive(Clone, Debug)]
 enum Node {
     Empty,
-    Char(u16),
+    Char(u32),
     Any,
     Class(CharacterClass),
     Start,
@@ -453,7 +574,7 @@ struct Parsed {
 
 #[derive(Clone, Copy, Debug)]
 enum Escaped {
-    Literal(u16),
+    Literal(u32),
     BuiltIn(BuiltInClass),
     WordBoundary(bool),
     BackReference(usize),
@@ -461,9 +582,10 @@ enum Escaped {
 
 #[derive(Clone, Debug, Default)]
 struct ClassBuilder {
-    ranges: Vec<(u16, u16)>,
+    ranges: Vec<(u32, u32)>,
     state: ClassState,
-    pending: Option<u16>,
+    pending: Option<u32>,
+    unicode: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -477,11 +599,11 @@ enum ClassState {
 }
 
 impl ClassBuilder {
-    fn add_range(&mut self, lo: u16, hi: u16) {
+    fn add_range(&mut self, lo: u32, hi: u32) {
         self.ranges.push((lo, hi));
     }
 
-    fn add_character(&mut self, ch: u16) {
+    fn add_character(&mut self, ch: u32) {
         self.ranges.push((ch, ch));
     }
 
@@ -489,10 +611,10 @@ impl ClassBuilder {
         self.ranges.extend(class.ranges());
     }
 
-    fn push_character(&mut self, ch: u16, hyphen_is_range: bool) -> Result<(), CompileError> {
+    fn push_character(&mut self, ch: u32, hyphen_is_range: bool) -> Result<(), CompileError> {
         match self.state {
             ClassState::AfterClass => {
-                if hyphen_is_range && ch == b'-' as u16 {
+                if hyphen_is_range && ch == b'-' as u32 {
                     self.add_character(ch);
                     self.state = ClassState::AfterClassHyphen;
                     return Ok(());
@@ -505,7 +627,7 @@ impl ClassBuilder {
                 self.state = ClassState::Cached;
             }
             ClassState::Cached => {
-                if hyphen_is_range && ch == b'-' as u16 {
+                if hyphen_is_range && ch == b'-' as u32 {
                     self.state = ClassState::CachedHyphen;
                     return Ok(());
                 }
@@ -522,6 +644,9 @@ impl ClassBuilder {
                 self.state = ClassState::Empty;
             }
             ClassState::AfterClassHyphen => {
+                if self.unicode {
+                    return Err(CompileError::InvalidRange);
+                }
                 self.add_character(ch);
                 self.state = ClassState::Empty;
             }
@@ -529,7 +654,7 @@ impl ClassBuilder {
         Ok(())
     }
 
-    fn push_class(&mut self, class: BuiltInClass) {
+    fn push_class(&mut self, class: BuiltInClass) -> Result<(), CompileError> {
         match self.state {
             ClassState::Cached => {
                 let previous = self.pending.take().expect("cached character");
@@ -542,20 +667,27 @@ impl ClassBuilder {
                 self.state = ClassState::AfterClass;
             }
             ClassState::CachedHyphen => {
+                if self.unicode {
+                    return Err(CompileError::InvalidRange);
+                }
                 let previous = self.pending.take().expect("cached character");
                 self.add_character(previous);
-                self.add_character(b'-' as u16);
+                self.add_character(b'-' as u32);
                 self.add_class(class);
                 self.state = ClassState::Empty;
             }
             ClassState::AfterClassHyphen => {
+                if self.unicode {
+                    return Err(CompileError::InvalidRange);
+                }
                 self.add_class(class);
                 self.state = ClassState::Empty;
             }
         }
+        Ok(())
     }
 
-    fn finish(mut self, negated: bool, ignore_case: bool) -> CharacterClass {
+    fn finish(mut self, negated: bool, ignore_case: bool, unicode: bool) -> CharacterClass {
         match self.state {
             ClassState::Cached => {
                 let previous = self.pending.take().expect("cached character");
@@ -564,12 +696,12 @@ impl ClassBuilder {
             ClassState::CachedHyphen => {
                 let previous = self.pending.take().expect("cached character");
                 self.add_character(previous);
-                self.add_character(b'-' as u16);
+                self.add_character(b'-' as u32);
             }
             _ => {}
         }
         CharacterClass {
-            ranges: normalize_ranges(self.ranges, ignore_case),
+            ranges: normalize_ranges(self.ranges, ignore_case, unicode),
             negated,
         }
     }
@@ -670,11 +802,22 @@ impl<'a> Parser<'a> {
                         }));
                         last_was_atom = false;
                     } else {
+                        if self.flags.unicode {
+                            return Err(CompileError::IncompleteQuantifier);
+                        }
                         self.index = saved;
                         self.index += 1;
-                        nodes.push(Node::Char(ch));
+                        nodes.push(Node::Char(u32::from(ch)));
                         last_was_atom = true;
                     }
+                }
+                Some(b'}') | Some(b']') => {
+                    if self.flags.unicode {
+                        return Err(CompileError::UnmatchedBracket);
+                    }
+                    self.index += 1;
+                    nodes.push(Node::Char(u32::from(ch)));
+                    last_was_atom = true;
                 }
                 Some(b'^') => {
                     self.index += 1;
@@ -702,7 +845,11 @@ impl<'a> Parser<'a> {
                         Escaped::Literal(character) => (Node::Char(character), true),
                         Escaped::BuiltIn(class) => (
                             Node::Class(CharacterClass {
-                                ranges: normalize_ranges(class.ranges(), self.flags.ignore_case),
+                                ranges: normalize_ranges(
+                                    class.ranges(),
+                                    self.flags.ignore_case,
+                                    self.flags.unicode,
+                                ),
                                 negated: false,
                             }),
                             true,
@@ -718,8 +865,8 @@ impl<'a> Parser<'a> {
                     last_was_atom = true;
                 }
                 _ => {
-                    self.index += 1;
-                    nodes.push(Node::Char(ch));
+                    let code_point = self.consume_pattern_code_point();
+                    nodes.push(Node::Char(code_point));
                     last_was_atom = true;
                 }
             }
@@ -780,13 +927,20 @@ impl<'a> Parser<'a> {
         debug_assert_eq!(self.peek(), Some(b'[' as u16));
         self.index += 1;
         let negated = self.eat(b'^');
-        let mut builder = ClassBuilder::default();
+        let mut builder = ClassBuilder {
+            unicode: self.flags.unicode,
+            ..ClassBuilder::default()
+        };
 
         while let Some(ch) = self.peek() {
             match u8::try_from(ch).ok() {
                 Some(b']') => {
                     self.index += 1;
-                    return Ok(Node::Class(builder.finish(negated, self.flags.ignore_case)));
+                    return Ok(Node::Class(builder.finish(
+                        negated,
+                        self.flags.ignore_case,
+                        self.flags.unicode,
+                    )));
                 }
                 Some(b'\\') => {
                     self.index += 1;
@@ -794,15 +948,15 @@ impl<'a> Parser<'a> {
                         Escaped::Literal(character) => {
                             builder.push_character(character, false)?;
                         }
-                        Escaped::BuiltIn(class) => builder.push_class(class),
+                        Escaped::BuiltIn(class) => builder.push_class(class)?,
                         Escaped::WordBoundary(_) | Escaped::BackReference(_) => {
                             unreachable!("character class escape returned a non-class value")
                         }
                     }
                 }
                 _ => {
-                    self.index += 1;
-                    builder.push_character(ch, true)?;
+                    let code_point = self.consume_pattern_code_point();
+                    builder.push_character(code_point, true)?;
                 }
             }
         }
@@ -816,7 +970,10 @@ impl<'a> Parser<'a> {
         };
         let Some(byte) = u8::try_from(ch).ok() else {
             self.index += 1;
-            return Ok(Escaped::Literal(ch));
+            if self.flags.unicode && !unicode_identity_escape(ch, in_class) {
+                return Err(CompileError::InvalidUnicodeEscape);
+            }
+            return Ok(Escaped::Literal(u32::from(ch)));
         };
 
         match byte {
@@ -831,7 +988,11 @@ impl<'a> Parser<'a> {
             b'B' => {
                 self.index += 1;
                 if in_class {
-                    Ok(Escaped::Literal(b'B' as u16))
+                    if self.flags.unicode {
+                        Err(CompileError::InvalidUnicodeEscape)
+                    } else {
+                        Ok(Escaped::Literal(u32::from(b'B')))
+                    }
                 } else {
                     Ok(Escaped::WordBoundary(true))
                 }
@@ -863,12 +1024,29 @@ impl<'a> Parser<'a> {
             b'0' => {
                 self.index += 1;
                 if self.peek().is_some_and(is_ascii_digit) {
-                    Ok(Escaped::Literal(self.consume_octal(2)))
+                    if self.flags.unicode {
+                        Err(CompileError::InvalidOctalEscape)
+                    } else {
+                        Ok(Escaped::Literal(u32::from(self.consume_octal(2))))
+                    }
                 } else {
                     Ok(Escaped::Literal(0))
                 }
             }
             b'1'..=b'9' => {
+                if self.flags.unicode {
+                    if in_class {
+                        return Err(CompileError::InvalidOctalEscape);
+                    }
+                    let number = self.consume_number();
+                    if let Ok(candidate) = usize::try_from(number)
+                        && candidate <= self.backreference_limit
+                    {
+                        self.max_backreference = self.max_backreference.max(candidate);
+                        return Ok(Escaped::BackReference(candidate));
+                    }
+                    return Err(CompileError::InvalidBackreference);
+                }
                 if !in_class {
                     let saved = self.index;
                     let number = self.consume_number();
@@ -881,9 +1059,9 @@ impl<'a> Parser<'a> {
                     self.index = saved;
                 }
                 if self.peek().is_some_and(|next| next < b'8' as u16) {
-                    Ok(Escaped::Literal(self.consume_octal(3)))
+                    Ok(Escaped::Literal(u32::from(self.consume_octal(3))))
                 } else {
-                    Ok(Escaped::Literal(self.consume()))
+                    Ok(Escaped::Literal(u32::from(self.consume())))
                 }
             }
             b'f' => {
@@ -912,35 +1090,121 @@ impl<'a> Parser<'a> {
                 if let Some(control) = self.peek()
                     && let Some(code) = u8::try_from(control).ok()
                     && (code.is_ascii_alphabetic()
-                        || (in_class && (code.is_ascii_digit() || code == b'_')))
+                        || (!self.flags.unicode
+                            && in_class
+                            && (code.is_ascii_digit() || code == b'_')))
                 {
                     self.index += 1;
-                    return Ok(Escaped::Literal(control & 0x1f));
+                    return Ok(Escaped::Literal(u32::from(control & 0x1f)));
                 }
                 self.index = saved;
-                Ok(Escaped::Literal(b'\\' as u16))
+                if self.flags.unicode {
+                    Err(CompileError::InvalidControlEscape)
+                } else {
+                    Ok(Escaped::Literal(u32::from(b'\\')))
+                }
             }
             b'x' => {
                 self.index += 1;
-                Ok(Escaped::Literal(self.try_hex(2).unwrap_or(b'x' as u16)))
+                if self.flags.unicode {
+                    match self.try_hex(2) {
+                        Some(value) => Ok(Escaped::Literal(u32::from(value))),
+                        None => Err(CompileError::InvalidUnicodeEscape),
+                    }
+                } else {
+                    Ok(Escaped::Literal(u32::from(
+                        self.try_hex(2).unwrap_or(b'x' as u16),
+                    )))
+                }
             }
             b'u' => {
                 self.index += 1;
-                Ok(Escaped::Literal(self.try_hex(4).unwrap_or(b'u' as u16)))
+                if self.flags.unicode {
+                    Ok(Escaped::Literal(self.parse_unicode_escape()?))
+                } else {
+                    Ok(Escaped::Literal(u32::from(
+                        self.try_hex(4).unwrap_or(b'u' as u16),
+                    )))
+                }
+            }
+            b'p' | b'P' if self.flags.unicode => {
+                Err(CompileError::Unsupported("Unicode property escapes"))
             }
             b'k' => {
                 self.index += 1;
                 if !in_class && self.peek() == Some(b'<' as u16) {
                     Err(CompileError::Unsupported("named backreferences"))
+                } else if self.flags.unicode {
+                    Err(CompileError::InvalidUnicodeEscape)
                 } else {
-                    Ok(Escaped::Literal(b'k' as u16))
+                    Ok(Escaped::Literal(u32::from(b'k')))
                 }
             }
             _ => {
                 self.index += 1;
-                Ok(Escaped::Literal(ch))
+                if self.flags.unicode && !unicode_identity_escape(ch, in_class) {
+                    return Err(CompileError::InvalidUnicodeEscape);
+                }
+                Ok(Escaped::Literal(u32::from(ch)))
             }
         }
+    }
+
+    fn consume_pattern_code_point(&mut self) -> u32 {
+        let first = self.consume();
+        if self.flags.unicode
+            && is_high_surrogate(first)
+            && let Some(&second) = self.pattern.get(self.index)
+            && is_low_surrogate(second)
+        {
+            self.index += 1;
+            return combine_surrogates(first, second);
+        }
+        u32::from(first)
+    }
+
+    /// Parse the remainder of `\u` after the `u` has been consumed.
+    fn parse_unicode_escape(&mut self) -> Result<u32, CompileError> {
+        if self.eat(b'{') {
+            let mut value = 0u32;
+            let mut digits = 0usize;
+            while let Some(ch) = self.peek() {
+                if ch == b'}' as u16 {
+                    break;
+                }
+                let digit = hex_value(ch).ok_or(CompileError::InvalidUnicodeCodePointEscape)?;
+                value = value
+                    .checked_mul(16)
+                    .and_then(|value| value.checked_add(digit))
+                    .filter(|&value| value <= MAX_CODE_POINT)
+                    .ok_or(CompileError::InvalidUnicodeCodePointEscape)?;
+                digits += 1;
+                self.index += 1;
+            }
+            if digits == 0 || !self.eat(b'}') {
+                return Err(CompileError::InvalidUnicodeCodePointEscape);
+            }
+            return Ok(value);
+        }
+
+        let value = self
+            .try_hex(4)
+            .ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+        if is_high_surrogate(value) {
+            let saved = self.index;
+            if self.peek() == Some(b'\\' as u16)
+                && self.pattern.get(self.index + 1) == Some(&(b'u' as u16))
+            {
+                self.index += 2;
+                if let Some(low) = self.try_hex(4)
+                    && is_low_surrogate(low)
+                {
+                    return Ok(combine_surrogates(value, low));
+                }
+                self.index = saved;
+            }
+        }
+        Ok(u32::from(value))
     }
 
     fn try_parse_braced_quantifier(&mut self) -> Result<Option<(usize, usize)>, CompileError> {
@@ -1056,6 +1320,29 @@ impl<'a> Parser<'a> {
     }
 }
 
+fn unicode_identity_escape(ch: u16, in_class: bool) -> bool {
+    let Ok(byte) = u8::try_from(ch) else {
+        return false;
+    };
+    matches!(
+        byte,
+        b'^' | b'$'
+            | b'\\'
+            | b'.'
+            | b'*'
+            | b'+'
+            | b'?'
+            | b'('
+            | b')'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'|'
+            | b'/'
+    ) || (in_class && byte == b'-')
+}
+
 fn is_ascii_digit(ch: u16) -> bool {
     (b'0' as u16..=b'9' as u16).contains(&ch)
 }
@@ -1149,7 +1436,7 @@ impl Regex {
             if sticky || position == input.len() {
                 return Ok(None);
             }
-            position += 1;
+            position = advance_position(input, position, self.program.flags.unicode);
         }
     }
 
@@ -1230,32 +1517,35 @@ impl Program {
         match node {
             Node::Empty => continuation(context, position),
             Node::Char(expected) => {
-                if let Some(&actual) = context.input.get(position)
+                if let Some((actual, width)) =
+                    code_point_at(context.input, position, self.flags.unicode)
                     && self.char_matches(*expected, actual)
                 {
-                    return continuation(context, position + 1);
+                    return continuation(context, position + width);
                 }
                 false
             }
             Node::Any => {
-                if let Some(&actual) = context.input.get(position)
+                if let Some((actual, width)) =
+                    code_point_at(context.input, position, self.flags.unicode)
                     && (self.flags.dot_all || !is_line_terminator(actual))
                 {
-                    return continuation(context, position + 1);
+                    return continuation(context, position + width);
                 }
                 false
             }
             Node::Class(class) => {
-                if let Some(&actual) = context.input.get(position)
-                    && class.matches(actual, self.flags.ignore_case)
+                if let Some((actual, width)) =
+                    code_point_at(context.input, position, self.flags.unicode)
+                    && class.matches(actual, self.flags.ignore_case, self.flags.unicode)
                 {
-                    return continuation(context, position + 1);
+                    return continuation(context, position + width);
                 }
                 false
             }
             Node::Start => {
                 let matched = if self.flags.multiline {
-                    position == 0 || is_line_terminator(context.input[position - 1])
+                    position == 0 || is_line_terminator(u32::from(context.input[position - 1]))
                 } else {
                     position == 0
                 };
@@ -1263,16 +1553,18 @@ impl Program {
             }
             Node::End => {
                 let matched = if self.flags.multiline {
-                    position == context.input.len() || is_line_terminator(context.input[position])
+                    position == context.input.len()
+                        || is_line_terminator(u32::from(context.input[position]))
                 } else {
                     position == context.input.len()
                 };
                 matched && continuation(context, position)
             }
             Node::WordBoundary(invert) => {
-                let before = position > 0 && is_word_character(context.input[position - 1]);
-                let after =
-                    position < context.input.len() && is_word_character(context.input[position]);
+                let before =
+                    position > 0 && is_word_character(u32::from(context.input[position - 1]));
+                let after = position < context.input.len()
+                    && is_word_character(u32::from(context.input[position]));
                 let boundary = before != after;
                 (boundary != *invert) && continuation(context, position)
             }
@@ -1398,11 +1690,39 @@ impl Program {
             return false;
         }
 
+        if self.flags.unicode {
+            let mut capture_position = begin;
+            let mut input_position = position;
+            while capture_position < end {
+                let Some((expected, expected_width)) =
+                    code_point_at(context.input, capture_position, true)
+                else {
+                    return false;
+                };
+                let Some((actual, actual_width)) =
+                    code_point_at(context.input, input_position, true)
+                else {
+                    return false;
+                };
+                let equal = if self.flags.ignore_case {
+                    canonically_equivalent(expected, actual, self.flags.unicode)
+                } else {
+                    expected == actual
+                };
+                if !equal {
+                    return false;
+                }
+                capture_position += expected_width;
+                input_position += actual_width;
+            }
+            return continuation(context, input_position);
+        }
+
         for offset in 0..length {
             let expected = context.input[begin + offset];
             let actual = context.input[position + offset];
             let equal = if self.flags.ignore_case {
-                canonically_equivalent(expected, actual)
+                canonically_equivalent(u32::from(expected), u32::from(actual), false)
             } else {
                 expected == actual
             };
@@ -1449,28 +1769,30 @@ impl Program {
 
         let mut count = 0usize;
         let mut end = position;
+        let mut ends = self.flags.unicode.then(|| Vec::from([position]));
         while count < repeat.max && end < context.input.len() {
             if !context.step() {
                 return Some(false);
             }
-            let matches = match body {
-                Node::Char(expected) => self.char_matches(*expected, context.input[end]),
-                Node::Any => self.flags.dot_all || !is_line_terminator(context.input[end]),
-                Node::Class(class) => class.matches(context.input[end], self.flags.ignore_case),
-                _ => unreachable!("checked single-character node"),
-            };
-            if !matches {
+            let Some(next) = self.single_end(body, context.input, end) else {
                 break;
-            }
-            end += 1;
+            };
+            end = next;
             count += 1;
+            if let Some(ends) = ends.as_mut() {
+                ends.push(end);
+            }
         }
 
+        let candidate_end = |candidate: usize| {
+            ends.as_ref()
+                .map_or(position + candidate, |ends| ends[candidate])
+        };
         if repeat.greedy {
             let mut candidate = count;
             loop {
                 if candidate >= repeat.min
-                    && self.try_single_count(position + candidate, context, continuation)
+                    && self.try_single_count(candidate_end(candidate), context, continuation)
                 {
                     return Some(true);
                 }
@@ -1481,7 +1803,7 @@ impl Program {
             }
         } else {
             for candidate in repeat.min..=count {
-                if self.try_single_count(position + candidate, context, continuation) {
+                if self.try_single_count(candidate_end(candidate), context, continuation) {
                     return Some(true);
                 }
             }
@@ -1581,9 +1903,20 @@ impl Program {
         }
     }
 
-    fn char_matches(&self, expected: u16, actual: u16) -> bool {
+    fn single_end(&self, body: &Node, input: &[u16], position: usize) -> Option<usize> {
+        let (actual, width) = code_point_at(input, position, self.flags.unicode)?;
+        let matched = match body {
+            Node::Char(expected) => self.char_matches(*expected, actual),
+            Node::Any => self.flags.dot_all || !is_line_terminator(actual),
+            Node::Class(class) => class.matches(actual, self.flags.ignore_case, self.flags.unicode),
+            _ => unreachable!("checked single-character node"),
+        };
+        matched.then_some(position + width)
+    }
+
+    fn char_matches(&self, expected: u32, actual: u32) -> bool {
         if self.flags.ignore_case {
-            canonically_equivalent(expected, actual)
+            canonically_equivalent(expected, actual, self.flags.unicode)
         } else {
             expected == actual
         }
@@ -1743,6 +2076,185 @@ mod tests {
         assert_eq!((matched.start, matched.end), (0, 2));
     }
 
+    fn exec_units(pattern: &[u16], flags: &str, input: &[u16]) -> Option<Match> {
+        Regex::new_utf16(pattern, Flags::parse(flags).expect("flags"))
+            .expect("pattern compiles")
+            .exec(input, 0)
+            .expect("matching succeeds")
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn unicode_surrogates_are_code_points() {
+        assert_eq!(span(&exec(".", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec("..", "u", "😀")), None);
+        assert_eq!(span(&exec("😀", "u", "a😀b")), Some((1, 3)));
+        assert_eq!(span(&exec("😀+", "u", "😀😀x")), Some((0, 4)));
+        assert_eq!(span(&exec(".+", "u", "a😀b")), Some((0, 4)));
+        for lone in [0xd800u16, 0xdc00] {
+            assert_eq!(span(&exec_units(&[lone], "u", &[lone])), Some((0, 1)));
+            assert_eq!(span(&exec_units(&[lone], "u", &utf16("😀"))), None);
+        }
+        assert_eq!(
+            span(&exec_units(&utf16(".",), "u", &[0xd800])),
+            Some((0, 1))
+        );
+    }
+
+    #[test]
+    fn unicode_escapes_and_classes_use_code_points() {
+        assert_eq!(span(&exec(r"\u{1f600}", "u", "a😀b")), Some((1, 3)));
+        assert_eq!(span(&exec(r"\uD83D\uDE00", "u", "a😀b")), Some((1, 3)));
+        assert_eq!(span(&exec(r"\uD83D\u{DE00}", "u", "😀")), None);
+        assert_eq!(span(&exec("[😀]", "u", "a😀b")), Some((1, 3)));
+        assert_eq!(span(&exec("[😀-😃]+", "u", "😀😁😃x")), Some((0, 6)));
+        assert_eq!(span(&exec("[^a]", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec(r"[\uD800-\uDFFF]", "u", "😀")), None);
+        assert_eq!(
+            span(&exec_units(&utf16(r"[\uD800-\uDFFF]"), "u", &[0xd800])),
+            Some((0, 1))
+        );
+        assert_eq!(span(&exec(r"\D", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec(r"\W", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec(r"\S", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec(r"[\d]", "u", "😀")), None);
+    }
+
+    #[test]
+    fn unicode_quantifiers_captures_and_backreferences() {
+        let matched = exec("(😀)(😁)", "u", "😀😁").expect("astral captures");
+        assert_eq!((matched.start, matched.end), (0, 4));
+        assert_eq!(matched.capture(1), Some((0, 2)));
+        assert_eq!(matched.capture(2), Some((2, 4)));
+
+        assert_eq!(span(&exec("(?:😀)+", "u", "😀😀😁")), Some((0, 4)));
+        assert_eq!(span(&exec("😀{2}", "u", "😀😀x")), Some((0, 4)));
+        assert_eq!(span(&exec(".*", "u", "😀x😀")), Some((0, 5)));
+        assert_eq!(span(&exec(".*?", "u", "😀x")), Some((0, 0)));
+        assert_eq!(span(&exec(r"(😀)\1", "u", "😀😀")), Some((0, 4)));
+        assert_eq!(span(&exec(r"(𐐀)\1", "iu", "𐐀𐐨")), Some((0, 4)));
+        assert_eq!(span(&exec("(?=(😀))😀", "u", "😀")), Some((0, 2)));
+        assert_eq!(span(&exec("(?!😀)😁", "u", "😁")), Some((0, 2)));
+
+        let matched = exec(r"([a\u{10000}]{2})Z|(.)", "u", "\u{10000}\u{10000}X")
+            .expect("mixed-width fallback");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 2)));
+        assert_eq!(
+            span(&exec(
+                r"[a\u{10000}]{2}Z|\u{10000}\u{10000}",
+                "u",
+                "\u{10000}\u{10000}X",
+            )),
+            Some((0, 4))
+        );
+        assert_eq!(
+            span(&exec(r"[a\u{10000}]{2}Z", "u", "\u{10000}\u{10000}Z",)),
+            Some((0, 5))
+        );
+        assert_eq!(
+            span(&exec(r"[^b]{3}Z", "u", "\u{10000}\u{10000}\u{10000}Z",)),
+            Some((0, 7))
+        );
+    }
+
+    #[test]
+    fn unicode_last_index_uses_code_unit_offsets() {
+        let global = regex("a", "gu");
+        assert_eq!(
+            span(&global.exec_str("a😀a", 2).expect("global")),
+            Some((3, 4))
+        );
+        assert_eq!(
+            span(&global.exec_str("a😀a", 1).expect("boundary")),
+            Some((3, 4))
+        );
+
+        let sticky = regex("😀", "yu");
+        assert_eq!(
+            span(&sticky.exec_str("a😀", 1).expect("boundary")),
+            Some((1, 3))
+        );
+        assert_eq!(span(&sticky.exec_str("a😀", 2).expect("mid-pair")), None);
+
+        let empty = regex("(?:)", "gu");
+        assert_eq!(
+            span(&empty.exec_str("😀", 1).expect("empty mid")),
+            Some((1, 1))
+        );
+    }
+
+    #[test]
+    fn unicode_identity_and_escape_errors() {
+        for pattern in [r"\a", r"\-", r"\q", r"\x4", r"\u12G4", r"\c1"] {
+            assert!(
+                matches!(
+                    Regex::new(pattern, "u"),
+                    Err(CompileError::InvalidUnicodeEscape
+                        | CompileError::InvalidUnicodeEscapeSequence
+                        | CompileError::InvalidControlEscape)
+                ),
+                "{pattern:?}"
+            );
+        }
+        assert_eq!(
+            Regex::new(r"\u{110000}", "u").unwrap_err(),
+            CompileError::InvalidUnicodeCodePointEscape
+        );
+        assert_eq!(
+            Regex::new(r"\8", "u").unwrap_err(),
+            CompileError::InvalidBackreference
+        );
+        assert_eq!(
+            Regex::new(r"\00", "u").unwrap_err(),
+            CompileError::InvalidOctalEscape
+        );
+        assert_eq!(
+            Regex::new(r"[\1]", "u").unwrap_err(),
+            CompileError::InvalidOctalEscape
+        );
+        for pattern in [r"[\d-a]", r"[a-\d]", r"[\w-\d]", r"[\d--]"] {
+            assert_eq!(
+                Regex::new(pattern, "u").unwrap_err(),
+                CompileError::InvalidRange,
+                "{pattern:?}"
+            );
+        }
+        assert!(Regex::new(r"[\d-]", "u").is_ok());
+        assert!(Regex::new(r"[-\d]", "u").is_ok());
+        assert!(matches!(
+            Regex::new(r"\p{Letter}", "u"),
+            Err(CompileError::Unsupported(_))
+        ));
+        assert_eq!(
+            Regex::new("a{", "u").unwrap_err(),
+            CompileError::IncompleteQuantifier
+        );
+        assert_eq!(
+            Regex::new("]", "u").unwrap_err(),
+            CompileError::UnmatchedBracket
+        );
+        assert_eq!(
+            Regex::new("}", "u").unwrap_err(),
+            CompileError::UnmatchedBracket
+        );
+        assert!(Regex::new(r"\/", "u").is_ok());
+        assert!(Regex::new(r"[\-]", "u").is_ok());
+    }
+
+    #[test]
+    fn unicode_ignore_case_folds_astral_and_special_pairs() {
+        assert_eq!(span(&exec("𐐀", "iu", "𐐨")), Some((0, 2)));
+        assert_eq!(span(&exec("k", "iu", "K")), Some((0, 1)));
+        assert_eq!(span(&exec("s", "iu", "ſ")), Some((0, 1)));
+        assert_eq!(span(&exec("µ", "iu", "μ")), Some((0, 1)));
+        assert_eq!(span(&exec("i", "iu", "ı")), None);
+    }
+
     #[test]
     fn global_and_sticky_last_index() {
         let pattern = regex("a", "g");
@@ -1852,10 +2364,7 @@ mod tests {
             Regex::new("(?i:a)", ""),
             Err(CompileError::Unsupported(_))
         ));
-        assert!(matches!(
-            Regex::new("a", "u"),
-            Err(CompileError::Unsupported(_))
-        ));
+        assert!(Regex::new("a", "u").is_ok());
         assert!(matches!(
             Regex::new("a", "v"),
             Err(CompileError::Unsupported(_))
@@ -3328,6 +3837,120 @@ mod tests {
                 pattern: "(?!(a)\\1)",
                 flags: "",
                 input: "aa",
+                start: 0,
+            },
+            Case {
+                pattern: ".",
+                flags: "u",
+                input: "😀",
+                start: 0,
+            },
+            Case {
+                pattern: "..",
+                flags: "u",
+                input: "😀",
+                start: 0,
+            },
+            Case {
+                pattern: ".+",
+                flags: "u",
+                input: "a😀b",
+                start: 0,
+            },
+            Case {
+                pattern: "😀+",
+                flags: "u",
+                input: "😀😀x",
+                start: 0,
+            },
+            Case {
+                pattern: "[😀-😃]+",
+                flags: "u",
+                input: "😀😁😃x",
+                start: 0,
+            },
+            Case {
+                pattern: "\\u{1f600}",
+                flags: "u",
+                input: "a😀b",
+                start: 0,
+            },
+            Case {
+                pattern: "\\uD83D\\uDE00",
+                flags: "u",
+                input: "a😀b",
+                start: 0,
+            },
+            Case {
+                pattern: "\\uD83D\\u{DE00}",
+                flags: "u",
+                input: "😀",
+                start: 0,
+            },
+            Case {
+                pattern: "(😀)(😁)",
+                flags: "u",
+                input: "😀😁",
+                start: 0,
+            },
+            Case {
+                pattern: "(😀)\\1",
+                flags: "u",
+                input: "😀😀",
+                start: 0,
+            },
+            Case {
+                pattern: "(𐐀)\\1",
+                flags: "iu",
+                input: "𐐀𐐨",
+                start: 0,
+            },
+            Case {
+                pattern: "k",
+                flags: "iu",
+                input: "K",
+                start: 0,
+            },
+            Case {
+                pattern: "s",
+                flags: "iu",
+                input: "ſ",
+                start: 0,
+            },
+            Case {
+                pattern: "i",
+                flags: "iu",
+                input: "ı",
+                start: 0,
+            },
+            Case {
+                pattern: "a",
+                flags: "gu",
+                input: "a😀a",
+                start: 2,
+            },
+            Case {
+                pattern: "😀",
+                flags: "yu",
+                input: "a😀",
+                start: 2,
+            },
+            Case {
+                pattern: "(?:)",
+                flags: "gu",
+                input: "😀",
+                start: 1,
+            },
+            Case {
+                pattern: "\\D",
+                flags: "u",
+                input: "😀",
+                start: 0,
+            },
+            Case {
+                pattern: "[\\uD800-\\uDFFF]",
+                flags: "u",
+                input: "😀",
                 start: 0,
             },
         ];
