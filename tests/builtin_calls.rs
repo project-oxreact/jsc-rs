@@ -245,3 +245,135 @@ fn native_builtin_calls() {
     }
     eprintln!("{lines} builtin output lines matched native JSC");
 }
+
+#[test]
+fn string_repeat_pad_case_and_constructor_builtins() {
+    for (source, expected) in [
+        ("'ab'.repeat(3)", "ababab"),
+        ("'ab'.repeat(2.9)", "abab"),
+        ("'ab'.repeat('2')", "abab"),
+        ("'ab'.repeat(NaN)", ""),
+        ("'ab'.repeat(-0)", ""),
+        ("'' + '\u{1F600}'.repeat(2).length", "4"),
+        ("'x'.padStart(3, 'ab')", "abx"),
+        ("'x'.padEnd(3, 'ab')", "xab"),
+        ("'x'.padStart(5)", "    x"),
+        ("'x'.padEnd(5, '')", "x"),
+        ("'' + 'x'.padStart(2, '\u{1F600}').length", "2"),
+        ("'abc'.padStart('5')", "  abc"),
+        ("'abc'.padEnd(5.9, 12)", "abc12"),
+        ("'ABC'.toLowerCase()", "abc"),
+        ("'abc'.toUpperCase()", "ABC"),
+        ("'\u{00DF}'.toUpperCase()", "SS"),
+        ("'\u{0130}'.toLowerCase()", "i\u{0307}"),
+        ("'\u{03A3}'.toLowerCase()", "\u{03C3}"),
+        ("'A\u{03A3}'.toLowerCase()", "a\u{03C2}"),
+        ("'A\u{03A3}A'.toLowerCase()", "a\u{03C3}a"),
+        ("'' + '\\uD800'.toLowerCase().length", "1"),
+        ("'' + '\\uD800'.toUpperCase().length", "1"),
+        ("String.fromCharCode(65, 66, 0x1F600)", "AB\u{F600}"),
+        (
+            "String.fromCharCode(-1, 65.9, NaN, Infinity)",
+            "\u{FFFF}A\0\0",
+        ),
+        ("String.fromCharCode('66', true, null)", "B\u{0001}\0"),
+        (
+            "String.fromCodePoint(0x41, 0x1F600, 0x10FFFF)",
+            "A\u{1F600}\u{10FFFF}",
+        ),
+        ("String.fromCodePoint('0x41', true, null)", "A\u{0001}\0"),
+        ("'' + String.fromCodePoint(-0, 0xD800).length", "2"),
+        ("String.fromCharCode()", ""),
+        ("String.fromCodePoint()", ""),
+    ] {
+        assert_eq!(
+            value(source).as_utf16().unwrap(),
+            expected.encode_utf16().collect::<Vec<_>>(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn string_builtins_reject_range_and_flat_allocation_limits() {
+    for (source, expected) in [
+        (
+            "'x'.repeat(-1)",
+            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+        ),
+        (
+            "'x'.repeat(-Infinity)",
+            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+        ),
+        (
+            "'x'.repeat(Infinity)",
+            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+        ),
+        (
+            "String.fromCodePoint(-1)",
+            "RangeError: Arguments contain a value that is out of range of code points",
+        ),
+        (
+            "String.fromCodePoint(0.5)",
+            "RangeError: Arguments contain a value that is out of range of code points",
+        ),
+        (
+            "String.fromCodePoint(0x110000)",
+            "RangeError: Arguments contain a value that is out of range of code points",
+        ),
+        (
+            "String.fromCodePoint(NaN)",
+            "RangeError: Arguments contain a value that is out of range of code points",
+        ),
+        (
+            "String.fromCodePoint(Infinity)",
+            "RangeError: Arguments contain a value that is out of range of code points",
+        ),
+    ] {
+        match script(source).execute_value(1_000) {
+            Err(Error::Thrown {
+                value: RuntimeValue::String(units),
+                ..
+            }) => assert_eq!(String::from_utf16_lossy(&units), expected, "{source}"),
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+
+    for source in [
+        "'x'.repeat(16777217)",
+        "'x'.padStart(16777217)",
+        "'x'.padEnd(16777217)",
+    ] {
+        assert_eq!(
+            script(source).execute_value(1_000),
+            Err(Error::StringLimit),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn string_builtins_handle_large_rope_receivers() {
+    assert_eq!(
+        script(
+            "var s='ab'; for(var i=0;i<17;i++) s=s+s; \
+             s.toLowerCase().length === 262144 && \
+             s.repeat(2).length === 524288 && \
+             s.padStart(300000, 'x').length === 300000"
+        )
+        .execute(1_000_000),
+        Ok(Word::TRUE)
+    );
+
+    for source in [
+        "var s='ab'; for(var i=0;i<20;i++) s=s+s; s.toLowerCase()",
+        "var s='ab'; for(var i=0;i<20;i++) s=s+s; s.toUpperCase()",
+        "var s='ab'; for(var i=0;i<20;i++) s=s+s; String.fromCharCode(s)",
+    ] {
+        assert_eq!(
+            script(source).execute_value(1_000_000),
+            Err(Error::StringLimit),
+            "{source}"
+        );
+    }
+}

@@ -26,6 +26,8 @@ pub(super) struct Builtin {
 pub(super) enum Host {
     Print,
     String,
+    StringFromCharCode,
+    StringFromCodePoint,
     Number,
     Boolean,
     ParseInt,
@@ -114,6 +116,11 @@ pub(super) enum StringMethod {
     Trim,
     TrimStart,
     TrimEnd,
+    Repeat,
+    PadStart,
+    PadEnd,
+    ToLowerCase,
+    ToUpperCase,
     IsWellFormed,
     ToWellFormed,
     Concat,
@@ -166,6 +173,13 @@ impl Compiler<'_> {
                         _ => return None,
                     });
                 }
+                "String" => {
+                    return Some(match key {
+                        "fromCharCode" => Host::StringFromCharCode,
+                        "fromCodePoint" => Host::StringFromCodePoint,
+                        _ => return None,
+                    });
+                }
                 "Math" => {
                     return Some(Host::Math(match key {
                         "abs" => Math::Abs,
@@ -209,6 +223,11 @@ impl Compiler<'_> {
             "trim" => StringMethod::Trim,
             "trimStart" | "trimLeft" => StringMethod::TrimStart,
             "trimEnd" | "trimRight" => StringMethod::TrimEnd,
+            "repeat" => StringMethod::Repeat,
+            "padStart" => StringMethod::PadStart,
+            "padEnd" => StringMethod::PadEnd,
+            "toLowerCase" => StringMethod::ToLowerCase,
+            "toUpperCase" => StringMethod::ToUpperCase,
             "isWellFormed" => StringMethod::IsWellFormed,
             "toWellFormed" => StringMethod::ToWellFormed,
             "concat" => StringMethod::Concat,
@@ -229,6 +248,18 @@ fn text(value: &RuntimeValue) -> Arc<[u16]> {
         unreachable!("ToString produces a string")
     };
     units
+}
+
+fn string_error(offset: usize, error: strings::StringError, range_message: &'static str) -> Error {
+    match error {
+        strings::StringError::RangeError => Error::Thrown {
+            offset,
+            value: RuntimeValue::text(range_message),
+        },
+        strings::StringError::OutputTooLarge | strings::StringError::AllocationFailed => {
+            Error::StringLimit
+        }
+    }
 }
 
 impl Builtin {
@@ -268,6 +299,34 @@ impl Builtin {
                 return Ok(args
                     .first()
                     .map_or_else(|| RuntimeValue::text(""), RuntimeValue::to_js_string));
+            }
+            Host::StringFromCharCode => {
+                let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
+                let units = strings::from_char_code(&values).map_err(|error| {
+                    string_error(
+                        self.offset,
+                        error,
+                        "RangeError: Arguments contain a value that is out of range of code points",
+                    )
+                })?;
+                if units.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                return Ok(RuntimeValue::String(units.into()));
+            }
+            Host::StringFromCodePoint => {
+                let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
+                let units = strings::from_code_point(&values).map_err(|error| {
+                    string_error(
+                        self.offset,
+                        error,
+                        "RangeError: Arguments contain a value that is out of range of code points",
+                    )
+                })?;
+                if units.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                return Ok(RuntimeValue::String(units.into()));
             }
             Host::Number => {
                 Word::from_number_purified(args.first().map_or(0.0, RuntimeValue::to_number))
@@ -334,7 +393,7 @@ impl Builtin {
                         opcode: "op_call",
                     });
                 };
-                return method.call(receiver, &args[1..]);
+                return method.call(receiver, &args[1..], self.offset);
             }
         };
         Ok(result.into())
@@ -345,8 +404,31 @@ impl Builtin {
 // since substitutions such as $' can produce quadratic output.
 const MAX_UNITS: usize = 1 << 24;
 
+fn to_integer_or_infinity(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.trunc() + 0.0
+    }
+}
+
+fn to_length(value: f64) -> f64 {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let value = to_integer_or_infinity(value);
+    if value <= 0.0 {
+        0.0
+    } else {
+        value.min(MAX_SAFE_INTEGER)
+    }
+}
+
 impl StringMethod {
-    fn call(self, s: &Arc<[u16]>, args: &[RuntimeValue]) -> Result<RuntimeValue, Error> {
+    fn call(
+        self,
+        s: &Arc<[u16]>,
+        args: &[RuntimeValue],
+        offset: usize,
+    ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
         let index = || first.to_number();
         // Explicit undefined has the same default as omission. NaN can
@@ -383,6 +465,73 @@ impl StringMethod {
             Self::Trim => string(strings::trim(s)),
             Self::TrimStart => string(strings::trim_start(s)),
             Self::TrimEnd => string(strings::trim_end(s)),
+            Self::Repeat => {
+                let count = to_integer_or_infinity(first.to_number());
+                if count < 0.0 || !count.is_finite() {
+                    return Err(string_error(
+                        offset,
+                        strings::StringError::RangeError,
+                        "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+                    ));
+                }
+                if !s.is_empty() && count * s.len() as f64 > MAX_UNITS as f64 {
+                    return Err(Error::StringLimit);
+                }
+                string(strings::repeat(s, count).map_err(|error| {
+                    string_error(
+                        offset,
+                        error,
+                        "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+                    )
+                })?)
+            }
+            Self::PadStart | Self::PadEnd => {
+                let max_length = to_length(first.to_number());
+                let fill = args
+                    .get(1)
+                    .filter(|value| value.as_scalar() != Some(Word::UNDEFINED))
+                    .map(text);
+                if max_length <= s.len() as f64
+                    || fill.as_deref().is_some_and(|fill| fill.is_empty())
+                {
+                    return Ok(string(s.to_vec()));
+                }
+                if max_length > MAX_UNITS as f64 {
+                    return Err(Error::StringLimit);
+                }
+                let padded = if matches!(self, Self::PadStart) {
+                    strings::pad_start(s, max_length, fill.as_deref())
+                } else {
+                    strings::pad_end(s, max_length, fill.as_deref())
+                };
+                string(
+                    padded.map_err(|error| {
+                        string_error(offset, error, "RangeError: Out of memory")
+                    })?,
+                )
+            }
+            Self::ToLowerCase => {
+                if s.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                let result = strings::to_lower_case(s)
+                    .map_err(|error| string_error(offset, error, "RangeError: Out of memory"))?;
+                if result.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                string(result)
+            }
+            Self::ToUpperCase => {
+                if s.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                let result = strings::to_upper_case(s)
+                    .map_err(|error| string_error(offset, error, "RangeError: Out of memory"))?;
+                if result.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                string(result)
+            }
             Self::IsWellFormed => boolean(strings::is_well_formed(s)),
             Self::ToWellFormed => string(strings::to_well_formed(s)),
             Self::Concat => {
