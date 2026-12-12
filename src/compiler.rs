@@ -762,17 +762,30 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(result)
             }
-            // Array and Object share their ordinary call semantics with
-            // direct construction when the global has not been shadowed.
+            // Preserve construction mode for RegExp identity and specialize only
+            // direct construction of unshadowed globals.
             ExprKind::Construct { callee, arguments }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if matches!(name.as_str(), "Array" | "Object") && self.binding(name).is_none()) =>
+                    if matches!(name.as_str(), "Array" | "Object" | "RegExp")
+                        && self.binding(name).is_none()) =>
             {
-                self.call(p, *callee, arguments, (offset, e.span.end.offset), next)
+                self.call(
+                    p,
+                    *callee,
+                    arguments,
+                    (offset, e.span.end.offset),
+                    next,
+                    true,
+                )
             }
-            ExprKind::Call { callee, arguments } => {
-                self.call(p, *callee, arguments, (offset, e.span.end.offset), next)
-            }
+            ExprKind::Call { callee, arguments } => self.call(
+                p,
+                *callee,
+                arguments,
+                (offset, e.span.end.offset),
+                next,
+                false,
+            ),
             ExprKind::Update {
                 op,
                 argument,

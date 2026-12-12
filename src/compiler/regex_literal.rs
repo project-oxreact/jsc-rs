@@ -40,7 +40,7 @@
 //! Regex literal allocation for the bytecode compiler.
 //!
 //! The literal is an ordinary traced object. Its source and flags are data
-//! properties; the per-realm regex cache is filled lazily by `test`/`exec`.
+//! properties. The realm records its matcher at allocation time.
 //! The pattern is validated here with the same Yarr front end used at runtime
 //! so unsupported syntax fails before any bytecode runs.
 
@@ -209,6 +209,96 @@ mod tests {
             })
             .unwrap();
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    const CONSTRUCTOR_SCRIPT: &str = r#"
+        let re=/a/g; re.lastIndex=5;
+        let same=RegExp(re);
+        print(same===re, same.lastIndex);
+        let explicit=RegExp(re,undefined);
+        print(explicit===re, explicit.lastIndex);
+        let clone=new RegExp(re);
+        print(clone===re, clone.source, clone.flags, clone.lastIndex);
+        let clonedExplicit=new RegExp(re,undefined);
+        print(clonedExplicit===re, clonedExplicit.lastIndex);
+        let flags=new RegExp(re,"i");
+        print(flags===re, flags.source, flags.flags, flags.lastIndex);
+        let emptyFlags=RegExp(re,"");
+        print(emptyFlags===re, emptyFlags.source, emptyFlags.flags, emptyFlags.lastIndex);
+        let plain=new RegExp("a","ig");
+        print(plain.source, plain.flags, plain.lastIndex);
+        let pattern="b", flagText="m";
+        let dynamic=new RegExp(pattern,flagText);
+        print(dynamic.source, dynamic.flags, dynamic.lastIndex);
+        let none=new RegExp();
+        print(none.source, none.flags, none.lastIndex);
+        let undef=new RegExp(undefined);
+        print(undef.source, undef.flags, undef.lastIndex);
+        let bad="";
+        try { new RegExp("a","gg"); } catch(e) { bad=e.name+": "+e.message }
+        print(bad);
+        let invalid="";
+        try { new RegExp("("); } catch(e) { invalid=e.name+": "+e.message }
+        print(invalid);
+    "#;
+
+    #[test]
+    fn regexp_constructor_clone_identity_and_syntax_errors() {
+        assert_eq!(
+            run(CONSTRUCTOR_SCRIPT),
+            [
+                "true 5",
+                "true 5",
+                "false a g 0",
+                "false 0",
+                "false a i 0",
+                "false a  0",
+                "a gi 0",
+                "b m 0",
+                "(?:)  0",
+                "(?:)  0",
+                "SyntaxError: Invalid flags supplied to RegExp constructor.",
+                "SyntaxError: Invalid regular expression: missing )",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_regexp_constructor_matches() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", CONSTRUCTOR_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(CONSTRUCTOR_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    #[test]
+    fn unsupported_constructor_syntax_is_catchable() {
+        let lines = run(r#"
+            let kind="";
+            try { new RegExp("(?<=a)"); } catch(e) { kind=e.name }
+            print(kind);
+            kind="";
+            try { new RegExp("a","u"); } catch(e) { kind=e.name }
+            print(kind);
+            kind="";
+            let long="g";
+            for(let i=0;i<1024;i++) long=long+"g";
+            try { new RegExp("a",long); } catch(e) { kind=e.name }
+            print(kind);
+        "#);
+        assert_eq!(lines, ["SyntaxError", "SyntaxError", "SyntaxError"]);
     }
 
     #[test]

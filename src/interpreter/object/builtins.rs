@@ -18,6 +18,7 @@ use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, RuntimeValue as R, Word};
 use crate::objects::ObjError;
 use crate::property::PropertyKey;
+use crate::regexp::{Flags, parse_flags};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -134,6 +135,72 @@ impl Runtime<'_> {
                 opcode: "op_call",
             }),
         }
+    }
+
+    pub(crate) fn construct_regex(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let undefined = R::Scalar(Word::UNDEFINED);
+        let pattern = args.first().unwrap_or(&undefined);
+        let flags_value = args.get(1).unwrap_or(&undefined);
+        let flags_missing =
+            args.len() < 2 || flags_value.as_scalar().is_some_and(Word::is_undefined);
+
+        if let R::Object(object) = pattern
+            && let Some((source, old_flags)) = object.regex_parts()
+        {
+            if flags_missing {
+                if !construct {
+                    return Ok(pattern.clone());
+                }
+                return self.realm.create_regex(
+                    &normalize_regex_source(source),
+                    old_flags,
+                    site.offset,
+                );
+            }
+            let flags = self.regexp_flags(flags_value, site)?;
+            return self
+                .realm
+                .create_regex(&normalize_regex_source(source), flags, site.offset);
+        }
+
+        let mut source = if args.is_empty() || pattern.as_scalar().is_some_and(Word::is_undefined) {
+            Vec::new()
+        } else {
+            self.regexp_units(pattern, site)?
+        };
+        if source.is_empty() {
+            source = "(?:)".encode_utf16().collect();
+        }
+        let flags = if flags_missing {
+            Flags::EMPTY
+        } else {
+            self.regexp_flags(flags_value, site)?
+        };
+        self.realm.create_regex(&source, flags, site.offset)
+    }
+
+    fn regexp_flags(&self, value: &R, site: Site<'_>) -> Result<Flags, Error> {
+        let text = value.to_js_string();
+        let units = text.as_utf16().ok_or_else(|| self.unsupported(site))?;
+        parse_flags(units).ok_or_else(|| {
+            self.throw_error(
+                "SyntaxError",
+                "Invalid flags supplied to RegExp constructor.",
+                site,
+            )
+        })
+    }
+
+    fn regexp_units(&self, value: &R, site: Site<'_>) -> Result<Vec<u16>, Error> {
+        let text = value.to_js_string();
+        text.as_utf16()
+            .map(<[u16]>::to_vec)
+            .ok_or_else(|| self.unsupported(site))
     }
 
     /// Runs `method` on `args`. A JavaScript exception is
@@ -490,5 +557,13 @@ fn same_value(a: &R, b: &R) -> bool {
         (R::String(a), R::String(b)) => a == b,
         (R::Object(a), R::Object(b)) => a == b,
         _ => false,
+    }
+}
+
+fn normalize_regex_source(source: Vec<u16>) -> Vec<u16> {
+    if source.is_empty() {
+        "(?:)".encode_utf16().collect()
+    } else {
+        source
     }
 }

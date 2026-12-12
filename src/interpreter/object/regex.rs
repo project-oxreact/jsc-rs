@@ -4,6 +4,7 @@
 // object storage and exec-result construction are adapted from WebKit at
 // revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
+//   Source/JavaScriptCore/runtime/RegExpConstructor.cpp
 //   Source/JavaScriptCore/runtime/RegExpObject.cpp
 //   Source/JavaScriptCore/runtime/RegExpObjectInlines.h
 //   Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp
@@ -13,6 +14,8 @@
 // version 2 or later. See COPYING.LIB in this repository.
 //
 // Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+// Copyright (C) 2003-2019 Apple Inc. All rights reserved.
+// Copyright (C) 2009 Torch Mobile, Inc.
 // Copyright (C) 2003-2018 Apple Inc. All rights reserved.
 // Copyright (C) 2003-2021 Apple Inc. All rights reserved.
 // Copyright (C) 2003-2023 Apple Inc. All rights reserved.
@@ -43,6 +46,7 @@
 use super::*;
 use crate::regex_exec::RegExp;
 use crate::regexp::{Flags, flags_string};
+use crate::yarr::CompileError;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -98,16 +102,59 @@ fn property(key: &str) -> PropertyKey {
 }
 
 impl Realm {
+    fn syntax_error(self: &Rc<Self>, error: CompileError, offset: usize) -> Error {
+        let message = match error {
+            CompileError::PatternTooLarge => {
+                "Invalid regular expression: regular expression too large".to_owned()
+            }
+            CompileError::QuantifierOutOfOrder => {
+                "Invalid regular expression: numbers out of order in {} quantifier".to_owned()
+            }
+            CompileError::QuantifierWithoutAtom => {
+                "Invalid regular expression: nothing to repeat".to_owned()
+            }
+            CompileError::QuantifierTooLarge => {
+                "Invalid regular expression: number too large in {} quantifier".to_owned()
+            }
+            CompileError::MissingParentheses => "Invalid regular expression: missing )".to_owned(),
+            CompileError::ParenthesesUnmatched => {
+                "Invalid regular expression: unmatched parentheses".to_owned()
+            }
+            CompileError::ParenthesesTypeInvalid => {
+                "Invalid regular expression: invalid group specifier name".to_owned()
+            }
+            CompileError::CharacterClassUnmatched => {
+                "Invalid regular expression: missing terminating ] for character class".to_owned()
+            }
+            CompileError::CharacterClassRangeOutOfOrder => {
+                "Invalid regular expression: range out of order in character class".to_owned()
+            }
+            CompileError::EscapeUnterminated => {
+                "Invalid regular expression: \\ at end of pattern".to_owned()
+            }
+            CompileError::InvalidRegularExpressionFlags => {
+                "Invalid flags supplied to RegExp constructor.".to_owned()
+            }
+            CompileError::Unsupported(feature) => {
+                format!("Unsupported regular expression feature: {feature}")
+            }
+        };
+        match self.exception("SyntaxError", R::text(&message)) {
+            Ok(value) => Error::Thrown { offset, value },
+            Err(error) => error,
+        }
+    }
+
     pub(crate) fn create_regex(
         self: &Rc<Self>,
         source: &[u16],
         flags: Flags,
         offset: usize,
     ) -> Result<R, Error> {
-        let regex = RegExp::new_with_flags(source, flags).map_err(|_| Error::Unsupported {
-            offset,
-            opcode: "op_new_reg_exp",
-        })?;
+        let regex = match RegExp::new_with_flags(source, flags) {
+            Ok(regex) => regex,
+            Err(error) => return Err(self.syntax_error(error, offset)),
+        };
         let R::Object(object) = self.create(None)? else {
             return Err(Error::Property);
         };
@@ -162,6 +209,12 @@ impl Realm {
 }
 
 impl ObjectRef {
+    pub(crate) fn regex_parts(&self) -> Option<(Vec<u16>, Flags)> {
+        let regex = self.0.realm.regexes.get(self.0.id)?;
+        let regex = regex.borrow();
+        Some((regex.source().to_vec(), regex.flags()))
+    }
+
     fn last_index(&self, offset: usize) -> Result<usize, Error> {
         match self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())? {
             R::Object(_) => Err(unsupported(offset)),

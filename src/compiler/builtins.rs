@@ -27,6 +27,8 @@ pub(super) struct Builtin {
     pub(super) offset: usize,
     /// The call expression's start and end in the source.
     pub(super) call: (usize, usize),
+    /// Whether this call came from `new`.
+    pub(super) construct: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +57,7 @@ pub(super) enum Host {
     IsArray,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
+    RegExpConstructor,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +167,7 @@ impl Compiler<'_> {
             "String" => Host::String,
             "Array" => Host::Array,
             "Object" => Host::NewObject,
+            "RegExp" => Host::RegExpConstructor,
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
             "parseInt" => Host::ParseInt,
@@ -559,6 +563,9 @@ impl Builtin {
                     RegExpMethod::Test => first.regex_test(&input, self.offset),
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
                 };
+            }
+            Host::RegExpConstructor => {
+                return runtime.construct_regex(args, self.construct, site);
             }
             Host::StringMethod(method) => {
                 if first.is_array() {

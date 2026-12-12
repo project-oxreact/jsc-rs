@@ -98,6 +98,7 @@ impl Compiler<'_> {
         arguments: &[ExprId],
         call: (usize, usize),
         next: u16,
+        construct: bool,
     ) -> Result<i32> {
         let offset = call.0;
         let unsupported = || Error::Unsupported {
@@ -175,7 +176,7 @@ impl Compiler<'_> {
         if let Some(label) = skip_arguments {
             self.out.bind(label)?;
         }
-        self.emit_call(callee, &inputs, call)
+        self.emit_call(callee, &inputs, call, construct)
     }
 
     // Keep call emission off the recursive path while compiling nested
@@ -185,6 +186,7 @@ impl Compiler<'_> {
         callee: Callee<Host>,
         inputs: &[i32],
         call: (usize, usize),
+        construct: bool,
     ) -> Result<i32> {
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
@@ -210,6 +212,7 @@ impl Compiler<'_> {
                 host,
                 offset: site.offset(),
                 call,
+                construct,
             }),
             Callee::Function(index) => Callee::Function(index),
         };
