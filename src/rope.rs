@@ -233,6 +233,18 @@ impl Rope {
         self.length == 0
     }
 
+    /// Returns whether both ropes share the same root node.
+    ///
+    /// This is an O(1) identity check, useful before comparing code units.
+    #[must_use]
+    pub fn shares_storage(&self, other: &Self) -> bool {
+        match (&self.root, &other.root) {
+            (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// Returns the code unit at `index`, or `None` when out of range.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<u16> {
@@ -339,6 +351,15 @@ impl Rope {
 impl Default for Rope {
     fn default() -> Self {
         Self::empty()
+    }
+}
+
+impl fmt::Debug for Rope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Rope")
+            .field("len", &self.length)
+            .finish()
     }
 }
 

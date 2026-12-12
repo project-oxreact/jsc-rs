@@ -10,14 +10,15 @@ const HELP: &str = "Usage: jsc [-d] [--print-result] [--max-instructions N] [-e 
   --max-instructions N  Set the instruction budget (default 10000000)
   -               Read UTF-8 source from stdin";
 
-fn print_args(out: &mut impl Write, args: &[compiler::RuntimeValue]) -> io::Result<()> {
-    for (i, value) in args.iter().enumerate() {
-        if i != 0 {
-            out.write_all(b" ")?;
+fn print_line(args: &[compiler::RuntimeValue]) -> Result<String, jsc_rs::interpreter::Error> {
+    let mut line = String::new();
+    for (index, value) in args.iter().enumerate() {
+        if index != 0 {
+            line.push(' ');
         }
-        write!(out, "{value}")?;
+        line.push_str(&value.try_display(jsc_rs::interpreter::HOST_STRING_LIMIT)?);
     }
-    writeln!(out)
+    Ok(line)
 }
 
 fn run() -> Result<(), String> {
@@ -87,10 +88,14 @@ fn run() -> Result<(), String> {
     let mut out = io::stdout().lock();
     let mut status = Ok(());
     let value = script
-        .execute_value_with_output(budget, |args| {
+        .execute_value_with_output_result(budget, |args| {
             if status.is_ok() {
-                status = print_args(&mut out, args);
+                let line = print_line(args)?;
+                status = out
+                    .write_all(line.as_bytes())
+                    .and_then(|()| out.write_all(b"\n"));
             }
+            Ok(())
         })
         .map_err(|e| match e {
             jsc_rs::interpreter::Error::Thrown { value, .. } => {
@@ -99,7 +104,10 @@ fn run() -> Result<(), String> {
             _ => format!("Execution error: {e:?}"),
         })?;
     if result && status.is_ok() {
-        status = writeln!(out, "{value}")
+        match value.try_display(jsc_rs::interpreter::HOST_STRING_LIMIT) {
+            Ok(text) => status = writeln!(out, "{text}"),
+            Err(error) => return Err(format!("Execution error: {error:?}")),
+        }
     }
     status.map_err(|e| e.to_string())
 }

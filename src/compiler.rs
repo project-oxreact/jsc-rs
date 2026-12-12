@@ -13,8 +13,8 @@
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
 //! string and object completions. [Script::execute] and [Script::execute_with_output]
-//! retain the scalar interface. Concatenation supports flat strings of up
-//! to 2^24 UTF-16 code units.
+//! retain the scalar interface. Short concatenations stay flat and larger
+//! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 
 mod builtins;
 mod properties;
@@ -110,6 +110,16 @@ impl Script {
             print(args);
             Ok(())
         })
+    }
+
+    /// Like [`Self::execute_value_with_output`], but the callback can reject
+    /// an argument before execution continues.
+    pub fn execute_value_with_output_result(
+        &self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.run(budget, print)
     }
 
     fn run(

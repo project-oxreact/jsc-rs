@@ -247,3 +247,143 @@ fn native_string_execution() {
         native.lines().count()
     );
 }
+
+#[test]
+fn large_concatenation_uses_a_rope_without_flattening() {
+    let code = script(
+        r"
+        var s = 'ab';
+        for (var i = 0; i < 17; i++) s = s + s;
+        s
+        ",
+    );
+    let result = code.execute_value(100_000).unwrap();
+    assert!(matches!(result, RuntimeValue::Rope(_)));
+    assert_eq!(result.string_len(), Some(1 << 18));
+    assert_eq!(result.code_unit_at(0), Some(u16::from(b'a')));
+    assert_eq!(result.code_unit_at((1 << 18) - 1), Some(u16::from(b'b')));
+    assert_eq!(result.as_utf16(), None);
+    assert_eq!(result.as_rope().unwrap().len(), 1 << 18);
+
+    let check = script(
+        r"
+        var s = 'ab';
+        for (var i = 0; i < 17; i++) s = s + s;
+        s.length === 262144 &&
+            s[0] === 'a' &&
+            s[131072] === 'a' &&
+            s[s.length - 1] === 'b' &&
+            (s + 'x').length === 262145
+        ",
+    );
+    assert_eq!(check.execute(100_000), Ok(Word::TRUE));
+}
+
+#[test]
+fn string_overflow_is_catchable_and_host_limits_stay_distinct() {
+    let code = script(
+        r"
+        var s = 'l';
+        for (var i = 0; i < 30; i++) s = s + s;
+        var result = null;
+        var didThrow = false;
+        try {
+            result = s + s;
+        } catch (e) {
+            didThrow = e.name === 'RangeError' && e.message === 'Out of memory';
+        }
+        didThrow && result === null && s === s && s.length === 1073741824
+        ",
+    );
+    assert_eq!(code.execute(1_000_000), Ok(Word::TRUE));
+
+    let host_limit = script(
+        r"
+        var s = 'l';
+        for (var i = 0; i < 30; i++) s = s + s;
+        Number(s)
+        ",
+    );
+    assert_eq!(host_limit.execute_value(1_000_000), Err(Error::StringLimit));
+
+    let uncaught = script(
+        r"
+        var s = 'l';
+        for (var i = 0; i < 30; i++) s = s + s;
+        s + s
+        ",
+    );
+    assert!(matches!(
+        uncaught.execute_value(1_000_000),
+        Err(Error::Thrown {
+            value: RuntimeValue::Object(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_rope_small_differential() {
+    let native = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
+    let release = std::env::var_os("WEBKIT_RELEASE")
+        .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
+    let lib = std::path::PathBuf::from(&release).join("lib");
+    assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
+
+    // 2^18 code units crosses the Rust flat threshold but is small enough for
+    // an ordinary native run. The script exercises length, indexing and one
+    // more concatenation without building a giant string.
+    let source = r"
+        var s = 'ab';
+        for (var i = 0; i < 17; i++) s = s + s;
+        print(s.length, s[0], s[65536], s[s.length - 1], (s + 'x').length);
+    ";
+
+    let run = |binary: &std::ffi::OsStr, native: bool| {
+        let mut command = Command::new("timeout");
+        command.arg("20s").arg(binary);
+        if native {
+            command.env("LD_LIBRARY_PATH", &lib);
+        }
+        command
+            .arg("-e")
+            .arg(source)
+            .output()
+            .expect("run string shell")
+    };
+
+    let native_output = run(&native, true);
+    let rust_output = run(env!("CARGO_BIN_EXE_jsc").as_ref(), false);
+    assert!(
+        native_output.status.success() && native_output.stderr.is_empty(),
+        "native: {:?} {}",
+        native_output.status,
+        String::from_utf8_lossy(&native_output.stderr)
+    );
+    assert!(
+        rust_output.status.success() && rust_output.stderr.is_empty(),
+        "rust: {:?} {}",
+        rust_output.status,
+        String::from_utf8_lossy(&rust_output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(rust_output.stdout).unwrap(),
+        String::from_utf8(native_output.stdout).unwrap()
+    );
+}
+
+#[test]
+fn shell_rejects_printing_a_rope_beyond_the_host_limit() {
+    let output = Command::new(env!("CARGO_BIN_EXE_jsc"))
+        .args(["-e", "var s='l'; for(var i=0;i<30;i++) s=s+s; print(s)"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("StringLimit"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+}

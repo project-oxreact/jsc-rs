@@ -106,7 +106,13 @@ impl OpaqueJSContext {
     /// scalar or C string conversion. Other non-scalar values, including
     /// objects, have no representation at this boundary.
     pub(super) fn store_primitive(&self, value: RuntimeValue) -> Result<usize, Failure> {
-        if let RuntimeValue::String(units) = value {
+        if let RuntimeValue::Rope(rope) = value {
+            let units = rope
+                .flatten(crate::interpreter::HOST_STRING_LIMIT)
+                .map_err(|_| Failure::Execution)?;
+            self.allocate(Value::String(units.into()))
+                .ok_or(Failure::Execution)
+        } else if let RuntimeValue::String(units) = value {
             self.allocate(Value::String(units))
                 .ok_or(Failure::Execution)
         } else {

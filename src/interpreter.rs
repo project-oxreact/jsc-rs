@@ -34,7 +34,7 @@ use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
 mod value;
-pub use value::RuntimeValue;
+pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
 use crate::numeric::{to_int32, to_uint32};
@@ -59,7 +59,10 @@ pub enum Error {
     },
     /// A string reached a scalar-only result or output boundary.
     NonScalar,
-    /// A flat string concatenation exceeded the engine's storage limit.
+    /// Concatenation would exceed JavaScriptCore's JSString::MaxLength.
+    StringOverflow,
+    /// A host operation would need to flatten or store a string beyond its
+    /// allocation limit.
     StringLimit,
     MissingReturn,
 }
@@ -310,7 +313,7 @@ where
                 }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {
-                    let n = read(1)?.to_number();
+                    let n = read(1)?.try_to_number()?;
                     if n != (n as u32) as f64 {
                         return Err(Error::Property);
                     }
@@ -368,7 +371,7 @@ where
                 "nop" => {}
                 "enter" => self.locals.fill(T::from(Word::UNDEFINED)),
                 "inc" | "dec" => {
-                    let n = read(0)?.to_number();
+                    let n = read(0)?.try_to_number()?;
                     self.write(
                         reg(0)?,
                         Word::from_number_purified(if op == "inc" { n + 1.0 } else { n - 1.0 })
@@ -387,7 +390,7 @@ where
                             !read(0)?.as_scalar().is_some_and(Word::is_undefined_or_null)
                         }
                         _ => read(0)?
-                            .compare(&op[1..], &read(1)?)
+                            .compare(&op[1..], &read(1)?)?
                             .ok_or_else(|| unsupported.clone())?,
                     };
                     if take {
@@ -403,13 +406,13 @@ where
                         "to_string" => a
                             .to_js_string_primitive()
                             .ok_or_else(|| unsupported.clone())?,
-                        "negate" => Word::from_number_purified(-a.to_number()).into(),
+                        "negate" => Word::from_number_purified(-a.try_to_number()?).into(),
                         "not" => Word::from_bool(!a.truthy()).into(),
-                        "bitnot" => Word::from_i32(!to_int32(a.to_number())).into(),
+                        "bitnot" => Word::from_i32(!to_int32(a.try_to_number()?)).into(),
                         "to_number" | "to_numeric" => {
-                            Word::from_number_purified(a.to_number()).into()
+                            Word::from_number_purified(a.try_to_number()?).into()
                         }
-                        "unsigned" => Word::from_u32(to_uint32(a.to_number())).into(),
+                        "unsigned" => Word::from_u32(to_uint32(a.try_to_number()?)).into(),
                         "eq_null" | "is_undefined_or_null" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_undefined_or_null))
                                 .into()
@@ -424,7 +427,19 @@ where
                         "is_number" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_number)).into()
                         }
-                        _ => a.binary(op, &read(2)?)?.ok_or(unsupported)?,
+                        _ => match a.binary(op, &read(2)?) {
+                            Ok(Some(value)) => value,
+                            Ok(None) => return Err(unsupported),
+                            Err(Error::StringOverflow) => {
+                                let value = realm
+                                    .exception("RangeError", RuntimeValue::text("Out of memory"))?;
+                                return Err(Error::Thrown {
+                                    offset: inst.offset(),
+                                    value,
+                                });
+                            }
+                            Err(error) => return Err(error),
+                        },
                     };
                     self.write(dst, value)?;
                 }

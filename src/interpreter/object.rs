@@ -4,7 +4,7 @@
 //! an object inside itself does not introduce a reference-count cycle.
 
 mod array;
-use super::{Error, RuntimeValue as R, Word};
+use super::{Error, HOST_STRING_LIMIT, RuntimeValue as R, Word};
 use crate::{handles::Value, objects::ObjectSpace, property::PropertyKey};
 use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};
 
@@ -98,6 +98,15 @@ impl Realm {
                 self.strings.borrow_mut().insert(id, text);
                 Ok(id)
             }
+            R::Rope(rope) => {
+                let units = rope
+                    .flatten(HOST_STRING_LIMIT)
+                    .map_err(|_| Error::StringLimit)?;
+                self.collect()?;
+                let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
+                self.strings.borrow_mut().insert(id, units.into());
+                Ok(id)
+            }
         }
     }
 }
@@ -182,6 +191,10 @@ impl R {
             }
             R::Object(_) => Err(Error::Property),
             R::String(s) => Ok(PropertyKey::string(s.as_ref())),
+            R::Rope(_) => {
+                let units = self.try_string_units(HOST_STRING_LIMIT)?;
+                Ok(PropertyKey::string(&*units))
+            }
             R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
         }
     }
@@ -193,12 +206,20 @@ impl R {
             R::String(s) if key == PropertyKey::from("length") => {
                 Ok(Word::from_u32(s.len() as u32).into())
             }
+            R::Rope(r) if key == PropertyKey::from("length") => {
+                Ok(Word::from_u32(r.len() as u32).into())
+            }
             R::String(s) => Ok(key
                 .array_index()
                 .and_then(|n| s.get(n as usize))
                 .map(|unit| R::String(Arc::from([*unit])))
                 .unwrap_or_else(|| Word::UNDEFINED.into())),
             R::Scalar(w) if !w.is_undefined_or_null() => Ok(Word::UNDEFINED.into()),
+            R::Rope(r) => Ok(key
+                .array_index()
+                .and_then(|n| r.get(n as usize))
+                .map(|unit| R::String(Arc::from([unit])))
+                .unwrap_or_else(|| Word::UNDEFINED.into())),
             _ => Err(Error::Property),
         }
     }
@@ -208,6 +229,8 @@ impl R {
             R::Object(o) => o.delete(key),
             R::String(s) => Ok(key != PropertyKey::from("length")
                 && key.array_index().is_none_or(|n| n as usize >= s.len())),
+            R::Rope(r) => Ok(key != PropertyKey::from("length")
+                && key.array_index().is_none_or(|n| n as usize >= r.len())),
             R::Scalar(w) if w.is_undefined_or_null() => Err(Error::Property),
             _ => Ok(true),
         }

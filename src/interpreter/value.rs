@@ -4,20 +4,47 @@
 // Operations.cpp and JSCJSValueInlines.h. See WEBKIT-LICENSES and COPYING.LIB.
 
 use super::{Error, ObjectRef, Word};
+use crate::rope::{MAX_STRING_LENGTH, Rope, RopeError};
 use crate::{number, number_format};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-/// A value held by the bytecode engine. Immutable UTF-16 buffers are
-/// shared by constants, registers, call arguments and owned results. No
-/// string address or handle is encoded in a scalar ValueBits word.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Results up to this many code units stay in the flat `String` variant.
+pub const MAX_FLAT_STRING_LENGTH: usize = 1 << 16;
+
+/// Host operations that need a flat buffer reject longer strings with
+/// [`Error::StringLimit`] instead of flattening a giant rope.
+pub const HOST_STRING_LIMIT: usize = 1 << 20;
+
+/// A value held by the bytecode engine. Short strings use one shared UTF-16
+/// buffer; large concatenations use a persistent [`Rope`]. No string address
+/// or handle is encoded in a scalar ValueBits word.
+#[derive(Clone, Debug)]
 pub enum RuntimeValue {
     Scalar(Word),
     Object(ObjectRef),
     String(Arc<[u16]>),
+    Rope(Rope),
 }
+
+impl PartialEq for RuntimeValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scalar(a), Self::Scalar(b)) => a == b,
+            (Self::Object(a), Self::Object(b)) => a == b,
+            (Self::String(a), Self::String(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Self::Rope(a), Self::Rope(b)) if a.shares_storage(b) => true,
+            _ if self.is_string_like() && other.is_string_like() => {
+                self.compare_strings(other, "eq") == Some(true)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RuntimeValue {}
 
 impl From<Word> for RuntimeValue {
     fn from(value: Word) -> Self {
@@ -37,23 +64,107 @@ impl RuntimeValue {
     pub fn as_scalar(&self) -> Option<Word> {
         match self {
             Self::Scalar(w) => Some(*w),
-            Self::String(_) | Self::Object(_) => None,
+            Self::String(_) | Self::Object(_) | Self::Rope(_) => None,
         }
     }
 
+    /// Whether this value is a rope-backed string.
+    pub fn is_rope(&self) -> bool {
+        matches!(self, Self::Rope(_))
+    }
+
+    /// Whether this value is either flat or rope-backed string storage.
+    pub fn is_string_like(&self) -> bool {
+        matches!(self, Self::String(_) | Self::Rope(_))
+    }
+
+    /// Borrow the rope when this value uses one.
+    pub fn as_rope(&self) -> Option<&Rope> {
+        match self {
+            Self::Rope(rope) => Some(rope),
+            Self::Scalar(_) | Self::Object(_) | Self::String(_) => None,
+        }
+    }
+
+    /// Borrow flat string storage. Rope storage returns `None`; use
+    /// [`Self::try_string_units`] or [`Self::as_rope`] for ropes.
     pub fn as_utf16(&self) -> Option<&[u16]> {
         match self {
             Self::String(text) => Some(text),
+            Self::Scalar(_) | Self::Object(_) | Self::Rope(_) => None,
+        }
+    }
+
+    /// The string length in code units, or `None` for non-string values.
+    pub fn string_len(&self) -> Option<usize> {
+        match self {
+            Self::String(text) => Some(text.len()),
+            Self::Rope(rope) => Some(rope.len()),
             Self::Scalar(_) | Self::Object(_) => None,
         }
     }
 
-    pub fn to_number(&self) -> f64 {
+    /// A single code unit without flattening rope storage.
+    pub fn code_unit_at(&self, index: usize) -> Option<u16> {
         match self {
-            Self::Object(_) => f64::NAN,
-            Self::Scalar(word) => super::number(*word),
-            Self::String(units) => number::to_number(units),
+            Self::String(text) => text.get(index).copied(),
+            Self::Rope(rope) => rope.get(index),
+            Self::Scalar(_) | Self::Object(_) => None,
         }
+    }
+
+    /// Returns a flat view or owned copy of the string, rejecting strings
+    /// longer than `limit` with [`Error::StringLimit`].
+    pub fn try_string_units(&self, limit: usize) -> Result<Cow<'_, [u16]>, Error> {
+        match self {
+            Self::String(units) => {
+                if units.len() > limit {
+                    Err(Error::StringLimit)
+                } else {
+                    Ok(Cow::Borrowed(units))
+                }
+            }
+            Self::Rope(rope) => {
+                if rope.len() > limit {
+                    Err(Error::StringLimit)
+                } else {
+                    rope.flatten(limit).map(Cow::Owned).map_err(rope_error)
+                }
+            }
+            Self::Scalar(_) | Self::Object(_) => {
+                let units: Vec<u16> = self.to_string().encode_utf16().collect();
+                if units.len() > limit {
+                    Err(Error::StringLimit)
+                } else {
+                    Ok(Cow::Owned(units))
+                }
+            }
+        }
+    }
+
+    /// Render this value to a bounded string for host output.
+    pub fn try_display(&self, limit: usize) -> Result<String, Error> {
+        Ok(String::from_utf16_lossy(&self.try_string_units(limit)?))
+    }
+
+    /// Numeric conversion that rejects ropes or flat strings beyond the host
+    /// flattening limit instead of returning a silently wrong NaN.
+    pub fn try_to_number(&self) -> Result<f64, Error> {
+        match self {
+            Self::Object(_) => Ok(f64::NAN),
+            Self::Scalar(word) => Ok(super::number(*word)),
+            Self::String(_) | Self::Rope(_) => {
+                let units = self.try_string_units(HOST_STRING_LIMIT)?;
+                Ok(number::to_number(&units))
+            }
+        }
+    }
+
+    /// Compatibility numeric conversion. Interpreter paths use
+    /// [`Self::try_to_number`] so ropes beyond the host flattening limit are
+    /// rejected; this infallible form returns NaN for those values.
+    pub fn to_number(&self) -> f64 {
+        self.try_to_number().unwrap_or(f64::NAN)
     }
 
     pub(crate) fn text(s: &str) -> Self {
@@ -62,7 +173,7 @@ impl RuntimeValue {
 
     pub(crate) fn to_js_string(&self) -> Self {
         match self {
-            Self::String(_) => self.clone(),
+            Self::String(_) | Self::Rope(_) => self.clone(),
             Self::Scalar(_) | Self::Object(_) => Self::text(&self.to_string()),
         }
     }
@@ -72,7 +183,7 @@ impl RuntimeValue {
     pub(super) fn to_js_string_primitive(&self) -> Option<Self> {
         match self {
             Self::Object(_) => None,
-            Self::String(_) | Self::Scalar(_) => Some(self.to_js_string()),
+            Self::String(_) | Self::Rope(_) | Self::Scalar(_) => Some(self.to_js_string()),
         }
     }
 
@@ -81,12 +192,13 @@ impl RuntimeValue {
             Self::Object(_) => true,
             Self::Scalar(word) => super::truthy(*word),
             Self::String(units) => !units.is_empty(),
+            Self::Rope(rope) => !rope.is_empty(),
         }
     }
 
     pub(super) fn type_name(&self) -> Self {
         Self::text(match self {
-            Self::String(_) => "string",
+            Self::String(_) | Self::Rope(_) => "string",
             Self::Object(_) => "object",
             Self::Scalar(w) if w.is_undefined() => "undefined",
             Self::Scalar(w) if w.is_boolean() => "boolean",
@@ -95,29 +207,83 @@ impl RuntimeValue {
         })
     }
 
-    fn units(&self) -> Cow<'_, [u16]> {
+    fn into_rope(self) -> Result<Rope, Error> {
         match self {
-            Self::String(s) => Cow::Borrowed(s),
+            Self::Rope(rope) => Ok(rope),
+            Self::String(units) => Rope::from_units(&units).map_err(rope_error),
             Self::Scalar(_) | Self::Object(_) => {
-                Cow::Owned(self.to_string().encode_utf16().collect())
+                let units: Vec<u16> = self.to_string().encode_utf16().collect();
+                Rope::from_units(&units).map_err(rope_error)
             }
         }
     }
 
+    fn append_units(value: &Self, output: &mut Vec<u16>) -> Result<(), Error> {
+        match value {
+            Self::String(units) => output.extend_from_slice(units),
+            Self::Rope(rope) => {
+                let units = rope.flatten(rope.len()).map_err(rope_error)?;
+                output.extend_from_slice(&units);
+            }
+            Self::Scalar(_) | Self::Object(_) => unreachable!("strings were normalized first"),
+        }
+        Ok(())
+    }
+
     pub(super) fn concat(&self, other: &Self) -> Result<Self, Error> {
-        // Cap flat results so repeated doubling fails before exhausting memory.
-        const MAX_UNITS: usize = 1 << 24;
-        let (a, b) = (self.units(), other.units());
-        let len = a
-            .len()
-            .checked_add(b.len())
-            .filter(|&n| n <= MAX_UNITS)
-            .ok_or(Error::StringLimit)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(len).map_err(|_| Error::StringLimit)?;
-        out.extend_from_slice(&a);
-        out.extend_from_slice(&b);
-        Ok(Self::String(out.into()))
+        let left = self.to_js_string();
+        let right = other.to_js_string();
+        let left_len = left.string_len().expect("normalized string");
+        let right_len = right.string_len().expect("normalized string");
+        let length = left_len
+            .checked_add(right_len)
+            .ok_or(Error::StringOverflow)?;
+        if length > MAX_STRING_LENGTH {
+            return Err(Error::StringOverflow);
+        }
+
+        if length <= MAX_FLAT_STRING_LENGTH {
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(length)
+                .map_err(|_| Error::StringLimit)?;
+            Self::append_units(&left, &mut output)?;
+            Self::append_units(&right, &mut output)?;
+            return Ok(Self::String(output.into()));
+        }
+
+        let rope = left
+            .into_rope()?
+            .try_concat(&right.into_rope()?)
+            .map_err(rope_error)?;
+        Ok(Self::Rope(rope))
+    }
+
+    fn compare_strings(&self, other: &Self, op: &str) -> Option<bool> {
+        if matches!(op, "eq" | "stricteq" | "neq" | "nstricteq")
+            && self.string_len() != other.string_len()
+        {
+            return Some(matches!(op, "neq" | "nstricteq"));
+        }
+        if let (Self::Rope(left), Self::Rope(right)) = (self, other)
+            && left.shares_storage(right)
+        {
+            return match op {
+                "eq" | "stricteq" | "lesseq" | "ngreater" | "greatereq" | "nless" => Some(true),
+                "neq" | "nstricteq" | "less" | "ngreatereq" | "greater" | "nlesseq" => Some(false),
+                _ => None,
+            };
+        }
+        let ordering = || string_units(self).cmp(string_units(other));
+        match op {
+            "eq" | "stricteq" => Some(string_units(self).eq(string_units(other))),
+            "neq" | "nstricteq" => Some(!string_units(self).eq(string_units(other))),
+            "less" | "ngreatereq" => Some(ordering() == Ordering::Less),
+            "lesseq" | "ngreater" => Some(ordering() != Ordering::Greater),
+            "greater" | "nlesseq" => Some(ordering() == Ordering::Greater),
+            "greatereq" | "nless" => Some(ordering() != Ordering::Less),
+            _ => None,
+        }
     }
 
     // Preserve the original type of null, undefined and booleans for
@@ -127,26 +293,25 @@ impl RuntimeValue {
             .unwrap_or_else(|| Word::from_number_purified(self.to_number()))
     }
 
-    pub(super) fn compare(&self, op: &str, other: &Self) -> Option<bool> {
+    pub(super) fn compare(&self, op: &str, other: &Self) -> Result<Option<bool>, Error> {
+        if self.is_string_like() && other.is_string_like() {
+            return Ok(self.compare_strings(other, op));
+        }
         match (self, other) {
-            (Self::Object(a), Self::Object(b)) => Some(match op {
+            (Self::Object(a), Self::Object(b)) => Ok(Some(match op {
                 "eq" | "stricteq" => a == b,
                 "neq" | "nstricteq" => a != b,
-                _ => return None,
-            }),
-            (Self::String(a), Self::String(b)) => Some(match op {
-                "eq" | "stricteq" => a == b,
-                "neq" | "nstricteq" => a != b,
-                "less" | "ngreatereq" => a < b,
-                "lesseq" | "ngreater" => a <= b,
-                "greater" | "nlesseq" => a > b,
-                "greatereq" | "nless" => a >= b,
-                _ => return None,
-            }),
-            (Self::Scalar(a), Self::Scalar(b)) => super::compare(op, *a, *b),
-            _ if op == "stricteq" => Some(false),
-            _ if op == "nstricteq" => Some(true),
-            _ => super::compare(op, self.numeric_operand(), other.numeric_operand()),
+                _ => return Ok(None),
+            })),
+            (Self::Scalar(a), Self::Scalar(b)) => Ok(super::compare(op, *a, *b)),
+            _ if op == "stricteq" => Ok(Some(false)),
+            _ if op == "nstricteq" => Ok(Some(true)),
+            _ if self.is_rope() || other.is_rope() => Err(Error::StringLimit),
+            _ => Ok(super::compare(
+                op,
+                self.numeric_operand(),
+                other.numeric_operand(),
+            )),
         }
     }
 
@@ -162,20 +327,65 @@ impl RuntimeValue {
             "eq" | "neq" | "stricteq" | "nstricteq" | "less" | "lesseq" | "greater" | "greatereq"
         ) {
             return Ok(self
-                .compare(op, other)
+                .compare(op, other)?
                 .map(|b| Self::Scalar(Word::from_bool(b))));
+        }
+        if self.is_rope() || other.is_rope() {
+            return Err(Error::StringLimit);
         }
         Ok(super::binary(op, self.numeric_operand(), other.numeric_operand()).map(Self::Scalar))
     }
 }
 
+fn rope_error(error: RopeError) -> Error {
+    match error {
+        RopeError::LengthOverflow => Error::StringOverflow,
+        RopeError::LimitExceeded | RopeError::AllocationFailed => Error::StringLimit,
+    }
+}
+
+enum StringUnits<'a> {
+    Flat(std::slice::Iter<'a, u16>),
+    Rope { rope: &'a Rope, index: usize },
+}
+
+impl Iterator for StringUnits<'_> {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Flat(units) => units.next().copied(),
+            Self::Rope { rope, index } => {
+                let unit = rope.get(*index)?;
+                *index += 1;
+                Some(unit)
+            }
+        }
+    }
+}
+
+fn string_units(value: &RuntimeValue) -> StringUnits<'_> {
+    match value {
+        RuntimeValue::String(units) => StringUnits::Flat(units.iter()),
+        RuntimeValue::Rope(rope) => StringUnits::Rope { rope, index: 0 },
+        RuntimeValue::Scalar(_) | RuntimeValue::Object(_) => {
+            unreachable!("caller checked string storage")
+        }
+    }
+}
+
 /// Shell rendering replaces lone surrogates only at the UTF-8 boundary.
-/// Use [RuntimeValue::as_utf16] for lossless access.
+/// Use [RuntimeValue::as_utf16] for lossless flat access and
+/// [RuntimeValue::code_unit_at] for rope indexing.
 impl fmt::Display for RuntimeValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Object(o) => o.display(f),
             Self::String(units) => f.write_str(&String::from_utf16_lossy(units)),
+            Self::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
+                Ok(units) => f.write_str(&String::from_utf16_lossy(&units)),
+                Err(_) => write!(f, "[rope with {} code units]", rope.len()),
+            },
             Self::Scalar(word) => {
                 if let Some(n) = word.as_number() {
                     f.write_str(&number_format::to_string(n))
@@ -188,5 +398,85 @@ impl fmt::Display for RuntimeValue {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, MAX_FLAT_STRING_LENGTH, RuntimeValue};
+
+    fn rope_value() -> RuntimeValue {
+        let mut value = RuntimeValue::text("x");
+        for _ in 0..17 {
+            value = value.concat(&value).unwrap();
+        }
+        assert_eq!(value.string_len(), Some(131072));
+        assert!(value.is_rope());
+        value
+    }
+
+    #[test]
+    fn short_concatenation_stays_flat() {
+        let value = RuntimeValue::text("ab")
+            .concat(&RuntimeValue::text("cd"))
+            .unwrap();
+        assert!(matches!(value, RuntimeValue::String(_)));
+        assert_eq!(value.as_utf16(), Some(&[0x61, 0x62, 0x63, 0x64][..]));
+    }
+
+    #[test]
+    fn large_concatenation_uses_a_rope_for_length_and_indexing() {
+        let value = rope_value();
+        assert!(value.as_utf16().is_none());
+        assert_eq!(value.as_rope().unwrap().len(), 131072);
+        assert_eq!(value.code_unit_at(0), Some(u16::from(b'x')));
+        assert_eq!(value.code_unit_at(8191), Some(u16::from(b'x')));
+        assert_eq!(value.code_unit_at(131072), None);
+        assert_eq!(value.string_len(), Some(131072));
+        assert!(value.try_to_number().unwrap().is_nan());
+        assert_eq!(
+            value.try_string_units(MAX_FLAT_STRING_LENGTH),
+            Err(Error::StringLimit)
+        );
+
+        let mut huge = value;
+        for _ in 0..8 {
+            huge = huge.concat(&huge).unwrap();
+        }
+        assert_eq!(huge.string_len(), Some(33_554_432));
+        assert_eq!(huge.try_to_number(), Err(Error::StringLimit));
+    }
+
+    #[test]
+    fn rope_equality_compares_code_units_without_flattening() {
+        let value = rope_value();
+        let flat = RuntimeValue::String(vec![u16::from(b'x'); 131072].into());
+        assert_eq!(value, flat);
+        assert_ne!(value, RuntimeValue::text("x"));
+        assert_eq!(value.compare("eq", &flat), Ok(Some(true)));
+        assert_eq!(value.compare("less", &flat), Ok(Some(false)));
+    }
+
+    #[test]
+    fn maximum_length_overflow_is_distinct_from_host_limits() {
+        let mut value = RuntimeValue::text("l");
+        for _ in 0..30 {
+            value = value.concat(&value).unwrap();
+        }
+        assert_eq!(value.string_len(), Some(1 << 30));
+        assert_eq!(value.concat(&value), Err(Error::StringOverflow));
+        assert_eq!(value.try_to_number(), Err(Error::StringLimit));
+    }
+
+    #[test]
+    fn identical_rope_roots_compare_without_walking_code_units() {
+        let mut value = rope_value();
+        for _ in 0..13 {
+            value = value.concat(&value).unwrap();
+        }
+        assert_eq!(value.string_len(), Some(1 << 30));
+        assert_eq!(value, value.clone());
+        assert_eq!(value.compare("eq", &value), Ok(Some(true)));
+        assert_eq!(value.compare("less", &value), Ok(Some(false)));
     }
 }

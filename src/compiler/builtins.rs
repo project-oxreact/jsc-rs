@@ -234,6 +234,25 @@ impl Builtin {
         args: &[RuntimeValue],
         print: &mut impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
     ) -> Result<RuntimeValue, Error> {
+        // Host methods use slices. Never pass a rope into a conversion
+        // that assumes flat string storage. Print has its own bounded sink.
+        let mut flat;
+        let args = if !matches!(self.host, Host::Print) && args.iter().any(RuntimeValue::is_rope) {
+            flat = Vec::with_capacity(args.len());
+            let mut remaining = crate::interpreter::HOST_STRING_LIMIT;
+            for arg in args {
+                if let RuntimeValue::Rope(rope) = arg {
+                    let units = rope.flatten(remaining).map_err(|_| Error::StringLimit)?;
+                    remaining -= units.len();
+                    flat.push(RuntimeValue::String(units.into()));
+                } else {
+                    flat.push(arg.clone());
+                }
+            }
+            &flat[..]
+        } else {
+            args
+        };
         let first = argument(args, 0);
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
