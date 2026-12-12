@@ -4,7 +4,10 @@
 // retain their upstream terms. See src/embedding/NOTICE and COPYING.LIB.
 
 use super::prototypes::Intrinsic;
-use super::{Chain, Entry, Failure, Object, OpaqueJSContext, Properties, Value, Values, fresh_id};
+use super::{
+    Chain, Entry, Failure, Object, OpaqueJSContext, Properties, Value, Values, fresh_id, regexp,
+    value,
+};
 use crate::date_utc::UtcDate;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,13 +124,6 @@ pub(super) fn uses_date_json(
     Ok(true)
 }
 
-fn value(values: &Values, id: usize) -> Result<&Value, Failure> {
-    if id == 0 {
-        return Ok(&Value::Null);
-    }
-    Ok(&values.get(&id).ok_or(Failure::Unsupported)?.value)
-}
-
 #[derive(Clone, Copy)]
 enum Hint {
     Number,
@@ -137,6 +133,9 @@ enum Hint {
 // Dates prefer a string for the default hint used by loose equality.
 fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
     let input = value(values, id)?;
+    if let Some(receiver) = input.regexp_receiver() {
+        return regexp::primitive(values, id, receiver);
+    }
     let Some(date) = input.date() else {
         return Ok(input.clone());
     };
@@ -151,6 +150,10 @@ fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
         return Ok(Value::Number(date.get_time()));
     }
     Err(Failure::Unsupported)
+}
+
+pub(super) fn string_input(values: &Values, id: usize) -> Result<Value, Failure> {
+    primitive(values, id, Hint::String)
 }
 
 pub(super) fn number(values: &Values, id: usize) -> Result<f64, Failure> {
@@ -228,7 +231,7 @@ impl OpaqueJSContext {
 
     pub(in crate::embedding) fn string_input(&self, id: usize) -> Result<Value, Failure> {
         let values = self.values.lock().map_err(|_| Failure::Execution)?;
-        primitive(&values, id, Hint::String)
+        string_input(&values, id)
     }
 
     pub(in crate::embedding) fn equal(&self, a: usize, b: usize) -> Result<bool, Failure> {

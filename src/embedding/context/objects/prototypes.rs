@@ -14,15 +14,17 @@ pub(super) enum Intrinsic {
     Object,
     Array,
     Date,
+    RegExp,
 }
 
 /// Each context owns distinct data-only intrinsic prototypes. None point
 /// into an interpreter realm, which only lives for one evaluation.
 #[derive(Clone, Copy)]
 pub(in crate::embedding::context) struct Prototypes {
-    object: usize,
+    pub(super) object: usize,
     array: usize,
     pub(super) date: usize,
+    pub(super) regexp: usize,
 }
 
 impl Prototypes {
@@ -31,6 +33,7 @@ impl Prototypes {
             object: fresh_id()?,
             array: fresh_id()?,
             date: fresh_id()?,
+            regexp: fresh_id()?,
         };
         let object_props = Properties {
             intrinsic: Some(Intrinsic::Object),
@@ -41,12 +44,16 @@ impl Prototypes {
         array_props.intrinsic = Some(Intrinsic::Array);
         let mut date_props = roots.properties(false);
         date_props.intrinsic = Some(Intrinsic::Date);
+        let mut regexp_props = roots.properties(false);
+        regexp_props.intrinsic = Some(Intrinsic::RegExp);
+        super::regexp::install_accessors(values, &mut regexp_props)?;
         let zero = register_immediate(values, ValueBits::from_u32(0)).ok()?;
         array_props.add(LENGTH, Slot::plain(zero));
         for (id, array, properties) in [
             (roots.object, false, object_props),
             (roots.array, true, array_props),
             (roots.date, false, date_props),
+            (roots.regexp, false, regexp_props),
         ] {
             values.insert(
                 id,
@@ -94,7 +101,7 @@ impl Prototypes {
     // Shared defaults must not merge every unrelated object in a context
     // into one budget. Explicit references in data slots still count.
     pub(super) fn shared(self, id: usize) -> bool {
-        id == self.object || id == self.array || id == self.date
+        id == self.object || id == self.array || id == self.date || id == self.regexp
     }
 
     pub(super) fn custom(self, prototype: Option<usize>) -> Option<usize> {

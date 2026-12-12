@@ -16,6 +16,7 @@ mod date;
 mod json;
 mod mutation;
 mod prototypes;
+mod regexp;
 use mutation::Slot;
 pub(super) use prototypes::Prototypes;
 use prototypes::{Chain, Field};
@@ -31,6 +32,7 @@ pub(in crate::embedding) struct Properties {
     prototype: Option<usize>,
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
+    regexp: Option<Arc<regexp::Pattern>>,
     frozen: bool,
     legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
@@ -76,6 +78,13 @@ impl PropertyNames {
             Self::Indices(_) => None,
         }
     }
+}
+
+fn value(values: &Values, id: usize) -> Result<&Value, Failure> {
+    if id == 0 {
+        return Ok(&Value::Null);
+    }
+    Ok(&values.get(&id).ok_or(Failure::Unsupported)?.value)
 }
 
 impl Object {
@@ -160,7 +169,9 @@ impl Snapshot {
         self.charge(key.len())?;
         let key: Arc<[u16]> = key.into();
         properties.units += key.len() + mutation::string_units(self.entries.get(&id));
-        let slot = if properties.frozen {
+        let slot = if properties.regexp.is_some() && regexp::is_last_index(&key) {
+            Slot::last_index(id, properties.frozen)
+        } else if properties.frozen {
             Slot::frozen(id)
         } else {
             Slot::plain(id)
@@ -219,7 +230,18 @@ impl Snapshot {
             let mut properties =
                 self.prototypes
                     .snapshot_properties(prototype, object.date_value(), frozen);
+            if let Some((source, flags)) = object.regex_parts() {
+                self.attach_regexp(&mut properties, source.into(), flags)?;
+            }
             for key in keys {
+                // The interpreter materializes the prototype accessors on
+                // every instance. Reconstruct them from the private slots.
+                if properties.regexp.is_some()
+                    && let PropertyKey::String(name) = &key
+                    && regexp::is_accessor(name)
+                {
+                    continue;
+                }
                 let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
                     return Err(Failure::Unsupported);
@@ -349,6 +371,9 @@ impl OpaqueJSContext {
         };
         Ok(match object.as_ref() {
             Object::Data { properties, .. } => match Chain::new(&values, Some(id)).lookup(key)? {
+                Some(Field::Data(slot)) if slot.is_regexp_getter() => {
+                    Some(regexp::read(&values, id, properties, key, slot.id)?)
+                }
                 Some(Field::Data(slot)) => Some(Property::Handle(slot.id)),
                 Some(Field::LegacyPrototype) => Some(
                     properties
@@ -381,6 +406,8 @@ impl OpaqueJSContext {
         key: &[u16],
     ) -> Result<usize, Failure> {
         match self.property(id, key)? {
+            Some(Property::UnsupportedGetter) => return Err(Failure::Unsupported),
+            Some(Property::Boolean(b)) => self.immediate(ValueBits::from_bool(b)),
             Some(Property::Null) => self.immediate(ValueBits::NULL),
             Some(Property::Handle(token)) => Some(token),
             Some(Property::Unit(unit)) => self.allocate(Value::String(Arc::from([unit]))),
@@ -392,6 +419,8 @@ impl OpaqueJSContext {
 }
 
 enum Property {
+    UnsupportedGetter,
+    Boolean(bool),
     Null,
     Handle(usize),
     Unit(u16),
@@ -413,6 +442,60 @@ mod tests {
             panic!("unexpected throw");
         };
         value
+    }
+
+    #[test]
+    fn frozen_regexp_keeps_a_cyclic_last_index_across_threads() {
+        let id = OpaqueJSContext::create().unwrap();
+        let re = std::thread::spawn(move || {
+            let ctx = OpaqueJSContext::lookup(id).unwrap();
+            ctx.store_result(result("let r=/a/ig; r.lastIndex=r; Object.freeze(r); r"))
+                .unwrap()
+        })
+        .join()
+        .unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let key = units("lastIndex");
+        ctx.set_property(re, &key, 0, 0).unwrap();
+        assert_eq!(ctx.get_property(re, &key), Ok(re));
+        assert_eq!(ctx.delete_property(re, &key), Ok(false));
+        assert_eq!(ctx.stringify_json(re, 0), Ok(Some("{}".into())));
+        let copy = ctx.make_regexp(&[re]).unwrap();
+        assert_ne!(re, copy);
+        assert_eq!(
+            ctx.to_number(ctx.get_property(copy, &key).unwrap()),
+            Ok(0.0)
+        );
+        assert_eq!(
+            ctx.string_input(copy).unwrap().text().unwrap().as_ref(),
+            units("/a/gi")
+        );
+        ctx.set_property(copy, &key, re, 0).unwrap();
+        assert_eq!(ctx.get_property(copy, &key), Ok(re));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn regexp_brand_cannot_be_copied_by_data_keys_or_inheritance() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let plain = ctx
+            .store_result(result("({source:'a',flags:'g',lastIndex:2})"))
+            .unwrap();
+        assert_eq!(
+            ctx.stringify_json(plain, 0),
+            Ok(Some(r#"{"source":"a","flags":"g","lastIndex":2}"#.into()))
+        );
+        let re = ctx.make_regexp(&[]).unwrap();
+        ctx.set_prototype(plain, re).unwrap();
+        assert!(ctx.has_property(plain, &units("global")));
+        assert_eq!(
+            ctx.get_property(plain, &units("global")),
+            Err(Failure::Unsupported)
+        );
+        assert_eq!(ctx.make_regexp(&[plain]), Err(Failure::Unsupported));
+        assert_eq!(ctx.delete_property(plain, &units("lastIndex")), Ok(true));
+        OpaqueJSContext::release(id);
     }
 
     #[test]

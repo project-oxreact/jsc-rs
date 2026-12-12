@@ -13,6 +13,8 @@ use std::{collections::HashSet, sync::Arc};
 const READ_ONLY: u32 = 1 << 1;
 const DONT_ENUM: u32 = 1 << 2;
 const DONT_DELETE: u32 = 1 << 3;
+// Private descriptor bit. Never accepted from JSPropertyAttributes.
+const REGEXP_GETTER: u32 = 1 << 4;
 pub(super) const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104]; // "length"
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +33,24 @@ impl Slot {
             id,
             flags: READ_ONLY | DONT_DELETE,
         }
+    }
+
+    pub(super) fn last_index(id: usize, frozen: bool) -> Self {
+        Self {
+            id,
+            flags: DONT_ENUM | DONT_DELETE | if frozen { READ_ONLY } else { 0 },
+        }
+    }
+
+    pub(super) fn regexp_getter(id: usize) -> Self {
+        Self {
+            id,
+            flags: READ_ONLY | DONT_ENUM | REGEXP_GETTER,
+        }
+    }
+
+    pub(super) fn is_regexp_getter(self) -> bool {
+        self.flags & REGEXP_GETTER != 0
     }
 
     pub(super) fn enumerable(self) -> bool {

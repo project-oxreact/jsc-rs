@@ -4,19 +4,19 @@
 
 //! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
-//! Scripts can return or throw primitives, plain objects, arrays and Dates. The
-//! context snapshots string-keyed data properties, array lengths and direct
-//! prototype links, preserving aliases and data cycles. Each graph is limited
-//! to 4,096 objects, 16,384 properties and 1,048,576 UTF-16 units across keys
-//! and string values.
+//! Scripts can return or throw primitives, plain objects, arrays, Dates
+//! and regular expressions. The context snapshots string-keyed data properties,
+//! array lengths and direct prototype links, preserving aliases and data cycles.
+//! Each graph is limited to 4,096 objects, 16,384 properties and 1,048,576
+//! UTF-16 units across keys and string values.
 //! Exceeding a limit fails evaluation without publishing a partial graph.
 //!
 //! Plain objects and arrays created by C, evaluation or JSON support mutable
 //! own data properties. Creation flags control writes, enumeration and deletion.
 //! A write must fit the limits above across all connected data objects, even
-//! through children and custom prototypes. Shared Object, Array and Date
-//! prototype links do not merge independent graph budgets. Explicit
-//! data references to those objects count as ordinary edges.
+//! through children and custom prototypes. Shared intrinsic prototypes
+//! do not merge independent graph budgets. Explicit data references to those
+//! objects count as ordinary edges.
 //!
 //! Reads follow live prototype links. Missing keys yield undefined. Writes
 //! respect inherited read-only properties. Deletion only affects own keys.
@@ -36,6 +36,15 @@
 //! Local operations inside scripts still require `system-icu`. Date conversion
 //! and JSON recognize built-in behavior without exporting callable methods.
 //! A Date with the standard toJSON method produces an ISO string or null.
+//!
+//! JSObjectMakeRegExp accepts up to 16,383 group values and validates the
+//! pattern and flags with the integrated matcher, limiting group nesting to
+//! 128. RegExp snapshots retain the UTF-16 pattern for cloning, escaped source,
+//! canonical flags and non-enumerable lastIndex. Clones start at zero. Both
+//! raw and escaped text count toward the graph limit when they differ.
+//! Only scripts execute matches. C clients can inspect and update these
+//! snapshots without retaining the interpreter realm or its matcher.
+//! User-defined conversions and modified built-in getters are unsupported.
 //!
 //! Snapshots reject functions, maps, sets, array buffers, typed arrays and DataViews,
 //! including nested instances, because copying data properties alone

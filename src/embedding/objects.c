@@ -660,3 +660,139 @@ void compare_groups(void)
     assert(!JSContextGetGroup(c) && !JSContextGetGlobalContext(c));
 #endif
 }
+
+static JSValueRef regex_text(JSContextRef ctx, const char *text)
+{
+    JSStringRef string = JSStringCreateWithUTF8CString(text);
+    JSValueRef value = JSValueMakeString(ctx, string);
+    JSStringRelease(string);
+    return value;
+}
+
+static JSObjectRef make_regex(JSContextRef ctx, size_t count, const JSValueRef args[])
+{
+    JSValueRef sentinel = JSValueMakeNull(ctx);
+    JSValueRef ex = sentinel;
+    JSObjectRef result = JSObjectMakeRegExp(ctx, count, args, &ex);
+    assert(result && ex == sentinel && object(ctx, result) == result);
+    return result;
+}
+
+static void regex_string(JSContextRef ctx, JSValueRef value)
+{
+    JSStringRef text = JSValueToStringCopy(ctx, value, NULL);
+    assert(text);
+    printf(" %zu:", JSStringGetLength(text));
+    const JSChar *p = JSStringGetCharactersPtr(text);
+    for (size_t i = 0; i < JSStringGetLength(text); ++i)
+        printf("%04x", (unsigned)p[i]);
+    JSStringRelease(text);
+}
+
+static void dump_regex(JSContextRef ctx, JSObjectRef re)
+{
+    assert(!JSValueIsDate(ctx, re) && !JSValueIsArray(ctx, re));
+    JSValueRef ex = NULL;
+    assert(isnan(JSValueToNumber(ctx, re, &ex)) && !ex);
+    JSStringRef text = JSValueToStringCopy(ctx, re, &ex);
+    assert(text && !ex && JSValueIsEqual(ctx, re, JSValueMakeString(ctx, text), &ex) && !ex);
+    JSStringRelease(text);
+    printf("regexp");
+    regex_string(ctx, re);
+    regex_string(ctx, get(ctx, re, "source", true));
+    regex_string(ctx, get(ctx, re, "flags", true));
+    regex_string(ctx, get(ctx, re, "lastIndex", true));
+    const char *names[] = { "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+    putchar(' ');
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        JSValueRef flag = get(ctx, re, names[i], true);
+        assert(JSValueIsBoolean(ctx, flag));
+        putchar(JSValueToBoolean(ctx, flag) ? '1' : '0');
+    }
+    putchar('\n');
+}
+
+void compare_regexps(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    JSObjectRef empty = make_regex(ctx, 0, NULL);
+    dump_regex(ctx, empty);
+    JSObjectRef proto = object(ctx, JSObjectGetPrototype(ctx, empty));
+    JSStringRef proto_text = JSValueToStringCopy(ctx, proto, NULL);
+    assert(proto_text && JSStringIsEqualToUTF8CString(proto_text, "/(?:)/"));
+    JSStringRelease(proto_text);
+    assert(JSValueIsUndefined(ctx, get(ctx, proto, "global", true)));
+    assert(JSValueIsStrictEqual(ctx, get(ctx, proto, "source", true), get(ctx, empty, "source", true)));
+    JSValueRef arg = JSValueMakeUndefined(ctx);
+    dump_regex(ctx, make_regex(ctx, 1, &arg));
+    arg = JSValueMakeNull(ctx);
+    dump_regex(ctx, make_regex(ctx, 1, &arg));
+    arg = JSValueMakeNumber(ctx, -42);
+    dump_regex(ctx, make_regex(ctx, 1, &arg));
+
+    const JSChar raw[] = { '/', '[', '/', ']', '\\', '/', '\n', '\r', 0x2028, '\\', 0x2029, 0xd800, 0, 0xdc00 };
+    JSStringRef pattern = JSStringCreateWithCharacters(raw, sizeof raw / sizeof *raw);
+    JSValueRef args[] = { JSValueMakeString(ctx, pattern), regex_text(ctx, "ysmidg"), JSValueMakeSymbol(ctx, NULL) };
+    JSStringRelease(pattern);
+    JSObjectRef re = make_regex(ctx, 3, args);
+    assert(JSObjectGetPrototype(ctx, re) == proto);
+    dump_regex(ctx, re);
+    set(ctx, re, "lastIndex", JSValueMakeNumber(ctx, -2.5), kJSPropertyAttributeReadOnly);
+    set(ctx, re, "source", arg, 0);
+    set(ctx, re, "global", arg, 0);
+    assert(erase(ctx, re, "flags") && !erase(ctx, re, "lastIndex"));
+    dump_regex(ctx, re);
+    set(ctx, re, "lastIndex", re, 0);
+    assert(get(ctx, re, "lastIndex", true) == re);
+    compare_keys(ctx, re);
+    dump_graph(ctx, re);
+    args[0] = re;
+    args[1] = JSValueMakeUndefined(ctx);
+    JSObjectRef copy = make_regex(ctx, 2, args);
+    assert(copy != re && !JSValueIsStrictEqual(ctx, copy, re));
+    dump_regex(ctx, copy);
+    args[1] = regex_text(ctx, "im");
+    dump_regex(ctx, make_regex(ctx, 2, args));
+
+    const char *bad[][2] = { { "(", "" }, { "[a", "g" }, { "a", "gg" }, { "a", "z" }, { "a", "uv" }, { "[z-a]", "" } };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        JSValueRef invalid[] = { regex_text(ctx, bad[i][0]), regex_text(ctx, bad[i][1]) };
+        JSValueRef ex = NULL;
+        assert(!JSObjectMakeRegExp(ctx, 2, invalid, &ex) && ex && JSValueIsObject(ctx, ex));
+        assert(!JSObjectMakeRegExp(ctx, 2, invalid, NULL));
+    }
+    JSValueRef ex = NULL;
+    assert(!JSObjectMakeRegExp(ctx, 1, &args[2], &ex) && ex);
+    JSObjectRef pair = object(ctx, evaluate(ctx,
+        "{let r=/(a+)/gi; r.test('BAAa'); r.tag=42; [r,r];}", false));
+    JSValueProtect(ctx, pair);
+    JSObjectRef snap = object(ctx, at(ctx, pair, 0, true));
+    assert(JSObjectGetPrototype(ctx, snap) == proto && at(ctx, pair, 1, true) == snap);
+    assert(JSValueToNumber(ctx, get(ctx, snap, "lastIndex", true), NULL) == 4);
+    dump_regex(ctx, snap);
+    compare_keys(ctx, snap);
+    dump_graph(ctx, pair);
+    JSObjectRef thrown = object(ctx, evaluate(ctx,
+        "{let r=new RegExp('a/b[/]c\\n','iy'); r.lastIndex='later'; throw r;}", true));
+    dump_regex(ctx, thrown);
+
+    JSGlobalContextRef peer = JSGlobalContextCreateInGroup(JSContextGetGroup(ctx), NULL);
+    JSGlobalContextRelease(ctx);
+    set(peer, snap, "lastIndex", JSValueMakeNumber(peer, 9), 0);
+    assert(get(peer, object(peer, at(peer, pair, 1, true)), "lastIndex", true) == JSValueMakeNumber(peer, 9));
+    dump_regex(peer, snap);
+    JSValueRef input = snap;
+    JSObjectRef sibling = make_regex(peer, 1, &input);
+    assert(JSObjectGetPrototype(peer, sibling) != JSObjectGetPrototype(peer, snap));
+    dump_regex(peer, sibling);
+#ifdef RUST_SUBSET
+    JSGlobalContextRef foreign = JSGlobalContextCreate(NULL);
+    ex = NULL;
+    assert(!JSObjectMakeRegExp(foreign, 1, &input, &ex) && ex);
+    assert(!JSObjectMakeRegExp(peer, 1, NULL, NULL));
+    assert(!JSObjectMakeRegExp(peer, SIZE_MAX, NULL, NULL));
+    JSGlobalContextRelease(foreign);
+#endif
+    JSValueUnprotect(peer, pair);
+    JSGlobalContextRelease(peer);
+}

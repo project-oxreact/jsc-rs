@@ -109,6 +109,7 @@ void compare_names(void);
 void compare_prototypes(void);
 void compare_groups(void);
 void compare_dates(void);
+void compare_regexps(void);
 
 int main(void)
 {
@@ -174,6 +175,7 @@ int main(void)
     compare_prototypes();
     compare_groups();
     compare_dates();
+    compare_regexps();
     check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));

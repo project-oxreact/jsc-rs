@@ -597,8 +597,9 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
     // Numeric, primitive, string, wrapper, component and snapshot cases.
     const DATE_CASES: usize =
         10 + 4 + 8 + 1 + 5 + 4 + if cfg!(feature = "system-icu") { 2 } else { 0 };
-    const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3;
-    const NAME_CASES: usize = 10 + 4;
+    const REGEXP_CASES: usize = 12;
+    const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3 + 2;
+    const NAME_CASES: usize = 10 + 4 + 2;
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
     const JSON_CASES: usize = (8 + 1 + 4 + 8) * 4;
     const INVALID_JSON: usize = 3;
@@ -657,12 +658,20 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
         reference.lines().filter(|s| s.starts_with("date ")).count(),
         DATE_CASES
     );
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("regexp "))
+            .count(),
+        REGEXP_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
         SCRIPTS
             + OBJECT_CASES
             + DATE_CASES
+            + REGEXP_CASES
             + GROUP_CASES
             + WRITE_CASES
             + NAME_CASES

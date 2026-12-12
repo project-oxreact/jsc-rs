@@ -190,6 +190,34 @@ pub unsafe extern "C" fn JSObjectMakeDate(
     unsafe { construct(ctx, count, arguments, exception, OpaqueJSContext::make_date) }
 }
 
+/// Construct a RegExp from a pattern and optional flags. Copies of RegExp
+/// objects start at lastIndex zero. Unsupported or invalid patterns fail.
+///
+/// # Safety
+/// For a nonzero count below the property limit, non-null arguments must
+/// be an aligned, readable array of count initialized JSValueRefs kept
+/// immutable throughout the call. A non-null exception slot must be aligned,
+/// exclusively writable for one JSValueRef and disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeRegExp(
+    ctx: JSContextRef,
+    count: usize,
+    arguments: *const JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSObjectRef {
+    // SAFETY: The caller supplies the argument array and slot described above.
+    unsafe {
+        construct(
+            ctx,
+            count,
+            arguments,
+            exception,
+            OpaqueJSContext::make_regexp,
+        )
+    }
+}
+
 /// # Safety
 /// Same argument array and exception slot requirements as JSObjectMakeArray.
 unsafe fn construct(
@@ -202,7 +230,7 @@ unsafe fn construct(
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
         return ptr::null_mut();
     };
-    // Apply the array constructor limit to both calls before reading any input.
+    // Apply the array constructor limit to all constructors before reading any input.
     let result = if count >= crate::embedding::context::MAX_PROPERTIES {
         Err(Failure::Execution)
     } else if count == 0 {
