@@ -1,4 +1,82 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later AND BSD-2-Clause
+//
+// Original jsc-rs code is distributed under the BSD 3-Clause license in
+// LICENSE.
+//
+// This file adapts the array search, slice and concat algorithms from WebKit:
+//
+//   Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+//     argumentClampedIndexFromStartOrEnd
+//     arrayProtoFuncIncludes
+//     arrayProtoFuncIndexOf
+//     arrayProtoFuncLastIndexOf
+//     arrayProtoFuncSlice
+//     arrayProtoFuncConcat
+//
+//   Source/JavaScriptCore/builtins/ArrayPrototype.js
+//     at
+//
+// at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
+//
+// The ArrayPrototype.cpp portions remain under the GNU Lesser General Public
+// License, version 2 or later. The BSD 3-Clause license above applies to the
+// original jsc-rs work in this file; it does not replace or override the
+// WebKit license terms.
+//
+// ---------------------------------------------------------------------------
+// Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+// ---------------------------------------------------------------------------
+/*
+ *  Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2003-2024, 2026 Apple Inc. All rights reserved.
+ *  Copyright (C) 2003 Peter Kelly (pmk@post.com)
+ *  Copyright (C) 2006 Alexey Proskuryakov (ap@nypop.com)
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Lesser General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Lesser General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Lesser General Public
+ *  License along with this library; if not, write to the Free Software
+ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301
+ *  USA
+ *
+ */
+// ---------------------------------------------------------------------------
+// Source/JavaScriptCore/builtins/ArrayPrototype.js
+// ---------------------------------------------------------------------------
+/*
+ * Copyright (C) 2014-2017 Apple Inc. All rights reserved.
+ * Copyright (C) 2015 Yusuke Suzuki <utatane.tea@gmail.com>.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 //! Operations over heap-backed arrays. Elements reference cells via handles.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -15,6 +93,87 @@ fn index_key(index: u32) -> PropertyKey {
 
 fn length_key() -> PropertyKey {
     PropertyKey::from("length")
+}
+
+fn argument(args: &[R], index: usize) -> &R {
+    const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+    args.get(index).unwrap_or(&UNDEFINED)
+}
+
+fn is_undefined(value: &R) -> bool {
+    value.as_scalar().is_some_and(Word::is_undefined)
+}
+
+fn to_integer(value: &R) -> f64 {
+    let number = value.to_number();
+    if number.is_nan() { 0.0 } else { number.trunc() }
+}
+
+fn relative_index(number: f64, length: u32) -> u32 {
+    let number = if number.is_nan() { 0.0 } else { number.trunc() };
+    if number.is_infinite() {
+        return if number.is_sign_positive() { length } else { 0 };
+    }
+    let length_number = f64::from(length);
+    if number < 0.0 {
+        (length_number + number).max(0.0) as u32
+    } else {
+        number.min(length_number) as u32
+    }
+}
+
+fn clamped_start(value: Option<&R>, length: u32) -> u32 {
+    match value {
+        None => 0,
+        Some(value) if is_undefined(value) => 0,
+        Some(value) => relative_index(value.to_number(), length),
+    }
+}
+
+fn clamped_end(value: Option<&R>, length: u32) -> u32 {
+    match value {
+        None => length,
+        Some(value) if is_undefined(value) => length,
+        Some(value) => relative_index(value.to_number(), length),
+    }
+}
+
+fn last_index_from(value: &R, length: u32) -> Option<u32> {
+    let number = to_integer(value);
+    if number == f64::NEG_INFINITY {
+        return None;
+    }
+    let length_number = f64::from(length);
+    let index = if number < 0.0 {
+        length_number + number
+    } else {
+        number
+    };
+    if index < 0.0 {
+        None
+    } else {
+        Some(index.min(length_number - 1.0) as u32)
+    }
+}
+
+fn strict_equal(left: &R, right: &R) -> bool {
+    match (left, right) {
+        (R::Scalar(left), R::Scalar(right)) => match (left.as_number(), right.as_number()) {
+            (Some(left), Some(right)) => left == right,
+            _ => left == right,
+        },
+        _ => left == right,
+    }
+}
+
+fn same_value_zero(left: &R, right: &R) -> bool {
+    match (left, right) {
+        (R::Scalar(left), R::Scalar(right)) => match (left.as_number(), right.as_number()) {
+            (Some(left), Some(right)) => left == right || (left.is_nan() && right.is_nan()),
+            _ => left == right,
+        },
+        _ => strict_equal(left, right),
+    }
 }
 
 impl ObjectRef {
@@ -289,5 +448,145 @@ impl R {
         let mut visited = HashSet::new();
         let mut remaining = MAX_JOIN_ELEMENTS;
         array.array_join_with(&separator, &mut visited, &mut remaining)
+    }
+
+    pub(crate) fn array_includes(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        if length == 0 {
+            return Ok(Word::from_bool(false).into());
+        }
+        let start = clamped_start(args.get(1), length);
+        if start >= length {
+            return Ok(Word::from_bool(false).into());
+        }
+        let search = argument(args, 0);
+        let present = array
+            .array_indices()?
+            .into_iter()
+            .filter(|&index| index >= start && index < length)
+            .collect::<Vec<_>>();
+        for index in &present {
+            if same_value_zero(search, &array.array_get(*index)?) {
+                return Ok(Word::from_bool(true).into());
+            }
+        }
+        let range = u64::from(length - start);
+        if u64::try_from(present.len()).unwrap_or(u64::MAX) < range
+            && same_value_zero(search, &R::Scalar(Word::UNDEFINED))
+        {
+            return Ok(Word::from_bool(true).into());
+        }
+        Ok(Word::from_bool(false).into())
+    }
+
+    pub(crate) fn array_index_of(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        let start = clamped_start(args.get(1), length);
+        if start >= length {
+            return Ok(Word::from_i32(-1).into());
+        }
+        let search = argument(args, 0);
+        for index in array
+            .array_indices()?
+            .into_iter()
+            .filter(|&index| index >= start)
+        {
+            if strict_equal(search, &array.array_get(index)?) {
+                return Ok(Word::from_number_purified(f64::from(index)).into());
+            }
+        }
+        Ok(Word::from_i32(-1).into())
+    }
+
+    pub(crate) fn array_last_index_of(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        if length == 0 {
+            return Ok(Word::from_i32(-1).into());
+        }
+        let from = match args.get(1) {
+            None => length - 1,
+            Some(value) => match last_index_from(value, length) {
+                Some(index) => index,
+                None => return Ok(Word::from_i32(-1).into()),
+            },
+        };
+        let search = argument(args, 0);
+        for index in array
+            .array_indices()?
+            .into_iter()
+            .rev()
+            .filter(|&index| index <= from)
+        {
+            if strict_equal(search, &array.array_get(index)?) {
+                return Ok(Word::from_number_purified(f64::from(index)).into());
+            }
+        }
+        Ok(Word::from_i32(-1).into())
+    }
+
+    pub(crate) fn array_slice(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        let begin = clamped_start(args.first(), length);
+        let end = clamped_end(args.get(1), length).max(begin);
+        let count = end - begin;
+        let R::Object(result) = array.0.realm.create(Some(count))? else {
+            unreachable!("array creation yields an object")
+        };
+        for index in array
+            .array_indices()?
+            .into_iter()
+            .filter(|&index| index >= begin && index < end)
+        {
+            let value = array.array_get(index)?;
+            result.array_put(index - begin, value)?;
+        }
+        Ok(R::Object(result))
+    }
+
+    pub(crate) fn array_at(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        let number = to_integer(argument(args, 0));
+        let index = if number < 0.0 {
+            f64::from(length) + number
+        } else {
+            number
+        };
+        if index < 0.0 || index >= f64::from(length) {
+            return Ok(Word::UNDEFINED.into());
+        }
+        array.array_get(index as u32)
+    }
+
+    pub(crate) fn array_concat(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let R::Object(result) = array.0.realm.create(Some(0))? else {
+            unreachable!("array creation yields an object")
+        };
+        let mut total = 0u32;
+        for item in std::iter::once(self).chain(args.iter()) {
+            match item {
+                R::Object(object) if object.is_array()? => {
+                    let length = object.array_length()?;
+                    let start = total;
+                    total = total.checked_add(length).ok_or(Error::Property)?;
+                    for index in object.array_indices()? {
+                        let value = object.array_get(index)?;
+                        result.array_put(start + index, value)?;
+                    }
+                }
+                _ => {
+                    let next = total.checked_add(1).ok_or(Error::Property)?;
+                    result.array_put(total, item.clone())?;
+                    total = next;
+                }
+            }
+        }
+        result.array_set_length(total)?;
+        Ok(R::Object(result))
     }
 }

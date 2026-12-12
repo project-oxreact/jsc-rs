@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
 // Original Rust code is BSD-3-Clause. Builtin argument and result handling
 // adapted from WebKit Source/JavaScriptCore/runtime/{StringPrototype,
-// JSGlobalObjectFunctions,NumberConstructor}.cpp. See WEBKIT-LICENSES and
-// the repository's COPYING.LIB.
+// JSGlobalObjectFunctions,NumberConstructor,ArrayPrototype}.cpp. Array
+// method bodies live in interpreter/object/array.rs with their notices. See
+// WEBKIT-LICENSES and the repository's COPYING.LIB.
 
-//! Direct calls only. Resolve names and literal string keys at compile time
-//! and check primitive string receivers at the call site. A different
-//! receiver fails with Unsupported until the VM can throw a TypeError.
-//! Replacement accepts primitive strings, without callbacks or RegExp.
+//! Direct calls only. Resolve names and literal keys at compile time. The
+//! hidden-receiver dispatch sends `this` as the first host argument. Names
+//! shared by Array and String first branch on `is_array()` so the same call
+//! site handles both heap arrays and primitive strings; other receivers fail
+//! with Unsupported until the VM can throw a TypeError. Replacement accepts
+//! primitive strings, without callbacks or RegExp.
 
 use super::{Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, parser::Property};
 use crate::{interpreter::Error, number, numeric, string_replace, strings};
@@ -311,6 +314,20 @@ impl Builtin {
                 };
             }
             Host::StringMethod(method) => {
+                if first.is_array() {
+                    return match method {
+                        StringMethod::At => first.array_at(&args[1..]),
+                        StringMethod::Slice => first.array_slice(&args[1..]),
+                        StringMethod::IndexOf => first.array_index_of(&args[1..]),
+                        StringMethod::LastIndexOf => first.array_last_index_of(&args[1..]),
+                        StringMethod::Includes => first.array_includes(&args[1..]),
+                        StringMethod::Concat => first.array_concat(&args[1..]),
+                        _ => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
+                    };
+                }
                 let RuntimeValue::String(receiver) = first else {
                     return Err(Error::Unsupported {
                         offset: self.offset,
@@ -489,5 +506,96 @@ mod array_tests {
             script.execute_value(10_000),
             Err(interpreter::Error::StringLimit)
         ));
+    }
+
+    const SEARCH_SCRIPT: &str = r#"
+        let holes=[42,,,0];
+        print(holes.indexOf(0), holes.indexOf(undefined), holes.includes(undefined), holes.lastIndexOf(undefined));
+        let nan=[42.195, NaN, , 0];
+        print(nan.indexOf(NaN), nan.includes(NaN), nan.indexOf(0));
+        let zeros=[42.195,-0.0,0,-Infinity];
+        print(zeros.indexOf(0), zeros.includes(-0), zeros.indexOf(Infinity), zeros.indexOf(-Infinity));
+        let range=[0,1,2,3,4,5,6,7,8,9,10,11,12];
+        print(range.indexOf(3,-10), range.indexOf(3,-2), range.indexOf(3,8), range.indexOf(3,-20));
+        print(range.indexOf(1,Infinity), range.indexOf(1,-Infinity), range.indexOf(3,NaN));
+        print([].indexOf(5), [].includes(5), [10,20,30,40].includes(20,5), [10,20,30,40].includes(40,3));
+        let strings=['cocoa','cappuccino','matcha','rize','kilimanjaro'];
+        print(strings.indexOf('cocoa',0), strings.indexOf('cocoa',-5), strings.indexOf('cocoa',-1));
+        let rope='ab'+'cd'; let mixed=[rope,'hello',,''];
+        print(mixed.indexOf('abcd'), mixed.includes('abcd'), mixed.lastIndexOf('hello'), mixed.slice(1,3).length, mixed.slice(1,3).join('|'));
+        let holey=['ab'+'cd']; holey[3]='';
+        print(holey.indexOf(''), holey.indexOf('abcd'), holey.indexOf(undefined));
+        let rescan=['zz'+'zz','abcd','ab'+'cd'];
+        print(rescan.indexOf('abcd'), rescan.includes('abcd'));
+        let dup=['ab'+'cd','zz'+'zz','ab'+'cd'];
+        print(dup.indexOf('abcd',1), dup.indexOf('abcd',-1), dup.indexOf('zzzz',2));
+        let at=[10,,30];
+        print(at.at(0), at.at(1), at.at(-1), at.at(-2), at.at(9), at.at(-9));
+        let sl=[0,,2,3];
+        print(sl.slice(1,3).length, sl.slice(1,3).join(','), sl.slice(-2).join(','), sl.slice(3,1).length);
+        let shared={x:1}; let src=[1,,shared]; let other=[,4]; let cat=src.concat(other,5);
+        print(cat.length, cat.join(','), cat[2]===shared, 1 in cat, 3 in cat);
+        let copy=src.concat();
+        print(copy.length, copy===src, copy[2]===shared);
+        print([1,2,1,2].lastIndexOf(1), [1,2,1,2].lastIndexOf(1,1), [1,2,1,2].lastIndexOf(1,-2), [1,2,1,2].lastIndexOf(9));
+        print([1,2,1].lastIndexOf(1, undefined));
+        print('abc'.includes('b'), 'abc'.indexOf('b'), 'abc'.lastIndexOf('b'), 'abc'.slice(1), 'abc'.at(-1), 'abc'.concat('d'));
+        let count=0;
+        for (let i=0;i<20;i++) { if (mixed.indexOf('abcd')===0) count++; }
+        print(count);
+    "#;
+
+    #[test]
+    fn array_search_slice_at_and_concat_preserve_holes_and_aliasing() {
+        assert_eq!(
+            run(SEARCH_SCRIPT),
+            [
+                "3 -1 true -1",
+                "-1 true 3",
+                "1 true -1 3",
+                "3 -1 -1 3",
+                "-1 1 3",
+                "-1 false false true",
+                "0 0 -1",
+                "0 true 1 2 hello|",
+                "3 0 -1",
+                "1 true",
+                "2 2 -1",
+                "10 undefined 30 undefined undefined undefined",
+                "2 ,2 2,3 0",
+                "6 1,,[object Object],,4,5 true false false",
+                "3 false true",
+                "2 0 2 -1",
+                "0",
+                "true 1 1 bc c abcd",
+                "20",
+            ]
+        );
+    }
+
+    fn native_jsc() -> std::path::PathBuf {
+        if let Some(path) = std::env::var_os("NATIVE_JSC") {
+            return std::path::PathBuf::from(path);
+        }
+        if let Some(release) = std::env::var_os("WEBKIT_RELEASE") {
+            return std::path::PathBuf::from(release).join("bin").join("jsc");
+        }
+        panic!("set NATIVE_JSC or WEBKIT_RELEASE to the pinned jsc shell");
+    }
+
+    #[test]
+    #[ignore = "set NATIVE_JSC or WEBKIT_RELEASE to run against the pinned jsc shell"]
+    fn differential_array_search_cases_against_native_jsc() {
+        let native = std::process::Command::new(native_jsc())
+            .args(["-e", SEARCH_SCRIPT])
+            .output()
+            .expect("run the pinned jsc shell");
+        assert!(
+            native.status.success() && native.stderr.is_empty(),
+            "{native:?}"
+        );
+        let native = String::from_utf8(native.stdout).expect("jsc output is utf8");
+        let ours = run(SEARCH_SCRIPT).join("\n") + "\n";
+        assert_eq!(ours, native);
     }
 }
