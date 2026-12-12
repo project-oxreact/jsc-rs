@@ -93,6 +93,23 @@ show('likeMutate', Array.from(likeMutated, function (x, index) {
 }));
 show('returnedArray', Array.from([1], function (x) { return [x]; }));
 show('arrow', Array.from({length: 3}, (_, index) => index * 2));
+var values = new Set([1, 2, 3]);
+show('set', Array.from(values, function (x, i) {
+    if (!i) { values.delete(2); values.add(4); }
+    return x + i;
+}));
+var pairs = new Map([['a', 1], ['b', 2]]);
+show('map', Array.from(pairs, function (pair, i) {
+    if (!i) pairs.set('b', 7);
+    return pair[0] + pair[1];
+}));
+var cursor = values.values();
+cursor.next();
+caught('abrupt', function () {
+    return Array.from(cursor, function (x) { throw new Error('step' + x); });
+});
+show('resume', Array.from(cursor, x => x + 1));
+show('exhausted', Array.from(cursor, x => x));
 show('arrowString', Array.from('ab', (x, index) => x + index));
 "#;
 
@@ -127,6 +144,11 @@ const EXPECTED: &[&str] = &[
     "likeMutate:len=2[a,B,]",
     "returnedArray:len=1[1,]",
     "arrow:len=3[0,2,4,]",
+    "set:len=3[1,4,6,]",
+    "map:len=2[a1,b7,]",
+    "abrupt:Error|step3",
+    "resume:len=1[5,]",
+    "exhausted:len=0[]",
     "arrowString:len=2[a0,b1,]",
 ];
 
@@ -182,12 +204,8 @@ fn callback_array_from_matches_native_semantics() {
 
 #[test]
 fn callback_array_from_rejects_unsupported_iterables_and_bounds() {
-    for source in [
-        "Array.from(new Uint8Array([1,2]), function(x){return x;});",
-        "Array.from(new Map(), function(x){return x;});",
-        "Array.from(new Set(), function(x){return x;});",
-        "Array.from(new Set().values(), function(x){return x;});",
-    ] {
+    {
+        let source = "Array.from(new Uint8Array([1,2]), function(x){return x;});";
         let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
         assert!(!output.status.success(), "{source}");
         assert!(

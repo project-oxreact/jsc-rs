@@ -141,14 +141,8 @@ impl Runtime<'_> {
         self.realm.array_from_prepare(items, map_fn, site)
     }
 
-    /// Read the callback form's source length.
-    pub(crate) fn array_from_length(&self, source: &R, site: Site<'_>) -> Result<R, Error> {
-        self.realm.array_from_length(source, site)
-    }
-
-    /// Normalize a string source to its code-point strings.
-    pub(crate) fn array_from_string_source(&self, items: &R, site: Site<'_>) -> Result<R, Error> {
-        self.realm.array_from_string_source(items, site)
+    pub(crate) fn array_from_limit(&self, items: &R, index: &R) -> Result<R, Error> {
+        self.realm.array_from_limit(items, index)
     }
 
     /// With a single numeric argument Array creates holes. Array.of

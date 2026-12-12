@@ -100,9 +100,8 @@ impl Realm {
 
     /// Classify and validate the callback form of `Array.from`.
     ///
-    /// Returns 0 for a string input, 1 for an array, and 2 for an array-like
-    /// object or scalar. Typed arrays, collections and callback objects are
-    /// rejected as unsupported iterator/array-like forms.
+    /// Return the fixed length for array-like inputs and undefined for
+    /// iterables. Opening the iterator must follow callback validation.
     pub(crate) fn array_from_prepare(
         self: &Rc<Self>,
         items: &R,
@@ -124,66 +123,39 @@ impl Realm {
             ));
         }
 
-        let kind = match items {
-            R::String(_) | R::Rope(_) => 0,
-            R::Object(object) if object.is_array()? => 1,
-            R::Object(object) => {
-                if object.is_typed()
-                    || object.collection_kind().is_some()
-                    || object.is_collection_iterator()
-                    || object.is_callback()
-                {
-                    return Err(unsupported(site));
-                }
-                2
+        let length = match items {
+            R::String(_) | R::Rope(_) => Word::UNDEFINED,
+            R::Object(object) if object.is_typed() || object.is_callback() => {
+                return Err(unsupported(site));
             }
-            R::Scalar(_) | R::BigInt(_) => 2,
+            R::Object(object)
+                if object.collection_kind().is_some()
+                    || object.is_collection_iterator()
+                    || object.is_arguments()
+                    || object.inherits_array_iterator()? =>
+            {
+                Word::UNDEFINED
+            }
+            R::Object(object) => Word::from_u32(array_like_length(object)?),
+            R::Scalar(_) | R::BigInt(_) => Word::from_i32(0),
             R::RegExp { .. } => return Err(unsupported(site)),
         };
-        Ok(Word::from_i32(kind).into())
+        Ok(length.into())
     }
 
-    /// The source length used by the callback form of `Array.from`.
-    ///
-    /// Array lengths are read afresh so callbacks can grow or shrink an array
-    /// during iteration; array-like lengths are read once by the caller.
-    pub(crate) fn array_from_length(
-        self: &Rc<Self>,
-        source: &R,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        let length = match source {
-            R::Object(object) if object.is_array()? => object.array_length()?,
-            R::Object(object) => array_like_length(object)?,
-            R::Scalar(_) | R::BigInt(_) => 0,
-            R::String(_) | R::Rope(_) => {
-                let units = source.try_string_units(HOST_STRING_LIMIT)?;
-                let mut count = 0u32;
-                let mut index = 0;
-                while index < units.len() {
-                    index += code_point_len(&units, index);
-                    count += 1;
-                    if count > MAX_FROM_ELEMENTS {
-                        return Err(Error::StringLimit);
-                    }
-                }
-                count
-            }
-            R::RegExp { .. } => return Err(unsupported(site)),
-        };
-        if length > MAX_FROM_ELEMENTS {
+    /// A mapping callback can extend its own source indefinitely. Bound the
+    /// dense output even when the source has no length property.
+    pub(crate) fn array_from_limit(&self, items: &R, index: &R) -> Result<R, Error> {
+        if index
+            .as_scalar()
+            .and_then(Word::get_u32)
+            .ok_or(Error::Property)?
+            >= MAX_FROM_ELEMENTS
+            || matches!(items, R::Object(object) if object.is_array()? && object.array_length()? > MAX_FROM_ELEMENTS)
+        {
             return Err(Error::StringLimit);
         }
-        Ok(Word::from_u32(length).into())
-    }
-
-    /// Code-point string elements used when the callback form maps a string.
-    pub(crate) fn array_from_string_source(
-        self: &Rc<Self>,
-        items: &R,
-        _site: Site<'_>,
-    ) -> Result<R, Error> {
-        self.array_from_string(items)
+        Ok(Word::UNDEFINED.into())
     }
 
     fn array_from_string(self: &Rc<Self>, items: &R) -> Result<R, Error> {

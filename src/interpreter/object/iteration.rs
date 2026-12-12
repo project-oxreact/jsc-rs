@@ -14,7 +14,7 @@ pub(super) struct Snapshot {
 }
 
 impl ObjectRef {
-    fn inherits_array_iterator(&self) -> Result<bool, Error> {
+    pub(super) fn inherits_array_iterator(&self) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let array = realm.prototypes()?.array;
         let mut current = Some(self.0.id);

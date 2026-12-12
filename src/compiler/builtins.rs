@@ -69,8 +69,7 @@ pub(super) enum Host {
     ArrayOf,
     ArrayFrom,
     ArrayFromPrepare,
-    ArrayFromLength,
-    ArrayFromStringSource,
+    ArrayFromLimit,
     Prototype(PrototypeKind),
     NewObject,
     NumberMethod(NumberMethod),
@@ -773,11 +772,8 @@ impl Builtin {
             Host::ArrayFromPrepare => {
                 return runtime.array_from_prepare(argument(args, 0), argument(args, 1), site);
             }
-            Host::ArrayFromLength => {
-                return runtime.array_from_length(argument(args, 0), site);
-            }
-            Host::ArrayFromStringSource => {
-                return runtime.array_from_string_source(argument(args, 0), site);
+            Host::ArrayFromLimit => {
+                return runtime.array_from_limit(argument(args, 0), argument(args, 1));
             }
             Host::Prototype(kind) => return runtime.prototype_object(kind),
             Host::ObjectPrototype(method) => {

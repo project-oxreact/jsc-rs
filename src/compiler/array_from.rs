@@ -19,9 +19,6 @@ impl Compiler<'_> {
         let this_arg = inputs.get(2).copied();
         let undefined = self.constant(Word::UNDEFINED)?;
         let zero = self.constant(Word::from_i32(0))?;
-        let one = self.constant(Word::from_i32(1))?;
-        let true_value = self.constant(Word::TRUE)?;
-        let false_value = self.constant(Word::FALSE)?;
 
         let result = self.local()?;
         let done = self.out.new_label();
@@ -35,75 +32,49 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], done)?;
 
         self.out.bind(callback)?;
-        let kind = self.emit_call(
+        // Array-like objects capture their length once. An undefined length
+        // selects the same live intrinsic iterator used by for-of.
+        let length = self.emit_call(
             Callee::Host(Host::ArrayFromPrepare),
             &[items, map_fn],
             call,
             false,
         )?;
-        let source = self.snapshot(items)?;
-        let length = self.local()?;
-        self.mov(length, zero)?;
-        let dynamic = self.local()?;
-        self.mov(dynamic, false_value)?;
-
-        let string_path = self.out.new_label();
-        let array_path = self.out.new_label();
-        let before_loop = self.out.new_label();
-
-        let is_string = self.binary(BinaryOp::Eq, kind, zero, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(is_string)], string_path)?;
-        let is_array = self.binary(BinaryOp::Eq, kind, one, call.0)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(is_array)], array_path)?;
-
-        // Plain array-like object or scalar: the length is captured once.
-        let array_like_length =
-            self.emit_call(Callee::Host(Host::ArrayFromLength), &[items], call, false)?;
-        self.mov(length, array_like_length)?;
-        self.out.branch(opcode("op_jmp"), &[], before_loop)?;
-
-        self.out.bind(string_path)?;
-        let string_source = self.emit_call(
-            Callee::Host(Host::ArrayFromStringSource),
-            &[items],
-            call,
-            false,
-        )?;
-        self.mov(source, string_source)?;
-        let string_length =
-            self.emit_call(Callee::Host(Host::ArrayFromLength), &[source], call, false)?;
-        self.mov(length, string_length)?;
-        self.out.branch(opcode("op_jmp"), &[], before_loop)?;
-
-        self.out.bind(array_path)?;
-        self.mov(dynamic, true_value)?;
-        self.out.branch(opcode("op_jmp"), &[], before_loop)?;
-
-        self.out.bind(before_loop)?;
         self.emit(
             "op_new_array_with_size",
             &[Register(result), Register(zero)],
         )?;
         let index = self.snapshot(zero)?;
-        let loop_start = self.out.new_label();
-        self.out.bind(loop_start)?;
-
-        // Array iteration reads the length again on every step. Array-like
-        // objects and the normalized string source use the captured length.
-        let fixed_length = self.out.new_label();
+        let step = self.out.new_label();
+        let indexed = self.out.new_label();
+        let invoke = self.out.new_label();
+        let element = self.local()?;
+        let iterable = self.binary(BinaryOp::StrictEq, length, undefined, call.0)?;
         self.out
-            .branch(opcode("op_jfalse"), &[Register(dynamic)], fixed_length)?;
-        let refreshed =
-            self.emit_call(Callee::Host(Host::ArrayFromLength), &[source], call, false)?;
-        self.mov(length, refreshed)?;
-        self.out.bind(fixed_length)?;
+            .branch(opcode("op_jfalse"), &[Register(iterable)], indexed)?;
+        let iterator = self.open_iterator(items, true)?;
+        self.out.bind(step)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(iterable)], indexed)?;
+        self.iterator_next(&iterator)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        self.emit_call(
+            Callee::Host(Host::ArrayFromLimit),
+            &[items, index],
+            call,
+            false,
+        )?;
+        self.mov(element, iterator.item)?;
+        self.out.branch(opcode("op_jmp"), &[], invoke)?;
 
+        self.out.bind(indexed)?;
         let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(more)], done)?;
-        let element = self.get_member((source, index))?;
+        let item = self.get_member((items, index))?;
+        self.mov(element, item)?;
+        self.out.bind(invoke)?;
         let mapped = self.emit_call_with_receiver(
             Callee::Register(map_fn),
             &[element, index],
@@ -113,7 +84,7 @@ impl Compiler<'_> {
         )?;
         self.set_member((result, index), mapped, true)?;
         self.emit("op_inc", &[Register(index), Unsigned(0)])?;
-        self.out.branch(opcode("op_jmp"), &[], loop_start)?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
 
         self.out.bind(done)?;
         Ok(result)
