@@ -107,7 +107,7 @@ impl RegexStore {
             .retain(|id, _| space.vm().is_live(*id).unwrap_or(true));
     }
 
-    fn get(&self, id: Value) -> Option<Rc<RefCell<RegExp>>> {
+    pub(super) fn get(&self, id: Value) -> Option<Rc<RefCell<RegExp>>> {
         self.map.borrow().get(&id).cloned()
     }
 
@@ -305,14 +305,14 @@ impl ObjectRef {
         Some((regex.source().to_vec(), regex.flags()))
     }
 
-    fn last_index(&self, offset: usize) -> Result<usize, Error> {
+    pub(super) fn last_index(&self, offset: usize) -> Result<usize, Error> {
         match self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())? {
             R::Object(_) => Err(unsupported(offset)),
             value => Ok(to_length(value.to_number())),
         }
     }
 
-    fn set_last_index(&self, value: usize) -> Result<(), Error> {
+    pub(super) fn set_last_index(&self, value: usize) -> Result<(), Error> {
         self.put(
             property(LAST_INDEX),
             Word::from_number_purified(value as f64).into(),

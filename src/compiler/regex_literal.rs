@@ -383,6 +383,160 @@ mod tests {
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
     }
 
+    const STRING_REPLACE_SCRIPT: &str = r#"
+        let global=/a/g; global.lastIndex=5;
+        print("aba".replace(global,"X"), global.lastIndex);
+        let sticky=/a/y; sticky.lastIndex=1;
+        print("ba".replace(sticky,"X"), sticky.lastIndex);
+        let stickyFromZero=/b/y; stickyFromZero.lastIndex=5;
+        print("ba".replace(stickyFromZero,"X"), stickyFromZero.lastIndex);
+        let non=/a/; non.lastIndex=1;
+        print("ba".replace(non,"X"), non.lastIndex);
+        let empty=/(?:)/g; empty.lastIndex=3;
+        print("ab".replace(empty,"X"), empty.lastIndex);
+        print("b ab".replace(/(a)?b/g,"[$1|$&|$`|$'|$$]"));
+        print("a".replace(/(a)/,"[$0][$1][$2][$$]"));
+        print("a".replace(/(a)/,"$<x>"));
+        print("a".replace(/a/,7));
+        print("ba".replace("a","X"));
+        print("aa".replaceAll("a","b"));
+        let replaceAllGlobal=/a/g; replaceAllGlobal.lastIndex=1;
+        print("aba".replaceAll(replaceAllGlobal,"Z"), replaceAllGlobal.lastIndex);
+        let nonGlobalError="";
+        try { "a".replaceAll(/a/,"X") } catch(e) { nonGlobalError=e.name+": "+e.message }
+        print(nonGlobalError);
+        print("".replace(/(?:)/g,"X"));
+        print("aba".replace(/(?:)/g,"-"));
+        print("aba".replaceAll(/(?:)/g,"-"));
+        let miss=/z/g; miss.lastIndex=4;
+        print("abc".replace(miss,"X"), miss.lastIndex);
+        print("ab".replace(/(a)(b)/,"$2$1"));
+        print("ab".replace(/(a)?(b)/,"[$1][$2]"));
+        print("a".replace(/(a)/,"[$01][$10][$00]"));
+        print("ab".replace(/(a)(b)/,"$11"));
+    "#;
+
+    #[test]
+    fn string_replace_and_replace_all_use_the_regex_matcher() {
+        assert_eq!(
+            run(STRING_REPLACE_SCRIPT),
+            [
+                "XbX 0",
+                "ba 1",
+                "Xa 5",
+                "bX 1",
+                "XaXbX 0",
+                "[|b|| ab|$] [a|ab|b ||$]",
+                "[$0][a][$2][$]",
+                "$<x>",
+                "7",
+                "bX",
+                "bb",
+                "ZbZ 0",
+                "TypeError: String.prototype.replaceAll argument must not be a non-global regular expression",
+                "X",
+                "-a-b-a-",
+                "-a-b-a-",
+                "abc 0",
+                "ba",
+                "[a][b]",
+                "[a][a0][$00]",
+                "a1",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_string_replace_and_replace_all_match() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", STRING_REPLACE_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(STRING_REPLACE_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
+    const REPLACE_OVERFLOW_SCRIPT: &str = r#"
+        let input="a".repeat(1024);
+        let replacement="$1";
+        for(let i=0;i<15;i++) replacement=replacement+replacement;
+        let replaceError="";
+        try { input.replace(/(.+)/g,replacement); } catch(e) { replaceError=e.name+": "+e.message }
+        print(replaceError);
+        let allError="";
+        try { input.replaceAll(/(.+)/g,replacement); } catch(e) { allError=e.name+": "+e.message }
+        print(allError);
+        let global=/(.+)/g; global.lastIndex=9;
+        let globalError="";
+        try { input.replace(global,replacement); } catch(e) { globalError=e.name+": "+e.message }
+        print(globalError, global.lastIndex);
+    "#;
+
+    #[test]
+    fn regex_replace_length_overflow_is_catchable() {
+        assert_eq!(
+            run(REPLACE_OVERFLOW_SCRIPT),
+            [
+                "RangeError: Out of memory",
+                "RangeError: Out of memory",
+                "RangeError: Out of memory 0",
+            ]
+        );
+    }
+
+    const REGRESS_191563_SCRIPT: &str = r#"
+        function foo(str, count) {
+            while (str.length < count) {
+                try { str += str; } catch (e) {}
+            }
+            return str.substring();
+        }
+        let x = foo("1", 1 << 20);
+        let y = foo("$1", 1 << 16);
+        let exception;
+        try {
+            let unused = x.replace(/(.+)/g, y);
+        } catch (e) {
+            exception = e;
+        }
+        print(exception.name, exception.message);
+    "#;
+
+    #[test]
+    fn regex_replace_regress_191563_is_catchable_without_a_giant_result() {
+        assert_eq!(run(REGRESS_191563_SCRIPT), ["RangeError Out of memory"]);
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_regex_replace_regress_191563_matches() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", REGRESS_191563_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(REGRESS_191563_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
     #[test]
     fn plain_objects_cannot_spoof_the_regexp_brand() {
         for method in ["test", "exec"] {

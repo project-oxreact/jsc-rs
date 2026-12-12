@@ -12,6 +12,7 @@ mod iteration;
 mod prototypes;
 mod reflect;
 mod regex;
+mod regex_replace;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
 use crate::{

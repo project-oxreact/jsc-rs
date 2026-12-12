@@ -1096,15 +1096,26 @@ impl StringMethod {
                 string(result)
             }
             Self::Replace | Self::ReplaceAll => {
-                let replace = if matches!(self, Self::Replace) {
-                    string_replace::replace_with_limit
+                let replacement = text(argument(args, 1));
+                if first.is_regexp() {
+                    runtime.string_replace_regex(
+                        s,
+                        first,
+                        &replacement,
+                        matches!(self, Self::ReplaceAll),
+                        site,
+                    )?
                 } else {
-                    string_replace::replace_all_with_limit
-                };
-                string(
-                    replace(s, &text(first), &text(argument(args, 1)), MAX_UNITS)
-                        .map_err(|_| Error::StringLimit)?,
-                )
+                    let replace = if matches!(self, Self::Replace) {
+                        string_replace::replace_with_limit
+                    } else {
+                        string_replace::replace_all_with_limit
+                    };
+                    string(
+                        replace(s, &text(first), &replacement, MAX_UNITS)
+                            .map_err(|_| Error::StringLimit)?,
+                    )
+                }
             }
         })
     }

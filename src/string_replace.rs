@@ -207,34 +207,50 @@ pub type NamedCaptureLookup<'a> = dyn Fn(&[u16]) -> Option<Vec<u16>> + 'a;
 
 pub(crate) struct LimitedBuffer {
     units: Vec<u16>,
+    length: usize,
     limit: usize,
+    count_only: bool,
 }
 
 impl LimitedBuffer {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             units: Vec::new(),
+            length: 0,
             limit,
+            count_only: false,
         }
     }
 
-    fn len(&self) -> usize {
-        self.units.len()
+    /// Counts the output length without retaining or allocating it.
+    pub(crate) fn counter(limit: usize) -> Self {
+        Self {
+            units: Vec::new(),
+            length: 0,
+            limit,
+            count_only: true,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.length
     }
 
     pub(crate) fn push(&mut self, units: &[u16]) -> Result<(), ReplaceError> {
         let length = self
-            .units
-            .len()
+            .length
             .checked_add(units.len())
             .ok_or(ReplaceError::OutputTooLarge)?;
         if length > self.limit {
             return Err(ReplaceError::OutputTooLarge);
         }
-        self.units
-            .try_reserve(units.len())
-            .map_err(|_| ReplaceError::AllocationFailed)?;
-        self.units.extend_from_slice(units);
+        if !self.count_only {
+            self.units
+                .try_reserve(units.len())
+                .map_err(|_| ReplaceError::AllocationFailed)?;
+            self.units.extend_from_slice(units);
+        }
+        self.length = length;
         Ok(())
     }
 
@@ -287,7 +303,7 @@ pub fn get_substitution(
     )
 }
 
-fn get_substitution_with_limit(
+pub(crate) fn get_substitution_with_limit(
     matched: &[u16],
     input: &[u16],
     position: usize,
@@ -296,6 +312,55 @@ fn get_substitution_with_limit(
     replacement: &[u16],
     limit: usize,
 ) -> Result<Vec<u16>, ReplaceError> {
+    let mut result = LimitedBuffer::new(limit);
+    substitute_into(
+        &mut result,
+        matched,
+        input,
+        position,
+        captures,
+        named_captures,
+        replacement,
+    )?;
+    Ok(result.finish())
+}
+
+/// Return the length of a substitution without building it.
+///
+/// This is used to reject an oversized replacement before allocating the
+/// output buffer. It runs the same substitution rules as
+/// [`get_substitution_with_limit`].
+pub(crate) fn get_substitution_length_with_limit(
+    matched: &[u16],
+    input: &[u16],
+    position: usize,
+    captures: &[Option<Vec<u16>>],
+    named_captures: Option<&NamedCaptureLookup<'_>>,
+    replacement: &[u16],
+    limit: usize,
+) -> Result<usize, ReplaceError> {
+    let mut result = LimitedBuffer::counter(limit);
+    substitute_into(
+        &mut result,
+        matched,
+        input,
+        position,
+        captures,
+        named_captures,
+        replacement,
+    )?;
+    Ok(result.len())
+}
+
+fn substitute_into(
+    result: &mut LimitedBuffer,
+    matched: &[u16],
+    input: &[u16],
+    position: usize,
+    captures: &[Option<Vec<u16>>],
+    named_captures: Option<&NamedCaptureLookup<'_>>,
+    replacement: &[u16],
+) -> Result<(), ReplaceError> {
     let match_end = position
         .checked_add(matched.len())
         .ok_or(ReplaceError::InvalidMatchRange)?;
@@ -305,14 +370,12 @@ fn get_substitution_with_limit(
 
     let replacement_length = replacement.len();
     let Some(mut start) = find_dollar(replacement, 0) else {
-        let mut result = LimitedBuffer::new(limit);
         result.push(replacement)?;
-        return Ok(result.finish());
+        return Ok(());
     };
 
     let tail_position = match_end;
     let capture_count = captures.len();
-    let mut result = LimitedBuffer::new(limit);
     let mut last_start = 0;
 
     loop {
@@ -413,7 +476,7 @@ fn get_substitution_with_limit(
         result.push(&replacement[last_start..])?;
     }
 
-    Ok(result.finish())
+    Ok(())
 }
 
 /// `String.prototype.replace` with a literal string search and a replacement
@@ -601,9 +664,9 @@ where
 mod tests {
     use super::{
         MAX_STRING_LENGTH, NamedCaptureLookup, ReplaceError, get_substitution,
-        get_substitution_with_limit, replace, replace_all, replace_all_with_callback,
-        replace_all_with_callback_limit, replace_all_with_limit, replace_with_callback,
-        replace_with_callback_limit, replace_with_limit,
+        get_substitution_length_with_limit, get_substitution_with_limit, replace, replace_all,
+        replace_all_with_callback, replace_all_with_callback_limit, replace_all_with_limit,
+        replace_with_callback, replace_with_callback_limit, replace_with_limit,
     };
 
     use std::fmt::Write as _;
@@ -873,6 +936,64 @@ mod tests {
         );
         assert_eq!(
             get_substitution_with_limit(&utf16("b"), &input, 1, &[], None, &utf16("XX"), 1),
+            Err(ReplaceError::OutputTooLarge)
+        );
+    }
+
+    #[test]
+    fn substitution_length_matches_the_built_substitution() {
+        let input = utf16("b ab");
+        let cases = [
+            (
+                &[b'b' as u16][..],
+                0,
+                vec![None],
+                &utf16("[$1|$&|$`|$'|$$]")[..],
+            ),
+            (
+                &utf16("ab")[..],
+                2,
+                vec![Some(utf16("a"))],
+                &utf16("[$1|$&|$`|$'|$$]")[..],
+            ),
+            (
+                &utf16("ab")[..],
+                2,
+                vec![Some(utf16("a"))],
+                &utf16("$0$2$")[..],
+            ),
+            (
+                &utf16("ab")[..],
+                2,
+                vec![Some(utf16("a"))],
+                &utf16("$<x>")[..],
+            ),
+        ];
+        for (matched, position, captures, replacement) in cases {
+            let built = get_substitution_with_limit(
+                matched,
+                &input,
+                position,
+                &captures,
+                None,
+                replacement,
+                usize::MAX,
+            )
+            .unwrap();
+            let length = get_substitution_length_with_limit(
+                matched,
+                &input,
+                position,
+                &captures,
+                None,
+                replacement,
+                usize::MAX,
+            )
+            .unwrap();
+            assert_eq!(length, built.len());
+        }
+        assert_eq!(
+            get_substitution_length_with_limit(&utf16("b"), &input, 1, &[], None, &utf16("XX"), 1,),
             Err(ReplaceError::OutputTooLarge)
         );
     }

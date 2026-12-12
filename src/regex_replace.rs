@@ -105,7 +105,10 @@ use std::error::Error;
 
 use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
 use crate::regexp::Flags;
-use crate::string_replace::{LimitedBuffer, MAX_STRING_LENGTH, ReplaceError, get_substitution};
+use crate::string_replace::{
+    LimitedBuffer, MAX_STRING_LENGTH, ReplaceError, get_substitution_length_with_limit,
+    get_substitution_with_limit,
+};
 use crate::yarr::{CompileError, MatchError};
 
 /// One element of a split result. `None` is the JavaScript array's
@@ -268,11 +271,6 @@ impl<E> IntoReplacement for Result<&str, E> {
     }
 }
 
-enum MatchFailure<E> {
-    Replace(ReplaceError),
-    Abrupt(E),
-}
-
 /// Replace matches of `regex` in `input` with a substitution string.
 ///
 /// The pattern's global flag selects all matches; otherwise only the first
@@ -284,18 +282,78 @@ pub fn replace(
     regex: &mut RegExp,
     replacement: &[u16],
 ) -> Result<Vec<u16>, RegexReplaceError<Infallible>> {
-    accumulate(input, regex, |matched, captures| {
-        let matched_text = &input[matched.index..matched.end];
-        get_substitution(
-            matched_text,
-            input,
-            matched.index,
-            captures,
-            None,
-            replacement,
-        )
-        .map_err(MatchFailure::Replace)
-    })
+    replace_with_limit(input, regex, replacement, MAX_STRING_LENGTH)
+}
+
+/// Replace matches with a substitution string and an output bound.
+///
+/// The substitution length is checked for every match before the output
+/// buffer is allocated. An oversized result therefore fails with
+/// [`ReplaceError::OutputTooLarge`] without building the giant string first.
+pub fn replace_with_limit(
+    input: &[u16],
+    regex: &mut RegExp,
+    replacement: &[u16],
+    limit: usize,
+) -> Result<Vec<u16>, RegexReplaceError<Infallible>> {
+    let global = regex.global();
+    if global {
+        regex.set_last_index(0);
+    }
+
+    let mut output = LimitedBuffer::new(limit);
+    let mut next_source_position = 0usize;
+
+    while let Some(matched) = regex.exec(input).map_err(RegexReplaceError::Match)? {
+        if matched.index >= next_source_position {
+            let captures = capture_texts(input, &matched);
+            let matched_text = &input[matched.index..matched.end];
+            let replacement_length = get_substitution_length_with_limit(
+                matched_text,
+                input,
+                matched.index,
+                &captures,
+                None,
+                replacement,
+                limit,
+            )?;
+            let gap = matched.index - next_source_position;
+            let next_length = output
+                .len()
+                .checked_add(gap)
+                .and_then(|length| length.checked_add(replacement_length))
+                .ok_or(ReplaceError::OutputTooLarge)?;
+            if next_length > limit {
+                return Err(ReplaceError::OutputTooLarge.into());
+            }
+
+            output.push(&input[next_source_position..matched.index])?;
+            let substitution = get_substitution_with_limit(
+                matched_text,
+                input,
+                matched.index,
+                &captures,
+                None,
+                replacement,
+                limit,
+            )?;
+            output.push(&substitution)?;
+            next_source_position = matched.end;
+        }
+
+        if !global {
+            break;
+        }
+        if matched.index == matched.end {
+            let next = advance_string_index(input, regex.last_index, full_unicode(regex));
+            regex.set_last_index(next);
+        }
+    }
+
+    if next_source_position < input.len() {
+        output.push(&input[next_source_position..])?;
+    }
+    Ok(output.finish())
 }
 
 /// Replace matches of `regex` in a Rust string with a Rust replacement string.
@@ -327,9 +385,7 @@ where
 {
     accumulate(input, regex, |matched, captures| {
         let matched_text = &input[matched.index..matched.end];
-        callback(matched_text, captures, matched.index, input)
-            .into_replacement()
-            .map_err(MatchFailure::Abrupt)
+        callback(matched_text, captures, matched.index, input).into_replacement()
     })
 }
 
@@ -481,22 +537,30 @@ fn capture_texts(input: &[u16], matched: &ExecResult) -> Vec<Option<Vec<u16>>> {
 fn accumulate<F, E>(
     input: &[u16],
     regex: &mut RegExp,
+    replacement: F,
+) -> Result<Vec<u16>, RegexReplaceError<E>>
+where
+    F: FnMut(&ExecResult, &[Option<Vec<u16>>]) -> Result<Vec<u16>, E>,
+{
+    let matches = collect_matches(input, regex)?;
+    accumulate_matches(input, &matches, MAX_STRING_LENGTH, replacement)
+}
+
+fn accumulate_matches<F, E>(
+    input: &[u16],
+    matches: &[ExecResult],
+    limit: usize,
     mut replacement: F,
 ) -> Result<Vec<u16>, RegexReplaceError<E>>
 where
-    F: FnMut(&ExecResult, &[Option<Vec<u16>>]) -> Result<Vec<u16>, MatchFailure<E>>,
+    F: FnMut(&ExecResult, &[Option<Vec<u16>>]) -> Result<Vec<u16>, E>,
 {
-    let matches = collect_matches(input, regex)?;
-    let mut output = LimitedBuffer::new(MAX_STRING_LENGTH);
+    let mut output = LimitedBuffer::new(limit);
     let mut next_source_position = 0usize;
 
-    for matched in &matches {
+    for matched in matches {
         let captures = capture_texts(input, matched);
-        let replacement = match replacement(matched, &captures) {
-            Ok(replacement) => replacement,
-            Err(MatchFailure::Replace(error)) => return Err(error.into()),
-            Err(MatchFailure::Abrupt(error)) => return Err(RegexReplaceError::Abrupt(error)),
-        };
+        let replacement = replacement(matched, &captures).map_err(RegexReplaceError::Abrupt)?;
 
         if matched.index >= next_source_position {
             output.push(&input[next_source_position..matched.index])?;
@@ -515,10 +579,11 @@ where
 mod tests {
     use super::{
         IntoReplacement, RegexReplaceError, SplitPart, replace, replace_str,
-        replace_str_with_callback, replace_with_callback, split, split_all, split_str,
-        split_with_limit,
+        replace_str_with_callback, replace_with_callback, replace_with_limit, split, split_all,
+        split_str, split_with_limit,
     };
     use crate::regex_exec::RegExp;
+    use crate::string_replace::ReplaceError;
 
     use std::fmt::Write as _;
     use std::io::Write;
@@ -787,6 +852,20 @@ mod tests {
             vec![Some(utf16("b")), Some(Vec::new())]
         );
         assert_eq!(pattern.last_index, 1);
+    }
+
+    #[test]
+    fn limited_replace_rejects_an_oversized_substitution() {
+        let input = vec![b'a' as u16; 4096];
+        let mut replacement = Vec::new();
+        for _ in 0..4096 {
+            replacement.extend("$1".encode_utf16());
+        }
+        let mut pattern = regex("(.+)", "g");
+        assert_eq!(
+            replace_with_limit(&input, &mut pattern, &replacement, 1 << 20),
+            Err(RegexReplaceError::Replace(ReplaceError::OutputTooLarge))
+        );
     }
 
     #[test]
