@@ -149,6 +149,7 @@ pub(super) enum ArrayMethod {
     Fill,
     CopyWithin,
     Splice,
+    Sort,
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +298,7 @@ impl Compiler<'_> {
             "fill" => return Some(Host::ArrayMethod(ArrayMethod::Fill)),
             "copyWithin" => return Some(Host::ArrayMethod(ArrayMethod::CopyWithin)),
             "splice" => return Some(Host::ArrayMethod(ArrayMethod::Splice)),
+            "sort" => return Some(Host::ArrayMethod(ArrayMethod::Sort)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -658,6 +660,7 @@ impl Builtin {
                     ArrayMethod::Fill => first.array_fill(&args[1..]),
                     ArrayMethod::CopyWithin => first.array_copy_within(&args[1..]),
                     ArrayMethod::Splice => first.array_splice(&args[1..]),
+                    ArrayMethod::Sort => first.array_sort(&args[1..]),
                 };
             }
             Host::NumberMethod(method) => {
