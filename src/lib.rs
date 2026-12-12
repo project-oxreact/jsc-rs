@@ -6,6 +6,7 @@ pub mod buffers;
 pub mod bytecode;
 pub mod calendar;
 pub mod collections;
+pub mod compiler;
 pub mod decimal;
 pub mod emitter;
 pub mod heap;

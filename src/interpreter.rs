@@ -25,7 +25,8 @@
  */
 //! Scalar instruction execution for the pinned JavaScriptCore bytecode format.
 //! Arithmetic follows runtime/CommonSlowPaths.cpp. No cells, profiling,
-//! exception handlers, calls or object coercions cross this boundary.
+//! exception handlers or object coercions cross this boundary. Host calls
+//! use a separate binding table supplied by the compiler.
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
 use crate::numeric::{to_int32, to_uint32};
@@ -57,7 +58,7 @@ pub struct Frame<'a> {
     pub jumps: &'a std::collections::BTreeMap<usize, i32>,
 }
 
-fn number(value: Word) -> f64 {
+pub(crate) fn number(value: Word) -> f64 {
     if value.is_null() {
         0.0
     } else if let Some(flag) = value.as_bool() {
@@ -158,6 +159,15 @@ impl Frame<'_> {
     /// Execute a single scalar function. Validate all branch destinations
     /// before mutating the frame. An execution error can leave partial writes.
     pub fn execute(&mut self, stream: &[u8], budget: usize) -> Result<Word, Error> {
+        self.execute_with_calls(stream, budget, |_, _, _| None)
+    }
+
+    pub(crate) fn execute_with_calls(
+        &mut self,
+        stream: &[u8],
+        budget: usize,
+        mut call: impl FnMut(usize, i32, &[Word]) -> Option<Word>,
+    ) -> Result<Word, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
         bytecode::validate_branches(stream, lookup)?;
@@ -180,6 +190,24 @@ impl Frame<'_> {
             pc = inst.next_offset();
             match op {
                 "ret" => return read(0),
+                "call" => {
+                    let dst = reg(0)?;
+                    let callee = reg(1)?;
+                    let count = inst.operands().nth(2).unwrap().raw as usize;
+                    let offset = inst.operands().nth(3).unwrap().raw as usize;
+                    // CallFrame::headerSizeInRegisters is five on JSVALUE64.
+                    // The first slot is this. Arguments grow toward register 0.
+                    let end = offset.checked_sub(6).ok_or_else(|| unsupported.clone())?;
+                    if count == 0 || end >= self.locals.len() || count - 1 > end {
+                        return Err(unsupported);
+                    }
+                    let mut args = Vec::with_capacity(count - 1);
+                    for slot in (end - (count - 1)..end).rev() {
+                        args.push(self.read(!(slot as i32))?);
+                    }
+                    let value = call(inst.offset(), callee, &args).ok_or(unsupported)?;
+                    self.write(dst, value)?;
+                }
                 "nop" => {}
                 "enter" => self.locals.fill(Word::UNDEFINED),
                 "inc" | "dec" => {
