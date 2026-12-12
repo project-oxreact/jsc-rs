@@ -305,7 +305,7 @@ where
                     }
                     let mut result = self
                         .read(base)?
-                        .to_js_string_primitive()
+                        .intrinsic_string()?
                         .ok_or_else(|| unsupported.clone())?;
                     for index in 1..count {
                         let offset = i32::try_from(index).map_err(|_| unsupported.clone())?;
@@ -314,7 +314,7 @@ where
                             .ok_or_else(|| unsupported.clone())?;
                         let next = self
                             .read(register)?
-                            .to_js_string_primitive()
+                            .intrinsic_string()?
                             .ok_or_else(|| unsupported.clone())?;
                         result = result.concat(&next)?;
                     }
@@ -440,9 +440,7 @@ where
                     let value = match op {
                         "mov" => a,
                         "typeof" => a.type_name(),
-                        "to_string" => a
-                            .to_js_string_primitive()
-                            .ok_or_else(|| unsupported.clone())?,
+                        "to_string" => a.intrinsic_string()?.ok_or_else(|| unsupported.clone())?,
                         "negate" => Word::from_number_purified(-a.try_to_number()?).into(),
                         "not" => Word::from_bool(!a.truthy()).into(),
                         "bitnot" => Word::from_i32(!to_int32(a.try_to_number()?)).into(),

@@ -384,6 +384,30 @@ impl Realm {
 }
 
 impl ObjectRef {
+    // Preserve code units in Error.prototype.toString. Rendering through
+    // Display would replace unpaired surrogates before script comparison.
+    pub(super) fn error_string(&self) -> Result<Option<R>, Error> {
+        if !self.0.realm.errors.borrow().contains(&self.0.id) {
+            return Ok(None);
+        }
+        let field = |key: &str, default: &str| -> Result<R, Error> {
+            match self.get(&key.encode_utf16().collect::<Vec<_>>())? {
+                R::Scalar(w) if w.is_undefined() => Ok(R::text(default)),
+                R::Object(_) => Err(Error::Property),
+                value => Ok(value.to_js_string()),
+            }
+        };
+        let name = field("name", "Error")?;
+        let message = field("message", "")?;
+        Ok(Some(if name.string_len() == Some(0) {
+            message
+        } else if message.string_len() == Some(0) {
+            name
+        } else {
+            name.concat(&R::text(": "))?.concat(&message)?
+        }))
+    }
+
     pub(super) fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");

@@ -417,3 +417,21 @@ fn mixed_numeric_operations_convert_only_when_required() {
         Word::TRUE.into()
     );
 }
+
+#[test]
+fn arrays_and_exceptions_convert_without_losing_utf16() {
+    assert_eq!(
+        value(
+            r#"
+        let entries = Object.entries({1: 2});
+        let ok = false;
+        try { throw new Error('\ud800'); } catch(e) {
+            ok = e == 'Error: \ud800' && e !== 'Error: \ud800'
+                && `<${e}>` === '<Error: \ud800>';
+        }
+        ok && `${entries}` === '1,2' && [2] == 2 && [2] !== 2 && ('' + [1,,3]) === '1,,3'
+    "#
+        ),
+        Word::TRUE.into()
+    );
+}

@@ -197,12 +197,21 @@ impl RuntimeValue {
         }
     }
 
-    /// ToString for a primitive operand. Object coercion would invoke user
-    /// code, which the bytecode evaluator does not support.
-    pub(super) fn to_js_string_primitive(&self) -> Option<Self> {
+    /// Only perform object conversion when an intrinsic result is available.
+    /// User-defined conversion methods need a general call path.
+    pub(super) fn intrinsic_string(&self) -> Result<Option<Self>, Error> {
         match self {
-            Self::Object(_) | Self::RegExp { .. } => None,
-            Self::String(_) | Self::Rope(_) | Self::Scalar(_) => Some(self.to_js_string()),
+            Self::Object(object) => {
+                if object.has("toString".into())? || object.has("valueOf".into())? {
+                    return Ok(None);
+                }
+                if self.is_array() && !object.has("join".into())? {
+                    return self.array_join(&[]).map(Some);
+                }
+                object.error_string()
+            }
+            Self::RegExp { .. } => Ok(None),
+            _ => Ok(Some(self.to_js_string())),
         }
     }
 
@@ -361,6 +370,12 @@ impl RuntimeValue {
             {
                 Ok(Some(op == "neq"))
             }
+            (Self::Object(_), _) if let Some(left) = self.intrinsic_string()? => {
+                left.compare(op, other)
+            }
+            (_, Self::Object(_)) if let Some(right) = other.intrinsic_string()? => {
+                self.compare(op, &right)
+            }
             _ => Ok(super::compare(
                 op,
                 self.numeric_operand()?,
@@ -374,7 +389,13 @@ impl RuntimeValue {
             return Ok(super::binary(op, *a, *b).map(Self::Scalar));
         }
         if op == "add" {
-            return self.concat(other).map(Some);
+            let left = self
+                .intrinsic_string()?
+                .unwrap_or_else(|| self.to_js_string());
+            let right = other
+                .intrinsic_string()?
+                .unwrap_or_else(|| other.to_js_string());
+            return left.concat(&right).map(Some);
         }
         if matches!(
             op,
