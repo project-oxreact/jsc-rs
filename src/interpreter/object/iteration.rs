@@ -128,7 +128,18 @@ impl Realm {
             R::String(_) | R::Rope(_) => return Ok(source.clone()),
             // Arguments has its own iterator even when the prototype is null.
             R::Object(object) if object.is_arguments() => return Ok(source.clone()),
-            R::Object(object) if object.is_typed() => return Err(unsupported()),
+            R::Object(object) if object.is_typed_array() => {
+                return match self.open_collection_iteration(source) {
+                    Ok(Some(iterator)) => Ok(iterator),
+                    Ok(None) => Err(unsupported()),
+                    Err(Error::Property) => Err(Error::Thrown {
+                        offset,
+                        value: self.property_error()?,
+                    }),
+                    Err(error) => Err(error),
+                };
+            }
+            R::Object(object) if object.is_typed() => {}
             R::Object(object) => {
                 // Changing the prototype can remove a collection's iterator.
                 // Resolve the first intrinsic iterator before using cell data.
@@ -189,7 +200,9 @@ impl Realm {
             }
             _ => {}
         }
-        let message = if !spread {
+        let message = if !spread && matches!(source, R::Object(obj) if obj.is_typed()) {
+            "{} is not iterable"
+        } else if !spread {
             "Value is not iterable"
         } else if source.as_scalar().is_some_and(Word::is_undefined_or_null) {
             "Spread syntax requires ...iterable not be null or undefined"
@@ -268,7 +281,7 @@ impl R {
             R::Object(iterator)
                 if iterator.is_collection_iterator() || iterator.is_array_iterator() =>
             {
-                Ok(iterator.iterator_step()?.map(|item| (index, item)))
+                Ok(iterator.iterator_step_at(offset)?.map(|item| (index, item)))
             }
             R::Object(array) => {
                 let length = if array.is_arguments() {

@@ -11,6 +11,10 @@ fn script(source: &str) -> Script {
 
 const CASES: &[(&str, &str)] = &[
     (
+        "print([...new Uint8Array(2)].join(), [...new Int16Array([-2,3])].join())",
+        "0,0 -2,3",
+    ),
+    (
         "let a=[,,...[],,...[1,2],,...[]];let b=[...a];
       print(a.length, Object.keys(a).join(), b.length, Object.keys(b).join(), b[2])",
         "6 3,4 6 0,1,2,3,4,5 undefined",
@@ -186,10 +190,8 @@ fn unsupported_spreads() {
             "{source}"
         );
     }
-    for source in [
-        "[...new Uint8Array(2)]",
-        "let it=new Set().values();it.next=()=>({done:true});[...it]",
-    ] {
+    {
+        let source = "let it=new Set().values();it.next=()=>({done:true});[...it]";
         assert!(
             matches!(
                 script(source).execute_value(1000),

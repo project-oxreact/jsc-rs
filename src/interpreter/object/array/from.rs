@@ -125,7 +125,8 @@ impl Realm {
 
         let length = match items {
             R::String(_) | R::Rope(_) => Word::UNDEFINED,
-            R::Object(object) if object.is_typed() || object.is_callback() => {
+            R::Object(object) if object.is_typed_array() => Word::UNDEFINED,
+            R::Object(object) if object.is_callback() => {
                 return Err(unsupported(site));
             }
             R::Object(object)

@@ -206,17 +206,6 @@ fn callback_array_from_matches_native_semantics() {
 
 #[test]
 fn callback_array_from_rejects_unsupported_iterables_and_bounds() {
-    {
-        let source = "Array.from(new Uint8Array([1,2]), function(x){return x;});";
-        let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
-        assert!(!output.status.success(), "{source}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
-            "{source}: {:?}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
     for source in [
         "Array.from({length:2000000}, function(x){return x;});",
         "var a=[];a.length=2000000;Array.from(a,function(x){return x;});",

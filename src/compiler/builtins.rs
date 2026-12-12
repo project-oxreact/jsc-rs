@@ -1067,11 +1067,6 @@ impl Builtin {
             Host::CollectionIterator(method) => {
                 return match method.receiver(first) {
                     Receiver::Valid => runtime.iterator_method(method, args),
-                    // Arrays have these methods and this engine has no array iterators.
-                    Receiver::Unsupported => Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "op_call",
-                    }),
                     Receiver::Missing => Err(number_receiver_error(first, &runtime, site)),
                 };
             }

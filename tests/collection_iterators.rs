@@ -174,8 +174,6 @@ fn shadowed_names_are_not_the_builtins() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Typed array iterators are not provided.
-        "new Uint8Array(2).values()",
         // Overridden next, the iterator protocol and iterator helpers.
         "let it=new Set([1]).values();it.next=()=>({done:true});[...it]",
         "new Set([1])[Symbol.iterator]()",

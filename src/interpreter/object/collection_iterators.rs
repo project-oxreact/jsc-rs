@@ -27,9 +27,12 @@
 //! `Symbol.iterator`, `return` and iterator helpers remain unsupported.
 //! The non-mapping form of `Array.from` drains its input, at
 //! most [`MAX_DRAIN_ITEMS`] items, so a collection (itself bounded) always fits.
-//! Typed-array iterators are not provided.
+//! BigInt typed-array constructors are not exposed.
 
+use super::typed::OUT_OF_BOUNDS_VIEW;
 use super::*;
+use crate::bigint::BigInt;
+use crate::buffers;
 use crate::objects::{CollectionKind, IterationKind, IterationStep};
 
 /// The most items `Array.from` takes from a collection or an iterator.
@@ -47,8 +50,6 @@ pub(crate) enum IteratorMethod {
 /// Whether a receiver has the method it is called on.
 pub(crate) enum Receiver {
     Valid,
-    /// It has the method natively and this engine does not provide it.
-    Unsupported,
     /// It has no such method, so the call is a `TypeError`.
     Missing,
 }
@@ -75,8 +76,7 @@ impl IteratorMethod {
             Self::Next => Receiver::Missing,
             _ if object.collection_kind().is_some() => Receiver::Valid,
             _ if object.is_array().unwrap_or(false) => Receiver::Valid,
-            // Typed arrays have these methods natively.
-            _ if object.is_typed() => Receiver::Unsupported,
+            _ if object.is_typed_array() => Receiver::Valid,
             _ => Receiver::Missing,
         }
     }
@@ -102,8 +102,21 @@ impl ObjectRef {
     /// The next item an iterator yields, or `None` when it is exhausted.
     pub(super) fn iterator_step(&self) -> Result<Option<R>, Error> {
         if self.is_array_iterator() {
-            return self.array_iterator_step();
+            return self.array_iterator_step(None);
         }
+        self.collection_iterator_step()
+    }
+
+    /// Like [`Self::iterator_step`], but reports an out-of-bounds typed view as
+    /// a catchable exception at the VM instruction `offset`.
+    pub(super) fn iterator_step_at(&self, offset: usize) -> Result<Option<R>, Error> {
+        if self.is_array_iterator() {
+            return self.array_iterator_step(Some(offset));
+        }
+        self.collection_iterator_step()
+    }
+
+    fn collection_iterator_step(&self) -> Result<Option<R>, Error> {
         let Root { realm, id, .. } = &*self.0;
         match realm
             .space
@@ -121,7 +134,9 @@ impl ObjectRef {
 
     /// One live array-iterator step. Each call re-reads the target's length and
     /// current indexed property. Reaching the end releases the target for good.
-    fn array_iterator_step(&self) -> Result<Option<R>, Error> {
+    /// A typed array that is detached or out of bounds reports the native
+    /// `TypeError` instead of advancing.
+    fn array_iterator_step(&self, offset: Option<usize>) -> Result<Option<R>, Error> {
         let realm = &self.0.realm;
         let Some((mode, target, index)) = realm
             .space
@@ -133,18 +148,57 @@ impl ObjectRef {
         let Some(target) = target else {
             return Ok(None);
         };
-        let R::Object(array) = realm.load(target)? else {
+        let R::Object(object) = realm.load(target)? else {
             return Err(Error::Property);
         };
-        let length = array.array_length()?;
-        if index >= length {
-            realm
-                .space
-                .array_iterator_update(self.0.id, index, None)
-                .map_err(|_| Error::Heap)?;
-            return Ok(None);
+
+        let length;
+        let value;
+        if object.is_array()? {
+            length = u64::from(object.array_length()?);
+            if u64::from(index) >= length {
+                realm
+                    .space
+                    .array_iterator_update(self.0.id, index, None)
+                    .map_err(|_| Error::Heap)?;
+                return Ok(None);
+            }
+            value = object.array_get(index)?;
+        } else if let Some(view) = object.typed_array_view() {
+            if view.is_detached() || view.is_out_of_bounds() {
+                return Err(match offset {
+                    Some(offset) => Error::Thrown {
+                        offset,
+                        value: realm.exception("TypeError", R::text(OUT_OF_BOUNDS_VIEW))?,
+                    },
+                    None => {
+                        realm.refuse("TypeError", OUT_OF_BOUNDS_VIEW);
+                        Error::Property
+                    }
+                });
+            }
+            length = view.length() as u64;
+            if u64::from(index) >= length {
+                realm
+                    .space
+                    .array_iterator_update(self.0.id, index, None)
+                    .map_err(|_| Error::Heap)?;
+                return Ok(None);
+            }
+            value = match view.get(u64::from(index)) {
+                Some(buffers::Value::Number(number)) => Word::from_number_purified(number).into(),
+                Some(buffers::Value::BigInt64(value)) => {
+                    crate::interpreter::bigint::make(BigInt::from_i64(value))
+                }
+                Some(buffers::Value::BigUint64(value)) => {
+                    crate::interpreter::bigint::make(BigInt::from_u64(value))
+                }
+                None => Word::UNDEFINED.into(),
+            };
+        } else {
+            return Err(Error::Property);
         }
-        let value = array.array_get(index)?;
+
         let item = match mode {
             IterationKind::Keys => R::Scalar(Word::from_u32(index)),
             IterationKind::Values => value,
@@ -200,12 +254,18 @@ impl Realm {
         Ok(R::Object(self.root(id)?))
     }
 
-    /// A fresh live iterator over the array `target`.
+    /// A fresh live iterator over the array or numeric typed array `target`.
     fn array_iterator(
         self: &Rc<Self>,
         target: &ObjectRef,
         mode: IterationKind,
     ) -> Result<R, Error> {
+        if let Some(view) = target.typed_array_view()
+            && (view.is_detached() || view.is_out_of_bounds())
+        {
+            self.refuse("TypeError", OUT_OF_BOUNDS_VIEW);
+            return Err(Error::Property);
+        }
         self.collect()?;
         let roots = self.prototypes()?;
         let id = self
@@ -235,6 +295,9 @@ impl Realm {
             Some(CollectionKind::Set) => self
                 .collection_iterator(object, IterationKind::Values)
                 .map(Some),
+            None if object.is_typed_array() => {
+                self.array_iterator(object, IterationKind::Values).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -325,7 +388,7 @@ impl Runtime<'_> {
         if receiver.collection_kind().is_some() {
             return realm.collection_iterator(receiver, mode);
         }
-        if receiver.is_array()? {
+        if receiver.is_array()? || receiver.is_typed_array() {
             return realm.array_iterator(receiver, mode);
         }
         Err(Error::Property)

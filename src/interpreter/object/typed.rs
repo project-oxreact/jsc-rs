@@ -195,8 +195,8 @@ const DATA_VIEW_ACCESSORS: [&str; 11] = [
     "BigInt64",
     "BigUint64",
 ];
-/// The message of a `DataView` whose buffer has shrunk below it.
-const OUT_OF_BOUNDS_VIEW: &str =
+/// The message of a `DataView` or typed array whose buffer has shrunk below it.
+pub(super) const OUT_OF_BOUNDS_VIEW: &str =
     "Underlying ArrayBuffer has been detached from the view or out-of-bounds";
 
 /// Whether `name` is a `get` or `set` method of `DataView.prototype`.
@@ -473,14 +473,23 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::Buffer { .. }))
     }
 
+    /// Whether this is a numeric typed array view (not a buffer or `DataView`).
+    pub(crate) fn is_typed_array(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::View(_)))
+    }
+
+    /// A copy of this numeric typed array's view slots, or `None` for any other
+    /// object.
+    pub(super) fn typed_array_view(&self) -> Option<TypedArray> {
+        match self.typed_slot() {
+            Some(Slot::View(view)) => Some(view),
+            _ => None,
+        }
+    }
+
     /// Whether this is a typed array or a `DataView`, as `ArrayBuffer.isView` asks.
     pub(crate) fn is_typed_view(&self) -> bool {
         matches!(self.typed_slot(), Some(Slot::View(_) | Slot::DataView(_)))
-    }
-
-    /// Whether this is a numeric typed array, which has the bulk methods.
-    pub(crate) fn is_typed_array(&self) -> bool {
-        matches!(self.typed_slot(), Some(Slot::View(_)))
     }
 
     /// Whether this is a `DataView`.

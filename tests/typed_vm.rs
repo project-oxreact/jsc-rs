@@ -325,8 +325,7 @@ fn unsupported_paths_fail_explicitly() {
         "new Uint8Array(2).__proto__",
         "new ArrayBuffer(2).slice",
         "new ArrayBuffer(2).constructor",
-        // Iteration and enumeration would skip the virtual elements.
-        "let r = 0; for (let k of new Uint8Array(2)) r += k; r",
+        // Enumeration would skip the virtual elements.
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",
         "Object.keys(new Uint8Array(2))",
         "Object.getPrototypeOf(new Uint8Array(2))",
@@ -465,7 +464,6 @@ fn native_runs_what_this_engine_refuses() {
         "print(new Uint8Array([1, 2]).reverse())",
         "print(typeof new Uint8Array(2).map)",
         "print(new Uint8Array(2).constructor === Uint8Array)",
-        "let r = 0; for (let k of new Uint8Array([4, 5])) r += k; print(r)",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",
         "print(new ArrayBuffer(4).slice(1).byteLength)",

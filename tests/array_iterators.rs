@@ -250,17 +250,21 @@ fn array_iterator_receiver_boundaries_match_native() {
 }
 
 #[test]
-fn typed_array_iterator_methods_stay_unsupported() {
-    for source in [
-        "new Uint8Array([1]).keys();",
-        "new Uint8Array([1]).values();",
-        "new Uint8Array([1]).entries();",
-        "for (let x of new Uint8Array([1])) {}",
+fn typed_array_iterator_receiver_boundaries() {
+    for (source, message) in [
+        ("new Uint8Array([1]).next();", "TypeError"),
+        ("new Uint8Array([1]).values().keys();", "TypeError"),
+        ("new DataView(new ArrayBuffer(8)).values();", "TypeError"),
+        ("new ArrayBuffer(8).keys();", "TypeError"),
+        (
+            "for (let x of new DataView(new ArrayBuffer(8))) {}",
+            "TypeError",
+        ),
     ] {
         let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
         assert!(!output.status.success(), "{source}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
+            String::from_utf8_lossy(&output.stderr).contains(message),
             "{source}: {:?}",
             String::from_utf8_lossy(&output.stderr)
         );
