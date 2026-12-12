@@ -342,9 +342,27 @@ fn the_storage_limits_are_unchanged() {
     assert_eq!(out, ["4999 8 true"]);
 }
 
+const SHADOWS: [&str; 3] = [
+    "let d = new DataView(new ArrayBuffer(4)); d.getInt8 = 1; try { d.getInt8(0) } catch (e) { print(e) }",
+    "let o = {setUint16: 1}; try { o.setUint16(0, 1) } catch (e) { print(e) }",
+    "let o = {getFloat32: function () { return 5 }}; print(o.getFloat32(0))",
+];
+
+#[test]
+fn shadowed_accessors_use_the_property_value() {
+    let expected = [
+        "TypeError: d.getInt8 is not a function. (In 'd.getInt8(0)', 'd.getInt8' is 1)",
+        "TypeError: o.setUint16 is not a function. (In 'o.setUint16(0, 1)', 'o.setUint16' is 1)",
+        "5",
+    ];
+    for (program, answer) in SHADOWS.into_iter().zip(expected) {
+        assert_eq!(lines(program), [answer]);
+    }
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 21] = [
+const REFUSED: [&str; 18] = [
     "print(typeof new DataView(new ArrayBuffer(8)).getInt8)",
     "print(typeof new DataView(new ArrayBuffer(8)).setFloat64)",
     "print(typeof new DataView(new ArrayBuffer(8)).getBigInt64)",
@@ -360,9 +378,6 @@ const REFUSED: [&str; 21] = [
     "print(new DataView(new ArrayBuffer(8)).getInt8({valueOf: 1}))",
     "print(new DataView(new ArrayBuffer(8), {valueOf: 1}).byteOffset)",
     "print(new DataView(new ArrayBuffer(8), 0, {valueOf: 1}).byteLength)",
-    "let d = new DataView(new ArrayBuffer(4)); d.getInt8 = 1; try { d.getInt8(0) } catch (e) { print(e) }",
-    "let o = {setUint16: 1}; try { o.setUint16(0, 1) } catch (e) { print(e) }",
-    "let o = {getFloat32: function () { return 5 }}; print(o.getFloat32(0))",
     "print(new DataView(new ArrayBuffer(8)).getBigInt64(0))",
     "try { new DataView(new ArrayBuffer(8)).setBigInt64(0, 1) } catch (e) { print(e) }",
     // The value converts before the bounds are checked, so the out-of-range offset comes second.
@@ -477,6 +492,9 @@ fn native_corpus() {
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
+    for program in SHADOWS {
+        compare_with_native(program);
+    }
     for program in [
         BYTE_ORDER,
         SHARED,
