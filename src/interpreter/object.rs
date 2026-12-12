@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Bridge from bytecode registers to the tracing heap. Registers and
+//! externally held results root objects. Heap edges are handles, so storing
+//! an object inside itself does not introduce a reference-count cycle.
+
+use super::{Error, RuntimeValue as R, Word};
+use crate::{handles::Value, objects::ObjectSpace, property::PropertyKey};
+use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};
+
+#[derive(Default)]
+pub(super) struct Realm {
+    space: ObjectSpace,
+    // A string stored on an object gets a traced cell. Its immutable data
+    // can also be shared directly by registers without a heap lookup.
+    strings: RefCell<HashMap<Value, Arc<[u16]>>>,
+}
+
+struct Root {
+    realm: Rc<Realm>,
+    id: Value,
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let released = self.realm.space.vm().unprotect(self.id);
+        debug_assert!(released.is_ok());
+    }
+}
+
+#[derive(Clone)]
+pub struct ObjectRef(Rc<Root>);
+
+impl PartialEq for ObjectRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id && Rc::ptr_eq(&self.0.realm, &other.0.realm)
+    }
+}
+impl Eq for ObjectRef {}
+
+impl fmt::Debug for ObjectRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Object").field(&self.0.id).finish()
+    }
+}
+
+impl Realm {
+    fn collect(&self) -> Result<(), Error> {
+        let vm = self.space.vm();
+        if vm.collect_if_needed().map_err(|_| Error::Heap)?.is_some() {
+            self.strings
+                .borrow_mut()
+                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        }
+        Ok(())
+    }
+
+    fn root(self: &Rc<Self>, id: Value) -> Result<ObjectRef, Error> {
+        self.space.vm().protect(id).map_err(|_| Error::Heap)?;
+        Ok(ObjectRef(Rc::new(Root {
+            realm: self.clone(),
+            id,
+        })))
+    }
+
+    pub(super) fn create(self: &Rc<Self>, length: Option<u32>) -> Result<R, Error> {
+        self.collect()?;
+        let id = match length {
+            None => self.space.new_object(None),
+            Some(len) => self.space.new_array(None, len),
+        }
+        .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
+    fn load(self: &Rc<Self>, id: Value) -> Result<R, Error> {
+        if let Value::Scalar(word) = id {
+            return Ok(word.into());
+        }
+        if let Some(text) = self.strings.borrow().get(&id) {
+            return Ok(R::String(text.clone()));
+        }
+        self.root(id).map(R::Object)
+    }
+
+    fn store(self: &Rc<Self>, value: R) -> Result<Value, Error> {
+        match value {
+            R::Scalar(word) => Ok(Value::Scalar(word)),
+            R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => Ok(o.0.id),
+            R::Object(_) => Err(Error::Heap),
+            R::String(text) => {
+                self.collect()?;
+                let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
+                self.strings.borrow_mut().insert(id, text);
+                Ok(id)
+            }
+        }
+    }
+}
+
+impl ObjectRef {
+    /// Read a string-keyed property of a result, preserving object identity.
+    pub fn get(&self, key: &[u16]) -> Result<R, Error> {
+        let Root { realm, id } = &*self.0;
+        let value = realm
+            .space
+            .get(*id, &PropertyKey::string(key), *id)
+            .map_err(|_| Error::Heap)?;
+        realm.load(value)
+    }
+
+    pub(super) fn put(&self, key: PropertyKey, value: R, direct: bool) -> Result<(), Error> {
+        let Root { realm, id } = &*self.0;
+        let cell = realm.store(value)?;
+        let ok = if direct {
+            realm.space.create_data_property(*id, &key, cell)
+        } else {
+            realm.space.set(*id, &key, cell, *id)
+        }
+        .map_err(|_| Error::Property)?;
+        if ok { Ok(()) } else { Err(Error::Property) }
+    }
+
+    pub(super) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
+        self.0
+            .realm
+            .space
+            .has_property(self.0.id, &key)
+            .map_err(|_| Error::Heap)
+    }
+
+    pub(super) fn delete(&self, key: PropertyKey) -> Result<bool, Error> {
+        self.0
+            .realm
+            .space
+            .delete(self.0.id, &key)
+            .map_err(|_| Error::Heap)
+    }
+}
+
+impl R {
+    pub(super) fn object(&self) -> Result<&ObjectRef, Error> {
+        if let R::Object(o) = self {
+            Ok(o)
+        } else {
+            Err(Error::Property)
+        }
+    }
+
+    pub(super) fn key(&self) -> Result<PropertyKey, Error> {
+        match self {
+            R::Object(_) => Err(Error::Property),
+            R::String(s) => Ok(PropertyKey::string(s.as_ref())),
+            R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
+        }
+    }
+
+    pub(super) fn get(&self, property: &R) -> Result<R, Error> {
+        let key = property.key()?;
+        match self {
+            R::Object(o) => o.get(key.as_string().ok_or(Error::Property)?),
+            R::String(s) if key == PropertyKey::from("length") => {
+                Ok(Word::from_u32(s.len() as u32).into())
+            }
+            R::String(s) => Ok(key
+                .array_index()
+                .and_then(|n| s.get(n as usize))
+                .map(|unit| R::String(Arc::from([*unit])))
+                .unwrap_or_else(|| Word::UNDEFINED.into())),
+            _ => Err(Error::Property),
+        }
+    }
+}

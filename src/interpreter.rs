@@ -23,11 +23,13 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! Primitive instruction execution for the pinned JavaScriptCore bytecode format.
-//! Arithmetic follows runtime/CommonSlowPaths.cpp. No cells, profiling,
-//! exception handlers or object coercions cross this boundary. Calls suspend
-//! the current frame and resume it after the result reaches its destination.
+//! Execution of pinned JavaScriptCore bytecode. Arithmetic follows
+//! runtime/CommonSlowPaths.cpp. A shared object space backs property operations
+//! across calls. The activation stack handles returns and thrown values.
 
+mod object;
+pub use object::ObjectRef;
+use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
 mod value;
@@ -48,6 +50,8 @@ pub enum Error {
     },
     BudgetExceeded(usize),
     StackOverflow,
+    Heap,
+    Property,
     Thrown {
         offset: usize,
         value: RuntimeValue,
@@ -159,7 +163,7 @@ impl Frame<'_> {
     /// before mutating the frame. An execution error can leave partial writes.
     pub fn execute(&mut self, stream: &[u8], mut budget: usize) -> Result<Word, Error> {
         bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
-        match self.resume(stream, 0, &mut budget)? {
+        match self.resume(stream, 0, &mut budget, &Rc::default())? {
             Exit::Return(value) => value.try_into(),
             Exit::Call { offset, .. } => Err(Error::Unsupported {
                 offset,
@@ -207,7 +211,13 @@ where
     }
 
     // Compiler-owned streams were validated once by Emitter::finish.
-    fn resume(&mut self, stream: &[u8], mut pc: usize, budget: &mut usize) -> Result<Exit, Error> {
+    fn resume(
+        &mut self,
+        stream: &[u8],
+        mut pc: usize,
+        budget: &mut usize,
+        realm: &Rc<object::Realm>,
+    ) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
         while *budget != 0 {
@@ -259,6 +269,30 @@ where
                         callee,
                         args,
                     });
+                }
+                "new_object" => self.write(reg(0)?, realm.create(None)?)?,
+                "new_array_with_size" => {
+                    let n = read(1)?.to_number();
+                    if n != (n as u32) as f64 {
+                        return Err(Error::Property);
+                    }
+                    self.write(reg(0)?, realm.create(Some(n as u32))?)?;
+                }
+                "get_by_val" => self.write(reg(0)?, read(1)?.get(&read(2)?)?)?,
+                "put_by_val_direct" | "put_by_val" => {
+                    read(0)?
+                        .object()?
+                        .put(read(1)?.key()?, read(2)?, op == "put_by_val_direct")?;
+                }
+                "del_by_val" | "in_by_val" => {
+                    let base = read(1)?;
+                    let key = read(2)?.key()?;
+                    let result = if op == "in_by_val" {
+                        base.object()?.has(key)?
+                    } else {
+                        base.object()?.delete(key)?
+                    };
+                    self.write(reg(0)?, Word::from_bool(result).into())?;
                 }
                 "nop" => {}
                 "enter" => self.locals.fill(T::from(Word::UNDEFINED)),

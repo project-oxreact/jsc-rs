@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Adapted call emission from WebKit Source/JavaScriptCore/bytecompiler/
 // BytecodeGenerator.cpp. See compiler/WEBKIT-LICENSES for the original terms.
-//! Compile primitive scripts to the pinned JSC instruction format.
+//! Compile scripts to the pinned JSC instruction format.
 //!
 //! Each expression evaluates into a constant or a fresh local. In particular,
 //! a load of a mutable binding must survive side effects in the right operand.
 //! Each top-level function declaration compiles to a separate code block.
 //! Names resolve statically at direct calls, including mutual recursion.
 //! Function objects, nested declarations, captured script variables, mutable
-//! function bindings, this and arguments are outside the primitive model.
+//! function bindings, this and arguments are outside the current execution model.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
-//! string completions. [Script::execute] and [Script::execute_with_output]
+//! string and object completions. [Script::execute] and [Script::execute_with_output]
 //! retain the scalar interface. Concatenation supports flat strings of up
 //! to 2^24 UTF-16 code units.
 
+mod properties;
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
     Value::{self, Register, Unsigned},
@@ -537,6 +538,28 @@ impl<'a> Compiler<'a> {
         let offset = e.span.start.offset;
         match &e.kind {
             ExprKind::String(units) => self.constant(RuntimeValue::String(units.as_slice().into())),
+            ExprKind::Object(_) | ExprKind::ObjectLiteral(_) | ExprKind::Array(_) => {
+                self.literal(p, e, next)
+            }
+            ExprKind::Member { object, property } => {
+                let pair = self.member(p, *object, property, next)?;
+                self.get_member(pair)
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Delete,
+                argument,
+            } if matches!(p.expr(*argument).kind, ExprKind::Member { .. }) => {
+                let ExprKind::Member { object, property } = &p.expr(*argument).kind else {
+                    unreachable!()
+                };
+                let (base, key) = self.member(p, *object, property, next)?;
+                let dst = self.local()?;
+                self.emit(
+                    "op_del_by_val",
+                    &[Register(dst), Register(base), Register(key), Unsigned(0)],
+                )?;
+                Ok(dst)
+            }
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
@@ -587,6 +610,12 @@ impl<'a> Compiler<'a> {
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" => Some("object"),
+                            "testLoopCount" if self.shell => Some("number"),
+                            "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
+                                if self.shell =>
+                            {
+                                Some("function")
+                            }
                             "NaN" | "Infinity" => Some("number"),
                             "arguments" if self.globals.is_some() => {
                                 return Err(Error::Unsupported {
@@ -622,6 +651,15 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let left = self.expr(p, *left, next)?;
+                if *op == BinaryOp::In {
+                    let base = self.expr(p, *right, next)?;
+                    let dst = self.local()?;
+                    self.emit(
+                        "op_in_by_val",
+                        &[Register(dst), Register(base), Register(left)],
+                    )?;
+                    return Ok(dst);
+                }
                 if *op == BinaryOp::Comma {
                     return self.expr(p, *right, next);
                 }
@@ -662,7 +700,21 @@ impl<'a> Compiler<'a> {
                 Ok(dst)
             }
             ExprKind::Assignment { op, target, value } => {
-                let dst = self.target(p, *target)?;
+                let member = match &p.expr(*target).kind {
+                    ExprKind::Member { object, property } => {
+                        Some(self.member(p, *object, property, next)?)
+                    }
+                    _ => None,
+                };
+                let dst = match member {
+                    Some(pair) if *op == AssignOp::Assign => {
+                        let val = self.expr(p, *value, next)?;
+                        self.set_member(pair, val, false)?;
+                        return Ok(val);
+                    }
+                    Some(pair) => self.get_member(pair)?,
+                    None => self.target(p, *target)?,
+                };
                 let result = if *op == AssignOp::Assign {
                     self.expr(p, *value, next)?
                 } else {
@@ -689,6 +741,9 @@ impl<'a> Compiler<'a> {
                             self.out.branch(opcode(skip), &[Register(dst)], done)?;
                             let right = self.expr(p, *value, next)?;
                             self.mov(dst, right)?;
+                            if let Some(pair) = member {
+                                self.set_member(pair, right, false)?;
+                            }
                             self.out.bind(done)?;
                             // Later operands can mutate the same binding.
                             return self.snapshot(dst);
@@ -699,7 +754,11 @@ impl<'a> Compiler<'a> {
                     let right = self.expr(p, *value, next)?;
                     self.binary(binary, left, right, offset)?
                 };
-                self.mov(dst, result)?;
+                if let Some(pair) = member {
+                    self.set_member(pair, result, false)?;
+                } else {
+                    self.mov(dst, result)?;
+                }
                 Ok(result)
             }
             ExprKind::Call { callee, arguments } => {
@@ -780,7 +839,16 @@ impl<'a> Compiler<'a> {
                 argument,
                 prefix,
             } => {
-                let dst = self.target(p, *argument)?;
+                let member = match &p.expr(*argument).kind {
+                    ExprKind::Member { object, property } => {
+                        Some(self.member(p, *object, property, next)?)
+                    }
+                    _ => None,
+                };
+                let dst = match member {
+                    Some(pair) => self.get_member(pair)?,
+                    None => self.target(p, *argument)?,
+                };
                 let old = self.local()?;
                 self.emit("op_to_number", &[Register(old), Register(dst), Unsigned(0)])?;
                 self.emit(
@@ -791,6 +859,9 @@ impl<'a> Compiler<'a> {
                     },
                     &[Register(dst), Unsigned(0)],
                 )?;
+                if let Some(pair) = member {
+                    self.set_member(pair, dst, false)?;
+                }
                 if *prefix { self.snapshot(dst) } else { Ok(old) }
             }
             ExprKind::Function(_) => Err(Error::Unsupported {
@@ -1102,6 +1173,6 @@ mod tests {
         assert!(compile_str("let x = ;").is_err());
         assert!(compile_str("const x=1; x++").is_err());
         assert!(compile_str("unknown + 1").is_err());
-        assert!(compile_str("({a:1})").is_err());
+        assert!(compile_str("({a(){}})").is_err());
     }
 }

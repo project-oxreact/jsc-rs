@@ -88,6 +88,7 @@ pub(crate) fn execute_script<B: Copy>(
     mut budget: usize,
     mut host: impl FnMut(B, &[RuntimeValue]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
+    let realm = std::rc::Rc::default();
     let entry = Activation::new(main, &[], MAX_STACK_WORDS)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = vec![entry];
@@ -95,7 +96,9 @@ pub(crate) fn execute_script<B: Copy>(
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
         let pc = active.pc;
-        let result = active.frame().resume(&block.code.bytes, pc, &mut budget);
+        let result = active
+            .frame()
+            .resume(&block.code.bytes, pc, &mut budget, &realm);
         if let Err(Error::Thrown { offset, value }) = result {
             let mut site = offset;
             loop {
