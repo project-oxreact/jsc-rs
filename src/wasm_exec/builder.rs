@@ -7,6 +7,7 @@ pub(super) const I32: u8 = 0x7f;
 pub(super) const I64: u8 = 0x7e;
 pub(super) const F32: u8 = 0x7d;
 pub(super) const F64: u8 = 0x7c;
+pub(super) const FUNCREF: u8 = 0x70;
 /// The block type with no result.
 pub(super) const VOID: &[u8] = &[0x40];
 
@@ -173,6 +174,54 @@ impl Code {
 
     pub fn data_drop(self, segment: u32) -> Code {
         self.raw(&[0xfc, 9]).raw(&uleb(u64::from(segment)))
+    }
+
+    pub fn ref_null(self) -> Code {
+        self.raw(&[0xd0, FUNCREF])
+    }
+
+    pub fn ref_is_null(self) -> Code {
+        self.op(0xd1)
+    }
+
+    pub fn ref_func(self, function: u32) -> Code {
+        self.indexed(0xd2, function)
+    }
+
+    pub fn table_get(self, table: u32) -> Code {
+        self.indexed(0x25, table)
+    }
+
+    pub fn table_set(self, table: u32) -> Code {
+        self.indexed(0x26, table)
+    }
+
+    pub fn table_init(self, element: u32, table: u32) -> Code {
+        self.raw(&[0xfc, 12])
+            .raw(&uleb(u64::from(element)))
+            .raw(&uleb(u64::from(table)))
+    }
+
+    pub fn elem_drop(self, element: u32) -> Code {
+        self.raw(&[0xfc, 13]).raw(&uleb(u64::from(element)))
+    }
+
+    pub fn table_copy(self, destination: u32, source: u32) -> Code {
+        self.raw(&[0xfc, 14])
+            .raw(&uleb(u64::from(destination)))
+            .raw(&uleb(u64::from(source)))
+    }
+
+    pub fn table_grow(self, table: u32) -> Code {
+        self.raw(&[0xfc, 15]).raw(&uleb(u64::from(table)))
+    }
+
+    pub fn table_size(self, table: u32) -> Code {
+        self.raw(&[0xfc, 16]).raw(&uleb(u64::from(table)))
+    }
+
+    pub fn table_fill(self, table: u32) -> Code {
+        self.raw(&[0xfc, 17]).raw(&uleb(u64::from(table)))
     }
 
     /// A saturating truncation, `0xfc` with sub-opcode 0 to 7.
@@ -385,6 +434,51 @@ impl Module {
         bytes.extend(uleb(functions.len() as u64));
         for &function in functions {
             bytes.extend(uleb(u64::from(function)));
+        }
+        self.elements.push(bytes);
+    }
+
+    /// A passive element segment of function indices.
+    pub fn passive_elements(&mut self, functions: &[u32]) {
+        let mut bytes = vec![1, 0];
+        bytes.extend(uleb(functions.len() as u64));
+        for &function in functions {
+            bytes.extend(uleb(u64::from(function)));
+        }
+        self.elements.push(bytes);
+    }
+
+    /// A declarative element segment of function indices.
+    pub fn declarative_elements(&mut self, functions: &[u32]) {
+        let mut bytes = vec![3, 0];
+        bytes.extend(uleb(functions.len() as u64));
+        for &function in functions {
+            bytes.extend(uleb(u64::from(function)));
+        }
+        self.elements.push(bytes);
+    }
+
+    /// A passive funcref element segment of constant expressions.
+    pub fn passive_expressions(&mut self, items: &[Code]) {
+        let mut bytes = vec![5, FUNCREF];
+        bytes.extend(uleb(items.len() as u64));
+        for item in items {
+            bytes.extend(&item.0);
+            bytes.push(0x0b);
+        }
+        self.elements.push(bytes);
+    }
+
+    /// An active funcref element segment of constant expressions in table 0,
+    /// at the offset the constant expression `offset` computes.
+    pub fn active_expressions(&mut self, offset: Code, items: &[Code]) {
+        let mut bytes = vec![4];
+        bytes.extend(offset.0);
+        bytes.push(0x0b);
+        bytes.extend(uleb(items.len() as u64));
+        for item in items {
+            bytes.extend(&item.0);
+            bytes.push(0x0b);
         }
         self.elements.push(bytes);
     }

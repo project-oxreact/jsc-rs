@@ -5,8 +5,12 @@
 // 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b, from
 // Source/JavaScriptCore/wasm/WasmExceptionType.h and from
 // Source/JavaScriptCore/wasm/js/WebAssemblyModuleRecord.cpp (the order and
-// wording of the segment initialisation failures). The executor around them
-// is new Rust code under BSD-3-Clause.
+// wording of the segment initialisation failures). The conditions under which
+// the table instructions trap, fail or return -1 (which bounds are checked,
+// the 2^31 limit on a table operand, what a zero-length operation does) follow
+// Source/JavaScriptCore/wasm/WasmOperationsInlines.h and
+// Source/JavaScriptCore/wasm/WasmIPIntSlowPaths.cpp of the same revision. The
+// executor around them is new Rust code under BSD-3-Clause.
 //
 // Notice of WasmExceptionType.h:
 //
@@ -36,6 +40,56 @@
 // Notice of WebAssemblyModuleRecord.cpp:
 //
 // Copyright (C) 2016-2021 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Notice of WasmOperationsInlines.h:
+//
+// Copyright (C) 2023 Apple Inc. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+// CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+// PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+// PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+// OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Notice of WasmIPIntSlowPaths.cpp:
+//
+// Copyright (C) 2023-2024 Apple Inc. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -89,8 +143,15 @@
 //! * `block`, `loop`, `if`/`else`, `br`, `br_if`, `br_table`, `return`, block
 //!   parameters and multiple results;
 //! * locals, mutable and immutable globals, `select`, `drop`;
-//! * direct calls and `call_indirect` through `funcref` tables initialised by
-//!   active element segments;
+//! * direct calls and `call_indirect` through `funcref` tables;
+//! * `funcref` values as parameters, results, locals, globals and block
+//!   values ([`Value::FuncRef`]), with `ref.null`, `ref.is_null` and
+//!   `ref.func`;
+//! * `funcref` tables and the instructions on them: `table.get`, `table.set`,
+//!   `table.size`, `table.grow`, `table.fill`, `table.copy`, `table.init` and
+//!   `elem.drop`; active segments are applied at instantiation, passive ones
+//!   are kept for `table.init`, and both forms of items (function indices and
+//!   constant expressions, with `ref.func`, `ref.null` and `global.get`) work;
 //! * one linear memory with every load and store, `memory.size`,
 //!   `memory.grow` and the bulk operations `memory.init`, `data.drop`,
 //!   `memory.copy` and `memory.fill`; active data segments are applied at
@@ -101,11 +162,10 @@
 //! [`Instance::new`] takes only import-free modules; a module with imports is
 //! refused unless it is instantiated with [`Instance::with_imports`], which
 //! links function imports only (see Host functions below). An imported
-//! table, memory or global is refused either way. Reference types as
-//! parameters, results,
-//! locals or globals, `externref` tables, `table.get`, `table.set`,
-//! `ref.null`, `ref.is_null`, `ref.func` and the table instructions other
-//! than `call_indirect`, and everything [`crate::wasm_validate`] does not
+//! table, memory or global is refused either way, and so is an imported
+//! function whose type mentions a reference. Everything that involves
+//! `externref` (parameters, results, locals, globals, tables, segments,
+//! block types, `ref.null extern`), and everything [`crate::wasm_validate`] does not
 //! model (SIMD, atomics, exceptions, tail calls, GC), fail
 //! [`Instance::new`] with [`InstantiateError::Unsupported`] before anything
 //! runs; no function is ever executed partially.
@@ -174,6 +234,13 @@
 //! made before the overflow differs too. Floating point results that are NaN
 //! carry whatever payload the host produces.
 //!
+//! `table.grow` fails (returns `-1`) past [`Limits::max_table_entries`] where
+//! the engine allows ten million entries, as `memory.grow` does for memory.
+//! A `funcref` the executor hands out is an index into the function index
+//! space of its instance ([`Value::FuncRef`]), where the engine has a
+//! function object; an index the instance does not have is refused on entry
+//! ([`CallError::BadFunctionReference`]).
+//!
 //! A host function returns exactly its declared result types. The engine
 //! coerces what a JavaScript function returns (`undefined` to `0`, a string
 //! to a number) and throws a `TypeError` for a `BigInt` where a number is
@@ -205,6 +272,10 @@ mod host_differential;
 mod host_tests;
 #[cfg(test)]
 mod programs;
+#[cfg(test)]
+mod table_differential;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 
@@ -242,7 +313,17 @@ impl Default for Limits {
     }
 }
 
-/// A value of a numeric WebAssembly type.
+/// The slot of a null reference; the slot of a reference to function `f` is
+/// `f + 1`, so the zeroed slot of a fresh local is a null one.
+pub(crate) const NULL_REF: u64 = 0;
+
+/// The slot of a reference to function `index`.
+pub(crate) fn function_reference(index: u32) -> u64 {
+    u64::from(index) + 1
+}
+
+/// A value of a WebAssembly type this executor runs: the four numeric types
+/// and `funcref`.
 ///
 /// `PartialEq` compares floating point values as numbers, so a NaN is not
 /// equal to itself; compare [`Value::bits`] to compare exactly.
@@ -256,6 +337,11 @@ pub enum Value {
     F32(f32),
     /// `f64`.
     F64(f64),
+    /// `funcref`: `None` is `ref.null func`, and `Some(index)` is a reference
+    /// to the function at that index of the function index space of the
+    /// instance it came from (imports first). It means nothing to another
+    /// instance, and a call refuses an index the instance does not have.
+    FuncRef(Option<u32>),
 }
 
 impl Value {
@@ -266,6 +352,7 @@ impl Value {
             Value::I64(_) => ValueType::I64,
             Value::F32(_) => ValueType::F32,
             Value::F64(_) => ValueType::F64,
+            Value::FuncRef(_) => ValueType::Ref(RefType::FuncRef),
         }
     }
 
@@ -276,18 +363,27 @@ impl Value {
             Value::I64(v) => v as u64,
             Value::F32(v) => u64::from(v.to_bits()),
             Value::F64(v) => v.to_bits(),
+            Value::FuncRef(None) => NULL_REF,
+            Value::FuncRef(Some(index)) => function_reference(index),
         }
     }
 
-    /// The value of type `ty` with the given bits, or `None` for a reference
-    /// type, which has no [`Value`].
+    /// The value of type `ty` with the given bits (a reference's bits are its
+    /// slot), or `None` for an `externref`, which this executor does not run,
+    /// or for bits that are no reference.
     pub fn from_bits(ty: ValueType, bits: u64) -> Option<Value> {
         match ty {
             ValueType::I32 => Some(Value::I32(bits as u32 as i32)),
             ValueType::I64 => Some(Value::I64(bits as i64)),
             ValueType::F32 => Some(Value::F32(f32::from_bits(bits as u32))),
             ValueType::F64 => Some(Value::F64(f64::from_bits(bits))),
-            ValueType::Ref(_) => None,
+            ValueType::Ref(RefType::FuncRef) => match bits {
+                NULL_REF => Some(Value::FuncRef(None)),
+                slot => u32::try_from(slot - 1)
+                    .ok()
+                    .map(|index| Value::FuncRef(Some(index))),
+            },
+            ValueType::Ref(RefType::ExternRef) => None,
         }
     }
 }
@@ -306,6 +402,9 @@ pub enum Trap {
     /// A memory access, or a bulk memory operation, outside the memory (or
     /// the data segment).
     OutOfBoundsMemory,
+    /// A table access, or a bulk table operation, outside the table (or the
+    /// element segment).
+    OutOfBoundsTable,
     /// `call_indirect` with an index outside the table.
     OutOfBoundsCallIndirect,
     /// `call_indirect` of a null entry or of a function of another type.
@@ -328,6 +427,7 @@ impl Trap {
             Trap::IntegerOverflow => "Integer overflow",
             Trap::OutOfBoundsTrunc => "Out of bounds Trunc operation",
             Trap::OutOfBoundsMemory => "Out of bounds memory access",
+            Trap::OutOfBoundsTable => "Out of bounds table access",
             Trap::OutOfBoundsCallIndirect => "Out of bounds call_indirect",
             Trap::BadSignature => "call_indirect to a signature that does not match",
             Trap::StackOverflow => "Maximum call stack size exceeded.",
@@ -405,6 +505,8 @@ pub enum CallError {
         /// How many were passed.
         found: usize,
     },
+    /// A `funcref` argument naming a function the instance does not have.
+    BadFunctionReference(u32),
     /// An argument of the wrong type.
     ArgumentType {
         /// Position of the argument.
@@ -438,6 +540,9 @@ impl fmt::Display for CallError {
                 f,
                 "argument {index} should be {expected:?} but is {found:?}"
             ),
+            CallError::BadFunctionReference(index) => {
+                write!(f, "the instance has no function {index}")
+            }
             CallError::Trap(trap) => write!(f, "{trap}"),
             CallError::Host(error) => write!(f, "{error}"),
         }
@@ -474,7 +579,7 @@ fn inconsistent(what: &str) -> InstantiateError {
 }
 
 /// The bits of a constant expression.
-fn evaluate(expr: ConstExpr, globals: &[u64]) -> Result<u64, InstantiateError> {
+fn evaluate(expr: ConstExpr, globals: &[u64], functions: usize) -> Result<u64, InstantiateError> {
     match expr {
         ConstExpr::I32(v) => Ok(u64::from(v as u32)),
         ConstExpr::I64(v) => Ok(v as u64),
@@ -484,9 +589,10 @@ fn evaluate(expr: ConstExpr, globals: &[u64]) -> Result<u64, InstantiateError> {
             .get(index as usize)
             .copied()
             .ok_or_else(|| inconsistent("constant expression names an unknown global")),
-        ConstExpr::RefNull(_) | ConstExpr::RefFunc(_) => {
-            Err(unsupported("reference-typed constant expressions"))
-        }
+        ConstExpr::RefNull(RefType::FuncRef) => Ok(NULL_REF),
+        ConstExpr::RefNull(RefType::ExternRef) => Err(unsupported("externref")),
+        ConstExpr::RefFunc(index) if (index as usize) < functions => Ok(function_reference(index)),
+        ConstExpr::RefFunc(_) => Err(inconsistent("ref.func of an unknown function")),
     }
 }
 
@@ -606,6 +712,16 @@ impl Instance {
                 .or_insert(next);
             canonical.push(id);
         }
+        let supported: Vec<bool> = module
+            .types
+            .iter()
+            .map(|ty| {
+                ty.params
+                    .iter()
+                    .chain(&ty.results)
+                    .all(|&value| compile::is_supported(value))
+            })
+            .collect();
         let numeric_only: Vec<bool> = module
             .types
             .iter()
@@ -625,7 +741,7 @@ impl Instance {
         let env = compile::Env {
             module: &module,
             canonical: &canonical,
-            numeric_only: &numeric_only,
+            supported: &supported,
         };
         let mut funcs = Vec::with_capacity(module.function_bodies.len());
         for index in 0..module.function_bodies.len() {
@@ -636,15 +752,16 @@ impl Instance {
         state.fuel = limits.fuel;
 
         // Globals, in order, so that an initialiser can read an earlier one.
+        let function_count = linked.slots.len() + funcs.len();
         let mut global_types = Vec::with_capacity(module.globals.len());
         for global in &module.globals {
-            if !compile::is_numeric(global.ty.value) {
-                return Err(unsupported("reference-typed globals"));
+            if !compile::is_supported(global.ty.value) {
+                return Err(unsupported("externref globals"));
             }
             let init = global
                 .init
                 .ok_or_else(|| inconsistent("global without an initialiser"))?;
-            let value = evaluate(init, &state.globals)?;
+            let value = evaluate(init, &state.globals, function_count)?;
             state.globals.push(value);
             global_types.push(global.ty);
         }
@@ -682,47 +799,55 @@ impl Instance {
                     table.limits.initial, limits.max_table_entries
                 )));
             }
-            let mut entries: Vec<Option<u32>> = Vec::new();
+            let mut entries: Vec<u64> = Vec::new();
             entries
                 .try_reserve_exact(table.limits.initial as usize)
                 .map_err(|_| InstantiateError::Limit("table allocation failed".to_string()))?;
-            entries.resize(table.limits.initial as usize, None);
+            entries.resize(table.limits.initial as usize, NULL_REF);
             state.tables.push(entries);
+            let declared = table
+                .limits
+                .maximum
+                .map_or(i32::MAX as u32, |maximum| maximum.min(i32::MAX as u32));
+            state
+                .table_max
+                .push(declared.min(limits.max_table_entries) as usize);
         }
 
         // Element segments, then data segments, each checked as it is applied.
+        // A segment's items are evaluated first, in order; an active segment
+        // is then copied into its table and, like a declarative one, dropped.
         for segment in &module.elements {
             if segment.element != RefType::FuncRef {
                 return Err(unsupported("externref element segments"));
             }
-            let ElementMode::Active { table, offset } = segment.mode else {
-                continue;
-            };
-            let offset = u64::from(evaluate(offset, &state.globals)? as u32);
-            let entries = state
-                .tables
-                .get_mut(table as usize)
-                .ok_or_else(|| inconsistent("element segment table"))?;
-            let end = offset + segment.items.len() as u64;
-            if end > entries.len() as u64 {
-                return Err(InstantiateError::Segment(
-                    "Element is trying to set an out of bounds table index".to_string(),
-                ));
-            }
-            let target = entries
-                .get_mut(offset as usize..end as usize)
-                .ok_or_else(|| inconsistent("element segment bounds"))?;
-            for (slot, item) in target.iter_mut().zip(&segment.items) {
-                *slot = match *item {
-                    ConstExpr::RefFunc(function) => {
-                        if function as usize >= linked.slots.len() + funcs.len() {
-                            return Err(inconsistent("element segment function"));
-                        }
-                        Some(function)
+            let items = segment
+                .items
+                .iter()
+                .map(|&item| evaluate(item, &state.globals, function_count))
+                .collect::<Result<Vec<u64>, InstantiateError>>()?;
+            match segment.mode {
+                ElementMode::Passive => state.elems.push(items),
+                ElementMode::Declarative => state.elems.push(Vec::new()),
+                ElementMode::Active { table, offset } => {
+                    let offset =
+                        u64::from(evaluate(offset, &state.globals, function_count)? as u32);
+                    let entries = state
+                        .tables
+                        .get_mut(table as usize)
+                        .ok_or_else(|| inconsistent("element segment table"))?;
+                    let end = offset + items.len() as u64;
+                    if end > entries.len() as u64 {
+                        return Err(InstantiateError::Segment(
+                            "Element is trying to set an out of bounds table index".to_string(),
+                        ));
                     }
-                    ConstExpr::RefNull(_) => None,
-                    _ => return Err(unsupported("element items other than ref.func")),
-                };
+                    entries
+                        .get_mut(offset as usize..end as usize)
+                        .ok_or_else(|| inconsistent("element segment bounds"))?
+                        .copy_from_slice(&items);
+                    state.elems.push(Vec::new());
+                }
             }
         }
         for segment in &module.data {
@@ -732,7 +857,8 @@ impl Instance {
             match segment.mode {
                 DataMode::Passive => state.data.push(contents.to_vec()),
                 DataMode::Active { offset, .. } => {
-                    let offset = u64::from(evaluate(offset, &state.globals)? as u32);
+                    let offset =
+                        u64::from(evaluate(offset, &state.globals, function_count)? as u32);
                     let memory = state.memory.len() as u64;
                     let length = contents.len() as u64;
                     let describe = |reason: &str| {
@@ -850,6 +976,13 @@ impl Instance {
                 });
             }
         }
+        for arg in args {
+            if let Value::FuncRef(Some(index)) = *arg
+                && index as usize >= self.function_types.len()
+            {
+                return Err(CallError::BadFunctionReference(index));
+            }
+        }
         let result_types = ty.results.clone();
         let slots: Vec<u64> = args.iter().map(|arg| arg.bits()).collect();
         let results = self.invoke(index, &slots).map_err(|stop| match stop {
@@ -877,6 +1010,25 @@ impl Instance {
         let ty = self.global_types.get(entry.index as usize)?;
         let bits = *self.state.globals.get(entry.index as usize)?;
         Value::from_bits(ty.value, bits)
+    }
+
+    /// The number of entries of the exported table `name`.
+    pub fn table_size(&self, name: &str) -> Option<usize> {
+        let entry = self.entry(name)?;
+        if entry.kind != ExternalKind::Table {
+            return None;
+        }
+        self.state.tables.get(entry.index as usize).map(Vec::len)
+    }
+
+    /// The entry `index` of the exported table `name`.
+    pub fn table_get(&self, name: &str, index: usize) -> Option<Value> {
+        let entry = self.entry(name)?;
+        if entry.kind != ExternalKind::Table {
+            return None;
+        }
+        let bits = *self.state.tables.get(entry.index as usize)?.get(index)?;
+        Value::from_bits(ValueType::Ref(RefType::FuncRef), bits)
     }
 
     /// The bytes of the exported memory `name`.

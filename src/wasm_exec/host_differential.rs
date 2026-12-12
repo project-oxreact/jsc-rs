@@ -158,7 +158,7 @@ async function runCase() {
     var out = ["I:ok", flush()];
     for (var [name, args] of calls) {
         try {
-            out.push("C:" + describe(instance.exports[name](...args)));
+            out.push("C:" + describe(instance.exports[name](...args.map(a => resolve(instance, a)))));
         } catch (e) {
             out.push("C:!" + failure(e));
         }

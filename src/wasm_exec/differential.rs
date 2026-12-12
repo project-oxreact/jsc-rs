@@ -77,11 +77,24 @@ function describe(v) {
         return "n" + scratch.getUint32(0).toString(16).padStart(8, "0")
             + scratch.getUint32(4).toString(16).padStart(8, "0");
     }
+    if (v === null) return "null";
+    if (typeof v === "function") return "f" + v.name;
     if (Array.isArray(v)) return "[" + v.map(describe).join(",") + "]";
     return "?" + typeof v;
 }
 function failure(e) {
     return e.constructor.name + ":" + String(e.message).replace(/ \(evaluating.*$/, "").replace(/\n/g, " ");
+}
+function FunctionReference(index) { this.index = index; }
+// The exported function that is function `index`, or null for -1.
+function resolve(instance, value) {
+    if (!(value instanceof FunctionReference)) return value;
+    if (value.index < 0) return null;
+    for (var name of Object.keys(instance.exports)) {
+        var f = instance.exports[name];
+        if (typeof f === "function" && f.name === String(value.index)) return f;
+    }
+    throw new Error("no export is function " + value.index);
 }
 function readValue() {
     var tag = u8();
@@ -91,6 +104,7 @@ function readValue() {
     case 0: return view.getInt32(at, true);
     case 1: return view.getBigInt64(at, true);
     case 2: return view.getFloat32(at, true);
+    case 4: return new FunctionReference(Number(view.getBigInt64(at, true)));
     default: return view.getFloat64(at, true);
     }
 }
@@ -115,7 +129,7 @@ async function runCase() {
     var out = ["I:ok"];
     for (var [name, args] of calls) {
         try {
-            out.push("C:" + describe(instance.exports[name](...args)));
+            out.push("C:" + describe(instance.exports[name](...args.map(a => resolve(instance, a)))));
         } catch (e) {
             out.push("C:!" + failure(e));
         }
@@ -129,6 +143,10 @@ async function runCase() {
             out.push("M:" + name + ":" + a.length + ":" + (h >>> 0).toString(16));
         } else if (v instanceof WebAssembly.Global) {
             out.push("G:" + name + ":" + describe(v.value));
+        } else if (v instanceof WebAssembly.Table) {
+            var entries = [];
+            for (var k = 0; k < v.length; ++k) entries.push(describe(v.get(k)));
+            out.push("T:" + name + ":" + v.length + ":" + entries.join(","));
         }
     }
     return out.join("|");
@@ -219,6 +237,8 @@ pub(super) fn encode_case(input: &mut Vec<u8>, case: &Case) {
                     Value::I64(v) => (1, v.to_le_bytes()),
                     Value::F32(v) => (2, u64::from(v.to_bits()).to_le_bytes()),
                     Value::F64(v) => (3, v.to_bits().to_le_bytes()),
+                    // A function reference travels as its index, or -1.
+                    Value::FuncRef(index) => (4, index.map_or(-1i64, i64::from).to_le_bytes()),
                 };
                 input.push(tag);
                 input.extend(bytes);
@@ -265,6 +285,8 @@ pub(super) fn describe(value: Value) -> String {
         Value::I64(v) => format!("b{v}"),
         Value::F32(v) => number(f64::from(v)),
         Value::F64(v) => number(v),
+        Value::FuncRef(None) => "null".to_string(),
+        Value::FuncRef(Some(index)) => format!("f{index}"),
     }
 }
 
@@ -330,6 +352,14 @@ fn observe(case: &Case) -> Result<String, InstantiateError> {
                     parts.push(format!("G:{name}:{}", describe(value)));
                 }
             }
+            ExternalKind::Table => {
+                let size = instance.table_size(&name).unwrap_or(0);
+                let shown: Vec<String> = (0..size)
+                    .filter_map(|index| instance.table_get(&name, index))
+                    .map(describe)
+                    .collect();
+                parts.push(format!("T:{name}:{size}:{}", shown.join(",")));
+            }
             _ => {}
         }
     }
@@ -338,7 +368,7 @@ fn observe(case: &Case) -> Result<String, InstantiateError> {
 
 /// Compares every case with the engine and fails with the first differences.
 /// Returns the number of calls compared.
-fn compare(label: &str, cases: &[Case]) -> usize {
+pub(super) fn compare(label: &str, cases: &[Case]) -> usize {
     let native = native_observations(cases);
     let mut problems = Vec::new();
     let mut calls = 0;
@@ -670,6 +700,7 @@ impl Generator {
             Value::I64(v) => Code::new().i64(v),
             Value::F32(v) => Code::new().f32(v),
             Value::F64(v) => Code::new().f64(v),
+            Value::FuncRef(_) => Code::new(),
         }
     }
 
@@ -957,6 +988,7 @@ fn memory_statement(random: &mut Random) -> Code {
                 Value::I64(v) => Code::new().i64(v),
                 Value::F32(v) => Code::new().f32(v),
                 Value::F64(v) => Code::new().f64(v),
+                Value::FuncRef(_) => Code::new(),
             };
             address(random).then(value).mem(opcode, 0, offset)
         }

@@ -243,8 +243,25 @@ fn values_report_their_types_and_bits() {
     ] {
         assert_eq!(Value::from_bits(value.ty(), value.bits()), Some(value));
     }
+    use crate::wasm_module::RefType;
+    for value in [
+        Value::FuncRef(None),
+        Value::FuncRef(Some(0)),
+        Value::FuncRef(Some(u32::MAX)),
+    ] {
+        assert_eq!(value.ty(), ValueType::Ref(RefType::FuncRef));
+        assert_eq!(Value::from_bits(value.ty(), value.bits()), Some(value));
+    }
+    // A null reference is the zero slot, so a fresh local is null.
+    assert_eq!(Value::FuncRef(None).bits(), 0);
+    assert_eq!(Value::FuncRef(Some(0)).bits(), 1);
+    // Bits that are no function reference, and externref, have no value.
     assert_eq!(
-        Value::from_bits(ValueType::Ref(crate::wasm_module::RefType::FuncRef), 0),
+        Value::from_bits(ValueType::Ref(RefType::FuncRef), u64::from(u32::MAX) + 2),
+        None
+    );
+    assert_eq!(
+        Value::from_bits(ValueType::Ref(RefType::ExternRef), 0),
         None
     );
 }
@@ -694,6 +711,7 @@ impl Value {
             Value::I64(_) => I64,
             Value::F32(_) => F32,
             Value::F64(_) => F64,
+            Value::FuncRef(_) => 0x70,
         }
     }
 }
@@ -994,13 +1012,12 @@ fn imports_are_refused() {
 }
 
 #[test]
-fn reference_types_are_refused_explicitly() {
-    const FUNCREF: u8 = 0x70;
+fn externref_is_refused_explicitly() {
     const EXTERNREF: u8 = 0x6f;
     // Parameters, results, locals and globals.
     let mut m = Module::new();
-    m.export_func("f", &[FUNCREF], &[], &[], Code::new());
-    assert!(refused(m.build()).contains("reference"));
+    m.export_func("f", &[EXTERNREF], &[], &[], Code::new());
+    assert!(refused(m.build()).contains("externref"));
     let mut m = Module::new();
     m.export_func(
         "f",
@@ -1009,39 +1026,34 @@ fn reference_types_are_refused_explicitly() {
         &[],
         Code::new().raw(&[0xd0, EXTERNREF]),
     );
-    assert!(refused(m.build()).contains("reference"));
+    assert!(refused(m.build()).contains("externref"));
     let mut m = Module::new();
-    m.export_func("f", &[], &[], &[(1, FUNCREF)], Code::new());
-    assert!(refused(m.build()).contains("reference"));
+    m.export_func("f", &[], &[], &[(1, EXTERNREF)], Code::new());
+    assert!(refused(m.build()).contains("externref"));
     let mut m = Module::new();
-    m.global(FUNCREF, true, Code::new().raw(&[0xd0, FUNCREF]));
+    m.global(EXTERNREF, true, Code::new().raw(&[0xd0, EXTERNREF]));
     m.export_func("f", &[], &[], &[], Code::new());
-    assert!(refused(m.build()).contains("reference"));
-    // Instructions.
+    assert!(refused(m.build()).contains("externref"));
+    // Instructions and block types.
     let mut m = Module::new();
-    m.table(1, None);
+    m.export_func(
+        "f",
+        &[],
+        &[],
+        &[],
+        Code::new().raw(&[0xd0, EXTERNREF, 0x1a]),
+    );
+    assert!(refused(m.build()).contains("externref"));
+    let mut m = Module::new();
     m.export_func(
         "f",
         &[],
         &[],
         &[],
-        Code::new().i32(0).raw(&[0x25, 0]).op(op::DROP),
+        Code::new().raw(&[0x02, EXTERNREF, 0xd0, EXTERNREF, 0x0b, 0x1a]),
     );
-    assert!(refused(m.build()).contains("table"));
-    let mut m = Module::new();
-    m.export_func(
-        "f",
-        &[],
-        &[I32],
-        &[],
-        Code::new().raw(&[0xd0, FUNCREF, 0xd1]),
-    );
-    assert!(refused(m.build()).contains("reference"));
-    let mut m = Module::new();
-    m.table(1, None);
-    m.export_func("f", &[], &[I32], &[], Code::new().raw(&[0xfc, 16, 0]));
-    assert!(refused(m.build()).contains("table"));
-    // An externref table.
+    assert!(refused(m.build()).contains("externref"));
+    // An externref table, and an externref element segment.
     let mut m = Module::new();
     m.table_of(EXTERNREF, 1, None);
     m.export_func("f", &[], &[], &[], Code::new());

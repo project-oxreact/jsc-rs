@@ -50,8 +50,14 @@ pub(super) struct State {
     /// engine's, whichever is smaller, and no more than the configured limit.
     pub max_pages: usize,
     pub globals: Vec<u64>,
-    /// Function indices; `None` is a null entry.
-    pub tables: Vec<Vec<Option<u32>>>,
+    /// The entries of each table, as reference slots (see
+    /// [`NULL_REF`](super::NULL_REF)).
+    pub tables: Vec<Vec<u64>>,
+    /// The most entries each table may reach.
+    pub table_max: Vec<usize>,
+    /// Element segments by index as reference slots; an active, declarative
+    /// or dropped one is empty.
+    pub elems: Vec<Vec<u64>>,
     /// Data segments by index; an active or dropped one is empty.
     pub data: Vec<Vec<u8>>,
     /// Remaining budget of calls and backward branches.
@@ -69,6 +75,8 @@ impl State {
             max_pages: 0,
             globals: Vec::new(),
             tables: Vec::new(),
+            table_max: Vec::new(),
+            elems: Vec::new(),
             data: Vec::new(),
             fuel: u64::MAX,
             max_depth,
@@ -307,6 +315,122 @@ impl State {
         Ok(())
     }
 
+    fn table_range(len: usize, start: u32, count: u32) -> Result<Range<usize>, Trap> {
+        let end = u64::from(start) + u64::from(count);
+        if end > len as u64 {
+            return Err(Trap::OutOfBoundsTable);
+        }
+        Ok(start as usize..end as usize)
+    }
+
+    fn table(&self, table: u32) -> Result<&Vec<u64>, Trap> {
+        self.tables.get(table as usize).ok_or(Trap::Inconsistent)
+    }
+
+    fn table_mut(&mut self, table: u32) -> Result<&mut Vec<u64>, Trap> {
+        self.tables
+            .get_mut(table as usize)
+            .ok_or(Trap::Inconsistent)
+    }
+
+    fn table_get(&mut self, table: u32) -> Result<(), Trap> {
+        let index = self.pop()? as u32;
+        let entry = *self
+            .table(table)?
+            .get(index as usize)
+            .ok_or(Trap::OutOfBoundsTable)?;
+        self.push(entry);
+        Ok(())
+    }
+
+    fn table_set(&mut self, table: u32) -> Result<(), Trap> {
+        let value = self.pop()?;
+        let index = self.pop()? as u32;
+        *self
+            .table_mut(table)?
+            .get_mut(index as usize)
+            .ok_or(Trap::OutOfBoundsTable)? = value;
+        Ok(())
+    }
+
+    fn table_size(&mut self, table: u32) -> Result<(), Trap> {
+        let size = self.table(table)?.len();
+        self.push(size as u64);
+        Ok(())
+    }
+
+    fn table_grow(&mut self, table: u32) -> Result<(), Trap> {
+        let delta = self.pop()? as u32;
+        let fill = self.pop()?;
+        let max = *self
+            .table_max
+            .get(table as usize)
+            .ok_or(Trap::Inconsistent)?;
+        let entries = self.table_mut(table)?;
+        let old = entries.len();
+        let new = old.saturating_add(delta as usize);
+        let result = if delta > i32::MAX as u32
+            || new > max
+            || entries.try_reserve_exact(new - old).is_err()
+        {
+            u32::MAX
+        } else {
+            entries.resize(new, fill);
+            old as u32
+        };
+        self.push(u64::from(result));
+        Ok(())
+    }
+
+    fn table_fill(&mut self, table: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let value = self.pop()?;
+        let start = self.pop()? as u32;
+        let entries = self.table_mut(table)?;
+        let range = Self::table_range(entries.len(), start, count)?;
+        if let Some(slots) = entries.get_mut(range) {
+            slots.fill(value);
+        }
+        Ok(())
+    }
+
+    fn table_copy(&mut self, destination: u32, source: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let from = self.pop()? as u32;
+        let to = self.pop()? as u32;
+        let from = Self::table_range(self.table(source)?.len(), from, count)?;
+        let to = Self::table_range(self.table(destination)?.len(), to, count)?;
+        if destination == source {
+            self.table_mut(destination)?.copy_within(from, to.start);
+        } else {
+            let slots = self
+                .table(source)?
+                .get(from)
+                .ok_or(Trap::Inconsistent)?
+                .to_vec();
+            self.table_mut(destination)?
+                .get_mut(to)
+                .ok_or(Trap::Inconsistent)?
+                .copy_from_slice(&slots);
+        }
+        Ok(())
+    }
+
+    fn table_init(&mut self, element: u32, table: u32) -> Result<(), Trap> {
+        let count = self.pop()? as u32;
+        let from = self.pop()? as u32;
+        let to = self.pop()? as u32;
+        let segment = self.elems.get(element as usize).ok_or(Trap::Inconsistent)?;
+        let to = Self::table_range(self.table(table)?.len(), to, count)?;
+        let from = Self::table_range(segment.len(), from, count)?;
+        let slots = segment.get(from).ok_or(Trap::Inconsistent)?.to_vec();
+        self.table_mut(table)?
+            .get_mut(to)
+            .ok_or(Trap::Inconsistent)?
+            .copy_from_slice(&slots);
+        Ok(())
+    }
+
     fn memory_fill(&mut self) -> Result<(), Trap> {
         let count = self.pop()? as u32;
         let value = self.pop()? as u8;
@@ -428,7 +552,10 @@ pub(super) fn run(
                     .and_then(|entries| entries.get(index as usize))
                     .copied()
                     .ok_or(Trap::OutOfBoundsCallIndirect)?;
-                let callee = entry.ok_or(Trap::BadSignature)? as usize;
+                let callee = match entry {
+                    super::NULL_REF => return Err(Trap::BadSignature.into()),
+                    slot => (slot - 1) as usize,
+                };
                 if callee < imported {
                     if linked.type_ids.get(callee) != Some(&ty) {
                         return Err(Trap::BadSignature.into());
@@ -502,6 +629,26 @@ pub(super) fn run(
             }
             Op::MemoryCopy => state.memory_copy()?,
             Op::MemoryFill => state.memory_fill()?,
+            Op::TableGet(table) => state.table_get(table)?,
+            Op::TableSet(table) => state.table_set(table)?,
+            Op::TableSize(table) => state.table_size(table)?,
+            Op::TableGrow(table) => state.table_grow(table)?,
+            Op::TableFill(table) => state.table_fill(table)?,
+            Op::TableCopy {
+                destination,
+                source,
+            } => state.table_copy(destination, source)?,
+            Op::TableInit { element, table } => state.table_init(element, table)?,
+            Op::ElemDrop(element) => {
+                *state
+                    .elems
+                    .get_mut(element as usize)
+                    .ok_or(Trap::Inconsistent)? = Vec::new();
+            }
+            Op::RefIsNull => {
+                let value = state.pop()?;
+                state.push(u64::from(value == super::NULL_REF));
+            }
             Op::Const(value) => state.push(value),
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
             Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,

@@ -20,7 +20,7 @@
 //! than panicking.
 
 use crate::wasm::Reader;
-use crate::wasm_module::{Module, ValueType};
+use crate::wasm_module::{Module, RefType, ValueType};
 
 use super::{InstantiateError, numeric};
 
@@ -80,6 +80,23 @@ pub(super) enum Op {
     DataDrop(u32),
     MemoryCopy,
     MemoryFill,
+    /// `table.get`, `table.set`, `table.size`, `table.grow` and `table.fill` of
+    /// the table at the index.
+    TableGet(u32),
+    TableSet(u32),
+    TableSize(u32),
+    TableGrow(u32),
+    TableFill(u32),
+    TableCopy {
+        destination: u32,
+        source: u32,
+    },
+    TableInit {
+        element: u32,
+        table: u32,
+    },
+    ElemDrop(u32),
+    RefIsNull,
     Const(u64),
     Numeric(u8),
     TruncSat(u8),
@@ -105,8 +122,9 @@ pub(super) struct Env<'a> {
     pub module: &'a Module<'a>,
     /// Canonical type id of every type index.
     pub canonical: &'a [u32],
-    /// Whether the type at each index mentions no reference types.
-    pub numeric_only: &'a [bool],
+    /// Whether the type at each index only mentions value types this
+    /// executor runs (see [`is_supported`]).
+    pub supported: &'a [bool],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,9 +195,9 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         .types
         .get(type_index)
         .ok_or_else(|| inconsistent("function type out of range"))?;
-    if !env.numeric_only.get(type_index).copied().unwrap_or(false) {
+    if !env.supported.get(type_index).copied().unwrap_or(false) {
         return Err(unsupported(
-            "functions with reference-typed parameters or results",
+            "functions with externref parameters or results",
         ));
     }
     let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("too many parameters"))?;
@@ -236,8 +254,8 @@ fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
         let ty = reader
             .parse_uint8()
             .ok_or_else(|| inconsistent("local declarations"))?;
-        if !matches!(ty, 0x7c..=0x7f) {
-            return Err(unsupported("reference-typed or vector locals"));
+        if !matches!(ty, 0x70 | 0x7c..=0x7f) {
+            return Err(unsupported("externref or vector locals"));
         }
         total = total
             .checked_add(count)
@@ -341,7 +359,11 @@ impl Compiler<'_> {
                     let _ = self.reader.parse_int7();
                     return Ok((0, 1));
                 }
-                -16 | -17 => return Err(unsupported("reference-typed block types")),
+                -16 => {
+                    let _ = self.reader.parse_int7();
+                    return Ok((0, 1));
+                }
+                -17 => return Err(unsupported("externref block types")),
                 _ => {}
             }
         }
@@ -356,8 +378,8 @@ impl Compiler<'_> {
             .types
             .get(index)
             .ok_or_else(|| inconsistent("block type index"))?;
-        if !self.env.numeric_only.get(index).copied().unwrap_or(false) {
-            return Err(unsupported("reference-typed block types"));
+        if !self.env.supported.get(index).copied().unwrap_or(false) {
+            return Err(unsupported("externref block types"));
         }
         let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("block type size"));
         Ok((count(ty.params.len())?, count(ty.results.len())?))
@@ -486,14 +508,8 @@ impl Compiler<'_> {
                     .types
                     .get(type_index)
                     .ok_or_else(|| inconsistent("call_indirect type"))?;
-                if !self
-                    .env
-                    .numeric_only
-                    .get(type_index)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    return Err(unsupported("call_indirect with reference types"));
+                if !self.env.supported.get(type_index).copied().unwrap_or(false) {
+                    return Err(unsupported("call_indirect with externref"));
                 }
                 let id = self
                     .env
@@ -521,8 +537,8 @@ impl Compiler<'_> {
                         .reader
                         .parse_uint8()
                         .ok_or_else(|| inconsistent("select type"))?;
-                    if !matches!(ty, 0x7c..=0x7f) {
-                        return Err(unsupported("select with a reference type"));
+                    if !matches!(ty, 0x70 | 0x7c..=0x7f) {
+                        return Err(unsupported("select with externref"));
                     }
                 }
                 self.emit(Op::Select, 3, 1)?;
@@ -547,7 +563,14 @@ impl Compiler<'_> {
                 let index = self.var_u32()?;
                 self.emit(Op::GlobalSet(index), 1, 0)?;
             }
-            0x25 | 0x26 => return Err(unsupported("table.get and table.set")),
+            0x25 => {
+                let table = self.var_u32()?;
+                self.emit(Op::TableGet(table), 1, 1)?;
+            }
+            0x26 => {
+                let table = self.var_u32()?;
+                self.emit(Op::TableSet(table), 2, 0)?;
+            }
             0x28..=0x35 => {
                 let offset = self.memory_arg()?;
                 self.emit(Op::Load { op, offset }, 1, 1)?;
@@ -598,7 +621,23 @@ impl Compiler<'_> {
                     .ok_or_else(|| inconsistent("f64 constant"))?;
                 self.emit(Op::Const(bits), 0, 1)?;
             }
-            0xd0..=0xd2 => return Err(unsupported("reference instructions")),
+            0xd0 => {
+                let heap_type = self
+                    .reader
+                    .parse_var_int32()
+                    .ok_or_else(|| inconsistent("ref.null type"))?;
+                if self.live {
+                    if heap_type != -16 {
+                        return Err(unsupported("externref"));
+                    }
+                    self.emit(Op::Const(super::NULL_REF), 0, 1)?;
+                }
+            }
+            0xd1 => self.emit(Op::RefIsNull, 1, 1)?,
+            0xd2 => {
+                let function = self.var_u32()?;
+                self.emit(Op::Const(super::function_reference(function)), 0, 1)?;
+            }
             0xfc => self.extended()?,
             _ => match numeric::operands(op) {
                 Some(operands) => self.emit(Op::Numeric(op), operands, 1)?,
@@ -621,14 +660,8 @@ impl Compiler<'_> {
             .types
             .get(type_index)
             .ok_or_else(|| inconsistent("callee type"))?;
-        if !self
-            .env
-            .numeric_only
-            .get(type_index)
-            .copied()
-            .unwrap_or(false)
-        {
-            return Err(unsupported("calls with reference types"));
+        if !self.env.supported.get(type_index).copied().unwrap_or(false) {
+            return Err(unsupported("calls with externref"));
         }
         let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("callee arity"));
         Ok((count(ty.params.len())?, count(ty.results.len())?))
@@ -666,7 +699,39 @@ impl Compiler<'_> {
                 }
                 self.emit(Op::MemoryFill, 3, 0)
             }
-            12..=17 => Err(unsupported("table instructions")),
+            12 => {
+                let element = self.var_u32()?;
+                let table = self.var_u32()?;
+                self.emit(Op::TableInit { element, table }, 3, 0)
+            }
+            13 => {
+                let element = self.var_u32()?;
+                self.emit(Op::ElemDrop(element), 0, 0)
+            }
+            14 => {
+                let destination = self.var_u32()?;
+                let source = self.var_u32()?;
+                self.emit(
+                    Op::TableCopy {
+                        destination,
+                        source,
+                    },
+                    3,
+                    0,
+                )
+            }
+            15 => {
+                let table = self.var_u32()?;
+                self.emit(Op::TableGrow(table), 2, 1)
+            }
+            16 => {
+                let table = self.var_u32()?;
+                self.emit(Op::TableSize(table), 0, 1)
+            }
+            17 => {
+                let table = self.var_u32()?;
+                self.emit(Op::TableFill(table), 3, 0)
+            }
             _ => Err(unsupported("extended opcode")),
         }
     }
@@ -763,4 +828,10 @@ pub(super) fn is_numeric(ty: ValueType) -> bool {
         ty,
         ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64
     )
+}
+
+/// Whether the executor runs values of type `ty`: the numeric types and
+/// `funcref`.
+pub(super) fn is_supported(ty: ValueType) -> bool {
+    is_numeric(ty) || ty == ValueType::Ref(RefType::FuncRef)
 }
