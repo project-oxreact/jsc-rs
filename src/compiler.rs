@@ -348,11 +348,9 @@ impl<'a> Compiler<'a> {
                 if self.scopes[self.base].contains_key(&b.name)
                     || (!self.is_script() && b.name == "arguments")
                     || (self.is_script()
-                        && (self.builtin(&b.name).is_some()
-                            || matches!(
-                                b.name.as_str(),
-                                "Math" | "undefined" | "NaN" | "Infinity"
-                            )))
+                        && ((b.init.is_none()
+                            && (self.builtin(&b.name).is_some() || b.name == "Math"))
+                            || matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")))
                 {
                     return Err(Error::Binding {
                         offset: b.span.start.offset,
