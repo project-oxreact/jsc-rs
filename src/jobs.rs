@@ -44,7 +44,7 @@
 //!   promise-to-promise assimilation.
 //! - JSC stores one inline reaction, slim reactions, or full reactions
 //!   depending on the shape of the `then` call. This port stores one
-//!   [`Reaction`] per call. The queued job order is the same.
+//!   `Reaction` per call. The queued job order is the same.
 //! - A nested checkpoint is ignored and reported through
 //!   [`CheckpointReport::already_performing`] instead of recursively draining.
 //!   Hosts call checkpoints from the event loop, not from a running job.
