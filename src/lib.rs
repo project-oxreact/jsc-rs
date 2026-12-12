@@ -13,6 +13,7 @@ pub mod decimal;
 pub mod emitter;
 pub mod heap;
 pub mod interpreter;
+pub mod jobs;
 pub mod json;
 pub mod lexer;
 pub mod number;
