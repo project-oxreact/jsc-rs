@@ -31,6 +31,19 @@
 //! The sparse storage is traced like any other property, so values and accessor
 //! functions held only by an array stay alive.
 //!
+//! # Integrity levels, assignment and enumeration
+//!
+//! [`ObjectSpace::freeze`], [`ObjectSpace::seal`], [`ObjectSpace::is_frozen`] and
+//! [`ObjectSpace::is_sealed`] implement `Object.freeze`, `Object.seal` and the
+//! matching tests as `SetIntegrityLevel` and `TestIntegrityLevel` over the
+//! object's own keys, so arrays freeze their elements and `length` and accessor
+//! properties only lose configurability. [`ObjectSpace::assign`] is
+//! `Object.assign`; [`ObjectSpace::enumerable_own_keys`],
+//! [`ObjectSpace::enumerable_own_values`] and
+//! [`ObjectSpace::enumerable_own_entries`] are `EnumerableOwnProperties`, which
+//! re-checks each property just before reading it, so getters may delete or
+//! hide the keys that follow. See the `integrity` module for details.
+//!
 //! # Callbacks and re-entry
 //!
 //! Accessors are function objects holding a Rust [`Callback`]. Every internal
@@ -53,6 +66,7 @@
 //! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
 
 mod array_exotic;
+mod integrity;
 mod storage;
 
 use crate::array::Error as ArrayError;
@@ -61,12 +75,27 @@ use crate::heap::{Handle, Trace, Tracer};
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
 use array_exotic::{Elements, Slot};
 use core::fmt;
+pub use integrity::IntegrityLevel;
 use std::cell::Cell as StdCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use storage::PropertyMap;
 
 pub use crate::handles::Value;
+
+/// Why an assignment was refused, in terms of JavaScriptCore's `TypeError`
+/// messages for a strict-mode or `Object.assign` write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetRefusal {
+    /// "Attempted to assign to readonly property."
+    ReadOnly,
+    /// "Attempting to define property on object that is not extensible."
+    NotExtensible,
+    /// "Array length is not writable"
+    ArrayLengthNotWritable,
+    /// "Unable to delete property." A truncation stopped at a non-configurable element.
+    UnableToDelete,
+}
 
 /// Default for [`ObjectSpace::max_call_depth`].
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 64;
@@ -92,6 +121,10 @@ pub enum ObjError {
     /// A `length` value was an object, whose `ToNumber` would run user code
     /// that this model has no `valueOf` or `toString` protocol for.
     ObjectToNumber,
+    /// A `TypeError` with JavaScriptCore's message, from an algorithm in
+    /// [`ObjectSpace`] that throws on its own (`Object.assign`, `ToObject` of
+    /// `null` or `undefined`).
+    TypeError(&'static str),
     /// An exception is pending in the VM; recover it with [`Vm::catch`].
     Thrown(Thrown),
     /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
@@ -108,6 +141,7 @@ impl fmt::Display for ObjError {
             Self::Descriptor(error) => error.fmt(f),
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
+            Self::TypeError(message) => f.write_str(message),
             Self::Thrown(_) => f.write_str("an exception is pending"),
             Self::StackOverflow => f.write_str("callbacks are nested too deeply"),
         }
@@ -574,47 +608,112 @@ impl ObjectSpace {
         value: Value,
         receiver: Value,
     ) -> Result<bool, ObjError> {
+        Ok(self.set_detailed(object, key, value, receiver)?.is_ok())
+    }
+
+    /// `[[Set]]` that says why a refused assignment was refused, using the
+    /// distinctions JavaScriptCore's error messages make.
+    fn set_detailed(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+    ) -> Result<Result<(), SetRefusal>, ObjError> {
         let mut cursor = Some(self.object(object)?);
         let mut found = None;
+        let mut found_on = None;
         while let Some(step) = cursor {
             found = self.own(step, key)?;
             if found.is_some() {
+                found_on = Some(step);
                 break;
             }
             cursor = self.proto_of(step)?;
         }
+        let refused = |refusal| Ok(Err(refusal));
         match found {
             Some(Property::Accessor { set, .. }) => {
                 if set == Value::UNDEFINED {
-                    return Ok(false);
+                    return refused(SetRefusal::ReadOnly);
                 }
                 self.call(set, receiver, &[value])?;
-                Ok(true)
+                Ok(Ok(()))
             }
             Some(Property::Data {
                 writable: false, ..
-            }) => Ok(false),
+            }) => {
+                let on_array = match found_on {
+                    Some(step) => self.is_array_length(step, key)?,
+                    None => false,
+                };
+                refused(if on_array {
+                    SetRefusal::ArrayLengthNotWritable
+                } else {
+                    SetRefusal::ReadOnly
+                })
+            }
             Some(Property::Data { .. }) | None => {
                 let Some(target) = receiver.handle() else {
-                    return Ok(false);
+                    return refused(SetRefusal::ReadOnly);
                 };
                 match self.own(target, key)? {
-                    Some(Property::Accessor { .. }) => Ok(false),
+                    Some(Property::Accessor { .. }) => refused(SetRefusal::ReadOnly),
                     Some(Property::Data {
                         writable: false, ..
-                    }) => Ok(false),
-                    Some(Property::Data { .. }) => {
-                        let update = Descriptor::data(Some(value), None, None, None);
-                        match self.define_own_property(receiver, key, &update) {
-                            Ok(()) => Ok(true),
-                            Err(error) if error.is_rejection() => Ok(false),
+                    }) => refused(if self.is_array_length(target, key)? {
+                        SetRefusal::ArrayLengthNotWritable
+                    } else {
+                        SetRefusal::ReadOnly
+                    }),
+                    existing => {
+                        let descriptor = if existing.is_some() {
+                            Descriptor::data(Some(value), None, None, None)
+                        } else {
+                            Descriptor::data(Some(value), Some(true), Some(true), Some(true))
+                        };
+                        match self.define_own_property(receiver, key, &descriptor) {
+                            Ok(()) => Ok(Ok(())),
+                            Err(error) if error.is_rejection() => {
+                                refused(self.refusal_for(target, key, &error)?)
+                            }
                             Err(other) => Err(other),
                         }
                     }
-                    None => self.create_data_property(receiver, key, value),
                 }
             }
         }
+    }
+
+    fn is_array_length(&self, object: Handle, key: &PropertyKey) -> Result<bool, ObjError> {
+        Ok(self
+            .vm
+            .read(Value::Cell(object), |o| o.is_array_length(key))?)
+    }
+
+    /// Classifies a refused definition made on behalf of an assignment.
+    fn refusal_for(
+        &self,
+        receiver: Handle,
+        key: &PropertyKey,
+        error: &ObjError,
+    ) -> Result<SetRefusal, ObjError> {
+        Ok(match error {
+            ObjError::Array(ArrayError::ElementNotConfigurable) => SetRefusal::UnableToDelete,
+            // An array element is refused as read-only; only named properties get
+            // the not-extensible message.
+            ObjError::Define(DefineError::NotExtensible)
+                if key.array_index().is_none_or(|_| {
+                    !self
+                        .vm
+                        .read(Value::Cell(receiver), |o| o.array.is_some())
+                        .unwrap_or(false)
+                }) =>
+            {
+                SetRefusal::NotExtensible
+            }
+            _ => SetRefusal::ReadOnly,
+        })
     }
 
     /// `[[Delete]]`: `true` if the property is gone afterwards, `false` if it is
@@ -677,6 +776,10 @@ impl ObjectSpace {
 mod array_differential;
 #[cfg(test)]
 mod array_tests;
+#[cfg(test)]
+mod integrity_differential;
+#[cfg(test)]
+mod integrity_tests;
 #[cfg(test)]
 mod tests;
 

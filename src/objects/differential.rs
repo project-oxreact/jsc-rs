@@ -104,6 +104,8 @@ pub(super) fn show(value: Value) -> String {
         "true".into()
     } else if value == Value::FALSE {
         "false".into()
+    } else if value == Value::NULL {
+        "null".into()
     } else if let Some(number) = value.bits().and_then(|bits| bits.as_number()) {
         if number.fract() == 0.0 && number.abs() < 1e15 {
             format!("{}", number as i64)

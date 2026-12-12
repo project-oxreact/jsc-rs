@@ -15,21 +15,21 @@ use crate::property::Property;
 
 /// A new array with no prototype. `Array.prototype` has no enumerable or
 /// indexed properties, so a script array behaves the same for these scenarios.
-fn array(space: &ObjectSpace, scope: &Scope<'_, Object>, length: u32) -> Value {
+pub(super) fn array(space: &ObjectSpace, scope: &Scope<'_, Object>, length: u32) -> Value {
     let value = space.new_array(None, length).unwrap();
     scope.root(value).unwrap().value()
 }
 
-fn index(n: u32) -> PropertyKey {
+pub(super) fn index(n: u32) -> PropertyKey {
     PropertyKey::from(n.to_string())
 }
 
-fn length_of(space: &ObjectSpace, array: Value) -> String {
+pub(super) fn length_of(space: &ObjectSpace, array: Value) -> String {
     space.array_length(array).unwrap().unwrap().to_string()
 }
 
 /// `JSON.stringify(Object.getOwnPropertyDescriptor(o, k))` for data properties.
-fn describe(space: &ObjectSpace, target: Value, name: &PropertyKey) -> String {
+pub(super) fn describe(space: &ObjectSpace, target: Value, name: &PropertyKey) -> String {
     match space.get_own_property(target, name).unwrap() {
         Some(Property::Data {
             value,
@@ -45,7 +45,7 @@ fn describe(space: &ObjectSpace, target: Value, name: &PropertyKey) -> String {
     }
 }
 
-fn seal(space: &ObjectSpace, target: Value, at: u32) {
+pub(super) fn seal(space: &ObjectSpace, target: Value, at: u32) {
     space
         .define_own_property(target, &index(at), &Descriptor::generic(None, Some(false)))
         .unwrap();
@@ -55,11 +55,11 @@ fn define_length(space: &ObjectSpace, target: Value, descriptor: &Descriptor<Val
     reflect_define(space, target, "length", descriptor)
 }
 
-fn value_only(value: Value) -> Descriptor<Value> {
+pub(super) fn value_only(value: Value) -> Descriptor<Value> {
     Descriptor::data(Some(value), None, None, None)
 }
 
-fn fill(space: &ObjectSpace, target: Value, count: i32) {
+pub(super) fn fill(space: &ObjectSpace, target: Value, count: i32) {
     for n in 0..count {
         put(space, target, &n.to_string(), num(n));
     }

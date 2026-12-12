@@ -110,6 +110,11 @@ fn to_array_length(value: Value) -> Result<u32, ObjError> {
 }
 
 impl Object {
+    /// Whether this is an array and `key` is its `length`.
+    pub(super) fn is_array_length(&self, key: &PropertyKey) -> bool {
+        self.array.is_some() && is_length(key)
+    }
+
     /// `[[GetOwnProperty]]`.
     pub(super) fn get_own(&self, key: &PropertyKey) -> Option<Property<Value>> {
         let Some(elements) = &self.array else {
