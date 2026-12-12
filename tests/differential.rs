@@ -113,3 +113,54 @@ fn regexp_flags() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires the NATIVE_JSC shell"]
+fn signed_limbs() {
+    use jsc_rs::bigint::BigInt;
+    let records = oracle(
+        r#"
+        let v = 928375n;
+        function next(count) {
+            let result = 0n;
+            for (let i=0;i<count;++i) {
+                v = BigInt.asUintN(64, v * 6364136223846793005n + 1n);
+                result = (result << 64n) | v;
+            }
+            return result;
+        }
+        for (let i=0; i<1024; ++i) {
+            let a = next(i%10), b = next((i%5)+1) || 1n;
+            if (i&1) a = -a;
+            if (i&2) b = -b;
+            print([a,b,a+b,a-b,a*b,a/b,a%b,a&b,a|b,a^b,~a,a>>BigInt(i%130),a.toString(36)].join(" "));
+        }
+    "#,
+    );
+    assert_eq!(records.lines().count(), 1024);
+    for (index, line) in records.lines().enumerate() {
+        let mut parts = line.split_whitespace();
+        let a = BigInt::parse(parts.next().unwrap()).unwrap();
+        let b = BigInt::parse(parts.next().unwrap()).unwrap();
+        for value in [
+            a.add(&b),
+            a.sub(&b),
+            a.mul(&b),
+            a.div(&b),
+            a.rem(&b),
+            a.bitand(&b),
+            a.bitor(&b),
+            a.bitxor(&b),
+            a.bitnot(),
+            a.shr((index % 130) as u64),
+        ] {
+            assert_eq!(
+                value.unwrap().to_string(),
+                parts.next().unwrap(),
+                "case {index}: {a} and {b}"
+            );
+        }
+        assert_eq!(a.to_string_radix(36).unwrap(), parts.next().unwrap());
+        assert!(parts.next().is_none());
+    }
+}
