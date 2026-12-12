@@ -27,6 +27,7 @@
 //! runtime/CommonSlowPaths.cpp. A shared object space backs property operations
 //! across calls. The activation stack handles returns and thrown values.
 
+mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{ERROR_NAMES, ObjectMethod, Runtime, Site};

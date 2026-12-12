@@ -61,6 +61,10 @@ struct Snapshot {
 
 impl Snapshot {
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
+        // A Date's time value is not a property, so a snapshot would lose it.
+        if object.date_value().is_some() {
+            return Err(Failure::Unsupported);
+        }
         let key = object.identity();
         if let Some(id) = self.ids.get(&key) {
             return Ok(*id);

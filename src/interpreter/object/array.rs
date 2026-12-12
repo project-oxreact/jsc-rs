@@ -377,6 +377,14 @@ impl ObjectRef {
                 R::Object(object) if object.has_array_storage() => {
                     object.array_join_with(&comma, visited, remaining)?
                 }
+                // A Date's string form needs a time zone, which a join does not have.
+                // The host call replaces this offset with its own.
+                R::Object(object) if object.date_value().is_some() => {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "op_call",
+                    });
+                }
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
                 _ => value.to_js_string(),
             };

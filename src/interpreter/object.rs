@@ -8,7 +8,7 @@ mod iteration;
 mod prototypes;
 mod regex;
 use super::HOST_STRING_LIMIT;
-use super::{Error, RuntimeValue as R, Word};
+use super::{Error, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
     handles::Value,
     objects::{ObjError, ObjectSpace},
@@ -37,6 +37,8 @@ pub(super) struct Realm {
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
+    // The time value of each Date object, in milliseconds or NaN.
+    dates: DateSlots,
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,
@@ -107,6 +109,7 @@ impl Realm {
                 .borrow_mut()
                 .retain(|id, _| vm.is_live(*id).unwrap_or(true));
             self.regexes.retain_live(&self.space);
+            self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         }
         Ok(())
     }
@@ -214,6 +217,16 @@ impl ObjectRef {
         realm.load(*value)
     }
 
+    /// The time value of a Date object, or None for any other object.
+    pub fn date_value(&self) -> Option<f64> {
+        self.0.realm.dates.get(self.0.id)
+    }
+
+    /// Make this object a Date with the given time value, or store a new one.
+    pub(crate) fn set_date_value(&self, time: f64) {
+        self.0.realm.dates.set(self.0.id, time);
+    }
+
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
         let Root { realm, id, .. } = &*self.0;
@@ -290,15 +303,17 @@ impl R {
     pub(super) fn key(&self) -> Result<PropertyKey, Error> {
         match self {
             R::Object(o)
-                if o.0
-                    .realm
-                    .space
-                    .array_length(o.0.id)
-                    .map_err(|_| Error::Heap)?
-                    .is_none() =>
+                if o.date_value().is_none()
+                    && o.0
+                        .realm
+                        .space
+                        .array_length(o.0.id)
+                        .map_err(|_| Error::Heap)?
+                        .is_none() =>
             {
                 Ok(PropertyKey::from(self.to_string()))
             }
+            // An array or Date key needs ToString, which is not available.
             R::Object(_) => Err(Error::Property),
             R::String(s) => Ok(PropertyKey::string(s.as_ref())),
             R::Rope(_) => {
@@ -409,6 +424,10 @@ impl ObjectRef {
     }
 
     pub(super) fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.date_value().is_some() {
+            // Local time needs a zone, which formatting has no access to.
+            return f.write_str("[object Date]");
+        }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");
         }
@@ -428,5 +447,41 @@ impl ObjectRef {
         } else {
             write!(f, "{name}: {message}")
         }
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    // A Date's slot follows its cell: it survives while a reference or an edge keeps the
+    // cell live, and a collection drops it once the cell is dead.
+    #[test]
+    fn date_slots_are_dropped_with_dead_cells() {
+        let realm = Rc::new(Realm::default());
+        let kept = realm.create(None).unwrap();
+        kept.object().unwrap().set_date_value(42.0);
+        let holder = realm.create(None).unwrap();
+        {
+            let inner = realm.create(None).unwrap();
+            inner.object().unwrap().set_date_value(7.0);
+            holder
+                .object()
+                .unwrap()
+                .put(PropertyKey::from("d"), inner, true, false)
+                .unwrap();
+        }
+        for i in 0..40_000 {
+            let dead = realm.create(None).unwrap();
+            dead.object().unwrap().set_date_value(f64::from(i));
+        }
+        let live = realm.dates.len();
+        assert!(live < 40_000, "{live} slots after the churn");
+        assert_eq!(kept.date_value(), Some(42.0));
+        let inner = holder
+            .object()
+            .unwrap()
+            .get(&"d".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(inner.unwrap().date_value(), Some(7.0));
     }
 }

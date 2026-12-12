@@ -168,7 +168,9 @@ impl RuntimeValue {
     /// flattening limit instead of returning a silently wrong NaN.
     pub fn try_to_number(&self) -> Result<f64, Error> {
         match self {
-            Self::Object(_) | Self::RegExp { .. } => Ok(f64::NAN),
+            // ToNumber of a Date reads valueOf, the time value.
+            Self::Object(o) => Ok(o.date_value().unwrap_or(f64::NAN)),
+            Self::RegExp { .. } => Ok(f64::NAN),
             Self::Scalar(word) => Ok(super::number(*word)),
             Self::String(_) | Self::Rope(_) => {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
@@ -182,6 +184,14 @@ impl RuntimeValue {
     /// rejected; this infallible form returns NaN for those values.
     pub fn to_number(&self) -> f64 {
         self.try_to_number().unwrap_or(f64::NAN)
+    }
+
+    /// The time value of a Date object.
+    pub fn date_value(&self) -> Option<f64> {
+        match self {
+            Self::Object(o) => o.date_value(),
+            Self::Scalar(_) | Self::String(_) | Self::Rope(_) | Self::RegExp { .. } => None,
+        }
     }
 
     pub(crate) fn text(s: &str) -> Self {
@@ -351,6 +361,22 @@ impl RuntimeValue {
     }
 
     pub(super) fn compare(&self, op: &str, other: &Self) -> Result<Option<bool>, Error> {
+        // Loose equality with a Date converts the Date by ToPrimitive with the
+        // default hint, which is its string form. Only null, undefined and
+        // objects are decided without it.
+        if matches!(op, "eq" | "neq") && self.date_value().is_some() != other.date_value().is_some()
+        {
+            let rest = if self.date_value().is_some() {
+                other
+            } else {
+                self
+            };
+            return Ok(match rest {
+                Self::Object(_) => Some(op == "neq"),
+                Self::Scalar(w) if w.is_undefined_or_null() => Some(op == "neq"),
+                _ => None,
+            });
+        }
         if self.is_string_like() && other.is_string_like() {
             return Ok(self.compare_strings(other, op));
         }
@@ -358,6 +384,14 @@ impl RuntimeValue {
             (Self::Object(a), Self::Object(b)) => Ok(Some(match op {
                 "eq" | "stricteq" => a == b,
                 "neq" | "nstricteq" => a != b,
+                // Two Dates order by their time values (valueOf with the number hint).
+                _ if a.date_value().is_some() && b.date_value().is_some() => {
+                    return Ok(super::compare(
+                        op,
+                        self.numeric_operand()?,
+                        other.numeric_operand()?,
+                    ));
+                }
                 _ => return Ok(None),
             })),
             (Self::Scalar(a), Self::Scalar(b)) => Ok(super::compare(op, *a, *b)),
@@ -389,6 +423,10 @@ impl RuntimeValue {
             return Ok(super::binary(op, *a, *b).map(Self::Scalar));
         }
         if op == "add" {
+            // Addition converts a Date with the default hint, to its string form.
+            if self.date_value().is_some() || other.date_value().is_some() {
+                return Ok(None);
+            }
             let left = self
                 .intrinsic_string()?
                 .unwrap_or_else(|| self.to_js_string());

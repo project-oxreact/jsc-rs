@@ -306,6 +306,10 @@ impl Runtime<'_> {
             }
             ObjectMethod::Is => Ok(Word::from_bool(same_value(arg(0), arg(1))).into()),
             ObjectMethod::GetPrototypeOf => match self.subject_or_not_an_object(arg(0), site)? {
+                // A Date's prototype would be Date.prototype, which does not exist here.
+                Subject::Object(object) if object.date_value().is_some() => {
+                    Err(self.unsupported(site))
+                }
                 Subject::Object(object) => {
                     match self
                         .realm

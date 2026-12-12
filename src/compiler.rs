@@ -18,9 +18,11 @@
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
 //! For-of supports only intrinsic arrays and primitive strings.
+//! Date is described in the `date` module: UTC always, local time with `system-icu`.
 
 mod bindings;
 mod builtins;
+mod date;
 mod direct;
 mod enumeration;
 mod object_builtins;
@@ -141,11 +143,15 @@ impl Script {
         budget: usize,
         mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
     ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        // The local time zone is opened by the first call that needs it.
+        let mut zone = date::Zone::default();
         interpreter::execute_script(
             &self.main,
             &self.functions,
             budget,
-            |builtin, args, runtime| builtin.call(args, &mut print, runtime, &self.source),
+            |builtin, args, runtime| {
+                builtin.call(args, &mut print, runtime, &self.source, &mut zone)
+            },
         )
     }
 }
@@ -344,7 +350,8 @@ impl<'a> Compiler<'a> {
                     || (!self.is_script() && b.name == "arguments")
                     || (self.is_script()
                         && ((b.init.is_none()
-                            && (self.builtin(&b.name).is_some() || b.name == "Math"))
+                            && (self.builtin(&b.name).is_some()
+                                || matches!(b.name.as_str(), "Math" | "Date")))
                             || matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")))
                 {
                     return Err(Error::Binding {
@@ -531,6 +538,7 @@ impl<'a> Compiler<'a> {
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" => Some("object"),
+                            "Date" => Some("function"),
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
                                 if self.shell =>
@@ -646,6 +654,9 @@ impl<'a> Compiler<'a> {
                 argument,
                 prefix,
             } => self.update(p, *op, *argument, *prefix, next),
+            ExprKind::Construct { callee, arguments } => {
+                self.construct_date(p, *callee, arguments, (offset, e.span.end.offset), next)
+            }
             ExprKind::This => Err(Error::Unsupported {
                 offset,
                 feature: "this",

@@ -162,6 +162,24 @@ fn string_completions_keep_the_engine_buffer_until_context_release() {
 }
 
 #[test]
+fn a_date_result_is_refused_rather_than_snapshotted_as_a_plain_object() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    for text in ["new Date(0)", "({when: new Date(0)})", "[1, new Date(NaN)]"] {
+        let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {
+            panic!("{text} threw");
+        };
+        assert_eq!(ctx.store_result(value), Err(Failure::Unsupported), "{text}");
+    }
+    let Completion::Normal(plain) = evaluate(&source("({when: 0})"), 1000).unwrap() else {
+        panic!("threw");
+    };
+    assert!(ctx.store_result(plain).is_ok());
+    drop(ctx);
+    OpaqueJSContext::release(id);
+}
+
+#[test]
 fn custom_global_classes_are_rejected_without_inspection() {
     let mut marker = 0_u8;
     assert!(JSGlobalContextCreate(std::ptr::from_mut(&mut marker).cast()).is_null());

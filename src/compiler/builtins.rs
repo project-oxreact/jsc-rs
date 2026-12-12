@@ -13,7 +13,9 @@
 //! primitive strings, without callbacks or RegExp.
 
 use super::{
-    Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, object_builtins,
+    Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
+    date::{self, Date},
+    object_builtins,
     parser::Property,
     uri::{self, UriBuiltin},
 };
@@ -61,8 +63,22 @@ pub(super) enum Host {
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
     RegExpConstructor,
+    Date(Date),
 }
 
+impl Host {
+    /// Whether the compiler passes the evaluated receiver as a hidden first argument.
+    pub(super) fn takes_receiver(self) -> bool {
+        match self {
+            Self::StringMethod(_)
+            | Self::ArrayMethod(_)
+            | Self::NumberMethod(_)
+            | Self::RegExpMethod(_) => true,
+            Self::Date(date) => date.takes_receiver(),
+            _ => false,
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub(super) enum RegExpMethod {
     Test,
@@ -207,6 +223,7 @@ impl Compiler<'_> {
                 "Array" if key == "of" => return Some(Host::ArrayOf),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
+                "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -244,6 +261,11 @@ impl Compiler<'_> {
                 }
                 _ => {}
             }
+        }
+        // Date methods are chosen by name alone. toString and valueOf stay with
+        // StringMethod, which checks for a Date receiver when the call runs.
+        if let Some(date) = Date::method(key) {
+            return Some(Host::Date(date));
         }
         match key {
             "toFixed" => return Some(Host::NumberMethod(NumberMethod::Fixed)),
@@ -345,7 +367,37 @@ fn call_text(site: Site<'_>) -> String {
 
 fn callee_text(site: Site<'_>) -> String {
     let text = call_text(site);
-    text.split('(').next().unwrap_or(&text).trim().to_owned()
+    // The callee ends where the final argument list opens. A callee may
+    // itself start with a parenthesis or contain brackets and strings.
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut opened = None;
+    for (index, ch) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => {
+                if depth == 0 && ch == '(' {
+                    opened = Some(index);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let callee = opened.map_or(&text[..], |index| &text[..index]);
+    callee.trim().to_owned()
 }
 
 fn number_receiver_error(value: &RuntimeValue, runtime: &Runtime<'_>, site: Site<'_>) -> Error {
@@ -398,6 +450,28 @@ impl Builtin {
         print: &mut impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
         runtime: Runtime<'_>,
         source: &[u16],
+        zone: &mut date::Zone,
+    ) -> Result<RuntimeValue, Error> {
+        // Array code reports a Date it cannot stringify without knowing the call.
+        self.dispatch(args, print, runtime, source, zone)
+            .map_err(|error| match error {
+                Error::Unsupported {
+                    opcode: "op_call", ..
+                } => Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                },
+                error => error,
+            })
+    }
+
+    fn dispatch(
+        self,
+        args: &[RuntimeValue],
+        print: &mut impl FnMut(&[RuntimeValue]) -> Result<(), Error>,
+        runtime: Runtime<'_>,
+        source: &[u16],
+        zone: &mut date::Zone,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
         if matches!(self.host, Host::StringMethod(StringMethod::Repeat))
@@ -457,12 +531,25 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if converts_dates_to_strings(self.host, args) {
+            return Err(Error::Unsupported {
+                offset: self.offset,
+                opcode: "op_call",
+            });
+        }
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
             Host::Print => {
-                print(args)?;
+                print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED
+            }
+            Host::Date(date) => {
+                // A Date method on anything else is not a function there.
+                if date.takes_receiver() && first.date_value().is_none() {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return date.call(self.offset, args, &runtime, site, zone);
             }
             Host::String if first.is_array() => return first.array_join(&[]),
             Host::String => {
@@ -579,6 +666,16 @@ impl Builtin {
                 return runtime.construct_regex(args, self.construct, site);
             }
             Host::StringMethod(method) => {
+                if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =
+                    (first.date_value(), method)
+                {
+                    return date::to_string_or_value_of(
+                        matches!(method, StringMethod::ValueOf),
+                        time,
+                        self.offset,
+                        zone,
+                    );
+                }
                 if first.is_array() {
                     return match method {
                         StringMethod::ToString => first.array_join(&[]),
@@ -643,6 +740,22 @@ impl Builtin {
         };
         Ok(result.into())
     }
+}
+
+/// Whether the call would convert a Date argument with ToString, which needs a time zone.
+/// Array and Date receivers compare or ignore their arguments and are not affected.
+fn converts_dates_to_strings(host: Host, args: &[RuntimeValue]) -> bool {
+    let receiver = args.first();
+    let affected = match host {
+        Host::String | Host::ParseInt | Host::ParseFloat | Host::ArrayMethod(ArrayMethod::Join) => {
+            true
+        }
+        Host::StringMethod(_) => {
+            receiver.is_some_and(|r| !r.is_array() && r.date_value().is_none())
+        }
+        _ => false,
+    };
+    affected && args.iter().any(|arg| arg.date_value().is_some())
 }
 
 fn string(text: String) -> RuntimeValue {
