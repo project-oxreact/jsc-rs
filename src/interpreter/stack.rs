@@ -149,6 +149,14 @@ pub(crate) fn execute_script<B: Copy>(
                                     return Err(Error::Thrown { offset, value });
                                 }
                             }
+                            Err(Error::Property) => {
+                                let value = realm.property_error()?;
+                                if let Some(value) =
+                                    unwind(&mut stack, &mut available, offset, value)?
+                                {
+                                    return Err(Error::Thrown { offset, value });
+                                }
+                            }
                             Err(Error::StringOverflow) => {
                                 let value = realm
                                     .exception("RangeError", RuntimeValue::text("Out of memory"))?;

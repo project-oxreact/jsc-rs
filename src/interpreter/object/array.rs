@@ -258,12 +258,39 @@ impl ObjectRef {
         if deleted {
             Ok(())
         } else {
+            // Array.prototype methods delete with DeletePropertyOrThrow.
+            self.0
+                .realm
+                .refuse("TypeError", "Unable to delete property.");
             Err(Error::Property)
         }
     }
 
     fn array_set_length(&self, length: u32) -> Result<(), Error> {
-        self.put(length_key(), Word::from_u32(length).into(), false, true)
+        // JavaScriptCore's setLength reports a frozen or read-only array
+        // length as ReadonlyPropertyWriteError, and a truncation stopped by a
+        // non-configurable element as UnableToDeletePropertyError.
+        match self.put(length_key(), Word::from_u32(length).into(), false, true) {
+            Ok(()) => Ok(()),
+            Err(Error::Property) => {
+                let writable = self
+                    .0
+                    .realm
+                    .space
+                    .get_own_property(self.0.id, &length_key())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|property| property.writable() == Some(true));
+                let message = if writable {
+                    "Unable to delete property."
+                } else {
+                    "Attempted to assign to readonly property."
+                };
+                self.0.realm.refuse("TypeError", message);
+                Err(Error::Property)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn array_indices(&self) -> Result<Vec<u32>, Error> {
