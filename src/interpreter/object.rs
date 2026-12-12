@@ -53,6 +53,9 @@ pub(super) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
+    // BigInts are primitives but still need a traced cell when stored on an
+    // object or in an array. Registers share the same immutable value.
+    bigints: RefCell<HashMap<Value, Arc<crate::bigint::BigInt>>>,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
@@ -150,6 +153,9 @@ impl Realm {
         self.strings
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.bigints
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.regexes.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
@@ -206,6 +212,9 @@ impl Realm {
                 StoredString::Rope(rope) => R::Rope(rope.clone()),
             });
         }
+        if let Some(value) = self.bigints.borrow().get(&id) {
+            return Ok(R::BigInt(value.clone()));
+        }
         self.root(id).map(R::Object)
     }
 
@@ -218,18 +227,38 @@ impl Realm {
     /// first and passes `false` after, so a collection cannot free the
     /// earlier cells.
     fn store_with(self: &Rc<Self>, value: R, collect: bool) -> Result<Value, Error> {
-        let text = match value {
-            R::Scalar(word) => return Ok(Value::Scalar(word)),
-            R::Object(o) if Rc::ptr_eq(self, &o.0.realm) => return Ok(o.0.id),
-            R::Object(_) | R::RegExp { .. } => return Err(Error::Heap),
-            R::String(text) => StoredString::Flat(text),
-            R::Rope(rope) => StoredString::Rope(rope),
-        };
+        if let R::Scalar(word) = &value {
+            return Ok(Value::Scalar(*word));
+        }
+        if let R::Object(o) = &value {
+            if Rc::ptr_eq(self, &o.0.realm) {
+                return Ok(o.0.id);
+            }
+            return Err(Error::Heap);
+        }
+        if matches!(&value, R::RegExp { .. }) {
+            return Err(Error::Heap);
+        }
         if collect {
             self.collect()?;
         }
         let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
-        self.strings.borrow_mut().insert(id, text);
+        match value {
+            R::String(text) => {
+                self.strings
+                    .borrow_mut()
+                    .insert(id, StoredString::Flat(text));
+            }
+            R::Rope(rope) => {
+                self.strings
+                    .borrow_mut()
+                    .insert(id, StoredString::Rope(rope));
+            }
+            R::BigInt(value) => {
+                self.bigints.borrow_mut().insert(id, value);
+            }
+            R::Scalar(_) | R::Object(_) | R::RegExp { .. } => unreachable!(),
+        }
         Ok(id)
     }
 }
@@ -430,7 +459,7 @@ impl R {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
                 Ok(PropertyKey::string(&*units))
             }
-            R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
+            R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::RegExp { .. } => Err(Error::Property),
         }
     }
@@ -447,7 +476,7 @@ impl R {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
                 Ok(PropertyKey::string(units.into_owned()))
             }
-            R::Scalar(_) => Ok(PropertyKey::from(self.to_string())),
+            R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::Object(object) => {
                 if object.date_value().is_some()
                     || object.has("toString".into())?
@@ -495,6 +524,7 @@ impl R {
                 .map(|unit| R::String(Arc::from([*unit])))
                 .unwrap_or_else(|| Word::UNDEFINED.into())),
             R::Scalar(w) if !w.is_undefined_or_null() => Ok(Word::UNDEFINED.into()),
+            R::BigInt(_) => Ok(Word::UNDEFINED.into()),
             R::Rope(r) => Ok(key
                 .array_index()
                 .and_then(|n| r.get(n as usize))

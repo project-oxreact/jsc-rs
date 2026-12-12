@@ -299,6 +299,9 @@ impl super::Runtime<'_> {
                 Node::String(units.into_owned().into())
             }
             R::Scalar(word) => self.json_node(Value::Scalar(*word))?,
+            R::BigInt(_) => {
+                return Err(Error::BigIntType("JSON.stringify cannot serialize BigInt."));
+            }
             R::RegExp { .. } => return Err(Error::Heap),
         })
     }
@@ -316,7 +319,7 @@ impl super::Runtime<'_> {
             },
             R::String(text) => text[..text.len().min(writer_gap_limit())].to_vec(),
             R::Rope(_) => value_prefix(space),
-            R::Object(_) | R::RegExp { .. } => Vec::new(),
+            R::Object(_) | R::BigInt(_) | R::RegExp { .. } => Vec::new(),
         }
     }
 

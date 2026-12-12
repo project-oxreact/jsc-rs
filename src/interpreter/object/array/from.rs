@@ -91,8 +91,8 @@ impl Realm {
                 };
                 self.array_from_indices(object, length)
             }
-            // A number or boolean has no own indexed properties or length.
-            R::Scalar(_) => self.create_dense_array(0),
+            // A number, boolean or BigInt has no own indexed properties or length.
+            R::Scalar(_) | R::BigInt(_) => self.create_dense_array(0),
             // Compiler-only regexp metadata is not a script-visible value.
             R::RegExp { .. } => Err(unsupported(site)),
         }

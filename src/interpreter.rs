@@ -28,6 +28,7 @@
 //! A shared object space backs property operations
 //! across calls. The activation stack handles returns and thrown values.
 
+pub(crate) mod bigint;
 mod date;
 mod object;
 pub use object::ObjectRef;
@@ -82,6 +83,11 @@ pub enum Error {
     StringLimit,
     /// A number prototype formatting method rejected its value or argument.
     NumberFormat(NumberFormatError),
+    /// A BigInt was supplied where an operation requires a Number or another
+    /// BigInt. The message becomes a catchable TypeError.
+    BigIntType(&'static str),
+    /// A BigInt arithmetic operation failed with a RangeError.
+    BigIntRange(&'static str),
     MissingReturn,
 }
 
@@ -286,6 +292,18 @@ fn in_error_message(
     message.extend_from_slice(text);
     message.extend("')".encode_utf16());
     Ok(message)
+}
+
+fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Result<Error, Error> {
+    let (name, message) = match error {
+        Error::BigIntType(message) => ("TypeError", message),
+        Error::BigIntRange(message) => ("RangeError", message),
+        error => return Ok(error),
+    };
+    Ok(Error::Thrown {
+        offset,
+        value: realm.exception(name, RuntimeValue::text(message))?,
+    })
 }
 
 /// Source text and `in` expression spans for exception messages.
@@ -611,7 +629,12 @@ where
                 }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {
-                    let n = read(1)?.try_to_number()?;
+                    let n = match read(1)?.try_to_number() {
+                        Ok(n) => n,
+                        Err(error) => {
+                            return Err(bigint_thrown(realm, inst.offset(), error)?);
+                        }
+                    };
                     if n != (n as u32) as f64 {
                         return Err(Error::Property);
                     }
@@ -694,12 +717,28 @@ where
                 "nop" => {}
                 "enter" => self.locals.fill(T::from(Word::UNDEFINED)),
                 "inc" | "dec" => {
-                    let n = read(0)?.try_to_number()?;
-                    self.write(
-                        reg(0)?,
-                        Word::from_number_purified(if op == "inc" { n + 1.0 } else { n - 1.0 })
-                            .into(),
-                    )?;
+                    let value = read(0)?;
+                    let result = match &value {
+                        RuntimeValue::BigInt(number) => {
+                            match bigint::increment(number, op == "inc") {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    return Err(bigint_thrown(realm, inst.offset(), error)?);
+                                }
+                            }
+                        }
+                        _ => {
+                            let n = match value.try_to_number() {
+                                Ok(n) => n,
+                                Err(error) => {
+                                    return Err(bigint_thrown(realm, inst.offset(), error)?);
+                                }
+                            };
+                            Word::from_number_purified(if op == "inc" { n + 1.0 } else { n - 1.0 })
+                                .into()
+                        }
+                    };
+                    self.write(reg(0)?, result)?;
                 }
                 _ if op.starts_with('j') => {
                     let take = match op {
@@ -728,18 +767,51 @@ where
                         "typeof" => a.type_name(),
                         // Object coercion can run user code. Only primitive
                         // string keys are representable on this path.
-                        "to_property_key" if a.is_string_like() || a.as_scalar().is_some() => {
+                        "to_property_key"
+                            if a.is_string_like() || a.as_scalar().is_some() || a.is_bigint() =>
+                        {
                             a.to_js_string()
                         }
                         "to_property_key" => return Err(unsupported),
                         "to_string" => a.intrinsic_string()?.ok_or_else(|| unsupported.clone())?,
-                        "negate" => Word::from_number_purified(-a.try_to_number()?).into(),
+                        "negate" => match &a {
+                            RuntimeValue::BigInt(number) => bigint::negate(number),
+                            _ => Word::from_number_purified(-a.try_to_number()?).into(),
+                        },
                         "not" => Word::from_bool(!a.truthy()).into(),
-                        "bitnot" => Word::from_i32(!to_int32(a.try_to_number()?)).into(),
-                        "to_number" | "to_numeric" => {
-                            Word::from_number_purified(a.try_to_number()?).into()
-                        }
-                        "unsigned" => Word::from_u32(to_uint32(a.try_to_number()?)).into(),
+                        "bitnot" => match &a {
+                            RuntimeValue::BigInt(number) => match bigint::bitnot(number) {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    return Err(bigint_thrown(realm, inst.offset(), error)?);
+                                }
+                            },
+                            _ => Word::from_i32(!to_int32(a.try_to_number()?)).into(),
+                        },
+                        "to_number" => match &a {
+                            RuntimeValue::BigInt(_) => {
+                                return Err(bigint_thrown(
+                                    realm,
+                                    inst.offset(),
+                                    bigint::to_number_error(),
+                                )?);
+                            }
+                            _ => Word::from_number_purified(a.try_to_number()?).into(),
+                        },
+                        // ToNumeric keeps BigInt values; Number conversion is
+                        // only for the other primitives.
+                        "to_numeric" if a.is_bigint() => a,
+                        "to_numeric" => Word::from_number_purified(a.try_to_number()?).into(),
+                        "unsigned" => match &a {
+                            RuntimeValue::BigInt(_) => {
+                                return Err(bigint_thrown(
+                                    realm,
+                                    inst.offset(),
+                                    bigint::to_number_error(),
+                                )?);
+                            }
+                            _ => Word::from_u32(to_uint32(a.try_to_number()?)).into(),
+                        },
                         "eq_null" | "is_undefined_or_null" => {
                             Word::from_bool(a.as_scalar().is_some_and(Word::is_undefined_or_null))
                                 .into()
@@ -765,7 +837,9 @@ where
                                     value,
                                 });
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                return Err(bigint_thrown(realm, inst.offset(), error)?);
+                            }
                         },
                     };
                     self.write(dst, value)?;

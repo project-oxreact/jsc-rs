@@ -464,6 +464,24 @@ pub(crate) fn execute_script<B: Copy>(
                                     return Err(Error::Thrown { offset, value });
                                 }
                             }
+                            Err(Error::BigIntType(message)) => {
+                                let value =
+                                    realm.exception("TypeError", RuntimeValue::text(message))?;
+                                if let Some(value) =
+                                    unwind(&mut stack, &mut available, offset, value)?
+                                {
+                                    return Err(Error::Thrown { offset, value });
+                                }
+                            }
+                            Err(Error::BigIntRange(message)) => {
+                                let value =
+                                    realm.exception("RangeError", RuntimeValue::text(message))?;
+                                if let Some(value) =
+                                    unwind(&mut stack, &mut available, offset, value)?
+                                {
+                                    return Err(Error::Thrown { offset, value });
+                                }
+                            }
                             Err(Error::StringOverflow) => {
                                 let value = realm
                                     .exception("RangeError", RuntimeValue::text("Out of memory"))?;

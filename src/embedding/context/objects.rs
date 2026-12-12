@@ -199,7 +199,9 @@ impl Snapshot {
                 word.raw() as usize,
                 Value::scalar(word).ok_or(Failure::Unsupported)?,
             ),
-            RuntimeValue::RegExp { .. } => return Err(Failure::Unsupported),
+            RuntimeValue::BigInt(_) | RuntimeValue::RegExp { .. } => {
+                return Err(Failure::Unsupported);
+            }
         };
         self.entries.insert(id, value);
         Ok(id)

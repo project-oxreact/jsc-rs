@@ -475,7 +475,7 @@ impl Runtime<'_> {
         match value {
             R::Object(object) => Subject::Object(object),
             R::String(text) => Subject::String(text),
-            R::Scalar(_) => Subject::Primitive,
+            R::Scalar(_) | R::BigInt(_) => Subject::Primitive,
             R::Rope(_) => unreachable!("host arguments are flattened before dispatch"),
             R::RegExp { .. } => unreachable!("regexp metadata is not a script value"),
         }
@@ -573,7 +573,7 @@ impl Runtime<'_> {
                             .map_err(|error| self.fail(error, site))?;
                     }
                 }
-                R::Scalar(_) => {}
+                R::Scalar(_) | R::BigInt(_) => {}
                 R::Rope(_) => return Err(Error::StringLimit),
                 R::RegExp { .. } => return Err(self.unsupported(site)),
             }

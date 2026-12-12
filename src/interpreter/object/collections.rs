@@ -141,8 +141,9 @@ impl Realm {
                 }
                 CollectionKey::Cell(object.0.id.handle().ok_or(Error::Heap)?)
             }
-            // Compiler metadata that never reaches a call as a value.
-            R::RegExp { .. } => return Err(unsupported(site)),
+            // BigInt keys and compiler metadata need storage this collection
+            // does not provide yet.
+            R::BigInt(_) | R::RegExp { .. } => return Err(unsupported(site)),
         })
     }
 
@@ -260,6 +261,7 @@ impl Runtime<'_> {
                 }
                 Ok(())
             }
+            R::BigInt(_) => Err(unsupported(site)),
             R::Object(object) => {
                 let id = object.0.id;
                 if let Some(length) = realm.space.array_length(id).map_err(|_| Error::Heap)? {

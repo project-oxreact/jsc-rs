@@ -733,7 +733,10 @@ impl Compiler<'_> {
         let target = self.target(p, id, depth)?;
         let dst = self.read_target(target)?;
         let old = self.local()?;
-        self.emit("op_to_number", &[Register(old), Register(dst), Unsigned(0)])?;
+        self.emit(
+            "op_to_numeric",
+            &[Register(old), Register(dst), Unsigned(0)],
+        )?;
         self.emit(
             if op == UpdateOp::Increment {
                 "op_inc"

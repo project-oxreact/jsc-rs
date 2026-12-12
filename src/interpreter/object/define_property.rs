@@ -225,7 +225,7 @@ fn own_keys(runtime: &Runtime<'_>, target: &R, site: Site<'_>) -> Result<Vec<Pro
         R::Scalar(word) if word.is_undefined_or_null() => {
             Err(runtime.throw_type_error(&not_object_message(target, site), site))
         }
-        R::Scalar(_) => Ok(Vec::new()),
+        R::Scalar(_) | R::BigInt(_) => Ok(Vec::new()),
         R::RegExp { .. } => Err(Error::Unsupported {
             offset: site.offset,
             opcode: "op_call",
@@ -283,7 +283,7 @@ fn own_descriptor(
         R::Scalar(word) if word.is_undefined_or_null() => {
             Err(runtime.throw_type_error(&not_object_message(target, site), site))
         }
-        R::Scalar(_) => Ok(UNDEFINED),
+        R::Scalar(_) | R::BigInt(_) => Ok(UNDEFINED),
         R::RegExp { .. } => Err(Error::Unsupported {
             offset: site.offset,
             opcode: "op_call",

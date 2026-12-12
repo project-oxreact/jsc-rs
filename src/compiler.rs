@@ -705,6 +705,14 @@ impl<'a> Compiler<'a> {
                 Ok(dst)
             }
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
+            ExprKind::BigInt { digits, radix } => {
+                let value = crate::bigint::BigInt::from_str_radix(digits, u32::from(*radix))
+                    .map_err(|_| Error::Unsupported {
+                        offset,
+                        feature: "BigInt literal",
+                    })?;
+                self.constant(RuntimeValue::BigInt(Arc::new(value)))
+            }
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
             ExprKind::Identifier(name) => self.identifier(name, offset),

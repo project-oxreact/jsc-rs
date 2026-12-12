@@ -688,7 +688,10 @@ impl Builtin {
                     .map_or_else(|| RuntimeValue::text(""), RuntimeValue::to_js_string));
             }
             Host::StringFromCharCode => {
-                let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
+                let values = args
+                    .iter()
+                    .map(RuntimeValue::try_to_number)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 let units = strings::from_char_code(&values).map_err(|error| {
                     string_error(
                         &runtime,
@@ -703,7 +706,10 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into()));
             }
             Host::StringFromCodePoint => {
-                let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
+                let values = args
+                    .iter()
+                    .map(RuntimeValue::try_to_number)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 let units = strings::from_code_point(&values).map_err(|error| {
                     string_error(
                         &runtime,
@@ -718,11 +724,22 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into()));
             }
             Host::Number => {
-                Word::from_number_purified(args.first().map_or(0.0, RuntimeValue::to_number))
+                let number = match args.first() {
+                    Some(RuntimeValue::BigInt(value)) => crate::interpreter::bigint::to_f64(value),
+                    _ => args.first().map_or(0.0, RuntimeValue::to_number),
+                };
+                Word::from_number_purified(number)
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
-            Host::Math(math) => math_builtins::apply(math, args),
+            Host::Math(math) => {
+                if args.iter().any(RuntimeValue::is_bigint) {
+                    return Err(Error::BigIntType(
+                        crate::interpreter::bigint::TO_NUMBER_MESSAGE,
+                    ));
+                }
+                math_builtins::apply(math, args)
+            }
             Host::Array | Host::ArrayOf => {
                 return runtime.construct_array(
                     args,
@@ -746,7 +763,7 @@ impl Builtin {
             }
             Host::ParseInt => {
                 let input = text(first);
-                let radix = numeric::to_int32(argument(args, 1).to_number());
+                let radix = numeric::to_int32(argument(args, 1).try_to_number()?);
                 Word::from_number_purified(number::parse_int(&input, radix))
             }
             Host::ParseFloat => {
@@ -756,8 +773,14 @@ impl Builtin {
                     number_value().map_or_else(|| number::parse_float(&text(first)), |n| n + 0.0);
                 Word::from_number_purified(n)
             }
-            Host::IsNaN => Word::from_bool(first.to_number().is_nan()),
-            Host::IsFinite => Word::from_bool(first.to_number().is_finite()),
+            Host::IsNaN => {
+                let number = first.try_to_number()?;
+                Word::from_bool(number.is_nan())
+            }
+            Host::IsFinite => {
+                let number = first.try_to_number()?;
+                Word::from_bool(number.is_finite())
+            }
             Host::NumberIsNaN => Word::from_bool(number_value().is_some_and(f64::is_nan)),
             Host::NumberIsFinite => Word::from_bool(number_value().is_some_and(f64::is_finite)),
             Host::NumberIsInteger => {
@@ -1211,13 +1234,14 @@ impl StringMethod {
         site: Site<'_>,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
-        let index = || first.to_number();
+        let index = || first.try_to_number();
         // Explicit undefined has the same default as omission. NaN can
         // select a different bound and must reach the UTF-16 algorithms.
-        let position = || {
+        let position = || -> Result<Option<f64>, Error> {
             args.get(1)
                 .filter(|v| v.as_scalar() != Some(Word::UNDEFINED))
-                .map(RuntimeValue::to_number)
+                .map(RuntimeValue::try_to_number)
+                .transpose()
         };
         let string = |units: Vec<u16>| RuntimeValue::String(units.into());
         let unit = |u: u16| RuntimeValue::String([u].into());
@@ -1226,30 +1250,30 @@ impl StringMethod {
         let found = |i: Option<usize>| number(i.map_or(-1.0, |n| n as f64));
         Ok(match self {
             Self::ToString | Self::ValueOf => RuntimeValue::String(s.clone()),
-            Self::At => strings::at(s, index()).map_or(Word::UNDEFINED.into(), unit),
+            Self::At => strings::at(s, index()?).map_or(Word::UNDEFINED.into(), unit),
             Self::CharAt => {
-                strings::char_at(s, index()).map_or_else(|| RuntimeValue::text(""), unit)
+                strings::char_at(s, index()?).map_or_else(|| RuntimeValue::text(""), unit)
             }
             Self::CharCodeAt => {
-                number(strings::char_code_at(s, index()).map_or(f64::NAN, f64::from))
+                number(strings::char_code_at(s, index()?).map_or(f64::NAN, f64::from))
             }
-            Self::CodePointAt => strings::code_point_at(s, index())
+            Self::CodePointAt => strings::code_point_at(s, index()?)
                 .map_or(Word::UNDEFINED.into(), |n| Word::from_u32(n).into()),
-            Self::Slice => string(strings::slice(s, index(), position())),
-            Self::Substr => string(strings::substr(s, index(), position())),
-            Self::Substring => string(strings::substring(s, index(), position())),
-            Self::IndexOf => found(strings::index_of(s, &text(first), position())),
-            Self::LastIndexOf => found(strings::last_index_of(s, &text(first), position())),
-            Self::Includes => boolean(strings::includes(s, &text(first), position())),
+            Self::Slice => string(strings::slice(s, index()?, position()?)),
+            Self::Substr => string(strings::substr(s, index()?, position()?)),
+            Self::Substring => string(strings::substring(s, index()?, position()?)),
+            Self::IndexOf => found(strings::index_of(s, &text(first), position()?)),
+            Self::LastIndexOf => found(strings::last_index_of(s, &text(first), position()?)),
+            Self::Includes => boolean(strings::includes(s, &text(first), position()?)),
             Self::Search => runtime.string_search(s, args.first(), site)?,
             Self::Match => runtime.string_match(s, args.first(), site)?,
-            Self::StartsWith => boolean(strings::starts_with(s, &text(first), position())),
-            Self::EndsWith => boolean(strings::ends_with(s, &text(first), position())),
+            Self::StartsWith => boolean(strings::starts_with(s, &text(first), position()?)),
+            Self::EndsWith => boolean(strings::ends_with(s, &text(first), position()?)),
             Self::Trim => string(strings::trim(s)),
             Self::TrimStart => string(strings::trim_start(s)),
             Self::TrimEnd => string(strings::trim_end(s)),
             Self::Repeat => {
-                let count = to_integer_or_infinity(first.to_number());
+                let count = to_integer_or_infinity(first.try_to_number()?);
                 if count < 0.0 || !count.is_finite() {
                     return Err(runtime.throw_range_error(
                         "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
@@ -1269,7 +1293,7 @@ impl StringMethod {
                 })?)
             }
             Self::PadStart | Self::PadEnd => {
-                let max_length = to_length(first.to_number());
+                let max_length = to_length(first.try_to_number()?);
                 let fill = args
                     .get(1)
                     .filter(|value| value.as_scalar() != Some(Word::UNDEFINED))

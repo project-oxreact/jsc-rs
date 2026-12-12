@@ -33,12 +33,7 @@ fn checking_never_executes_or_requires_lowering() {
     let infinite = source("while(true) {}");
     assert_eq!(check_syntax(&infinite), Ok(()));
     assert_eq!(evaluate(&infinite, 64), Err(Failure::Execution));
-    for text in [
-        "1n",
-        "print(1)",
-        "function f(){} noInline(f)",
-        r"pr\u0069nt(1)",
-    ] {
+    for text in ["print(1)", "function f(){} noInline(f)", r"pr\u0069nt(1)"] {
         assert_eq!(check_syntax(&source(text)), Ok(()), "{text}");
         assert_eq!(
             evaluate(&source(text), 100),
@@ -46,6 +41,11 @@ fn checking_never_executes_or_requires_lowering() {
             "{text}"
         );
     }
+    let Completion::Normal(RuntimeValue::BigInt(value)) = evaluate(&source("1n"), 100).unwrap()
+    else {
+        panic!("expected a BigInt completion");
+    };
+    assert_eq!(value.to_string(), "1");
 }
 
 #[test]

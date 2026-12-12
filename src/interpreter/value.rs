@@ -28,6 +28,7 @@ pub enum RuntimeValue {
     Object(ObjectRef),
     String(Arc<[u16]>),
     Rope(Rope),
+    BigInt(Arc<crate::bigint::BigInt>),
     /// Compiler-only regex literal metadata consumed by `op_new_reg_exp`.
     /// It never denotes a script-visible value.
     RegExp {
@@ -43,6 +44,7 @@ impl PartialEq for RuntimeValue {
             (Self::Object(a), Self::Object(b)) => a == b,
             (Self::String(a), Self::String(b)) => Arc::ptr_eq(a, b) || a == b,
             (Self::Rope(a), Self::Rope(b)) if a.shares_storage(b) => true,
+            (Self::BigInt(a), Self::BigInt(b)) => a == b,
             (
                 Self::RegExp {
                     source: a,
@@ -81,7 +83,11 @@ impl RuntimeValue {
     pub fn as_scalar(&self) -> Option<Word> {
         match self {
             Self::Scalar(w) => Some(*w),
-            Self::String(_) | Self::Object(_) | Self::Rope(_) | Self::RegExp { .. } => None,
+            Self::String(_)
+            | Self::Object(_)
+            | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::RegExp { .. } => None,
         }
     }
 
@@ -99,7 +105,11 @@ impl RuntimeValue {
     pub fn as_rope(&self) -> Option<&Rope> {
         match self {
             Self::Rope(rope) => Some(rope),
-            Self::Scalar(_) | Self::Object(_) | Self::String(_) | Self::RegExp { .. } => None,
+            Self::Scalar(_)
+            | Self::Object(_)
+            | Self::String(_)
+            | Self::BigInt(_)
+            | Self::RegExp { .. } => None,
         }
     }
 
@@ -108,7 +118,11 @@ impl RuntimeValue {
     pub fn as_utf16(&self) -> Option<&[u16]> {
         match self {
             Self::String(text) => Some(text),
-            Self::Scalar(_) | Self::Object(_) | Self::Rope(_) | Self::RegExp { .. } => None,
+            Self::Scalar(_)
+            | Self::Object(_)
+            | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::RegExp { .. } => None,
         }
     }
 
@@ -117,7 +131,7 @@ impl RuntimeValue {
         match self {
             Self::String(text) => Some(text.len()),
             Self::Rope(rope) => Some(rope.len()),
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => None,
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -126,7 +140,7 @@ impl RuntimeValue {
         match self {
             Self::String(text) => text.get(index).copied(),
             Self::Rope(rope) => rope.get(index),
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => None,
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => None,
         }
     }
 
@@ -148,7 +162,7 @@ impl RuntimeValue {
                     rope.flatten(limit).map(Cow::Owned).map_err(rope_error)
                 }
             }
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => {
                 let units: Vec<u16> = self.to_string().encode_utf16().collect();
                 if units.len() > limit {
                     Err(Error::StringLimit)
@@ -175,6 +189,7 @@ impl RuntimeValue {
                 None => Ok(o.date_value().unwrap_or(f64::NAN)),
             },
             Self::RegExp { .. } => Ok(f64::NAN),
+            Self::BigInt(_) => Err(super::bigint::to_number_error()),
             Self::Scalar(word) => Ok(super::number(*word)),
             Self::String(_) | Self::Rope(_) => {
                 let units = self.try_string_units(HOST_STRING_LIMIT)?;
@@ -194,7 +209,11 @@ impl RuntimeValue {
     pub fn date_value(&self) -> Option<f64> {
         match self {
             Self::Object(o) => o.date_value(),
-            Self::Scalar(_) | Self::String(_) | Self::Rope(_) | Self::RegExp { .. } => None,
+            Self::Scalar(_)
+            | Self::String(_)
+            | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::RegExp { .. } => None,
         }
     }
 
@@ -205,7 +224,7 @@ impl RuntimeValue {
     pub(crate) fn to_js_string(&self) -> Self {
         match self {
             Self::String(_) | Self::Rope(_) => self.clone(),
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => {
                 Self::text(&self.to_string())
             }
         }
@@ -239,9 +258,15 @@ impl RuntimeValue {
         }
     }
 
+    /// Whether this is a BigInt value.
+    pub fn is_bigint(&self) -> bool {
+        matches!(self, Self::BigInt(_))
+    }
+
     pub fn truthy(&self) -> bool {
         match self {
             Self::Object(_) | Self::RegExp { .. } => true,
+            Self::BigInt(value) => !value.is_zero(),
             Self::Scalar(word) => super::truthy(*word),
             Self::String(units) => !units.is_empty(),
             Self::Rope(rope) => !rope.is_empty(),
@@ -251,6 +276,7 @@ impl RuntimeValue {
     pub(super) fn type_name(&self) -> Self {
         Self::text(match self {
             Self::String(_) | Self::Rope(_) => "string",
+            Self::BigInt(_) => "bigint",
             Self::Object(object) if object.is_callback() => "function",
             Self::Object(_) | Self::RegExp { .. } => "object",
             Self::Scalar(w) if w.is_undefined() => "undefined",
@@ -264,7 +290,7 @@ impl RuntimeValue {
         match self {
             Self::Rope(rope) => Ok(rope),
             Self::String(units) => Rope::from_units(&units).map_err(rope_error),
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => {
                 let units: Vec<u16> = self.to_string().encode_utf16().collect();
                 Rope::from_units(&units).map_err(rope_error)
             }
@@ -278,7 +304,7 @@ impl RuntimeValue {
                 let units = rope.flatten(rope.len()).map_err(rope_error)?;
                 output.extend_from_slice(&units);
             }
-            Self::Scalar(_) | Self::Object(_) | Self::RegExp { .. } => {
+            Self::Scalar(_) | Self::Object(_) | Self::BigInt(_) | Self::RegExp { .. } => {
                 unreachable!("strings were normalized first")
             }
         }
@@ -392,6 +418,22 @@ impl RuntimeValue {
                 _ => None,
             });
         }
+        if self.is_bigint() || other.is_bigint() {
+            if let (Self::BigInt(left), Self::BigInt(right)) = (self, other) {
+                return Ok(Some(super::bigint::compare_bigint_bigint(left, op, right)));
+            }
+            if matches!(op, "stricteq" | "nstricteq") {
+                return Ok(Some(op == "nstricteq"));
+            }
+            let result = match self {
+                Self::BigInt(left) => super::bigint::compare_bigint_other(left, op, other)?,
+                _ => match other {
+                    Self::BigInt(right) => super::bigint::compare_other_bigint(self, op, right)?,
+                    _ => unreachable!("one side is a BigInt"),
+                },
+            };
+            return Ok(Some(result));
+        }
         if self.is_string_like() && other.is_string_like() {
             return Ok(self.compare_strings(other, op));
         }
@@ -436,6 +478,35 @@ impl RuntimeValue {
     pub(super) fn binary(&self, op: &str, other: &Self) -> Result<Option<Self>, Error> {
         if let (Self::Scalar(a), Self::Scalar(b)) = (self, other) {
             return Ok(super::binary(op, *a, *b).map(Self::Scalar));
+        }
+        if self.is_bigint() || other.is_bigint() {
+            if matches!(
+                op,
+                "eq" | "neq"
+                    | "stricteq"
+                    | "nstricteq"
+                    | "less"
+                    | "lesseq"
+                    | "greater"
+                    | "greatereq"
+            ) {
+                return Ok(self
+                    .compare(op, other)?
+                    .map(|b| Self::Scalar(Word::from_bool(b))));
+            }
+            if let (Self::BigInt(left), Self::BigInt(right)) = (self, other) {
+                return super::bigint::binary(op, left, right).map(Some);
+            }
+            // Addition with a string (or an object that stringifies) is
+            // concatenation; every other mixed use is a TypeError.
+            if !(op == "add"
+                && (self.is_string_like()
+                    || other.is_string_like()
+                    || matches!(self, Self::Object(_))
+                    || matches!(other, Self::Object(_))))
+            {
+                return Err(super::bigint::mix_error(op));
+            }
         }
         if op == "add" {
             // Addition converts a Date with the default hint, to its string form.
@@ -493,7 +564,10 @@ fn string_units(value: &RuntimeValue) -> StringUnits<'_> {
     match value {
         RuntimeValue::String(units) => StringUnits::Flat(units.iter()),
         RuntimeValue::Rope(rope) => StringUnits::Rope { rope, index: 0 },
-        RuntimeValue::Scalar(_) | RuntimeValue::Object(_) | RuntimeValue::RegExp { .. } => {
+        RuntimeValue::Scalar(_)
+        | RuntimeValue::Object(_)
+        | RuntimeValue::BigInt(_)
+        | RuntimeValue::RegExp { .. } => {
             unreachable!("caller checked string storage")
         }
     }
@@ -510,6 +584,7 @@ impl fmt::Display for RuntimeValue {
                 write!(f, "/{}/{}", String::from_utf16_lossy(source), flags)
             }
             Self::String(units) => f.write_str(&String::from_utf16_lossy(units)),
+            Self::BigInt(value) => write!(f, "{value}"),
             Self::Rope(rope) => match rope.flatten(HOST_STRING_LIMIT) {
                 Ok(units) => f.write_str(&String::from_utf16_lossy(&units)),
                 Err(_) => write!(f, "[rope with {} code units]", rope.len()),
