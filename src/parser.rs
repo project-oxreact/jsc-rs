@@ -12,8 +12,8 @@
 //! lexer's line breaks, including those inside comments.
 //!
 //! Excludes modules, classes, async/generator/arrow functions, block-level
-//! functions, destructuring, spread, labels, switch, do/while, for-in/of,
-//! exception handling, new, optional chains, regexps and templates. Object
+//! functions, destructuring, spread, labels, switch, for-in/of,
+//! destructuring catch parameters, optional chains, regexps and templates. Object
 //! keys are names or strings. Prototype setters and methods are unsupported.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.

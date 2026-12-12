@@ -96,6 +96,10 @@ pub enum ExprKind {
         object: ExprId,
         property: Property,
     },
+    Construct {
+        callee: ExprId,
+        arguments: Vec<ExprId>,
+    },
     Call {
         callee: ExprId,
         arguments: Vec<ExprId>,
@@ -205,6 +209,17 @@ pub enum StmtKind {
     },
     Break,
     Continue,
+    Throw(ExprId),
+    Try {
+        body: StmtId,
+        handler: Option<(Option<String>, StmtId)>,
+        finalizer: Option<StmtId>,
+    },
+    DoWhile {
+        body: StmtId,
+        test: ExprId,
+    },
+    Debugger,
     Return(Option<ExprId>),
 }
 

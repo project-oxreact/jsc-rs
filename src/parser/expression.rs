@@ -230,7 +230,15 @@ impl Parser<'_> {
                 },
             ));
         }
-        let mut base = self.primary(start)?;
+        // As in Parser::parseMemberExpression, a pending new consumes
+        // the next argument list after any intervening property accesses.
+        let mut constructors = Vec::new();
+        while self.word("new") {
+            constructors.push(self.token.span.start);
+            self.bump();
+        }
+        let mut base_start = self.token.span.start;
+        let mut base = self.primary(base_start)?;
         loop {
             let kind = if self.eat(".") {
                 let property = Property::Named(self.property_name()?);
@@ -254,14 +262,31 @@ impl Parser<'_> {
                     }
                 }
                 self.expect(")")?;
-                ExprKind::Call {
-                    callee: base,
-                    arguments,
+                if let Some(pos) = constructors.pop() {
+                    base_start = pos;
+                    ExprKind::Construct {
+                        callee: base,
+                        arguments,
+                    }
+                } else {
+                    ExprKind::Call {
+                        callee: base,
+                        arguments,
+                    }
                 }
             } else {
                 break;
             };
-            base = self.add_expr(start, kind);
+            base = self.add_expr(base_start, kind);
+        }
+        while let Some(pos) = constructors.pop() {
+            base = self.add_expr(
+                pos,
+                ExprKind::Construct {
+                    callee: base,
+                    arguments: Vec::new(),
+                },
+            );
         }
         if !self.token.line_break_before
             && let Some(op) = update(&self.token)

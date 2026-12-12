@@ -87,6 +87,80 @@ impl Parser<'_> {
             } else {
                 StmtKind::Continue
             }
+        } else if self.word("throw") {
+            self.bump();
+            if self.token.line_break_before {
+                return Err(self.error("line break after throw"));
+            }
+            let value = self.expression(COMMA, true)?;
+            self.semicolon()?;
+            StmtKind::Throw(value)
+        } else if self.word("try") {
+            self.bump();
+            let body = self.required_block()?;
+            let handler = if self.word("catch") {
+                self.bump();
+                let binding = if self.eat("(") {
+                    let span = self.token.span;
+                    let name = self.identifier()?;
+                    if self.strict() {
+                        check_strict_binding(&name, span)?;
+                    }
+                    self.expect(")")?;
+                    Some(name)
+                } else {
+                    None
+                };
+                let block = self.required_block()?;
+                // A simple catch parameter permits var redeclarations,
+                // but no lexical declaration in the same block.
+                if let (Some(name), StmtKind::Block(body)) =
+                    (&binding, &self.program.stmt(block).kind)
+                {
+                    for &id in body {
+                        if let StmtKind::Declaration(d) = &self.program.stmt(id).kind
+                            && d.kind != DeclKind::Var
+                            && let Some(b) = d.bindings.iter().find(|b| &b.name == name)
+                        {
+                            return Err(ParseError {
+                                span: b.span,
+                                message: "duplicate catch binding".into(),
+                            });
+                        }
+                    }
+                }
+                Some((binding, block))
+            } else {
+                None
+            };
+            let finalizer = if self.word("finally") {
+                self.bump();
+                Some(self.required_block()?)
+            } else {
+                None
+            };
+            if handler.is_none() && finalizer.is_none() {
+                return Err(self.error("expected catch or finally"));
+            }
+            StmtKind::Try {
+                body,
+                handler,
+                finalizer,
+            }
+        } else if self.word("do") {
+            self.bump();
+            let body = self.loop_body()?;
+            if !self.word("while") {
+                return Err(self.error("expected while after do body"));
+            }
+            self.bump();
+            let test = self.condition()?;
+            self.eat(";");
+            StmtKind::DoWhile { body, test }
+        } else if self.word("debugger") {
+            self.bump();
+            self.semicolon()?;
+            StmtKind::Debugger
         } else if self.word("return") {
             if self.function_scope == 0 {
                 return Err(self.error("return requires an enclosing function"));
@@ -111,6 +185,13 @@ impl Parser<'_> {
             span: self.span_since(start),
         });
         Ok(id)
+    }
+
+    fn required_block(&mut self) -> Parsed<StmtId> {
+        if !self.at("{") {
+            return Err(self.error("expected a block"));
+        }
+        self.statement(false)
     }
 
     fn condition(&mut self) -> Parsed<ExprId> {

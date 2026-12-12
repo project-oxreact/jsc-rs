@@ -246,6 +246,13 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
 }
 
 const VALID: &[&str] = &[
+    "new f",
+    "new new ns.C(1).x(2)",
+    "throw new Error('bad')",
+    "try { throw x } catch(e) { var e; } finally { debugger; }",
+    "try{}catch{}",
+    "try{}finally{}",
+    "do {} while (0) x++",
     "",
     "#!js\n; // ok",
     "var x,y=2; let a,b; const c=4,d=5",
@@ -296,6 +303,16 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "throw\n1",
+    "throw/*\n*/1",
+    "throw;",
+    "try{}",
+    "try{}catch(e){let e}",
+    "try{}catch()",
+    "try x; finally {}",
+    "new ;",
+    "new f() = 1",
+    "do {}",
     "1 2",
     "}",
     "{",
@@ -388,7 +405,6 @@ const UNSUPPORTED: &[&str] = &[
     "function f(a=1){}",
     "function f(...a){}",
     "{function f(){}}",
-    "new f",
     "class C{}",
     "a?.b",
     "/a/gi",
@@ -405,12 +421,8 @@ const UNSUPPORTED: &[&str] = &[
     "for(x of y);",
     "for (a in b) {}",
     "label: while (true) break label;",
-    "throw x",
-    "try{}catch{}",
     "switch(x){}",
-    "do {} while (0)",
     "with(x){}",
-    "debugger;",
     "import x from 'm'",
     "export const x=1",
     "f()=1",
@@ -510,4 +522,20 @@ fn native_syntax() {
         );
     }
     eprintln!("{} scripts matched native JSC syntax", scripts.len());
+}
+
+#[test]
+fn construction_precedes_following_calls() {
+    let p = script("new a.b(3).c()").unwrap();
+    let ExprKind::Call { callee, .. } = p.expr(expression(&p, p.body[0])).kind else {
+        panic!()
+    };
+    let ExprKind::Member { object, .. } = p.expr(callee).kind else {
+        panic!()
+    };
+    let ExprKind::Construct { callee, .. } = p.expr(object).kind else {
+        panic!()
+    };
+    assert_eq!(p.expr(callee).span.range(), 4..7);
+    assert_eq!(p.expr(object).span.range(), 0..10);
 }
