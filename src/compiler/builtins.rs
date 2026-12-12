@@ -52,6 +52,9 @@ pub(super) enum Host {
     StringFromCodePoint,
     Number,
     Boolean,
+    BigInt,
+    BigIntAsIntN,
+    BigIntAsUintN,
     ParseInt,
     ParseFloat,
     IsNaN,
@@ -199,6 +202,7 @@ impl Compiler<'_> {
             "Set" => Host::CollectionConstructor(CollectionKind::Set),
             "Number" => Host::Number,
             "Boolean" => Host::Boolean,
+            "BigInt" => Host::BigInt,
             "parseInt" => Host::ParseInt,
             "parseFloat" => Host::ParseFloat,
             "isNaN" => Host::IsNaN,
@@ -243,6 +247,7 @@ impl Compiler<'_> {
             "Number" => PrototypeKind::Number,
             "String" => PrototypeKind::String,
             "Boolean" => PrototypeKind::Boolean,
+            "BigInt" => PrototypeKind::BigInt,
             _ => return None,
         })
     }
@@ -287,6 +292,13 @@ impl Compiler<'_> {
                     return Some(match key {
                         "fromCharCode" => Host::StringFromCharCode,
                         "fromCodePoint" => Host::StringFromCodePoint,
+                        _ => return None,
+                    });
+                }
+                "BigInt" => {
+                    return Some(match key {
+                        "asIntN" => Host::BigIntAsIntN,
+                        "asUintN" => Host::BigIntAsUintN,
                         _ => return None,
                     });
                 }
@@ -651,7 +663,12 @@ impl Builtin {
         let args = if !array_search
             && !matches!(
                 self.host,
-                Host::Print | Host::Json(_) | Host::ArrayMethod(ArrayMethod::Join)
+                Host::Print
+                    | Host::Json(_)
+                    | Host::ArrayMethod(ArrayMethod::Join)
+                    | Host::BigInt
+                    | Host::BigIntAsIntN
+                    | Host::BigIntAsUintN
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -750,6 +767,25 @@ impl Builtin {
                     _ => args.first().map_or(0.0, RuntimeValue::to_number),
                 };
                 Word::from_number_purified(number)
+            }
+            Host::BigInt => {
+                if self.construct {
+                    let text = String::from_utf16_lossy(site.text);
+                    return Err(runtime.throw_type_error(
+                        &format!("function is not a constructor (evaluating '{text}')"),
+                        site,
+                    ));
+                }
+                let value = crate::interpreter::bigint::convert(argument(args, 0))?;
+                return Ok(crate::interpreter::bigint::make(value));
+            }
+            Host::BigIntAsIntN | Host::BigIntAsUintN => {
+                let bits = crate::interpreter::bigint::to_index(argument(args, 0))?;
+                let value = crate::interpreter::bigint::to_bigint(argument(args, 1))?;
+                let signed = matches!(self.host, Host::BigIntAsIntN);
+                return Ok(crate::interpreter::bigint::make(
+                    crate::interpreter::bigint::as_int_n(bits, &value, signed)?,
+                ));
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
@@ -950,6 +986,20 @@ impl Builtin {
                     && let Some(text) = first.intrinsic_string()?
                 {
                     return Ok(text);
+                }
+                if let RuntimeValue::BigInt(value) = first {
+                    return match method {
+                        StringMethod::ToString => {
+                            let text =
+                                crate::interpreter::bigint::to_string_radix(value, args.get(1))?;
+                            Ok(RuntimeValue::text(&text))
+                        }
+                        StringMethod::ValueOf => Ok(first.clone()),
+                        _ => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
+                    };
                 }
                 if let RuntimeValue::Object(object) = first
                     && object.is_typed()

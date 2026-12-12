@@ -6,7 +6,7 @@
 //! by `ToNumeric` without converting a BigInt to a `Number`.
 
 use super::{Error, HOST_STRING_LIMIT, RuntimeValue as R};
-use crate::bigint::{BigInt, BigIntError};
+use crate::bigint::{BigInt, BigIntError, MAX_BIT_LENGTH};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ pub(crate) fn to_f64(value: &BigInt) -> f64 {
     })
 }
 
-pub(super) fn make(value: BigInt) -> R {
+pub(crate) fn make(value: BigInt) -> R {
     R::BigInt(Arc::new(value))
 }
 
@@ -231,4 +231,216 @@ pub(super) fn increment(value: &BigInt, add: bool) -> Result<R, Error> {
         value.sub(&one)
     };
     result.map(make).map_err(operation_error)
+}
+
+const TO_BIGINT_MESSAGE: &str = "Invalid argument type in ToBigInt operation";
+const FAILED_MESSAGE: &str = "Failed to parse String to BigInt";
+const TOO_BIG_MESSAGE: &str = "Out of memory: BigInt generated from this operation is too big";
+const NOT_INTEGER_MESSAGE: &str = "Not an integer";
+const BITS_NEGATIVE_MESSAGE: &str = "number of bits cannot be negative";
+const BITS_TOO_LARGE_MESSAGE: &str = "number of bits larger than (2 ** 53) - 1";
+
+fn is_js_whitespace_unit(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09..=0x0D
+            | 0x20
+            | 0x00A0
+            | 0x1680
+            | 0x2000..=0x200A
+            | 0x2028
+            | 0x2029
+            | 0x202F
+            | 0x205F
+            | 0x3000
+            | 0xFEFF
+    )
+}
+
+/// Recognizes decimal or prefixed all-zero strings without flattening them.
+/// This keeps a huge zero input from allocating a flat buffer just to learn
+/// that its value is zero.
+fn string_is_zero(value: &R) -> bool {
+    let Some(length) = value.string_len() else {
+        return false;
+    };
+    let unit = |index| value.code_unit_at(index);
+    let mut start = 0;
+    let mut end = length;
+    while start < end && unit(start).is_some_and(is_js_whitespace_unit) {
+        start += 1;
+    }
+    while end > start && unit(end - 1).is_some_and(is_js_whitespace_unit) {
+        end -= 1;
+    }
+    if start == end {
+        return true;
+    }
+    let mut cursor = start;
+    let signed = matches!(unit(cursor), Some(0x2B | 0x2D));
+    if signed {
+        cursor += 1;
+    }
+    // StringToBigInt rejects a sign before a radix prefix.
+    let prefixed = !signed
+        && cursor + 1 < end
+        && unit(cursor) == Some(0x30)
+        && matches!(
+            unit(cursor + 1),
+            Some(0x78 | 0x58 | 0x6F | 0x4F | 0x62 | 0x42)
+        );
+    if prefixed {
+        cursor += 2;
+    }
+    if cursor == end {
+        return false;
+    }
+    (cursor..end).all(|index| unit(index) == Some(0x30))
+}
+
+fn string_to_bigint_result(value: &R) -> Result<BigInt, Error> {
+    if string_is_zero(value) {
+        return Ok(BigInt::zero());
+    }
+    let units = match value.try_string_units(HOST_STRING_LIMIT) {
+        Ok(units) => units,
+        Err(Error::StringLimit) => return Err(Error::BigIntRange(TOO_BIG_MESSAGE)),
+        Err(error) => return Err(error),
+    };
+    let text = String::from_utf16(&units).map_err(|_| Error::BigIntSyntax(FAILED_MESSAGE))?;
+    BigInt::parse(&text).map_err(|error| match error {
+        BigIntError::TooLarge => Error::BigIntRange(TOO_BIG_MESSAGE),
+        _ => Error::BigIntSyntax(FAILED_MESSAGE),
+    })
+}
+
+/// Only the global BigInt function accepts integral numbers.
+pub(crate) fn convert(value: &R) -> Result<BigInt, Error> {
+    if let R::Scalar(word) = value
+        && word.is_number()
+    {
+        return number_to_bigint(super::number(*word));
+    }
+    to_bigint(value)
+}
+
+/// The `ToBigInt` operation for non-numeric arguments and fixed-width casts.
+pub(crate) fn to_bigint(value: &R) -> Result<BigInt, Error> {
+    match value {
+        R::BigInt(value) => Ok((**value).clone()),
+        R::String(_) | R::Rope(_) => string_to_bigint_result(value),
+        R::Scalar(word) if word.is_boolean() => {
+            Ok(BigInt::from_u64(u64::from(word.as_bool() == Some(true))))
+        }
+        R::Scalar(_) => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
+        R::Object(_) => {
+            let text = value
+                .intrinsic_string()?
+                .unwrap_or_else(|| value.to_js_string());
+            to_bigint(&text)
+        }
+        R::RegExp { .. } => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
+    }
+}
+
+/// Converts an integral `f64` without routing the magnitude back through a
+/// decimal string. Callers reject NaN, infinities and fractions first.
+fn number_to_bigint(number: f64) -> Result<BigInt, Error> {
+    if !number.is_finite() || number.fract() != 0.0 {
+        return Err(Error::BigIntRange(NOT_INTEGER_MESSAGE));
+    }
+    if number == 0.0 {
+        return Ok(BigInt::zero());
+    }
+    let bits = number.to_bits();
+    let negative = bits >> 63 != 0;
+    let exponent = ((bits >> 52) & 0x7FF) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let (mantissa, exponent) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), exponent - 1075)
+    };
+    let magnitude = BigInt::from_u64(mantissa);
+    let magnitude = if exponent >= 0 {
+        magnitude
+            .shl(exponent as u64)
+            .map_err(|_| Error::BigIntRange(TOO_BIG_MESSAGE))?
+    } else {
+        magnitude
+            .shr((-exponent) as u64)
+            .map_err(|_| Error::BigIntRange(TOO_BIG_MESSAGE))?
+    };
+    Ok(if negative { magnitude.neg() } else { magnitude })
+}
+
+/// `ToIndex` for the `asIntN`/`asUintN` bit count.
+pub(crate) fn to_index(value: &R) -> Result<u64, Error> {
+    let number = value.try_to_number()?;
+    if number.is_nan() {
+        return Ok(0);
+    }
+    if number == f64::INFINITY {
+        return Err(Error::BigIntRange(BITS_TOO_LARGE_MESSAGE));
+    }
+    if number == f64::NEG_INFINITY {
+        return Err(Error::BigIntRange(BITS_NEGATIVE_MESSAGE));
+    }
+    let number = number.trunc();
+    if number < 0.0 {
+        return Err(Error::BigIntRange(BITS_NEGATIVE_MESSAGE));
+    }
+    if number > 9_007_199_254_740_991.0 {
+        return Err(Error::BigIntRange(BITS_TOO_LARGE_MESSAGE));
+    }
+    Ok(number as u64)
+}
+
+/// `BigInt.asIntN`/`asUintN` over a two's-complement window.
+pub(crate) fn as_int_n(bits: u64, value: &BigInt, signed: bool) -> Result<BigInt, Error> {
+    if bits == 0 {
+        return Ok(BigInt::zero());
+    }
+    if bits > MAX_BIT_LENGTH as u64 {
+        if signed || !value.is_negative() {
+            return Ok(value.clone());
+        }
+        return Err(Error::BigIntRange(TOO_BIG_MESSAGE));
+    }
+    if value.bit_length() < bits as usize && (signed || !value.is_negative()) {
+        return Ok(value.clone());
+    }
+    let mask = BigInt::low_mask(bits as usize).map_err(|_| Error::BigIntRange(TOO_BIG_MESSAGE))?;
+    let unsigned = value
+        .bitand(&mask)
+        .map_err(|_| Error::BigIntRange(TOO_BIG_MESSAGE))?;
+    if signed && !unsigned.is_zero() && unsigned.bit_length() == bits as usize {
+        unsigned
+            .sub(&mask)
+            .and_then(|value| value.sub(&BigInt::from_u64(1)))
+            .map_err(|_| Error::BigIntRange(TOO_BIG_MESSAGE))
+    } else {
+        Ok(unsigned)
+    }
+}
+
+/// `BigInt.prototype.toString(radix)`.
+pub(crate) fn to_string_radix(value: &BigInt, radix: Option<&R>) -> Result<String, Error> {
+    let radix = match radix {
+        None => 10,
+        Some(value) if value.as_scalar().is_some_and(super::Word::is_undefined) => 10,
+        Some(value) => {
+            let number = value.try_to_number()?;
+            let number = if number.is_nan() { 0.0 } else { number.trunc() };
+            if !(2.0..=36.0).contains(&number) {
+                return Err(Error::BigIntRange(
+                    "toString() radix argument must be between 2 and 36",
+                ));
+            }
+            number as u32
+        }
+    };
+    value
+        .to_string_radix(radix)
+        .map_err(|_| Error::BigIntRange("toString() radix argument must be between 2 and 36"))
 }

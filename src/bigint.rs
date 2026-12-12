@@ -160,6 +160,19 @@ impl BigInt {
         Self::default()
     }
 
+    /// Build 2^bits - 1 without allocating an extra limb at the limit.
+    pub(crate) fn low_mask(bits: usize) -> Result<Self, BigIntError> {
+        if bits > MAX_BIT_LENGTH {
+            return Err(BigIntError::TooLarge);
+        }
+        let mut digits = vec![u64::MAX; bits / DIGIT_BITS];
+        let remainder = bits % DIGIT_BITS;
+        if remainder != 0 {
+            digits.push((1_u64 << remainder) - 1);
+        }
+        Self::from_magnitude(digits, false)
+    }
+
     /// Creates a value from a signed 64-bit integer.
     pub fn from_i64(value: i64) -> Self {
         Self::from_magnitude(vec![value.unsigned_abs()], value < 0)

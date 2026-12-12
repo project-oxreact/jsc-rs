@@ -14,6 +14,7 @@ pub(super) struct Prototypes {
     string: Value,
     number: Value,
     boolean: Value,
+    bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
     pub(super) map_iterator: Value,
@@ -21,7 +22,7 @@ pub(super) struct Prototypes {
 }
 
 impl Prototypes {
-    pub(super) fn roots(self) -> [Value; 10] {
+    pub(super) fn roots(self) -> [Value; 11] {
         [
             self.object,
             self.global,
@@ -29,6 +30,7 @@ impl Prototypes {
             self.string,
             self.number,
             self.boolean,
+            self.bigint,
             self.map,
             self.set,
             self.map_iterator,
@@ -56,6 +58,7 @@ impl Realm {
             PrototypeKind::Number => roots.number,
             PrototypeKind::String => roots.string,
             PrototypeKind::Boolean => roots.boolean,
+            PrototypeKind::BigInt => roots.bigint,
         };
         self.load(id)
     }
@@ -77,6 +80,7 @@ impl Realm {
         let string = space.new_object(Some(object))?;
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
+        let bigint = space.new_object(Some(object))?;
         let getter = space.new_function(
             Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
             vec![],
@@ -148,6 +152,7 @@ impl Realm {
             string,
             number,
             boolean,
+            bigint,
             map,
             set,
             map_iterator,
@@ -182,6 +187,7 @@ impl Realm {
             R::String(_) | R::Rope(_) => Ok(roots.string),
             R::Scalar(w) if w.is_boolean() => Ok(roots.boolean),
             R::Scalar(w) if w.is_number() => Ok(roots.number),
+            R::BigInt(_) => Ok(roots.bigint),
             _ => Err(Error::Property),
         }
     }

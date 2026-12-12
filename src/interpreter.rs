@@ -55,6 +55,7 @@ pub(crate) enum PrototypeKind {
     Number,
     String,
     Boolean,
+    BigInt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub enum Error {
     BigIntType(&'static str),
     /// A BigInt arithmetic operation failed with a RangeError.
     BigIntRange(&'static str),
+    /// BigInt string conversion failed with a SyntaxError.
+    BigIntSyntax(&'static str),
     MissingReturn,
 }
 
@@ -298,6 +301,7 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
     let (name, message) = match error {
         Error::BigIntType(message) => ("TypeError", message),
         Error::BigIntRange(message) => ("RangeError", message),
+        Error::BigIntSyntax(message) => ("SyntaxError", message),
         error => return Ok(error),
     };
     Ok(Error::Thrown {

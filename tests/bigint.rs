@@ -446,3 +446,332 @@ fn bigint_float_ordering_matches_native_jsc() {
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn bigint_constructor_converts_primitives_and_objects() {
+    for (expression, expected) in [
+        ("BigInt(0)", "0"),
+        ("BigInt(1)", "1"),
+        ("BigInt(-1)", "-1"),
+        ("BigInt(-0)", "0"),
+        ("BigInt(true)", "1"),
+        ("BigInt(false)", "0"),
+        ("BigInt(2n)", "2"),
+        ("BigInt('')", "0"),
+        ("BigInt('   ')", "0"),
+        ("BigInt('0x10')", "16"),
+        ("BigInt(' -12 ')", "-12"),
+        ("BigInt([1])", "1"),
+        (
+            "BigInt(1e300)",
+            "1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160",
+        ),
+    ] {
+        assert_eq!(shown(expression), utf16(expected), "{expression}");
+    }
+    assert_eq!(text("typeof BigInt"), utf16("function"));
+    assert_eq!(
+        text("String(Object.getPrototypeOf(1n) === BigInt.prototype)"),
+        utf16("true")
+    );
+    assert_eq!(text("typeof BigInt.prototype"), utf16("object"));
+}
+
+#[test]
+fn bigint_constructor_errors_match_javascript() {
+    for (expression, expected) in [
+        ("BigInt(1.5)", "RangeError:Not an integer"),
+        ("BigInt(NaN)", "RangeError:Not an integer"),
+        ("BigInt(Infinity)", "RangeError:Not an integer"),
+        (
+            "BigInt()",
+            "TypeError:Invalid argument type in ToBigInt operation",
+        ),
+        (
+            "BigInt(null)",
+            "TypeError:Invalid argument type in ToBigInt operation",
+        ),
+        (
+            "BigInt(undefined)",
+            "TypeError:Invalid argument type in ToBigInt operation",
+        ),
+        (
+            "BigInt('x')",
+            "SyntaxError:Failed to parse String to BigInt",
+        ),
+        ("BigInt({})", "SyntaxError:Failed to parse String to BigInt"),
+        (
+            "BigInt('-')",
+            "SyntaxError:Failed to parse String to BigInt",
+        ),
+        (
+            "BigInt('  -0x1  ')",
+            "SyntaxError:Failed to parse String to BigInt",
+        ),
+        (
+            "new BigInt(1)",
+            "TypeError:function is not a constructor (evaluating 'new BigInt(1)')",
+        ),
+    ] {
+        let message = text(&format!(
+            "var e; try {{ {expression} }} catch (x) {{ e = x.name + ':' + x.message }} e"
+        ));
+        assert_eq!(message, utf16(expected), "{expression}");
+    }
+}
+
+#[test]
+fn bigint_as_int_n_and_as_uint_n_wrap_correctly() {
+    for (expression, expected) in [
+        ("(BigInt.asUintN(1048576, -1n) >> 256n) & 255n", "255"),
+        (
+            "BigInt.asIntN(1048576, (1n << 1048575n) + 5n) + (1n << 1048575n)",
+            "5",
+        ),
+        ("BigInt.asIntN(0, -1n)", "0"),
+        ("BigInt.asUintN(0, -1n)", "0"),
+        ("BigInt.asIntN(1, 1n)", "-1"),
+        ("BigInt.asIntN(1, 2n)", "0"),
+        ("BigInt.asIntN(1, 3n)", "-1"),
+        ("BigInt.asUintN(1, -1n)", "1"),
+        ("BigInt.asIntN(8, 127n)", "127"),
+        ("BigInt.asIntN(8, 128n)", "-128"),
+        ("BigInt.asIntN(8, 255n)", "-1"),
+        ("BigInt.asIntN(8, 257n)", "1"),
+        ("BigInt.asUintN(8, -1n)", "255"),
+        ("BigInt.asUintN(8, 257n)", "1"),
+        (
+            "BigInt.asIntN(64, -9223372036854775808n)",
+            "-9223372036854775808",
+        ),
+        ("BigInt.asIntN(1.5, 3n)", "-1"),
+        ("BigInt.asIntN(NaN, 1n)", "0"),
+        ("BigInt.asIntN('8', 257n)", "1"),
+        ("BigInt.asUintN(2 ** 40, 1n)", "1"),
+        ("BigInt.asIntN(2 ** 40, -1n)", "-1"),
+    ] {
+        assert_eq!(shown(expression), utf16(expected), "{expression}");
+    }
+    for (expression, expected) in [
+        (
+            "BigInt.asIntN(-1, 1n)",
+            "RangeError:number of bits cannot be negative",
+        ),
+        (
+            "BigInt.asUintN(-Infinity, 1n)",
+            "RangeError:number of bits cannot be negative",
+        ),
+        (
+            "BigInt.asIntN(Infinity, 1n)",
+            "RangeError:number of bits larger than (2 ** 53) - 1",
+        ),
+        (
+            "BigInt.asUintN(2 ** 40, -1n)",
+            "RangeError:Out of memory: BigInt generated from this operation is too big",
+        ),
+        (
+            "BigInt.asIntN(8)",
+            "TypeError:Invalid argument type in ToBigInt operation",
+        ),
+        (
+            "BigInt.asUintN(8, null)",
+            "TypeError:Invalid argument type in ToBigInt operation",
+        ),
+        (
+            "BigInt.asIntN(8n, 1n)",
+            "TypeError:Conversion from 'BigInt' to 'number' is not allowed.",
+        ),
+    ] {
+        let message = text(&format!(
+            "var e; try {{ {expression} }} catch (x) {{ e = x.name + ':' + x.message }} e"
+        ));
+        assert_eq!(message, utf16(expected), "{expression}");
+    }
+}
+
+#[test]
+fn bigint_prototype_to_string_and_value_of() {
+    for (expression, expected) in [
+        ("(255n).toString()", "255"),
+        ("(255n).toString(2)", "11111111"),
+        ("(-255n).toString(16)", "-ff"),
+        ("(35n).toString(36)", "z"),
+        ("(0n).toString(36)", "0"),
+        ("(5n).valueOf()", "5"),
+        ("typeof (1n).valueOf()", "bigint"),
+    ] {
+        assert_eq!(shown(expression), utf16(expected), "{expression}");
+    }
+    for (expression, expected) in [
+        (
+            "(1n).toString(1)",
+            "RangeError:toString() radix argument must be between 2 and 36",
+        ),
+        (
+            "(1n).toString(37)",
+            "RangeError:toString() radix argument must be between 2 and 36",
+        ),
+        (
+            "(1n).toString(NaN)",
+            "RangeError:toString() radix argument must be between 2 and 36",
+        ),
+        (
+            "(1n).toString(16n)",
+            "TypeError:Conversion from 'BigInt' to 'number' is not allowed.",
+        ),
+    ] {
+        let message = text(&format!(
+            "var e; try {{ {expression} }} catch (x) {{ e = x.name + ':' + x.message }} e"
+        ));
+        assert_eq!(message, utf16(expected), "{expression}");
+    }
+}
+
+#[test]
+fn bigint_string_conversion_bounds_huge_inputs() {
+    assert_eq!(shown("BigInt('1'.repeat(300000))").len(), 300000);
+    assert_eq!(
+        text("String(BigInt('0'.repeat(2000000)) === 0n)"),
+        utf16("true")
+    );
+    for (expression, expected) in [
+        (
+            "BigInt('1'.repeat(2000000))",
+            "RangeError:Out of memory: BigInt generated from this operation is too big",
+        ),
+        (
+            "BigInt.asIntN(8, '1'.repeat(2000000))",
+            "RangeError:Out of memory: BigInt generated from this operation is too big",
+        ),
+    ] {
+        let message = text(&format!(
+            "var e; try {{ {expression} }} catch (x) {{ e = x.name + ':' + x.message }} e"
+        ));
+        assert_eq!(message, utf16(expected), "{expression}");
+    }
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn bigint_constructor_and_methods_match_native_jsc() {
+    let source = r#"
+    function show(label, thunk) {
+        try { print(label + '=' + typeof thunk() + ':' + String(thunk())); }
+        catch (error) { print(label + '!' + error.name + ':' + error.message); }
+    }
+    show('typeofBigInt', function () { return typeof BigInt; });
+    show('protoIdentity', function () { return Object.getPrototypeOf(1n) === BigInt.prototype; });
+    show('protoType', function () { return typeof BigInt.prototype; });
+    show('ctor0', function () { return BigInt(0); });
+    show('ctor1', function () { return BigInt(1); });
+    show('ctorNeg', function () { return BigInt(-1); });
+    show('ctorTrue', function () { return BigInt(true); });
+    show('ctorFalse', function () { return BigInt(false); });
+    show('ctorBig', function () { return BigInt(2n); });
+    show('ctorString', function () { return BigInt('0x10'); });
+    show('ctorWhitespace', function () { return BigInt(' -12 '); });
+    show('ctorArray', function () { return BigInt([1]); });
+    show('ctorHugeNumber', function () { return BigInt(1e300); });
+    show('ctorFraction', function () { return BigInt(1.5); });
+    show('ctorNaN', function () { return BigInt(NaN); });
+    show('ctorInfinity', function () { return BigInt(Infinity); });
+    show('ctorMissing', function () { return BigInt(); });
+    show('ctorNull', function () { return BigInt(null); });
+    show('ctorBadString', function () { return BigInt('x'); });
+    show('ctorObject', function () { return BigInt({}); });
+    show('ctorSignOnly', function () { return BigInt('-'); });
+    show('ctorSignPrefix', function () { return BigInt('  -0x1  '); });
+    show('ctorNew', function () { return new BigInt(1); });
+    show('hugeZero', function () { return BigInt('0'.repeat(2000000)); });
+    show('hugeOneLength', function () { return String(BigInt('1'.repeat(300000))).length; });
+    show('hugeOne', function () { return BigInt('1'.repeat(2000000)); });
+
+    var values = [0n, 1n, -1n, 2n, -2n, 127n, 128n, 255n, 256n, 257n,
+        0x7fffffffn, -0x80000000n, 0x20000000000000n, -0x20000000000000n];
+    var bits = [0, 1, 2, 7, 8, 31, 32, 63, 64, 65, 128, 1000];
+    for (var i = 0; i < values.length; ++i) {
+        for (var j = 0; j < bits.length; ++j) {
+            var value = values[i], width = bits[j];
+            print('int|' + width + '|' + value + '=' + BigInt.asIntN(width, value));
+            print('uint|' + width + '|' + value + '=' + BigInt.asUintN(width, value));
+        }
+    }
+    show('intNumber', function () { return BigInt.asIntN(8, 1); });
+    show('uintNumber', function () { return BigInt.asUintN(0, 1.5); });
+    show('maxMask', function () { return (BigInt.asUintN(1048576, -1n) >> 256n) & 255n; });
+    show('intNegBits', function () { return BigInt.asIntN(-1, 0n); });
+    show('uintNegBits', function () { return BigInt.asUintN(-1, 0n); });
+    show('intInfBits', function () { return BigInt.asIntN(Infinity, 0n); });
+    show('intFractionBits', function () { return BigInt.asIntN(1.5, 3n); });
+    show('intStringBits', function () { return BigInt.asIntN('8', 257n); });
+    show('intMissingValue', function () { return BigInt.asIntN(8); });
+    show('intNullValue', function () { return BigInt.asUintN(8, null); });
+    show('radix2', function () { return (255n).toString(2); });
+    show('radix16', function () { return (-255n).toString(16); });
+    show('radix36', function () { return (35n).toString(36); });
+    show('radixDefault', function () { return (5n).toString(); });
+    show('radixOne', function () { return (1n).toString(1); });
+    show('radixNaN', function () { return (1n).toString(NaN); });
+    show('radixBigInt', function () { return (1n).toString(16n); });
+    show('valueOf', function () { return (5n).valueOf(); });
+    show('valueOfType', function () { return typeof (5n).valueOf(); });
+    "#;
+    let expected = native_jsc(source);
+    let output = Command::new("timeout")
+        .arg("60s")
+        .arg(env!("CARGO_BIN_EXE_jsc"))
+        .arg("-e")
+        .arg(source)
+        .output()
+        .expect("run Rust shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "rust: {:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn upstream_bigint_tests_match_native() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE").expect("WEBKIT_SOURCE must name the pinned checkout"),
+    );
+    let release = std::env::var_os("WEBKIT_RELEASE")
+        .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
+    let lib = std::path::PathBuf::from(release).join("lib");
+    assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
+    for name in [
+        "JSTests/stress/bigint-add-sub-fixed-size.js",
+        "JSTests/stress/bigint-bitops.js",
+    ] {
+        let path = root.join(name);
+        assert!(path.is_file(), "missing {}", path.display());
+        let run = |shell: &std::ffi::OsStr, native: bool| {
+            let mut command = Command::new("timeout");
+            command.args(["30s"]).arg(shell).arg(&path);
+            if native {
+                command.env("LD_LIBRARY_PATH", &lib);
+            }
+            let output = command.output().expect("run upstream BigInt test");
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{shell:?} {name}: {:?} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output.stdout
+        };
+        let expected = run(
+            std::env::var_os("NATIVE_JSC")
+                .expect("set NATIVE_JSC")
+                .as_ref(),
+            true,
+        );
+        let actual = run(env!("CARGO_BIN_EXE_jsc").as_ref(), false);
+        assert_eq!(actual, expected, "{name}");
+    }
+}
