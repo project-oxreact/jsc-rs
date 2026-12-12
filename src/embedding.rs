@@ -117,7 +117,9 @@ fn evaluate(source: &[u16], budget: usize) -> Result<ValueBits, Failure> {
     })?;
 
     let result = script.execute(budget).map_err(|error| match error {
-        interpreter::Error::Unsupported { .. } => Failure::Unsupported,
+        interpreter::Error::Unsupported { .. } | interpreter::Error::NonScalar => {
+            Failure::Unsupported
+        }
         _ => Failure::Execution,
     })?;
     Value::scalar(result).ok_or(Failure::Unsupported)?;

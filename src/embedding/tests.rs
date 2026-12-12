@@ -142,7 +142,7 @@ fn native_client() {
 
     let reference = run(&native.join("lib"), "JavaScriptCore");
     let actual = run(&target.join("release"), "jsc_rs");
-    assert_eq!(reference.lines().count(), 300);
+    assert_eq!(reference.lines().count(), 304);
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {
         assert_eq!(rust, native, "case {index}");

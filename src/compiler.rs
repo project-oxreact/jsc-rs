@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Adapted call emission from WebKit Source/JavaScriptCore/bytecompiler/
 // BytecodeGenerator.cpp. See compiler/WEBKIT-LICENSES for the original terms.
-//! Compile scalar scripts to the pinned JSC instruction format.
+//! Compile primitive scripts to the pinned JSC instruction format.
 //!
 //! Each expression evaluates into a constant or a fresh local. In particular,
 //! a load of a mutable binding must survive side effects in the right operand.
 //! Each top-level function declaration compiles to a separate code block.
 //! Names resolve statically at direct calls, including mutual recursion.
 //! Function objects, nested declarations, captured script variables, mutable
-//! function bindings, this and arguments are outside the scalar model.
+//! function bindings, this and arguments are outside the primitive model.
 //! Blocks target the Rust interpreter, without native VM metadata.
+//!
+//! [Script::execute_value] and [Script::execute_value_with_output] expose
+//! string completions. [Script::execute] and [Script::execute_with_output]
+//! retain the scalar interface. Concatenation supports flat strings of up
+//! to 2^24 UTF-16 code units.
 
 use crate::bytecode::{
     FIRST_CONSTANT_REGISTER, OPCODES,
     Value::{self, Register, Unsigned},
 };
 use crate::emitter::{Bytecode, EmitError, Emitter, Label};
+pub use crate::interpreter::RuntimeValue;
 use crate::interpreter::{self, Block, Callee, FIRST_ARGUMENT};
 use crate::parser::{
     self, AssignOp, BinaryOp, DeclKind, Declaration, ExprId, ExprKind, ForInit, Program, StmtId,
@@ -57,20 +63,74 @@ impl Script {
     pub fn bytecode(&self) -> &Bytecode {
         &self.main.code
     }
+    /// Scalar compatibility API. String completions return Error::NonScalar.
     pub fn execute(&self, budget: usize) -> std::result::Result<Word, interpreter::Error> {
-        self.execute_with_output(budget, |_| {})
+        self.execute_value(budget)?.try_into()
     }
 
-    /// Run with a host print callback. Each invocation receives the evaluated arguments.
-    /// The budget counts bytecode instructions across all activations. Execution
-    /// allows 256 nested calls and at most 2^20 live frame registers in total.
+    /// Scalar compatibility API. Reject a string argument before invoking the
+    /// callback. Use [Self::execute_value_with_output] to receive strings.
     pub fn execute_with_output(
         &self,
         budget: usize,
         mut print: impl FnMut(&[Word]),
     ) -> std::result::Result<Word, interpreter::Error> {
+        self.run(budget, |args| {
+            let words = args
+                .iter()
+                .map(|a| a.as_scalar().ok_or(interpreter::Error::NonScalar))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            print(&words);
+            Ok(())
+        })?
+        .try_into()
+    }
+
+    /// Run with an owned primitive completion, including UTF-16 strings.
+    pub fn execute_value(
+        &self,
+        budget: usize,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.execute_value_with_output(budget, |_| {})
+    }
+
+    /// The budget counts bytecode instructions across all activations. Execution
+    /// allows 256 nested calls and at most 2^20 live frame registers in total.
+    /// Clone callback values to retain them after the call.
+    pub fn execute_value_with_output(
+        &self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]),
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        self.run(budget, |args| {
+            print(args);
+            Ok(())
+        })
+    }
+
+    fn run(
+        &self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
         interpreter::execute_script(&self.main, &self.functions, budget, |builtin, args| {
-            builtin.apply(args, &mut print)
+            Ok(match builtin {
+                Builtin::Print => {
+                    print(args)?;
+                    Word::UNDEFINED.into()
+                }
+                Builtin::String => args
+                    .first()
+                    .map_or_else(|| RuntimeValue::text(""), RuntimeValue::to_js_string),
+                Builtin::Number => {
+                    Word::from_number_purified(args.first().map_or(0.0, RuntimeValue::to_number))
+                        .into()
+                }
+                Builtin::Boolean => {
+                    Word::from_bool(args.first().is_some_and(RuntimeValue::truthy)).into()
+                }
+                builtin => builtin.apply_math(args).into(),
+            })
         })
     }
 }
@@ -78,6 +138,9 @@ impl Script {
 #[derive(Clone, Copy)]
 enum Builtin {
     Print,
+    String,
+    Number,
+    Boolean,
     Abs,
     Round,
     Floor,
@@ -93,13 +156,9 @@ enum Builtin {
 }
 
 impl Builtin {
-    fn apply(self, args: &[Word], print: &mut impl FnMut(&[Word])) -> Word {
-        use crate::{interpreter::number, numeric};
-        let mut numbers = args.iter().copied().map(number);
-        if matches!(self, Self::Print) {
-            print(args);
-            return Word::UNDEFINED;
-        }
+    fn apply_math(self, args: &[RuntimeValue]) -> Word {
+        use crate::numeric;
+        let mut numbers = args.iter().map(RuntimeValue::to_number);
         if matches!(self, Self::Max) {
             return Word::from_number_purified(numbers.fold(f64::NEG_INFINITY, numeric::max));
         }
@@ -139,7 +198,7 @@ struct Compiler<'a> {
     shell: bool,
     globals: Option<&'a Scope>,
     out: Emitter,
-    constants: Vec<Word>,
+    constants: Vec<RuntimeValue>,
     locals: i32,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     scopes: Vec<Scope>,
@@ -200,6 +259,16 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
 }
 
 impl<'a> Compiler<'a> {
+    fn builtin(&self, name: &str) -> Option<Builtin> {
+        match name {
+            "print" if self.shell => Some(Builtin::Print),
+            "String" => Some(Builtin::String),
+            "Number" => Some(Builtin::Number),
+            "Boolean" => Some(Builtin::Boolean),
+            _ => None,
+        }
+    }
+
     fn new(globals: Option<&'a Scope>, shell: bool) -> Self {
         Self {
             globals,
@@ -314,10 +383,11 @@ impl<'a> Compiler<'a> {
                 if self.scopes[0].contains_key(&b.name)
                     || (self.globals.is_some() && b.name == "arguments")
                     || (self.globals.is_none()
-                        && matches!(
-                            b.name.as_str(),
-                            "print" | "Math" | "undefined" | "NaN" | "Infinity"
-                        ))
+                        && (self.builtin(&b.name).is_some()
+                            || matches!(
+                                b.name.as_str(),
+                                "Math" | "undefined" | "NaN" | "Infinity"
+                            )))
                 {
                     return Err(Error::Binding {
                         offset: b.span.start.offset,
@@ -357,11 +427,11 @@ impl<'a> Compiler<'a> {
         Ok(-self.locals)
     }
 
-    fn constant(&mut self, value: Word) -> Result<i32> {
+    fn constant(&mut self, value: impl Into<RuntimeValue>) -> Result<i32> {
         let id = FIRST_CONSTANT_REGISTER
             .checked_add(i32::try_from(self.constants.len()).map_err(|_| Error::Limit)?)
             .ok_or(Error::Limit)?;
-        self.constants.push(value);
+        self.constants.push(value.into());
         Ok(id)
     }
 
@@ -466,6 +536,7 @@ impl<'a> Compiler<'a> {
         let e = p.expr(id);
         let offset = e.span.start.offset;
         match &e.kind {
+            ExprKind::String(units) => self.constant(RuntimeValue::String(units.as_slice().into())),
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
@@ -505,10 +576,36 @@ impl<'a> Compiler<'a> {
                 }
             }
             ExprKind::Unary { op, argument } => {
+                // A bare unresolvable name is special to typeof. Never bypass
+                // lexical initialization checks or evaluate an operand twice.
+                if *op == UnaryOp::Typeof
+                    && let ExprKind::Identifier(name) = &p.expr(*argument).kind
+                {
+                    let known = match self.binding(name) {
+                        Some(Binding::Function(_)) => Some("function"),
+                        Some(_) => None,
+                        None if self.builtin(name).is_some() => Some("function"),
+                        None => match name.as_str() {
+                            "Math" => Some("object"),
+                            "NaN" | "Infinity" => Some("number"),
+                            "arguments" if self.globals.is_some() => {
+                                return Err(Error::Unsupported {
+                                    offset,
+                                    feature: "arguments object",
+                                });
+                            }
+                            _ => Some("undefined"),
+                        },
+                    };
+                    if let Some(kind) = known {
+                        return self.constant(RuntimeValue::text(kind));
+                    }
+                }
                 let src = self.expr(p, *argument, next)?;
                 let dst = self.local()?;
                 let args = [Register(dst), Register(src), Unsigned(0), Unsigned(0x7e)];
                 match op {
+                    UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
                     UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,
                     UnaryOp::Minus => self.emit("op_negate", &args)?,
                     UnaryOp::Not => self.emit("op_not", &args[..2])?,
@@ -613,7 +710,6 @@ impl<'a> Compiler<'a> {
                 let callee = match &p.expr(*callee).kind {
                     ExprKind::Identifier(name) => match self.binding(name) {
                         Some(Binding::Function(index)) => Callee::Function(index),
-                        None if self.shell && name == "print" => Callee::Host(Builtin::Print),
                         // Shell execution already uses separate interpreted frames.
                         // These hints cannot enable a tier or skip argument effects.
                         None if self.shell
@@ -628,6 +724,7 @@ impl<'a> Compiler<'a> {
                         {
                             return self.constant(Word::UNDEFINED);
                         }
+                        None => Callee::Host(self.builtin(name).ok_or_else(unsupported)?),
                         _ => return Err(unsupported()),
                     },
                     ExprKind::Member {

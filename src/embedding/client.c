@@ -74,6 +74,8 @@ int main(void)
         "0x10 + 0b11", "9007199254740993", "(-1 >>> 0)", "3.25 * -2", "1 < 2",
         "null == undefined", "true !== 1", "false || 7", "null ?? 12", "true ? 1 : 0",
         "function f(x) { return x * 2; } f(21)",
+        "typeof print === 'undefined'", "typeof 's' === 'string'",
+        "Number('4' + '2')", "function join(a,b){return a+b} join('a','b') === 'ab'",
         "Math.sqrt(2)", "Math.round(-0.4)", "Math.imul(65536, 65537)",
         "{let x=3; x + ++x;}", "{let s=0;for(let i=0;i<10;i++){s+=i;} s;}",
         "if(false) 12;", "let bad = ;", "1 +", "return 1", "absentName", "print(1)",

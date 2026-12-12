@@ -23,13 +23,15 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! Scalar instruction execution for the pinned JavaScriptCore bytecode format.
+//! Primitive instruction execution for the pinned JavaScriptCore bytecode format.
 //! Arithmetic follows runtime/CommonSlowPaths.cpp. No cells, profiling,
 //! exception handlers or object coercions cross this boundary. Calls suspend
 //! the current frame and resume it after the result reaches its destination.
 
 mod stack;
 pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
+mod value;
+pub use value::RuntimeValue;
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
 use crate::numeric::{to_int32, to_uint32};
@@ -40,10 +42,20 @@ pub enum Error {
     Decode(DecodeError),
     BadRegister(i32),
     InvalidValue(u64),
-    Unsupported { offset: usize, opcode: &'static str },
+    Unsupported {
+        offset: usize,
+        opcode: &'static str,
+    },
     BudgetExceeded(usize),
     StackOverflow,
-    Thrown { offset: usize, value: Word },
+    Thrown {
+        offset: usize,
+        value: RuntimeValue,
+    },
+    /// A string reached a scalar-only result or output boundary.
+    NonScalar,
+    /// A flat string concatenation exceeded the engine's storage limit.
+    StringLimit,
     MissingReturn,
 }
 
@@ -56,21 +68,21 @@ impl From<DecodeError> for Error {
 /// Registers -1, -2, ... refer to consecutive locals. Nonnegative register
 /// offsets index the caller-provided frame verbatim, including its header.
 /// Constants are read-only. Out-of-line offsets are relative to the opcode.
-pub struct Frame<'a> {
-    pub locals: &'a mut [Word],
-    pub arguments: &'a [Word],
-    pub constants: &'a [Word],
+pub struct Frame<'a, T = Word> {
+    pub locals: &'a mut [T],
+    pub arguments: &'a [T],
+    pub constants: &'a [T],
     pub jumps: &'a std::collections::BTreeMap<usize, i32>,
 }
 
 enum Exit {
-    Return(Word),
+    Return(RuntimeValue),
     Call {
         offset: usize,
         resume: usize,
         dst: i32,
         callee: i32,
-        args: Vec<Word>,
+        args: Vec<RuntimeValue>,
     },
 }
 
@@ -143,7 +155,27 @@ fn binary(op: &str, a: Word, b: Word) -> Option<Word> {
 }
 
 impl Frame<'_> {
-    fn read(&self, reg: i32) -> Result<Word, Error> {
+    /// Execute a single scalar function. Validate all branch destinations
+    /// before mutating the frame. An execution error can leave partial writes.
+    pub fn execute(&mut self, stream: &[u8], mut budget: usize) -> Result<Word, Error> {
+        bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
+        match self.resume(stream, 0, &mut budget)? {
+            Exit::Return(value) => value.try_into(),
+            Exit::Call { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_call",
+            }),
+        }
+    }
+}
+
+// Scalar-only raw frames and compiled scripts share the same dispatch loop.
+// Store conversions enforce the scalar API boundary on every raw-frame write.
+impl<T> Frame<'_, T>
+where
+    T: Clone + Into<RuntimeValue> + From<Word> + TryFrom<RuntimeValue>,
+{
+    fn read(&self, reg: i32) -> Result<RuntimeValue, Error> {
         let value = match reg {
             ..0 => self.locals.get((!reg) as usize),
             FIRST_CONSTANT_REGISTER.. => {
@@ -151,39 +183,27 @@ impl Frame<'_> {
             }
             _ => self.arguments.get(reg as usize),
         }
-        .copied()
-        .ok_or(Error::BadRegister(reg))?;
-        if value.is_well_formed()
-            && (value.is_number() || value.is_boolean() || value.is_undefined_or_null())
+        .cloned()
+        .ok_or(Error::BadRegister(reg))?
+        .into();
+        if let RuntimeValue::Scalar(word) = value
+            && !(word.is_well_formed()
+                && (word.is_number() || word.is_boolean() || word.is_undefined_or_null()))
         {
-            Ok(value)
-        } else {
-            Err(Error::InvalidValue(value.raw()))
+            return Err(Error::InvalidValue(word.raw()));
         }
+        Ok(value)
     }
 
-    fn write(&mut self, reg: i32, value: Word) -> Result<(), Error> {
+    fn write(&mut self, reg: i32, value: RuntimeValue) -> Result<(), Error> {
         if reg >= 0 {
             return Err(Error::BadRegister(reg));
         }
         *self
             .locals
             .get_mut((!reg) as usize)
-            .ok_or(Error::BadRegister(reg))? = value;
+            .ok_or(Error::BadRegister(reg))? = T::try_from(value).map_err(|_| Error::NonScalar)?;
         Ok(())
-    }
-
-    /// Execute a single scalar function. Validate all branch destinations
-    /// before mutating the frame. An execution error can leave partial writes.
-    pub fn execute(&mut self, stream: &[u8], mut budget: usize) -> Result<Word, Error> {
-        bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
-        match self.resume(stream, 0, &mut budget)? {
-            Exit::Return(value) => Ok(value),
-            Exit::Call { offset, .. } => Err(Error::Unsupported {
-                offset,
-                opcode: "op_call",
-            }),
-        }
     }
 
     // Compiler-owned streams were validated once by Emitter::finish.
@@ -241,22 +261,28 @@ impl Frame<'_> {
                     });
                 }
                 "nop" => {}
-                "enter" => self.locals.fill(Word::UNDEFINED),
+                "enter" => self.locals.fill(T::from(Word::UNDEFINED)),
                 "inc" | "dec" => {
-                    let n = number(read(0)?);
+                    let n = read(0)?.to_number();
                     self.write(
                         reg(0)?,
-                        Word::from_number_purified(if op == "inc" { n + 1.0 } else { n - 1.0 }),
+                        Word::from_number_purified(if op == "inc" { n + 1.0 } else { n - 1.0 })
+                            .into(),
                     )?;
                 }
                 _ if op.starts_with('j') => {
                     let take = match op {
                         "jmp" => true,
-                        "jtrue" => truthy(read(0)?),
-                        "jfalse" => !truthy(read(0)?),
-                        "jeq_null" | "jundefined_or_null" => read(0)?.is_undefined_or_null(),
-                        "jneq_null" | "jnundefined_or_null" => !read(0)?.is_undefined_or_null(),
-                        _ => compare(&op[1..], read(0)?, read(1)?)
+                        "jtrue" => read(0)?.truthy(),
+                        "jfalse" => !read(0)?.truthy(),
+                        "jeq_null" | "jundefined_or_null" => {
+                            read(0)?.as_scalar().is_some_and(Word::is_undefined_or_null)
+                        }
+                        "jneq_null" | "jnundefined_or_null" => {
+                            !read(0)?.as_scalar().is_some_and(Word::is_undefined_or_null)
+                        }
+                        _ => read(0)?
+                            .compare(&op[1..], &read(1)?)
                             .ok_or_else(|| unsupported.clone())?,
                     };
                     if take {
@@ -268,18 +294,30 @@ impl Frame<'_> {
                     let a = read(1)?;
                     let value = match op {
                         "mov" => a,
-                        "negate" => Word::from_number_purified(-number(a)),
-                        "not" => Word::from_bool(!truthy(a)),
-                        "bitnot" => Word::from_i32(!to_int32(number(a))),
-                        "to_number" | "to_numeric" => Word::from_number_purified(number(a)),
-                        "unsigned" => Word::from_u32(to_uint32(number(a))),
-                        "eq_null" | "is_undefined_or_null" => {
-                            Word::from_bool(a.is_undefined_or_null())
+                        "typeof" => a.type_name(),
+                        "to_string" => a.to_js_string(),
+                        "negate" => Word::from_number_purified(-a.to_number()).into(),
+                        "not" => Word::from_bool(!a.truthy()).into(),
+                        "bitnot" => Word::from_i32(!to_int32(a.to_number())).into(),
+                        "to_number" | "to_numeric" => {
+                            Word::from_number_purified(a.to_number()).into()
                         }
-                        "neq_null" => Word::from_bool(!a.is_undefined_or_null()),
-                        "is_boolean" => Word::from_bool(a.is_boolean()),
-                        "is_number" => Word::from_bool(a.is_number()),
-                        _ => binary(op, a, read(2)?).ok_or(unsupported)?,
+                        "unsigned" => Word::from_u32(to_uint32(a.to_number())).into(),
+                        "eq_null" | "is_undefined_or_null" => {
+                            Word::from_bool(a.as_scalar().is_some_and(Word::is_undefined_or_null))
+                                .into()
+                        }
+                        "neq_null" => {
+                            Word::from_bool(!a.as_scalar().is_some_and(Word::is_undefined_or_null))
+                                .into()
+                        }
+                        "is_boolean" => {
+                            Word::from_bool(a.as_scalar().is_some_and(Word::is_boolean)).into()
+                        }
+                        "is_number" => {
+                            Word::from_bool(a.as_scalar().is_some_and(Word::is_number)).into()
+                        }
+                        _ => a.binary(op, &read(2)?)?.ok_or(unsupported)?,
                     };
                     self.write(dst, value)?;
                 }

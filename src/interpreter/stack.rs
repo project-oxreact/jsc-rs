@@ -3,7 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
-use super::{Error, Exit, Frame, Word};
+use super::{Error, Exit, Frame, RuntimeValue, Word};
 use crate::emitter::Bytecode;
 use std::collections::HashMap;
 
@@ -30,7 +30,7 @@ pub(crate) struct Handler {
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
     pub code: Bytecode,
-    pub constants: Vec<Word>,
+    pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
     pub handlers: Vec<Handler>,
@@ -39,7 +39,7 @@ pub(crate) struct Block<B> {
 
 struct Activation<'a, B> {
     block: &'a Block<B>,
-    registers: Vec<Word>,
+    registers: Vec<RuntimeValue>,
     pc: usize,
     call_site: usize,
     // When suspended, this is the destination in this frame for op_ret.
@@ -47,19 +47,19 @@ struct Activation<'a, B> {
 }
 
 impl<'a, B> Activation<'a, B> {
-    fn new(block: &'a Block<B>, args: &[Word], available: usize) -> Result<Self, Error> {
+    fn new(block: &'a Block<B>, args: &[RuntimeValue], available: usize) -> Result<Self, Error> {
         let size = block
             .locals
             .checked_add(FIRST_ARGUMENT)
             .and_then(|n| n.checked_add(block.parameters))
             .filter(|&n| n <= available)
             .ok_or(Error::StackOverflow)?;
-        let mut registers = vec![Word::UNDEFINED; size];
+        let mut registers = vec![RuntimeValue::Scalar(Word::UNDEFINED); size];
         let formals = &mut registers[block.locals + FIRST_ARGUMENT..];
         // All actuals were evaluated. Without an arguments object, surplus
         // arguments are unobservable here. Missing parameters stay undefined.
         let count = args.len().min(formals.len());
-        formals[..count].copy_from_slice(&args[..count]);
+        formals[..count].clone_from_slice(&args[..count]);
         Ok(Self {
             block,
             registers,
@@ -69,7 +69,7 @@ impl<'a, B> Activation<'a, B> {
         })
     }
 
-    fn frame(&mut self) -> Frame<'_> {
+    fn frame(&mut self) -> Frame<'_, RuntimeValue> {
         let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
         Frame {
             locals,
@@ -86,8 +86,8 @@ pub(crate) fn execute_script<B: Copy>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
-    mut host: impl FnMut(B, &[Word]) -> Word,
-) -> Result<Word, Error> {
+    mut host: impl FnMut(B, &[RuntimeValue]) -> Result<RuntimeValue, Error>,
+) -> Result<RuntimeValue, Error> {
     let entry = Activation::new(main, &[], MAX_STACK_WORDS)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = vec![entry];
@@ -150,7 +150,7 @@ pub(crate) fn execute_script<B: Copy>(
                 }
                 active.pc = resume;
                 match target {
-                    Callee::Host(builtin) => active.frame().write(dst, host(builtin, &args))?,
+                    Callee::Host(builtin) => active.frame().write(dst, host(builtin, &args)?)?,
                     Callee::Function(index) => {
                         active.dst = dst;
                         active.call_site = offset;
