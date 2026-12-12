@@ -30,6 +30,7 @@ mod date;
 mod direct;
 mod enumeration;
 mod json_builtins;
+mod math_builtins;
 mod object_builtins;
 mod properties;
 mod regex_literal;
@@ -486,6 +487,39 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn math_constant(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        property: &crate::parser::Property,
+    ) -> Result<Option<i32>> {
+        let ExprKind::Identifier(name) = &p.expr(object).kind else {
+            return Ok(None);
+        };
+        if name != "Math" || self.binding(name).is_some() {
+            return Ok(None);
+        }
+        let literal;
+        let key = match property {
+            crate::parser::Property::Named(name) => name.as_str(),
+            crate::parser::Property::Computed(id) => {
+                let ExprKind::String(units) = &p.expr(*id).kind else {
+                    return Ok(None);
+                };
+                literal = match String::from_utf16(units) {
+                    Ok(value) => value,
+                    Err(_) => return Ok(None),
+                };
+                &literal
+            }
+            crate::parser::Property::Private(_) => return Ok(None),
+        };
+        let Some(value) = math_builtins::constant(key) else {
+            return Ok(None);
+        };
+        self.constant(Word::from_number_purified(value)).map(Some)
+    }
+
     fn expr(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
         if depth > 96 {
             return Err(Error::Limit);
@@ -515,6 +549,9 @@ impl<'a> Compiler<'a> {
                         (offset, e.span.end.offset),
                         false,
                     );
+                }
+                if let Some(value) = self.math_constant(p, *object, property)? {
+                    return Ok(value);
                 }
                 let pair = self.member(p, *object, property, next)?;
                 self.get_member(pair)

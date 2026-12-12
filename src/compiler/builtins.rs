@@ -15,7 +15,9 @@
 use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
     date::{self, Date},
-    json_builtins, object_builtins,
+    json_builtins,
+    math_builtins::{self, MathMethod},
+    object_builtins,
     parser::Property,
     uri::{self, UriBuiltin},
 };
@@ -54,7 +56,7 @@ pub(super) enum Host {
     NumberIsFinite,
     NumberIsInteger,
     NumberIsSafeInteger,
-    Math(Math),
+    Math(MathMethod),
     Object(ObjectMethod),
     Reflect(ReflectMethod),
     Array,
@@ -89,50 +91,6 @@ impl Host {
 pub(super) enum RegExpMethod {
     Test,
     Exec,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Math {
-    Abs,
-    Round,
-    Floor,
-    Ceil,
-    Trunc,
-    Sqrt,
-    Sign,
-    Max,
-    Min,
-    Imul,
-    Pow,
-    Clz32,
-}
-
-impl Math {
-    fn apply_math(self, args: &[RuntimeValue]) -> Word {
-        let mut numbers = args.iter().map(RuntimeValue::to_number);
-        if matches!(self, Self::Max) {
-            return Word::from_number_purified(numbers.fold(f64::NEG_INFINITY, numeric::max));
-        }
-        if matches!(self, Self::Min) {
-            return Word::from_number_purified(numbers.fold(f64::INFINITY, numeric::min));
-        }
-        let x = numbers.next().unwrap_or(f64::NAN);
-        Word::from_number_purified(match self {
-            Self::Abs => x.abs(),
-            Self::Round => numeric::round(x),
-            Self::Floor => x.floor(),
-            Self::Ceil => x.ceil(),
-            Self::Trunc => x.trunc(),
-            Self::Sqrt => x.sqrt(),
-            Self::Sign => numeric::sign(x),
-            Self::Pow => numeric::pow(x, numbers.next().unwrap_or(f64::NAN)),
-            Self::Imul => numeric::to_int32(x)
-                .wrapping_mul(numeric::to_int32(numbers.next().unwrap_or(f64::NAN)))
-                as f64,
-            Self::Clz32 => numeric::to_uint32(x).leading_zeros() as f64,
-            Self::Max | Self::Min => unreachable!(),
-        })
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -291,21 +249,7 @@ impl Compiler<'_> {
                     return ReflectMethod::from_name(key).map(Host::Reflect);
                 }
                 "Math" => {
-                    return Some(Host::Math(match key {
-                        "abs" => Math::Abs,
-                        "round" => Math::Round,
-                        "floor" => Math::Floor,
-                        "ceil" => Math::Ceil,
-                        "trunc" => Math::Trunc,
-                        "sqrt" => Math::Sqrt,
-                        "sign" => Math::Sign,
-                        "max" => Math::Max,
-                        "min" => Math::Min,
-                        "pow" => Math::Pow,
-                        "imul" => Math::Imul,
-                        "clz32" => Math::Clz32,
-                        _ => return None,
-                    }));
+                    return math_builtins::method(key).map(Host::Math);
                 }
                 _ => {}
             }
@@ -644,7 +588,7 @@ impl Builtin {
             }
             Host::Boolean => Word::from_bool(first.truthy()),
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
-            Host::Math(math) => math.apply_math(args),
+            Host::Math(math) => math_builtins::apply(math, args),
             Host::Array | Host::ArrayOf => {
                 return runtime.construct_array(
                     args,
