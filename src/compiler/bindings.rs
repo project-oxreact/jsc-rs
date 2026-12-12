@@ -30,6 +30,7 @@ pub(super) struct Entry {
     pub(super) binding: Binding,
     ready: Option<Slot>,
     captured: bool,
+    private_function: bool,
     // Deferred constant for a local store compiled before its initializer.
     skip_rhs: Option<i32>,
 }
@@ -53,6 +54,7 @@ impl Entry {
             },
             ready: None,
             captured: false,
+            private_function: false,
             skip_rhs: None,
         }
     }
@@ -69,7 +71,15 @@ impl Entry {
             },
             ready: None,
             captured: false,
+            private_function: false,
             skip_rhs: None,
+        }
+    }
+
+    pub(super) fn private_function(index: usize) -> Self {
+        Self {
+            private_function: true,
+            ..Self::function(index)
         }
     }
 
@@ -78,6 +88,7 @@ impl Entry {
             binding: Binding::Function(index),
             ready: None,
             captured: false,
+            private_function: false,
             skip_rhs: None,
         }
     }
@@ -100,7 +111,9 @@ impl Compiler<'_> {
             return Ok(());
         }
         for b in &decl.bindings {
-            let mut entry = if decl.kind == DeclKind::Const
+            // A literal inside a loop needs a distinct identity on each trip.
+            let mut entry = if self.loops.is_empty()
+                && decl.kind == DeclKind::Const
                 && b.init.is_some_and(|id| {
                     matches!(
                         p.expr(id).kind,
@@ -239,6 +252,11 @@ impl Compiler<'_> {
         self.scope_index(name)
             .map(|index| self.scopes[index][name].binding)
             .or_else(|| self.implicit(name))
+    }
+
+    pub(super) fn is_private_function(&self, name: &str) -> bool {
+        self.scope_index(name)
+            .is_some_and(|scope| self.scopes[scope][name].private_function)
     }
 
     fn reference(&mut self, name: &str) -> Option<(usize, Entry)> {

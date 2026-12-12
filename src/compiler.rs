@@ -460,6 +460,9 @@ impl<'a> Compiler<'a> {
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         match self.resolve(name)? {
             Some(Binding::Local { slot, .. }) => return self.load(slot),
+            Some(Binding::Function(index)) if !self.is_private_function(name) => {
+                return self.function_value(index, true);
+            }
             Some(Binding::Function(_)) => {
                 return Err(Error::Unsupported {
                     offset,
@@ -720,7 +723,7 @@ impl<'a> Compiler<'a> {
             }),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
-                self.function_value(index)
+                self.function_value(index, false)
             }
             _ => Err(Error::Unsupported {
                 offset,

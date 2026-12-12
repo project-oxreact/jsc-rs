@@ -133,21 +133,15 @@ fn register_limit_counts_only_live_activations() {
 }
 
 #[test]
-fn reject_escaping_functions_and_shadowed_callees() {
+fn reject_unsupported_calls_and_redeclarations() {
     for text in [
-        "function f(x){function g(){return x} return g}",
-        "let saved; function f(){function g(){} saved=g} f()",
-        "function f(){function g(){} return {g}}",
-        "function f(){function g(){} return [g]}",
         "function f(){function g(){} return g.call(null)}",
         "function f(){function g(){} return g()} g()",
         "function f(){return this}",
-        "function f(){} f",
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
         "function f(Math){return Math.sqrt(1)}",
-        "function f(){return f()} function g(){return f(f)}",
         "function f(){return 1} f.call(null)",
     ] {
         assert!(
@@ -409,13 +403,9 @@ fn retain_function_expressions_and_respect_lexical_shadowing() {
 #[test]
 fn reject_unsupported_function_values() {
     for source in [
-        "function f(x){const g=()=>x;return g} f(1)",
-        "const outer=x=>{const f=()=>typeof x;return f};outer(1)",
         "let Math=0; (()=>Math.abs(-1))()",
         "const f=()=>1; f=2",
         "(function f(){'use strict';f=42})()",
-        "const f=x=>x; const g=f; g(1)",
-        "const f=x=>x; print(f)",
         "const f=function inner(){};inner()",
     ] {
         assert!(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use jsc_rs::compiler::{self, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::{ffi::OsStr, path::PathBuf, process::Command};
 
@@ -223,18 +223,13 @@ fn arguments_on_the_vm() {
 
 #[test]
 fn rejects_unavailable_aliases() {
-    for source in [
-        "function f(x){function g(){return x} arguments[0]=g}",
-        "function f(x){return f.arguments}",
-    ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { .. })
-            ),
-            "{source}"
-        );
-    }
+    assert!(matches!(
+        script("function f(x){return f.arguments} f()").execute_value(100),
+        Err(Error::Unsupported {
+            opcode: "function property",
+            ..
+        })
+    ));
     for action in ["a[k]", "a[k]=3", "delete a[k]"] {
         let source = format!("function f(){{return arguments}} let a=f(), k='callee';{action}");
         assert!(

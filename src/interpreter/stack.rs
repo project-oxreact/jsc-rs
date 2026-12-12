@@ -48,6 +48,7 @@ struct Activation<'a, B> {
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<usize>,
     captured: bool,
+    declarations: Vec<(usize, RuntimeValue)>,
     registers: Vec<RuntimeValue>,
     arguments: CallArguments,
     pc: usize,
@@ -78,6 +79,7 @@ impl<'a, B> Activation<'a, B> {
             block,
             parent,
             captured: false,
+            declarations: Vec::new(),
             registers,
             arguments: CallArguments::new(args.len(), block.parameters),
             pc: 0,
@@ -140,8 +142,7 @@ impl<'a, B> Stack<'a, B> {
         Some(self.frame(id))
     }
 
-    fn capture(&mut self) -> usize {
-        let id = *self.live.last().unwrap();
+    fn capture(&mut self, id: usize) {
         let mut next = Some(id);
         while let Some(owner) = next {
             let frame = self.frame(owner);
@@ -151,7 +152,6 @@ impl<'a, B> Stack<'a, B> {
             frame.captured = true;
             next = frame.parent;
         }
-        id
     }
 
     fn ancestor(&self, hops: u32) -> Option<usize> {
@@ -193,22 +193,48 @@ pub(crate) fn execute_script<B: Copy>(
         }
         match result? {
             Exit::NewCallback {
+                declaration,
                 offset,
                 resume,
                 dst,
                 index,
             } => {
-                if functions
-                    .get(index)
-                    .is_none_or(|child| child.level != block.level + 1)
-                {
-                    return Err(Error::Unsupported {
-                        offset,
-                        opcode: "op_new_func_exp",
-                    });
-                }
                 active.pc = resume;
-                let callback = realm.callback(index, stack.capture())?;
+                let parent = functions
+                    .get(index)
+                    .and_then(|child| child.level.checked_sub(1))
+                    .and_then(|level| block.level.checked_sub(level))
+                    .filter(|&hops| declaration || hops == 0)
+                    .and_then(|hops| stack.ancestor(hops))
+                    .ok_or(Error::Unsupported {
+                        offset,
+                        opcode: if declaration {
+                            "op_new_func"
+                        } else {
+                            "op_new_func_exp"
+                        },
+                    })?;
+                // Keep a single identity across references in sibling and
+                // recursive calls, without allocating on direct calls.
+                let callback = if declaration
+                    && let Some((_, value)) = stack
+                        .frame(parent)
+                        .declarations
+                        .iter()
+                        .find(|(key, _)| *key == index)
+                {
+                    value.clone()
+                } else {
+                    let value = realm.callback(index, parent)?;
+                    stack.capture(parent);
+                    if declaration {
+                        stack
+                            .frame(parent)
+                            .declarations
+                            .push((index, value.clone()));
+                    }
+                    value
+                };
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {

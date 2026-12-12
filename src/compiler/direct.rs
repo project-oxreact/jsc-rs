@@ -65,7 +65,7 @@ impl Compiler<'_> {
         // var scopes. It is invisible even to its own call's arguments.
         if let Some(name) = &function.name {
             self.scopes
-                .push(Scope::from([(name.clone(), Entry::function(slot))]));
+                .push(Scope::from([(name.clone(), Entry::private_function(slot))]));
         }
         self.compile_function(p, id, slot, depth)?;
         if function.name.is_some() {
@@ -173,11 +173,16 @@ impl Compiler<'_> {
         self.emit_call(callee, &inputs, call, construct)
     }
 
-    pub(super) fn function_value(&mut self, index: usize) -> Result<i32> {
+    pub(super) fn function_value(&mut self, index: usize, declaration: bool) -> Result<i32> {
         let dst = self.local()?;
-        // The current activation supplies the lexical environment.
+        // Declarations materialize once in the lexical parent's frame.
+        // Each evaluation of a literal instead produces a fresh object.
         self.emit(
-            "op_new_func_exp",
+            if declaration {
+                "op_new_func"
+            } else {
+                "op_new_func_exp"
+            },
             &[
                 Register(dst),
                 Register(self.completion),

@@ -161,15 +161,10 @@ fn captures_survive_wide_slots_unwinding_and_reentrant_execution() {
 }
 
 #[test]
-fn shell_hints_cannot_make_a_nested_function_escape() {
+fn shell_hints_require_a_single_unshadowed_target() {
     for source in [
-        "function outer(){function g(){return 42}return g}outer()",
-        "function outer(){function g(){}return print(g)}outer()",
-        "function outer(){function g(){}let a={};a.x=g}outer()",
-        "function outer(){function g(){}throw g}outer()",
         "function outer(){function g(){}function g(){}return g()}outer()",
         "function outer(){function g(){}noInline(g);g=1}outer()",
-        "function outer(){function g(){}let noInline=0; noInline(g)}outer()",
         "function outer(){function g(){}noInline(g,1)}outer()",
     ] {
         assert!(

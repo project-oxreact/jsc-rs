@@ -49,6 +49,31 @@ print(advance(), advance(), check(() => { let y=0; y(); }));
 function localShadow() { print(1); var print; }
 print(check(()=>localShadow()), check(()=>{inc(); let inc=1;}));
 function identity(fn){return fn;}
+print(invoke(hoisted, 7), hoisted === hoisted, hoisted === invoke);
+function hoisted(x) { return x * 6; }
+function namedFactory(x) {
+    function get(){return ++x}
+    function sibling(){return get;}
+    return [get,sibling()];
+}
+let a = namedFactory(9), b = namedFactory(9);
+print(a[0] === a[1], a[0] === b[0], invoke(a[0]), invoke(a[1]), invoke(b[0]));
+const addFive = x => x+5;
+const copy = addFive;
+print(copy(7), addFive === copy);
+function installed(x) {
+    function read() {return arguments.length;}
+    arguments[0]=read;
+    return x;
+}
+print(invoke(installed(1), 4));
+function recurseDown(x) {return x ? recurseDown(x-1) : recurseDown;}
+print(recurseDown(3) === recurseDown);
+try {throw hoisted;} catch (f) {print(f(2));}
+let list=[];
+for(let k=0;k<2;k++){const fresh=()=>1;list.push(fresh);}
+print(list[0]===list[1]);
+
 function factory(x) {
     function pair(y) {
         return [identity(() => ++x + y), identity(() => --x + y)];
@@ -92,6 +117,13 @@ fn inline_callbacks_follow_the_defining_activation() {
             "6 7 12 101",
             "10 11 TypeError",
             "TypeError ReferenceError",
+            "42 true false",
+            "true false 10 11 10",
+            "12 true",
+            "1",
+            "true",
+            "12",
+            "false",
             "12 31 13 12",
             "42"
         ]

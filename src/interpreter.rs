@@ -107,6 +107,7 @@ pub struct Frame<'a, T = Word> {
 
 enum Exit {
     NewCallback {
+        declaration: bool,
         offset: usize,
         resume: usize,
         dst: i32,
@@ -312,8 +313,9 @@ where
                         value: read(0)?,
                     });
                 }
-                "new_func_exp" => {
+                "new_func_exp" | "new_func" => {
                     return Ok(Exit::NewCallback {
+                        declaration: op == "new_func",
                         offset: inst.offset(),
                         resume: pc,
                         dst: reg(0)?,
