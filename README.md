@@ -70,12 +70,12 @@ templates, plain objects and dense or sparse arrays. It supports branches,
 loops, recursion, destructuring in declarations and parameters, default
 and rest parameters, mapped and strict `arguments`, `throw` and `try`/`catch`.
 
-Functions can be passed to array methods such as `map`, `filter` and `reduce`,
-or returned as closures. Captured frames count against the register limit
-until the interpreter reclaims them. Loop iterations can still share
-captured variables that should be distinct. Arrow functions inherit
-`this` from their enclosing scope. Primitive receivers in non-strict
-functions still need boxing support.
+Functions can be declared inside blocks, passed to array methods such as
+`map`, `flatMap`, `filter` and `reduce`, or returned as closures. A closure
+can retain the `let` binding of a particular loop iteration. Captured frames
+and saved bindings count against the register limit. Arrow functions inherit
+`this` from their enclosing scope. Primitive receivers in non-strict functions
+still need boxing support.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
