@@ -57,6 +57,7 @@ fn compare_shells() {
     }
     script.push_str("for(let i=0;i<100;i++){if(i%3===0)continue;if(i>80)break;print(i*2)}");
     script.push_str("function raise(n){if(n) return raise(n-1); throw -0;} try {raise(15)}catch(e){print(1/e)} try {try{throw true}catch(x){var x=7;throw x}}catch(y){print(y)} print(x);");
+    script.push_str("let c=0; a=0; b=null; print(a ??= ++c, a &&= ++c, b ??= ++c, b ||= ++c, a ||= ++c, c); print((a &&= 5)+(a=9));");
     let reference = || {
         Command::new(std::env::var_os("NATIVE_JSC").unwrap())
             .args(["-e", &script])

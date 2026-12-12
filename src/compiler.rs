@@ -582,12 +582,21 @@ impl<'a> Compiler<'a> {
                         AssignOp::Shl => BinaryOp::Shl,
                         AssignOp::Shr => BinaryOp::Shr,
                         AssignOp::UShr => BinaryOp::UShr,
-                        _ => {
-                            return Err(Error::Unsupported {
-                                offset,
-                                feature: "compound assignment",
-                            });
+                        AssignOp::And | AssignOp::Or | AssignOp::Nullish => {
+                            let skip = match op {
+                                AssignOp::And => "op_jfalse",
+                                AssignOp::Or => "op_jtrue",
+                                _ => "op_jnundefined_or_null",
+                            };
+                            let done = self.out.new_label();
+                            self.out.branch(opcode(skip), &[Register(dst)], done)?;
+                            let right = self.expr(p, *value, next)?;
+                            self.mov(dst, right)?;
+                            self.out.bind(done)?;
+                            // Later operands can mutate the same binding.
+                            return self.snapshot(dst);
                         }
+                        AssignOp::Assign => unreachable!(),
                     };
                     let left = self.snapshot(dst)?;
                     let right = self.expr(p, *value, next)?;
