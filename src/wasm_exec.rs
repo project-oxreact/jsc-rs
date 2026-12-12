@@ -1019,6 +1019,23 @@ impl Instance {
             .and_then(|&index| self.exports.get(index))
     }
 
+    /// The index in the function index space of the exported function `name`.
+    pub fn function_index(&self, name: &str) -> Option<u32> {
+        let entry = self.entry(name)?;
+        (entry.kind == ExternalKind::Func).then_some(entry.index)
+    }
+
+    /// Sets the fuel each later call starts with, replacing
+    /// [`Limits::fuel`].
+    pub fn set_fuel(&mut self, fuel: u64) {
+        self.fuel = fuel;
+    }
+
+    /// The fuel left when the last instantiation or call ended.
+    pub fn fuel_left(&self) -> u64 {
+        self.state.fuel
+    }
+
     /// The names and kinds of the exports, in the module's order.
     pub fn exports(&self) -> impl Iterator<Item = (&str, ExternalKind)> {
         self.exports

@@ -47,6 +47,7 @@ pub(super) struct Builtin {
 
 #[derive(Clone, Copy)]
 pub(super) enum Host {
+    WebAssembly(super::wasm_builtins::WasmHost),
     Print,
     String,
     StringFromCharCode,
@@ -336,6 +337,7 @@ impl Compiler<'_> {
                 "Reflect" => {
                     return ReflectMethod::from_name(key).map(Host::Reflect);
                 }
+                "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
                 "Math" => {
                     return math_builtins::method(key).map(Host::Math);
@@ -1071,6 +1073,9 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
                 return runtime.collection_method(method, args, site);
+            }
+            Host::WebAssembly(host) => {
+                return super::wasm_builtins::call(host, args, self.construct, &runtime, site);
             }
             Host::Symbol(method) => {
                 if self.construct {

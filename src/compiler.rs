@@ -62,6 +62,7 @@ mod regex_literal;
 mod spread;
 mod switch;
 mod uri;
+mod wasm_builtins;
 use bindings::{Binding, Entry, Scope};
 use builtins::{Builtin, Host};
 
@@ -747,7 +748,7 @@ impl<'a> Compiler<'a> {
                         Some(_) => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
-                            "Math" | "globalThis" => Some("object"),
+                            "Math" | "globalThis" | "WebAssembly" => Some("object"),
                             "Date" => Some("function"),
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
@@ -838,6 +839,20 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Assignment { op, target, value } => {
                 self.assignment(p, *op, *target, *value, next)
+            }
+            ExprKind::Construct { callee, arguments }
+                if matches!(&p.expr(*callee).kind,
+                    ExprKind::Member { object, property }
+                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_)))) =>
+            {
+                self.call(
+                    p,
+                    *callee,
+                    arguments,
+                    (offset, e.span.end.offset),
+                    next,
+                    true,
+                )
             }
             // Preserve construction mode for RegExp identity and specialize only
             // direct construction of unshadowed globals.

@@ -29,6 +29,7 @@ impl ObjectRef {
     pub(crate) fn is_callback(&self) -> bool {
         self.0.realm.callbacks.borrow().contains_key(&self.0.id)
             || self.collection_function().is_some()
+            || self.is_wasm_function()
     }
 
     pub(in crate::interpreter) fn collection_function(

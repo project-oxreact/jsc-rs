@@ -415,7 +415,10 @@ impl Compiler<'_> {
                 construct,
             }),
             Callee::Function(index) => Callee::Function(index),
-            Callee::Register(reg) => Callee::Register(reg),
+            Callee::Register(reg) => {
+                self.in_spans.insert(site.offset(), call);
+                Callee::Register(reg)
+            }
         };
         self.calls.insert(site.offset(), (target, callee));
         Ok(dst)

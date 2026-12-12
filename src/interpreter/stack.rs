@@ -4,7 +4,7 @@
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
 use super::object::{CallArguments, ClosureTrace, Realm};
-use super::{Error, Exit, Frame, Runtime, RuntimeValue, Word};
+use super::{Error, Exit, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 
@@ -446,9 +446,40 @@ pub(crate) fn execute_script<B: Copy>(
                     return Err(unsupported);
                 }
                 active.pc = resume;
-                match target {
-                    Callee::Host(builtin) => {
-                        match host(builtin, &args, Runtime::new(&realm)) {
+                // An exported function of a WebAssembly instance is a value that
+                // runs here, like a builtin, and not a script function.
+                let wasm = match target {
+                    Callee::Register(reg) => {
+                        let value = active.frame().0.read(reg)?;
+                        value
+                            .object()
+                            .ok()
+                            .filter(|object| object.is_wasm_function())
+                            .cloned()
+                    }
+                    _ => None,
+                };
+                let hosted = match (&wasm, target) {
+                    (Some(function), _) => {
+                        let text = block
+                            .in_spans
+                            .get(&offset)
+                            .and_then(|&(start, end)| source.get(start..end))
+                            .unwrap_or_default();
+                        Some(Runtime::new(&realm).call_wasm_function(
+                            function,
+                            &args,
+                            Site { offset, text },
+                        ))
+                    }
+                    (None, Callee::Host(builtin)) => {
+                        Some(host(builtin, &args, Runtime::new(&realm)))
+                    }
+                    _ => None,
+                };
+                match (hosted, target) {
+                    (Some(result), _) => {
+                        match result {
                             Ok(value) => active.frame().0.write(dst, value)?,
                             // A builtin's exception is thrown from its call
                             // instruction and may be caught by a handler.
@@ -515,7 +546,7 @@ pub(crate) fn execute_script<B: Copy>(
                             Err(error) => return Err(error),
                         }
                     }
-                    Callee::Function(_) | Callee::Register(_) => {
+                    (None, Callee::Function(_) | Callee::Register(_)) => {
                         active.dst = dst;
                         active.call_site = offset;
                         let (index, parent) = match target {
@@ -603,6 +634,7 @@ pub(crate) fn execute_script<B: Copy>(
                         available -= child.registers.len();
                         stack.push(child);
                     }
+                    (None, Callee::Host(_)) => return Err(unsupported),
                 }
             }
         }

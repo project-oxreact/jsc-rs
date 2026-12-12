@@ -1,0 +1,259 @@
+validate math => true
+validate memory => true
+validate empty => true
+validate truncated => false
+validate bad magic => false
+validate bad version => false
+validate zero length => false
+validate arraybuffer => true
+validate empty arraybuffer => false
+validate no args !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate()')
+validate undefined !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(undefined)')
+validate null !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(null)')
+validate number !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate(5)')
+validate string !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate('abc')')
+validate array !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate([0, 97, 115, 109, 1, 0, 0, 0])')
+validate object !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate({})')
+validate options undefined => true
+validate options object => true
+validate options null !! TypeError: second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, null)')
+validate options number !! TypeError: second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, 1)')
+validate options string !! TypeError: second argument to WebAssembly.validate must be undefined or an Object (evaluating 'WebAssembly.validate(EMPTY, 'x')')
+validate new !! TypeError: function is not a constructor (evaluating 'new WebAssembly.validate(EMPTY)')
+validate int16 view => true
+validate int32 view => true
+validate float64 view => true
+validate dataview => true
+validate offset view => true
+validate offset view shifted => false
+validate trailing => false
+validate section junk => false
+module math => [object WebAssembly.Module]
+module typeof => object
+module no new !! TypeError: calling WebAssembly.Module constructor without new is invalid
+module no args !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module()')
+module undefined !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(undefined)')
+module number !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module(1)')
+module string !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module('x')')
+module array !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'new WebAssembly.Module([1, 2])')
+module options number !! TypeError: second argument to WebAssembly.Module must be undefined or an Object (evaluating 'new WebAssembly.Module(EMPTY, 1)')
+module options object => [object WebAssembly.Module]
+module arraybuffer => [object WebAssembly.Module]
+module dataview => [object WebAssembly.Module]
+module float32 view => [object WebAssembly.Module]
+module short !! CompileError: WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes (evaluating 'new WebAssembly.Module(new Uint8Array(3))')
+module empty buffer !! CompileError: WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes (evaluating 'new WebAssembly.Module(new ArrayBuffer(0))')
+module bad magic !! CompileError: WebAssembly.Module doesn't parse at byte 0: module doesn't start with '\0asm' (evaluating 'new WebAssembly.Module(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))')
+module bad version !! CompileError: WebAssembly.Module doesn't parse at byte 0: unexpected version number 2 expected 1 (evaluating 'new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 2, 0, 0, 0]))')
+module bad section !! CompileError: WebAssembly.Module doesn't parse at byte 8: invalid section (evaluating 'new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 99, 0]))')
+module truncated section !! CompileError: WebAssembly.Module doesn't parse at byte 10: Type section of size 5 would overflow Module's size (evaluating 'new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 0]))')
+module identity => true
+module distinct => false
+module copy => [object WebAssembly.Instance]
+module props => 1 undefined
+module string concat => m=[object WebAssembly.Module]
+instance math => [object WebAssembly.Instance]
+instance no new !! TypeError: calling WebAssembly.Instance constructor without new is invalid
+instance no args !! TypeError: first argument to WebAssembly.Instance must be a WebAssembly.Module (evaluating 'new WebAssembly.Instance()')
+instance bytes !! TypeError: first argument to WebAssembly.Instance must be a WebAssembly.Module (evaluating 'new WebAssembly.Instance(EMPTY)')
+instance number !! TypeError: first argument to WebAssembly.Instance must be a WebAssembly.Module (evaluating 'new WebAssembly.Instance(1)')
+instance object !! TypeError: first argument to WebAssembly.Instance must be a WebAssembly.Module (evaluating 'new WebAssembly.Instance({})')
+instance imports number !! TypeError: second argument to WebAssembly.Instance must be undefined or an Object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(EMPTY), 1)')
+instance imports string !! TypeError: second argument to WebAssembly.Instance must be undefined or an Object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(EMPTY), 'x')')
+instance imports null !! TypeError: second argument to WebAssembly.Instance must be undefined or an Object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(EMPTY), null)')
+instance imports undefined => [object WebAssembly.Instance]
+instance imports object => [object WebAssembly.Instance]
+instance props => 1 undefined
+instance distinct => false
+exports typeof => object
+exports frozen => true
+exports extensible => false
+exports proto => true
+exports keys => add,f64,trap,div,f32,nothing,five,count,rec,pair,trunc,alias
+exports empty keys => []
+exports identity => true
+exports missing => undefined
+exports in => true
+exports in missing => false
+exports assign => function
+exports add prop => undefined
+exports delete => function
+exports strict assign !! TypeError: Attempted to assign to readonly property.
+exports strict add !! TypeError: Attempting to define property on object that is not extensible.
+exports strict delete !! TypeError: Unable to delete property.
+instance exports assign => object
+add => 5
+add var => 42
+add alias => 2
+add identity => true
+alias identity => true
+add other instance => false
+add string key => 9
+add typeof => function
+add name => 0 0 1 2
+add length => 2 1 0 5
+add string => function 0() {
+    [native code]
+}
+add concat => function 1() {
+    [native code]
+}
+add props => 7 7
+add keys => 1
+add negative => -2
+add wrap => -2147483648
+add wrap big => 5
+add fraction => 3
+add negative fraction => -1
+add nan => 1
+add infinity => 1
+add -infinity => 1
+add string args => 7
+add hex string => 17
+add bad string => 1
+add empty string => 1
+add bool => 2
+add null => 5
+add undefined => 5
+add none => 0
+add one => 7
+add extra => 3
+add array arg => 8
+add array2 arg => 1
+add empty array => 1
+add object arg => 1
+add date arg => 6
+add typed array arg => 1
+add large => 1661992960
+add -0 => 0
+add in expression => 21
+add nested => 10
+add loop => 4950
+add after trap => 2
+f64 => 1.5
+f64 nan => NaN
+f64 -0 => -Infinity
+f64 inf => -Infinity
+f64 max => 1.7976931348623157e+308
+f64 min => 5e-324
+f64 string => 16
+f64 none => NaN
+f64 array => 7
+f64 object => NaN
+f64 true => 1
+f64 null => 0
+f32 => 1.5
+f32 round => 0.10000000149011612
+f32 big => Infinity
+f32 small => 0
+f32 nan => NaN
+f32 -0 => -Infinity
+f32 max => Infinity
+f32 string => 2.5
+nothing => undefined
+nothing args => undefined
+nothing typeof => undefined
+five => 15
+five short => 6
+five long => 15
+pair => 1,2
+pair typeof => object
+pair length => 2
+pair string => 1,2
+pair fresh => false
+trunc => 3
+trunc negative => -3
+trunc nan !! RuntimeError: Out of bounds Trunc operation (evaluating 'math.exports.trunc(NaN)')
+trunc big !! RuntimeError: Out of bounds Trunc operation (evaluating 'math.exports.trunc(1e20)')
+trunc inf !! RuntimeError: Out of bounds Trunc operation (evaluating 'math.exports.trunc(Infinity)')
+trunc string => 7
+trap !! RuntimeError: Unreachable code should not be executed (evaluating 'math.exports.trap()')
+trap catch name => RuntimeError
+trap catch message => Unreachable code should not be executed (evaluating 'math.exports.trap()')
+trap catch string => RuntimeError: Unreachable code should not be executed (evaluating 'math.exports.trap()')
+trap catch type => object
+trap again !! RuntimeError: Unreachable code should not be executed (evaluating 'math.exports.trap()')
+div => 3
+div negative => -3
+div zero !! RuntimeError: Division by zero (evaluating 'math.exports.div(1, 0)')
+div overflow !! RuntimeError: Integer overflow (evaluating 'math.exports.div(-2147483648, -1)')
+div min => -2147483648
+div wrap args => 4
+div after trap => 4
+count => 10
+count zero => 0
+count 1e5 => 100000
+count string => 12
+rec !! RangeError: Maximum call stack size exceeded.
+rec after => 3
+rec name => RangeError: Maximum call stack size exceeded.
+rec instance still works => 5
+store load => 1234
+data segment => 7
+load unaligned => 16909060 33752071 1
+load neg !! RuntimeError: Out of bounds memory access (evaluating 'mem.exports.load(-1)')
+load edge => 0
+load past edge !! RuntimeError: Out of bounds memory access (evaluating 'mem.exports.load(65533)')
+load past edge 2 !! RuntimeError: Out of bounds memory access (evaluating 'mem.exports.load(65536)')
+store past edge !! RuntimeError: Out of bounds memory access (evaluating 'mem.exports.store(65536, 1)')
+size => 1
+grow => 1 2
+grow load => 5
+grow max => 1 -1 3
+grow zero => 1
+grow negative => -1
+grow huge => -1
+memory isolated => 0 99
+memory persists => 11
+imports missing object !! TypeError: can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports
+imports undefined object !! TypeError: can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports
+imports empty object !! TypeError: import env:k must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), {})')
+imports module not object !! TypeError: import env:k must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: 1 })')
+imports module null !! TypeError: import env:k must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: null })')
+imports missing field !! LinkError: imported global env:k must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: {} })')
+imports bad type !! LinkError: imported global env:k must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: { k: 'x', f: 1 } })')
+imports bad second !! LinkError: imported global env:f must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: { k: 1, f: 'x' } })')
+imports null value !! LinkError: imported global env:k must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: { k: null, f: 1 } })')
+imports object value !! LinkError: imported global env:k must be a number (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPORTS), { env: { k: {}, f: 1 } })')
+imports numbers => 42 2.5
+imports wrap => 7
+imports fraction => 7
+imports negative => -5
+imports nan => NaN
+imports -0 => -Infinity
+imports infinity => Infinity
+imports extra => 1
+imports reuse => 7
+imports changed after => 3
+imports table no env !! TypeError: import env:t must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPTABLE), {})')
+imports table object !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPTABLE), { env: { t: {} } })')
+imports table missing !! LinkError: Table import env:t is not an instance of WebAssembly.Table (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPTABLE), { env: {} })')
+imports func non-callable !! LinkError: import function env:cb must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPFUNC), { env: { cb: 1 } })')
+imports func missing !! LinkError: import function env:cb must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPFUNC), { env: {} })')
+imports func no env !! TypeError: import env:cb must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPFUNC), {})')
+imports func object !! LinkError: import function env:cb must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(IMPFUNC), { env: { cb: {} } })')
+start trap !! RuntimeError: Unreachable code should not be executed (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(STARTTRAP))')
+start trap module ok => [object WebAssembly.Module]
+start trap name => RuntimeError|Unreachable code should not be executed (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(bytes), imports)')
+segment oob !! RuntimeError: Invalid data segment initialization: segment of 4 bytes memory of 65536 bytes, at offset 65535, segment writes outside of memory (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(SEGMENT))')
+segment module ok => [object WebAssembly.Module]
+int64 module => [object WebAssembly.Module]
+int64 validate => true
+int64 instance => [object WebAssembly.Instance]
+int64 length => 1
+int64 name => 0
+int64 number !! TypeError: Invalid argument type in ToBigInt operation
+int64 undefined !! TypeError: Invalid argument type in ToBigInt operation
+int64 none !! TypeError: Invalid argument type in ToBigInt operation
+int64 null !! TypeError: Invalid argument type in ToBigInt operation
+catch rethrow !! RuntimeError: Division by zero (evaluating 'math.exports.div(1, 0)')
+error keys => []
+call in catch => 3
+call via arrow => 11
+call via param => 42
+call as callback add => 2,4,6
+call return typeof => number
+call comparison => true
+call const => 2.25
+call let loop => 10
+module bad function body !! CompileError: WebAssembly.Module doesn't validate: attempt to use unknown local 185727, the number of locals is 1, in function at index 10 (evaluating 'new WebAssembly.Module(c)')

@@ -344,7 +344,7 @@ impl Realm {
 
     /// Reserves `bytes` of buffer storage, collecting first if the realm is
     /// at its limit. Returns false when the request cannot be met.
-    fn reserve(&self, bytes: usize) -> Result<bool, Error> {
+    pub(super) fn reserve(&self, bytes: usize) -> Result<bool, Error> {
         if bytes > MAX_BUFFER_BYTES {
             return Ok(false);
         }
@@ -360,7 +360,7 @@ impl Realm {
         Ok(true)
     }
 
-    fn unreserve(&self, bytes: usize) {
+    pub(super) fn unreserve(&self, bytes: usize) {
         self.typed
             .reserved
             .set(self.typed.reserved.get().saturating_sub(bytes));
@@ -425,7 +425,7 @@ impl Realm {
 }
 
 impl ObjectRef {
-    fn typed_slot(&self) -> Option<Slot> {
+    pub(super) fn typed_slot(&self) -> Option<Slot> {
         let store = &self.0.realm.typed;
         if store.is_empty() {
             None

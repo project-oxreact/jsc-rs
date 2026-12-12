@@ -126,6 +126,7 @@ impl Snapshot {
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
+            || object.is_wasm()
             || object.is_data_view()
             || object.collection_kind().is_some()
             || object.is_collection_iterator()

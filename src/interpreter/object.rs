@@ -21,6 +21,7 @@ mod set_algebra;
 mod string_split;
 mod symbols;
 mod typed;
+mod wasm;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
@@ -84,6 +85,8 @@ pub(super) struct Realm {
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
     typed: typed::TypedStore,
+    // The WebAssembly modules, instances and exported functions.
+    wasm: wasm::WasmStore,
 }
 
 // Separate storage excludes object references and therefore realm cycles.
@@ -179,6 +182,7 @@ impl Realm {
         self.regexes.retain_live(&self.space);
         self.dates.retain(|id| vm.is_live(id).unwrap_or(true));
         self.typed.retain_live(&self.space);
+        self.wasm.retain_live(self);
     }
 
     fn root(self: &Rc<Self>, id: Value) -> Result<ObjectRef, Error> {
@@ -353,6 +357,7 @@ impl ObjectRef {
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
         if self.is_callback()
+            && !self.is_wasm_function()
             && ["arguments", "caller", "prototype", "name", "length"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
@@ -363,6 +368,9 @@ impl ObjectRef {
             });
         }
         if let Some(value) = self.typed_get(key)? {
+            return Ok(value);
+        }
+        if let Some(value) = self.wasm_get(key)? {
             return Ok(value);
         }
         let Root { realm, id, .. } = &*self.0;
@@ -654,7 +662,7 @@ impl ObjectRef {
         if self.is_arguments() {
             return f.write_str("[object Arguments]");
         }
-        if let Some(text) = self.typed_join() {
+        if let Some(text) = self.typed_join().or_else(|| self.wasm_display()) {
             return f.write_str(&text);
         }
         match self.0.realm.space.collection_kind(self.0.id) {
