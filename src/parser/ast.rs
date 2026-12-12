@@ -17,6 +17,9 @@ pub struct Program {
     pub expressions: Vec<Expr>,
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
+    /// Complete parameter lists for functions with patterns, initializers or rest.
+    /// Simple parameter lists stay in Function::params.
+    pub parameter_patterns: std::collections::HashMap<FunctionId, Vec<BindingElement>>,
     pub strict: bool,
 }
 
@@ -37,6 +40,7 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: Option<String>,
+    /// Empty for non-simple lists. See Program::parameter_patterns.
     pub params: Vec<String>,
     pub body: Vec<StmtId>,
     pub strict: bool,
@@ -304,6 +308,7 @@ pub enum StmtKind {
     Class(Class),
     Expression(ExprId),
     Declaration(Declaration),
+    PatternDeclaration(PatternDeclaration),
     Function(FunctionId),
     Block(Vec<StmtId>),
     If {
@@ -350,6 +355,7 @@ pub enum StmtKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ForInit {
     Declaration(Declaration),
+    PatternDeclaration(PatternDeclaration),
     Expression(ExprId),
 }
 
@@ -357,6 +363,39 @@ pub enum ForInit {
 pub struct Declaration {
     pub kind: DeclKind,
     pub bindings: Vec<Binding>,
+}
+
+/// A declaration containing at least one pattern. All declarators, including
+/// plain identifiers, are retained in evaluation order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatternDeclaration {
+    pub kind: DeclKind,
+    pub bindings: Vec<BindingElement>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BindingElement {
+    pub pattern: BindingPattern,
+    /// Declarator initializer at the top level, default value elsewhere.
+    pub init: Option<ExprId>,
+    pub rest: bool,
+    /// Includes a leading ellipsis and any initializer.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BindingPattern {
+    Identifier(String),
+    /// None denotes an elision, not a trailing separator.
+    Array(Vec<Option<BindingElement>>),
+    Object(Vec<ObjectBinding>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectBinding {
+    /// Absent for shorthand and rest bindings, both of which bind a name.
+    pub key: Option<ObjectKey>,
+    pub value: BindingElement,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,9 +8,13 @@ use super::*;
 
 enum Body {
     Ordinary,
-    Method { derived_constructor: bool },
-    ArrowBlock,
-    ArrowExpression { allow_in: bool },
+    Method {
+        kind: MethodKind,
+        derived_constructor: bool,
+    },
+    Arrow {
+        allow_in: bool,
+    },
 }
 
 impl Parser<'_> {
@@ -38,16 +42,13 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
+        if self.at("{") {
+            return self.required_block(None);
+        }
         self.enter()?;
         let start = self.token.span.start;
         let kind = if self.eat(";") {
             StmtKind::Empty
-        } else if self.eat("{") {
-            self.scopes.push(Scope::default());
-            let body = self.statement_list()?;
-            self.expect("}")?;
-            self.scopes.pop();
-            StmtKind::Block(body)
         } else if self.word("class") {
             if !list_item {
                 return Err(self.error("class declarations require a statement list"));
@@ -64,7 +65,10 @@ impl Parser<'_> {
             }
             let decl = self.declaration(kind, true)?;
             self.semicolon()?;
-            StmtKind::Declaration(decl)
+            match decl.simplify() {
+                Ok(simple) => StmtKind::Declaration(simple),
+                Err(patterns) => StmtKind::PatternDeclaration(patterns),
+            }
         } else if self.word("if") {
             self.bump();
             let test = self.condition()?;
@@ -109,7 +113,7 @@ impl Parser<'_> {
             StmtKind::Throw(value)
         } else if self.word("try") {
             self.bump();
-            let body = self.required_block()?;
+            let body = self.required_block(None)?;
             let handler = if self.word("catch") {
                 self.bump();
                 let binding = if self.eat("(") {
@@ -123,40 +127,14 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                let block = self.required_block()?;
-                // A simple catch parameter permits var redeclarations,
-                // but no lexical declaration in the same block.
-                if let (Some(name), StmtKind::Block(body)) =
-                    (&binding, &self.program.stmt(block).kind)
-                {
-                    for &id in body {
-                        let item = self.program.stmt(id);
-                        if let StmtKind::Class(class) = &item.kind
-                            && class.name.as_ref() == Some(name)
-                        {
-                            return Err(ParseError {
-                                span: item.span,
-                                message: "duplicate catch binding".into(),
-                            });
-                        }
-                        if let StmtKind::Declaration(d) = &item.kind
-                            && d.kind != DeclKind::Var
-                            && let Some(b) = d.bindings.iter().find(|b| &b.name == name)
-                        {
-                            return Err(ParseError {
-                                span: b.span,
-                                message: "duplicate catch binding".into(),
-                            });
-                        }
-                    }
-                }
+                let block = self.required_block(binding.as_deref())?;
                 Some((binding, block))
             } else {
                 None
             };
             let finalizer = if self.word("finally") {
                 self.bump();
-                Some(self.required_block()?)
+                Some(self.required_block(None)?)
             } else {
                 None
             };
@@ -199,20 +177,34 @@ impl Parser<'_> {
             self.semicolon()?;
             StmtKind::Expression(expr)
         };
+        Ok(self.finish_statement(start, kind))
+    }
+
+    fn finish_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
         self.depth -= 1;
         let id = StmtId(self.program.statements.len());
         self.program.statements.push(Stmt {
             kind,
             span: self.span_since(start),
         });
-        Ok(id)
+        id
     }
 
-    fn required_block(&mut self) -> Parsed<StmtId> {
-        if !self.at("{") {
-            return Err(self.error("expected a block"));
+    fn required_block(&mut self, catch: Option<&str>) -> Parsed<StmtId> {
+        self.enter()?;
+        let start = self.token.span.start;
+        self.expect("{")?;
+        let mut scope = Scope::default();
+        // A simple catch parameter conflicts with lexical declarations but
+        // permits var redeclaration. Keep it local to this block.
+        if let Some(name) = catch {
+            scope.vars.insert(name.into());
         }
-        self.statement(false)
+        self.scopes.push(scope);
+        let body = self.statement_list()?;
+        self.expect("}")?;
+        self.scopes.pop();
+        Ok(self.finish_statement(start, StmtKind::Block(body)))
     }
 
     fn condition(&mut self) -> Parsed<ExprId> {
@@ -240,7 +232,10 @@ impl Parser<'_> {
         let init = if self.at(";") {
             None
         } else if let Some(kind) = self.declaration_kind() {
-            Some(ForInit::Declaration(self.declaration(kind, false)?))
+            Some(match self.declaration(kind, false)?.simplify() {
+                Ok(simple) => ForInit::Declaration(simple),
+                Err(patterns) => ForInit::PatternDeclaration(patterns),
+            })
         } else {
             Some(ForInit::Expression(self.expression(COMMA, false)?))
         };
@@ -248,6 +243,11 @@ impl Parser<'_> {
         if of || self.word("in") {
             let left = init.ok_or_else(|| self.error("expected a loop target"))?;
             match &left {
+                ForInit::PatternDeclaration(decl) => {
+                    if !matches!(decl.bindings.as_slice(), [binding] if binding.init.is_none()) {
+                        return Err(self.error("expected one uninitialized loop pattern"));
+                    }
+                }
                 ForInit::Declaration(decl) => {
                     let [binding] = decl.bindings.as_slice() else {
                         return Err(self.error("expected a single loop binding"));
@@ -352,43 +352,6 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn declaration(&mut self, kind: DeclKind, allow_in: bool) -> Parsed<Declaration> {
-        self.bump();
-        let mut bindings = Vec::new();
-        loop {
-            let span = self.token.span;
-            let name = self.identifier()?;
-            if kind != DeclKind::Var && name == "let" {
-                return Err(ParseError {
-                    span,
-                    message: "invalid lexical binding 'let'".into(),
-                });
-            }
-            if self.strict() {
-                check_strict_binding(&name, span)?;
-            }
-            self.declare(kind, &name, span)?;
-            let init = if self.eat("=") {
-                Some(self.expression(ASSIGN, allow_in)?)
-            } else if kind == DeclKind::Const
-                && (allow_in || !(self.word("in") || self.contextual("of")))
-            {
-                return Err(self.error("const requires an initializer"));
-            } else {
-                None
-            };
-            bindings.push(Binding {
-                name,
-                init,
-                span: self.span_since(span.start),
-            });
-            if !self.eat(",") {
-                break;
-            }
-        }
-        Ok(Declaration { kind, bindings })
-    }
-
     pub(super) fn function(&mut self, declaration: bool) -> Parsed<FunctionId> {
         let start = self.token.span.start;
         self.bump();
@@ -402,22 +365,8 @@ impl Parser<'_> {
         } else {
             None
         };
-        let params = self.parameters()?;
-        self.function_body(start, name.map(|n| (n, name_span)), params, Body::Ordinary)
-    }
-
-    fn parameters(&mut self) -> Parsed<Vec<(String, Span)>> {
-        self.expect("(")?;
-        let mut params = Vec::new();
-        while !self.at(")") {
-            let span = self.token.span;
-            params.push((self.identifier()?, span));
-            if !self.eat(",") {
-                break;
-            }
-        }
-        self.expect(")")?;
-        Ok(params)
+        self.function_body(start, name.map(|n| (n, name_span)), Body::Ordinary)
+            .map(|(id, _)| id)
     }
 
     pub(super) fn method(
@@ -426,44 +375,21 @@ impl Parser<'_> {
         kind: MethodKind,
         derived_constructor: bool,
     ) -> Parsed<FunctionId> {
-        let params = match kind {
-            MethodKind::Ordinary => self.parameters()?,
-            MethodKind::Getter | MethodKind::Setter => {
-                self.expect("(")?;
-                let mut params = Vec::new();
-                if kind == MethodKind::Setter {
-                    let span = self.token.span;
-                    params.push((self.identifier()?, span));
-                }
-                self.expect(")")?;
-                params
-            }
-        };
         self.function_body(
             start,
             None,
-            params,
             Body::Method {
+                kind,
                 derived_constructor,
             },
         )
+        .map(|(id, _)| id)
     }
 
     pub(super) fn arrow(&mut self, allow_in: bool) -> Parsed<ExprKind> {
-        let span = self.token.span;
-        let params = if self.at("(") {
-            self.parameters()?
-        } else {
-            vec![(self.identifier()?, span)]
-        };
-        self.expect("=>")?;
-        let expression_body = !self.at("{");
-        let body = if expression_body {
-            Body::ArrowExpression { allow_in }
-        } else {
-            Body::ArrowBlock
-        };
-        let function = self.function_body(span.start, None, params, body)?;
+        let start = self.token.span.start;
+        let (function, expression_body) =
+            self.function_body(start, None, Body::Arrow { allow_in })?;
         Ok(ExprKind::Arrow {
             function,
             expression_body,
@@ -474,70 +400,89 @@ impl Parser<'_> {
         &mut self,
         start: Position,
         name: Option<(String, Span)>,
-        params: Vec<(String, Span)>,
         kind: Body,
-    ) -> Parsed<FunctionId> {
-        let block = !matches!(kind, Body::ArrowExpression { .. });
-        if block && !self.at("{") {
+    ) -> Parsed<(FunctionId, bool)> {
+        // Defaults and computed keys already run in the function's context.
+        let outer_context = self.context;
+        self.context = match kind {
+            Body::Ordinary => Context::Function,
+            Body::Method {
+                derived_constructor: true,
+                ..
+            } => Context::DerivedConstructor,
+            Body::Method { .. } => Context::Method,
+            Body::Arrow { .. } => match outer_context {
+                Context::StaticBlock => Context::Method,
+                other => other,
+            },
+        };
+        let scope = Scope {
+            enclosing_classes: match kind {
+                Body::Arrow { .. } => self.scopes[self.function_scope].enclosing_classes,
+                _ => self.private_scopes.len(),
+            },
+            ..Scope::default()
+        };
+        let outer_scope = self.function_scope;
+        let outer_loops = self.loops;
+        self.function_scope = self.scopes.len();
+        self.scopes.push(scope);
+        self.loops = 0;
+        let params = match kind {
+            Body::Arrow { .. } if !self.at("(") => {
+                let span = self.token.span;
+                vec![BindingElement {
+                    pattern: BindingPattern::Identifier(self.identifier()?),
+                    rest: false,
+                    init: None,
+                    span,
+                }]
+            }
+            Body::Method { kind, .. } => self.parameters(kind)?,
+            _ => self.parameters(MethodKind::Ordinary)?,
+        };
+        if matches!(kind, Body::Arrow { .. }) {
+            self.expect("=>")?;
+        }
+        let block = self.at("{");
+        if !block && !matches!(kind, Body::Arrow { .. }) {
             return Err(self.error("expected a function body"));
         }
-        // Only a block has a directive prologue. Switch before reading the
-        // first body token and restore before reading past the matching '}'.
+        let simple = params.iter().all(BindingElement::is_simple_parameter);
         let outer_mode = self.lexer.mode;
-        let strict = self.strict() || (block && strict_prologue(self.lexer.clone()));
+        let directive = block && strict_prologue(self.lexer.clone());
+        if directive && !simple {
+            return Err(self.error("strict directive with non-simple parameters"));
+        }
+        let strict = self.strict() || directive;
         if strict {
             self.lexer.mode = Mode::StrictScript;
             if let Some((name, span)) = &name {
                 check_strict_binding(name, *span)?;
             }
         }
-
-        let outer_context = self.context;
-        self.context = match kind {
-            Body::Ordinary => Context::Function,
-            Body::Method {
-                derived_constructor: true,
-            } => Context::DerivedConstructor,
-            Body::Method { .. } => Context::Method,
-            Body::ArrowBlock | Body::ArrowExpression { .. } => match outer_context {
-                // A nested arrow can return and inherits the block's super binding.
-                Context::StaticBlock => Context::Method,
-                other => other,
-            },
-        };
-        let mut scope = Scope {
-            enclosing_classes: match kind {
-                Body::ArrowBlock | Body::ArrowExpression { .. } => {
-                    self.scopes[self.function_scope].enclosing_classes
-                }
-                _ => self.private_scopes.len(),
-            },
-            ..Scope::default()
-        };
-        for (param, span) in &params {
+        let mut names = Vec::new();
+        for param in &params {
+            param.names(&mut names);
+        }
+        for (param, span) in names {
             if strict {
-                check_strict_binding(param, *span)?;
+                check_strict_binding(param, span)?;
             }
-            if !scope.vars.insert(param.clone()) && (strict || !matches!(kind, Body::Ordinary)) {
+            if !self.scopes[self.function_scope].vars.insert(param.into())
+                && (strict || !simple || !matches!(kind, Body::Ordinary))
+            {
                 return Err(ParseError {
-                    span: *span,
-                    message: if strict {
-                        "duplicate strict-mode parameter"
-                    } else if matches!(kind, Body::Method { .. }) {
-                        "duplicate method parameter"
-                    } else {
-                        "duplicate arrow parameter"
-                    }
-                    .into(),
+                    span,
+                    message: "duplicate parameter".into(),
                 });
             }
         }
-        let outer_scope = self.function_scope;
-        let outer_loops = self.loops;
-        self.function_scope = self.scopes.len();
-        self.scopes.push(scope);
-        self.loops = 0;
-        let body = if let Body::ArrowExpression { allow_in } = kind {
+        let outer_field = self.in_field_initializer;
+        self.in_field_initializer &= matches!(kind, Body::Arrow { .. });
+        let body = if let Body::Arrow { allow_in } = kind
+            && !block
+        {
             let value = self.expression(ASSIGN, allow_in)?;
             let id = StmtId(self.program.statements.len());
             self.program.statements.push(Stmt {
@@ -553,19 +498,26 @@ impl Parser<'_> {
         self.function_scope = outer_scope;
         self.loops = outer_loops;
         self.context = outer_context;
+        self.in_field_initializer = outer_field;
         self.lexer.mode = outer_mode;
         if block {
             self.expect("}")?;
         }
         let id = FunctionId(self.program.functions.len());
+        let params = if simple {
+            params.into_iter().map(|b| b.into_binding().name).collect()
+        } else {
+            self.program.parameter_patterns.insert(id, params);
+            Vec::new()
+        };
         self.program.functions.push(Function {
             name: name.map(|(n, _)| n),
-            params: params.into_iter().map(|(name, _)| name).collect(),
+            params,
             body,
             strict,
             span: self.span_since(start),
         });
-        Ok(id)
+        Ok((id, !block))
     }
 }
 

@@ -5,11 +5,12 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary and arrow functions and object methods with simple
-//! parameters, classic for, for-in, for-of, while and do-while loops, lexical
+//! Supports ordinary and arrow functions, object methods, nested array and
+//! object bindings, defaults and rest in parameters and binding patterns,
+//! classic for, for-in, for-of, while and do-while loops, lexical
 //! and var declarations, if/else, unlabeled jumps, returns, throw, try, new,
 //! templates, regexp literals, arrays, object literals and spread elements.
-//! Classes support heritage, methods and accessors with simple parameters,
+//! Classes support heritage, methods and accessors,
 //! fields, static blocks, private names and private brand checks.
 //! Strict directives apply to scripts and function bodies.
 //! Automatic semicolon insertion uses the lexer's line breaks, including
@@ -17,16 +18,18 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Excludes modules, decorators, async/generator functions, block-level
-//! functions, destructuring, rest parameters, labels, switch, for-await-of
-//! and optional chains.
+//! functions, destructuring assignments and catch patterns, labels, switch,
+//! for-await-of and optional chains.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global
 //! environment. The parser bounds recursive descent at 64 active expression
-//! and statement calls. Left-associative operator and member chains can form
-//! deeper trees. Consumers should traverse those iteratively or limit depth.
+//! and statement calls and nested binding patterns. Left-associative operator
+//! and member chains can form deeper trees. Consumers should traverse those
+//! iteratively or limit depth.
 
 pub mod ast;
+mod binding;
 mod class;
 mod expression;
 mod pattern;
@@ -36,7 +39,7 @@ mod tests;
 
 use crate::lexer::{Lexer, Mode, Position, Token, TokenKind};
 pub use ast::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 type Parsed<T> = Result<T, ParseError>;
@@ -80,9 +83,11 @@ pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
         scopes: vec![Scope::default()],
         private_scopes: Vec::new(),
         context: Context::Script,
+        in_field_initializer: false,
         function_scope: 0,
         loops: 0,
         depth: 0,
+        arrow_heads: HashMap::new(),
     };
     parser.program.body = parser.statement_list()?;
     if parser.token.kind != TokenKind::Eof {
@@ -117,7 +122,7 @@ struct Scope {
     enclosing_classes: usize,
     lexical: HashSet<String>,
     // VarDeclaredNames also includes vars in nested blocks. The function's
-    // outer scope includes its simple parameter names for collision checks.
+    // outer scope includes its parameter names for collision checks.
     vars: HashSet<String>,
 }
 
@@ -128,7 +133,6 @@ enum Context {
     Function,
     Method,
     DerivedConstructor,
-    Field,
     StaticBlock,
 }
 
@@ -142,10 +146,14 @@ struct Parser<'a> {
     scopes: Vec<Scope>,
     private_scopes: Vec<class::PrivateScope>,
     context: Context,
+    // Field restrictions cover nested parameter lists but end at an
+    // ordinary function body. Arrows inherit them throughout.
+    in_field_initializer: bool,
     // Index zero is the script. Each function starts a fresh var boundary.
     function_scope: usize,
     loops: usize,
     depth: usize,
+    arrow_heads: HashMap<(usize, bool), bool>,
 }
 
 impl Parser<'_> {

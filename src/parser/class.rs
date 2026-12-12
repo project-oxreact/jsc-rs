@@ -235,10 +235,11 @@ impl Parser<'_> {
             return Err(self.error("class field cannot be named 'constructor'"));
         }
         let initializer = if self.eat("=") {
-            let outer = self.context;
-            self.context = Context::Field;
+            let outer = (self.context, self.in_field_initializer);
+            self.context = Context::Method;
+            self.in_field_initializer = true;
             let value = self.expression(ASSIGN, true)?;
-            self.context = outer;
+            (self.context, self.in_field_initializer) = outer;
             Some(value)
         } else {
             None

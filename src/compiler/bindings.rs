@@ -347,6 +347,12 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         let target = match left {
+            ForInit::PatternDeclaration(decl) => {
+                return Err(Error::Unsupported {
+                    offset: decl.bindings[0].span.start.offset,
+                    feature: "destructuring declaration",
+                });
+            }
             ForInit::Declaration(decl) => {
                 let b = &decl.bindings[0];
                 if decl.kind != DeclKind::Var {

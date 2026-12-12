@@ -190,6 +190,19 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
+    if let Some(offset) = tree
+        .parameter_patterns
+        .values()
+        .flatten()
+        .filter(|param| !param.is_simple_parameter())
+        .map(|param| param.span.start.offset)
+        .min()
+    {
+        return Err(Error::Unsupported {
+            offset,
+            feature: "non-simple parameters",
+        });
+    }
     let mut scopes = Vec::new();
     let mut functions = Vec::new();
     let mut script = Compiler::new(&mut scopes, &mut functions, shell);
@@ -740,6 +753,12 @@ impl<'a> Compiler<'a> {
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::PatternDeclaration(_) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "destructuring declaration",
+                });
+            }
             StmtKind::Class(_) => {
                 return Err(Error::Unsupported {
                     offset,
@@ -880,6 +899,12 @@ impl<'a> Compiler<'a> {
                         match init {
                             Some(ForInit::Expression(e)) => {
                                 self.expr(p, *e, next)?;
+                            }
+                            Some(ForInit::PatternDeclaration(_)) => {
+                                return Err(Error::Unsupported {
+                                    offset,
+                                    feature: "destructuring declaration",
+                                });
                             }
                             Some(ForInit::Declaration(d)) => {
                                 self.reserve(p, d)?;

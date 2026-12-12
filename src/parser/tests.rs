@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use super::*;
+mod bindings;
 
 fn script(src: &str) -> Parsed<Program> {
     parse(&src.encode_utf16().collect::<Vec<_>>())
@@ -256,6 +257,18 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
 }
 
 const VALID: &[&str] = &[
+    "({m(...args){}})",
+    "for (const [k,v] of entries) {}",
+    "let [a]=x",
+    "var {a}=x",
+    "class C{m({x}){}}",
+    "class C{constructor(...args){}}",
+    "class C{m(a=1){}}",
+    "function f(...a){}",
+    "function f(a=1){}",
+    "({x})=>x",
+    "(...args)=>args",
+    "(a=1)=>a",
     "class C{}",
     "class await {}",
     "let C=class C extends mixin(Base).Derived { constructor(x){super(x)} };",
@@ -762,29 +775,19 @@ const INVALID: &[&str] = &[
 const UNSUPPORTED: &[&str] = &[
     "async x=>x",
     "async (x)=>x",
-    "(a=1)=>a",
-    "(...args)=>args",
-    "({x})=>x",
     "function* f(){}",
     "async function f(){}",
-    "function f(a=1){}",
-    "function f(...a){}",
     "{function f(){}}",
     "class C{async f(){}}",
     "class C{*f(){}}",
-    "class C{m(a=1){}}",
-    "class C{constructor(...args){}}",
-    "class C{m({x}){}}",
     "@dec class C{}",
     "a?.b",
-    "var {a}=x",
-    "let [a]=x",
     "({a}=b)",
-    "for (const [k,v] of entries) {}",
+    "([a] = x)",
+    "for ([a] of xs) {}",
     "for ({x} in obj) {}",
     "({*g(){yield 1}})",
     "({async m(){}})",
-    "({m(...args){}})",
     "label: while (true) break label;",
     "switch(x){}",
     "with(x){}",
@@ -807,11 +810,12 @@ fn script_syntax_corpus() {
 // The JSC shell's checkScriptSyntax parses source text without evaluating it.
 // Set NATIVE_JSC and run cargo test --lib parser:: -- --include-ignored.
 #[test]
-#[ignore = "requires the native JavaScriptCore shell"]
+#[ignore = "requires the native JavaScriptCore shell and timeout"]
 fn native_syntax() {
     use std::process::Command;
     let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to a native jsc binary");
     let mut scripts: Vec<String> = VALID.iter().chain(INVALID).map(|s| s.to_string()).collect();
+    scripts.extend(bindings::native_cases());
     let ops = [
         "+",
         "-",
@@ -979,7 +983,9 @@ fn native_syntax() {
         }
         hex
     });
-    let output = Command::new(shell)
+    let output = Command::new("timeout")
+        .arg("30s")
+        .arg(shell)
         .args([
             "-e",
             r#"for (const hex of arguments) {
@@ -1445,4 +1451,28 @@ fn private_diagnostics_retain_utf16_spans_across_nested_classes() {
         assert_eq!(error.span.range(), start..start + 3);
         assert!(error.message.contains("#𐐀"));
     }
+}
+
+/// Print the accepted filenames so coverage changes can be compared per script.
+#[test]
+#[ignore = "requires WEBKIT_SOURCE pointing to a WebKit checkout"]
+fn stress_script_coverage() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let mut files = std::fs::read_dir(root.join("JSTests/stress"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "js"))
+        .collect::<Vec<_>>();
+    files.sort();
+    assert!(!files.is_empty());
+    let mut accepted = 0;
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        if script(&text).is_ok() {
+            accepted += 1;
+            println!("accepted {}", file.file_name().unwrap().to_str().unwrap());
+        }
+    }
+    println!("parsed {accepted} of {} stress scripts", files.len());
 }

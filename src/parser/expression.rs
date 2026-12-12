@@ -102,7 +102,7 @@ fn update(token: &Token) -> Option<UpdateOp> {
     }
 }
 
-fn possible_identifier(token: &Token) -> bool {
+pub(super) fn possible_identifier(token: &Token) -> bool {
     matches!(
         token.kind,
         TokenKind::Identifier(_) | TokenKind::Keyword("let" | "await" | "yield")
@@ -170,7 +170,15 @@ impl Parser<'_> {
 
     // Probe only the supported binding syntax. A failed probe leaves the
     // cursor and arenas untouched for ordinary parenthesized expressions.
-    fn arrow_head(&self) -> bool {
+    fn arrow_head(&mut self) -> bool {
+        if self.context == Context::StaticBlock {
+            if self.word("await") {
+                return false;
+            }
+            if self.at("(") {
+                return self.pattern_arrow_head();
+            }
+        }
         let mut probe = self.lexer.clone();
         if self.at("(") {
             let mut next = probe.next_token();
@@ -180,6 +188,9 @@ impl Parser<'_> {
                     break;
                 }
                 next = probe.next_token();
+            }
+            if matches!(next.kind, TokenKind::Punctuator("=" | "..." | "[" | "{")) {
+                return self.pattern_arrow_head();
             }
             if next.kind != TokenKind::Punctuator(")") {
                 return false;
@@ -442,7 +453,7 @@ impl Parser<'_> {
             }
             self.bump();
             if self.at("(") {
-                if self.context != Context::DerivedConstructor {
+                if self.context != Context::DerivedConstructor || self.in_field_initializer {
                     return Err(self.error("super call requires a derived constructor"));
                 }
             } else if !self.at(".") && !self.at("[") {
@@ -454,7 +465,7 @@ impl Parser<'_> {
         } else if self.eat("{") {
             self.object()?
         } else if possible_identifier(&self.token) {
-            if matches!(self.context, Context::Field | Context::StaticBlock)
+            if (self.in_field_initializer || self.context == Context::StaticBlock)
                 && matches!(&self.token.kind, TokenKind::Identifier(name) if name == "arguments")
             {
                 return Err(self.error("cannot use arguments in a class initializer"));
@@ -606,6 +617,14 @@ impl Parser<'_> {
         if possible_identifier(&self.token) || escaped_keyword {
             match self.lexer.clone().next_token().kind {
                 TokenKind::Punctuator("," | "}") => {
+                    // Shorthand checks the name after consuming it. Static
+                    // block arrow lookahead distinguishes this from an
+                    // error at an await identifier expression.
+                    if self.context == Context::StaticBlock && self.word("await") {
+                        let error = self.error("cannot use await in a static block");
+                        self.bump();
+                        return Err(error);
+                    }
                     let name = if escaped_keyword {
                         self.property_name()?
                     } else {
