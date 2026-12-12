@@ -13,7 +13,9 @@
 //! primitive strings, without callbacks or RegExp.
 
 use super::{
-    Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, object_builtins, parser::Property,
+    Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, object_builtins,
+    parser::Property,
+    uri::{self, UriBuiltin},
 };
 use crate::{
     interpreter::{Error, ObjectMethod, Runtime, Site},
@@ -43,6 +45,7 @@ pub(super) enum Host {
     ParseFloat,
     IsNaN,
     IsFinite,
+    Uri(UriBuiltin),
     NumberIsNaN,
     NumberIsFinite,
     NumberIsInteger,
@@ -175,6 +178,10 @@ impl Compiler<'_> {
             "parseFloat" => Host::ParseFloat,
             "isNaN" => Host::IsNaN,
             "isFinite" => Host::IsFinite,
+            "encodeURI" => Host::Uri(UriBuiltin::Encode),
+            "encodeURIComponent" => Host::Uri(UriBuiltin::EncodeComponent),
+            "decodeURI" => Host::Uri(UriBuiltin::Decode),
+            "decodeURIComponent" => Host::Uri(UriBuiltin::DecodeComponent),
             _ => return None,
         })
     }
@@ -497,6 +504,7 @@ impl Builtin {
                 Word::from_number_purified(args.first().map_or(0.0, RuntimeValue::to_number))
             }
             Host::Boolean => Word::from_bool(first.truthy()),
+            Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
             Host::Math(math) => math.apply_math(args),
             Host::Array | Host::ArrayOf => {
                 return runtime.construct_array(

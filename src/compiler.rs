@@ -27,6 +27,7 @@ mod enumeration;
 mod object_builtins;
 mod properties;
 mod regex_literal;
+mod uri;
 use builtins::{Builtin, Host};
 
 use crate::bytecode::{
