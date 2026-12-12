@@ -168,3 +168,176 @@ void compare_objects(void)
     exception_fields(ctx);
     JSGlobalContextRelease(ctx);
 }
+
+static void set(JSContextRef ctx, JSObjectRef obj, const char *key, JSValueRef value, unsigned flags)
+{
+    JSStringRef name = JSStringCreateWithUTF8CString(key);
+    JSValueRef ex = obj;
+    JSObjectSetProperty(ctx, obj, name, value, flags, &ex);
+    JSStringRelease(name);
+    assert(ex == obj);
+}
+
+static bool erase(JSContextRef ctx, JSObjectRef obj, const char *key)
+{
+    JSStringRef name = JSStringCreateWithUTF8CString(key);
+    JSValueRef ex = obj;
+    bool removed = JSObjectDeleteProperty(ctx, obj, name, &ex);
+    JSStringRelease(name);
+    assert(ex == obj);
+    return removed;
+}
+
+static void dump_graph(JSContextRef ctx, JSObjectRef obj)
+{
+    JSValueRef ex = obj;
+    JSStringRef text = JSValueCreateJSONString(ctx, obj, 0, &ex);
+    assert(text && !ex);
+    const JSChar *units = JSStringGetCharactersPtr(text);
+    printf("write ");
+    for (size_t i = 0; i < JSStringGetLength(text); ++i)
+        printf("%04x", (unsigned)units[i]);
+    putchar('\n');
+    JSStringRelease(text);
+}
+
+static void attributes(JSContextRef ctx)
+{
+    JSValueRef one = JSValueMakeNumber(ctx, 1);
+    JSValueRef two = JSValueMakeNumber(ctx, 2);
+    for (unsigned flags = 0; flags <= 14; flags += 2) {
+        JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+        JSObjectRef arr = JSObjectMakeArray(ctx, 0, NULL, NULL);
+        assert(obj && arr && !JSValueIsArray(ctx, obj) && JSValueIsArray(ctx, arr));
+        set(ctx, obj, "x", one, flags);
+        set(ctx, obj, "x", two, flags ^ 14);
+        set(ctx, arr, "2", one, flags);
+        JSValueRef ex = arr;
+        JSObjectSetPropertyAtIndex(ctx, arr, 2, two, &ex);
+        assert(ex == arr);
+        JSValueRef expected = (flags & kJSPropertyAttributeReadOnly) ? one : two;
+        assert(JSValueIsStrictEqual(ctx, get(ctx, obj, "x", true), expected));
+        assert(JSValueIsStrictEqual(ctx, at(ctx, arr, 2, true), expected));
+        dump_graph(ctx, obj);
+        dump_graph(ctx, arr);
+        bool deletable = !(flags & kJSPropertyAttributeDontDelete);
+        assert(erase(ctx, obj, "x") == deletable);
+        assert(erase(ctx, arr, "2") == deletable);
+        get(ctx, obj, "x", !deletable);
+        at(ctx, arr, 2, !deletable);
+        assert(JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == 3);
+    }
+}
+
+static void mutate_graph(JSContextRef ctx)
+{
+    int ignored = 0;
+    JSObjectRef root = JSObjectMake(ctx, NULL, &ignored);
+    assert(root && JSValueIsObject(ctx, root));
+    JSValueProtect(ctx, root);
+    JSObjectRef child = object(ctx, evaluate(ctx, "({z:3,a:4})", false));
+    JSValueRef args[] = { child, child, root, NULL };
+    JSValueRef ex = root;
+    JSObjectRef arr = JSObjectMakeArray(ctx, 4, args, &ex);
+    assert(arr && ex == root && JSValueIsArray(ctx, arr));
+    assert(at(ctx, arr, 0, true) == child && at(ctx, arr, 1, true) == child);
+    assert(JSValueIsNull(ctx, at(ctx, arr, 3, true)));
+    set(ctx, root, "arr", arr, 0);
+    assert(at(ctx, arr, 2, true) == root);
+    assert(!JSValueCreateJSONString(ctx, root, 0, &ex) && ex && ex != root);
+    assert(erase(ctx, arr, "2") && erase(ctx, arr, "2"));
+    set(ctx, root, "hidden", root, kJSPropertyAttributeDontEnum);
+    assert(get(ctx, root, "hidden", true) == root);
+    assert(erase(ctx, child, "z"));
+    set(ctx, child, "z", JSValueMakeNumber(ctx, 5), 0);
+    set(ctx, child, "01", JSValueMakeBoolean(ctx, true), 0);
+    JSObjectSetPropertyAtIndex(ctx, child, 8, NULL, NULL);
+    JSObjectSetPropertyAtIndex(ctx, child, 1, JSValueMakeNumber(ctx, 10), NULL);
+    const JSChar units[] = { 0xd800, 0, 'x' };
+    JSStringRef name = JSStringCreateWithCharacters(units, 3);
+    JSObjectSetProperty(ctx, child, name, JSValueMakeString(ctx, name), 0, NULL);
+    assert(JSObjectHasProperty(ctx, child, name));
+    JSStringRelease(name);
+    dump_graph(ctx, root);
+
+    JSStringRef input = JSStringCreateWithUTF8CString("{\"a\":[1,2],\"b\":true}");
+    JSObjectRef parsed = object(ctx, JSValueMakeFromJSONString(ctx, input));
+    JSStringRelease(input);
+    JSObjectRef items = object(ctx, get(ctx, parsed, "a", true));
+    JSObjectSetPropertyAtIndex(ctx, items, 4, child, NULL);
+    assert(erase(ctx, parsed, "b"));
+    set(ctx, parsed, "a", items, kJSPropertyAttributeDontEnum);
+    dump_graph(ctx, parsed);
+    JSValueUnprotect(ctx, root);
+}
+
+static void array_length(JSContextRef ctx)
+{
+    JSValueRef value = JSValueMakeNumber(ctx, 7);
+    JSObjectRef arr = JSObjectMakeArray(ctx, 1, &value, NULL);
+    assert(arr && JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == 1);
+    assert(JSValueIsStrictEqual(ctx, at(ctx, arr, 0, true), value));
+    assert(!erase(ctx, arr, "length"));
+    set(ctx, arr, "length", JSValueMakeNumber(ctx, 4), kJSPropertyAttributeReadOnly);
+    set(ctx, arr, "2", value, kJSPropertyAttributeDontDelete);
+    set(ctx, arr, "01", value, 0);
+    JSObjectSetPropertyAtIndex(ctx, arr, 6, value, NULL);
+    dump_graph(ctx, arr);
+    set(ctx, arr, "length", JSValueMakeNumber(ctx, 1), 0);
+    assert(JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == 3);
+    at(ctx, arr, 6, false);
+    at(ctx, arr, 2, true);
+    get(ctx, arr, "01", true);
+    dump_graph(ctx, arr);
+
+    JSStringRef length = JSStringCreateWithUTF8CString("length");
+    const double bad[] = { -1, 1.5, NAN, INFINITY, 4294967296. };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        JSValueRef ex = NULL;
+        JSObjectSetProperty(ctx, arr, length, JSValueMakeNumber(ctx, bad[i]), 0, &ex);
+        assert(ex && JSValueIsObject(ctx, ex));
+        assert(JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == 3);
+    }
+    JSStringRelease(length);
+
+    arr = object(ctx, evaluate(ctx, "[1,2,3]", false));
+    JSObjectSetPropertyAtIndex(ctx, arr, UINT32_MAX, value, NULL);
+    assert(JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == 3);
+    JSObjectSetPropertyAtIndex(ctx, arr, UINT32_MAX - 1, value, NULL);
+    assert(JSValueToNumber(ctx, get(ctx, arr, "length", true), NULL) == UINT32_MAX);
+    set(ctx, arr, "length", evaluate(ctx, "'2'", false), 0);
+    at(ctx, arr, UINT32_MAX - 1, false);
+    at(ctx, arr, UINT32_MAX, true);
+    dump_graph(ctx, arr);
+}
+
+void compare_mutation(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    attributes(ctx);
+    mutate_graph(ctx);
+    array_length(ctx);
+#ifdef RUST_SUBSET
+    JSGlobalContextRef other = JSGlobalContextCreate(NULL);
+    JSObjectRef obj = JSObjectMake(ctx, NULL, NULL);
+    JSObjectRef foreign = JSObjectMake(other, NULL, NULL);
+    JSValueRef ex = NULL;
+    JSValueRef args[] = { obj, foreign };
+    assert(!JSObjectMakeArray(ctx, 2, args, &ex) && ex);
+    assert(!JSObjectMakeArray(ctx, SIZE_MAX, NULL, NULL));
+    assert(!JSObjectMakeArray(ctx, 1, NULL, NULL));
+    JSStringRef name = JSStringCreateWithUTF8CString("bad");
+    ex = NULL;
+    JSObjectSetProperty(ctx, obj, name, foreign, 0, &ex);
+    assert(ex && !JSObjectHasProperty(ctx, obj, name));
+    ex = NULL;
+    JSObjectSetPropertyAtIndex(ctx, foreign, 1, obj, &ex);
+    assert(ex && JSValueIsUndefined(other, at(other, foreign, 1, false)));
+    ex = NULL;
+    assert(!JSObjectDeleteProperty(ctx, foreign, name, &ex) && ex);
+    JSGlobalContextRelease(other);
+    assert(!JSObjectMake(other, NULL, NULL));
+    JSStringRelease(name);
+#endif
+    JSGlobalContextRelease(ctx);
+}

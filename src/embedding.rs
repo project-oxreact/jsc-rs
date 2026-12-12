@@ -10,9 +10,13 @@
 //! 16,384 properties and 1,048,576 UTF-16 units across keys and string values.
 //! Exceeding a limit fails evaluation without publishing a partial graph.
 //!
-//! Property reads cover own data only. Missing keys yield undefined. Primitive
-//! wrappers expose string length and indices. There is no prototype lookup,
-//! mutation, accessor execution, general object coercion or toJSON callback.
+//! Plain objects and arrays created by C, evaluation or JSON support mutable
+//! own data properties. Creation flags control writes, enumeration and deletion.
+//! A write must fit the limits above across all connected data objects, even
+//! through child handles. Sparse arrays charge stored keys and length only.
+//! Missing keys yield undefined. Primitive wrappers expose read-only string
+//! length and indices. There is no prototype lookup, accessor execution,
+//! general object coercion or toJSON callback.
 //! JSON covers plain data. The snapshot has no enumerability metadata for
 //! special objects such as errors. JSON parsing accepts up to 8 Mi UTF-16
 //! units and 16,385 values including duplicates, subject to graph limits.
@@ -160,7 +164,11 @@ impl Value {
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Symbol(a), Self::Symbol(b)) => Arc::ptr_eq(a, b),
-            (Self::Object(a), Self::Object(b)) => Arc::ptr_eq(a, b),
+            (Self::Object(a), Self::Object(b)) => match (a.as_ref(), b.as_ref()) {
+                // An overlapping reader can still hold an earlier property snapshot.
+                (Object::Data { id: x, .. }, Object::Data { id: y, .. }) => x == y,
+                _ => Arc::ptr_eq(a, b),
+            },
             (Self::Exception(a), Self::Exception(b)) => a == b,
             _ => false,
         }

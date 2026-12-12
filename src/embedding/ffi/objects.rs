@@ -102,3 +102,132 @@ pub unsafe extern "C" fn JSObjectGetPropertyAtIndex(
     // SAFETY: The caller guarantees exclusive slot access or null.
     value_ref(unsafe { finish(&ctx, exception, result) })
 }
+
+/// Create an ordinary object. Default objects ignore private data. Custom
+/// classes are unsupported. Neither pointer argument is dereferenced.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectMake(
+    ctx: JSContextRef,
+    class: super::JSClassRef,
+    _data: *mut std::ffi::c_void,
+) -> JSObjectRef {
+    if !class.is_null() {
+        return ptr::null_mut();
+    }
+    value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| ctx.make_object(None).ok()))
+        .cast_mut()
+}
+
+/// Create an array containing each supplied value, even a single number.
+///
+/// # Safety
+/// For a nonzero count within the property budget, non-null arguments must
+/// be an aligned, readable array of count initialized JSValueRefs kept
+/// immutable throughout the call. A non-null exception slot must be aligned,
+/// exclusively writable for one JSValueRef and disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectMakeArray(
+    ctx: JSContextRef,
+    count: usize,
+    arguments: *const JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSObjectRef {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return ptr::null_mut();
+    };
+    // Reserve one property for length. Reject excessive counts before
+    // constructing any slice, including when the byte size would overflow.
+    let result = if count >= crate::embedding::context::MAX_PROPERTIES {
+        Err(Failure::Execution)
+    } else if count == 0 {
+        ctx.make_object(Some(&[]))
+    } else if arguments.is_null() {
+        Err(Failure::Unsupported)
+    } else {
+        // SAFETY: The caller supplies count readable handles. The limit above
+        // bounds the slice size, and the borrow ends before writing the slot.
+        let args = unsafe { std::slice::from_raw_parts(arguments, count) };
+        let ids: Vec<_> = args.iter().map(|arg| arg.addr()).collect();
+        ctx.make_object(Some(&ids))
+    };
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    value_ref(unsafe { finish(&ctx, exception, result) }).cast_mut()
+}
+
+/// Define a new own data property or assign to an existing writable one.
+/// The attribute bits apply only on creation.
+///
+/// # Safety
+/// A non-null name must be a live JSStringRef from this library for the
+/// call. A non-null exception slot must be aligned and exclusively writable
+/// for one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectSetProperty(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    name: JSStringRef,
+    value: JSValueRef,
+    attributes: c_uint,
+    exception: *mut JSValueRef,
+) {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return;
+    };
+    // SAFETY: The caller keeps the immutable name alive through the write.
+    let result = unsafe { name.as_ref() }
+        .ok_or(Failure::Unsupported)
+        .and_then(|s| ctx.set_property(object.addr(), s.units(), value.addr(), attributes));
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) };
+}
+
+/// Assign the decimal property name for an unsigned index.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable
+/// for one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectSetPropertyAtIndex(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    index: c_uint,
+    value: JSValueRef,
+    exception: *mut JSValueRef,
+) {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return;
+    };
+    let key: Vec<u16> = index.to_string().encode_utf16().collect();
+    let result = ctx.set_property(object.addr(), &key, value.addr(), 0);
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) };
+}
+
+/// Remove a configurable own data property. An absent key succeeds.
+///
+/// # Safety
+/// A non-null name must be a live JSStringRef from this library for the
+/// call. A non-null exception slot must be aligned and exclusively writable
+/// for one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectDeleteProperty(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    name: JSStringRef,
+    exception: *mut JSValueRef,
+) -> bool {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return false;
+    };
+    // SAFETY: The caller keeps the immutable name alive through deletion.
+    let result = unsafe { name.as_ref() }
+        .ok_or(Failure::Unsupported)
+        .and_then(|s| ctx.delete_property(object.addr(), s.units()));
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
+}

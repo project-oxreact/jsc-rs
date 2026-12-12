@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Translation between the strict JSON parser and immutable context handles.
+//! Translation between the strict JSON parser and context handles.
 //! No interpreter realm or script execution is needed for either direction.
 
 use super::{
@@ -54,7 +54,11 @@ impl OpaqueJSContext {
             }
             graph.entries.insert(
                 id,
-                Value::Object(Arc::new(Object::Data { array, properties })),
+                Value::Object(Arc::new(Object::Data {
+                    id,
+                    array,
+                    properties,
+                })),
             );
         }
         self.publish(graph, root).ok()
@@ -65,19 +69,26 @@ impl OpaqueJSContext {
         id: usize,
         indent: u32,
     ) -> Result<Option<String>, Failure> {
-        let value = self.decode(id).ok_or(Failure::Unsupported)?;
+        // Keep the graph coherent for the entire traversal, including aliases.
+        // No script or callback runs while holding this lock.
+        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let value = if id == 0 {
+            &Value::Null
+        } else {
+            &values.get(&id).ok_or(Failure::Unsupported)?.value
+        };
         if matches!(value, Value::Undefined | Value::Symbol(_)) {
             return Ok(None);
         }
         let mut writer = Writer {
-            ctx: self,
+            values: &values,
             output: String::new(),
             indent: indent.min(10) as usize,
             active: HashSet::new(),
             stack: Vec::new(),
             remaining: MAX_EXPANDED_SLOTS,
         };
-        writer.write(id, &value)?;
+        writer.write(id, value)?;
         writer.finish().map(Some)
     }
 }
@@ -102,7 +113,7 @@ impl Snapshot {
 // Only the active path is cyclic. A sibling alias must serialize again and
 // consume its own budget. Array holes count even though they have no handle.
 struct Writer<'a> {
-    ctx: &'a OpaqueJSContext,
+    values: &'a super::Values,
     output: String,
     indent: usize,
     active: HashSet<usize>,
@@ -155,20 +166,14 @@ impl Writer<'_> {
             Value::Object(object) => match object.as_ref() {
                 Object::Boxed(Value::Symbol(_)) => self.output.push_str("{}"),
                 Object::Boxed(primitive) => return self.write(id, primitive),
-                Object::Data { array, properties } => {
+                Object::Data {
+                    array, properties, ..
+                } => {
                     if self.active.len() >= json::MAX_NESTING_DEPTH || !self.active.insert(id) {
                         return Err(Failure::Execution);
                     }
                     let length = if *array {
-                        let key: Vec<_> = "length".encode_utf16().collect();
-                        let token = properties
-                            .lookup
-                            .get(key.as_slice())
-                            .ok_or(Failure::Execution)?;
-                        let Some(Value::Number(n)) = self.ctx.decode(*token) else {
-                            return Err(Failure::Execution);
-                        };
-                        n as usize
+                        super::mutation::length(self.values, properties)? as usize
                     } else {
                         properties.ordered.len()
                     };
@@ -192,7 +197,10 @@ impl Writer<'_> {
 
     fn finish(mut self) -> Result<String, Failure> {
         while let Some(mut frame) = self.stack.pop() {
-            let Object::Data { array, properties } = frame.object.as_ref() else {
+            let Object::Data {
+                array, properties, ..
+            } = frame.object.as_ref()
+            else {
                 return Err(Failure::Unsupported);
             };
             let first = self.output.len() == frame.start;
@@ -212,16 +220,22 @@ impl Writer<'_> {
                     properties
                         .lookup
                         .get(index_key(frame.next).as_slice())
-                        .copied(),
+                        .map(|slot| slot.id),
                 )
             } else {
-                let (key, id) = &properties.ordered[frame.next];
-                (Some(key), Some(*id))
+                let key = &properties.ordered[frame.next];
+                let slot = properties.lookup.get(key).ok_or(Failure::Execution)?;
+                if !slot.enumerable() {
+                    frame.next += 1;
+                    self.stack.push(frame);
+                    continue;
+                }
+                (Some(key), Some(slot.id))
             };
             frame.next += 1;
             let value = match token {
-                None => Value::Undefined,
-                Some(id) => self.ctx.decode(id).ok_or(Failure::Unsupported)?,
+                None => &Value::Undefined,
+                Some(id) => &self.values.get(&id).ok_or(Failure::Unsupported)?.value,
             };
             if key.is_some() && matches!(value, Value::Undefined | Value::Symbol(_)) {
                 self.stack.push(frame);
@@ -237,7 +251,7 @@ impl Writer<'_> {
                     .push_str(if self.indent == 0 { ":" } else { ": " });
             }
             self.stack.push(frame);
-            self.write(token.unwrap_or_default(), &value)?;
+            self.write(token.unwrap_or_default(), value)?;
         }
         Ok(self.output)
     }

@@ -2,27 +2,39 @@
 //! The interpreter realm and its roots stay on the evaluating thread. Edges
 //! in the published graph are context tokens, so even cycles drop iteratively.
 
-use super::{Entry, Failure, OpaqueJSContext, RuntimeValue, Value, ValueBits, fresh_id};
+use super::{
+    Entry, Failure, OpaqueJSContext, RuntimeValue, Value, ValueBits, Values, fresh_id,
+    register_immediate,
+};
 use crate::{handles, interpreter::ObjectRef, property::PropertyKey};
 use std::{collections::HashMap, sync::Arc};
 
 mod json;
+mod mutation;
+use mutation::Slot;
 
 const MAX_OBJECTS: usize = 4096;
-const MAX_PROPERTIES: usize = 16_384;
+pub(in crate::embedding) const MAX_PROPERTIES: usize = 16_384;
 const MAX_UNITS: usize = 1 << 20;
 
 /// Keep the order supplied by own_keys or the JSON parser. Hash iteration
 /// cannot reproduce the creation order of non-index keys.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::embedding) struct Properties {
-    ordered: Vec<(Arc<[u16]>, usize)>,
-    lookup: HashMap<Arc<[u16]>, usize>,
+    ordered: Vec<Arc<[u16]>>,
+    lookup: HashMap<Arc<[u16]>, Slot>,
+    units: usize,
+    // Count links in both directions to budget a whole connected graph.
+    links: HashMap<usize, usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::embedding) enum Object {
-    Data { array: bool, properties: Properties },
+    Data {
+        id: usize,
+        array: bool,
+        properties: Properties,
+    },
     Boxed(Value),
 }
 
@@ -80,8 +92,9 @@ impl Snapshot {
         self.properties += 1;
         self.charge(key.len())?;
         let key: Arc<[u16]> = key.into();
-        properties.lookup.insert(key.clone(), id);
-        properties.ordered.push((key, id));
+        properties.units += key.len() + mutation::string_units(self.entries.get(&id));
+        properties.lookup.insert(key.clone(), Slot::plain(id));
+        properties.ordered.push(key);
         Ok(())
     }
 
@@ -137,7 +150,11 @@ impl Snapshot {
                 let token = self.value(value)?;
                 self.insert(&mut properties, units, token)?;
             }
-            let data = Object::Data { array, properties };
+            let data = Object::Data {
+                id,
+                array,
+                properties,
+            };
             self.entries.insert(id, Value::Object(Arc::new(data)));
         }
         Ok(())
@@ -158,11 +175,20 @@ impl OpaqueJSContext {
         values
             .try_reserve(graph.entries.len())
             .map_err(|_| Failure::Execution)?;
+        let mut edges = Vec::new();
         for (id, value) in graph.entries {
+            if let Value::Object(object) = &value
+                && let Object::Data { properties, .. } = object.as_ref()
+            {
+                edges.extend(properties.lookup.values().map(|slot| (id, slot.id)));
+            }
             values.entry(id).or_insert(Entry {
                 value,
                 protections: 0,
             });
+        }
+        for (id, target) in edges {
+            mutation::link(&mut values, id, target, true);
         }
         Ok(root)
     }
@@ -186,9 +212,10 @@ impl OpaqueJSContext {
             _ => return Err(Failure::Unsupported),
         };
         Ok(match object.as_ref() {
-            Object::Data { properties, .. } => {
-                properties.lookup.get(key).copied().map(Property::Handle)
-            }
+            Object::Data { properties, .. } => properties
+                .lookup
+                .get(key)
+                .map(|slot| Property::Handle(slot.id)),
             Object::Boxed(Value::String(text)) => {
                 if key.iter().copied().eq("length".encode_utf16()) {
                     Some(Property::Length(text.len()))
@@ -306,5 +333,120 @@ mod tests {
         OpaqueJSContext::release(id);
         assert!(weak.upgrade().is_none());
         OpaqueJSContext::release(other_id);
+    }
+
+    #[test]
+    fn invalid_inputs_and_failed_merges_never_publish_handles() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let count = ctx.values.lock().unwrap().len();
+        let unissued_null = ValueBits::NULL.raw() as usize;
+        assert_eq!(
+            ctx.make_object(Some(&[0, unissued_null])),
+            Err(Failure::Unsupported)
+        );
+        assert_eq!(ctx.values.lock().unwrap().len(), count);
+
+        let nodes = (0..MAX_OBJECTS)
+            .map(|_| ctx.make_object(None).unwrap())
+            .collect::<Vec<_>>();
+        let count = ctx.values.lock().unwrap().len();
+        assert_eq!(ctx.make_object(Some(&nodes)), Err(Failure::Execution));
+        assert_eq!(ctx.values.lock().unwrap().len(), count);
+        let array = ctx.make_object(Some(&nodes[1..])).unwrap();
+        assert_eq!(
+            ctx.set_property(nodes[1], &units("new"), nodes[0], 0),
+            Err(Failure::Execution)
+        );
+        assert!(!ctx.has_property(nodes[1], &units("new")));
+        // Replacing the last reference to one node makes room for another.
+        ctx.set_property(array, &units("1"), nodes[0], 0).unwrap();
+        assert_eq!(ctx.get_property(array, &units("1")), Ok(nodes[0]));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn sparse_growth_respects_property_capacity_and_deletion_frees_it() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let one = ctx.immediate(ValueBits::from_i32(1)).unwrap();
+        let array = ctx
+            .make_object(Some(&vec![one; MAX_PROPERTIES - 1]))
+            .unwrap();
+        let length = || {
+            let token = ctx.get_property(array, &units("length")).unwrap();
+            ctx.decode(token).unwrap().number().unwrap()
+        };
+        let key = units("4294967294");
+        assert_eq!(
+            ctx.set_property(array, &key, one, 0),
+            Err(Failure::Execution)
+        );
+        assert!(!ctx.has_property(array, &key));
+        assert_eq!(length(), (MAX_PROPERTIES - 1) as f64);
+        assert!(ctx.delete_property(array, &units("0")).unwrap());
+        ctx.set_property(array, &key, one, 0).unwrap();
+        assert_eq!(length(), f64::from(u32::MAX));
+        ctx.set_property(array, &units("length"), 0, 0).unwrap();
+        assert_eq!(length(), 0.0);
+        assert_eq!(ctx.stringify_json(array, 0).unwrap().unwrap(), "[]");
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn alias_and_cycle_links_share_the_utf16_budget() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let root = ctx.store_result(result("let x={}; ({a:x,b:x})")).unwrap();
+        let child = ctx.get_property(root, &units("a")).unwrap();
+        let text = ctx
+            .allocate(Value::String(vec![0; MAX_UNITS - 3].into()))
+            .unwrap();
+        ctx.set_property(child, &units("s"), text, 0).unwrap();
+        assert_eq!(
+            ctx.set_property(child, &units("c"), root, 0),
+            Err(Failure::Execution)
+        );
+        assert!(ctx.delete_property(root, &units("a")).unwrap());
+        ctx.set_property(child, &units("c"), root, 0).unwrap();
+        assert_eq!(ctx.stringify_json(root, 0), Err(Failure::Execution));
+        assert!(ctx.delete_property(child, &units("c")).unwrap());
+        assert_eq!(
+            ctx.set_property(root, &units("aa"), 0, 0),
+            Err(Failure::Execution)
+        );
+        assert!(ctx.delete_property(root, &units("b")).unwrap());
+        ctx.set_property(root, &units("aa"), 0, 0).unwrap();
+        assert_eq!(
+            ctx.stringify_json(root, 0).unwrap().unwrap(),
+            r#"{"aa":null}"#
+        );
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn concurrent_json_observes_consistent_aliases_and_stable_identity() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let obj = ctx.parse_json(&units(r#"{"x":0}"#)).unwrap();
+        let old = ctx.decode(obj).unwrap();
+        let pair = ctx.make_object(Some(&[obj, obj])).unwrap();
+        let writer = ctx.clone();
+        let thread = std::thread::spawn(move || {
+            for i in 1..=300 {
+                let v = writer.immediate(ValueBits::from_i32(i)).unwrap();
+                writer.set_property(obj, &units("x"), v, 0).unwrap();
+            }
+        });
+        for _ in 0..300 {
+            let text = ctx.stringify_json(pair, 0).unwrap().unwrap();
+            let pair = crate::json::parse_utf8(&text).unwrap();
+            let items = pair.as_array().unwrap();
+            assert_eq!(items[0], items[1]);
+        }
+        thread.join().unwrap();
+        assert!(old.strict_equal(&ctx.decode(obj).unwrap()));
+        assert_eq!(ctx.stringify_json(obj, 0).unwrap().unwrap(), r#"{"x":300}"#);
+        OpaqueJSContext::release(id);
     }
 }

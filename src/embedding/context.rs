@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod objects;
-pub(super) use objects::Object;
+pub(super) use objects::{MAX_PROPERTIES, Object};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning context has been released.
@@ -32,10 +32,22 @@ struct Entry {
     protections: usize,
 }
 
+type Values = HashMap<usize, Entry>;
+
+fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Failure> {
+    let value = Value::scalar(word).ok_or(Failure::Unsupported)?;
+    let id = word.raw() as usize;
+    values.entry(id).or_insert(Entry {
+        value,
+        protections: 0,
+    });
+    Ok(id)
+}
+
 /// Private storage for an opaque C context. The public token is an ID,
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
-    values: Mutex<HashMap<usize, Entry>>,
+    values: Mutex<Values>,
     failures: [usize; 4],
 }
 
@@ -127,13 +139,8 @@ impl OpaqueJSContext {
     pub(super) fn immediate(&self, word: ValueBits) -> Option<usize> {
         // Keep the ADDRESS64 encoding but require that this context actually
         // produced the word. A plausible NaN-box pattern is not authentication.
-        let value = Value::scalar(word)?;
-        let id = word.raw() as usize;
-        self.values.lock().ok()?.entry(id).or_insert(Entry {
-            value,
-            protections: 0,
-        });
-        Some(id)
+        let mut values = self.values.lock().ok()?;
+        register_immediate(&mut values, word).ok()
     }
 
     pub(super) fn allocate(&self, value: Value) -> Option<usize> {
