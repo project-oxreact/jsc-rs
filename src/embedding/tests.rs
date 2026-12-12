@@ -335,6 +335,8 @@ fn native_client() {
     let actual = run(&target.join("release"), "jsc_rs");
     const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
     const OBJECT_CASES: usize = 6;
+    // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
+    const JSON_CASES: usize = (8 + 1 + 4 + 8) * 4;
     const INVALID_JSON: usize = 3;
     const VALUES: usize = 62;
     assert_eq!(
@@ -362,10 +364,14 @@ fn native_client() {
             .count(),
         OBJECT_CASES
     );
+    assert_eq!(
+        reference.lines().filter(|s| s.starts_with("json ")).count(),
+        JSON_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
-        SCRIPTS + OBJECT_CASES + INVALID_JSON + 2 * VALUES
+        SCRIPTS + OBJECT_CASES + JSON_CASES + INVALID_JSON + 2 * VALUES
     );
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {

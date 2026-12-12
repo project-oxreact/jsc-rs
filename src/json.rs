@@ -301,6 +301,10 @@ impl Object {
             .iter()
             .map(|(key, value)| (key.as_slice(), value))
     }
+
+    pub(crate) fn into_entries(self) -> Vec<(Vec<u16>, Value)> {
+        self.entries
+    }
 }
 
 /// Parses a complete strict JSON text from UTF-16 code units.
@@ -309,7 +313,17 @@ impl Object {
 /// Unpaired surrogates are accepted inside strings. The returned error offset
 /// is measured in UTF-16 code units.
 pub fn parse(input: &[u16]) -> Result<Value, ParseError> {
-    let mut parser = Parser { input, position: 0 };
+    parse_limited(input, usize::MAX)
+}
+
+/// Bound the temporary tree during parsing, including values overwritten
+/// by duplicate keys. The embedding API also limits the resulting graph.
+pub(crate) fn parse_limited(input: &[u16], remaining: usize) -> Result<Value, ParseError> {
+    let mut parser = Parser {
+        input,
+        position: 0,
+        remaining,
+    };
     parser.skip_whitespace();
     let value = parser.parse_value(0)?;
     parser.skip_whitespace();
@@ -384,6 +398,7 @@ pub fn stringify(value: &Value) -> String {
 struct Parser<'a> {
     input: &'a [u16],
     position: usize,
+    remaining: usize,
 }
 
 impl Parser<'_> {
@@ -406,6 +421,10 @@ impl Parser<'_> {
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<Value, ParseError> {
+        if self.remaining == 0 {
+            return self.error(self.position, "value limit exceeded");
+        }
+        self.remaining -= 1;
         match self.peek() {
             None => self.error(self.input.len(), UNEXPECTED_END),
             Some(LEFT_BRACE) => self.parse_object(depth),
@@ -595,12 +614,14 @@ impl Parser<'_> {
         self.position += 1;
         self.skip_whitespace();
 
-        let mut object = Object::new();
         if self.peek() == Some(RIGHT_BRACE) {
             self.position += 1;
-            return Ok(Value::Object(object));
+            return Ok(Value::Object(Object::new()));
         }
 
+        // Avoid scanning and shifting all preceding keys for each member
+        // of a wide object. Keep the first position and the last value.
+        let mut members = std::collections::HashMap::new();
         loop {
             if self.peek() != Some(QUOTE) {
                 return match self.peek() {
@@ -619,7 +640,8 @@ impl Parser<'_> {
             self.position += 1;
             self.skip_whitespace();
             let value = self.parse_value(depth + 1)?;
-            object.insert(key, value);
+            let position = members.len();
+            members.entry(key).or_insert((position, Value::Null)).1 = value;
             self.skip_whitespace();
 
             match self.peek() {
@@ -629,7 +651,13 @@ impl Parser<'_> {
                 }
                 Some(RIGHT_BRACE) => {
                     self.position += 1;
-                    return Ok(Value::Object(object));
+                    let mut entries: Vec<_> = members.into_iter().collect();
+                    entries.sort_unstable_by_key(|(key, (position, _))| {
+                        (array_index(key).unwrap_or(u32::MAX), *position)
+                    });
+                    return Ok(Value::Object(Object {
+                        entries: entries.into_iter().map(|(k, (_, v))| (k, v)).collect(),
+                    }));
                 }
                 Some(_) => return self.error(self.position, EXPECTED_COMMA_OR_BRACE),
                 None => return self.error(self.input.len(), EXPECTED_COMMA_OR_BRACE),
@@ -679,7 +707,7 @@ fn array_index(key: &[u16]) -> Option<u32> {
     Some(value as u32)
 }
 
-fn push_json_number(output: &mut String, number: f64) {
+pub(crate) fn push_json_number(output: &mut String, number: f64) {
     if number.is_finite() {
         output.push_str(&crate::number_format::to_string(number));
     } else {
@@ -688,9 +716,25 @@ fn push_json_number(output: &mut String, number: f64) {
 }
 
 fn push_quoted_json_string(output: &mut String, code_units: &[u16]) {
+    push_quoted_json_string_limited(output, code_units, usize::MAX);
+}
+
+/// Stop during escaping if the JSON byte budget is exhausted. The caller
+/// discards the partial output on failure.
+pub(crate) fn push_quoted_json_string_limited(
+    output: &mut String,
+    code_units: &[u16],
+    limit: usize,
+) -> bool {
+    if limit.saturating_sub(output.len()) < code_units.len() + 2 {
+        return false;
+    }
     output.push('"');
     let mut index = 0;
     while index < code_units.len() {
+        if output.len() >= limit {
+            return false;
+        }
         let code_unit = code_units[index];
         if code_unit <= 0x00ff {
             match code_unit {
@@ -731,7 +775,11 @@ fn push_quoted_json_string(output: &mut String, code_units: &[u16]) {
             index += 1;
         }
     }
+    if output.len() >= limit {
+        return false;
+    }
     output.push('"');
+    true
 }
 
 fn is_high_surrogate(code_unit: u16) -> bool {
@@ -775,6 +823,25 @@ mod tests {
 
     fn stringify_text(text: &str) -> String {
         stringify(&parse_ok(text))
+    }
+
+    #[test]
+    fn bounded_escaping_counts_utf8_bytes_and_existing_output() {
+        let units = [0xd800, 0, 0xd83d, 0xde00, 0x22];
+        let expected = format!("[{}", stringify(&Value::String(units.to_vec())));
+        let mut out = String::from("[");
+        assert!(push_quoted_json_string_limited(
+            &mut out,
+            &units,
+            expected.len()
+        ));
+        assert_eq!(out, expected);
+        let mut out = String::from("[");
+        assert!(!push_quoted_json_string_limited(
+            &mut out,
+            &units,
+            expected.len() - 1
+        ));
     }
 
     #[test]

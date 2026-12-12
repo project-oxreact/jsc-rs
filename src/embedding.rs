@@ -12,7 +12,13 @@
 //!
 //! Property reads cover own data only. Missing keys yield undefined. Primitive
 //! wrappers expose string length and indices. There is no prototype lookup,
-//! mutation, accessor execution, general object coercion or object JSON support.
+//! mutation, accessor execution, general object coercion or toJSON callback.
+//! JSON covers plain data. The snapshot has no enumerability metadata for
+//! special objects such as errors. JSON parsing accepts up to 8 Mi UTF-16
+//! units and 16,385 values including duplicates, subject to graph limits.
+//! Serialization visits at most 65,536 expanded properties or array slots
+//! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both
+//! directions allow 512 levels of nesting.
 //! This subset does not maintain a global environment across evaluations or
 //! implement custom classes, host functions or debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.

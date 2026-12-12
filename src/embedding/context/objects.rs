@@ -6,16 +6,23 @@ use super::{Entry, Failure, OpaqueJSContext, RuntimeValue, Value, ValueBits, fre
 use crate::{handles, interpreter::ObjectRef, property::PropertyKey};
 use std::{collections::HashMap, sync::Arc};
 
+mod json;
+
 const MAX_OBJECTS: usize = 4096;
 const MAX_PROPERTIES: usize = 16_384;
 const MAX_UNITS: usize = 1 << 20;
 
+/// Keep the order supplied by own_keys or the JSON parser. Hash iteration
+/// cannot reproduce the creation order of non-index keys.
+#[derive(Debug, Default)]
+pub(in crate::embedding) struct Properties {
+    ordered: Vec<(Arc<[u16]>, usize)>,
+    lookup: HashMap<Arc<[u16]>, usize>,
+}
+
 #[derive(Debug)]
 pub(in crate::embedding) enum Object {
-    Data {
-        array: bool,
-        properties: HashMap<Vec<u16>, usize>,
-    },
+    Data { array: bool, properties: Properties },
     Boxed(Value),
 }
 
@@ -35,6 +42,7 @@ struct Snapshot {
     ids: HashMap<handles::Value, usize>,
     pending: Vec<(usize, ObjectRef)>,
     entries: HashMap<usize, Value>,
+    objects: usize,
     properties: usize,
     units: usize,
 }
@@ -45,14 +53,36 @@ impl Snapshot {
         if let Some(id) = self.ids.get(&key) {
             return Ok(*id);
         }
-        if self.ids.len() >= MAX_OBJECTS {
-            return Err(Failure::Execution);
-        }
-        let id = fresh_id().ok_or(Failure::Execution)?;
+        let id = self.object_id()?;
         // Assign identity before visiting any children, including self.
         self.ids.insert(key, id);
         self.pending.push((id, object));
         Ok(id)
+    }
+
+    fn object_id(&mut self) -> Result<usize, Failure> {
+        if self.objects >= MAX_OBJECTS {
+            return Err(Failure::Execution);
+        }
+        self.objects += 1;
+        fresh_id().ok_or(Failure::Execution)
+    }
+
+    fn insert(
+        &mut self,
+        properties: &mut Properties,
+        key: Vec<u16>,
+        id: usize,
+    ) -> Result<(), Failure> {
+        if self.properties >= MAX_PROPERTIES {
+            return Err(Failure::Execution);
+        }
+        self.properties += 1;
+        self.charge(key.len())?;
+        let key: Arc<[u16]> = key.into();
+        properties.lookup.insert(key.clone(), id);
+        properties.ordered.push((key, id));
+        Ok(())
     }
 
     fn charge(&mut self, units: usize) -> Result<(), Failure> {
@@ -97,15 +127,14 @@ impl Snapshot {
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
             }
-            self.properties += keys.len();
-            let mut properties = HashMap::with_capacity(keys.len());
+            let mut properties = Properties::default();
             for key in keys {
                 let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
                     return Err(Failure::Unsupported);
                 };
-                self.charge(units.len())?;
-                properties.insert(units, self.value(value)?);
+                let token = self.value(value)?;
+                self.insert(&mut properties, units, token)?;
             }
             let data = Object::Data { array, properties };
             self.entries.insert(id, Value::Object(Arc::new(data)));
@@ -119,7 +148,10 @@ impl OpaqueJSContext {
         let mut graph = Snapshot::default();
         let root = graph.object(object)?;
         graph.visit()?;
+        self.publish(graph, root)
+    }
 
+    fn publish(&self, graph: Snapshot, root: usize) -> Result<usize, Failure> {
         // Publish all nodes together, preserving existing immediate handles.
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         values
@@ -153,7 +185,9 @@ impl OpaqueJSContext {
             _ => return Err(Failure::Unsupported),
         };
         Ok(match object.as_ref() {
-            Object::Data { properties, .. } => properties.get(key).copied().map(Property::Handle),
+            Object::Data { properties, .. } => {
+                properties.lookup.get(key).copied().map(Property::Handle)
+            }
             Object::Boxed(Value::String(text)) => {
                 if key.iter().copied().eq("length".encode_utf16()) {
                     Some(Property::Length(text.len()))

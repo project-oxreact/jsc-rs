@@ -102,6 +102,7 @@ static void check_rejected(JSContextRef ctx, const char *text)
 }
 
 void compare_values(JSGlobalContextRef ctx);
+void compare_json(void);
 void compare_objects(void);
 
 int main(void)
@@ -195,6 +196,7 @@ int main(void)
 #endif
 
     compare_values(ctx);
+    compare_json();
     assert(JSValueGetType(ctx, saved) == kJSTypeNumber);
     assert(JSValueToBoolean(ctx, saved));
     assert(JSValueToNumber(ctx, saved, NULL) == 42);

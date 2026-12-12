@@ -114,9 +114,8 @@ static void invalid_handles(JSGlobalContextRef ctx)
     assert(!JSValueToStringCopy(ctx, foreign, &ex) && ex);
     ex = NULL;
     assert(isnan(JSValueToNumber(ctx, foreign, &ex)) && ex);
-    JSStringRef container = JSStringCreateWithUTF8CString("[1]");
-    assert(!JSValueMakeFromJSONString(ctx, container));
-    JSStringRelease(container);
+    ex = NULL;
+    assert(!JSValueCreateJSONString(ctx, foreign, 0, &ex) && ex);
 }
 #endif
 
@@ -188,4 +187,123 @@ void compare_values(JSGlobalContextRef ctx)
     }
     for (size_t i = 0; i < count; ++i)
         JSValueUnprotect(ctx, values[i]);
+}
+
+static JSValueRef parse_json(JSContextRef ctx, const char *text)
+{
+    JSStringRef input = JSStringCreateWithUTF8CString(text);
+    JSValueRef value = JSValueMakeFromJSONString(ctx, input);
+    JSStringRelease(input);
+    return value;
+}
+
+static JSValueRef script_value(JSContextRef ctx, const char *text)
+{
+    JSStringRef input = JSStringCreateWithUTF8CString(text);
+    JSValueRef ex = NULL;
+    JSValueRef value = JSEvaluateScript(ctx, input, NULL, NULL, 1, &ex);
+    JSStringRelease(input);
+    assert(value && !ex);
+    return value;
+}
+
+static void check_json(JSContextRef ctx, JSValueRef value)
+{
+    assert(value && JSValueIsObject(ctx, value));
+    JSValueProtect(ctx, value);
+    const unsigned indent[] = { 0, 2, 10, UINT32_MAX };
+    for (size_t i = 0; i < sizeof indent / sizeof *indent; ++i) {
+        JSValueRef ex = value;
+        JSStringRef text = JSValueCreateJSONString(ctx, value, indent[i], &ex);
+        assert(text && !ex);
+        JSValueRef again = JSValueMakeFromJSONString(ctx, text);
+        assert(again && JSValueIsArray(ctx, again) == JSValueIsArray(ctx, value));
+        JSStringRef copy = JSValueCreateJSONString(ctx, again, indent[i], NULL);
+        assert(copy && JSStringIsEqual(text, copy));
+        JSStringRelease(copy);
+        printf("json %u %d ", indent[i], JSValueIsArray(ctx, value));
+        dump_string(text);
+        putchar('\n');
+    }
+    JSValueUnprotect(ctx, value);
+}
+
+static void check_cycle(JSContextRef ctx, const char *script)
+{
+    JSValueRef value = script_value(ctx, script);
+    JSValueRef ex = value;
+    assert(!JSValueCreateJSONString(ctx, value, 2, &ex));
+    assert(ex && ex != value && JSValueIsObject(ctx, ex));
+    assert(!JSValueCreateJSONString(ctx, value, 0, NULL));
+}
+
+void compare_json(void)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    const char *valid[] = {
+        "{}", " [] ",
+        "{\"z\":0,\"2\":4,\"1\":1,\"a\":5,\"z\":3,\"01\":7}",
+        "{\"__proto__\":{\"x\":true},\"toJSON\":42,\"constructor\":null}",
+        "[null,true,false,-0,1e400,5e-324,9007199254740993]",
+        "[{\"a\":[{},[],[1,2]]},{}]",
+        "{\"\\ud800\\u0000\":\"\\udfff\\t\\n\",\"\":\"\\ud83d\\ude00\"}",
+        "{\"4294967295\":1,\"4294967294\":2,\"0\":3,\"-0\":4}"
+    };
+    for (size_t i = 0; i < sizeof valid / sizeof *valid; ++i)
+        check_json(ctx, parse_json(ctx, valid[i]));
+    const JSChar raw[] = { '{', '"', 0xd800, '"', ':', '"', 0xdc00, '"', '}' };
+    JSStringRef input = JSStringCreateWithCharacters(raw, sizeof raw / sizeof *raw);
+    JSValueRef parsed = JSValueMakeFromJSONString(ctx, input);
+    JSStringRelease(input);
+    check_json(ctx, parsed);
+
+    JSValueRef primitives[] = { JSValueMakeBoolean(ctx, false), JSValueMakeNumber(ctx, -0.0),
+        parse_json(ctx, "\"\\ud800\""), JSValueMakeSymbol(ctx, NULL) };
+    for (size_t i = 0; i < sizeof primitives / sizeof *primitives; ++i)
+        check_json(ctx, JSValueToObject(ctx, primitives[i], NULL));
+
+    const char *malformed[] = { "[1,]", "{\"key\":}", "[", "{\"x\":0}x", "{x:1}", "[01]" };
+    for (size_t i = 0; i < sizeof malformed / sizeof *malformed; ++i)
+        assert(!parse_json(ctx, malformed[i]));
+
+    const char *scripts[] = {
+        "({omit:undefined, a:[,undefined,null,NaN,Infinity,-0], b:undefined})",
+        "({a:undefined,b:undefined})",
+        "{let a={b:2,a:1}; [a,{ref:a},a];}",
+        "{let a=[]; a[7]='s'; a.extra=a; a.length=10; a;}",
+        "{let a={z:1,y:2,8:3,0:4}; delete a.z; a.z=5; a;}",
+        "({['\\ud800\\0']:'\\udfff', nested:['\\0','\\u{1f600}']})",
+        "[,,false,,0,,'',,]",
+        "({length:1,'1':true, toJSON:'data'})"
+    };
+    for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i)
+        check_json(ctx, script_value(ctx, scripts[i]));
+    check_cycle(ctx, "{let a={}; a.self=a; a;}");
+    check_cycle(ctx, "{let a=[]; a[0]=a; a;}");
+    check_cycle(ctx, "{let a={}; let b=[a]; a.b=b; b;}");
+#ifdef RUST_SUBSET
+    // Do not request multi-gigabyte strings from the native reference.
+    JSValueRef huge = script_value(ctx, "{let a=[]; a[4294967294]=1; a;}");
+    JSValueRef failure = NULL;
+    assert(!JSValueCreateJSONString(ctx, huge, 0, &failure) && failure);
+#endif
+
+    JSValueRef root = parse_json(ctx, "{\"a\":[-0,{\"x\":1}]}");
+    assert(root);
+    JSValueProtect(ctx, root);
+    JSStringRef key = JSStringCreateWithUTF8CString("a");
+    JSObjectRef obj = JSValueToObject(ctx, root, NULL);
+    assert(obj && JSObjectHasProperty(ctx, obj, key));
+    JSValueRef array = JSObjectGetProperty(ctx, obj, key, NULL);
+    assert(JSValueIsArray(ctx, array) && JSObjectGetProperty(ctx, obj, key, NULL) == array);
+    JSStringRelease(key);
+    JSObjectRef items = JSValueToObject(ctx, array, NULL);
+    JSValueRef zero = JSObjectGetPropertyAtIndex(ctx, items, 0, NULL);
+    assert(JSValueIsNumber(ctx, zero) && signbit(JSValueToNumber(ctx, zero, NULL)));
+    JSValueRef child = JSObjectGetPropertyAtIndex(ctx, items, 1, NULL);
+    JSStringRef copy = JSValueCreateJSONString(ctx, child, 0, NULL);
+    JSValueUnprotect(ctx, root);
+    JSGlobalContextRelease(ctx);
+    assert(copy && JSStringIsEqualToUTF8CString(copy, "{\"x\":1}"));
+    JSStringRelease(copy);
 }

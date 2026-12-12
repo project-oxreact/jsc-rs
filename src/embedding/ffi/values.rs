@@ -6,7 +6,7 @@ use super::{
     Failure, JSContextRef, JSStringRef, JSType, JSValueRef, OpaqueJSContext, Value, decode, finish,
     value_ref,
 };
-use crate::{api_string::JSStringCreateWithCharacters, json, numeric, values::ValueBits};
+use crate::{api_string::JSStringCreateWithCharacters, numeric, values::ValueBits};
 use std::{ptr, sync::Arc};
 
 fn make(ctx: JSContextRef, word: ValueBits) -> JSValueRef {
@@ -200,7 +200,7 @@ pub unsafe extern "C" fn JSValueToStringCopy(
     unsafe { finish(&ctx, exception, result) }.unwrap_or(ptr::null_mut())
 }
 
-/// Parse a JSON primitive. Invalid JSON and unsupported containers return null.
+/// Parse strict JSON into context-owned values. Invalid or oversized input returns null.
 ///
 /// # Safety
 /// A non-null string must be a live JSStringRef from this library for the call.
@@ -217,25 +217,12 @@ pub unsafe extern "C" fn JSValueMakeFromJSONString(
     let Some(string) = (unsafe { string.as_ref() }) else {
         return ptr::null();
     };
-    let units = string.units();
-    // Reject containers before recursing into an unsupported object graph.
-    if matches!(
-        units.iter().find(|&&c| !matches!(c, 9 | 10 | 13 | 32)),
-        Some(0x5b | 0x7b)
-    ) {
-        return ptr::null();
-    }
-    value_ref(match json::parse(units) {
-        Ok(json::Value::Null) => ctx.immediate(ValueBits::NULL),
-        Ok(json::Value::Bool(b)) => ctx.immediate(ValueBits::from_bool(b)),
-        Ok(json::Value::Number(n)) => ctx.immediate(ValueBits::from_number_purified(n)),
-        Ok(json::Value::String(s)) => ctx.allocate(Value::String(s.into())),
-        _ => None,
-    })
+    value_ref(ctx.parse_json(string.units()))
 }
 
-/// Serialize a primitive. Indentation only affects containers. Undefined and
-/// symbols have no JSON representation. This call clears the slot on success.
+/// Serialize own data properties with up to ten spaces per indentation level.
+/// Undefined and symbols have no top-level representation. Success clears the
+/// exception slot. Cycles and expansion limits return null and set the slot.
 ///
 /// # Safety
 /// A non-null exception slot must be aligned and exclusively writable for one
@@ -245,7 +232,7 @@ pub unsafe extern "C" fn JSValueMakeFromJSONString(
 pub unsafe extern "C" fn JSValueCreateJSONString(
     ctx: JSContextRef,
     value: JSValueRef,
-    _indent: u32,
+    indent: u32,
     exception: *mut JSValueRef,
 ) -> JSStringRef {
     let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
@@ -255,19 +242,12 @@ pub unsafe extern "C" fn JSValueCreateJSONString(
         // SAFETY: The caller provided an aligned, writable slot.
         unsafe { exception.write(ptr::null()) };
     }
-    let json = match ctx.decode(value.addr()) {
-        Some(Value::Null) => json::Value::Null,
-        Some(Value::Boolean(b)) => json::Value::Bool(b),
-        Some(Value::Number(n)) => json::Value::Number(n),
-        Some(Value::String(s)) => json::Value::String(s.to_vec()),
-        Some(Value::Undefined | Value::Symbol(_)) => return ptr::null_mut(),
-        _ => {
-            // SAFETY: The caller guarantees exclusive slot access or null.
-            unsafe { finish(&ctx, exception, Err::<(), _>(Failure::Unsupported)) };
-            return ptr::null_mut();
-        }
-    };
-    copy_units(&json::stringify(&json).encode_utf16().collect::<Vec<_>>())
+    let result = ctx.stringify_json(value.addr(), indent);
+    // SAFETY: The caller supplies an exclusively writable slot or null.
+    match unsafe { finish(&ctx, exception, result) } {
+        Some(Some(text)) => copy_units(&text.encode_utf16().collect::<Vec<_>>()),
+        _ => ptr::null_mut(),
+    }
 }
 
 /// Add one protection to a context-owned cell. Immediate scalars need no root.
