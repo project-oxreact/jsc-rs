@@ -105,6 +105,10 @@ function readValue() {
     case 1: return view.getBigInt64(at, true);
     case 2: return view.getFloat32(at, true);
     case 4: return new FunctionReference(Number(view.getBigInt64(at, true)));
+    case 5: {
+        var handle = Number(view.getBigInt64(at, true));
+        return handle < 0 ? null : handle;
+    }
     default: return view.getFloat64(at, true);
     }
 }
@@ -239,6 +243,8 @@ pub(super) fn encode_case(input: &mut Vec<u8>, case: &Case) {
                     Value::F64(v) => (3, v.to_bits().to_le_bytes()),
                     // A function reference travels as its index, or -1.
                     Value::FuncRef(index) => (4, index.map_or(-1i64, i64::from).to_le_bytes()),
+                    // An externref travels as a number, or -1 for null.
+                    Value::ExternRef(handle) => (5, handle.map_or(-1i64, i64::from).to_le_bytes()),
                 };
                 input.push(tag);
                 input.extend(bytes);
@@ -287,6 +293,8 @@ pub(super) fn describe(value: Value) -> String {
         Value::F64(v) => number(v),
         Value::FuncRef(None) => "null".to_string(),
         Value::FuncRef(Some(index)) => format!("f{index}"),
+        Value::ExternRef(None) => "null".to_string(),
+        Value::ExternRef(Some(handle)) => number(f64::from(handle)),
     }
 }
 
@@ -700,7 +708,7 @@ impl Generator {
             Value::I64(v) => Code::new().i64(v),
             Value::F32(v) => Code::new().f32(v),
             Value::F64(v) => Code::new().f64(v),
-            Value::FuncRef(_) => Code::new(),
+            Value::FuncRef(_) | Value::ExternRef(_) => Code::new(),
         }
     }
 
@@ -988,7 +996,7 @@ fn memory_statement(random: &mut Random) -> Code {
                 Value::I64(v) => Code::new().i64(v),
                 Value::F32(v) => Code::new().f32(v),
                 Value::F64(v) => Code::new().f64(v),
-                Value::FuncRef(_) => Code::new(),
+                Value::FuncRef(_) | Value::ExternRef(_) => Code::new(),
             };
             address(random).then(value).mem(opcode, 0, offset)
         }

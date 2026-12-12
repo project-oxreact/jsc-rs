@@ -14,11 +14,11 @@
 //! Tables stay far below [`Limits::max_table_entries`], which the engine
 //! does not have.
 
-use super::builder::{Code, I32, Module};
+use super::builder::{Code, EXTERNREF, I32, Module};
 use super::differential::{Case, Random, compare};
 use super::table_tests::{
-    add_constants, bulk_module, dispatch_module, globals_module, grow_module, init_module,
-    values_module,
+    add_constants, bulk_module, dispatch_module, extern_module, globals_module, grow_module,
+    init_module, values_module,
 };
 use super::*;
 
@@ -330,4 +330,199 @@ fn random_table_scripts_match_the_native_engine() {
         .collect();
     let calls = compare("random table scripts", &cases);
     assert!(calls >= 3000);
+}
+
+// ----- externref -----
+
+fn ext(handle: u32) -> Value {
+    Value::ExternRef(Some(handle))
+}
+
+const EXT_NULL: Value = Value::ExternRef(None);
+
+/// The values the externref cases pass: null, and numbers (zero is a value).
+const EXTERNS: [Value; 4] = [
+    EXT_NULL,
+    Value::ExternRef(Some(0)),
+    Value::ExternRef(Some(41)),
+    Value::ExternRef(Some(4_000_000_000)),
+];
+
+#[test]
+#[ignore = "needs NATIVE_JSC"]
+fn externref_values_and_tables_match_the_native_engine() {
+    let bytes = extern_module();
+    let mut cases = vec![case(
+        "externref walk",
+        bytes.clone(),
+        vec![
+            ("id", vec![ext(0)]),
+            ("id", vec![EXT_NULL]),
+            ("is_null", vec![ext(0)]),
+            ("is_null", vec![EXT_NULL]),
+            ("load", vec![]),
+            ("store", vec![ext(9)]),
+            ("load", vec![]),
+            ("local", vec![ext(4)]),
+            ("pick", vec![Value::I32(1), ext(1), ext(2)]),
+            ("pick", vec![Value::I32(0), ext(1), ext(2)]),
+            ("block", vec![Value::I32(1), ext(3)]),
+            ("block", vec![Value::I32(0), ext(3)]),
+            ("set", vec![Value::I32(1), ext(5)]),
+            ("get", ints(&[1])),
+            ("grow", vec![ext(7), Value::I32(2)]),
+            ("size", vec![]),
+            ("fill", vec![Value::I32(0), ext(2), Value::I32(2)]),
+            ("copy", ints(&[2, 0, 3])),
+            ("copy_to", ints(&[0, 3, 2])),
+            ("init", ints(&[0, 0, 2])),
+            ("drop", vec![]),
+            ("init", ints(&[0, 0, 1])),
+        ],
+    )];
+    for value in EXTERNS {
+        for index in EDGES {
+            cases.push(case(
+                format!("set/get {index} {value:?}"),
+                bytes.clone(),
+                vec![
+                    ("set", vec![Value::I32(index), value]),
+                    ("set_u", vec![Value::I32(index), value]),
+                    ("get", ints(&[index])),
+                ],
+            ));
+            for delta in EDGES {
+                cases.push(case(
+                    format!("grow {value:?} {delta} then fill {index}"),
+                    bytes.clone(),
+                    vec![
+                        ("grow", vec![value, Value::I32(delta)]),
+                        ("size", vec![]),
+                        ("fill", vec![Value::I32(index), value, Value::I32(delta)]),
+                    ],
+                ));
+            }
+        }
+        cases.push(case(
+            format!("id {value:?}"),
+            bytes.clone(),
+            vec![
+                ("id", vec![value]),
+                ("is_null", vec![value]),
+                ("store", vec![value]),
+                ("load", vec![]),
+            ],
+        ));
+    }
+    for a in EDGES {
+        for b in EDGES {
+            for c in EDGES {
+                for name in ["copy", "copy_to", "init"] {
+                    cases.push(case(
+                        format!("{name} {a} {b} {c}"),
+                        bytes.clone(),
+                        vec![
+                            ("set", vec![Value::I32(0), ext(1)]),
+                            ("set", vec![Value::I32(2), ext(2)]),
+                            (name, ints(&[a, b, c])),
+                        ],
+                    ));
+                }
+            }
+        }
+    }
+    let calls = compare("externref", &cases);
+    assert!(calls >= 3000);
+}
+
+/// A module with two externref tables and `run(externref, externref)`, a
+/// random sequence of table instructions on them whose operands are the two
+/// parameters or null.
+fn random_extern_module(random: &mut Random) -> Vec<u8> {
+    let mut m = Module::new();
+    let sizes = [random.below(5) as u32, 1 + random.below(5) as u32];
+    for (index, &size) in sizes.iter().enumerate() {
+        let maximum = [None, Some(size + random.below(4) as u32)][random.below(2)];
+        m.table_of(EXTERNREF, size, maximum);
+        m.export(&format!("t{index}"), 1, index as u32);
+    }
+    m.passive_extern_expressions(&[Code::new().ref_null_extern(), Code::new().ref_null_extern()]);
+    let segments = if sizes[0] >= 1 {
+        m.active_extern_expressions(0, 0, &[Code::new().ref_null_extern()]);
+        2
+    } else {
+        1
+    };
+    let total = m.global(I32, true, Code::new().i32(0));
+    m.export("total", 3, total);
+    let value = |random: &mut Random| match random.below(3) {
+        0 => Code::new().ref_null_extern(),
+        n => Code::new().get(n as u32 - 1),
+    };
+    let number = |random: &mut Random| Code::new().i32([0, 1, 2, 3, 4, 7, -1][random.below(7)]);
+    let mut body = Code::new();
+    for _ in 0..(3 + random.below(8)) {
+        let table = random.below(2) as u32;
+        let accumulate = Code::new().global_get(total).op(0x6a).global_set(total);
+        body = match random.below(9) {
+            0 => body
+                .then(number(random))
+                .then(value(random))
+                .table_set(table),
+            1 => body
+                .then(number(random))
+                .table_get(table)
+                .ref_is_null()
+                .then(accumulate),
+            2 => body.table_size(table).then(accumulate),
+            3 => body
+                .then(value(random))
+                .then(number(random))
+                .table_grow(table)
+                .then(accumulate),
+            4 => body
+                .then(number(random))
+                .then(value(random))
+                .then(number(random))
+                .table_fill(table),
+            5 => body
+                .then(number(random))
+                .then(number(random))
+                .then(number(random))
+                .table_copy(table, random.below(2) as u32),
+            6 | 7 => body
+                .then(number(random))
+                .then(number(random))
+                .then(number(random))
+                .table_init(random.below(segments) as u32, table),
+            _ => body.elem_drop(random.below(segments) as u32),
+        };
+    }
+    m.export_func(
+        "run",
+        &[EXTERNREF, EXTERNREF],
+        &[I32],
+        &[],
+        body.global_get(total),
+    );
+    m.build()
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC"]
+fn random_externref_scripts_match_the_native_engine() {
+    let mut random = Random(0x1234_5678_9abc_def1);
+    let cases: Vec<Case> = (0..1000)
+        .map(|index| {
+            let first = EXTERNS[random.below(EXTERNS.len())];
+            let second = EXTERNS[random.below(EXTERNS.len())];
+            case(
+                format!("random externref script {index}"),
+                random_extern_module(&mut random),
+                vec![("run", vec![first, second]), ("run", vec![second, first])],
+            )
+        })
+        .collect();
+    let calls = compare("random externref scripts", &cases);
+    assert!(calls >= 2000);
 }

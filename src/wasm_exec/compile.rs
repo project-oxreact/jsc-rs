@@ -20,7 +20,7 @@
 //! than panicking.
 
 use crate::wasm::Reader;
-use crate::wasm_module::{Module, RefType, ValueType};
+use crate::wasm_module::{Module, ValueType};
 
 use super::{InstantiateError, numeric};
 
@@ -122,9 +122,6 @@ pub(super) struct Env<'a> {
     pub module: &'a Module<'a>,
     /// Canonical type id of every type index.
     pub canonical: &'a [u32],
-    /// Whether the type at each index only mentions value types this
-    /// executor runs (see [`is_supported`]).
-    pub supported: &'a [bool],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,11 +192,6 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         .types
         .get(type_index)
         .ok_or_else(|| inconsistent("function type out of range"))?;
-    if !env.supported.get(type_index).copied().unwrap_or(false) {
-        return Err(unsupported(
-            "functions with externref parameters or results",
-        ));
-    }
     let params = u32::try_from(ty.params.len()).map_err(|_| inconsistent("too many parameters"))?;
     let results = u32::try_from(ty.results.len()).map_err(|_| inconsistent("too many results"))?;
     let type_id = env
@@ -254,8 +246,8 @@ fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
         let ty = reader
             .parse_uint8()
             .ok_or_else(|| inconsistent("local declarations"))?;
-        if !matches!(ty, 0x70 | 0x7c..=0x7f) {
-            return Err(unsupported("externref or vector locals"));
+        if !matches!(ty, 0x6f | 0x70 | 0x7c..=0x7f) {
+            return Err(unsupported("vector locals"));
         }
         total = total
             .checked_add(count)
@@ -359,11 +351,10 @@ impl Compiler<'_> {
                     let _ = self.reader.parse_int7();
                     return Ok((0, 1));
                 }
-                -16 => {
+                -17 | -16 => {
                     let _ = self.reader.parse_int7();
                     return Ok((0, 1));
                 }
-                -17 => return Err(unsupported("externref block types")),
                 _ => {}
             }
         }
@@ -378,9 +369,6 @@ impl Compiler<'_> {
             .types
             .get(index)
             .ok_or_else(|| inconsistent("block type index"))?;
-        if !self.env.supported.get(index).copied().unwrap_or(false) {
-            return Err(unsupported("externref block types"));
-        }
         let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("block type size"));
         Ok((count(ty.params.len())?, count(ty.results.len())?))
     }
@@ -508,9 +496,6 @@ impl Compiler<'_> {
                     .types
                     .get(type_index)
                     .ok_or_else(|| inconsistent("call_indirect type"))?;
-                if !self.env.supported.get(type_index).copied().unwrap_or(false) {
-                    return Err(unsupported("call_indirect with externref"));
-                }
                 let id = self
                     .env
                     .canonical
@@ -537,8 +522,8 @@ impl Compiler<'_> {
                         .reader
                         .parse_uint8()
                         .ok_or_else(|| inconsistent("select type"))?;
-                    if !matches!(ty, 0x70 | 0x7c..=0x7f) {
-                        return Err(unsupported("select with externref"));
+                    if !matches!(ty, 0x6f | 0x70 | 0x7c..=0x7f) {
+                        return Err(unsupported("select with a vector type"));
                     }
                 }
                 self.emit(Op::Select, 3, 1)?;
@@ -627,8 +612,8 @@ impl Compiler<'_> {
                     .parse_var_int32()
                     .ok_or_else(|| inconsistent("ref.null type"))?;
                 if self.live {
-                    if heap_type != -16 {
-                        return Err(unsupported("externref"));
+                    if !matches!(heap_type, -17 | -16) {
+                        return Err(inconsistent("ref.null type"));
                     }
                     self.emit(Op::Const(super::NULL_REF), 0, 1)?;
                 }
@@ -660,9 +645,6 @@ impl Compiler<'_> {
             .types
             .get(type_index)
             .ok_or_else(|| inconsistent("callee type"))?;
-        if !self.env.supported.get(type_index).copied().unwrap_or(false) {
-            return Err(unsupported("calls with externref"));
-        }
         let count = |len: usize| u32::try_from(len).map_err(|_| inconsistent("callee arity"));
         Ok((count(ty.params.len())?, count(ty.results.len())?))
     }
@@ -828,10 +810,4 @@ pub(super) fn is_numeric(ty: ValueType) -> bool {
         ty,
         ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64
     )
-}
-
-/// Whether the executor runs values of type `ty`: the numeric types and
-/// `funcref`.
-pub(super) fn is_supported(ty: ValueType) -> bool {
-    is_numeric(ty) || ty == ValueType::Ref(RefType::FuncRef)
 }

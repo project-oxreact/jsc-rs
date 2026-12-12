@@ -2,7 +2,7 @@
 //! Tests of `funcref` values, tables and the table instructions.
 
 use super::builder::op;
-use super::builder::{Code, FUNCREF, I32, Module, type_block};
+use super::builder::{Code, EXTERNREF, FUNCREF, I32, Module, type_block};
 use super::*;
 
 fn call(instance: &mut Instance, name: &str, args: &[Value]) -> Result<Vec<Value>, CallError> {
@@ -700,6 +700,291 @@ fn a_segment_outside_its_table_fails_instantiation_with_the_engines_message() {
     );
 }
 
+// ----- externref -----
+
+fn ext(handle: u32) -> Value {
+    Value::ExternRef(Some(handle))
+}
+
+const EXT_NULL: Value = Value::ExternRef(None);
+
+/// `externref` tables 0 (size 3, at most 8) and 1 (size 2), a mutable global,
+/// and an export for each way to use them.
+pub(super) fn extern_module() -> Vec<u8> {
+    let mut m = Module::new();
+    m.table_of(EXTERNREF, 3, Some(8));
+    m.table_of(EXTERNREF, 2, None);
+    m.export("t", 1, 0);
+    m.export("u", 1, 1);
+    let slot = m.global(EXTERNREF, true, Code::new().ref_null_extern());
+    let fixed = m.global(EXTERNREF, false, Code::new().ref_null_extern());
+    m.export("slot", 3, slot);
+    m.export("fixed", 3, fixed);
+    // 0: passive [null, null, global.get fixed]; 1: active at table 0 offset 1.
+    m.passive_extern_expressions(&[
+        Code::new().ref_null_extern(),
+        Code::new().ref_null_extern(),
+        Code::new().global_get(fixed),
+    ]);
+    m.active_extern_expressions(0, 1, &[Code::new().ref_null_extern()]);
+    m.export_func("id", &[EXTERNREF], &[EXTERNREF], &[], Code::new().get(0));
+    m.export_func(
+        "is_null",
+        &[EXTERNREF],
+        &[I32],
+        &[],
+        Code::new().get(0).ref_is_null(),
+    );
+    m.export_func(
+        "set",
+        &[I32, EXTERNREF],
+        &[],
+        &[],
+        Code::new().get(0).get(1).table_set(0),
+    );
+    m.export_func(
+        "set_u",
+        &[I32, EXTERNREF],
+        &[],
+        &[],
+        Code::new().get(0).get(1).table_set(1),
+    );
+    m.export_func(
+        "get",
+        &[I32],
+        &[EXTERNREF],
+        &[],
+        Code::new().get(0).table_get(0),
+    );
+    m.export_func(
+        "grow",
+        &[EXTERNREF, I32],
+        &[I32],
+        &[],
+        Code::new().get(0).get(1).table_grow(0),
+    );
+    m.export_func(
+        "fill",
+        &[I32, EXTERNREF, I32],
+        &[],
+        &[],
+        Code::new().get(0).get(1).get(2).table_fill(0),
+    );
+    m.export_func(
+        "copy",
+        &[I32, I32, I32],
+        &[],
+        &[],
+        Code::new().get(0).get(1).get(2).table_copy(0, 0),
+    );
+    m.export_func(
+        "copy_to",
+        &[I32, I32, I32],
+        &[],
+        &[],
+        Code::new().get(0).get(1).get(2).table_copy(1, 0),
+    );
+    m.export_func(
+        "init",
+        &[I32, I32, I32],
+        &[],
+        &[],
+        Code::new().get(0).get(1).get(2).table_init(0, 0),
+    );
+    m.export_func("drop", &[], &[], &[], Code::new().elem_drop(0));
+    m.export_func("size", &[], &[I32], &[], Code::new().table_size(0));
+    m.export_func(
+        "store",
+        &[EXTERNREF],
+        &[],
+        &[],
+        Code::new().get(0).global_set(slot),
+    );
+    m.export_func("load", &[], &[EXTERNREF], &[], Code::new().global_get(slot));
+    m.export_func(
+        "local",
+        &[EXTERNREF],
+        &[I32, EXTERNREF],
+        &[(1, EXTERNREF)],
+        Code::new().get(1).ref_is_null().get(0).raw(&[0x22, 1]),
+    );
+    m.export_func(
+        "pick",
+        &[I32, EXTERNREF, EXTERNREF],
+        &[EXTERNREF],
+        &[],
+        Code::new().get(1).get(2).get(0).raw(&[0x1c, 1, EXTERNREF]),
+    );
+    m.export_func(
+        "block",
+        &[I32, EXTERNREF],
+        &[EXTERNREF],
+        &[],
+        Code::new().block(
+            &[EXTERNREF],
+            Code::new()
+                .get(1)
+                .get(0)
+                .br_if(0)
+                .op(op::DROP)
+                .ref_null_extern(),
+        ),
+    );
+    m.build()
+}
+
+#[test]
+fn externref_values_are_opaque_handles_that_move_like_funcrefs() {
+    let mut instance = Instance::new(&extern_module()).unwrap();
+    assert_eq!(call(&mut instance, "id", &[ext(0)]), ok(&[ext(0)]));
+    assert_eq!(
+        call(&mut instance, "id", &[ext(u32::MAX)]),
+        ok(&[ext(u32::MAX)])
+    );
+    assert_eq!(call(&mut instance, "id", &[EXT_NULL]), ok(&[EXT_NULL]));
+    // Handle zero is a value, not null.
+    assert_eq!(
+        call(&mut instance, "is_null", &[ext(0)]),
+        ok(&[Value::I32(0)])
+    );
+    assert_eq!(
+        call(&mut instance, "is_null", &[EXT_NULL]),
+        ok(&[Value::I32(1)])
+    );
+    assert_eq!(call(&mut instance, "load", &[]), ok(&[EXT_NULL]));
+    assert_eq!(call(&mut instance, "store", &[ext(9)]), ok(&[]));
+    assert_eq!(call(&mut instance, "load", &[]), ok(&[ext(9)]));
+    assert_eq!(instance.global("slot"), Some(ext(9)));
+    assert_eq!(instance.global("fixed"), Some(EXT_NULL));
+    assert_eq!(
+        call(&mut instance, "local", &[ext(4)]),
+        ok(&[Value::I32(1), ext(4)])
+    );
+    assert_eq!(
+        call(&mut instance, "pick", &[Value::I32(1), ext(1), ext(2)]),
+        ok(&[ext(1)])
+    );
+    assert_eq!(
+        call(&mut instance, "pick", &[Value::I32(0), ext(1), ext(2)]),
+        ok(&[ext(2)])
+    );
+    assert_eq!(
+        call(&mut instance, "block", &[Value::I32(1), ext(3)]),
+        ok(&[ext(3)])
+    );
+    assert_eq!(
+        call(&mut instance, "block", &[Value::I32(0), ext(3)]),
+        ok(&[EXT_NULL])
+    );
+    // A funcref where an externref is wanted is a type error.
+    assert_eq!(
+        call(&mut instance, "id", &[NULL]),
+        Err(CallError::ArgumentType {
+            index: 0,
+            expected: ValueType::Ref(RefType::ExternRef),
+            found: ValueType::Ref(RefType::FuncRef),
+        })
+    );
+}
+
+fn extern_entries(instance: &Instance, name: &str) -> Vec<Option<u32>> {
+    (0..instance.table_size(name).unwrap())
+        .map(|index| match instance.table_get(name, index).unwrap() {
+            Value::ExternRef(entry) => entry,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn externref_tables_use_the_same_instructions() {
+    let mut instance = Instance::new(&extern_module()).unwrap();
+    assert_eq!(extern_entries(&instance, "t"), [None; 3]);
+    assert_eq!(
+        call(&mut instance, "set", &[Value::I32(1), ext(5)]),
+        ok(&[])
+    );
+    assert_eq!(call(&mut instance, "get", &[Value::I32(1)]), ok(&[ext(5)]));
+    assert_eq!(
+        call(&mut instance, "set", &[Value::I32(3), ext(5)]),
+        trap(Trap::OutOfBoundsTable)
+    );
+    assert_eq!(
+        call(&mut instance, "grow", &[ext(7), Value::I32(2)]),
+        ok(&[Value::I32(3)])
+    );
+    assert_eq!(
+        extern_entries(&instance, "t"),
+        [None, Some(5), None, Some(7), Some(7)]
+    );
+    assert_eq!(
+        call(&mut instance, "grow", &[ext(1), Value::I32(4)]),
+        ok(&[Value::I32(-1)])
+    );
+    assert_eq!(
+        call(
+            &mut instance,
+            "fill",
+            &[Value::I32(0), ext(2), Value::I32(2)]
+        ),
+        ok(&[])
+    );
+    assert_eq!(
+        extern_entries(&instance, "t"),
+        [Some(2), Some(2), None, Some(7), Some(7)]
+    );
+    assert_eq!(
+        call(
+            &mut instance,
+            "copy",
+            &[Value::I32(2), Value::I32(0), Value::I32(3)]
+        ),
+        ok(&[])
+    );
+    assert_eq!(
+        extern_entries(&instance, "t"),
+        [Some(2), Some(2), Some(2), Some(2), None]
+    );
+    assert_eq!(
+        call(
+            &mut instance,
+            "copy_to",
+            &[Value::I32(0), Value::I32(3), Value::I32(2)]
+        ),
+        ok(&[])
+    );
+    assert_eq!(extern_entries(&instance, "u"), [Some(2), None]);
+    // The passive segment is all nulls: initialising from it clears entries.
+    assert_eq!(
+        call(
+            &mut instance,
+            "init",
+            &[Value::I32(0), Value::I32(0), Value::I32(2)]
+        ),
+        ok(&[])
+    );
+    assert_eq!(extern_entries(&instance, "t")[..3], [None, None, Some(2)]);
+    assert_eq!(call(&mut instance, "drop", &[]), ok(&[]));
+    assert_eq!(
+        call(
+            &mut instance,
+            "init",
+            &[Value::I32(0), Value::I32(0), Value::I32(1)]
+        ),
+        trap(Trap::OutOfBoundsTable)
+    );
+    // An externref table cannot feed a funcref-typed call: that is a
+    // validation error, not a runtime one.
+    let mut m = Module::new();
+    m.table_of(EXTERNREF, 1, None);
+    let ty = m.ty(&[], &[]);
+    m.export_func("f", &[], &[], &[], Code::new().i32(0).call_indirect(ty, 0));
+    assert!(matches!(
+        Instance::new(&m.build()),
+        Err(InstantiateError::Invalid(_))
+    ));
+}
+
 // ----- with imports -----
 
 #[test]
@@ -768,6 +1053,7 @@ fn mutated_table_modules_are_survived() {
         grow_module(2, Some(6)),
         bulk_module(),
         init_module(),
+        extern_module(),
     ];
     let mut runs = 0;
     for original in originals {

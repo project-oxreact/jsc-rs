@@ -144,10 +144,10 @@
 //!   parameters and multiple results;
 //! * locals, mutable and immutable globals, `select`, `drop`;
 //! * direct calls and `call_indirect` through `funcref` tables;
-//! * `funcref` values as parameters, results, locals, globals and block
-//!   values ([`Value::FuncRef`]), with `ref.null`, `ref.is_null` and
-//!   `ref.func`;
-//! * `funcref` tables and the instructions on them: `table.get`, `table.set`,
+//! * `funcref` and `externref` values as parameters, results, locals,
+//!   globals and block values ([`Value::FuncRef`], [`Value::ExternRef`]),
+//!   with `ref.null`, `ref.is_null` and (for `funcref`) `ref.func`;
+//! * tables of either type and the instructions on them: `table.get`, `table.set`,
 //!   `table.size`, `table.grow`, `table.fill`, `table.copy`, `table.init` and
 //!   `elem.drop`; active segments are applied at instantiation, passive ones
 //!   are kept for `table.init`, and both forms of items (function indices and
@@ -163,10 +163,9 @@
 //! refused unless it is instantiated with [`Instance::with_imports`], which
 //! links function imports only (see Host functions below). An imported
 //! table, memory or global is refused either way, and so is an imported
-//! function whose type mentions a reference. Everything that involves
-//! `externref` (parameters, results, locals, globals, tables, segments,
-//! block types, `ref.null extern`), and everything [`crate::wasm_validate`] does not
-//! model (SIMD, atomics, exceptions, tail calls, GC), fail
+//! function whose type mentions a reference. Everything [`crate::wasm_validate`]
+//! does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
+//! references), fail
 //! [`Instance::new`] with [`InstantiateError::Unsupported`] before anything
 //! runs; no function is ever executed partially.
 //!
@@ -239,7 +238,10 @@
 //! A `funcref` the executor hands out is an index into the function index
 //! space of its instance ([`Value::FuncRef`]), where the engine has a
 //! function object; an index the instance does not have is refused on entry
-//! ([`CallError::BadFunctionReference`]).
+//! ([`CallError::BadFunctionReference`]). An `externref` is an opaque `u32`
+//! handle ([`Value::ExternRef`]) where the engine has any JavaScript value;
+//! the executor only stores it, copies it and tests it against null, so the
+//! differential tests, which use numbers, compare it faithfully.
 //!
 //! A host function returns exactly its declared result types. The engine
 //! coerces what a JavaScript function returns (`undefined` to `0`, a string
@@ -313,8 +315,9 @@ impl Default for Limits {
     }
 }
 
-/// The slot of a null reference; the slot of a reference to function `f` is
-/// `f + 1`, so the zeroed slot of a fresh local is a null one.
+/// The slot of a null reference; the slot of a reference to function `f` (or
+/// of the `externref` with handle `h`) is `f + 1` (`h + 1`), so the zeroed
+/// slot of a fresh local is a null one.
 pub(crate) const NULL_REF: u64 = 0;
 
 /// The slot of a reference to function `index`.
@@ -322,8 +325,8 @@ pub(crate) fn function_reference(index: u32) -> u64 {
     u64::from(index) + 1
 }
 
-/// A value of a WebAssembly type this executor runs: the four numeric types
-/// and `funcref`.
+/// A value of a WebAssembly type this executor runs: the four numeric types,
+/// `funcref` and `externref`.
 ///
 /// `PartialEq` compares floating point values as numbers, so a NaN is not
 /// equal to itself; compare [`Value::bits`] to compare exactly.
@@ -342,6 +345,11 @@ pub enum Value {
     /// instance it came from (imports first). It means nothing to another
     /// instance, and a call refuses an index the instance does not have.
     FuncRef(Option<u32>),
+    /// `externref`: `None` is `ref.null extern`, and `Some(handle)` is an
+    /// opaque value the embedder made up. The executor stores, copies and
+    /// compares it against null and nothing else; a JavaScript embedder would
+    /// put its own value there, and the differential tests use numbers.
+    ExternRef(Option<u32>),
 }
 
 impl Value {
@@ -353,6 +361,7 @@ impl Value {
             Value::F32(_) => ValueType::F32,
             Value::F64(_) => ValueType::F64,
             Value::FuncRef(_) => ValueType::Ref(RefType::FuncRef),
+            Value::ExternRef(_) => ValueType::Ref(RefType::ExternRef),
         }
     }
 
@@ -365,12 +374,13 @@ impl Value {
             Value::F64(v) => v.to_bits(),
             Value::FuncRef(None) => NULL_REF,
             Value::FuncRef(Some(index)) => function_reference(index),
+            Value::ExternRef(None) => NULL_REF,
+            Value::ExternRef(Some(handle)) => function_reference(handle),
         }
     }
 
     /// The value of type `ty` with the given bits (a reference's bits are its
-    /// slot), or `None` for an `externref`, which this executor does not run,
-    /// or for bits that are no reference.
+    /// slot), or `None` for bits that are no reference.
     pub fn from_bits(ty: ValueType, bits: u64) -> Option<Value> {
         match ty {
             ValueType::I32 => Some(Value::I32(bits as u32 as i32)),
@@ -383,7 +393,12 @@ impl Value {
                     .ok()
                     .map(|index| Value::FuncRef(Some(index))),
             },
-            ValueType::Ref(RefType::ExternRef) => None,
+            ValueType::Ref(RefType::ExternRef) => match bits {
+                NULL_REF => Some(Value::ExternRef(None)),
+                slot => u32::try_from(slot - 1)
+                    .ok()
+                    .map(|handle| Value::ExternRef(Some(handle))),
+            },
         }
     }
 }
@@ -456,9 +471,8 @@ impl std::error::Error for Trap {}
 pub enum InstantiateError {
     /// The module is malformed or invalid.
     Invalid(ValidateError),
-    /// The module uses something this executor refuses: imports, reference
-    /// typed values, table instructions, or a form the parser or validator
-    /// does not model.
+    /// The module uses something this executor refuses: imports, or a form
+    /// the parser or validator does not model.
     Unsupported(String),
     /// A [`Limits`] cap is smaller than what the module declares.
     Limit(String),
@@ -565,6 +579,7 @@ pub struct Instance {
     types: Vec<FuncType>,
     function_types: Vec<u32>,
     global_types: Vec<GlobalType>,
+    table_types: Vec<RefType>,
     exports: Vec<ExportEntry>,
     export_index: HashMap<String, usize>,
     fuel: u64,
@@ -589,8 +604,7 @@ fn evaluate(expr: ConstExpr, globals: &[u64], functions: usize) -> Result<u64, I
             .get(index as usize)
             .copied()
             .ok_or_else(|| inconsistent("constant expression names an unknown global")),
-        ConstExpr::RefNull(RefType::FuncRef) => Ok(NULL_REF),
-        ConstExpr::RefNull(RefType::ExternRef) => Err(unsupported("externref")),
+        ConstExpr::RefNull(_) => Ok(NULL_REF),
         ConstExpr::RefFunc(index) if (index as usize) < functions => Ok(function_reference(index)),
         ConstExpr::RefFunc(_) => Err(inconsistent("ref.func of an unknown function")),
     }
@@ -712,16 +726,6 @@ impl Instance {
                 .or_insert(next);
             canonical.push(id);
         }
-        let supported: Vec<bool> = module
-            .types
-            .iter()
-            .map(|ty| {
-                ty.params
-                    .iter()
-                    .chain(&ty.results)
-                    .all(|&value| compile::is_supported(value))
-            })
-            .collect();
         let numeric_only: Vec<bool> = module
             .types
             .iter()
@@ -741,7 +745,6 @@ impl Instance {
         let env = compile::Env {
             module: &module,
             canonical: &canonical,
-            supported: &supported,
         };
         let mut funcs = Vec::with_capacity(module.function_bodies.len());
         for index in 0..module.function_bodies.len() {
@@ -755,9 +758,6 @@ impl Instance {
         let function_count = linked.slots.len() + funcs.len();
         let mut global_types = Vec::with_capacity(module.globals.len());
         for global in &module.globals {
-            if !compile::is_supported(global.ty.value) {
-                return Err(unsupported("externref globals"));
-            }
             let init = global
                 .init
                 .ok_or_else(|| inconsistent("global without an initialiser"))?;
@@ -790,9 +790,6 @@ impl Instance {
 
         // Tables.
         for table in &module.tables {
-            if table.element != RefType::FuncRef {
-                return Err(unsupported("externref tables"));
-            }
             if table.limits.initial > limits.max_table_entries {
                 return Err(InstantiateError::Limit(format!(
                     "table of {} entries exceeds the limit of {}",
@@ -818,9 +815,6 @@ impl Instance {
         // A segment's items are evaluated first, in order; an active segment
         // is then copied into its table and, like a declarative one, dropped.
         for segment in &module.elements {
-            if segment.element != RefType::FuncRef {
-                return Err(unsupported("externref element segments"));
-            }
             let items = segment
                 .items
                 .iter()
@@ -900,6 +894,7 @@ impl Instance {
             types: module.types.clone(),
             function_types: module.function_types.clone(),
             global_types,
+            table_types: module.tables.iter().map(|table| table.element).collect(),
             exports,
             export_index,
             fuel: limits.fuel,
@@ -1028,7 +1023,8 @@ impl Instance {
             return None;
         }
         let bits = *self.state.tables.get(entry.index as usize)?.get(index)?;
-        Value::from_bits(ValueType::Ref(RefType::FuncRef), bits)
+        let element = *self.table_types.get(entry.index as usize)?;
+        Value::from_bits(ValueType::Ref(element), bits)
     }
 
     /// The bytes of the exported memory `name`.

@@ -255,14 +255,25 @@ fn values_report_their_types_and_bits() {
     // A null reference is the zero slot, so a fresh local is null.
     assert_eq!(Value::FuncRef(None).bits(), 0);
     assert_eq!(Value::FuncRef(Some(0)).bits(), 1);
-    // Bits that are no function reference, and externref, have no value.
+    // Bits that are no reference have no value.
+    for ty in [RefType::FuncRef, RefType::ExternRef] {
+        assert_eq!(
+            Value::from_bits(ValueType::Ref(ty), u64::from(u32::MAX) + 2),
+            None
+        );
+    }
+    for value in [
+        Value::ExternRef(None),
+        Value::ExternRef(Some(0)),
+        Value::ExternRef(Some(u32::MAX)),
+    ] {
+        assert_eq!(value.ty(), ValueType::Ref(RefType::ExternRef));
+        assert_eq!(Value::from_bits(value.ty(), value.bits()), Some(value));
+    }
+    // The same slot is a different reference in a different type.
     assert_eq!(
-        Value::from_bits(ValueType::Ref(RefType::FuncRef), u64::from(u32::MAX) + 2),
-        None
-    );
-    assert_eq!(
-        Value::from_bits(ValueType::Ref(RefType::ExternRef), 0),
-        None
+        Value::ExternRef(Some(7)).bits(),
+        Value::FuncRef(Some(7)).bits()
     );
 }
 
@@ -712,6 +723,7 @@ impl Value {
             Value::F32(_) => F32,
             Value::F64(_) => F64,
             Value::FuncRef(_) => 0x70,
+            Value::ExternRef(_) => 0x6f,
         }
     }
 }
@@ -1009,55 +1021,6 @@ fn imports_are_refused() {
     m.import_func("env", "f", ty);
     m.export_func("g", &[], &[], &[], Code::new());
     assert!(refused(m.build()).contains("import"));
-}
-
-#[test]
-fn externref_is_refused_explicitly() {
-    const EXTERNREF: u8 = 0x6f;
-    // Parameters, results, locals and globals.
-    let mut m = Module::new();
-    m.export_func("f", &[EXTERNREF], &[], &[], Code::new());
-    assert!(refused(m.build()).contains("externref"));
-    let mut m = Module::new();
-    m.export_func(
-        "f",
-        &[],
-        &[EXTERNREF],
-        &[],
-        Code::new().raw(&[0xd0, EXTERNREF]),
-    );
-    assert!(refused(m.build()).contains("externref"));
-    let mut m = Module::new();
-    m.export_func("f", &[], &[], &[(1, EXTERNREF)], Code::new());
-    assert!(refused(m.build()).contains("externref"));
-    let mut m = Module::new();
-    m.global(EXTERNREF, true, Code::new().raw(&[0xd0, EXTERNREF]));
-    m.export_func("f", &[], &[], &[], Code::new());
-    assert!(refused(m.build()).contains("externref"));
-    // Instructions and block types.
-    let mut m = Module::new();
-    m.export_func(
-        "f",
-        &[],
-        &[],
-        &[],
-        Code::new().raw(&[0xd0, EXTERNREF, 0x1a]),
-    );
-    assert!(refused(m.build()).contains("externref"));
-    let mut m = Module::new();
-    m.export_func(
-        "f",
-        &[],
-        &[],
-        &[],
-        Code::new().raw(&[0x02, EXTERNREF, 0xd0, EXTERNREF, 0x0b, 0x1a]),
-    );
-    assert!(refused(m.build()).contains("externref"));
-    // An externref table, and an externref element segment.
-    let mut m = Module::new();
-    m.table_of(EXTERNREF, 1, None);
-    m.export_func("f", &[], &[], &[], Code::new());
-    assert!(refused(m.build()).contains("externref"));
 }
 
 #[test]

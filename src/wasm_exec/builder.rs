@@ -8,6 +8,7 @@ pub(super) const I64: u8 = 0x7e;
 pub(super) const F32: u8 = 0x7d;
 pub(super) const F64: u8 = 0x7c;
 pub(super) const FUNCREF: u8 = 0x70;
+pub(super) const EXTERNREF: u8 = 0x6f;
 /// The block type with no result.
 pub(super) const VOID: &[u8] = &[0x40];
 
@@ -178,6 +179,10 @@ impl Code {
 
     pub fn ref_null(self) -> Code {
         self.raw(&[0xd0, FUNCREF])
+    }
+
+    pub fn ref_null_extern(self) -> Code {
+        self.raw(&[0xd0, EXTERNREF])
     }
 
     pub fn ref_is_null(self) -> Code {
@@ -461,6 +466,33 @@ impl Module {
     /// A passive funcref element segment of constant expressions.
     pub fn passive_expressions(&mut self, items: &[Code]) {
         let mut bytes = vec![5, FUNCREF];
+        bytes.extend(uleb(items.len() as u64));
+        for item in items {
+            bytes.extend(&item.0);
+            bytes.push(0x0b);
+        }
+        self.elements.push(bytes);
+    }
+
+    /// A passive externref element segment of constant expressions.
+    pub fn passive_extern_expressions(&mut self, items: &[Code]) {
+        let mut bytes = vec![5, EXTERNREF];
+        bytes.extend(uleb(items.len() as u64));
+        for item in items {
+            bytes.extend(&item.0);
+            bytes.push(0x0b);
+        }
+        self.elements.push(bytes);
+    }
+
+    /// An active externref element segment of constant expressions in
+    /// `table` at a constant offset.
+    pub fn active_extern_expressions(&mut self, table: u32, offset: i32, items: &[Code]) {
+        let mut bytes = vec![6];
+        bytes.extend(uleb(u64::from(table)));
+        bytes.extend(Code::new().i32(offset).0);
+        bytes.push(0x0b);
+        bytes.push(EXTERNREF);
         bytes.extend(uleb(items.len() as u64));
         for item in items {
             bytes.extend(&item.0);
