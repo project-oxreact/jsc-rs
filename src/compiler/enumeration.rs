@@ -36,7 +36,7 @@ impl Compiler<'_> {
         let cursor = self.local()?;
         let item = self.local()?;
         if of {
-            // Our VM only opens intrinsic array/string iterators. There is
+            // Our VM only opens intrinsic iterators. There is
             // no user call frame, symbol lookup or return hook on this path.
             self.emit(
                 "op_iterator_open",

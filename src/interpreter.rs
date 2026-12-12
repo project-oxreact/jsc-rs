@@ -191,7 +191,13 @@ impl Frame<'_> {
     /// before mutating the frame. An execution error can leave partial writes.
     pub fn execute(&mut self, stream: &[u8], mut budget: usize) -> Result<Word, Error> {
         bytecode::validate_branches(stream, |at| self.jumps.get(&at).copied())?;
-        match self.resume(stream, 0, &mut budget, &Rc::default())? {
+        match self.resume(
+            stream,
+            0,
+            &mut budget,
+            &Rc::default(),
+            &mut object::CallArguments::default(),
+        )? {
             Exit::Return(value) => value.try_into(),
             Exit::Scope { offset, store, .. } => Err(Error::Unsupported {
                 offset,
@@ -257,6 +263,7 @@ where
         mut pc: usize,
         budget: &mut usize,
         realm: &Rc<object::Realm>,
+        arguments: &mut object::CallArguments,
     ) -> Result<Exit, Error> {
         let jumps = self.jumps;
         let lookup = |at| jumps.get(&at).copied();
@@ -343,6 +350,39 @@ where
                         args,
                     });
                 }
+                "create_direct_arguments" | "create_cloned_arguments" => {
+                    *budget = budget
+                        .checked_sub(arguments.actual)
+                        .ok_or(Error::BudgetExceeded(inst.offset()))?;
+                    let actuals = self
+                        .arguments
+                        .get(FIRST_ARGUMENT..)
+                        .and_then(|args| args.get(..arguments.actual))
+                        .ok_or_else(|| unsupported.clone())?;
+                    let object = arguments.create(
+                        realm,
+                        actuals.iter().cloned().map(Into::into),
+                        op == "create_direct_arguments",
+                    )?;
+                    self.write(reg(0)?, object)?;
+                }
+                "get_from_arguments" => {
+                    let index = inst
+                        .operands()
+                        .nth(2)
+                        .ok_or_else(|| unsupported.clone())?
+                        .raw;
+                    let value = read(1)?.object()?.load_argument(index)?;
+                    self.write(reg(0)?, value)?;
+                }
+                "put_to_arguments" => {
+                    let index = inst
+                        .operands()
+                        .nth(1)
+                        .ok_or_else(|| unsupported.clone())?
+                        .raw;
+                    read(0)?.object()?.store_argument(index, read(2)?)?;
+                }
                 "strcat" => {
                     let base = reg(1)?;
                     let count = inst.operands().nth(2).unwrap().raw as usize;
@@ -385,7 +425,7 @@ where
                     self.write(reg(1)?, Word::from_u32(0).into())?;
                 }
                 "iterator_next" => {
-                    let step = read(4)?.next_value(read(3)?.cursor()?)?;
+                    let step = read(4)?.next_value(read(3)?.cursor()?, inst.offset())?;
                     self.write(reg(0)?, Word::from_bool(step.is_none()).into())?;
                     if let Some((index, item)) = step {
                         self.write(reg(3)?, Word::from_u32(index).into())?;
@@ -448,6 +488,12 @@ where
                             return Err(Error::Thrown {
                                 offset: inst.offset(),
                                 value: realm.property_error()?,
+                            });
+                        }
+                        Err(Error::Unsupported { opcode, .. }) => {
+                            return Err(Error::Unsupported {
+                                offset: inst.offset(),
+                                opcode,
                             });
                         }
                         Err(error) => return Err(error),

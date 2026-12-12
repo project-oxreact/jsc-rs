@@ -109,7 +109,9 @@ impl Realm {
     ) -> Result<(), Error> {
         match source {
             R::String(_) | R::Rope(_) => Ok(()),
-            R::Object(object) if object.inherits_array_iterator()? => Ok(()),
+            R::Object(object) if object.is_arguments() || object.inherits_array_iterator()? => {
+                Ok(())
+            }
             _ => Err(Error::Thrown {
                 offset,
                 value: self.exception("TypeError", R::text("Value is not iterable"))?,
@@ -157,10 +159,19 @@ impl R {
     }
 
     // None denotes exhaustion. A hole is a successful Get with undefined.
-    pub(in crate::interpreter) fn next_value(&self, index: u32) -> Result<Option<(u32, R)>, Error> {
+    pub(in crate::interpreter) fn next_value(
+        &self,
+        index: u32,
+        offset: usize,
+    ) -> Result<Option<(u32, R)>, Error> {
         match self {
             R::Object(array) => {
-                if index >= array.iteration_length()? {
+                let length = if array.is_arguments() {
+                    array.arguments_length(offset)?
+                } else {
+                    array.iteration_length()?
+                };
+                if index >= length {
                     return Ok(None);
                 }
                 let value = self.get(&Word::from_u32(index).into())?;

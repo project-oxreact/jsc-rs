@@ -144,8 +144,6 @@ fn reject_escaping_functions_and_shadowed_callees() {
         "function f(){function g(){} return function(){return g()}}",
         "function f(){return function(){return 1}}",
         "function f(){return this}",
-        "function f(){return arguments[0]}",
-        "function f(){var arguments; return arguments}",
         "let f=function(x){return x}",
         "function f(){} f",
         "function f(){} f=0; f()",
@@ -364,19 +362,7 @@ fn strict_early_errors_and_runtime_tdz_errors() {
 #[test]
 fn reject_unsupported_lexical_contexts_explicitly() {
     for (source, expected) in [
-        (
-            "(function(x){return (()=>arguments[0])()})(4)",
-            "arguments object",
-        ),
         ("(()=>typeof arguments)()", "arguments object"),
-        (
-            "(function(){typeof arguments;let arguments=1})()",
-            "arguments object",
-        ),
-        (
-            "(function arguments(){return typeof arguments})()",
-            "arguments object",
-        ),
         ("(function(){'use strict';return this})()", "this"),
         ("(()=>this)()", "this"),
     ] {

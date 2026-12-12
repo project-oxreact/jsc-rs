@@ -13,6 +13,9 @@ use super::*;
 pub(super) struct Slot {
     level: u32,
     reg: i32,
+    // For a mapped formal, reg holds the private arguments object. The
+    // visible arguments binding may be reassigned independently.
+    argument: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -45,12 +48,33 @@ impl Entry {
     pub(super) fn local(level: u32, reg: i32, mutable: bool) -> Self {
         Self {
             binding: Binding::Local {
-                slot: Slot { level, reg },
+                slot: Slot {
+                    level,
+                    reg,
+                    argument: None,
+                },
                 mutable,
             },
             ready: None,
             captured: false,
             parameter: false,
+            skip_rhs: None,
+        }
+    }
+
+    pub(super) fn mapped(level: u32, object: i32, index: u32) -> Self {
+        Self {
+            binding: Binding::Local {
+                slot: Slot {
+                    level,
+                    reg: object,
+                    argument: Some(index),
+                },
+                mutable: true,
+            },
+            ready: None,
+            captured: false,
+            parameter: true,
             skip_rhs: None,
         }
     }
@@ -96,13 +120,27 @@ impl Compiler<'_> {
             };
             let ready = self.local()?;
             // op_enter clears body slots. Blocks in loops may be re-entered.
-            if self.scopes.len() > self.base + 1 {
+            if b.name == "arguments"
+                && self.scopes.len() == self.base + 1
+                && let Some(Entry {
+                    binding: Binding::Local { slot, .. },
+                    ..
+                }) = self.scopes[self.base].get(&b.name).copied()
+                && let Binding::Local { slot: local, .. } = entry.binding
+            {
+                // In the pinned engine a body-level lexical named arguments
+                // exposes the implicit object until its initializer executes.
+                self.mov(local.reg, slot.reg)?;
+                let initialized = self.constant(Word::TRUE)?;
+                self.mov(ready, initialized)?;
+            } else if self.scopes.len() > self.base + 1 {
                 let clear = self.constant(Word::FALSE)?;
                 self.mov(ready, clear)?;
             }
             entry.ready = Some(Slot {
                 level: self.level,
                 reg: ready,
+                argument: None,
             });
             self.scopes
                 .last_mut()
@@ -194,23 +232,9 @@ impl Compiler<'_> {
     }
 
     fn scope_index(&self, name: &str) -> Option<usize> {
-        // Do not cross a function boundary to resolve an implicit arguments
-        // object. Explicit parameters and lexical shadows are ordinary locals.
-        let first = if name == "arguments" { self.base } else { 0 };
-        let index = first
-            + self.scopes[first..]
-                .iter()
-                .rposition(|s| s.contains_key(name))?;
-        // Before a body-level arguments declaration initializes, the
-        // pinned shell can expose the implicit arguments object.
-        if name == "arguments"
-            && !self.is_script()
-            && index == self.base
-            && self.scopes[index][name].ready.is_some()
-        {
-            return None;
-        }
-        Some(index)
+        // Ordinary functions install their own arguments binding. Arrows
+        // use the nearest surrounding binding, including explicit shadows.
+        self.scopes.iter().rposition(|s| s.contains_key(name))
     }
 
     fn implicit(&self, name: &str) -> Option<Binding> {
@@ -312,7 +336,32 @@ impl Compiler<'_> {
         }
     }
 
+    // A nested call first follows lexical links to the private object.
+    // Its own arguments (if any) belong to a different activation.
+    fn arguments_register(&mut self, slot: Slot) -> Result<i32> {
+        if self.level == slot.level {
+            return Ok(slot.reg);
+        }
+        let dst = self.local()?;
+        self.access(slot, dst, false)?;
+        Ok(dst)
+    }
+
     pub(super) fn load(&mut self, slot: Slot) -> Result<i32> {
+        if let Some(index) = slot.argument {
+            let object = self.arguments_register(slot)?;
+            let dst = self.local()?;
+            self.emit(
+                "op_get_from_arguments",
+                &[
+                    Register(dst),
+                    Register(object),
+                    Unsigned(index),
+                    Unsigned(0),
+                ],
+            )?;
+            return Ok(dst);
+        }
         if self.level == slot.level {
             return self.snapshot(slot.reg);
         }
@@ -322,7 +371,13 @@ impl Compiler<'_> {
     }
 
     fn store(&mut self, slot: Slot, value: i32) -> Result<()> {
-        if self.level == slot.level {
+        if let Some(index) = slot.argument {
+            let object = self.arguments_register(slot)?;
+            self.emit(
+                "op_put_to_arguments",
+                &[Register(object), Unsigned(index), Register(value)],
+            )
+        } else if self.level == slot.level {
             self.mov(slot.reg, value)
         } else {
             self.access(slot, value, true)

@@ -171,7 +171,7 @@ fn shell_hints_cannot_make_a_nested_function_escape() {
         "function outer(){function g(){}noInline(g);g=1}outer()",
         "function outer(){function g(){}let noInline=0; noInline(g)}outer()",
         "function outer(){function g(){}noInline(g,1)}outer()",
-        "function outer(){function g(){}return (()=>arguments[0])()}outer(3)",
+        "function outer(){function g(){}return ()=>arguments[0]}outer(3)",
     ] {
         assert!(
             matches!(

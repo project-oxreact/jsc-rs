@@ -30,6 +30,9 @@ function before(fn) { return fn(fn = 42); }
 print(before(x => x+1));
 function keep(fn) { let a=[fn]; return invoke(a[0], 4); }
 print(keep(x => x * x));
+function mapped(fn) { return fn(arguments[0] === fn); }
+function strict(fn) { 'use strict'; arguments[0] = 0; return fn(42); }
+print(mapped(flag => flag ? 42 : 0), strict(x => x));
 function shadow(f) { return f(); }
 function f(){return 0;}
 print(shadow(()=>7), check(42));
@@ -58,6 +61,7 @@ fn inline_callbacks_follow_the_defining_activation() {
             "true false function [null,null]",
             "43",
             "16",
+            "42 42",
             "7 TypeError"
         ]
     );

@@ -3,6 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
+use super::object::CallArguments;
 use super::{Error, Exit, Frame, Runtime, RuntimeValue, Word};
 use crate::emitter::Bytecode;
 use std::collections::HashMap;
@@ -49,6 +50,7 @@ struct Activation<'a, B> {
     parent: Option<usize>,
     generation: usize,
     registers: Vec<RuntimeValue>,
+    arguments: CallArguments,
     pc: usize,
     call_site: usize,
     // When suspended, this is the destination in this frame for op_ret.
@@ -65,34 +67,37 @@ impl<'a, B> Activation<'a, B> {
         let size = block
             .locals
             .checked_add(FIRST_ARGUMENT)
-            .and_then(|n| n.checked_add(block.parameters))
+            .and_then(|n| n.checked_add(block.parameters.max(args.len())))
             .filter(|&n| n <= available)
             .ok_or(Error::StackOverflow)?;
         let mut registers = vec![RuntimeValue::Scalar(Word::UNDEFINED); size];
         let formals = &mut registers[block.locals + FIRST_ARGUMENT..];
-        // All actuals were evaluated. Without an arguments object, surplus
-        // arguments are unobservable here. Missing parameters stay undefined.
-        let count = args.len().min(formals.len());
-        formals[..count].clone_from_slice(&args[..count]);
+        // Retain surplus actuals and pad missing formals independently of
+        // the observable argument count. Both consume the stack budget.
+        formals[..args.len()].clone_from_slice(args);
         Ok(Self {
             block,
             parent,
             generation: 0,
             registers,
+            arguments: CallArguments::new(args.len(), block.parameters),
             pc: 0,
             call_site: 0,
             dst: 0,
         })
     }
 
-    fn frame(&mut self) -> Frame<'_, RuntimeValue> {
+    fn frame(&mut self) -> (Frame<'_, RuntimeValue>, &mut CallArguments) {
         let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
-        Frame {
-            locals,
-            arguments,
-            constants: &self.block.constants,
-            jumps: &self.block.code.out_of_line,
-        }
+        (
+            Frame {
+                locals,
+                arguments,
+                constants: &self.block.constants,
+                jumps: &self.block.code.out_of_line,
+            },
+            &mut self.arguments,
+        )
     }
 }
 
@@ -123,9 +128,8 @@ pub(crate) fn execute_script<B: Copy>(
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
         let pc = active.pc;
-        let result = active
-            .frame()
-            .resume(&block.code.bytes, pc, &mut budget, &realm);
+        let (mut frame, arguments) = active.frame();
+        let result = frame.resume(&block.code.bytes, pc, &mut budget, &realm, arguments);
         if let Err(Error::Thrown { offset, value }) = result {
             if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
                 return Err(Error::Thrown { offset, value });
@@ -151,7 +155,7 @@ pub(crate) fn execute_script<B: Copy>(
                 active.pc = resume;
                 let owner = active.generation;
                 let callback = realm.callback(index, stack.len() - 1, owner)?;
-                stack.last_mut().unwrap().frame().write(dst, callback)?;
+                stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
                 available += active.registers.len();
@@ -160,7 +164,7 @@ pub(crate) fn execute_script<B: Copy>(
                     return Ok(value);
                 };
                 let dst = caller.dst;
-                caller.frame().write(dst, value)?;
+                caller.frame().0.write(dst, value)?;
             }
             Exit::Scope {
                 offset,
@@ -188,8 +192,8 @@ pub(crate) fn execute_script<B: Copy>(
                 } else {
                     (owner, slot, current, local)
                 };
-                let value = stack[src].frame().read(from)?;
-                stack[dst].frame().write(to, value)?;
+                let value = stack[src].frame().0.read(from)?;
+                stack[dst].frame().0.write(to, value)?;
             }
             Exit::Call {
                 offset,
@@ -212,7 +216,7 @@ pub(crate) fn execute_script<B: Copy>(
                 match target {
                     Callee::Host(builtin) => {
                         match host(builtin, &args, Runtime::new(&realm)) {
-                            Ok(value) => active.frame().write(dst, value)?,
+                            Ok(value) => active.frame().0.write(dst, value)?,
                             // A builtin's exception is thrown from its call
                             // instruction and may be caught by a handler.
                             Err(Error::Thrown { offset, value }) => {
@@ -267,7 +271,7 @@ pub(crate) fn execute_script<B: Copy>(
                                 (index, parent)
                             }
                             Callee::Parameter(reg) => {
-                                let value = active.frame().read(reg)?;
+                                let value = active.frame().0.read(reg)?;
                                 let Some(info) =
                                     value.object().ok().and_then(|obj| obj.callback_info())
                                 else {
@@ -344,7 +348,7 @@ fn unwind<B>(
             // other temporary roots before entering the catch block. The
             // thrown value itself is held independently in this function.
             frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
-            frame.frame().write(handler.binding, value)?;
+            frame.frame().0.write(handler.binding, value)?;
             return Ok(None);
         }
         *available += frame.registers.len();

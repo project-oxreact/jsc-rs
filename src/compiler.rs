@@ -9,7 +9,10 @@
 //! literals use static links to live lexical parents. Outer variables stay in
 //! their defining registers. Reads and writes in a potentially uninitialized
 //! scope check the binding at runtime, including calls through a lexical name.
-//! Function values, mutable function bindings, this and arguments are unsupported.
+//! Simple ordinary calls support mapped (sloppy) and cloned (strict) arguments.
+//! Arrows inherit the surrounding binding. Inline callbacks can run while their
+//! lexical parent is live. Escaping closures, mutable function
+//! bindings, direct arguments.callee access and this are unsupported.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -17,9 +20,10 @@
 //! retain the scalar interface. Short concatenations stay flat and larger
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 //! For-in snapshots enumerable string keys and rechecks each before use.
-//! For-of supports only intrinsic arrays and primitive strings.
+//! For-of supports intrinsic arrays, arguments objects and primitive strings.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
 
+mod arguments;
 mod bindings;
 mod builtins;
 mod date;
@@ -115,7 +119,8 @@ impl Script {
     }
 
     /// The budget counts instructions across all activations, plus work
-    /// copying for-in keys and skipping deleted keys. Execution allows 256
+    /// copying actuals into arguments objects, copying for-in keys and
+    /// skipping deleted keys. Execution allows 256
     /// nested calls, 2^20 live registers and 32 MiB of live key snapshots.
     /// Clone callback values to retain them after the call.
     pub fn execute_value_with_output(
@@ -158,6 +163,7 @@ impl Script {
 }
 
 struct Compiler<'a> {
+    argument_references: &'a [bool],
     shell: bool,
     strict: bool,
     // The first scope owned by this activation. Earlier scopes belong to
@@ -205,9 +211,11 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     }
     let mut scopes = Vec::new();
     let mut functions = Vec::new();
-    let mut script = Compiler::new(&mut scopes, &mut functions, shell);
+    let uses_arguments = arguments::references(&tree);
+    let mut script = Compiler::new(&mut scopes, &mut functions, shell, &uses_arguments);
     script.strict = tree.strict;
-    script.body(&tree, &tree.body, &[], 0)?;
+    script.emit("op_enter", &[])?;
+    script.body(&tree, &tree.body, 0)?;
     let main = script.finish(0)?;
     Ok(Script {
         main,
@@ -228,11 +236,13 @@ impl<'a> Compiler<'a> {
         scopes: &'a mut Vec<Scope>,
         functions: &'a mut Vec<Option<Block<Builtin>>>,
         shell: bool,
+        argument_references: &'a [bool],
     ) -> Self {
         let base = scopes.len();
         scopes.push(Scope::new());
         Self {
             shell,
+            argument_references,
             strict: false,
             base,
             level: 0,
@@ -262,18 +272,7 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    fn body(&mut self, p: &Program, body: &[StmtId], params: &[String], depth: u16) -> Result<()> {
-        self.emit("op_enter", &[])?;
-        for (index, name) in params.iter().enumerate() {
-            let argument = i32::try_from(FIRST_ARGUMENT + index).map_err(|_| Error::Limit)?;
-            if argument >= FIRST_CONSTANT_REGISTER {
-                return Err(Error::Limit);
-            }
-            // Formal bindings are writable. For duplicate sloppy formals,
-            // the last slot wins even when the caller supplied fewer values.
-            let reg = self.snapshot(argument)?;
-            self.scopes[self.base].insert(name.clone(), Entry::parameter(self.level, reg));
-        }
+    fn body(&mut self, p: &Program, body: &[StmtId], depth: u16) -> Result<()> {
         self.hoist_vars(p, body)?;
         self.reserve_lexicals(p, body)?;
         self.compile_declarations(p, body, depth)?;
@@ -361,7 +360,6 @@ impl<'a> Compiler<'a> {
                     continue;
                 }
                 if self.scopes[self.base].contains_key(&b.name)
-                    || (!self.is_script() && b.name == "arguments")
                     || (self.is_script()
                         && ((b.init.is_none()
                             && (self.builtin(&b.name).is_some()

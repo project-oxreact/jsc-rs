@@ -7,7 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
-use crate::parser::{Function, FunctionId};
+use crate::parser::FunctionId;
 
 impl Compiler<'_> {
     pub(super) fn reserve_function(&mut self) -> usize {
@@ -43,11 +43,11 @@ impl Compiler<'_> {
                         name: name.clone(),
                     });
                 }
-                declarations.push((slot, function));
+                declarations.push((slot, id));
             }
         }
-        for (slot, function) in declarations {
-            self.compile_function(p, function, slot, depth + 1)?;
+        for (slot, id) in declarations {
+            self.compile_function(p, id, slot, depth + 1)?;
         }
         Ok(())
     }
@@ -67,7 +67,7 @@ impl Compiler<'_> {
             self.scopes
                 .push(Scope::from([(name.clone(), Entry::function(slot))]));
         }
-        self.compile_function(p, function, slot, depth)?;
+        self.compile_function(p, id, slot, depth)?;
         if function.name.is_some() {
             self.scopes.pop();
         }
@@ -77,14 +77,22 @@ impl Compiler<'_> {
     fn compile_function(
         &mut self,
         p: &Program,
-        function: &Function,
+        id: FunctionId,
         slot: usize,
         depth: u16,
     ) -> Result<()> {
-        let mut child = Compiler::new(self.scopes, self.functions, self.shell);
+        let function = p.function(id);
+        let mut child = Compiler::new(
+            self.scopes,
+            self.functions,
+            self.shell,
+            self.argument_references,
+        );
         child.level = self.level + 1;
         child.strict = function.strict;
-        child.body(p, &function.body, &function.params, depth)?;
+        child.emit("op_enter", &[])?;
+        child.parameters(&function.params, self.argument_references[id.0])?;
+        child.body(p, &function.body, depth)?;
         self.functions[slot] = Some(child.finish(function.params.len())?);
         Ok(())
     }

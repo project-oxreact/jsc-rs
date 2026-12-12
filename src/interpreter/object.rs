@@ -3,6 +3,8 @@
 //! externally held results root objects. Heap edges are handles, so storing
 //! an object inside itself does not introduce a reference-count cycle.
 
+mod arguments;
+pub(super) use arguments::CallArguments;
 mod array;
 mod callback;
 mod define_property;
@@ -33,6 +35,7 @@ pub(crate) use json::JsonMethod;
 pub(super) struct Realm {
     space: ObjectSpace,
     prototypes: Cell<Option<prototypes::Prototypes>>,
+    arguments: RefCell<HashMap<Value, arguments::Kind>>,
     snapshot_bytes: std::cell::Cell<usize>,
     errors: RefCell<std::collections::HashSet<Value>>,
     // A string stored on an object gets a traced cell. Its immutable data
@@ -107,6 +110,9 @@ impl Realm {
     fn collect(&self) -> Result<(), Error> {
         let vm = self.space.vm();
         if vm.collect_if_needed().map_err(|_| Error::Heap)?.is_some() {
+            self.arguments
+                .borrow_mut()
+                .retain(|id, _| vm.is_live(*id).unwrap_or(true));
             self.errors
                 .borrow_mut()
                 .retain(|id| vm.is_live(*id).unwrap_or(true));
@@ -241,7 +247,17 @@ impl ObjectRef {
         let value = realm
             .space
             .get(*id, &PropertyKey::string(key), *id)
-            .map_err(|_| Error::Heap)?;
+            .map_err(|error| match error {
+                ObjError::TypeError(message) => {
+                    realm.refuse("TypeError", message);
+                    Error::Property
+                }
+                ObjError::NotCallable => Error::Unsupported {
+                    offset: 0,
+                    opcode: "arguments.callee",
+                },
+                _ => Error::Heap,
+            })?;
         realm.load(value)
     }
 
@@ -274,6 +290,10 @@ impl ObjectRef {
                 realm.refuse("RangeError", "Invalid array length");
                 Err(Error::Property)
             }
+            Err(ObjError::NotCallable) => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "arguments.callee",
+            }),
             Err(ObjError::TypeError(message)) => {
                 realm.refuse("TypeError", message);
                 Err(Error::Property)
@@ -291,6 +311,7 @@ impl ObjectRef {
     }
 
     pub(super) fn delete(&self, key: PropertyKey) -> Result<bool, Error> {
+        self.before_argument_delete(&key)?;
         self.0
             .realm
             .space
@@ -435,6 +456,9 @@ impl ObjectRef {
         if self.date_value().is_some() {
             // Local time needs a zone, which formatting has no access to.
             return f.write_str("[object Date]");
+        }
+        if self.is_arguments() {
+            return f.write_str("[object Arguments]");
         }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");
