@@ -125,3 +125,25 @@ fn exceptions_unwind_only_protected_calls() {
     assert_eq!(out.stdout, b"1\n");
     assert_eq!(out.stderr, b"Exception: -3\n");
 }
+
+#[test]
+fn budget_is_configurable_and_cannot_be_caught() {
+    for n in ["0", "-1", "abc", "100"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_jsc"))
+            .args([
+                "--max-instructions",
+                n,
+                "-e",
+                "try{while(true){}}catch{print(1)}",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let msg = String::from_utf8(out.stderr).unwrap();
+        assert!(msg.contains(if n == "100" {
+            "BudgetExceeded"
+        } else {
+            "positive integer"
+        }));
+    }
+}
