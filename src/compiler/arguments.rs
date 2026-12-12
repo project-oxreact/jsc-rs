@@ -111,12 +111,21 @@ impl Compiler<'_> {
         let params = &p.function(id).params;
         let patterns = p.parameter_patterns.get(&id);
         let shadows = match patterns {
-            Some(list) => list.iter().any(|param| {
-                matches!(&param.pattern, parser::BindingPattern::Identifier(name) if name == "arguments")
-            }),
+            Some(list) => {
+                // Reserve every bound name before evaluating even the first
+                // computed key. A nested binding can shadow arguments too.
+                let mut names = Vec::new();
+                for param in list {
+                    param.names(&mut names);
+                }
+                for (name, _) in names {
+                    self.reserve_parameter(name)?;
+                }
+                self.scopes[self.base].contains_key("arguments")
+            }
             None => params.iter().any(|name| name == "arguments"),
         };
-        // Defaults and rest always see an independent snapshot of actuals,
+        // Non-simple lists see an independent snapshot of actuals,
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
         let refs = self.argument_references[id.0];
@@ -167,38 +176,27 @@ impl Compiler<'_> {
         list: &[parser::BindingElement],
         depth: u16,
     ) -> Result<usize> {
-        // Enter all names in the TDZ first. A callback made by an earlier
-        // initializer can run either before or after a later name is ready.
-        let mut slots = Vec::with_capacity(list.len());
-        for param in list {
-            let parser::BindingPattern::Identifier(name) = &param.pattern else {
-                return Err(Error::Unsupported {
-                    offset: param.span.start.offset,
-                    feature: "destructuring parameter",
-                });
-            };
-            slots.push((name, self.reserve_parameter(name)?));
-        }
-        let undefined = self.constant(Word::UNDEFINED)?;
-        for (index, (param, (name, dst))) in list.iter().zip(slots).enumerate() {
-            if param.rest {
+        // Each pattern consumes one actual position regardless of how many
+        // names it binds. Rest collects the remaining actuals before binding.
+        for (index, param) in list.iter().enumerate() {
+            let value = if param.rest {
+                let dst = self.local()?;
                 let skip = u32::try_from(index).map_err(|_| Error::Limit)?;
                 self.emit("op_create_rest", &[Register(dst), Unsigned(skip)])?;
+                dst
             } else {
-                self.mov(dst, argument_register(index)?)?;
-                if let Some(init) = param.init {
-                    let supplied = self.out.new_label();
-                    self.out.branch(
-                        opcode("op_jnstricteq"),
-                        &[Register(dst), Register(undefined)],
-                        supplied,
-                    )?;
-                    let value = self.expr(p, init, depth + 1)?;
-                    self.mov(dst, value)?;
-                    self.out.bind(supplied)?;
+                let actual = argument_register(index)?;
+                // Actuals are read-only. A default may replace its input.
+                if param.init.is_some() {
+                    self.snapshot(actual)?
+                } else {
+                    actual
                 }
-            }
-            self.mark_initialized(name, param.span.start.offset)?;
+            };
+            // Like let, each parameter becomes mutable only after its own
+            // initialization. The reserved entry still identifies a formal
+            // when a body var needs a separate copy.
+            self.bind_element(p, DeclKind::Let, param, value, depth + 1)?;
         }
         // Only fixed parameters need padding when a call has too few actuals.
         Ok(list.len() - usize::from(list.last().is_some_and(|p| p.rest)))
@@ -249,11 +247,15 @@ fn arguments_bytecodes_follow_function_kind_and_binding() {
 
 #[test]
 fn non_simple_lists_clone_arguments_and_materialize_rest() {
-    let source = "function f(a=1,...xs){a++; return arguments[0]+xs.length}";
-    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    let ops = crate::bytecode::instructions(&script.functions[0].code.bytes)
-        .map(|inst| inst.unwrap().opcode().name)
-        .filter(|name| name.contains("arguments") || *name == "op_create_rest")
-        .collect::<Vec<_>>();
-    assert_eq!(ops, ["op_create_cloned_arguments", "op_create_rest"]);
+    for source in [
+        "function f(a=1,...xs){a++; return arguments[0]+xs.length}",
+        "function f(a,{b},...[c]){a++; return arguments[0]+b+c}",
+    ] {
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let ops = crate::bytecode::instructions(&script.functions[0].code.bytes)
+            .map(|inst| inst.unwrap().opcode().name)
+            .filter(|name| name.contains("arguments") || *name == "op_create_rest")
+            .collect::<Vec<_>>();
+        assert_eq!(ops, ["op_create_cloned_arguments", "op_create_rest"]);
+    }
 }

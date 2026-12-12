@@ -89,9 +89,8 @@ impl Compiler<'_> {
         }
         let function = p.function(id);
         let params = p.parameter_patterns.get(&id);
-        let hidden = params
-            .filter(|list| list.iter().any(|param| param.init.is_some()))
-            .map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
+        let hidden =
+            params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -104,8 +103,8 @@ impl Compiler<'_> {
         child.hidden_body_names = hidden.as_ref().or(self.hidden_body_names);
         let parameters = child.parameters(p, id, depth)?;
         child.hidden_body_names = self.hidden_body_names;
-        // Body declarations must not be visible to default expressions or
-        // to a callback created while evaluating them.
+        // Computed keys, nested defaults and callbacks created during
+        // binding must all resolve names outside the body scope.
         if params.is_some() {
             child.scopes.push(Scope::new());
         }

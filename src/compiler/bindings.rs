@@ -243,7 +243,7 @@ impl Compiler<'_> {
         self.mark_initialized(name, offset)
     }
 
-    pub(super) fn reserve_parameter(&mut self, name: &str) -> Result<i32> {
+    pub(super) fn reserve_parameter(&mut self, name: &str) -> Result<()> {
         let reg = self.local()?;
         let mut entry = Entry::parameter(self.level, reg);
         entry.ready = Some(Slot {
@@ -252,7 +252,7 @@ impl Compiler<'_> {
             argument: None,
         });
         self.scopes[self.base].insert(name.into(), entry);
-        Ok(reg)
+        Ok(())
     }
 
     // The body gets a copy of each redeclared parameter. A default callback
@@ -267,7 +267,7 @@ impl Compiler<'_> {
         Ok(entry)
     }
 
-    pub(super) fn mark_initialized(&mut self, name: &str, offset: usize) -> Result<()> {
+    fn mark_initialized(&mut self, name: &str, offset: usize) -> Result<()> {
         if self.is_script()
             && self.scopes.len() == 1
             && matches!(name, "undefined" | "NaN" | "Infinity")

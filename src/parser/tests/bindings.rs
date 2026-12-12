@@ -263,19 +263,20 @@ fn bounded_patterns_and_nested_arrow_probes() {
 }
 
 #[test]
-fn compile_rejects_destructuring_parameters() {
-    use crate::compiler::{Error, compile};
-    for source in [
-        "function f({x}=obj){} f()",
-        "function f([a]){} f([1])",
-        "((...[x])=>x)(1)",
-        "const f = function(x,...{length}){}",
+fn compile_destructuring_parameters() {
+    for (source, expected) in [
+        ("function f({x}={x:7}){return x} f()", 7.),
+        ("function f([a]){return a} f([1])", 1.),
+        ("((...[x])=>x)(2)", 2.),
+        (
+            "const f = function(x,...{length}){return length}; f(1,2,3,4)",
+            3.,
+        ),
     ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(Error::Unsupported { .. })
-            ),
+        let code = crate::compiler::compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        assert_eq!(
+            code.execute_value(1000).unwrap().to_number(),
+            expected,
             "{source}"
         );
     }

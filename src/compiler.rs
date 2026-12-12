@@ -9,9 +9,11 @@
 //! literals use static links to live lexical parents. Outer variables stay in
 //! their defining registers. Reads and writes in a potentially uninitialized
 //! scope check the binding at runtime, including calls through a lexical name.
-//! Only simple sloppy calls map parameters to arguments. Default and rest
-//! parameters use a separate scope and an independent arguments object.
-//! Destructuring formals are unsupported.
+//! Only simple sloppy calls map parameters to arguments. Defaults, rest
+//! and destructuring use a separate parameter scope. Ordinary functions
+//! with these forms have an independent arguments object.
+//! Parameter patterns share declaration limits, including intrinsic
+//! iterators and string keys for object rest.
 //! Arrows inherit the surrounding binding. Escaping function expressions
 //! retain lexical frames. Per-iteration lexical environments, direct
 //! arguments.callee access and sloppy boxing of primitive receivers are unsupported.
@@ -223,19 +225,6 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
-    if let Some(offset) = tree
-        .parameter_patterns
-        .values()
-        .flatten()
-        .filter(|param| !matches!(param.pattern, parser::BindingPattern::Identifier(_)))
-        .map(|param| param.span.start.offset)
-        .min()
-    {
-        return Err(Error::Unsupported {
-            offset,
-            feature: "destructuring parameter",
-        });
-    }
     let mut scopes = Vec::new();
     let mut functions = Vec::new();
     let uses_arguments = arguments::references(&tree);

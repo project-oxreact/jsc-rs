@@ -59,9 +59,9 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    // Extracted values occupy fresh, writable temporaries. An initializer
+    // Values with defaults must be in writable temporaries. An initializer
     // runs only for undefined, before the destination leaves its TDZ.
-    fn bind_element(
+    pub(super) fn bind_element(
         &mut self,
         p: &Program,
         kind: DeclKind,
