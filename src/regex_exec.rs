@@ -671,6 +671,20 @@ mod tests {
     }
 
     #[test]
+    fn lookahead_captures_are_visible_in_exec_results() {
+        let mut pattern = regex("(?=(a+))a", "d");
+        let matched = pattern.exec("aa").unwrap().unwrap();
+        assert_eq!(matched.span(), (0, 1));
+        assert_eq!(matched.captures, vec![Some((0, 1)), Some((0, 2))]);
+        assert_eq!(matched.indices, Some(vec![Some((0, 1)), Some((0, 2))]));
+
+        let mut negative = regex("(?!(a)b)(a)c", "");
+        let matched = negative.exec("ac").unwrap().unwrap();
+        assert_eq!(matched.span(), (0, 2));
+        assert_eq!(matched.captures, vec![Some((0, 2)), None, Some((0, 1))]);
+    }
+
+    #[test]
     fn global_exec_updates_and_resets_last_index() {
         let mut pattern = regex("a", "g");
         assert_eq!(span(&pattern.exec("ba").unwrap()), Some((1, 2)));

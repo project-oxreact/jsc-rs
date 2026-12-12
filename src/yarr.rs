@@ -11,12 +11,13 @@
 //! - literals, `.`, character classes and class escapes;
 //! - `^`, `$`, `\b`, `\B`;
 //! - capturing and non-capturing groups, alternation;
+//! - positive and negative lookahead, `(?=...)` and `(?!...)`;
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
 //! - `d`, `g`, `i`, `m`, `s`, and `y` flags.
 //!
-//! Lookaround, named groups and backreferences, inline modifiers, and the
+//! Lookbehind, named groups and backreferences, inline modifiers, and the
 //! Unicode (`u`) / Unicode Sets (`v`) flags are rejected with
 //! [`CompileError::Unsupported`] rather than silently approximated.
 //!
@@ -389,6 +390,7 @@ enum Node {
     End,
     WordBoundary(bool),
     BackRef(usize),
+    Lookahead { positive: bool, body: Box<Node> },
     Group { index: usize, body: Box<Node> },
     Alt(Vec<Node>),
     Concat(Vec<Node>),
@@ -430,6 +432,7 @@ fn capture_span(node: &Node) -> Option<(usize, usize)> {
                 })
         }
         Node::Repeat(repeat) => capture_span(&repeat.body),
+        Node::Lookahead { body, .. } => capture_span(body),
         _ => None,
     }
 }
@@ -737,7 +740,16 @@ impl<'a> Parser<'a> {
                     self.expect(b')')?;
                     Ok(body)
                 }
-                Some(b'=') | Some(b'!') => Err(CompileError::Unsupported("lookahead assertions")),
+                Some(b'=') | Some(b'!') => {
+                    let positive = self.peek() == Some(b'=' as u16);
+                    self.index += 1;
+                    let body = self.parse_alternation()?;
+                    self.expect(b')')?;
+                    Ok(Node::Lookahead {
+                        positive,
+                        body: Box::new(body),
+                    })
+                }
                 Some(b'<') => {
                     self.index += 1;
                     match self.peek().and_then(|ch| u8::try_from(ch).ok()) {
@@ -1267,6 +1279,39 @@ impl Program {
             Node::BackRef(index) => {
                 self.match_backreference(*index, context, position, continuation)
             }
+            Node::Lookahead { positive, body } => {
+                let snapshot = context.captures.clone();
+                // The assertion is atomic: once the body matches, later
+                // backtracking cannot choose a different body path.
+                let matched_body = self.match_node(body, context, position, &mut |_, _| true);
+                if context.limit_hit.is_some() {
+                    context.captures = snapshot;
+                    return false;
+                }
+                if *positive {
+                    if !matched_body {
+                        context.captures = snapshot;
+                        return false;
+                    }
+                    if continuation(context, position) {
+                        return true;
+                    }
+                    context.captures = snapshot;
+                    false
+                } else {
+                    // A failed body may have left captures from partial
+                    // alternatives; a negative assertion must not expose them.
+                    context.captures = snapshot.clone();
+                    if matched_body {
+                        return false;
+                    }
+                    if continuation(context, position) {
+                        return true;
+                    }
+                    context.captures = snapshot;
+                    false
+                }
+            }
             Node::Group { index, body } => {
                 self.match_group(*index, body, context, position, continuation)
             }
@@ -1714,6 +1759,56 @@ mod tests {
     }
 
     #[test]
+    fn lookahead_assertions_keep_atomic_captures_and_backreferences() {
+        let matched = exec("(?=(a+))a", "", "aa").expect("positive lookahead");
+        assert_eq!((matched.start, matched.end), (0, 1));
+        assert_eq!(matched.captures, vec![Some((0, 1)), Some((0, 2))]);
+
+        assert_eq!(span(&exec("(?=(a+))a\\1", "", "aaa")), None);
+
+        let matched = exec("(?=(a+))\\1", "", "aaa").expect("lookahead backreference");
+        assert_eq!((matched.start, matched.end), (0, 3));
+        assert_eq!(matched.captures[1], Some((0, 3)));
+
+        let matched = exec("(?!(a)b)(a)c", "", "ac").expect("negative lookahead");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.captures, vec![Some((0, 2)), None, Some((0, 1))]);
+
+        let matched = exec("(?!(a+))", "", "aaa").expect("negative lookahead at end");
+        assert_eq!((matched.start, matched.end), (3, 3));
+        assert_eq!(matched.captures, vec![Some((3, 3)), None]);
+
+        let matched = exec("(?=(a|ab))ab", "", "ab").expect("atomic alternative");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.captures[1], Some((0, 1)));
+
+        assert_eq!(span(&exec("(?!a)b", "", "ab")), Some((1, 2)));
+        assert_eq!(span(&exec("(?=)a", "", "a")), Some((0, 1)));
+
+        let matched = exec("(?:(?=(a))a)+", "", "aa").expect("repeated lookahead");
+        assert_eq!((matched.start, matched.end), (0, 2));
+        assert_eq!(matched.captures[1], Some((1, 2)));
+
+        let matched = exec("(?=(a)\\1)", "", "aa").expect("backreference in lookahead");
+        assert_eq!((matched.start, matched.end), (0, 0));
+        assert_eq!(matched.captures[1], Some((0, 1)));
+
+        let matched = exec("(?!(a)\\1)", "", "aa").expect("negative backreference");
+        assert_eq!((matched.start, matched.end), (1, 1));
+        assert_eq!(matched.captures[1], None);
+    }
+
+    #[test]
+    fn lookahead_respects_the_match_budget() {
+        let mut pattern = regex("(?!(a+))", "");
+        pattern.set_limits(Limits {
+            max_steps: 2,
+            max_stack_depth: 64,
+        });
+        assert_eq!(pattern.exec_str("aaaa", 0), Err(MatchError::StepLimit));
+    }
+
+    #[test]
     fn empty_iterations_terminate() {
         assert_eq!(span(&exec("(a?)*", "", "b")), Some((0, 0)));
         assert_eq!(span(&exec("(a*)*b", "", "aaab")), Some((0, 4)));
@@ -1745,10 +1840,6 @@ mod tests {
 
     #[test]
     fn unsupported_features_are_rejected() {
-        assert!(matches!(
-            Regex::new("(?=a)", ""),
-            Err(CompileError::Unsupported(_))
-        ));
         assert!(matches!(
             Regex::new("(?<=a)b", ""),
             Err(CompileError::Unsupported(_))
@@ -3147,6 +3238,96 @@ mod tests {
                 pattern: "\u{212b}",
                 flags: "i",
                 input: "Å",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a+))a",
+                flags: "",
+                input: "aa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a+))a\\1",
+                flags: "",
+                input: "aaa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a+))\\1",
+                flags: "",
+                input: "aaa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?!(a)b)(a)c",
+                flags: "",
+                input: "ac",
+                start: 0,
+            },
+            Case {
+                pattern: "(?!(a+))",
+                flags: "",
+                input: "aaa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a|ab))ab",
+                flags: "",
+                input: "ab",
+                start: 0,
+            },
+            Case {
+                pattern: "(?!a)b",
+                flags: "",
+                input: "ab",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=)a",
+                flags: "",
+                input: "a",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a))(?=\\1)",
+                flags: "",
+                input: "aa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a+?))a",
+                flags: "",
+                input: "aaa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=a)",
+                flags: "y",
+                input: "ba",
+                start: 1,
+            },
+            Case {
+                pattern: "(?=(a))\\1",
+                flags: "i",
+                input: "A",
+                start: 0,
+            },
+            Case {
+                pattern: "(?:(?=(a))a)+",
+                flags: "",
+                input: "aa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?=(a)\\1)",
+                flags: "",
+                input: "aa",
+                start: 0,
+            },
+            Case {
+                pattern: "(?!(a)\\1)",
+                flags: "",
+                input: "aa",
                 start: 0,
             },
         ];
