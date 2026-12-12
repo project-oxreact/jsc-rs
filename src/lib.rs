@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod decimal;
 pub mod interpreter;
 pub mod json;
+pub mod lexer;
 pub mod numeric;
 pub mod regexp;
 pub mod uri;
