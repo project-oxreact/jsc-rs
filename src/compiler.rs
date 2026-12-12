@@ -88,6 +88,7 @@ enum Builtin {
     Max,
     Min,
     Imul,
+    Pow,
     Clz32,
 }
 
@@ -114,6 +115,7 @@ impl Builtin {
             Self::Trunc => x.trunc(),
             Self::Sqrt => x.sqrt(),
             Self::Sign => numeric::sign(x),
+            Self::Pow => numeric::pow(x, numbers.next().unwrap_or(f64::NAN)),
             Self::Imul => numeric::to_int32(x)
                 .wrapping_mul(numeric::to_int32(numbers.next().unwrap_or(f64::NAN)))
                 as f64,
@@ -390,6 +392,7 @@ impl<'a> Compiler<'a> {
             Add => "op_add",
             Sub => "op_sub",
             Mul => "op_mul",
+            Pow => "op_pow",
             Div => "op_div",
             Rem => "op_mod",
             BitOr => "op_bitor",
@@ -545,6 +548,7 @@ impl<'a> Compiler<'a> {
                     let binary = match op {
                         AssignOp::Add => BinaryOp::Add,
                         AssignOp::Sub => BinaryOp::Sub,
+                        AssignOp::Pow => BinaryOp::Pow,
                         AssignOp::Mul => BinaryOp::Mul,
                         AssignOp::Div => BinaryOp::Div,
                         AssignOp::Rem => BinaryOp::Rem,
@@ -593,6 +597,7 @@ impl<'a> Compiler<'a> {
                             "sign" => Builtin::Sign,
                             "max" => Builtin::Max,
                             "min" => Builtin::Min,
+                            "pow" => Builtin::Pow,
                             "imul" => Builtin::Imul,
                             "clz32" => Builtin::Clz32,
                             _ => return Err(unsupported()),

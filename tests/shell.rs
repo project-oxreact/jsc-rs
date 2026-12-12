@@ -47,12 +47,12 @@ fn compare_shells() {
         for right in ["-2", "0", "3.5", "false", "undefined"] {
             script.push_str(&format!("a={left};b={right};"));
             for op in [
-                "+", "-", "*", "/", "%", "<<", ">>", ">>>", "&", "|", "^", "==", "===", "!=",
+                "+", "-", "*", "**", "/", "%", "<<", ">>", ">>>", "&", "|", "^", "==", "===", "!=",
                 "!==", "<", ">", ">=", "<=", "&&", "||", "??",
             ] {
                 script.push_str(&format!("print(a {op} b);"));
             }
-            script.push_str("print(Math.max(a,b),Math.min(a,b),Math.ceil(a),Math.floor(b),Math.sign(a),Math.round(a),Math.sqrt(a),Math.imul(a,b));");
+            script.push_str("print(Math.pow(a,b),Math.max(a,b),Math.min(a,b),Math.ceil(a),Math.floor(b),Math.sign(a),Math.round(a),Math.sqrt(a),Math.imul(a,b));");
         }
     }
     script.push_str("for(let i=0;i<100;i++){if(i%3===0)continue;if(i>80)break;print(i*2)}");
@@ -79,4 +79,13 @@ fn compare_shells() {
     }
     assert_eq!(native.len(), rust.len());
     assert!(native == rust);
+}
+
+#[test]
+fn exponentiation_semantics() {
+    let out = run(
+        "let x=2; x**=3**2; print(x, (-1)**Infinity, NaN**0, Math.pow(1,NaN)); print(1/((-0)**3), 1/((-0)**0.5), (-Infinity)**(-0.5), (-4)**0.5)",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"512 NaN 1 NaN\n-Infinity Infinity 0 NaN\n");
 }

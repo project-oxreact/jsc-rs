@@ -1,4 +1,5 @@
 /*
+ * Copyright (C) 2015-2016 Apple Inc. All rights reserved.
  * Copyright (C) 2015-2023 Apple Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -28,6 +29,40 @@
 //! Inputs are already numbers. Object coercion belongs to the caller.
 
 pub const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// JavaScriptCore operationMathPow. The repeated-squaring order matters
+/// for rounding. Non-integral powers other than square roots use platform libm.
+pub fn pow(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
+        return f64::NAN;
+    }
+    if exponent.abs() == 0.5 {
+        let root = if base == 0.0 || base.is_infinite() {
+            base.abs()
+        } else {
+            base.sqrt()
+        };
+        return if exponent.is_sign_negative() {
+            root.recip()
+        } else {
+            root
+        };
+    }
+    if (0.0..=1000.0).contains(&exponent) && is_integer(exponent) {
+        let mut n = exponent as u32;
+        let mut factor = base;
+        let mut result = 1.0;
+        while n != 0 {
+            if n & 1 != 0 {
+                result *= factor;
+            }
+            factor *= factor;
+            n >>= 1;
+        }
+        return result;
+    }
+    base.powf(exponent)
+}
 
 pub fn is_integer(value: f64) -> bool {
     value.fract() == 0.0

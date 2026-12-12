@@ -125,6 +125,7 @@ fn binary(op: &str, a: Word, b: Word) -> Option<Word> {
         "add" => x + y,
         "sub" => x - y,
         "mul" => x * y,
+        "pow" => crate::numeric::pow(x, y),
         "div" => x / y,
         "mod" => x % y,
         "bitand" => (to_int32(x) & to_int32(y)) as f64,
