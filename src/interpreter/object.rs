@@ -5,6 +5,7 @@
 
 mod array;
 mod iteration;
+mod prototypes;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word};
 use crate::{
@@ -26,6 +27,7 @@ pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 #[derive(Default)]
 pub(super) struct Realm {
     space: ObjectSpace,
+    prototypes: Cell<Option<prototypes::Prototypes>>,
     snapshot_bytes: std::cell::Cell<usize>,
     errors: RefCell<std::collections::HashSet<Value>>,
     // A string stored on an object gets a traced cell. Its immutable data
@@ -121,9 +123,10 @@ impl Realm {
 
     pub(super) fn create(self: &Rc<Self>, length: Option<u32>) -> Result<R, Error> {
         self.collect()?;
+        let roots = self.prototypes()?;
         let id = match length {
-            None => self.space.new_object(None),
-            Some(len) => self.space.new_array(None, len),
+            None => self.space.new_object(Some(roots.object)),
+            Some(len) => self.space.new_array(Some(roots.array), len),
         }
         .map_err(|_| Error::Heap)?;
         Ok(R::Object(self.root(id)?))
@@ -217,23 +220,6 @@ impl ObjectRef {
         strict: bool,
     ) -> Result<(), Error> {
         let Root { realm, id, .. } = &*self.0;
-        if !direct
-            && key == PropertyKey::from("__proto__")
-            && !realm
-                .space
-                .has_own_property(*id, &key)
-                .map_err(|_| Error::Heap)?
-        {
-            let prototype = match &value {
-                R::Object(o) if Rc::ptr_eq(&o.0.realm, realm) => Some(o.0.id),
-                R::Scalar(w) if w.is_null() => None,
-                _ => return Ok(()),
-            };
-            return match realm.space.set_prototype_of(*id, prototype) {
-                Ok(true) => Ok(()),
-                _ => Err(Error::Property),
-            };
-        }
         let cell = realm.store(value)?;
         if direct {
             return match realm.space.create_data_property(*id, &key, cell) {
@@ -241,18 +227,22 @@ impl ObjectRef {
                 _ => Err(Error::Property),
             };
         }
-        match realm.space.set_or_throw(*id, &key, cell, *id) {
+        let result = if strict {
+            realm.space.set_or_throw(*id, &key, cell, *id)
+        } else {
+            realm.space.set(*id, &key, cell, *id).map(|_| ())
+        };
+        match result {
             Ok(()) => Ok(()),
             // An invalid array length throws in both modes.
             Err(ObjError::Array(error)) if error.js_name() == "RangeError" => {
                 realm.refuse("RangeError", "Invalid array length");
                 Err(Error::Property)
             }
-            Err(ObjError::TypeError(message)) if strict => {
+            Err(ObjError::TypeError(message)) => {
                 realm.refuse("TypeError", message);
                 Err(Error::Property)
             }
-            Err(ObjError::TypeError(_)) => Ok(()),
             Err(_) => Err(Error::Property),
         }
     }

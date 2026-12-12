@@ -281,15 +281,12 @@ fn shadowed_object_is_not_the_builtin() {
 
 #[test]
 fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
-    // No `Object.defineProperty`, `Object.create` or the like yet.
     for source in [
-        "Object.create(null)",
+        "Object.create(null, {x:{value:5}})",
         "Object.defineProperty({}, 'a', {})",
         "Object.fromEntries([])",
         // These would box a primitive into a wrapper object.
         "Object.assign(5, {})",
-        "Object.getPrototypeOf(5)",
-        "Object.getPrototypeOf('s')",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }
@@ -319,4 +316,38 @@ fn results_survive_collections_triggered_while_they_are_built() {
         ok + ':' + keep.length + ':' + keep[2][4][1] + ':' + keep[4][0][0]
     "#;
     assert_eq!(eval(source).unwrap().to_string(), "4000:5:four:7");
+}
+
+const SHARED_PROTOTYPES: &str = r#"
+let base = {x: 3}, a = Object.create(base), b = {__proto__: base};
+print(a.x, b.x, a.__proto__ === base, Object.getPrototypeOf(b) === base);
+let data = {["__proto__"]: 6}, bare = Object.create(null);
+print(data.__proto__, Object.hasOwn(data, "__proto__"), "__proto__" in bare);
+bare.__proto__ = 7;
+print(bare.__proto__, Object.getPrototypeOf(bare) === null);
+let root = Object.getPrototypeOf({});
+print(root === Object.getPrototypeOf(base), Object.getPrototypeOf(root), Object.keys(root).length);
+print(Object.getPrototypeOf(0) === (1).__proto__, Object.getPrototypeOf("a") === "b".__proto__, typeof true.__proto__);
+print(Array.isArray(Object.getPrototypeOf([])), Object.getPrototypeOf(Object.getPrototypeOf([])) === root);
+try { a.__proto__ = a; } catch (e) { print(e.name, e.message); }
+try { Object.create(4); } catch (e) { print(e.name, e.message); }
+try { Object.setPrototypeOf(root, []); } catch (e) { print(e.name, e.message); }
+let child = Object.create([4, 5, 6]), sum=0;
+for (let x of child) { sum+=x; child.length=2; }
+print(sum, child.length, child[2], Array.isArray(child));
+let z = {}; z.__proto__ = []; for (let x of z) {throw "unexpected";}
+"#;
+
+#[test]
+fn intrinsic_prototype_identity_and_iteration() {
+    assert_eq!(
+        run_ours(SHARED_PROTOTYPES),
+        include_str!("object_builtins/shared.txt")
+    );
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn shared_prototypes_match_native() {
+    assert_eq!(run_ours(SHARED_PROTOTYPES), run_native(SHARED_PROTOTYPES));
 }

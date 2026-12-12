@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Per-realm roots for shared prototype identities. The heap traces ordinary
+//! prototype links and accessor functions. No callback owns a strong realm.
+use super::*;
+use crate::property::Descriptor;
+
+#[derive(Clone, Copy)]
+pub(super) struct Prototypes {
+    pub(super) object: Value,
+    pub(super) array: Value,
+    string: Value,
+    number: Value,
+    boolean: Value,
+}
+
+impl Realm {
+    pub(super) fn prototypes(self: &Rc<Self>) -> Result<Prototypes, Error> {
+        if let Some(roots) = self.prototypes.get() {
+            return Ok(roots);
+        }
+        let roots = self.init_prototypes().map_err(|_| Error::Heap)?;
+        self.prototypes.set(Some(roots));
+        Ok(roots)
+    }
+
+    fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
+        let space = &self.space;
+        let object = space.new_object(None)?;
+        let array = space.new_array(Some(object), 0)?;
+        let string = space.new_object(Some(object))?;
+        let number = space.new_object(Some(object))?;
+        let boolean = space.new_object(Some(object))?;
+        let getter = space.new_function(
+            Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
+            vec![],
+        )?;
+        let weak = Rc::downgrade(self);
+        let setter = space.new_function(
+            Rc::new(move |_space, call| {
+                let Some(&value) = call.args.first() else {
+                    return Ok(Value::UNDEFINED);
+                };
+                let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                let proto = if value == Value::NULL {
+                    None
+                } else if value.is_cell() && !realm.strings.borrow().contains_key(&value) {
+                    Some(value)
+                } else {
+                    return Ok(Value::UNDEFINED);
+                };
+                if let Some(reason) = realm.change_prototype(call.this, proto)? {
+                    return Err(ObjError::TypeError(reason));
+                }
+                Ok(Value::UNDEFINED)
+            }),
+            vec![],
+        )?;
+        space.define_own_property(
+            object,
+            &"__proto__".into(),
+            &Descriptor::accessor(Some(getter), Some(setter), Some(false), Some(true)),
+        )?;
+        space.define_own_property(
+            string,
+            &"length".into(),
+            &Descriptor::data(
+                Some(Value::Scalar(Word::from_u32(0))),
+                Some(false),
+                Some(false),
+                Some(false),
+            ),
+        )?;
+        // These handles live until the entire realm and its VM are dropped.
+        for id in [object, array, string, number, boolean] {
+            space.vm().protect(id)?;
+        }
+        Ok(Prototypes {
+            object,
+            array,
+            string,
+            number,
+            boolean,
+        })
+    }
+
+    pub(super) fn change_prototype(
+        &self,
+        id: Value,
+        proto: Option<Value>,
+    ) -> Result<Option<&'static str>, ObjError> {
+        if proto.is_some() && self.prototypes.get().is_some_and(|p| p.object == id) {
+            return Ok(Some("Cannot set prototype of immutable prototype object"));
+        }
+        if self.space.set_prototype_of(id, proto)? {
+            Ok(None)
+        } else if self.space.is_extensible(id)? {
+            Ok(Some("cyclic __proto__ value"))
+        } else {
+            Ok(Some("Attempted to assign to readonly property."))
+        }
+    }
+
+    pub(super) fn primitive_prototype(self: &Rc<Self>, value: &R) -> Result<Value, Error> {
+        let roots = self.prototypes()?;
+        match value {
+            R::String(_) | R::Rope(_) => Ok(roots.string),
+            R::Scalar(w) if w.is_boolean() => Ok(roots.boolean),
+            R::Scalar(w) if w.is_number() => Ok(roots.number),
+            _ => Err(Error::Property),
+        }
+    }
+
+    pub(in crate::interpreter) fn read_property(
+        self: &Rc<Self>,
+        base: &R,
+        property: &R,
+    ) -> Result<R, Error> {
+        if matches!(base, R::Object(_)) {
+            return base.get(property);
+        }
+        let own = base.get(property)?;
+        if !own.as_scalar().is_some_and(Word::is_undefined) {
+            return Ok(own);
+        }
+        let prototype = self.primitive_prototype(base)?;
+        let key = property.key()?;
+        // The legacy getter returns the prototype of the boxed receiver.
+        if key == PropertyKey::from("__proto__")
+            && let Some(roots) = self.prototypes.get()
+            && !self
+                .space
+                .has_own_property(prototype, &key)
+                .map_err(|_| Error::Heap)?
+            && self
+                .space
+                .get_prototype_of(prototype)
+                .map_err(|_| Error::Heap)?
+                == Some(roots.object)
+            && self
+                .space
+                .get_own_property(roots.object, &key)
+                .map_err(|_| Error::Heap)?
+                .is_some_and(|p| p.value().is_none())
+        {
+            return self.load(prototype);
+        }
+        self.load(
+            self.space
+                .get(prototype, &key, prototype)
+                .map_err(|_| Error::Heap)?,
+        )
+    }
+}

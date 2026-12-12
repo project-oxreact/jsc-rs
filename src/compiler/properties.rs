@@ -98,6 +98,12 @@ impl Compiler<'_> {
                             };
                             (reg, *value)
                         }
+                        ObjectProperty::Prototype(id) => {
+                            let value = self.expr(p, *id, depth)?;
+                            let key = self.constant(RuntimeValue::text("__proto__"))?;
+                            self.set_member((dst, key), value, false)?;
+                            continue;
+                        }
                         ObjectProperty::Shorthand(id) => {
                             let ExprKind::Identifier(name) = &p.expr(*id).kind else {
                                 unreachable!()

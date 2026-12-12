@@ -356,7 +356,7 @@ where
                     let property_result = (|| -> Result<Option<RuntimeValue>, Error> {
                         let strict = || inst.operands().nth(3).is_some_and(|x| x.raw == 0);
                         match op {
-                            "get_by_val" => read(1)?.get(&read(2)?).map(Some),
+                            "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;
                                 let key = read(1)?.key()?;

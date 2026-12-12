@@ -11,12 +11,8 @@
 //!
 //! # Limits
 //!
-//! There are no primitive wrapper objects and no `Object.prototype`, so a fresh
-//! object has a `null` prototype and a primitive other than a string has no own
-//! properties. Where JavaScript would box a primitive into a wrapper the call
-//! fails with [`Error::Unsupported`] instead of guessing: `Object.assign` onto a
-//! primitive target and `Object.getPrototypeOf` of a primitive. Strings are
-//! handled as their index and `length` properties.
+//! Object.assign cannot box a primitive target. String subjects expose
+//! indexed properties and length. Prototype objects lack general methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, RuntimeValue as R, Word};
@@ -28,6 +24,7 @@ use std::sync::Arc;
 /// A function of the `Object` constructor that a script can call directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectMethod {
+    Create,
     Keys,
     Values,
     Entries,
@@ -47,6 +44,7 @@ pub(crate) enum ObjectMethod {
 impl ObjectMethod {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
+            "create" => Self::Create,
             "keys" => Self::Keys,
             "values" => Self::Values,
             "entries" => Self::Entries,
@@ -149,6 +147,29 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
+            ObjectMethod::Create => {
+                let proto = match arg(0) {
+                    R::Object(object) => Some(object.0.id),
+                    R::Scalar(word) if word.is_null() => None,
+                    _ => {
+                        return Err(self.throw(
+                            "TypeError",
+                            "Object prototype may only be an Object or null.",
+                            site,
+                        ));
+                    }
+                };
+                if !arg(1).as_scalar().is_some_and(Word::is_undefined) {
+                    return Err(self.unsupported(site));
+                }
+                self.realm.collect()?;
+                let id = self
+                    .realm
+                    .space
+                    .new_object(proto)
+                    .map_err(|_| Error::Heap)?;
+                self.realm.load(id)
+            }
             ObjectMethod::Keys => {
                 let subject = self.subject_or_not_an_object(arg(0), site)?;
                 self.array(self.own_enumerable_keys(&subject, site)?)
@@ -229,8 +250,7 @@ impl Runtime<'_> {
                         None => Ok(Word::NULL.into()),
                     }
                 }
-                // The prototype would be String.prototype or Number.prototype.
-                _ => Err(self.unsupported(site)),
+                _ => self.realm.load(self.realm.primitive_prototype(arg(0))?),
             },
             ObjectMethod::SetPrototypeOf => self.set_prototype_of(arg(0), arg(1), site),
         }
@@ -441,19 +461,11 @@ impl Runtime<'_> {
         let R::Object(object) = target else {
             return Ok(target.clone());
         };
-        let space = &self.realm.space;
-        let changed = space
-            .set_prototype_of(object.0.id, proto)
-            .map_err(|error| self.fail(error, site))?;
-        if !changed {
-            let extensible = space
-                .is_extensible(object.0.id)
-                .map_err(|error| self.fail(error, site))?;
-            let message = if extensible {
-                "cyclic __proto__ value"
-            } else {
-                "Attempted to assign to readonly property."
-            };
+        if let Some(message) = self
+            .realm
+            .change_prototype(object.0.id, proto)
+            .map_err(|error| self.fail(error, site))?
+        {
             return Err(self.throw("TypeError", message, site));
         }
         Ok(target.clone())

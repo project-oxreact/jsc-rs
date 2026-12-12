@@ -14,12 +14,41 @@ pub(super) struct Snapshot {
 }
 
 impl ObjectRef {
-    fn iteration_length(&self) -> Result<Option<u32>, Error> {
-        self.0
+    fn inherits_array_iterator(&self) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let array = realm.prototypes()?.array;
+        let mut current = Some(self.0.id);
+        while let Some(id) = current {
+            if id == array {
+                return Ok(true);
+            }
+            current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+        }
+        Ok(false)
+    }
+
+    fn iteration_length(&self) -> Result<u32, Error> {
+        if let Some(length) = self
+            .0
             .realm
             .space
             .array_length(self.0.id)
-            .map_err(|_| Error::Heap)
+            .map_err(|_| Error::Heap)?
+        {
+            return Ok(length);
+        }
+        // Array iterators are generic. An ordinary receiver can shadow the
+        // inherited length, which is read afresh at each step.
+        let n = self
+            .get(&"length".encode_utf16().collect::<Vec<_>>())?
+            .try_to_number()?;
+        if n > u32::MAX as f64 {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_iterator_next",
+            });
+        }
+        Ok(n as u32)
     }
 
     fn enumerable(&self, key: &PropertyKey) -> Result<bool, Error> {
@@ -80,7 +109,7 @@ impl Realm {
     ) -> Result<(), Error> {
         match source {
             R::String(_) | R::Rope(_) => Ok(()),
-            R::Object(object) if object.iteration_length()?.is_some() => Ok(()),
+            R::Object(object) if object.inherits_array_iterator()? => Ok(()),
             _ => Err(Error::Thrown {
                 offset,
                 value: self.exception("TypeError", R::text("Value is not iterable"))?,
@@ -131,7 +160,7 @@ impl R {
     pub(in crate::interpreter) fn next_value(&self, index: u32) -> Result<Option<(u32, R)>, Error> {
         match self {
             R::Object(array) => {
-                if index >= array.iteration_length()?.ok_or(Error::Property)? {
+                if index >= array.iteration_length()? {
                     return Ok(None);
                 }
                 let value = self.get(&Word::from_u32(index).into())?;
