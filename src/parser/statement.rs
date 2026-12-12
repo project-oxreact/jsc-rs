@@ -43,10 +43,12 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
-        if self.at("{") {
-            return self.required_block(None);
-        }
         self.enter()?;
+        if self.at("{") {
+            let block = self.required_block(None)?;
+            self.depth -= 1;
+            return Ok(block);
+        }
         let start = self.token.span.start;
         let kind = if self.eat(";") {
             StmtKind::Empty
@@ -193,6 +195,10 @@ impl Parser<'_> {
 
     fn finish_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
         self.depth -= 1;
+        self.push_statement(start, kind)
+    }
+
+    fn push_statement(&mut self, start: Position, kind: StmtKind) -> StmtId {
         let id = StmtId(self.program.statements.len());
         self.program.statements.push(Stmt {
             kind,
@@ -249,8 +255,9 @@ impl Parser<'_> {
         }
     }
 
+    // A try statement and its mandatory braces share one nesting level.
+    // Every statement within the block still enters its own level.
     fn required_block(&mut self, catch: Option<&str>) -> Parsed<StmtId> {
-        self.enter()?;
         let start = self.token.span.start;
         self.expect("{")?;
         let mut scope = Scope::default();
@@ -263,7 +270,7 @@ impl Parser<'_> {
         let body = self.statement_list()?;
         self.expect("}")?;
         self.pop_block();
-        Ok(self.finish_statement(start, StmtKind::Block(body)))
+        Ok(self.push_statement(start, StmtKind::Block(body)))
     }
 
     fn condition(&mut self) -> Parsed<ExprId> {

@@ -44,6 +44,7 @@ mod date;
 mod destructuring;
 mod direct;
 mod enumeration;
+mod finally;
 mod json_builtins;
 mod math_builtins;
 mod object_builtins;
@@ -207,6 +208,7 @@ struct Compiler<'a> {
     pending_environments: Vec<(usize, usize)>,
     annex: HashMap<parser::FunctionId, bindings::Slot>,
     controls: Vec<Control>,
+    finalizers: Vec<finally::Finally>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
     // Source spans for `in`, which quotes the failed expression.
@@ -299,6 +301,7 @@ impl<'a> Compiler<'a> {
             pending_environments: vec![],
             annex: HashMap::new(),
             controls: vec![],
+            finalizers: vec![],
             handlers: vec![],
             completion: -1,
             in_spans: HashMap::new(),
@@ -925,6 +928,20 @@ impl<'a> Compiler<'a> {
         Ok(first)
     }
 
+    // Mandatory try/catch/finally blocks can enter here directly. Keep the
+    // recursive statement dispatcher off the stack for their braces.
+    fn block(&mut self, p: &Program, id: StmtId, depth: u16) -> Result<()> {
+        let StmtKind::Block(body) = &p.stmt(id).kind else {
+            unreachable!("expected block statement")
+        };
+        self.enter_block(p, body, depth)?;
+        for &s in body {
+            self.statement(p, s, depth)?;
+        }
+        self.leave_scope();
+        Ok(())
+    }
+
     fn statement(&mut self, p: &Program, id: StmtId, depth: u16) -> Result<()> {
         if depth > 96 {
             return Err(Error::Limit);
@@ -970,56 +987,10 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Try {
                 body,
-                handler: Some((name, block)),
-                finalizer: None,
+                handler,
+                finalizer,
             } => {
-                let reset = |compiler: &mut Self| -> Result<()> {
-                    if compiler.is_script() {
-                        let undefined = compiler.constant(Word::UNDEFINED)?;
-                        compiler.mov(compiler.completion, undefined)?;
-                    }
-                    Ok(())
-                };
-                reset(self)?;
-                let start = self.out.position();
-                let first_temp = self.locals as usize;
-                self.statement(p, *body, next)?;
-                let range = start..self.out.position();
-                let temporaries = first_temp..self.locals as usize;
-                let done = self.out.new_label();
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                let binding = self.local()?;
-                self.handlers.push(interpreter::Handler {
-                    range,
-                    temporaries,
-                    target: self.out.position(),
-                    binding,
-                });
-                reset(self)?;
-                self.scopes.push(Scope::new());
-                if let Some(name) = name {
-                    // Unwinding writes a temporary before the catch scope
-                    // can preserve its previous iteration's binding.
-                    let reg = if self.controls.is_empty() {
-                        binding
-                    } else {
-                        self.fresh_environment()?;
-                        self.snapshot(binding)?
-                    };
-                    self.scopes
-                        .last_mut()
-                        .unwrap()
-                        .insert(name.clone(), Entry::local(self.level, reg, true));
-                }
-                self.statement(p, *block, next)?;
-                self.leave_scope();
-                self.out.bind(done)?;
-            }
-            StmtKind::Try { .. } => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "finally",
-                });
+                self.try_statement(p, *body, handler.as_ref(), *finalizer, next)?;
             }
             StmtKind::Expression(e) => {
                 let value = self.expr(p, *e, next)?;
@@ -1028,13 +999,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
-            StmtKind::Block(body) => {
-                self.enter_block(p, body, next)?;
-                for &s in body {
-                    self.statement(p, s, next)?
-                }
-                self.leave_scope();
-            }
+            StmtKind::Block(_) => self.block(p, id, next)?,
             StmtKind::If {
                 test,
                 consequent,
@@ -1065,19 +1030,30 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Break | StmtKind::Continue => {
                 let is_break = matches!(stmt.kind, StmtKind::Break);
-                let target = self
+                let (index, target) = self
                     .controls
                     .iter()
+                    .enumerate()
                     .rev()
-                    .find_map(|control| match control {
-                        Control::Loop { stop, step } => Some(if is_break { *stop } else { *step }),
-                        Control::Switch { stop, .. } => is_break.then_some(*stop),
+                    .find_map(|(index, control)| {
+                        let label = match control {
+                            Control::Loop { stop, step } => {
+                                if is_break {
+                                    *stop
+                                } else {
+                                    *step
+                                }
+                            }
+                            Control::Switch { stop, .. } if is_break => *stop,
+                            Control::Switch { .. } => return None,
+                        };
+                        Some((index, label))
                     })
                     .ok_or(Error::Unsupported {
                         offset,
                         feature: "jump outside loop or switch",
                     })?;
-                self.out.branch(opcode("op_jmp"), &[], target)?;
+                self.transfer(finally::Transfer::Jump { index, target })?;
             }
             StmtKind::While { body, .. }
             | StmtKind::DoWhile { body, .. }
@@ -1157,7 +1133,7 @@ impl<'a> Compiler<'a> {
                     Some(e) => self.expr(p, *e, next)?,
                     None => self.constant(Word::UNDEFINED)?,
                 };
-                self.emit("op_ret", &[Register(reg)])?;
+                self.transfer(finally::Transfer::Return(reg))?;
             }
             StmtKind::Function(id) => self.publish_function(p, *id)?,
         }

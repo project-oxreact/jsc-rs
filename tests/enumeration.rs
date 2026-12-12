@@ -418,15 +418,14 @@ fn lexical_and_unsupported_targets_are_checked() {
             "{src}"
         );
     }
-    for src in ["for(f() in {}){}", "for(let x of [1]){try{}finally{}}"] {
-        assert!(
-            matches!(
-                compile(&src.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { .. })
-            ),
-            "{src}"
-        );
-    }
+    assert!(matches!(
+        compile(&"for(f() in {}){}".encode_utf16().collect::<Vec<_>>()),
+        Err(compiler::Error::Unsupported { .. })
+    ));
+    assert_eq!(
+        eval("let n=0;for(let x of [1,2]){try{continue}finally{n+=x}} n").to_number(),
+        3.
+    );
 }
 
 #[test]

@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+// Original Rust code is BSD-3-Clause. Adapted from WebKit
+// Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp (TryNode::emitBytecode)
+// and BytecodeGenerator.cpp (emitJumpViaFinallyIfNeeded,
+// emitReturnViaFinallyIfNeeded and emitFinallyCompletion).
+// See WEBKIT-LICENSES and ../interpreter/COPYING.LIB.
+
+use super::*;
+
+// The active control index distinguishes a jump within the protected
+// statement from a jump that must leave it. Returns leave every region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Transfer {
+    Jump { index: usize, target: Label },
+    Return(i32),
+}
+
+pub(super) struct Finally {
+    entry: Label,
+    control_depth: usize,
+    kind: i32,
+    value: i32,
+    transfers: Vec<Transfer>,
+}
+
+// Tags live in ordinary frame registers, separately for each nested try.
+const NORMAL: i32 = 0;
+const THROW: i32 = 1;
+const FIRST_TRANSFER: i32 = 2;
+
+impl Compiler<'_> {
+    pub(super) fn transfer(&mut self, transfer: Transfer) -> Result<()> {
+        let Some(cleanup) = self.finalizers.last_mut().filter(|f| match transfer {
+            Transfer::Jump { index, .. } => index < f.control_depth,
+            Transfer::Return(_) => true,
+        }) else {
+            return match transfer {
+                Transfer::Return(reg) => self.emit("op_ret", &[Register(reg)]),
+                Transfer::Jump { target, .. } => {
+                    self.out.branch(opcode("op_jmp"), &[], target)?;
+                    Ok(())
+                }
+            };
+        };
+
+        // All return sites share one saved value and one continuation.
+        let resume = match transfer {
+            Transfer::Return(_) => Transfer::Return(cleanup.value),
+            jump => jump,
+        };
+        let tag = match cleanup.transfers.iter().position(|&t| t == resume) {
+            Some(i) => i,
+            None => {
+                cleanup.transfers.push(resume);
+                cleanup.transfers.len() - 1
+            }
+        };
+        let (entry, kind, value) = (cleanup.entry, cleanup.kind, cleanup.value);
+        if let Transfer::Return(reg) = transfer {
+            self.mov(value, reg)?;
+        }
+        let tag = self.transfer_tag(tag)?;
+        self.mov(kind, tag)?;
+        self.out.branch(opcode("op_jmp"), &[], entry)?;
+        Ok(())
+    }
+
+    fn transfer_tag(&mut self, index: usize) -> Result<i32> {
+        let tag = i32::try_from(index)
+            .ok()
+            .and_then(|n| n.checked_add(FIRST_TRANSFER))
+            .ok_or(Error::Limit)?;
+        self.constant(Word::from_i32(tag))
+    }
+
+    fn reset_completion(&mut self) -> Result<()> {
+        if self.is_script() {
+            let undefined = self.constant(Word::UNDEFINED)?;
+            self.mov(self.completion, undefined)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn try_statement(
+        &mut self,
+        p: &Program,
+        body: StmtId,
+        handler: Option<&(Option<String>, StmtId)>,
+        finalizer: Option<StmtId>,
+        depth: u16,
+    ) -> Result<()> {
+        self.reset_completion()?;
+        let Some(block) = finalizer else {
+            return self.try_catch(p, body, handler, depth);
+        };
+
+        let entry = self.out.new_label();
+        let kind = self.local()?;
+        let value = self.local()?;
+        self.finalizers.push(Finally {
+            entry,
+            control_depth: self.controls.len(),
+            kind,
+            value,
+            transfers: Vec::new(),
+        });
+        let start = self.out.position();
+        let first_temp = self.locals as usize;
+        self.try_catch(p, body, handler, depth)?;
+        let end = self.out.position();
+        // A new abrupt completion in the cleanup replaces this one. Pop it
+        // before compiling the block so only enclosing cleanups can run.
+        let cleanup = self.finalizers.pop().unwrap();
+        let normal = self.constant(Word::from_i32(NORMAL))?;
+        self.mov(kind, normal)?;
+        self.out.branch(opcode("op_jmp"), &[], entry)?;
+
+        // Handlers are searched inside out. The catch handler registered
+        // above gets first refusal. This range also covers the catch body,
+        // but excludes the cleanup itself and the rethrow below.
+        self.handlers.push(interpreter::Handler {
+            range: start..end,
+            temporaries: first_temp..self.locals as usize,
+            target: self.out.position(),
+            binding: value,
+        });
+        let thrown = self.constant(Word::from_i32(THROW))?;
+        self.mov(kind, thrown)?;
+        self.out.bind(entry)?;
+
+        // A normally completing finally ignores its own statement value.
+        // A break or continue from finally instead carries that new value.
+        let saved = if self.is_script() {
+            let saved = self.snapshot(self.completion)?;
+            self.reset_completion()?;
+            Some(saved)
+        } else {
+            None
+        };
+        self.block(p, block, depth)?;
+        if let Some(saved) = saved {
+            self.mov(self.completion, saved)?;
+        }
+
+        self.resume_completion(cleanup)
+    }
+
+    fn resume_completion(&mut self, cleanup: Finally) -> Result<()> {
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(cleanup.kind)], done)?;
+        for (i, transfer) in cleanup.transfers.into_iter().enumerate() {
+            let next = self.out.new_label();
+            let tag = self.transfer_tag(i)?;
+            self.out.branch(
+                opcode("op_jnstricteq"),
+                &[Register(cleanup.kind), Register(tag)],
+                next,
+            )?;
+            self.transfer(transfer)?;
+            self.out.bind(next)?;
+        }
+        self.emit("op_throw", &[Register(cleanup.value)])?;
+        self.out.bind(done)?;
+        Ok(())
+    }
+
+    fn try_catch(
+        &mut self,
+        p: &Program,
+        body: StmtId,
+        handler: Option<&(Option<String>, StmtId)>,
+        depth: u16,
+    ) -> Result<()> {
+        let Some((name, block)) = handler else {
+            return self.block(p, body, depth);
+        };
+        let start = self.out.position();
+        let first_temp = self.locals as usize;
+        self.block(p, body, depth)?;
+        let range = start..self.out.position();
+        let temporaries = first_temp..self.locals as usize;
+        let done = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        let binding = self.local()?;
+        self.handlers.push(interpreter::Handler {
+            range,
+            temporaries,
+            target: self.out.position(),
+            binding,
+        });
+        self.reset_completion()?;
+        self.scopes.push(Scope::new());
+        if let Some(name) = name {
+            // Unwinding writes a temporary before the catch scope
+            // can preserve its previous iteration's binding.
+            let reg = if self.controls.is_empty() {
+                binding
+            } else {
+                self.fresh_environment()?;
+                self.snapshot(binding)?
+            };
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .insert(name.clone(), Entry::local(self.level, reg, true));
+        }
+        self.block(p, *block, depth)?;
+        self.leave_scope();
+        self.out.bind(done)?;
+        Ok(())
+    }
+}
