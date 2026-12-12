@@ -40,7 +40,7 @@ pub enum IntegrityLevel {
 }
 
 impl SetRefusal {
-    const fn message(self) -> &'static str {
+    pub(super) const fn message(self) -> &'static str {
         match self {
             Self::ReadOnly => "Attempted to assign to readonly property.",
             Self::NotExtensible => {
@@ -251,6 +251,25 @@ impl ObjectSpace {
             }
         }
         Ok(found)
+    }
+
+    /// `[[Set]]` as a strict-mode assignment performs it: a refused write is a
+    /// [`ObjError::TypeError`] with JavaScriptCore's message ("Attempted to
+    /// assign to readonly property.", "Attempting to define property on object
+    /// that is not extensible.", "Array length is not writable" or "Unable to
+    /// delete property."). An invalid array length stays an
+    /// [`ObjError::Array`] range error, which also throws in sloppy mode.
+    pub fn set_or_throw(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+    ) -> Result<(), ObjError> {
+        match self.set_detailed(object, key, value, receiver)? {
+            Ok(()) => Ok(()),
+            Err(refusal) => Err(ObjError::TypeError(refusal.message())),
+        }
     }
 
     /// `Object.assign(target, ...sources)`: copies each source's enumerable own

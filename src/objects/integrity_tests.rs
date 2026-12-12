@@ -822,3 +822,39 @@ fn assigned_values_stay_alive_through_collections_in_getters_and_setters() {
     collect(&space);
     assert!(weak_a.get().unwrap().is_none());
 }
+
+#[test]
+fn set_or_throw_reports_jsc_messages_for_strict_writes() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let frozen = plain(&space, &scope, &[("x", 1)]);
+    space.freeze(frozen).unwrap();
+    let write = |target, name: &str| space.set_or_throw(target, &key(name), num(2), target);
+    assert_eq!(write(frozen, "x"), Err(ObjError::TypeError(READONLY)));
+    assert_eq!(write(frozen, "y"), Err(ObjError::TypeError(NOT_EXTENSIBLE)));
+    let open = object(&space, &scope, None);
+    assert_eq!(write(open, "y"), Ok(()));
+    assert_eq!(get(&space, open, "y"), num(2));
+    let a = array(&space, &scope, 0);
+    fill(&space, a, 2);
+    space.freeze(a).unwrap();
+    assert_eq!(
+        write(a, "length"),
+        Err(ObjError::TypeError("Array length is not writable"))
+    );
+    assert_eq!(write(a, "0"), Err(ObjError::TypeError(READONLY)));
+    // An invalid length is a range error whatever the strictness.
+    let b = array(&space, &scope, 1);
+    assert_eq!(
+        space.set_or_throw(b, &key("length"), num(-1), b),
+        Err(ObjError::Array(ArrayError::InvalidLength))
+    );
+}
+
+fn plain(space: &ObjectSpace, scope: &Scope<'_, Object>, pairs: &[(&str, i32)]) -> Value {
+    let value = object(space, scope, None);
+    for (name, n) in pairs {
+        put(space, value, name, num(*n));
+    }
+    value
+}
