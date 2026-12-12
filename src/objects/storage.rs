@@ -59,4 +59,13 @@ impl PropertyMap {
     pub(super) fn len(&self) -> usize {
         self.index.len()
     }
+
+    pub(super) fn estimated_size(&self) -> usize {
+        const HASH_ENTRY_OVERHEAD: usize = 3 * std::mem::size_of::<usize>();
+        self.slots.capacity() * std::mem::size_of::<Option<(PropertyKey, Property<Value>)>>()
+            + self.index.capacity()
+                * (std::mem::size_of::<PropertyKey>()
+                    + std::mem::size_of::<usize>()
+                    + HASH_ENTRY_OVERHEAD)
+    }
 }

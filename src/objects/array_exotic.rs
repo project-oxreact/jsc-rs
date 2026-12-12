@@ -20,12 +20,12 @@ use crate::property::{
 /// An array element: a data value or an accessor pair. The writable attribute
 /// is kept in [`ElementAttributes`] and is false for accessors.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Slot {
+pub(crate) enum Slot {
     Data(Value),
     Accessor { get: Value, set: Value },
 }
 
-pub(super) type Elements = Array<Slot>;
+pub(crate) type Elements = Array<Slot>;
 
 fn length_key() -> PropertyKey {
     PropertyKey::from("length")

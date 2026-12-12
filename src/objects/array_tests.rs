@@ -726,3 +726,51 @@ fn a_huge_sparse_array_is_cheap_to_enumerate_and_truncate() {
         Ok(Some(0))
     );
 }
+
+#[test]
+fn dense_concat_copy_normalizes_data_descriptors_and_preserves_holes() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let source = array(&space, &scope, 3);
+    space
+        .define_own_property(source, &index(0), &fixed(num(7), false, false, false))
+        .unwrap();
+    space
+        .define_own_property(source, &index(2), &fixed(num(9), true, true, true))
+        .unwrap();
+    let target = scope
+        .root(space.new_array_dense(None, 3).unwrap())
+        .unwrap()
+        .value();
+
+    assert!(space.array_append_data_to(source, target, 0).unwrap());
+    for (at, value) in [(0, 7), (2, 9)] {
+        let property = space.get_own_property(target, &index(at)).unwrap().unwrap();
+        assert_eq!(property.value(), Some(&num(value)));
+        assert_eq!(
+            (
+                property.writable(),
+                property.enumerable(),
+                property.configurable()
+            ),
+            (Some(true), true, true)
+        );
+    }
+    assert!(!space.has_own_property(target, &index(1)).unwrap());
+
+    let with_accessor = array(&space, &scope, 1);
+    let getter = function(&space, &scope, callback(|_, _| Ok(num(1))));
+    space
+        .define_own_property(with_accessor, &index(0), &accessor(Some(getter), None))
+        .unwrap();
+    let untouched = scope
+        .root(space.new_array_dense(None, 1).unwrap())
+        .unwrap()
+        .value();
+    assert!(
+        !space
+            .array_append_data_to(with_accessor, untouched, 0)
+            .unwrap()
+    );
+    assert!(!space.has_own_property(untouched, &index(0)).unwrap());
+}

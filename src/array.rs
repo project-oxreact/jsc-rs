@@ -49,11 +49,12 @@
 
 //! Sparse JavaScript array storage and element mutation.
 //!
-//! [`Array`] stores only present elements in a [`BTreeMap`], so a hole is
-//! absence and is distinct from a present `undefined` value. Lengths up to
-//! [`MAX_ARRAY_LENGTH`] and indices up to [`MAX_ARRAY_INDEX`] follow the
-//! ECMAScript array-index rules. Operations touch only stored elements, so
-//! sparse arrays with multi-billion lengths stay cheap.
+//! [`Array`] keeps a dense prefix in a `Vec` and distant present elements in a
+//! [`BTreeMap`], so a hole is absence and is distinct from a present
+//! `undefined` value. Lengths up to [`MAX_ARRAY_LENGTH`] and indices up to
+//! [`MAX_ARRAY_INDEX`] follow the ECMAScript array-index rules. Operations
+//! touch only stored elements, so sparse arrays with multi-billion lengths stay
+//! cheap while dense arrays use direct indexing and linear traversal.
 //!
 //! The module implements the storage-facing parts of `JSArray` and
 //! `Array.prototype`: `push`, `pop`, `shift`, `unshift`, `reverse`, `slice`
@@ -179,12 +180,170 @@ impl<T> Element<T> {
     }
 }
 
+/// Dense storage keeps a direct array prefix and falls back to a sparse map for
+/// distant indices. Sparse keys are always at or beyond `dense.len()`.
+#[derive(Clone, Debug)]
+struct ElementStore<T> {
+    dense: Vec<Option<Element<T>>>,
+    sparse: BTreeMap<u32, Element<T>>,
+}
+
+impl<T> Default for ElementStore<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: PartialEq> PartialEq for ElementStore<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl<T: Eq> Eq for ElementStore<T> {}
+
+impl<T> ElementStore<T> {
+    const fn new() -> Self {
+        Self {
+            dense: Vec::new(),
+            sparse: BTreeMap::new(),
+        }
+    }
+
+    fn with_dense_length(length: usize) -> Self {
+        let mut dense = Vec::with_capacity(length);
+        dense.resize_with(length, || None);
+        Self {
+            dense,
+            sparse: BTreeMap::new(),
+        }
+    }
+
+    fn get(&self, index: u32) -> Option<&Element<T>> {
+        if let Some(slot) = self.dense.get(index as usize) {
+            slot.as_ref()
+        } else {
+            self.sparse.get(&index)
+        }
+    }
+
+    fn get_mut(&mut self, index: u32) -> Option<&mut Element<T>> {
+        if let Some(slot) = self.dense.get_mut(index as usize) {
+            slot.as_mut()
+        } else {
+            self.sparse.get_mut(&index)
+        }
+    }
+
+    fn contains_key(&self, index: u32) -> bool {
+        self.get(index).is_some()
+    }
+
+    fn insert(&mut self, index: u32, element: Element<T>) {
+        if let Some(slot) = self.dense.get_mut(index as usize) {
+            *slot = Some(element);
+            return;
+        }
+        // Grow the dense prefix only when the new index is close enough that
+        // the intervening holes cannot dominate memory.
+        const DENSE_GAP: usize = 1024;
+        let next = index as usize + 1;
+        if next <= self.dense.len().saturating_add(DENSE_GAP) {
+            self.grow_dense(next);
+            self.dense[index as usize] = Some(element);
+        } else {
+            self.sparse.insert(index, element);
+        }
+    }
+
+    fn grow_dense(&mut self, length: usize) {
+        let old_length = self.dense.len();
+        if length <= old_length {
+            return;
+        }
+        self.dense.resize_with(length, || None);
+        if !self.sparse.is_empty() {
+            let start = u32::try_from(old_length).unwrap_or(u32::MAX);
+            let end = u32::try_from(length).unwrap_or(u32::MAX);
+            let moved: Vec<u32> = self
+                .sparse
+                .range(start..end)
+                .map(|(&index, _)| index)
+                .collect();
+            for index in moved {
+                if let Some(element) = self.sparse.remove(&index) {
+                    self.dense[index as usize] = Some(element);
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, index: u32) -> Option<Element<T>> {
+        if let Some(slot) = self.dense.get_mut(index as usize) {
+            slot.take()
+        } else {
+            self.sparse.remove(&index)
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, &Element<T>)> {
+        self.dense
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.as_ref().map(|element| (index as u32, element)))
+            .chain(self.sparse.iter().map(|(&index, element)| (index, element)))
+    }
+
+    fn keys(&self) -> impl Iterator<Item = u32> {
+        self.iter().map(|(index, _)| index)
+    }
+
+    fn range(&self, range: std::ops::Range<u32>) -> impl Iterator<Item = (u32, &Element<T>)> {
+        let dense_start = (range.start as usize).min(self.dense.len());
+        let dense_end = (range.end as usize).min(self.dense.len());
+        self.dense[dense_start..dense_end]
+            .iter()
+            .enumerate()
+            .filter_map(move |(offset, slot)| {
+                slot.as_ref()
+                    .map(|element| ((dense_start + offset) as u32, element))
+            })
+            .chain(
+                self.sparse
+                    .range(range)
+                    .map(|(&index, element)| (index, element)),
+            )
+    }
+
+    fn truncate(&mut self, length: u32) {
+        self.dense.truncate(length as usize);
+        self.dense.shrink_to_fit();
+        let keys: Vec<u32> = self
+            .sparse
+            .range(length..)
+            .map(|(&index, _)| index)
+            .collect();
+        for index in keys {
+            self.sparse.remove(&index);
+        }
+    }
+
+    fn estimated_size(&self) -> usize {
+        const TREE_NODE_OVERHEAD: usize = 3 * std::mem::size_of::<usize>();
+        self.dense.capacity() * std::mem::size_of::<Option<Element<T>>>()
+            + self.sparse.len()
+                * (std::mem::size_of::<u32>()
+                    + std::mem::size_of::<Element<T>>()
+                    + TREE_NODE_OVERHEAD)
+    }
+}
+
 /// A sparse JavaScript array with element storage but no prototype chain.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Array<T> {
     length: u32,
     length_writable: bool,
-    elements: BTreeMap<u32, Element<T>>,
+    elements: ElementStore<T>,
 }
 
 impl<T> Default for Array<T> {
@@ -199,7 +358,7 @@ impl<T> Array<T> {
         Self {
             length: 0,
             length_writable: true,
-            elements: BTreeMap::new(),
+            elements: ElementStore::new(),
         }
     }
 
@@ -208,13 +367,30 @@ impl<T> Array<T> {
         Ok(Self {
             length: check_length(length)?,
             length_writable: true,
-            elements: BTreeMap::new(),
+            elements: ElementStore::new(),
+        })
+    }
+
+    /// Creates an array of `length` holes whose dense prefix is allocated
+    /// immediately. Callers use this for results they expect to fill densely.
+    pub fn with_length_dense(length: u64) -> Result<Self, Error> {
+        let length = check_length(length)?;
+        Ok(Self {
+            length,
+            length_writable: true,
+            elements: ElementStore::with_dense_length(length as usize),
         })
     }
 
     /// Returns the array length.
     pub const fn length(&self) -> u32 {
         self.length
+    }
+
+    /// Approximate heap bytes owned by the element storage. The object model
+    /// charges this to the tracing heap so dense result arrays trigger GC.
+    pub(crate) fn estimated_size(&self) -> usize {
+        std::mem::size_of::<Self>() + self.elements.estimated_size()
     }
 
     /// Returns whether the length property accepts writes.
@@ -224,25 +400,25 @@ impl<T> Array<T> {
 
     /// Returns whether `index` is a present element rather than a hole.
     pub fn has(&self, index: u64) -> bool {
-        valid_index(index).is_some_and(|index| self.elements.contains_key(&index))
+        valid_index(index).is_some_and(|index| self.elements.contains_key(index))
     }
 
     /// Returns the element at `index`, or `None` for a hole or invalid index.
     pub fn get(&self, index: u64) -> Option<&T> {
-        valid_index(index).and_then(|index| self.elements.get(&index).map(|element| &element.value))
+        valid_index(index).and_then(|index| self.elements.get(index).map(|element| &element.value))
     }
 
     /// Returns the attributes of the element at `index`, or `None` for a hole.
     pub fn attributes(&self, index: u64) -> Option<ElementAttributes> {
         valid_index(index)
-            .and_then(|index| self.elements.get(&index).map(|element| element.attributes))
+            .and_then(|index| self.elements.get(index).map(|element| element.attributes))
     }
 
     /// Iterates over present elements in ascending index order.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &T)> {
         self.elements
             .iter()
-            .map(|(&index, element)| (index, &element.value))
+            .map(|(index, element)| (index, &element.value))
     }
 
     /// Writes `value` at `index`, extending the length when needed.
@@ -258,10 +434,10 @@ impl<T> Array<T> {
         let Some(index) = valid_index(index) else {
             return false;
         };
-        match self.elements.get(&index) {
+        match self.elements.get(index) {
             Some(element) if !element.attributes.configurable => false,
             Some(_) => {
-                self.elements.remove(&index);
+                self.elements.remove(index);
                 true
             }
             None => false,
@@ -283,7 +459,7 @@ impl<T> Array<T> {
         if index >= self.length && !self.length_writable {
             return Err(Error::LengthNotWritable);
         }
-        if let Some(element) = self.elements.get_mut(&index) {
+        if let Some(element) = self.elements.get_mut(index) {
             let current = element.attributes;
             if !current.configurable {
                 if attributes.configurable {
@@ -433,9 +609,9 @@ impl<T> Array<T> {
         }
 
         let index = self.length - 1;
-        let value = match self.elements.get(&index) {
+        let value = match self.elements.get(index) {
             Some(element) if element.attributes.configurable => {
-                self.elements.remove(&index).map(|element| element.value)
+                self.elements.remove(index).map(|element| element.value)
             }
             Some(_) => return Err(Error::ElementNotConfigurable),
             None => None,
@@ -461,7 +637,7 @@ impl<T> Array<T> {
             };
         }
 
-        let result = self.elements.get(&0).map(|element| element.value.clone());
+        let result = self.elements.get(0).map(|element| element.value.clone());
         self.shift_range(0, 1, 0, length)?;
         if !self.length_writable {
             return Err(Error::LengthNotWritable);
@@ -519,7 +695,7 @@ impl<T> Array<T> {
 
         let middle = length / 2;
         let mut pairs = BTreeSet::new();
-        for &index in self.elements.keys() {
+        for index in self.elements.keys() {
             let lower = if index < middle {
                 index
             } else {
@@ -532,15 +708,15 @@ impl<T> Array<T> {
 
         for lower in pairs {
             let upper = length - 1 - lower;
-            let lower_exists = self.elements.contains_key(&lower);
+            let lower_exists = self.elements.contains_key(lower);
             let lower_value = self
                 .elements
-                .get(&lower)
+                .get(lower)
                 .map(|element| element.value.clone());
-            let upper_exists = self.elements.contains_key(&upper);
+            let upper_exists = self.elements.contains_key(upper);
             let upper_value = self
                 .elements
-                .get(&upper)
+                .get(upper)
                 .map(|element| element.value.clone());
 
             if !lower_exists && !upper_exists {
@@ -577,9 +753,9 @@ impl<T> Array<T> {
         let mut result = Self {
             length: count as u32,
             length_writable: true,
-            elements: BTreeMap::new(),
+            elements: ElementStore::new(),
         };
-        for (&index, element) in self.elements.range(begin as u32..end as u32) {
+        for (index, element) in self.elements.range(begin as u32..end as u32) {
             result
                 .elements
                 .insert(index - begin as u32, Element::new(element.value.clone()));
@@ -627,9 +803,9 @@ impl<T> Array<T> {
         let mut removed = Self {
             length: delete_count,
             length_writable: true,
-            elements: BTreeMap::new(),
+            elements: ElementStore::new(),
         };
-        for (&index, element) in self.elements.range(begin..begin + delete_count) {
+        for (index, element) in self.elements.range(begin..begin + delete_count) {
             removed
                 .elements
                 .insert(index - begin, Element::new(element.value.clone()));
@@ -663,26 +839,28 @@ impl<T> Array<T> {
             let keys = self
                 .elements
                 .range(length..self.length)
-                .map(|(&index, _)| index)
+                .map(|(index, _)| index)
                 .collect::<Vec<_>>();
             for index in keys.into_iter().rev() {
                 let configurable = self
                     .elements
-                    .get(&index)
+                    .get(index)
                     .is_some_and(|element| element.attributes.configurable);
                 if !configurable {
                     self.length = index + 1;
+                    self.elements.truncate(index + 1);
                     return Err(Error::ElementNotConfigurable);
                 }
-                self.elements.remove(&index);
+                self.elements.remove(index);
             }
+            self.elements.truncate(length);
         }
         self.length = length;
         Ok(())
     }
 
     fn put_element(&mut self, index: u32, value: T) -> Result<(), Error> {
-        if let Some(element) = self.elements.get_mut(&index) {
+        if let Some(element) = self.elements.get_mut(index) {
             if !element.attributes.writable {
                 return Err(Error::ElementNotWritable);
             }
@@ -700,10 +878,10 @@ impl<T> Array<T> {
     }
 
     fn delete_element(&mut self, index: u32) -> Result<(), Error> {
-        match self.elements.get(&index) {
+        match self.elements.get(index) {
             Some(element) if !element.attributes.configurable => Err(Error::ElementNotConfigurable),
             Some(_) => {
-                self.elements.remove(&index);
+                self.elements.remove(index);
                 Ok(())
             }
             None => Ok(()),
@@ -732,10 +910,10 @@ impl<T> Array<T> {
         // source, need an operation. This keeps sparse arrays proportional to
         // the number of stored elements instead of the array length.
         let mut destinations = BTreeSet::new();
-        for (&index, _) in self.elements.range(dest_start..dest_end) {
+        for (index, _) in self.elements.range(dest_start..dest_end) {
             destinations.insert(index);
         }
-        for (&source, _) in self.elements.range(source_start..length) {
+        for (source, _) in self.elements.range(source_start..length) {
             destinations.insert(source - count);
         }
 
@@ -743,7 +921,7 @@ impl<T> Array<T> {
             let source = destination + count;
             match self
                 .elements
-                .get(&source)
+                .get(source)
                 .map(|element| element.value.clone())
             {
                 Some(value) => self.put_element(destination, value)?,
@@ -755,7 +933,7 @@ impl<T> Array<T> {
         let tail = self
             .elements
             .range((length - count)..length)
-            .map(|(&index, _)| index)
+            .map(|(index, _)| index)
             .collect::<Vec<_>>();
         for index in tail.into_iter().rev() {
             self.delete_element(index)?;
@@ -782,11 +960,11 @@ impl<T> Array<T> {
 
         let mut destinations = BTreeSet::new();
         if dest_start < length {
-            for (&index, _) in self.elements.range(dest_start..length) {
+            for (index, _) in self.elements.range(dest_start..length) {
                 destinations.insert(index);
             }
         }
-        for (&source, _) in self.elements.range(source_start..length) {
+        for (source, _) in self.elements.range(source_start..length) {
             destinations.insert(source + count);
         }
 
@@ -795,7 +973,7 @@ impl<T> Array<T> {
             let source = destination - count;
             match self
                 .elements
-                .get(&source)
+                .get(source)
                 .map(|element| element.value.clone())
             {
                 Some(value) => self.put_element(destination, value)?,
@@ -973,6 +1151,72 @@ mod tests {
         assert!(!array.has(0));
         assert!(!array.has(2));
         assert_eq!(array.get(0), None);
+    }
+
+    #[test]
+    fn dense_storage_preserves_indices_attributes_and_holes() {
+        let mut array = Array::with_length_dense(5).unwrap();
+        assert_eq!(dump(&array), "len=5|H|H|H|H|H");
+        array
+            .store_element(1, number(7), ElementAttributes::all())
+            .unwrap();
+        array
+            .store_element(
+                4,
+                number(9),
+                ElementAttributes {
+                    writable: false,
+                    enumerable: true,
+                    configurable: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(dump(&array), "len=5|H|7|H|H|9");
+        assert!(!array.has(0));
+        assert_eq!(array.get(1), Some(&number(7)));
+        assert!(!array.attributes(4).unwrap().writable);
+        assert_eq!(
+            array.iter().map(|(index, _)| index).collect::<Vec<_>>(),
+            vec![1, 4]
+        );
+    }
+
+    #[test]
+    fn distant_indices_fall_back_to_sparse_storage() {
+        let mut array = Array::new();
+        array.set(1_000_000, number(7)).unwrap();
+        assert_eq!(array.length(), 1_000_001);
+        assert!(array.estimated_size() < 2_048);
+        assert_eq!(array.get(1_000_000), Some(&number(7)));
+        assert!(!array.has(999_999));
+
+        array.set(0, number(1)).unwrap();
+        assert_eq!(
+            array.iter().map(|(index, _)| index).collect::<Vec<_>>(),
+            vec![0, 1_000_000]
+        );
+        assert_eq!(dump(&array), {
+            let mut expected = String::from("len=1000001|1");
+            expected.push_str(&"|H".repeat(999_999));
+            expected.push_str("|7");
+            expected
+        });
+    }
+
+    #[test]
+    fn truncating_reclaims_the_dense_prefix() {
+        let mut array = Array::with_length_dense(10_000).unwrap();
+        for index in 0..10_000 {
+            array
+                .store_element(index, number(index as i32), ElementAttributes::all())
+                .unwrap();
+        }
+        let before = array.estimated_size();
+        array.set_length(10).unwrap();
+        let after = array.estimated_size();
+        assert_eq!(array.length(), 10);
+        assert!(after * 100 < before);
+        assert_eq!(array.iter().count(), 10);
     }
 
     #[test]

@@ -593,26 +593,69 @@ impl R {
     }
 
     pub(crate) fn array_concat(&self, args: &[R]) -> Result<R, Error> {
+        const DENSE_CONCAT_LIMIT: u32 = 1 << 20;
         let array = self.object()?;
-        let R::Object(result) = array.0.realm.create(Some(0))? else {
-            unreachable!("array creation yields an object")
-        };
+
+        // Compute the result length before allocating so the result can use a
+        // dense prefix and charge it to the heap budget immediately.
         let mut total = 0u32;
+        let mut present = 0usize;
         for item in std::iter::once(self).chain(args.iter()) {
             match item {
                 R::Object(object) if object.is_array()? => {
                     let length = object.array_length()?;
-                    let start = total;
                     total = total.checked_add(length).ok_or(Error::Property)?;
-                    for index in object.array_indices()? {
-                        let value = object.array_get(index)?;
-                        result.array_put(start + index, value)?;
-                    }
+                    present = present.saturating_add(
+                        object
+                            .0
+                            .realm
+                            .space
+                            .array_present_count(object.0.id)
+                            .map_err(|_| Error::Property)?
+                            .unwrap_or(0),
+                    );
                 }
                 _ => {
-                    let next = total.checked_add(1).ok_or(Error::Property)?;
-                    result.array_put(total, item.clone())?;
-                    total = next;
+                    total = total.checked_add(1).ok_or(Error::Property)?;
+                    present = present.saturating_add(1);
+                }
+            }
+        }
+
+        // Only reserve a dense prefix when the result is actually populated.
+        // A long sparse concat must stay cheap.
+        let use_dense = total <= DENSE_CONCAT_LIMIT && present.saturating_mul(2) >= total as usize;
+        let result = if use_dense {
+            array.0.realm.create_dense_array(total)?
+        } else {
+            array.0.realm.create(Some(total))?
+        };
+        let R::Object(result) = result else {
+            unreachable!("array creation yields an object")
+        };
+
+        let mut offset = 0u32;
+        for item in std::iter::once(self).chain(args.iter()) {
+            match item {
+                R::Object(object) if object.is_array()? => {
+                    let length = object.array_length()?;
+                    if !array
+                        .0
+                        .realm
+                        .space
+                        .array_append_data_to(object.0.id, result.0.id, offset)
+                        .map_err(|_| Error::Property)?
+                    {
+                        for index in object.array_indices()? {
+                            let value = object.array_get(index)?;
+                            result.array_put(offset + index, value)?;
+                        }
+                    }
+                    offset = offset.checked_add(length).ok_or(Error::Property)?;
+                }
+                _ => {
+                    result.array_put(offset, item.clone())?;
+                    offset = offset.checked_add(1).ok_or(Error::Property)?;
                 }
             }
         }

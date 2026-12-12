@@ -69,11 +69,11 @@ mod array_exotic;
 mod integrity;
 mod storage;
 
-use crate::array::Error as ArrayError;
+use crate::array::{ElementAttributes, Error as ArrayError};
 use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
-use array_exotic::{Elements, Slot};
+pub(crate) use array_exotic::{Elements, Slot};
 use core::fmt;
 pub use integrity::IntegrityLevel;
 use std::cell::Cell as StdCell;
@@ -256,6 +256,12 @@ impl Trace for Object {
             }
         }
     }
+
+    fn cost(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.props.estimated_size()
+            + self.array.as_ref().map_or(0, Elements::estimated_size)
+    }
 }
 
 /// ECMAScript SameValue over [`Value`]s: numbers compare by value with `NaN`
@@ -345,6 +351,61 @@ impl ObjectSpace {
     /// `length` is writable, non-enumerable and non-configurable.
     pub fn new_array(&self, proto: Option<Value>, length: u32) -> Result<Value, ObjError> {
         self.alloc(proto, None, Some(Elements::with_length(u64::from(length))?))
+    }
+
+    /// Allocates a dense array exotic object of `length` holes. The dense
+    /// prefix is allocated up front so a result that is about to be filled
+    /// charges its storage to the tracing heap immediately.
+    pub fn new_array_dense(&self, proto: Option<Value>, length: u32) -> Result<Value, ObjError> {
+        self.alloc(
+            proto,
+            None,
+            Some(Elements::with_length_dense(u64::from(length))?),
+        )
+    }
+
+    pub(crate) fn array_present_count(&self, object: Value) -> Result<Option<usize>, ObjError> {
+        Ok(self.vm.read(object, |object| {
+            object.array.as_ref().map(|array| array.iter().count())
+        })?)
+    }
+
+    /// Appends a source array's data elements at `offset` in `target` as
+    /// default writable/enumerable/configurable properties.
+    ///
+    /// Returns `false` when the source is not an array or contains accessor
+    /// elements; the caller then uses the ordinary getter-aware path. Holes in
+    /// the source stay holes in the target.
+    pub(crate) fn array_append_data_to(
+        &self,
+        source: Value,
+        target: Value,
+        offset: u32,
+    ) -> Result<bool, ObjError> {
+        let Some(source_elements) = self.vm.read(source, |object| object.array.clone())? else {
+            return Ok(false);
+        };
+        if source_elements
+            .iter()
+            .any(|(_, slot)| !matches!(slot, Slot::Data(_)))
+        {
+            return Ok(false);
+        }
+        self.vm.write(target, |object| -> Result<(), ObjError> {
+            let target_elements = object.array.as_mut().ok_or(ObjError::NotAnObject)?;
+            let offset = u64::from(offset);
+            for (index, slot) in source_elements.iter() {
+                if let Slot::Data(value) = slot {
+                    target_elements.store_element(
+                        offset + u64::from(index),
+                        Slot::Data(*value),
+                        ElementAttributes::all(),
+                    )?;
+                }
+            }
+            Ok(())
+        })??;
+        Ok(true)
     }
 
     /// The length of an array exotic object, or `None` for any other object.

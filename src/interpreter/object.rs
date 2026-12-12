@@ -132,6 +132,15 @@ impl Realm {
         Ok(R::Object(self.root(id)?))
     }
 
+    pub(super) fn create_dense_array(self: &Rc<Self>, length: u32) -> Result<R, Error> {
+        self.collect()?;
+        let id = self
+            .space
+            .new_array_dense(Some(self.prototypes()?.array), length)
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
     fn load(self: &Rc<Self>, id: Value) -> Result<R, Error> {
         if let Value::Scalar(word) = id {
             return Ok(word.into());
