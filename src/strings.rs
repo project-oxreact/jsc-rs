@@ -334,7 +334,7 @@ fn clamp_to_length(value: f64, length: usize) -> usize {
 }
 
 /// Finds `needle` in `haystack` at or after `start`, allowing an empty match.
-fn find_from(haystack: &[u16], needle: &[u16], start: usize) -> Option<usize> {
+pub(crate) fn find_from(haystack: &[u16], needle: &[u16], start: usize) -> Option<usize> {
     if needle.is_empty() {
         return (start <= haystack.len()).then_some(start);
     }

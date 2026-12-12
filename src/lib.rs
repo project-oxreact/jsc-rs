@@ -30,6 +30,7 @@ pub mod parser;
 pub mod property;
 pub mod regexp;
 pub mod shapes;
+pub mod string_replace;
 pub mod strings;
 pub mod uri;
 pub mod values;
