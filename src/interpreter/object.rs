@@ -5,12 +5,15 @@
 
 mod array;
 use super::{Error, HOST_STRING_LIMIT, RuntimeValue as R, Word};
+mod iteration;
+
 use crate::{handles::Value, objects::ObjectSpace, property::PropertyKey};
 use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Realm {
     space: ObjectSpace,
+    snapshot_bytes: std::cell::Cell<usize>,
     errors: RefCell<std::collections::HashSet<Value>>,
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
@@ -20,10 +23,15 @@ pub(super) struct Realm {
 struct Root {
     realm: Rc<Realm>,
     id: Value,
+    snapshot: Option<Box<iteration::Snapshot>>,
 }
 
 impl Drop for Root {
     fn drop(&mut self) {
+        if let Some(snapshot) = &self.snapshot {
+            let bytes = &self.realm.snapshot_bytes;
+            bytes.set(bytes.get() - snapshot.bytes);
+        }
         let released = self.realm.space.vm().unprotect(self.id);
         debug_assert!(released.is_ok());
     }
@@ -60,10 +68,23 @@ impl Realm {
     }
 
     fn root(self: &Rc<Self>, id: Value) -> Result<ObjectRef, Error> {
+        self.root_with_snapshot(id, None)
+    }
+
+    fn root_with_snapshot(
+        self: &Rc<Self>,
+        id: Value,
+        snapshot: Option<Box<iteration::Snapshot>>,
+    ) -> Result<ObjectRef, Error> {
         self.space.vm().protect(id).map_err(|_| Error::Heap)?;
+        if let Some(keys) = &snapshot {
+            self.snapshot_bytes
+                .set(self.snapshot_bytes.get() + keys.bytes);
+        }
         Ok(ObjectRef(Rc::new(Root {
             realm: self.clone(),
             id,
+            snapshot,
         })))
     }
 
@@ -118,7 +139,7 @@ impl ObjectRef {
     }
 
     pub(crate) fn is_array(&self) -> Result<bool, Error> {
-        let Root { realm, id } = &*self.0;
+        let Root { realm, id, .. } = &*self.0;
         realm
             .space
             .array_length(*id)
@@ -127,13 +148,13 @@ impl ObjectRef {
     }
 
     pub(crate) fn own_keys(&self) -> Result<Vec<PropertyKey>, Error> {
-        let Root { realm, id } = &*self.0;
+        let Root { realm, id, .. } = &*self.0;
         realm.space.own_keys(*id).map_err(|_| Error::Heap)
     }
 
     /// Read an enumerated data property without invoking a getter.
     pub(crate) fn own_data(&self, key: &PropertyKey) -> Result<R, Error> {
-        let Root { realm, id } = &*self.0;
+        let Root { realm, id, .. } = &*self.0;
         let property = realm
             .space
             .get_own_property(*id, key)
@@ -147,7 +168,7 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        let Root { realm, id } = &*self.0;
+        let Root { realm, id, .. } = &*self.0;
         let value = realm
             .space
             .get(*id, &PropertyKey::string(key), *id)
@@ -156,7 +177,7 @@ impl ObjectRef {
     }
 
     pub(super) fn put(&self, key: PropertyKey, value: R, direct: bool) -> Result<(), Error> {
-        let Root { realm, id } = &*self.0;
+        let Root { realm, id, .. } = &*self.0;
         if !direct
             && key == PropertyKey::from("__proto__")
             && !realm

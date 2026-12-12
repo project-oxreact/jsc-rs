@@ -311,6 +311,30 @@ where
                     }
                     self.write(reg(0)?, result)?;
                 }
+                "get_property_enumerator" => {
+                    let state = realm.enumerator(&read(1)?, budget, inst.offset())?;
+                    self.write(reg(0)?, state)?;
+                }
+                "enumerator_next" => {
+                    let (index, key) =
+                        read(3)?.next_key(&read(4)?, read(2)?.cursor()?, budget, inst.offset())?;
+                    self.write(reg(2)?, Word::from_u32(index).into())?;
+                    self.write(reg(0)?, key)?;
+                }
+                "iterator_open" => {
+                    let source = read(3)?;
+                    realm.check_iterable(&source, inst.offset())?;
+                    self.write(reg(0)?, source)?;
+                    self.write(reg(1)?, Word::from_u32(0).into())?;
+                }
+                "iterator_next" => {
+                    let step = read(4)?.next_value(read(3)?.cursor()?)?;
+                    self.write(reg(0)?, Word::from_bool(step.is_none()).into())?;
+                    if let Some((index, item)) = step {
+                        self.write(reg(3)?, Word::from_u32(index).into())?;
+                        self.write(reg(1)?, item)?;
+                    }
+                }
                 "new_object" => self.write(reg(0)?, realm.create(None)?)?,
                 "new_array_with_size" => {
                     let n = read(1)?.try_to_number()?;

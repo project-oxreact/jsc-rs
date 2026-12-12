@@ -23,6 +23,9 @@ pub(crate) enum Callee<B> {
 /// handler precedes its enclosing handler in the table.
 pub(crate) struct Handler {
     pub range: std::ops::Range<usize>,
+    /// Locals allocated inside the protected statement. Hoisted vars and
+    /// enclosing loops have already been allocated before this range.
+    pub temporaries: std::ops::Range<usize>,
     pub target: usize,
     pub binding: i32,
 }
@@ -195,6 +198,10 @@ fn unwind<B>(
             .find(|h| h.range.contains(&site))
         {
             frame.pc = handler.target;
+            // A throw bypasses loop exits. Drop abandoned key snapshots and
+            // other temporary roots before entering the catch block. The
+            // thrown value itself is held independently in this function.
+            frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
             frame.frame().write(handler.binding, value)?;
             return Ok(None);
         }

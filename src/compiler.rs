@@ -18,9 +18,12 @@
 //! string and object completions. [Script::execute] and [Script::execute_with_output]
 //! retain the scalar interface. Short concatenations stay flat and larger
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
+//! For-in snapshots enumerable string keys and rechecks each before use.
+//! For-of supports only intrinsic arrays and primitive strings.
 
 mod builtins;
 mod direct;
+mod enumeration;
 mod properties;
 use builtins::{Builtin, Host};
 
@@ -102,8 +105,9 @@ impl Script {
         self.execute_value_with_output(budget, |_| {})
     }
 
-    /// The budget counts bytecode instructions across all activations. Execution
-    /// allows 256 nested calls and at most 2^20 live frame registers in total.
+    /// The budget counts instructions across all activations, plus work
+    /// copying for-in keys and skipping deleted keys. Execution allows 256
+    /// nested calls, 2^20 live registers and 32 MiB of live key snapshots.
     /// Clone callback values to retain them after the call.
     pub fn execute_value_with_output(
         &self,
@@ -306,6 +310,13 @@ impl<'a> Compiler<'a> {
                 StmtKind::While { body, .. } | StmtKind::DoWhile { body, .. } => {
                     pending.push(*body);
                     continue;
+                }
+                StmtKind::ForIn { left, body, .. } | StmtKind::ForOf { left, body, .. } => {
+                    pending.push(*body);
+                    let ForInit::Declaration(decl) = left else {
+                        continue;
+                    };
+                    decl
                 }
                 StmtKind::For { init, body, .. } => {
                     pending.push(*body);
@@ -914,11 +925,9 @@ impl<'a> Compiler<'a> {
                     feature: "class declaration",
                 });
             }
-            StmtKind::ForIn { .. } | StmtKind::ForOf { .. } => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "enumeration loop",
-                });
+            StmtKind::ForIn { left, right, body } | StmtKind::ForOf { left, right, body } => {
+                let of = matches!(stmt.kind, StmtKind::ForOf { .. });
+                self.enumeration(p, left, *right, *body, of, next)?;
             }
             StmtKind::Throw(value) => {
                 // Only specialize unshadowed constructors with no options or
@@ -956,13 +965,16 @@ impl<'a> Compiler<'a> {
                 };
                 reset(self)?;
                 let start = self.out.position();
+                let first_temp = self.locals as usize;
                 self.statement(p, *body, next)?;
                 let range = start..self.out.position();
+                let temporaries = first_temp..self.locals as usize;
                 let done = self.out.new_label();
                 self.out.branch(opcode("op_jmp"), &[], done)?;
                 let binding = self.local()?;
                 self.handlers.push(interpreter::Handler {
                     range,
+                    temporaries,
                     target: self.out.position(),
                     binding,
                 });
