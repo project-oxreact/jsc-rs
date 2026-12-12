@@ -49,6 +49,7 @@ pub(in crate::interpreter) enum CollectionFunction {
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
+pub(crate) use typed::TypedMethod;
 
 #[derive(Default)]
 pub(super) struct Realm {

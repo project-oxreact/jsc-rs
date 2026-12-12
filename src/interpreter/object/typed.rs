@@ -97,7 +97,10 @@
 
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
+
+mod methods;
 use crate::property::{Descriptor, SymbolId};
+pub(crate) use methods::TypedMethod;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -475,6 +478,11 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::View(_) | Slot::DataView(_)))
     }
 
+    /// Whether this is a numeric typed array, which has the bulk methods.
+    pub(crate) fn is_typed_array(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::View(_)))
+    }
+
     /// Whether this is a `DataView`.
     pub(crate) fn is_data_view(&self) -> bool {
         matches!(self.typed_slot(), Some(Slot::DataView(_)))
@@ -563,12 +571,12 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
-    /// Whether the script gave this object a property named like a `DataView`
-    /// method, which a call must then reach instead of the method.
-    pub(crate) fn defines_data_view_method(&self, name: &str) -> Result<bool, Error> {
-        let key = name.encode_utf16().collect::<Vec<_>>();
-        if self.is_data_view() {
-            self.is_own(&key)
+    /// Whether the script gave this object a property named like a method that
+    /// this engine runs by name, which a call must then reach instead of the method.
+    /// The virtual properties of a typed object do not count.
+    pub(crate) fn defines_method(&self, name: &str) -> Result<bool, Error> {
+        if self.is_typed() {
+            self.is_own(&name.encode_utf16().collect::<Vec<_>>())
         } else {
             self.has(name.into())
         }
@@ -966,17 +974,7 @@ impl Runtime<'_> {
         source: &ObjectRef,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let length = if source.has_array_storage() {
-            u64::from(source.array_length()?)
-        } else {
-            let value = source.get(&"length".encode_utf16().collect::<Vec<_>>())?;
-            let number = element_number(&value)?;
-            if number.is_nan() || number <= 0.0 {
-                0
-            } else {
-                number.trunc().min(buffers::MAX_SAFE_INTEGER as f64) as u64
-            }
-        };
+        let length = list_length(source)?;
         let made = self.fresh_view(element, length, site)?;
         let R::Object(object) = &made else {
             return Err(Error::Heap);
@@ -985,17 +983,35 @@ impl Runtime<'_> {
             return Err(Error::Heap);
         };
         for index in 0..length {
-            let item = if source.has_array_storage() {
-                source.array_get(index as u32)?
-            } else {
-                source.get(&index.to_string().encode_utf16().collect::<Vec<_>>())?
-            };
-            let number = element_number(&item)?;
+            let number = element_number(&list_item(source, index)?)?;
             target
                 .set_number(index, number)
                 .map_err(|error| self.buffer_error(error, site))?;
         }
         Ok(made)
+    }
+}
+
+/// The length of an array or array-like object, as `ToLength` of its `length`.
+fn list_length(source: &ObjectRef) -> Result<u64, Error> {
+    if source.has_array_storage() {
+        return Ok(u64::from(source.array_length()?));
+    }
+    let value = source.get(&"length".encode_utf16().collect::<Vec<_>>())?;
+    let number = element_number(&value)?;
+    Ok(if number.is_nan() || number <= 0.0 {
+        0
+    } else {
+        number.trunc().min(buffers::MAX_SAFE_INTEGER as f64) as u64
+    })
+}
+
+/// Element `index` of an array or array-like object.
+fn list_item(source: &ObjectRef, index: u64) -> Result<R, Error> {
+    if source.has_array_storage() {
+        source.array_get(index as u32)
+    } else {
+        source.get(&index.to_string().encode_utf16().collect::<Vec<_>>())
     }
 }
 

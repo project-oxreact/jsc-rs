@@ -673,6 +673,12 @@ fn encode_value(
 }
 
 fn decode_number(element: ElementType, bytes: &[u8], little_endian: bool) -> f64 {
+    purify_nan(decode_number_unpurified(element, bytes, little_endian))
+}
+
+/// Like [`decode_number`], but a NaN keeps its sign and payload bits, widened the way
+/// the hardware conversions of `static_cast<double>` do (and quieted).
+fn decode_number_unpurified(element: ElementType, bytes: &[u8], little_endian: bool) -> f64 {
     match element {
         ElementType::Int8 => f64::from(bytes[0] as i8),
         ElementType::Uint8 => f64::from(bytes[0]),
@@ -681,11 +687,18 @@ fn decode_number(element: ElementType, bytes: &[u8], little_endian: bool) -> f64
         ElementType::Uint16 => f64::from(read_u16(bytes, little_endian)),
         ElementType::Int32 => f64::from(read_u32(bytes, little_endian) as i32),
         ElementType::Uint32 => f64::from(read_u32(bytes, little_endian)),
-        ElementType::Float16 => purify_nan(f16_to_f64(read_u16(bytes, little_endian))),
-        ElementType::Float32 => {
-            purify_nan(f64::from(f32::from_bits(read_u32(bytes, little_endian))))
+        ElementType::Float16 => {
+            let bits = read_u16(bytes, little_endian);
+            if bits & 0x7c00 == 0x7c00 && bits & 0x03ff != 0 {
+                let sign = u64::from(bits & 0x8000) << 48;
+                let payload = u64::from(bits & 0x03ff) << 42;
+                f64::from_bits(sign | (0x7ff << 52) | (1 << 51) | payload)
+            } else {
+                f16_to_f64(bits)
+            }
         }
-        ElementType::Float64 => purify_nan(f64::from_bits(read_u64(bytes, little_endian))),
+        ElementType::Float32 => f64::from(f32::from_bits(read_u32(bytes, little_endian))),
+        ElementType::Float64 => f64::from_bits(read_u64(bytes, little_endian)),
         ElementType::BigInt64 | ElementType::BigUint64 => {
             unreachable!("BigInt elements are decoded as BigInt values")
         }
@@ -1012,6 +1025,31 @@ impl TypedArray {
         let end = start.checked_add(self.element.size())?;
         let bytes = inner.data.get(start..end)?;
         Some(decode_value(self.element, bytes, NATIVE_LITTLE_ENDIAN))
+    }
+
+    /// Reads an indexed Number element keeping the bits of a NaN, as the element
+    /// conversions of `set` between typed arrays do. `None` for a BigInt element or
+    /// an index beyond the view.
+    pub(crate) fn get_number_unpurified(&self, index: u64) -> Option<f64> {
+        if self.element.is_bigint() {
+            return None;
+        }
+        let inner = self.buffer.borrow();
+        if index >= self.view_length(&inner) as u64 {
+            return None;
+        }
+        let index = usize::try_from(index).ok()?;
+        let start = self
+            .byte_offset
+            .checked_add(index.checked_mul(self.element.size())?)?;
+        let bytes = inner
+            .data
+            .get(start..start.checked_add(self.element.size())?)?;
+        Some(decode_number_unpurified(
+            self.element,
+            bytes,
+            NATIVE_LITTLE_ENDIAN,
+        ))
     }
 
     /// Writes an indexed element.

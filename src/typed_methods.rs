@@ -95,8 +95,9 @@
 //! Passing `0` models an omitted target or start, and `end: None` models an
 //! omitted end. Detached or out-of-bounds views raise [`TypeError::Detached`]
 //! for the validated methods. `subarray` follows JavaScriptCore's separate
-//! path: a detached view raises `Detached`, while an out-of-bounds view raises
-//! [`RangeError::LengthOutOfRangeOfBuffer`].
+//! path: a detached view raises `Detached`, while an out-of-bounds view is
+//! empty and raises [`RangeError::LengthOutOfRangeOfBuffer`] only if the new view
+//! would begin beyond the buffer.
 //!
 //! Species constructors, proxies, SharedArrayBuffer and concurrent resizes are
 //! out of scope. Resizable buffers are supported by reading the current view
@@ -232,7 +233,11 @@ impl TypedArray {
         // each read observes the original bytes.
         let mut values = Vec::with_capacity(source_length);
         for index in 0..source_length {
-            let value = source.get(index as u64).ok_or(TypeError::Detached)?;
+            // A float keeps the bits of a NaN across the conversion, as in JavaScriptCore.
+            let value = match source.get_number_unpurified(index as u64) {
+                Some(number) => Value::Number(number),
+                None => source.get(index as u64).ok_or(TypeError::Detached)?,
+            };
             values.push(value);
         }
         for (index, value) in values.into_iter().enumerate() {
@@ -328,15 +333,15 @@ impl TypedArray {
     ///
     /// The result shares the backing buffer. If the source and the omitted end
     /// are both auto-length, the result is auto-length too and tracks later
-    /// resizes. A detached source raises `Detached`; an out-of-bounds source
-    /// raises [`RangeError::LengthOutOfRangeOfBuffer`], matching JavaScriptCore.
+    /// resizes. A detached source raises `Detached`. An out-of-bounds source
+    /// counts as empty, so it raises [`RangeError::LengthOutOfRangeOfBuffer`] only when
+    /// the new view would start beyond the buffer, matching JavaScriptCore.
     pub fn subarray(&self, start: i64, end: Option<i64>) -> Result<TypedArray, Error> {
         if self.is_detached() {
             return Err(TypeError::Detached.into());
         }
-        if self.is_out_of_bounds() {
-            return Err(RangeError::LengthOutOfRangeOfBuffer.into());
-        }
+        // An out-of-bounds view has length zero here, as in JavaScriptCore; the new
+        // view's own range check rejects an offset that lies beyond the buffer.
         let source_length = self.length();
         let begin = clamped_index(start, source_length);
         let count = if self.is_auto_length() && end.is_none() {
@@ -354,7 +359,15 @@ impl TypedArray {
             .checked_add(element_offset)
             .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
         let buffer = self.buffer();
-        TypedArray::new(&buffer, self.element_type(), byte_offset, count)
+        // JavaScriptCore creates this view without the constructor's offset check, so
+        // an offset beyond the buffer reports the range message instead.
+        TypedArray::new(&buffer, self.element_type(), byte_offset, count).map_err(|error| {
+            if error == Error::Range(RangeError::ByteOffsetExceedsBuffer) {
+                RangeError::LengthOutOfRangeOfBuffer.into()
+            } else {
+                error
+            }
+        })
     }
 }
 
@@ -656,6 +669,28 @@ mod tests {
         );
         assert_eq!(
             fixed.subarray(0, None).unwrap_err(),
+            RangeError::LengthOutOfRangeOfBuffer.into()
+        );
+    }
+
+    /// JavaScriptCore treats an out-of-bounds view as empty for `subarray`: the call fails
+    /// only when the new view would begin beyond the buffer.
+    #[test]
+    fn subarray_of_an_out_of_bounds_view_is_empty_unless_it_leaves_the_buffer() {
+        let buffer = ArrayBuffer::new_resizable(16, 16).unwrap();
+        let tail = TypedArray::new(&buffer, ElementType::Uint8, 8, None).unwrap();
+        let fixed = TypedArray::new(&buffer, ElementType::Uint8, 4, Some(8)).unwrap();
+        buffer.resize(6).unwrap();
+        assert!(tail.is_out_of_bounds());
+        assert!(fixed.is_out_of_bounds());
+        let empty = fixed.subarray(0, None).unwrap();
+        assert_eq!((empty.length(), empty.byte_offset_raw()), (0, 4));
+        assert_eq!(
+            tail.subarray(0, None).unwrap_err(),
+            RangeError::LengthOutOfRangeOfBuffer.into()
+        );
+        assert_eq!(
+            tail.subarray(0, Some(2)).unwrap_err(),
             RangeError::LengthOutOfRangeOfBuffer.into()
         );
     }

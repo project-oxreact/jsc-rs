@@ -28,7 +28,7 @@ use crate::{
     buffers::ElementType,
     interpreter::{
         CollectionMethod, Error, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
-        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, reflect_call,
+        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, TypedMethod, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -98,6 +98,9 @@ pub(super) enum Host {
     CollectionAdder(CollectionKind),
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
+    /// `subarray`, which only the typed arrays have. The other typed array methods
+    /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
+    TypedSubarray,
     DataView,
     DataViewAccess {
         element: ElementType,
@@ -137,7 +140,7 @@ impl Host {
             | Self::CollectionIterator(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
-            Self::BufferResize | Self::DataViewAccess { .. } => true,
+            Self::BufferResize | Self::DataViewAccess { .. } | Self::TypedSubarray => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -358,6 +361,9 @@ impl Compiler<'_> {
         }
         if key == "resize" {
             return Some(Host::BufferResize);
+        }
+        if key == "subarray" {
+            return Some(Host::TypedSubarray);
         }
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
@@ -733,6 +739,21 @@ impl Builtin {
             args
         };
         let first = argument(args, 0);
+        // The names of these methods belong to other receivers too: the typed arrays
+        // are told apart here, by what the receiver is.
+        if let Some(method) = typed_method(self.host)
+            && let RuntimeValue::Object(view) = first
+            && view.is_typed_array()
+        {
+            // A property the script gave the view is the callee instead.
+            if view.defines_method(method.name())? {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
+            return runtime.typed_array_method(method, view, &args[1..], site);
+        }
         if converts_to_long_text(self.host, args) {
             return Err(Error::StringLimit);
         }
@@ -964,7 +985,7 @@ impl Builtin {
                 // A property of the script's own with this name is the callee instead,
                 // and the host call cannot stand in for it.
                 let name = format!("{}{}", if set { "set" } else { "get" }, element.name());
-                if view.defines_data_view_method(&name)? {
+                if view.defines_method(&name)? {
                     return Err(Error::Unsupported {
                         offset: self.offset,
                         opcode: "op_call",
@@ -974,6 +995,18 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
                 return runtime.data_view_access(element, set, view, &args[1..], site);
+            }
+            Host::TypedSubarray => {
+                // Only a typed array has the method; elsewhere it is not a function.
+                if let RuntimeValue::Object(object) = first
+                    && object.defines_method("subarray")?
+                {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                return Err(number_receiver_error(first, &runtime, site));
             }
             Host::BufferResize => {
                 // Only an ArrayBuffer has the method; elsewhere it is not a function.
@@ -1149,6 +1182,18 @@ impl Builtin {
         };
         Ok(result.into())
     }
+}
+
+/// The typed array method a call may be, whatever receiver it turns out to have.
+fn typed_method(host: Host) -> Option<TypedMethod> {
+    Some(match host {
+        Host::CollectionMethod(CollectionMethod::Set) => TypedMethod::Set,
+        Host::ArrayMethod(ArrayMethod::Fill) => TypedMethod::Fill,
+        Host::ArrayMethod(ArrayMethod::CopyWithin) => TypedMethod::CopyWithin,
+        Host::StringMethod(StringMethod::Slice) => TypedMethod::Slice,
+        Host::TypedSubarray => TypedMethod::Subarray,
+        _ => return None,
+    })
 }
 
 /// Whether the call would stringify a typed array too long to join.
