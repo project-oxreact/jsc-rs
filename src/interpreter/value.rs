@@ -288,9 +288,11 @@ impl RuntimeValue {
 
     // Preserve the original type of null, undefined and booleans for
     // abstract equality. Only string operands undergo numeric conversion.
-    fn numeric_operand(&self) -> Word {
-        self.as_scalar()
-            .unwrap_or_else(|| Word::from_number_purified(self.to_number()))
+    fn numeric_operand(&self) -> Result<Word, Error> {
+        match self.as_scalar() {
+            Some(value) => Ok(value),
+            None => Ok(Word::from_number_purified(self.try_to_number()?)),
+        }
     }
 
     pub(super) fn compare(&self, op: &str, other: &Self) -> Result<Option<bool>, Error> {
@@ -306,11 +308,17 @@ impl RuntimeValue {
             (Self::Scalar(a), Self::Scalar(b)) => Ok(super::compare(op, *a, *b)),
             _ if op == "stricteq" => Ok(Some(false)),
             _ if op == "nstricteq" => Ok(Some(true)),
-            _ if self.is_rope() || other.is_rope() => Err(Error::StringLimit),
+            // Loose equality with nullish primitives never coerces the other value.
+            _ if matches!(op, "eq" | "neq")
+                && (self.as_scalar().is_some_and(Word::is_undefined_or_null)
+                    || other.as_scalar().is_some_and(Word::is_undefined_or_null)) =>
+            {
+                Ok(Some(op == "neq"))
+            }
             _ => Ok(super::compare(
                 op,
-                self.numeric_operand(),
-                other.numeric_operand(),
+                self.numeric_operand()?,
+                other.numeric_operand()?,
             )),
         }
     }
@@ -330,10 +338,7 @@ impl RuntimeValue {
                 .compare(op, other)?
                 .map(|b| Self::Scalar(Word::from_bool(b))));
         }
-        if self.is_rope() || other.is_rope() {
-            return Err(Error::StringLimit);
-        }
-        Ok(super::binary(op, self.numeric_operand(), other.numeric_operand()).map(Self::Scalar))
+        Ok(super::binary(op, self.numeric_operand()?, other.numeric_operand()?).map(Self::Scalar))
     }
 }
 

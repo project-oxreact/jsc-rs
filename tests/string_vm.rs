@@ -338,6 +338,10 @@ fn native_rope_small_differential() {
         var s = 'ab';
         for (var i = 0; i < 17; i++) s = s + s;
         print(s.length, s[0], s[65536], s[s.length - 1], (s + 'x').length);
+        var spaces = ' ';
+        for (var j = 0; j < 17; ++j) spaces += spaces;
+        var n = spaces + '42';
+        print(n == 42, n === 42, 41 < n, n - 1, 2 * n, n | 1, n != null);
     ";
 
     let run = |binary: &std::ffi::OsStr, native: bool| {
@@ -386,4 +390,30 @@ fn shell_rejects_printing_a_rope_beyond_the_host_limit() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn mixed_numeric_operations_convert_only_when_required() {
+    assert_eq!(
+        value(
+            "
+        var s = ' ';
+        for(var i=0; i<17; ++i) s += s;
+        var n = s + '42';
+        n == 42 && 41 < n && n !== 42 && n - 1 === 41 && 2*n === 84 && (n | 1) === 43
+    "
+        ),
+        Word::TRUE.into()
+    );
+    let big = "var s=' '; for(var i=0; i<24; ++i) s += s; ";
+    for op in ["s - 1", "s == 0", "s < 1"] {
+        assert_eq!(
+            script(&format!("{big}{op}")).execute_value(5000),
+            Err(Error::StringLimit)
+        );
+    }
+    assert_eq!(
+        value(&format!("{big}s != null && undefined != s && 0 !== s")),
+        Word::TRUE.into()
+    );
 }
