@@ -61,7 +61,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-add-clobber-set-has.js", Passes),
     ("map-set-create-bucket.js", Passes),
     ("set-add-create-bucket.js", Passes),
-    ("map-cse-correctness.js", Fails("Unsupported call target")),
+    ("map-cse-correctness.js", Passes),
     (
         "map-set-does-not-clobber-weak-map-get.js",
         Fails("Unsupported constructor"),
