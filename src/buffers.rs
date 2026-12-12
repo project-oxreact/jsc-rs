@@ -428,21 +428,7 @@ impl From<RangeError> for Error {
     }
 }
 
-/// JavaScript `ToInt32`.
-#[must_use]
-pub fn to_int32(number: f64) -> i32 {
-    if !number.is_finite() {
-        return 0;
-    }
-    // The low 32 bits of the truncation are the integer modulo 2^32.
-    number.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
-}
-
-/// JavaScript `ToUint32`.
-#[must_use]
-pub fn to_uint32(number: f64) -> u32 {
-    to_int32(number) as u32
-}
+pub use crate::numeric::{to_int32, to_uint32};
 
 /// The Uint8Clamped conversion: clamp to [0, 255] and round ties to even.
 #[must_use]

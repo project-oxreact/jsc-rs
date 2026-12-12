@@ -320,21 +320,7 @@ fn to_integer_preserve_nan(value: f64) -> f64 {
     }
 }
 
-/// Applies `ToUint32` to an already-numeric value.
-fn to_uint32(value: f64) -> u32 {
-    if !value.is_finite() {
-        return 0;
-    }
-
-    let truncated = value.trunc();
-    let modulo = truncated % 4_294_967_296.0;
-    let normalized = if modulo < 0.0 {
-        modulo + 4_294_967_296.0
-    } else {
-        modulo
-    };
-    normalized as u32
-}
+use crate::numeric::to_uint32;
 
 /// Clamps a `ToIntegerOrInfinity` result to `0..=length`.
 fn clamp_to_length(value: f64, length: usize) -> usize {
