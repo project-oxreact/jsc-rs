@@ -253,6 +253,21 @@ impl Runtime<'_> {
         }
     }
 
+    /// Creates a catchable JavaScript exception carrying `name` and `message`.
+    pub(crate) fn throw_error(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
+        self.throw(name, message, site)
+    }
+
+    /// Creates a catchable `RangeError`.
+    pub(crate) fn throw_range_error(&self, message: &str, site: Site<'_>) -> Error {
+        self.throw_error("RangeError", message, site)
+    }
+
+    /// Creates a catchable `TypeError`.
+    pub(crate) fn throw_type_error(&self, message: &str, site: Site<'_>) -> Error {
+        self.throw_error("TypeError", message, site)
+    }
+
     /// Translates a failure of the object space into the exception or error
     /// the interpreter reports.
     fn fail(&self, error: ObjError, site: Site<'_>) -> Error {

@@ -16,7 +16,7 @@ use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word, object_builtins, parser::Property,
 };
 use crate::{
-    interpreter::{Error, ObjectMethod, Runtime},
+    interpreter::{Error, ObjectMethod, Runtime, Site},
     number, number_format, numeric, string_replace, strings,
 };
 use std::sync::Arc;
@@ -281,16 +281,62 @@ fn text(value: &RuntimeValue) -> Arc<[u16]> {
     units
 }
 
-fn string_error(offset: usize, error: strings::StringError, range_message: &'static str) -> Error {
+fn string_error(
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+    error: strings::StringError,
+    range_message: &str,
+) -> Error {
     match error {
-        strings::StringError::RangeError => Error::Thrown {
-            offset,
-            value: RuntimeValue::text(range_message),
-        },
+        strings::StringError::RangeError => runtime.throw_range_error(range_message, site),
         strings::StringError::OutputTooLarge | strings::StringError::AllocationFailed => {
             Error::StringLimit
         }
     }
+}
+
+fn number_format_error(
+    error: number_format::NumberFormatError,
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+    range_message: &str,
+) -> Error {
+    match error {
+        number_format::NumberFormatError::Range => runtime.throw_range_error(range_message, site),
+        number_format::NumberFormatError::Unsupported => {
+            Error::NumberFormat(number_format::NumberFormatError::Unsupported)
+        }
+    }
+}
+
+fn call_text(site: Site<'_>) -> String {
+    String::from_utf16_lossy(site.text)
+}
+
+fn callee_text(site: Site<'_>) -> String {
+    let text = call_text(site);
+    text.split('(').next().unwrap_or(&text).trim().to_owned()
+}
+
+fn number_receiver_error(value: &RuntimeValue, runtime: &Runtime<'_>, site: Site<'_>) -> Error {
+    let callee = callee_text(site);
+    if value.as_scalar().is_some_and(Word::is_null) {
+        return runtime.throw_type_error(
+            &format!("null is not an object (evaluating '{callee}')"),
+            site,
+        );
+    }
+    if value.as_scalar().is_some_and(Word::is_undefined) {
+        return runtime.throw_type_error(
+            &format!("undefined is not an object (evaluating '{callee}')"),
+            site,
+        );
+    }
+    let call = call_text(site);
+    runtime.throw_type_error(
+        &format!("{callee} is not a function. (In '{call}', '{callee}' is undefined)"),
+        site,
+    )
 }
 
 impl Builtin {
@@ -325,6 +371,10 @@ impl Builtin {
             args
         };
         let first = argument(args, 0);
+        let site = Site {
+            offset: self.offset,
+            text: source.get(self.call.0..self.call.1).unwrap_or_default(),
+        };
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
@@ -342,9 +392,10 @@ impl Builtin {
                 let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
                 let units = strings::from_char_code(&values).map_err(|error| {
                     string_error(
-                        self.offset,
+                        &runtime,
+                        site,
                         error,
-                        "RangeError: Arguments contain a value that is out of range of code points",
+                        "Arguments contain a value that is out of range of code points",
                     )
                 })?;
                 if units.len() > MAX_UNITS {
@@ -356,9 +407,10 @@ impl Builtin {
                 let values: Vec<f64> = args.iter().map(RuntimeValue::to_number).collect();
                 let units = strings::from_code_point(&values).map_err(|error| {
                     string_error(
-                        self.offset,
+                        &runtime,
+                        site,
                         error,
-                        "RangeError: Arguments contain a value that is out of range of code points",
+                        "Arguments contain a value that is out of range of code points",
                     )
                 })?;
                 if units.len() > MAX_UNITS {
@@ -380,8 +432,7 @@ impl Builtin {
             }
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
-                let call = source.get(self.call.0..self.call.1).unwrap_or_default();
-                return object_builtins::call(method, args, runtime, self.offset, call);
+                return object_builtins::call(method, args, runtime, site.offset, site.text);
             }
             Host::ParseInt => {
                 let input = text(first);
@@ -424,12 +475,9 @@ impl Builtin {
             }
             Host::NumberMethod(method) => {
                 let Some(value) = first.as_scalar().and_then(Word::as_number) else {
-                    return Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "op_call",
-                    });
+                    return Err(number_receiver_error(first, &runtime, site));
                 };
-                return method.call(value, &args[1..]);
+                return method.call(value, &args[1..], &runtime, site);
             }
             Host::StringMethod(method) => {
                 if first.is_array() {
@@ -452,9 +500,17 @@ impl Builtin {
                     if let Some(value) = word.as_number() {
                         return match method {
                             StringMethod::ToString => {
-                                let radix = to_string_radix(args.get(1))?;
-                                let text = number_format::to_string_radix(value, radix)
-                                    .map_err(Error::from)?;
+                                let radix = to_string_radix(args.get(1), &runtime, site)?;
+                                let text = number_format::to_string_radix(value, radix).map_err(
+                                    |error| {
+                                        number_format_error(
+                                            error,
+                                            &runtime,
+                                            site,
+                                            "toString() radix argument must be between 2 and 36",
+                                        )
+                                    },
+                                )?;
                                 Ok(string(text))
                             }
                             StringMethod::ValueOf => Ok(first.clone()),
@@ -483,7 +539,7 @@ impl Builtin {
                         opcode: "op_call",
                     });
                 };
-                return method.call(receiver, &args[1..], self.offset);
+                return method.call(receiver, &args[1..], &runtime, site);
             }
         };
         Ok(result.into())
@@ -499,7 +555,11 @@ fn to_integer(value: &RuntimeValue) -> f64 {
     if number.is_nan() { 0.0 } else { number.trunc() }
 }
 
-fn to_string_radix(value: Option<&RuntimeValue>) -> Result<i32, Error> {
+fn to_string_radix(
+    value: Option<&RuntimeValue>,
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+) -> Result<i32, Error> {
     let Some(value) = value else {
         return Ok(10);
     };
@@ -510,20 +570,34 @@ fn to_string_radix(value: Option<&RuntimeValue>) -> Result<i32, Error> {
     if (2.0..=36.0).contains(&radix) {
         Ok(radix as i32)
     } else {
-        Err(number_format::NumberFormatError::Range.into())
+        Err(runtime.throw_range_error("toString() radix argument must be between 2 and 36", site))
     }
 }
 
 impl NumberMethod {
-    fn call(self, value: f64, args: &[RuntimeValue]) -> Result<RuntimeValue, Error> {
+    fn call(
+        self,
+        value: f64,
+        args: &[RuntimeValue],
+        runtime: &Runtime<'_>,
+        site: Site<'_>,
+    ) -> Result<RuntimeValue, Error> {
         let argument = args.first();
         match self {
             Self::Fixed => {
                 let digits = argument.map_or(0.0, to_integer);
                 if !(0.0..=100.0).contains(&digits) {
-                    return Err(number_format::NumberFormatError::Range.into());
+                    return Err(runtime
+                        .throw_range_error("toFixed() argument must be between 0 and 100", site));
                 }
-                let text = number_format::to_fixed(value, digits as usize).map_err(Error::from)?;
+                let text = number_format::to_fixed(value, digits as usize).map_err(|error| {
+                    number_format_error(
+                        error,
+                        runtime,
+                        site,
+                        "toFixed() argument must be between 0 and 100",
+                    )
+                })?;
                 Ok(string(text))
             }
             Self::Exponential => {
@@ -537,13 +611,30 @@ impl NumberMethod {
                         return Ok(string(number_format::to_string(value)));
                     }
                     if !(0.0..=100.0).contains(&digits) {
-                        return Err(number_format::NumberFormatError::Range.into());
+                        return Err(runtime.throw_range_error(
+                            "toExponential() argument must be between 0 and 100",
+                            site,
+                        ));
                     }
                     let text = number_format::to_exponential(value, Some(digits as usize))
-                        .map_err(Error::from)?;
+                        .map_err(|error| {
+                            number_format_error(
+                                error,
+                                runtime,
+                                site,
+                                "toExponential() argument must be between 0 and 100",
+                            )
+                        })?;
                     Ok(string(text))
                 } else {
-                    let text = number_format::to_exponential(value, None).map_err(Error::from)?;
+                    let text = number_format::to_exponential(value, None).map_err(|error| {
+                        number_format_error(
+                            error,
+                            runtime,
+                            site,
+                            "toExponential() argument must be between 0 and 100",
+                        )
+                    })?;
                     Ok(string(text))
                 }
             }
@@ -559,10 +650,21 @@ impl NumberMethod {
                 }
                 let precision = to_integer(argument);
                 if !(1.0..=100.0).contains(&precision) {
-                    return Err(number_format::NumberFormatError::Range.into());
+                    return Err(runtime.throw_range_error(
+                        "toPrecision() argument must be between 1 and 100",
+                        site,
+                    ));
                 }
-                let text = number_format::to_precision(value, Some(precision as usize))
-                    .map_err(Error::from)?;
+                let text = number_format::to_precision(value, Some(precision as usize)).map_err(
+                    |error| {
+                        number_format_error(
+                            error,
+                            runtime,
+                            site,
+                            "toPrecision() argument must be between 1 and 100",
+                        )
+                    },
+                )?;
                 Ok(string(text))
             }
         }
@@ -596,7 +698,8 @@ impl StringMethod {
         self,
         s: &Arc<[u16]>,
         args: &[RuntimeValue],
-        offset: usize,
+        runtime: &Runtime<'_>,
+        site: Site<'_>,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
         let index = || first.to_number();
@@ -637,10 +740,9 @@ impl StringMethod {
             Self::Repeat => {
                 let count = to_integer_or_infinity(first.to_number());
                 if count < 0.0 || !count.is_finite() {
-                    return Err(string_error(
-                        offset,
-                        strings::StringError::RangeError,
-                        "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+                    return Err(runtime.throw_range_error(
+                        "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+                        site,
                     ));
                 }
                 if !s.is_empty() && count * s.len() as f64 > MAX_UNITS as f64 {
@@ -648,9 +750,10 @@ impl StringMethod {
                 }
                 string(strings::repeat(s, count).map_err(|error| {
                     string_error(
-                        offset,
+                        runtime,
+                        site,
                         error,
-                        "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+                        "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
                     )
                 })?)
             }
@@ -673,18 +776,14 @@ impl StringMethod {
                 } else {
                     strings::pad_end(s, max_length, fill.as_deref())
                 };
-                string(
-                    padded.map_err(|error| {
-                        string_error(offset, error, "RangeError: Out of memory")
-                    })?,
-                )
+                string(padded.map_err(|error| string_error(runtime, site, error, "Out of memory"))?)
             }
             Self::ToLowerCase => {
                 if s.len() > MAX_UNITS {
                     return Err(Error::StringLimit);
                 }
                 let result = strings::to_lower_case(s)
-                    .map_err(|error| string_error(offset, error, "RangeError: Out of memory"))?;
+                    .map_err(|error| string_error(runtime, site, error, "Out of memory"))?;
                 if result.len() > MAX_UNITS {
                     return Err(Error::StringLimit);
                 }
@@ -695,7 +794,7 @@ impl StringMethod {
                     return Err(Error::StringLimit);
                 }
                 let result = strings::to_upper_case(s)
-                    .map_err(|error| string_error(offset, error, "RangeError: Out of memory"))?;
+                    .map_err(|error| string_error(runtime, site, error, "Out of memory"))?;
                 if result.len() > MAX_UNITS {
                     return Err(Error::StringLimit);
                 }
@@ -921,8 +1020,25 @@ mod array_tests {
 #[cfg(test)]
 mod number_tests {
     use crate::compiler::compile;
-    use crate::interpreter;
+    use crate::interpreter::{self, RuntimeValue};
     use crate::number_format::NumberFormatError;
+
+    fn thrown(result: Result<RuntimeValue, interpreter::Error>) -> (String, String) {
+        let Err(interpreter::Error::Thrown {
+            value: RuntimeValue::Object(error),
+            ..
+        }) = result
+        else {
+            panic!("expected a thrown object: {result:?}");
+        };
+        let field = |name: &str| {
+            error
+                .get(&name.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string()
+        };
+        (field("name"), field("message"))
+    }
 
     fn run(source: &str) -> Vec<String> {
         let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
@@ -994,14 +1110,70 @@ mod number_tests {
 
     #[test]
     fn explicit_numeric_method_errors() {
+        for (source, name, message) in [
+            (
+                "let n=1; n.toString(1);",
+                "RangeError",
+                "toString() radix argument must be between 2 and 36",
+            ),
+            (
+                "let n=1; n.toString(37);",
+                "RangeError",
+                "toString() radix argument must be between 2 and 36",
+            ),
+            (
+                "let n=1; n.toFixed(-1);",
+                "RangeError",
+                "toFixed() argument must be between 0 and 100",
+            ),
+            (
+                "let n=1; n.toFixed(101);",
+                "RangeError",
+                "toFixed() argument must be between 0 and 100",
+            ),
+            (
+                "let n=1; n.toExponential(101);",
+                "RangeError",
+                "toExponential() argument must be between 0 and 100",
+            ),
+            (
+                "let n=1; n.toPrecision(0);",
+                "RangeError",
+                "toPrecision() argument must be between 1 and 100",
+            ),
+            (
+                "let n=1; n.toPrecision(101);",
+                "RangeError",
+                "toPrecision() argument must be between 1 and 100",
+            ),
+        ] {
+            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            assert_eq!(
+                thrown(script.execute_value(10_000)),
+                (name.to_owned(), message.to_owned()),
+                "{source}"
+            );
+        }
+        for (source, name, message) in [
+            (
+                "let b=true; b.toFixed(2);",
+                "TypeError",
+                "b.toFixed is not a function. (In 'b.toFixed(2)', 'b.toFixed' is undefined)",
+            ),
+            (
+                "let s='x'; s.toPrecision(2);",
+                "TypeError",
+                "s.toPrecision is not a function. (In 's.toPrecision(2)', 's.toPrecision' is undefined)",
+            ),
+        ] {
+            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            assert_eq!(
+                thrown(script.execute_value(10_000)),
+                (name.to_owned(), message.to_owned()),
+                "{source}"
+            );
+        }
         for (source, expected) in [
-            ("let n=1; n.toString(1);", NumberFormatError::Range),
-            ("let n=1; n.toString(37);", NumberFormatError::Range),
-            ("let n=1; n.toFixed(-1);", NumberFormatError::Range),
-            ("let n=1; n.toFixed(101);", NumberFormatError::Range),
-            ("let n=1; n.toExponential(101);", NumberFormatError::Range),
-            ("let n=1; n.toPrecision(0);", NumberFormatError::Range),
-            ("let n=1; n.toPrecision(101);", NumberFormatError::Range),
             ("let n=1.5; n.toString(2);", NumberFormatError::Unsupported),
             (
                 "let n=1e100; n.toString(2);",
@@ -1009,20 +1181,9 @@ mod number_tests {
             ),
         ] {
             let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-            let result = script.execute_value(10_000);
             assert_eq!(
-                result,
+                script.execute_value(10_000),
                 Err(interpreter::Error::NumberFormat(expected)),
-                "{source}"
-            );
-        }
-        for source in ["let s='x'; s.toFixed(2);", "let b=true; b.toFixed(2);"] {
-            let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-            assert!(
-                matches!(
-                    script.execute_value(10_000),
-                    Err(interpreter::Error::Unsupported { .. })
-                ),
                 "{source}"
             );
         }

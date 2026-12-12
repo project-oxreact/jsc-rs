@@ -299,44 +299,52 @@ fn string_builtins_reject_range_and_flat_allocation_limits() {
     for (source, expected) in [
         (
             "'x'.repeat(-1)",
-            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+            "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
         ),
         (
             "'x'.repeat(-Infinity)",
-            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+            "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
         ),
         (
             "'x'.repeat(Infinity)",
-            "RangeError: String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
+            "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity",
         ),
         (
             "String.fromCodePoint(-1)",
-            "RangeError: Arguments contain a value that is out of range of code points",
+            "Arguments contain a value that is out of range of code points",
         ),
         (
             "String.fromCodePoint(0.5)",
-            "RangeError: Arguments contain a value that is out of range of code points",
+            "Arguments contain a value that is out of range of code points",
         ),
         (
             "String.fromCodePoint(0x110000)",
-            "RangeError: Arguments contain a value that is out of range of code points",
+            "Arguments contain a value that is out of range of code points",
         ),
         (
             "String.fromCodePoint(NaN)",
-            "RangeError: Arguments contain a value that is out of range of code points",
+            "Arguments contain a value that is out of range of code points",
         ),
         (
             "String.fromCodePoint(Infinity)",
-            "RangeError: Arguments contain a value that is out of range of code points",
+            "Arguments contain a value that is out of range of code points",
         ),
     ] {
-        match script(source).execute_value(1_000) {
-            Err(Error::Thrown {
-                value: RuntimeValue::String(units),
-                ..
-            }) => assert_eq!(String::from_utf16_lossy(&units), expected, "{source}"),
-            other => panic!("{source}: {other:?}"),
-        }
+        let Err(Error::Thrown {
+            value: RuntimeValue::Object(error),
+            ..
+        }) = script(source).execute_value(1_000)
+        else {
+            panic!("{source}: expected a thrown object");
+        };
+        let field = |name: &str| {
+            error
+                .get(&name.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(field("name"), "RangeError", "{source}");
+        assert_eq!(field("message"), expected, "{source}");
     }
 
     for source in [
