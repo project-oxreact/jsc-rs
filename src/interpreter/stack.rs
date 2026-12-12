@@ -19,12 +19,21 @@ pub(crate) enum Callee<B> {
     Function(usize),
 }
 
+/// Ranges are half-open bytecode offsets in a single block. An inner
+/// handler precedes its enclosing handler in the table.
+pub(crate) struct Handler {
+    pub range: std::ops::Range<usize>,
+    pub target: usize,
+    pub binding: i32,
+}
+
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
     pub code: Bytecode,
     pub constants: Vec<Word>,
     pub locals: usize,
     pub parameters: usize,
+    pub handlers: Vec<Handler>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
 }
 
@@ -32,6 +41,7 @@ struct Activation<'a, B> {
     block: &'a Block<B>,
     registers: Vec<Word>,
     pc: usize,
+    call_site: usize,
     // When suspended, this is the destination in this frame for op_ret.
     dst: i32,
 }
@@ -54,6 +64,7 @@ impl<'a, B> Activation<'a, B> {
             block,
             registers,
             pc: 0,
+            call_site: 0,
             dst: 0,
         })
     }
@@ -84,7 +95,33 @@ pub(crate) fn execute_script<B: Copy>(
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
         let pc = active.pc;
-        match active.frame().resume(&block.code.bytes, pc, &mut budget)? {
+        let result = active.frame().resume(&block.code.bytes, pc, &mut budget);
+        if let Err(Error::Thrown { offset, value }) = result {
+            let mut site = offset;
+            loop {
+                let Some(frame) = stack.last_mut() else {
+                    return Err(Error::Thrown { offset, value });
+                };
+                if let Some(handler) = frame
+                    .block
+                    .handlers
+                    .iter()
+                    .find(|h| h.range.contains(&site))
+                {
+                    frame.pc = handler.target;
+                    frame.frame().write(handler.binding, value)?;
+                    break;
+                }
+                available += frame.registers.len();
+                stack.pop();
+                if let Some(caller) = stack.last() {
+                    // The saved return address may be outside the try body.
+                    site = caller.call_site;
+                }
+            }
+            continue;
+        }
+        match result? {
             Exit::Return(value) => {
                 available += active.registers.len();
                 stack.pop();
@@ -116,6 +153,7 @@ pub(crate) fn execute_script<B: Copy>(
                     Callee::Host(builtin) => active.frame().write(dst, host(builtin, &args))?,
                     Callee::Function(index) => {
                         active.dst = dst;
+                        active.call_site = offset;
                         if stack.len() > MAX_CALLS {
                             return Err(Error::StackOverflow);
                         }

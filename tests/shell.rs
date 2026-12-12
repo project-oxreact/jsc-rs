@@ -56,6 +56,7 @@ fn compare_shells() {
         }
     }
     script.push_str("for(let i=0;i<100;i++){if(i%3===0)continue;if(i>80)break;print(i*2)}");
+    script.push_str("function raise(n){if(n) return raise(n-1); throw -0;} try {raise(15)}catch(e){print(1/e)} try {try{throw true}catch(x){var x=7;throw x}}catch(y){print(y)} print(x);");
     let reference = || {
         Command::new(std::env::var_os("NATIVE_JSC").unwrap())
             .args(["-e", &script])
@@ -109,4 +110,17 @@ fn shell_optimization_controls_respect_shadowing() {
     let out = run("function noInline(x){return x+3} print(noInline(4))");
     assert_eq!(out.stdout, b"7\n");
     assert!(!run("noInline(missing)").status.success());
+}
+
+#[test]
+fn exceptions_unwind_only_protected_calls() {
+    let out = run(
+        "function f(n){ if(n) return f(n-1); throw 42; } let e=3; try {try{ f(20) } catch(e) { throw e+1; }} catch(e){ print(e) } print(e);try {print(5)}catch{print(-1)} try {throw null} catch {print(6)}",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"43\n3\n5\n6\n");
+    let out = run("function g(){try {return 1} catch {return 2}} print(g()); throw -3;print(9)");
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"1\n");
+    assert_eq!(out.stderr, b"Exception: -3\n");
 }

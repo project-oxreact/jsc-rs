@@ -29,7 +29,7 @@
 //! the current frame and resume it after the result reaches its destination.
 
 mod stack;
-pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, execute_script};
+pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
 
 use crate::bytecode::{self, DecodeError, FIRST_CONSTANT_REGISTER, Value};
 use crate::numeric::{to_int32, to_uint32};
@@ -43,6 +43,7 @@ pub enum Error {
     Unsupported { offset: usize, opcode: &'static str },
     BudgetExceeded(usize),
     StackOverflow,
+    Thrown { offset: usize, value: Word },
     MissingReturn,
 }
 
@@ -207,6 +208,12 @@ impl Frame<'_> {
             let read = |i| self.read(reg(i)?);
             pc = inst.next_offset();
             match op {
+                "throw" => {
+                    return Err(Error::Thrown {
+                        offset: inst.offset(),
+                        value: read(0)?,
+                    });
+                }
                 "ret" => return read(0).map(Exit::Return),
                 "call" => {
                     let dst = reg(0)?;

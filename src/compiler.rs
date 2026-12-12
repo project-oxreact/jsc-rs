@@ -144,6 +144,7 @@ struct Compiler<'a> {
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     scopes: Vec<Scope>,
     loops: Vec<(Label, Label)>,
+    handlers: Vec<interpreter::Handler>,
     completion: i32,
 }
 
@@ -209,6 +210,7 @@ impl<'a> Compiler<'a> {
             calls: HashMap::new(),
             scopes: vec![Scope::new()],
             loops: vec![],
+            handlers: vec![],
             completion: -1,
         }
     }
@@ -220,6 +222,7 @@ impl<'a> Compiler<'a> {
             locals: self.locals as usize,
             parameters,
             calls: self.calls,
+            handlers: self.handlers,
         })
     }
 
@@ -263,6 +266,18 @@ impl<'a> Compiler<'a> {
         while let Some(id) = pending.pop() {
             let decl = match &p.stmt(id).kind {
                 StmtKind::Declaration(decl) => decl,
+                StmtKind::Try {
+                    body,
+                    handler,
+                    finalizer,
+                } => {
+                    pending.push(*body);
+                    if let Some((_, block)) = handler {
+                        pending.push(*block);
+                    }
+                    pending.extend(finalizer);
+                    continue;
+                }
                 StmtKind::Block(items) => {
                     pending.extend(items);
                     continue;
@@ -690,8 +705,12 @@ impl<'a> Compiler<'a> {
                 // op_enter already initialized hoisted vars. A bare var
                 // declaration must not erase a parameter or an earlier write.
                 if let Some(init) = b.init {
-                    let Binding::Local { reg, .. } = self.scopes[0][&b.name] else {
-                        unreachable!()
+                    // A var initializer inside a catch can assign its shadowing parameter.
+                    let Some(Binding::Local { reg, mutable: true }) = self.binding(&b.name) else {
+                        return Err(Error::Binding {
+                            offset,
+                            name: b.name.clone(),
+                        });
                     };
                     let value = self.expr(p, init, depth)?;
                     self.mov(reg, value)?;
@@ -733,10 +752,54 @@ impl<'a> Compiler<'a> {
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
-            StmtKind::Throw(_) | StmtKind::Try { .. } => {
+            StmtKind::Throw(value) => {
+                let reg = self.expr(p, *value, next)?;
+                self.emit("op_throw", &[Register(reg)])?;
+            }
+            StmtKind::Try {
+                body,
+                handler: Some((name, block)),
+                finalizer: None,
+            } => {
+                let reset = |compiler: &mut Self| -> Result<()> {
+                    if compiler.globals.is_none() {
+                        let undefined = compiler.constant(Word::UNDEFINED)?;
+                        compiler.mov(compiler.completion, undefined)?;
+                    }
+                    Ok(())
+                };
+                reset(self)?;
+                let start = self.out.position();
+                self.statement(p, *body, next)?;
+                let range = start..self.out.position();
+                let done = self.out.new_label();
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                let binding = self.local()?;
+                self.handlers.push(interpreter::Handler {
+                    range,
+                    target: self.out.position(),
+                    binding,
+                });
+                reset(self)?;
+                let mut scope = Scope::new();
+                if let Some(name) = name {
+                    scope.insert(
+                        name.clone(),
+                        Binding::Local {
+                            reg: binding,
+                            mutable: true,
+                        },
+                    );
+                }
+                self.scopes.push(scope);
+                self.statement(p, *block, next)?;
+                self.scopes.pop();
+                self.out.bind(done)?;
+            }
+            StmtKind::Try { .. } => {
                 return Err(Error::Unsupported {
                     offset,
-                    feature: "statement",
+                    feature: "finally",
                 });
             }
             StmtKind::Expression(e) => {

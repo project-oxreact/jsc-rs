@@ -91,7 +91,12 @@ fn run() -> Result<(), String> {
                 status = writeln!(out, "{line}");
             }
         })
-        .map_err(|e| format!("Execution error: {e:?}"))?;
+        .map_err(|e| match e {
+            jsc_rs::interpreter::Error::Thrown { value, .. } => {
+                format!("Exception: {}", render(value))
+            }
+            _ => format!("Execution error: {e:?}"),
+        })?;
     if result && status.is_ok() {
         status = writeln!(out, "{}", render(value))
     }
