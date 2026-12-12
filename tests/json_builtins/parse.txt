@@ -1,0 +1,19 @@
+null boolean:true boolean:false number:0 -0 number:1500 "s" number:7
+[] {} [[]] [{}] {a:{}} [number:1,[number:2,[number:3,[number:4]]]]
+{0:"y",1:"x",b:number:3,a:number:2}
+{a:{b:[number:1]}}
+{__proto__:number:1,x:{__proto__:{y:number:2}}} {:number:1,constructor:number:2,toString:number:3}
+[number:1000,number:0.001,number:100,number:0.5,number:123456789012,number:9007199254740992,number:Infinity,number:-Infinity,number:0,number:1]
+""\/
+	Aé€😀"
+55296,0,56320,120 8232,255
+{a:[number:1,number:2,{b:[number:3,{c:null}]}],d:"e"}
+[number:1,{a:[]}]
+SyntaxError: JSON Parse error: Unexpected identifier "undefined" SyntaxError: JSON Parse error: Unexpected identifier "undefined" null number:5 boolean:true number:0 number:1e+21 SyntaxError: JSON Parse error: Unexpected identifier "NaN"
+SyntaxError: JSON Parse error: Unexpected identifier "object" number:1 SyntaxError: JSON Parse error: Unable to parse JSON string SyntaxError: JSON Parse error: Unable to parse JSON string SyntaxError: JSON Parse error: Unexpected EOF "a"
+{a:[number:1,number:2,number:3],b:{d:number:4}} 2 true false true false
+false false
+{a:{b:number:2}}
+1 1 null
+3 1 9
+number string object object object boolean

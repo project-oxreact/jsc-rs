@@ -67,6 +67,13 @@
 //! insertion order. A duplicate key keeps its original position and the last
 //! value wins, matching `JSON.parse`.
 //!
+//! Two further layers serve the interpreter's `JSON` object. `events` parses
+//! without recursion and without a tree, reporting each value to a sink and
+//! failing with JavaScriptCore's own `SyntaxError` text, so nesting is limited
+//! only by memory. `writer` serializes with indentation to UTF-16 under an
+//! output limit, driven by the caller's traversal; [`stringify_with_gap`] is
+//! its use on a [`Value`] tree.
+//!
 //! Parsing is recursive, so it enforces [`MAX_NESTING_DEPTH`] instead of
 //! relying on the native stack. The recursion limit is the main deliberate
 //! difference from JavaScriptCore, whose parser falls back to an iterative
@@ -74,6 +81,11 @@
 //! instead of only through JavaScriptCore's error strings.
 
 use core::fmt;
+
+pub(crate) mod events;
+mod writer;
+pub(crate) use writer::Writer;
+pub use writer::{MAX_GAP, stringify_with_gap};
 
 /// The maximum number of nested arrays and objects accepted by [`parse`].
 ///

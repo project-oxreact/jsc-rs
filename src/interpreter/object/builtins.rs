@@ -79,7 +79,7 @@ pub(crate) struct Site<'a> {
 
 /// What a builtin runs against. Created per host call by the interpreter.
 pub(crate) struct Runtime<'a> {
-    realm: &'a Rc<Realm>,
+    pub(super) realm: &'a Rc<Realm>,
 }
 
 impl<'a> Runtime<'a> {
@@ -393,7 +393,7 @@ impl Runtime<'_> {
         }
     }
 
-    fn throw(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
+    pub(super) fn throw(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
         match self.realm.exception(name, R::text(message)) {
             Ok(value) => Error::Thrown {
                 offset: site.offset,
@@ -420,7 +420,7 @@ impl Runtime<'_> {
 
     /// Translates a failure of the object space into the exception or error
     /// the interpreter reports.
-    fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
+    pub(super) fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
         match error {
             ObjError::TypeError(message) => self.throw("TypeError", message, site),
             ObjError::Array(error) if error.js_name() == "RangeError" => {

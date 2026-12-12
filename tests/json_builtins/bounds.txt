@@ -1,0 +1,9 @@
+202 10002 40002 RangeError: Maximum call stack size exceeded.
+602 120002 RangeError: Maximum call stack size exceeded.
+ok ok ok ok
+38000 RangeError: Maximum call stack size exceeded.
+2 5117 1310717
+5003 500003 RangeError: Out of memory
+3010 210010
+[1,[2]]
+RangeError: Out of memory

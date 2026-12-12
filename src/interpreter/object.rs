@@ -24,7 +24,9 @@ use std::{
 };
 
 mod builtins;
+mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
+pub(crate) use json::JsonMethod;
 
 #[derive(Default)]
 pub(super) struct Realm {

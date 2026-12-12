@@ -15,12 +15,12 @@
 use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
     date::{self, Date},
-    object_builtins,
+    json_builtins, object_builtins,
     parser::Property,
     uri::{self, UriBuiltin},
 };
 use crate::{
-    interpreter::{Error, ObjectMethod, Runtime, Site},
+    interpreter::{Error, JsonMethod, ObjectMethod, Runtime, Site},
     number, number_format, numeric, string_replace, strings,
 };
 use std::sync::Arc;
@@ -59,6 +59,7 @@ pub(super) enum Host {
     ArrayFrom,
     NewObject,
     NumberMethod(NumberMethod),
+    Json(JsonMethod),
     StringMethod(StringMethod),
     IsArray,
     ArrayMethod(ArrayMethod),
@@ -228,6 +229,7 @@ impl Compiler<'_> {
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
+                "JSON" => return json_builtins::resolve(key).map(Host::Json),
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -510,7 +512,7 @@ impl Builtin {
         let args = if !array_search
             && !matches!(
                 self.host,
-                Host::Print | Host::ArrayMethod(ArrayMethod::Join)
+                Host::Print | Host::Json(_) | Host::ArrayMethod(ArrayMethod::Join)
             )
             && args.iter().any(RuntimeValue::is_rope)
         {
@@ -611,6 +613,10 @@ impl Builtin {
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
+            }
+            Host::Json(method) => {
+                let call = source.get(self.call.0..self.call.1).unwrap_or_default();
+                return json_builtins::call(method, args, runtime, self.offset, call);
             }
             Host::ParseInt => {
                 let input = text(first);

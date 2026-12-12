@@ -1,0 +1,11 @@
+TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures.
+{"x":1} | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures. | TypeError: JSON.stringify cannot serialize cyclic structures.
+{"a":{"s":1},"b":{"s":1},"c":[{"s":1},{"s":1}]}
+{"l":{"d":{"v":1}},"r":{"d":{"v":1}}}
+{"x":1}
+{"x":1,"self":null}
+TypeError: JSON.stringify cannot serialize cyclic structures. TypeError: JSON.stringify cannot serialize cyclic structures. TypeError: JSON.stringify cannot serialize cyclic structures.
+[[],[]]
+{"x":1,"self":null} {"fresh":1}
+TypeError: JSON.stringify cannot serialize cyclic structures.
+{"a":{"b":[1]}}

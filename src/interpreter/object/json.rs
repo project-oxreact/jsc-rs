@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! `JSON.parse` and `JSON.stringify` over the realm's object space.
+//!
+//! Parsing and serialization run on the [`json`](crate::json) module: the
+//! event parser reports each value to a builder that creates heap objects, and
+//! the writer renders the object graph the interpreter holds. Behaviour,
+//! messages and limits were checked against `Source/JavaScriptCore/runtime/
+//! JSONObject.cpp` in the pinned WebKit revision through the native shell. No
+//! WebKit text is copied here, so only the repository BSD-3-Clause license
+//! applies; the adapted parser and writer carry the upstream notices.
+//!
+//! # Gaps
+//!
+//! Functions are not values in this engine, so a `reviver` or a function
+//! `replacer` cannot be passed: the compiler rejects the function value before
+//! the call runs. A reviver or replacer that is not a function is ignored, as
+//! it is natively, and an array `replacer` selects the property names of
+//! objects. There is no `toJSON`, no accessor property (so serialization never
+//! runs script), no `BigInt`, `Symbol`, primitive wrapper or `Date`, and no
+//! `JSON.rawJSON`, `JSON.isRawJSON` or `JSON[Symbol.toStringTag]`.
+//!
+//! # Bounds
+//!
+//! Parsing has no depth limit of its own, only the memory its objects take, as
+//! natively. Serialization is iterative with a depth limit of
+//! [`MAX_DEPTH`] (a `RangeError` like the native stack overflow), an output
+//! limit of [`MAX_OUTPUT`] code units (`RangeError: Out of memory`, as natively
+//! for an over-long result) and a step limit of [`MAX_STEPS`] that bounds the
+//! work of shared structures and property lists.
+
+use super::{ObjectRef, Realm, Site};
+use crate::handles::Value;
+use crate::interpreter::{Error, RuntimeValue as R, Word};
+use crate::json::Writer;
+use crate::json::events::{Failure, Leaf, Sink, parse_with};
+use crate::objects::ObjError;
+use crate::property::PropertyKey;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// The deepest nesting `JSON.stringify` serializes. Natively the limit is the
+/// native stack, which holds between about 40 000 and 50 000 levels.
+pub(crate) const MAX_DEPTH: usize = 40_000;
+
+/// The longest result `JSON.stringify` builds, in UTF-16 code units.
+pub(crate) const MAX_OUTPUT: usize = 1 << 26;
+
+/// The longest text `JSON.parse` takes, in UTF-16 code units.
+pub(crate) const MAX_INPUT: usize = 1 << 25;
+
+/// The most values, members and listed property names one call visits.
+pub(crate) const MAX_STEPS: usize = 1 << 27;
+
+/// A function of the `JSON` object that a script can call directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JsonMethod {
+    Parse,
+    Stringify,
+}
+
+impl JsonMethod {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "parse" => Some(Self::Parse),
+            "stringify" => Some(Self::Stringify),
+            _ => None,
+        }
+    }
+}
+
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+fn index_key(index: u32) -> PropertyKey {
+    PropertyKey::from(index.to_string())
+}
+
+impl super::Runtime<'_> {
+    /// Runs `method` on `args`. Exceptions are [`Error::Thrown`] at the call.
+    pub(crate) fn json_method(
+        &self,
+        method: JsonMethod,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        match method {
+            JsonMethod::Parse => self.json_parse(arg(0), site),
+            JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), arg(2), site),
+        }
+    }
+
+    /// `ToString` of the text argument.
+    fn json_text(&self, value: &R) -> Result<Arc<[u16]>, Error> {
+        let text = match value {
+            // An array stringifies by joining its elements.
+            R::Object(object) if object.is_array()? => value.array_join(&[])?,
+            other => other.to_js_string(),
+        };
+        match text {
+            R::String(units) if units.len() <= MAX_INPUT => Ok(units),
+            other => Ok(other.try_string_units(MAX_INPUT)?.into_owned().into()),
+        }
+    }
+
+    fn json_parse(&self, text: &R, site: Site<'_>) -> Result<R, Error> {
+        let text = self.json_text(text)?;
+        let mut builder = Builder {
+            realm: self.realm,
+            open: Vec::new(),
+            result: None,
+        };
+        match parse_with(&text, &mut builder) {
+            Ok(()) => Ok(builder.result.take().unwrap_or(UNDEFINED)),
+            Err(Failure::Syntax(message)) => Err(self.throw("SyntaxError", &message, site)),
+            Err(Failure::Sink(error)) => Err(error),
+        }
+    }
+}
+
+/// Creates heap objects from parse events. Every open container is rooted by
+/// its [`ObjectRef`], and a finished one is reachable from its parent before
+/// its own root is dropped.
+struct Builder<'a> {
+    realm: &'a Rc<Realm>,
+    open: Vec<Open>,
+    result: Option<R>,
+}
+
+/// A container being built: the next index of an array, or the name of the
+/// member whose value is next.
+struct Open {
+    object: ObjectRef,
+    length: u32,
+    key: Option<Vec<u16>>,
+}
+
+impl Builder<'_> {
+    fn put(&mut self, value: R) -> Result<(), Error> {
+        let Some(parent) = self.open.last_mut() else {
+            self.result = Some(value);
+            return Ok(());
+        };
+        let key = match parent.key.take() {
+            Some(name) => PropertyKey::string(name),
+            None => {
+                let index = parent.length;
+                parent.length += 1;
+                index_key(index)
+            }
+        };
+        let id = parent.object.0.id;
+        let cell = self.realm.store(value)?;
+        // CreateDataProperty: an own data property, replacing a duplicate key
+        // in place and never running a setter.
+        match self.realm.space.create_data_property(id, &key, cell) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(ObjError::TypeError(_)) => Err(Error::Property),
+            Err(_) => Err(Error::Heap),
+        }
+    }
+
+    fn begin(&mut self, array: bool) -> Result<(), Error> {
+        let created = self.realm.create(array.then_some(0))?;
+        let R::Object(object) = created else {
+            return Err(Error::Heap);
+        };
+        self.open.push(Open {
+            object,
+            length: 0,
+            key: None,
+        });
+        Ok(())
+    }
+
+    fn end(&mut self) -> Result<(), Error> {
+        let finished = self.open.pop().ok_or(Error::Heap)?;
+        self.put(R::Object(finished.object))
+    }
+}
+
+impl Sink for Builder<'_> {
+    type Error = Error;
+
+    fn leaf(&mut self, leaf: Leaf<'_>) -> Result<(), Error> {
+        let value = match leaf {
+            Leaf::Null => Word::NULL.into(),
+            Leaf::Bool(value) => Word::from_bool(value).into(),
+            Leaf::Number(value) => Word::from_number_purified(value).into(),
+            Leaf::String(units) => R::String(Arc::from(units)),
+        };
+        self.put(value)
+    }
+
+    fn begin_array(&mut self) -> Result<(), Error> {
+        self.begin(true)
+    }
+
+    fn end_array(&mut self) -> Result<(), Error> {
+        self.end()
+    }
+
+    fn begin_object(&mut self) -> Result<(), Error> {
+        self.begin(false)
+    }
+
+    fn key(&mut self, key: &[u16]) -> Result<(), Error> {
+        self.open.last_mut().ok_or(Error::Heap)?.key = Some(key.to_vec());
+        Ok(())
+    }
+
+    fn end_object(&mut self) -> Result<(), Error> {
+        self.end()
+    }
+}
+
+/// A value the serializer is about to write.
+enum Node {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Arc<[u16]>),
+    Object { id: Value, array: bool },
+}
+
+/// A container being written.
+enum Frame {
+    Array {
+        id: Value,
+        length: u32,
+        next: u32,
+    },
+    Object {
+        id: Value,
+        members: Members,
+        next: usize,
+        wrote: bool,
+    },
+}
+
+/// The members an object writes: its own enumerable string keys, or the names
+/// an array `replacer` listed.
+enum Members {
+    Own(Vec<(PropertyKey, Value)>),
+    Listed(Rc<[Vec<u16>]>),
+}
+
+impl Members {
+    fn len(&self) -> usize {
+        match self {
+            Self::Own(entries) => entries.len(),
+            Self::Listed(names) => names.len(),
+        }
+    }
+}
+
+impl super::Runtime<'_> {
+    fn json_node(&self, cell: Value) -> Result<Node, Error> {
+        let realm = self.realm;
+        Ok(match cell {
+            Value::Scalar(word) => match (word.as_number(), word.as_bool()) {
+                (Some(number), _) => Node::Number(number),
+                (_, Some(value)) => Node::Bool(value),
+                _ if word.is_null() => Node::Null,
+                _ => Node::Undefined,
+            },
+            cell => match realm.strings.borrow().get(&cell) {
+                Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
+                Some(super::StoredString::Rope(rope)) => Node::String(
+                    rope.flatten(MAX_OUTPUT)
+                        .map_err(|_| Error::StringLimit)?
+                        .into(),
+                ),
+                None => Node::Object {
+                    id: cell,
+                    array: realm
+                        .space
+                        .array_length(cell)
+                        .map_err(|_| Error::Heap)?
+                        .is_some(),
+                },
+            },
+        })
+    }
+
+    fn json_root(&self, value: &R) -> Result<Node, Error> {
+        Ok(match value {
+            R::Object(object) => self.json_node(object.0.id)?,
+            R::String(text) => Node::String(text.clone()),
+            R::Rope(_) => {
+                let units = value.try_string_units(MAX_OUTPUT)?;
+                Node::String(units.into_owned().into())
+            }
+            R::Scalar(word) => self.json_node(Value::Scalar(*word))?,
+            R::RegExp { .. } => return Err(Error::Heap),
+        })
+    }
+
+    /// The indentation `space` asks for: a number of spaces, at most ten, or
+    /// the first ten code units of a string. Anything else means none.
+    fn json_gap(space: &R) -> Vec<u16> {
+        match space {
+            R::Scalar(word) => match word.as_number() {
+                Some(number) => {
+                    let count = number.trunc().clamp(0.0, writer_gap_limit() as f64) as usize;
+                    vec![0x20; count]
+                }
+                None => Vec::new(),
+            },
+            R::String(text) => text[..text.len().min(writer_gap_limit())].to_vec(),
+            R::Rope(_) => value_prefix(space),
+            R::Object(_) | R::RegExp { .. } => Vec::new(),
+        }
+    }
+
+    /// The property names an array `replacer` lists: its strings and numbers,
+    /// once each and in order. Other elements, and a replacer that is not an
+    /// array, select nothing and leave serialization unfiltered.
+    fn json_property_list(
+        &self,
+        replacer: &R,
+        site: Site<'_>,
+    ) -> Result<Option<Rc<[Vec<u16>]>>, Error> {
+        let R::Object(object) = replacer else {
+            return Ok(None);
+        };
+        let space = &self.realm.space;
+        let id = object.0.id;
+        let Some(length) = space.array_length(id).map_err(|_| Error::Heap)? else {
+            return Ok(None);
+        };
+        let mut seen = HashSet::new();
+        let mut names = Vec::new();
+        for index in 0..length {
+            if index as usize >= MAX_STEPS || names.len() >= MAX_STEPS {
+                return Err(self.throw(
+                    "RangeError",
+                    "JSON.stringify property list is too long",
+                    site,
+                ));
+            }
+            let cell = space
+                .get(id, &index_key(index), id)
+                .map_err(|_| Error::Heap)?;
+            let name: Vec<u16> = match self.json_node(cell)? {
+                Node::String(text) => text.to_vec(),
+                Node::Number(number) => crate::number_format::to_string(number)
+                    .encode_utf16()
+                    .collect(),
+                _ => continue,
+            };
+            if seen.insert(name.clone()) {
+                names.push(name);
+            }
+        }
+        Ok(Some(names.into()))
+    }
+
+    fn json_stringify(
+        &self,
+        value: &R,
+        replacer: &R,
+        space: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let list = self.json_property_list(replacer, site)?;
+        let mut writer = Writer::new(&Self::json_gap(space), MAX_OUTPUT);
+        let out_of_memory = || self.throw("RangeError", "Out of memory", site);
+        let work_limit =
+            || self.throw("RangeError", "JSON.stringify exceeded the work limit", site);
+        let realm = self.realm;
+
+        let mut frames: Vec<Frame> = Vec::new();
+        // The containers being written, to refuse a cycle.
+        let mut active: HashSet<Value> = HashSet::new();
+        let mut steps = 0_usize;
+        let mut pending = Some(self.json_root(value)?);
+        // The value that the loop below starts or resumes at.
+        loop {
+            if let Some(node) = pending.take() {
+                steps += 1;
+                if steps > MAX_STEPS {
+                    return Err(work_limit());
+                }
+                match node {
+                    Node::Undefined => {
+                        // A lone undefined is the result; inside an array it is
+                        // `null`, and an object never asks for it.
+                        if frames.is_empty() {
+                            return Ok(UNDEFINED);
+                        }
+                        writer.null();
+                    }
+                    Node::Null => writer.null(),
+                    Node::Bool(value) => writer.boolean(value),
+                    Node::Number(number) => writer.number(number),
+                    Node::String(text) => writer.string(&text),
+                    Node::Object { id, array } => {
+                        if frames.len() >= MAX_DEPTH {
+                            return Err(Error::StackOverflow);
+                        }
+                        if !active.insert(id) {
+                            return Err(self.throw(
+                                "TypeError",
+                                "JSON.stringify cannot serialize cyclic structures.",
+                                site,
+                            ));
+                        }
+                        if array {
+                            let length = realm
+                                .space
+                                .array_length(id)
+                                .map_err(|_| Error::Heap)?
+                                .ok_or(Error::Heap)?;
+                            // Every element writes a code unit and a comma.
+                            if length as usize > writer.remaining() / 2 {
+                                return Err(out_of_memory());
+                            }
+                            writer.begin_array();
+                            frames.push(Frame::Array {
+                                id,
+                                length,
+                                next: 0,
+                            });
+                        } else {
+                            let members = match &list {
+                                Some(names) => Members::Listed(names.clone()),
+                                None => Members::Own(
+                                    realm
+                                        .space
+                                        .enumerable_own_entries(id)
+                                        .map_err(|error| self.fail(error, site))?,
+                                ),
+                            };
+                            steps += members.len();
+                            if steps > MAX_STEPS {
+                                return Err(work_limit());
+                            }
+                            writer.begin_object();
+                            frames.push(Frame::Object {
+                                id,
+                                members,
+                                next: 0,
+                                wrote: false,
+                            });
+                        }
+                    }
+                }
+                if writer.exceeded() {
+                    return Err(out_of_memory());
+                }
+                continue;
+            }
+            let Some(frame) = frames.last_mut() else {
+                break;
+            };
+            match frame {
+                Frame::Array { id, length, next } => {
+                    if *next == *length {
+                        let empty = *length == 0;
+                        active.remove(id);
+                        writer.end_array(empty);
+                        frames.pop();
+                    } else {
+                        let index = *next;
+                        *next += 1;
+                        writer.member(index == 0);
+                        let cell = realm
+                            .space
+                            .get(*id, &index_key(index), *id)
+                            .map_err(|error| self.fail(error, site))?;
+                        pending = Some(self.json_node(cell)?);
+                    }
+                }
+                Frame::Object {
+                    id,
+                    members,
+                    next,
+                    wrote,
+                } => {
+                    if *next == members.len() {
+                        let empty = !*wrote;
+                        active.remove(id);
+                        writer.end_object(empty);
+                        frames.pop();
+                    } else {
+                        let at = *next;
+                        *next += 1;
+                        let (name, cell) = match members {
+                            Members::Own(entries) => {
+                                let (key, cell) = &entries[at];
+                                (key.as_string().map(<[u16]>::to_vec), *cell)
+                            }
+                            Members::Listed(names) => {
+                                let name = names[at].clone();
+                                let cell = realm
+                                    .space
+                                    .get(*id, &PropertyKey::string(name.clone()), *id)
+                                    .map_err(|error| self.fail(error, site))?;
+                                (Some(name), cell)
+                            }
+                        };
+                        let node = self.json_node(cell)?;
+                        // A member whose value is undefined is left out.
+                        if let (Some(name), false) = (name, matches!(node, Node::Undefined)) {
+                            writer.member(!*wrote);
+                            *wrote = true;
+                            writer.key(&name);
+                            pending = Some(node);
+                        }
+                    }
+                }
+            }
+            if writer.exceeded() {
+                return Err(out_of_memory());
+            }
+        }
+        let units = writer.finish();
+        Ok(R::String(units.into()))
+    }
+}
+
+/// The longest gap, shared with the writer.
+const fn writer_gap_limit() -> usize {
+    crate::json::MAX_GAP
+}
+
+/// The first ten code units of a rope `space`.
+fn value_prefix(space: &R) -> Vec<u16> {
+    (0..writer_gap_limit())
+        .map_while(|index| space.code_unit_at(index))
+        .collect()
+}

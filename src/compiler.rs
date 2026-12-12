@@ -25,6 +25,7 @@ mod builtins;
 mod date;
 mod direct;
 mod enumeration;
+mod json_builtins;
 mod object_builtins;
 mod properties;
 mod regex_literal;

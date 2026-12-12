@@ -1,0 +1,14 @@
+{"a":[1,{"c":null,"d":"x\"y\n","e":[null,null,null,0,1e+21,0.1,true,false]}],"f":{},"g":[]}
+undefined undefined null null null 0 1e+21 0.1 123456789012 true false
+"a" "" "a\"b\\c\n\t\u0000\u001f  " "\ud800" "\udc00\ud800" "😀"
+[] {} [[]] [{}] {"a":{}} [null] [null] [1,null,3] {} {}
+[null,null,null,1] 4
+{"1":"y","3":"x","b":1,"a":2,"z":{"1":2,"2":1}}
+{"own":1} [{"own":1}]
+{"e":[null,1]}
+{"k":[1]} true
+{"a":[1]} [1,2]
+217 true
+19241 74.75 true
+160002 y 160004 true 120000
+string undefined 2
