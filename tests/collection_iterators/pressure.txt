@@ -1,0 +1,10 @@
+a1 b2 1 true
+6
+1500 1124250 1500
+true true
+2
+3 1
+done
+1999000
+true
+true object

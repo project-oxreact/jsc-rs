@@ -27,8 +27,8 @@ use crate::objects::CollectionKind;
 use crate::{
     buffers::ElementType,
     interpreter::{
-        CollectionMethod, Error, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrototypeKind,
-        ReflectMethod, Runtime, Site, reflect_call,
+        CollectionMethod, Error, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
+        PrototypeKind, Receiver, ReflectMethod, Runtime, Site, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -93,6 +93,8 @@ pub(super) enum Host {
         element: ElementType,
         set: bool,
     },
+    /// `keys`, `values`, `entries` and `next` of maps, sets and their iterators.
+    CollectionIterator(IteratorMethod),
 }
 
 impl Host {
@@ -104,6 +106,7 @@ impl Host {
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
             | Self::CollectionMethod(_)
+            | Self::CollectionIterator(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
             Self::BufferResize | Self::DataViewAccess { .. } => true,
@@ -315,6 +318,9 @@ impl Compiler<'_> {
         }
         if let Some(access) = data_view_access(key) {
             return Some(access);
+        }
+        if let Some(method) = IteratorMethod::from_name(key) {
+            return Some(Host::CollectionIterator(method));
         }
         if key == "test" {
             return Some(Host::RegExpMethod(RegExpMethod::Test));
@@ -864,6 +870,17 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
                 return runtime.collection_method(method, args, site);
+            }
+            Host::CollectionIterator(method) => {
+                return match method.receiver(first) {
+                    Receiver::Valid => runtime.iterator_method(method, args),
+                    // Arrays have these methods and this engine has no array iterators.
+                    Receiver::Unsupported => Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    }),
+                    Receiver::Missing => Err(number_receiver_error(first, &runtime, site)),
+                };
             }
             Host::StringMethod(method) => {
                 if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =

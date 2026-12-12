@@ -32,8 +32,8 @@ mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
-    CollectionMethod, ERROR_NAMES, JsonMethod, ObjectMethod, ObjectPrototypeMethod, ReflectMethod,
-    Runtime, Site, reflect_call,
+    CollectionMethod, ERROR_NAMES, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
+    Receiver, ReflectMethod, Runtime, Site, reflect_call,
 };
 use std::rc::Rc;
 mod stack;
@@ -591,8 +591,8 @@ where
                 }
                 "iterator_open" => {
                     let source = read(3)?;
-                    realm.check_iterable(&source, inst.offset())?;
-                    self.write(reg(0)?, source)?;
+                    let state = realm.open_iteration(&source, inst.offset())?;
+                    self.write(reg(0)?, state)?;
                     self.write(reg(1)?, Word::from_u32(0).into())?;
                 }
                 "iterator_next" => {

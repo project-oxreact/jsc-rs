@@ -16,10 +16,12 @@ pub(super) struct Prototypes {
     boolean: Value,
     pub(super) map: Value,
     pub(super) set: Value,
+    pub(super) map_iterator: Value,
+    pub(super) set_iterator: Value,
 }
 
 impl Prototypes {
-    pub(super) fn roots(self) -> [Value; 8] {
+    pub(super) fn roots(self) -> [Value; 10] {
         [
             self.object,
             self.global,
@@ -29,6 +31,8 @@ impl Prototypes {
             self.boolean,
             self.map,
             self.set,
+            self.map_iterator,
+            self.set_iterator,
         ]
     }
 }
@@ -135,6 +139,8 @@ impl Realm {
                 &Descriptor::accessor(Some(size), None, Some(false), Some(true)),
             )?;
         }
+        let map_iterator = space.new_object(Some(object))?;
+        let set_iterator = space.new_object(Some(object))?;
         let roots = Prototypes {
             object,
             global,
@@ -144,6 +150,8 @@ impl Realm {
             boolean,
             map,
             set,
+            map_iterator,
+            set_iterator,
         };
         for id in roots.roots() {
             space.vm().protect(id)?;

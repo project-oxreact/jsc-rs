@@ -8,6 +8,7 @@ pub(super) use arguments::CallArguments;
 mod array;
 mod callback;
 pub(super) use callback::ClosureTrace;
+mod collection_iterators;
 mod collections;
 mod define_property;
 mod iteration;
@@ -36,6 +37,7 @@ use std::{
 mod builtins;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
+pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
@@ -589,6 +591,11 @@ impl ObjectRef {
         match self.0.realm.space.collection_kind(self.0.id) {
             Ok(Some(CollectionKind::Map)) => return f.write_str("[object Map]"),
             Ok(Some(CollectionKind::Set)) => return f.write_str("[object Set]"),
+            _ => {}
+        }
+        match self.0.realm.space.collection_iterator(self.0.id) {
+            Ok(Some((CollectionKind::Map, _))) => return f.write_str("[object Map Iterator]"),
+            Ok(Some((CollectionKind::Set, _))) => return f.write_str("[object Set Iterator]"),
             _ => {}
         }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {

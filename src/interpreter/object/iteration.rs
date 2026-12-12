@@ -109,6 +109,20 @@ impl Realm {
         )?))
     }
 
+    /// The state register of a loop over `source`: a collection iterator for
+    /// a `Map` or `Set` (or the iterator itself), otherwise the source.
+    pub(in crate::interpreter) fn open_iteration(
+        self: &Rc<Self>,
+        source: &R,
+        offset: usize,
+    ) -> Result<R, Error> {
+        if let Some(iterator) = self.open_collection_iteration(source)? {
+            return Ok(iterator);
+        }
+        self.check_iterable(source, offset)?;
+        Ok(source.clone())
+    }
+
     pub(in crate::interpreter) fn check_iterable(
         self: &Rc<Self>,
         source: &R,
@@ -193,6 +207,10 @@ impl R {
         offset: usize,
     ) -> Result<Option<(u32, R)>, Error> {
         match self {
+            // The cursor register is not used: the iterator holds its place.
+            R::Object(iterator) if iterator.is_collection_iterator() => {
+                Ok(iterator.iterator_step()?.map(|item| (index, item)))
+            }
             R::Object(array) => {
                 let length = if array.is_arguments() {
                     array.arguments_length(offset)?

@@ -81,6 +81,9 @@ impl Realm {
         match items {
             R::String(_) | R::Rope(_) => self.array_from_string(items),
             R::Object(object) => {
+                if let Some(items) = self.drain_collection(object)? {
+                    return self.array_from_items(items);
+                }
                 let length = if object.is_array()? {
                     object.array_length()?
                 } else {
@@ -120,6 +123,18 @@ impl Realm {
             offset += 1;
         }
         Ok(R::Object(result))
+    }
+
+    fn array_from_items(self: &Rc<Self>, items: Vec<R>) -> Result<R, Error> {
+        let length = u32::try_from(items.len()).map_err(|_| Error::StringLimit)?;
+        let result = self.create_dense_array(length)?;
+        let R::Object(object) = &result else {
+            unreachable!("array creation yields an object")
+        };
+        for (index, item) in items.into_iter().enumerate() {
+            object.array_put(index as u32, item)?;
+        }
+        Ok(result)
     }
 
     fn array_from_indices(self: &Rc<Self>, source: &ObjectRef, length: u32) -> Result<R, Error> {

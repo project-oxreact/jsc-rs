@@ -3,7 +3,7 @@
 //! keeps alive, and reclamation of dead cycles. The compiled-script behaviour
 //! is compared with the native shell in `tests/collections_vm.rs`.
 
-use super::tests::{alive, collect, object};
+use super::tests::{alive, collect, num, object};
 use super::*;
 use crate::handles::{Scope, Strong};
 
@@ -300,4 +300,161 @@ fn a_collection_is_full_at_the_limit() {
         Ok(true)
     );
     assert_eq!(space.collection_size(set), Ok(MAX_COLLECTION_ENTRIES));
+}
+
+fn iterator(space: &ObjectSpace, target: Value, mode: IterationKind) -> Value {
+    space.new_collection_iterator(None, target, mode).unwrap()
+}
+
+fn step(space: &ObjectSpace, iterator: Value) -> Option<(Value, Value)> {
+    match space.collection_iterator_next(iterator).unwrap() {
+        IterationStep::Done => None,
+        IterationStep::Item { key, value, .. } => Some((key, value)),
+    }
+}
+
+#[test]
+fn an_iterator_is_live_across_adds_deletes_and_clears() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let map = new(&space, &scope, CollectionKind::Map);
+    for n in 1..=4 {
+        put(&space, map, number(f64::from(n)), num(n), num(n * 10));
+    }
+    let it = scope
+        .root(iterator(&space, map, IterationKind::Entries))
+        .unwrap()
+        .value();
+    assert_eq!(step(&space, it), Some((num(1), num(10))));
+    // An unvisited entry that is deleted is skipped; one added later is seen.
+    assert_eq!(space.collection_delete(map, &number(2.0)), Ok(true));
+    put(&space, map, number(5.0), num(5), num(50));
+    assert_eq!(step(&space, it), Some((num(3), num(30))));
+    // A visited entry that is deleted and added again is visited again, last.
+    assert_eq!(space.collection_delete(map, &number(1.0)), Ok(true));
+    put(&space, map, number(1.0), num(1), num(11));
+    assert_eq!(step(&space, it), Some((num(4), num(40))));
+    // After a clear the entries added since are visited.
+    space.collection_clear(map).unwrap();
+    put(&space, map, number(9.0), num(9), num(90));
+    assert_eq!(step(&space, it), Some((num(9), num(90))));
+    assert_eq!(step(&space, it), None);
+    // Exhaustion is permanent.
+    put(&space, map, number(10.0), num(10), num(100));
+    assert_eq!(step(&space, it), None);
+    // A new iterator starts over.
+    let again = iterator(&space, map, IterationKind::Keys);
+    assert_eq!(step(&space, again), Some((num(9), num(90))));
+}
+
+#[test]
+fn iterators_report_what_they_walk() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let set = new(&space, &scope, CollectionKind::Set);
+    let plain = object(&space, &scope, None);
+    put(&space, set, text("a"), plain, plain);
+    let it = iterator(&space, set, IterationKind::Values);
+    assert_eq!(
+        space.collection_iterator(it),
+        Ok(Some((CollectionKind::Set, IterationKind::Values)))
+    );
+    // An iterator is not a collection, and a collection is not an iterator.
+    assert_eq!(space.collection_kind(it), Ok(None));
+    assert_eq!(space.collection_iterator(set), Ok(None));
+    assert_eq!(space.collection_iterator(plain), Ok(None));
+    assert_eq!(space.collection_iterator(Value::NULL), Ok(None));
+    assert_eq!(space.collection_size(it), Err(ObjError::NotAnObject));
+    assert_eq!(
+        space.new_collection_iterator(None, plain, IterationKind::Keys),
+        Err(ObjError::NotAnObject)
+    );
+    assert_eq!(
+        space.new_collection_iterator(None, it, IterationKind::Keys),
+        Err(ObjError::NotAnObject)
+    );
+    assert_eq!(
+        space.collection_iterator_next(plain),
+        Err(ObjError::NotAnObject)
+    );
+    // A set yields the key in both positions.
+    assert_eq!(step(&space, it), Some((plain, plain)));
+}
+
+#[test]
+fn an_iterator_keeps_its_collection_alive_until_it_ends() {
+    let space = ObjectSpace::new();
+    let (map, key, value, held);
+    let strong;
+    {
+        let scope = space.vm().scope().unwrap();
+        map = new(&space, &scope, CollectionKind::Map);
+        [key, value] = std::array::from_fn(|_| object(&space, &scope, None));
+        put(&space, map, cell(key), key, value);
+        let it = iterator(&space, map, IterationKind::Entries);
+        held = it;
+        strong = Strong::new(space.vm(), Some(it)).unwrap();
+    }
+    // Only the iterator is rooted: it holds the map and the map its entries.
+    assert_eq!(collect(&space).freed_cells, 0);
+    for kept in [map, key, value, held] {
+        assert!(alive(&space, kept));
+    }
+    assert_eq!(step(&space, held), Some((key, value)));
+    assert_eq!(collect(&space).freed_cells, 0);
+    // Reaching the end lets go of the collection and its contents.
+    assert_eq!(step(&space, held), None);
+    assert_eq!(collect(&space).freed_cells, 3);
+    assert!(alive(&space, held));
+    for gone in [map, key, value] {
+        assert!(!alive(&space, gone));
+    }
+    assert_eq!(step(&space, held), None);
+    drop(strong);
+    assert_eq!(collect(&space).freed_cells, 1);
+}
+
+#[test]
+fn a_collection_and_its_own_iterator_are_reclaimed_together() {
+    let space = ObjectSpace::new();
+    let (map, set, it_map, it_set);
+    {
+        let scope = space.vm().scope().unwrap();
+        map = new(&space, &scope, CollectionKind::Map);
+        set = new(&space, &scope, CollectionKind::Set);
+        it_map = iterator(&space, map, IterationKind::Values);
+        it_set = iterator(&space, set, IterationKind::Keys);
+        // The map holds an iterator over itself, the set one over the map.
+        put(&space, map, text("self"), Value::UNDEFINED, it_map);
+        put(&space, set, cell(map), map, map);
+        put(&space, set, text("iter"), Value::UNDEFINED, it_set);
+        // An iterator over the set is held by the map.
+        let over_set = iterator(&space, set, IterationKind::Entries);
+        put(&space, map, text("set"), Value::UNDEFINED, over_set);
+    }
+    let report = collect(&space);
+    assert_eq!(report.freed_cells, 5);
+    for gone in [map, set, it_map, it_set] {
+        assert!(!alive(&space, gone));
+    }
+}
+
+#[test]
+fn an_exhausted_iterator_outlives_a_collection_that_is_gone() {
+    let space = ObjectSpace::new();
+    let it;
+    let strong;
+    {
+        let scope = space.vm().scope().unwrap();
+        let map = new(&space, &scope, CollectionKind::Map);
+        put(&space, map, number(1.0), num(1), num(2));
+        it = iterator(&space, map, IterationKind::Keys);
+        strong = Strong::new(space.vm(), Some(it)).unwrap();
+        assert_eq!(step(&space, it), Some((num(1), num(2))));
+        assert_eq!(step(&space, it), None);
+    }
+    assert_eq!(collect(&space).freed_cells, 1);
+    // The table's storage is gone with the cell; the iterator never reads it.
+    assert_eq!(step(&space, it), None);
+    drop(strong);
 }

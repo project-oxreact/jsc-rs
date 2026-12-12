@@ -52,7 +52,9 @@
 //! each of them, so a collection keeps exactly what it contains alive and a
 //! collection that reaches itself is reclaimed like any other cycle. Strings are
 //! cells created by the caller, so the caller derives each [`CollectionKey`]
-//! from the string's content.
+//! from the string's content. [`ObjectSpace::new_collection_iterator`] makes the
+//! iterator `keys`, `values` and `entries` return: a live cursor over the table
+//! that traces its collection until it is exhausted.
 //!
 //! # Callbacks and re-entry
 //!
@@ -86,7 +88,9 @@ use crate::heap::{Handle, Trace, Tracer};
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
 pub(crate) use array_exotic::{Elements, Slot};
 use collection::Collection;
-pub use collection::{CollectionKey, CollectionKind, MAX_COLLECTION_ENTRIES};
+pub use collection::{
+    CollectionKey, CollectionKind, IterationKind, IterationStep, MAX_COLLECTION_ENTRIES,
+};
 use core::fmt;
 pub use integrity::IntegrityLevel;
 use std::cell::Cell as StdCell;

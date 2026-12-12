@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `Map` and `Set` for compiled scripts: construction from an array, string,
-//! `Map` or `Set`, and the `get`, `set`, `has`, `add`, `delete` and `clear`
+//! `Map`, `Set` or one of their iterators, and the `get`, `set`, `has`, `add`, `delete` and `clear`
 //! methods. `size` is a real accessor on the realm's `Map.prototype` and
-//! `Set.prototype` objects (see `prototypes.rs`).
+//! `Set.prototype` objects (see `prototypes.rs`). Iteration is in
+//! `collection_iterators.rs`.
 //!
 //! The storage is [`crate::objects::ObjectSpace`]'s traced collection cell, so
 //! keys and values the program stores are kept alive by the collection and by
@@ -21,12 +22,12 @@
 //! `RangeError`. The constructors accept only the sources listed above because
 //! general iteration needs `Symbol.iterator` and callable values, which this
 //! engine does not have; any other source throws the `TypeError` JavaScriptCore
-//! gives a non-iterable. There are no iterators, `forEach`, `groupBy`, `WeakMap`
-//! or species.
+//! gives a non-iterable. Iterators are in `collection_iterators.rs`. There is no
+//! `forEach`, `groupBy`, `WeakMap` or species.
 
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
-use crate::objects::{CollectionKey, CollectionKind, MAX_COLLECTION_ENTRIES};
+use crate::objects::{CollectionKey, CollectionKind};
 
 /// The longest source array a constructor will read.
 const MAX_SOURCE_ITEMS: u32 = 1 << 20;
@@ -100,7 +101,7 @@ impl R {
 }
 
 impl Realm {
-    fn create_collection(self: &Rc<Self>, kind: CollectionKind) -> Result<R, Error> {
+    pub(super) fn create_collection(self: &Rc<Self>, kind: CollectionKind) -> Result<R, Error> {
         self.collect()?;
         let roots = self.prototypes()?;
         let proto = match kind {
@@ -150,7 +151,7 @@ impl Realm {
     ///
     /// Both values are stored after a single collection, so the first string
     /// cell is not freed by the second store; the entry roots them both.
-    fn collection_put(
+    pub(super) fn collection_put(
         self: &Rc<Self>,
         target: &ObjectRef,
         key: &R,
@@ -272,24 +273,12 @@ impl Runtime<'_> {
                     }
                     return Ok(());
                 }
-                let Some(source_kind) = object.collection_kind() else {
+                // A `Map`, a `Set` or one of their iterators, read as `for-of`
+                // reads it. The iterator is the source's own or a fresh one.
+                let Some(R::Object(iterator)) = realm.open_collection_iteration(source)? else {
                     return Err(self.not_iterable(site));
                 };
-                // A snapshot: adding to a collection from itself cannot
-                // observe the entries it has just added.
-                let entries = realm
-                    .space
-                    .collection_entries(id)
-                    .map_err(|_| Error::Heap)?;
-                debug_assert!(entries.len() <= MAX_COLLECTION_ENTRIES);
-                for (key, value) in entries {
-                    let item = match source_kind {
-                        CollectionKind::Set => realm.load(key)?,
-                        // A map yields fresh `[key, value]` arrays.
-                        CollectionKind::Map => {
-                            self.array(vec![realm.load(key)?, realm.load(value)?])?
-                        }
-                    };
+                while let Some(item) = iterator.iterator_step()? {
                     self.add_item(target, kind, &item, site)?;
                 }
                 Ok(())
@@ -365,6 +354,7 @@ fn code_point_len(units: &[u16], index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::MAX_COLLECTION_ENTRIES;
 
     fn site() -> Site<'static> {
         Site {

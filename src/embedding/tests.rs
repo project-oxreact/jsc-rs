@@ -263,6 +263,8 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
         "[new Uint8Array(1)]",
         "new Map([[1,2]])",
         "({values:new Set([3])})",
+        "new Map([[1,2]]).keys()",
+        "[new Set([3]).entries()]",
         "[()=>1]",
     ] {
         let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {

@@ -180,14 +180,10 @@ fn collections_larger_than_the_limit_are_rejected_not_truncated() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Iteration and callbacks need iterators and function values.
+        // Callbacks need function values. Iterators are in `collection_iterators.rs`.
         "new Map().forEach(1)",
-        "new Map([[1, 2]]).keys()",
-        "new Set([1]).values()",
-        "new Set([1]).entries()",
-        "for (var x of new Set([1])) {}",
         "[...new Set([1])]",
-        "Array.from(new Set([1])).length === 1 && new Set([1]).size === 1 && new WeakMap()",
+        "new WeakMap()",
         // The `Map` and `Set` globals are not values.
         "Map.prototype",
         "var M = Map",

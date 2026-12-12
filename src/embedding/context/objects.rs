@@ -114,7 +114,11 @@ impl Snapshot {
 
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A snapshot of data properties would lose these internal slots.
-        if object.is_callback() || object.is_typed() || object.collection_kind().is_some() {
+        if object.is_callback()
+            || object.is_typed()
+            || object.collection_kind().is_some()
+            || object.is_collection_iterator()
+        {
             return Err(Failure::Unsupported);
         }
         let key = object.identity();

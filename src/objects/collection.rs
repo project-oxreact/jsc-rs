@@ -33,7 +33,7 @@
 //! snapshot for the constructors, and nothing runs user code.
 
 use super::{ObjError, ObjectSpace, Value};
-use crate::collections::{MapKey, OrderedHashMap};
+use crate::collections::{Entries, MapKey, OrderedHashMap};
 use crate::heap::Handle;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -46,6 +46,28 @@ pub const MAX_COLLECTION_ENTRIES: usize = 1 << 20;
 pub enum CollectionKind {
     Map,
     Set,
+}
+
+/// What an iterator yields for each entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IterationKind {
+    Keys,
+    Values,
+    /// `[key, value]` pairs; a set yields `[key, key]`.
+    Entries,
+}
+
+/// One step of a collection iterator. The values are unrooted, as everything
+/// this module returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IterationStep {
+    /// The iterator is exhausted, now and for good.
+    Done,
+    Item {
+        mode: IterationKind,
+        key: Value,
+        value: Value,
+    },
 }
 
 /// A key compared with SameValueZero. See the module documentation.
@@ -120,34 +142,79 @@ struct Entry {
 }
 
 /// The internal slots of a `Map` or `Set`.
-pub(super) struct Collection {
+pub(super) struct Table {
     kind: CollectionKind,
     table: OrderedHashMap<CollectionKey, Entry>,
 }
 
+/// The internal slots of a `Map` or `Set` iterator: a live cursor over the
+/// table of the collection it was made from.
+///
+/// The cursor holds the table's storage, which is plain memory, and the cell
+/// of the collection stays reachable through [`Cursor::target`] until the
+/// iterator reports the end, so every key and value the cursor can still
+/// yield is traced. Once exhausted the iterator forgets the collection, as
+/// `JSMapIterator` and `JSSetIterator` do, and stays exhausted.
+pub(super) struct Cursor {
+    flavor: CollectionKind,
+    mode: IterationKind,
+    target: Option<Value>,
+    entries: Entries<CollectionKey, Entry>,
+}
+
+/// The slots of a cell that is a collection or one of its iterators.
+pub(super) enum Collection {
+    Table(Table),
+    Iterator(Cursor),
+}
+
 impl Collection {
     pub(super) fn new(kind: CollectionKind) -> Self {
-        Self {
+        Self::Table(Table {
             kind,
             table: OrderedHashMap::new(),
+        })
+    }
+
+    /// A name for debugging output.
+    pub(super) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Table(Table {
+                kind: CollectionKind::Map,
+                ..
+            }) => "Map",
+            Self::Table(_) => "Set",
+            Self::Iterator(Cursor {
+                flavor: CollectionKind::Map,
+                ..
+            }) => "Map Iterator",
+            Self::Iterator(_) => "Set Iterator",
         }
     }
 
-    pub(super) const fn kind(&self) -> CollectionKind {
-        self.kind
-    }
-
     pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
-        for entry in self.table.values() {
-            visit(entry.key);
-            visit(entry.value);
+        match self {
+            Self::Table(table) => {
+                for entry in table.table.values() {
+                    visit(entry.key);
+                    visit(entry.value);
+                }
+            }
+            Self::Iterator(cursor) => {
+                if let Some(target) = cursor.target {
+                    visit(target);
+                }
+            }
         }
     }
 
     /// An estimate of the table's heap use for the tracing heap's accounting.
     pub(super) fn estimated_size(&self) -> usize {
         const PER_ENTRY: usize = 128;
-        self.table.size() * PER_ENTRY
+        match self {
+            Self::Table(table) => table.table.size() * PER_ENTRY,
+            Self::Iterator(_) => 0,
+        }
     }
 }
 
@@ -169,13 +236,16 @@ impl ObjectSpace {
     fn with_collection<R>(
         &self,
         cell: Value,
-        f: impl FnOnce(&mut Collection) -> R,
+        f: impl FnOnce(&mut Table) -> R,
     ) -> Result<R, ObjError> {
         if !cell.is_cell() {
             return Err(ObjError::NotAnObject);
         }
         self.vm
-            .write(cell, |object| object.collection.as_deref_mut().map(f))?
+            .write(cell, |object| match object.collection.as_deref_mut() {
+                Some(Collection::Table(table)) => Some(f(table)),
+                _ => None,
+            })?
             .ok_or(ObjError::NotAnObject)
     }
 
@@ -185,9 +255,12 @@ impl ObjectSpace {
         if !cell.is_cell() {
             return Ok(None);
         }
-        Ok(self.vm.read(cell, |object| {
-            object.collection.as_ref().map(|collection| collection.kind)
-        })?)
+        Ok(self
+            .vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::Table(table)) => Some(table.kind),
+                _ => None,
+            })?)
     }
 
     /// The number of entries (`size`).
@@ -267,5 +340,69 @@ impl ObjectSpace {
                 .map(|entry| (entry.key, entry.value))
                 .collect()
         })
+    }
+
+    /// Allocates the iterator `keys`, `values` or `entries` returns, over the
+    /// `Map` or `Set` in `target`. It is live: it sees entries added after it
+    /// was made, skips deleted ones, and carries on after a `clear` with the
+    /// entries added since. The result is unrooted.
+    pub fn new_collection_iterator(
+        &self,
+        proto: Option<Value>,
+        target: Value,
+        mode: IterationKind,
+    ) -> Result<Value, ObjError> {
+        let (flavor, entries) =
+            self.with_collection(target, |table| (table.kind, table.table.entries()))?;
+        let cell = self.alloc(proto, None, None)?;
+        self.vm.write(cell, |object| {
+            object.collection = Some(Box::new(Collection::Iterator(Cursor {
+                flavor,
+                mode,
+                target: Some(target),
+                entries,
+            })));
+        })?;
+        Ok(cell)
+    }
+
+    /// The collection an iterator walks and what it yields, or `None` for any
+    /// other value.
+    pub fn collection_iterator(
+        &self,
+        cell: Value,
+    ) -> Result<Option<(CollectionKind, IterationKind)>, ObjError> {
+        if !cell.is_cell() {
+            return Ok(None);
+        }
+        Ok(self
+            .vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::Iterator(cursor)) => Some((cursor.flavor, cursor.mode)),
+                _ => None,
+            })?)
+    }
+
+    /// Advances an iterator. Reaching the end releases the collection.
+    pub fn collection_iterator_next(&self, cell: Value) -> Result<IterationStep, ObjError> {
+        if !cell.is_cell() {
+            return Err(ObjError::NotAnObject);
+        }
+        self.vm
+            .write(cell, |object| match object.collection.as_deref_mut() {
+                Some(Collection::Iterator(cursor)) => Some(match cursor.entries.next() {
+                    Some((_, entry)) => IterationStep::Item {
+                        mode: cursor.mode,
+                        key: entry.key,
+                        value: entry.value,
+                    },
+                    None => {
+                        cursor.target = None;
+                        IterationStep::Done
+                    }
+                }),
+                _ => None,
+            })?
+            .ok_or(ObjError::NotAnObject)
     }
 }

@@ -1,0 +1,28 @@
+false:1 false:2
+false:4 true:undefined true:undefined
+true:undefined
+false:9 true:undefined
+1,3,4,1
+4 3
+1 2
+3 4
+x y
+1,2 1 3,4 4
+3,1 1,2 2 1,2,4,5
+[object Map Iterator] [object Set Iterator] [object Map Iterator]
+true false
+2 5 5 false
+7 8
+true:undefined true:undefined
+true:undefined
+value,done number false
+value,done undefined true
+k 1
+k 2
+k 4
+k 5
+false:4
+false:2
+1 2 2
+false:1
+30
