@@ -81,6 +81,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod from;
 mod mutators;
 
 // Bound visits across the entire nested join, including holes.

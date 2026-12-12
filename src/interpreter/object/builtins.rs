@@ -112,6 +112,12 @@ fn index_key(index: usize) -> PropertyKey {
 }
 
 impl Runtime<'_> {
+    /// `Array.from` without a map function; the algorithm lives in
+    /// `object/array/from.rs`.
+    pub(crate) fn array_from(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        self.realm.array_from(args, site)
+    }
+
     /// With a single numeric argument Array creates holes. Array.of
     /// always stores its arguments, even a single number.
     pub(crate) fn construct_array(&self, args: &[R], of: bool, offset: usize) -> Result<R, Error> {

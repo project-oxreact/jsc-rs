@@ -56,6 +56,7 @@ pub(super) enum Host {
     Object(ObjectMethod),
     Array,
     ArrayOf,
+    ArrayFrom,
     NewObject,
     NumberMethod(NumberMethod),
     StringMethod(StringMethod),
@@ -221,6 +222,7 @@ impl Compiler<'_> {
         {
             match name.as_str() {
                 "Array" if key == "of" => return Some(Host::ArrayOf),
+                "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "Object" => return object_builtins::resolve(key).map(Host::Object),
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
@@ -601,6 +603,7 @@ impl Builtin {
                     self.offset,
                 );
             }
+            Host::ArrayFrom => return runtime.array_from(args, site),
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
