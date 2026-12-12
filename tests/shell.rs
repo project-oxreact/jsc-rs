@@ -32,7 +32,7 @@ fn syntax_failure_precedes_execution() {
 #[test]
 #[ignore = "requires the NATIVE_JSC shell"]
 fn compare_shells() {
-    let mut script = String::from("let a = 0; let b = 0;");
+    let mut script = String::from("let a = 0; let b = 0;print(testLoopCount);");
     for left in [
         "1",
         "-0",

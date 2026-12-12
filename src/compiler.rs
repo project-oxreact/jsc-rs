@@ -479,6 +479,8 @@ impl<'a> Compiler<'a> {
                 }
                 match name.as_str() {
                     "undefined" => self.constant(Word::UNDEFINED),
+                    // Value exposed by the pinned release shell with its default options.
+                    "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
                     "NaN" => self.constant(Word::nan()),
                     "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
                     _ => Err(Error::Binding {
