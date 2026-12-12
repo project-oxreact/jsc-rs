@@ -4,6 +4,7 @@ pub mod bigint;
 pub mod bytecode;
 pub mod calendar;
 pub mod decimal;
+pub mod emitter;
 pub mod heap;
 pub mod interpreter;
 pub mod json;
