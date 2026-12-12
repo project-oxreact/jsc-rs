@@ -66,34 +66,40 @@ The [interpreter](src/interpreter.rs) executes them with a register frame
 for each call. It roots live objects in a tracing heap.
 
 The shell handles numbers, BigInt arithmetic and fixed-width conversions,
-booleans, null, undefined, UTF-16 strings, templates, object literals with
-methods and dense or sparse arrays. It supports branches, `switch`, loops,
-recursion, destructuring in declarations and parameters, default and rest
-parameters, mapped and strict `arguments`, `throw` and `try`/`catch`/`finally`.
+booleans, null, undefined, symbols, UTF-16 strings, templates, object
+literals with methods and dense or sparse arrays. It supports branches,
+`switch`, loops, recursion, destructuring in declarations and parameters,
+default and rest parameters, mapped and strict `arguments`, `throw` and
+`try`/`catch`/`finally`. Spread works in array literals and direct calls to
+script functions.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
 functions support `call` and `apply`. A closure can retain the `let` binding
-of a particular loop iteration. Captured frames
-and saved bindings count against the register limit. Arrow functions inherit
-`this` from their enclosing scope. Primitive receivers in non-strict functions
-still need boxing support.
+of a particular loop iteration. Captured frames and saved bindings count
+against the register limit. Arrow functions inherit `this` from their
+enclosing scope. Primitive receivers in non-strict functions still need
+boxing support.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
-links. Arrays, Maps and Sets have live iterators that work with `for...of`
-and `Array.from`, including its mapping callback. Set operations such as
-`union` and `intersection` accept Sets and the keys of Maps. Scripts can
-parse and serialize JSON data and access `ArrayBuffer` storage through
-numeric typed arrays and `DataView`. UTC date operations work in the
+links. Symbol keys retain their identity through property access and
+collection lookup. Arrays, numeric typed arrays, Maps and Sets have live
+iterators that work with `for...of` and `Array.from`, including its mapping
+callback. Maps and Sets support `forEach`. Set operations such as `union`
+and `intersection` accept Sets and the keys of Maps.
+
+Scripts can parse and serialize JSON and access `ArrayBuffer` storage
+through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
+`copyWithin`, `slice` and `subarray`. UTC date operations work in the
 default build. Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
 `search`, `split`, `replace` and `replaceAll`. Named captures are available
 through `match.groups`, named backreferences and `$<name>` replacement
-strings. Unicode mode handles code
-points while reporting UTF-16 offsets. Unicode property escapes and the
-`v` flag remain unsupported. Large strings can share storage through
+strings. Unicode mode handles code points while reporting UTF-16 offsets.
+Unicode property escapes and the `v` flag remain unsupported.
+Large strings can share storage through
 [ropes](src/rope.rs).
 
 The [WebAssembly interpreter](src/wasm_exec.rs) is available through the
@@ -101,7 +107,13 @@ Rust library. Modules can import [host functions](src/wasm_exec/host.rs),
 numeric globals and linear memory. The interpreter can run start functions
 and call exports with typed arguments. It supports numeric operations,
 control flow, function and external reference tables, and one linear
-memory. Integration with the JavaScript `WebAssembly` API is still ahead.
+memory.
+
+The [JavaScript interface](src/interpreter/object/wasm.rs) supports
+`WebAssembly.validate`, `new WebAssembly.Module` and
+`new WebAssembly.Instance`. Scripts can call numeric exports, including
+`i64` functions that take and return BigInts. Asynchronous compilation,
+JavaScript function imports and exported memory objects remain unsupported.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
@@ -119,7 +131,7 @@ A library module can pass its own tests before scripts can use it.
 | JavaScript execution | Rust bytecode interpreter and inline cache components | Low-level interpreter parity, profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
 | Machine code | Bytecode analysis provides a starting point | B3 and Air backends, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
-| WebAssembly | Decoding, validation and a standalone interpreter for a subset of modules | Full import support, shared memory, advanced reference types, JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
+| WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
 
 The target is to run the complete engine without a native JavaScriptCore
