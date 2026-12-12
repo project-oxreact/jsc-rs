@@ -1,0 +1,841 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! ECMAScript number formatting for binary64 values.
+//!
+//! This module implements the observable behavior of `Number.prototype`
+//! `toString`, `toFixed`, `toExponential`, and `toPrecision` for radix 10.
+//! The formatting rules come from ECMA-262 (Number::toString and the three
+//! prototype methods), and the results are checked against the WebKit shell
+//! built from the reference revision below.
+//!
+//! The conversion is exact: a finite binary64 value is expanded into its
+//! complete decimal representation with a small internal big integer, then
+//! rounded once to the requested precision. This avoids any dependency on the
+//! host `printf` implementation and keeps the tie-breaking rules explicit.
+//!
+//! Rounding rules reproduced from the reference:
+//! - `toFixed`, `toExponential`, and `toPrecision` round to nearest and break
+//!   an exact tie away from zero (toward the larger magnitude), as specified by
+//!   ECMA-262.
+//! - Shortest `toString` digit selection first minimizes the number of
+//!   significant digits, then picks the candidate closest to the exact value.
+//!   When two shortest candidates are exactly equidistant, the even candidate
+//!   is chosen. This is the behavior of WebKit's dtoa implementation, and it
+//!   is exercised by values such as `1113178120592002.2`.
+//! - Negative zero formats without a sign, `NaN` has no sign, and infinities
+//!   are `Infinity` / `-Infinity`.
+//!
+//! Limits match the reference shell: `toFixed` accepts 0..=100 fractional
+//! digits, `toExponential` accepts 0..=100 fractional digits (or no argument),
+//! and `toPrecision` accepts 1..=100 significant digits (or no argument).
+//!
+//! Source correspondence in WebKit (observed behavior, independently
+//! reimplemented in safe Rust without copying source text):
+//! - `Source/JavaScriptCore/runtime/NumberPrototype.cpp`: argument coercion,
+//!   range checks, special values, `toStringWithRadix`, and the three
+//!   prototype methods.
+//! - `Source/WTF/wtf/dtoa/double-conversion.cc`,
+//!   `Source/WTF/wtf/dtoa/bignum-dtoa.cc`, and the associated headers:
+//!   shortest/fixed/precision digit generation and the ECMAScript thresholds
+//!   (`decimal_in_shortest_low = -6`, `decimal_in_shortest_high = 21`) and
+//!   exponent formatting.
+//! - `Source/WTF/wtf/dtoa.cpp` and `Source/WTF/wtf/dtoa.h`: the
+//!   `numberToShortestString`, `numberToFixedWidthString`, and
+//!   `numberToFixedPrecisionString` entry points.
+//! - `Source/WTF/wtf/zmij/zmij.cc.h` and `Source/WTF/wtf/zmij/zmij.h`: the
+//!   current shortest decimal writer used by `String::number(double)`.
+//!
+//! at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
+//!
+//! Portions of the reference behavior are covered by the following notices.
+//!
+//! ```text
+//! Copyright 2010 the V8 project authors. All rights reserved.
+//! Copyright (C) 2011-2024 Apple Inc. All rights reserved.
+//! Redistribution and use in source and binary forms, with or without
+//! modification, are permitted provided that the following conditions are
+//! met:
+//!
+//!     * Redistributions of source code must retain the above copyright
+//!       notice, this list of conditions and the following disclaimer.
+//!     * Redistributions in binary form must reproduce the above
+//!       copyright notice, this list of conditions and the following
+//!       disclaimer in the documentation and/or other materials provided
+//!       with the distribution.
+//!     * Neither the name of Google Inc. nor the names of its
+//!       contributors may be used to endorse or promote products derived
+//!       from this software without specific prior written permission.
+//!
+//! THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+//! "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+//! LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+//! A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+//! OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+//! SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+//! LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+//! DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+//! THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+//! (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+//! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//! ```
+//!
+//! ```text
+//! MIT License
+//!
+//! Copyright (c) 2025 Victor Zverovich
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy
+//! of this software and associated documentation files (the "Software"), to deal
+//! in the Software without restriction, including without limitation the rights
+//! to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+//! copies of the Software, and to permit persons to whom the Software is
+//! furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all
+//! copies or substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+//! IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+//! FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+//! AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+//! LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+//! SOFTWARE.
+//! ```
+//!
+//! `Source/JavaScriptCore/runtime/NumberPrototype.cpp` is licensed under
+//! LGPL-2.1-or-later. It is cited above only as the behavioral reference for
+//! argument handling and method dispatch; no source text from that file is
+//! reproduced here. The original Rust implementation in this file is
+//! distributed under the BSD 3-Clause license in the repository's LICENSE file.
+
+use std::cmp::Ordering;
+use std::fmt;
+
+/// Largest number of fractional digits accepted by [`to_fixed`] and
+/// [`to_exponential`].
+pub const MAX_FRACTION_DIGITS: usize = 100;
+
+/// Largest number of significant digits accepted by [`to_precision`].
+pub const MAX_SIGNIFICANT_DIGITS: usize = 100;
+
+/// Error returned when a formatting limit is exceeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFormatError {
+    /// The requested number of digits is outside the ECMAScript range.
+    Range,
+}
+
+impl fmt::Display for NumberFormatError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("number formatting argument is out of range")
+    }
+}
+
+impl std::error::Error for NumberFormatError {}
+
+/// Formats `value` like `Number.prototype.toString()` with radix 10.
+///
+/// The result is the shortest decimal string that parses back to the same
+/// binary64 value. Finite values use fixed notation for decimal exponents in
+/// `-6..=20` and exponential notation otherwise. `NaN`, the infinities, and
+/// both signed zeros are handled without a sign on zero or NaN.
+pub fn to_string(value: f64) -> String {
+    if value.is_nan() {
+        return String::from("NaN");
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            String::from("-Infinity")
+        } else {
+            String::from("Infinity")
+        };
+    }
+    if value == 0.0 {
+        return String::from("0");
+    }
+
+    let negative = value.is_sign_negative();
+    let decimal = exact_decimal(value.abs());
+    let (digits, exponent) = shortest_components(&decimal, value.abs());
+    let mut result = String::new();
+    if negative {
+        result.push('-');
+    }
+    result.push_str(&format_shortest(&digits, exponent));
+    result
+}
+
+/// Formats `value` like `Number.prototype.toFixed(fraction_digits)`.
+///
+/// At most [`MAX_FRACTION_DIGITS`] fractional digits are accepted. Values whose
+/// magnitude is at least `1e21`, as well as `NaN` and infinities, fall back to
+/// [`to_string`] as required by ECMA-262.
+pub fn to_fixed(value: f64, fraction_digits: usize) -> Result<String, NumberFormatError> {
+    if fraction_digits > MAX_FRACTION_DIGITS {
+        return Err(NumberFormatError::Range);
+    }
+    if !value.is_finite() || value.abs() >= 1e21 {
+        return Ok(to_string(value));
+    }
+
+    let negative = value < 0.0;
+    let decimal = exact_decimal(value.abs());
+    let unit_exponent = -(fraction_digits as i32);
+    let rounded = round_scaled(&decimal, unit_exponent);
+
+    let mut result = String::new();
+    if negative {
+        result.push('-');
+    }
+    let digits = rounded.as_str();
+    if digits.len() <= fraction_digits {
+        result.push('0');
+        if fraction_digits > 0 {
+            result.push('.');
+            push_zeros(&mut result, fraction_digits - digits.len());
+            result.push_str(digits);
+        }
+    } else {
+        let split = digits.len() - fraction_digits;
+        result.push_str(&digits[..split]);
+        if fraction_digits > 0 {
+            result.push('.');
+            result.push_str(&digits[split..]);
+        }
+    }
+    Ok(result)
+}
+
+/// Formats `value` like `Number.prototype.toExponential(fraction_digits)`.
+///
+/// `None` selects the shortest exponential form (the no-argument call). With
+/// `Some(n)`, exactly `n` fractional digits are produced; at most
+/// [`MAX_FRACTION_DIGITS`] are accepted. `NaN` and infinities fall back to
+/// [`to_string`].
+pub fn to_exponential(
+    value: f64,
+    fraction_digits: Option<usize>,
+) -> Result<String, NumberFormatError> {
+    if fraction_digits.is_some_and(|digits| digits > MAX_FRACTION_DIGITS) {
+        return Err(NumberFormatError::Range);
+    }
+    if !value.is_finite() {
+        return Ok(to_string(value));
+    }
+
+    let negative = value < 0.0;
+    let magnitude = value.abs();
+    let decimal = exact_decimal(magnitude);
+
+    let (digits, exponent) = match fraction_digits {
+        None => {
+            if magnitude == 0.0 {
+                (String::from("0"), 0)
+            } else {
+                shortest_components(&decimal, magnitude)
+            }
+        }
+        Some(fraction_digits) => {
+            let precision = fraction_digits + 1;
+            if magnitude == 0.0 {
+                (zeros(precision), 0)
+            } else {
+                round_to_significant(&decimal, precision)
+            }
+        }
+    };
+
+    let mut result = String::new();
+    if negative {
+        result.push('-');
+    }
+    result.push_str(&format_exponential(&digits, exponent));
+    Ok(result)
+}
+
+/// Formats `value` like `Number.prototype.toPrecision(precision)`.
+///
+/// `None` selects [`to_string`] (the no-argument call). With `Some(p)`, exactly
+/// `p` significant digits are produced; the accepted range is
+/// `1..=MAX_SIGNIFICANT_DIGITS`. `NaN` and infinities fall back to
+/// [`to_string`].
+pub fn to_precision(value: f64, precision: Option<usize>) -> Result<String, NumberFormatError> {
+    let Some(precision) = precision else {
+        return Ok(to_string(value));
+    };
+    if !(1..=MAX_SIGNIFICANT_DIGITS).contains(&precision) {
+        return Err(NumberFormatError::Range);
+    }
+    if !value.is_finite() {
+        return Ok(to_string(value));
+    }
+
+    let negative = value < 0.0;
+    let magnitude = value.abs();
+    let decimal = exact_decimal(magnitude);
+    let (digits, exponent) = if magnitude == 0.0 {
+        (zeros(precision), 0)
+    } else {
+        round_to_significant(&decimal, precision)
+    };
+
+    let mut result = String::new();
+    if negative {
+        result.push('-');
+    }
+    if exponent < -6 || exponent >= precision as i32 {
+        result.push_str(&format_exponential(&digits, exponent));
+    } else {
+        result.push_str(&format_fixed(&digits, exponent));
+    }
+    Ok(result)
+}
+
+/// An exact finite decimal expansion of a non-negative binary64 value.
+///
+/// `digits` is the decimal integer `d` and `exponent` is `q`, so the value is
+/// exactly `d * 10^q`. The digit string has no leading zeros and is `"0"` only
+/// for zero.
+struct ExactDecimal {
+    digits: String,
+    exponent: i32,
+}
+
+/// Expands `value` (finite, non-negative) into its exact decimal digits.
+///
+/// With `value = m * 2^e`, a non-negative exponent gives the integer
+/// `m << e`, while a negative exponent gives `m * 5^-e` shifted left by
+/// `e` decimal places.
+fn exact_decimal(value: f64) -> ExactDecimal {
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+
+    let (significand, exponent) = if biased_exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), biased_exponent - 1075)
+    };
+
+    if significand == 0 {
+        return ExactDecimal {
+            digits: String::from("0"),
+            exponent: 0,
+        };
+    }
+
+    let mut integer = BigUint::from_u64(significand);
+    let decimal_exponent = if exponent >= 0 {
+        integer.shl(exponent as u32);
+        0
+    } else {
+        let power = (-exponent) as u32;
+        integer.mul_pow5(power);
+        exponent
+    };
+
+    ExactDecimal {
+        digits: integer.to_decimal_string(),
+        exponent: decimal_exponent,
+    }
+}
+
+/// Returns the scientific exponent `e` such that `10^(e-1) <= value < 10^e`.
+fn highest_exponent(decimal: &ExactDecimal) -> i32 {
+    decimal.digits.len() as i32 + decimal.exponent
+}
+
+/// Rounds `decimal` to a multiple of `10^unit_exponent`, returning the integer
+/// coefficient without a decimal point. Exact ties round away from zero.
+fn round_scaled(decimal: &ExactDecimal, unit_exponent: i32) -> String {
+    let shift = unit_exponent - decimal.exponent;
+    let length = decimal.digits.len() as i32;
+
+    if shift <= 0 {
+        let mut digits = decimal.digits.clone();
+        push_zeros(&mut digits, (-shift) as usize);
+        return digits;
+    }
+    if shift > length {
+        return String::from("0");
+    }
+    if shift == length {
+        return if decimal.digits.as_bytes()[0] >= b'5' {
+            String::from("1")
+        } else {
+            String::from("0")
+        };
+    }
+
+    let keep = (length - shift) as usize;
+    let mut digits = String::from(&decimal.digits[..keep]);
+    if decimal.digits.as_bytes()[keep] >= b'5' {
+        increment_decimal(&mut digits);
+    }
+    digits
+}
+
+/// Rounds `decimal` to exactly `precision` significant digits.
+///
+/// Returns the digit string (with trailing zeros preserved) and the scientific
+/// exponent of the leading digit. Exact ties round away from zero.
+fn round_to_significant(decimal: &ExactDecimal, precision: usize) -> (String, i32) {
+    let exponent = highest_exponent(decimal);
+    let mut unit_exponent = exponent - precision as i32;
+    let mut digits = round_scaled(decimal, unit_exponent);
+
+    if digits.len() > precision {
+        // Rounding carried out of the top digit, for example 9.99 -> 10.0.
+        // The extra digit is necessarily a trailing zero.
+        digits.pop();
+        unit_exponent += 1;
+    }
+
+    debug_assert_eq!(digits.len(), precision);
+    let scientific_exponent = unit_exponent + precision as i32 - 1;
+    (digits, scientific_exponent)
+}
+
+/// Finds the shortest round-tripping digits for a non-zero value.
+///
+/// Returns the significant digits (without trailing zeros) and the scientific
+/// exponent of the leading digit.
+fn shortest_components(decimal: &ExactDecimal, value: f64) -> (String, i32) {
+    let (digits, coefficient_exponent) = shortest_coefficient(decimal, value);
+    let scientific_exponent = coefficient_exponent + digits.len() as i32 - 1;
+    (digits, scientific_exponent)
+}
+
+/// Returns the shortest coefficient `d` and power `q` with value `d * 10^q`.
+fn shortest_coefficient(decimal: &ExactDecimal, value: f64) -> (String, i32) {
+    let exact = decimal.digits.as_str();
+    let length = exact.len() as i32;
+    let exponent = highest_exponent(decimal);
+
+    for precision in 1..=17_i32 {
+        let unit_exponent = exponent - precision;
+        let (floor_digits, remainder) = if precision < length {
+            (
+                String::from(&exact[..precision as usize]),
+                &exact[precision as usize..],
+            )
+        } else if precision == length {
+            (String::from(exact), "")
+        } else {
+            let mut padded = String::from(exact);
+            push_zeros(&mut padded, (precision - length) as usize);
+            (padded, "")
+        };
+
+        let floor_ok = parses_to(&floor_digits, unit_exponent, value);
+        let (ceiling_digits, ceiling_exponent) = increment_with_carry(&floor_digits, unit_exponent);
+        let ceiling_ok = parses_to(&ceiling_digits, ceiling_exponent, value);
+
+        let selected = match (floor_ok, ceiling_ok) {
+            (true, true) => match compare_remainder_to_half(remainder) {
+                Ordering::Less => (floor_digits, unit_exponent),
+                Ordering::Greater => (ceiling_digits, ceiling_exponent),
+                Ordering::Equal => {
+                    // Exact halfway between two shortest candidates. Match the
+                    // reference dtoa behavior: choose the even last digit.
+                    let last = floor_digits.as_bytes()[floor_digits.len() - 1] - b'0';
+                    if last.is_multiple_of(2) {
+                        (floor_digits, unit_exponent)
+                    } else {
+                        (ceiling_digits, ceiling_exponent)
+                    }
+                }
+            },
+            (true, false) => (floor_digits, unit_exponent),
+            (false, true) => (ceiling_digits, ceiling_exponent),
+            (false, false) => continue,
+        };
+
+        return normalize(selected.0, selected.1);
+    }
+
+    // Every finite binary64 value round-trips with at most 17 significant
+    // digits, so this is unreachable for non-zero values.
+    let precision = 17;
+    let unit_exponent = exponent - precision;
+    normalize(round_scaled(decimal, unit_exponent), unit_exponent)
+}
+
+/// Removes trailing zeros from a coefficient, adjusting its power of ten.
+fn normalize(mut digits: String, mut exponent: i32) -> (String, i32) {
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+        exponent += 1;
+    }
+    (digits, exponent)
+}
+
+/// Compares the fractional remainder after `precision` digits with one half.
+fn compare_remainder_to_half(remainder: &str) -> Ordering {
+    let Some(&first) = remainder.as_bytes().first() else {
+        return Ordering::Less;
+    };
+    match first {
+        b'0'..=b'4' => Ordering::Less,
+        b'5' => {
+            if remainder.as_bytes()[1..].iter().any(|digit| *digit != b'0') {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        }
+        _ => Ordering::Greater,
+    }
+}
+
+/// Tests whether `digits * 10^exponent` parses back to `value`.
+fn parses_to(digits: &str, exponent: i32, value: f64) -> bool {
+    let mut text = String::with_capacity(digits.len() + 12);
+    text.push_str(digits);
+    text.push('e');
+    text.push_str(&exponent.to_string());
+    text.parse::<f64>()
+        .is_ok_and(|parsed| parsed.to_bits() == value.to_bits())
+}
+
+/// Increments a decimal coefficient, carrying into a new leading digit.
+///
+/// Returning the adjusted exponent keeps a carry such as `999 -> 1000`
+/// equivalent to `1 * 10^3`.
+fn increment_with_carry(digits: &str, exponent: i32) -> (String, i32) {
+    let mut result = String::from(digits);
+    increment_decimal(&mut result);
+    if result.len() > digits.len() {
+        (String::from("1"), exponent + digits.len() as i32)
+    } else {
+        (result, exponent)
+    }
+}
+
+/// Increments a non-empty decimal digit string in place.
+fn increment_decimal(digits: &mut String) {
+    let mut bytes = digits.as_bytes().to_vec();
+    let mut index = bytes.len();
+    while index > 0 {
+        index -= 1;
+        if bytes[index] == b'9' {
+            bytes[index] = b'0';
+        } else {
+            bytes[index] += 1;
+            *digits = String::from_utf8(bytes).expect("decimal digits are ASCII");
+            return;
+        }
+    }
+    bytes.insert(0, b'1');
+    *digits = String::from_utf8(bytes).expect("decimal digits are ASCII");
+}
+
+/// Formats shortest digits using the ECMAScript fixed/exponential thresholds.
+fn format_shortest(digits: &str, exponent: i32) -> String {
+    if !(-6..21).contains(&exponent) {
+        format_exponential(digits, exponent)
+    } else {
+        format_fixed(digits, exponent)
+    }
+}
+
+/// Formats a coefficient in scientific notation, for example `1.25e+21`.
+fn format_exponential(digits: &str, exponent: i32) -> String {
+    let mut result = String::new();
+    result.push(digits.as_bytes()[0] as char);
+    if digits.len() > 1 {
+        result.push('.');
+        result.push_str(&digits[1..]);
+    }
+    result.push('e');
+    if exponent < 0 {
+        result.push('-');
+        result.push_str(&exponent.unsigned_abs().to_string());
+    } else {
+        result.push('+');
+        result.push_str(&exponent.to_string());
+    }
+    result
+}
+
+/// Formats a coefficient at a decimal point position, keeping all its digits.
+fn format_fixed(digits: &str, exponent: i32) -> String {
+    let mut result = String::new();
+    let length = digits.len() as i32;
+    if exponent >= length - 1 {
+        result.push_str(digits);
+        push_zeros(&mut result, (exponent - (length - 1)) as usize);
+    } else if exponent >= 0 {
+        let split = exponent as usize + 1;
+        result.push_str(&digits[..split]);
+        result.push('.');
+        result.push_str(&digits[split..]);
+    } else {
+        result.push_str("0.");
+        push_zeros(&mut result, (-exponent - 1) as usize);
+        result.push_str(digits);
+    }
+    result
+}
+
+/// Appends `count` ASCII zeroes.
+fn push_zeros(output: &mut String, count: usize) {
+    for _ in 0..count {
+        output.push('0');
+    }
+}
+
+/// Returns a string of `count` ASCII zeroes.
+fn zeros(count: usize) -> String {
+    let mut output = String::with_capacity(count);
+    push_zeros(&mut output, count);
+    output
+}
+
+/// A minimal non-negative big integer used only to expand powers of two/five.
+struct BigUint {
+    /// Little-endian base-2^32 limbs. There are no high zero limbs.
+    limbs: Vec<u32>,
+}
+
+impl BigUint {
+    fn from_u64(value: u64) -> Self {
+        let mut limbs = vec![value as u32, (value >> 32) as u32];
+        while limbs.len() > 1 && limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        Self { limbs }
+    }
+
+    /// Multiplies in place by a small value that fits in 32 bits.
+    fn mul_small(&mut self, multiplier: u32) {
+        let mut carry = 0_u64;
+        for limb in &mut self.limbs {
+            let product = u64::from(*limb) * u64::from(multiplier) + carry;
+            *limb = product as u32;
+            carry = product >> 32;
+        }
+        if carry != 0 {
+            self.limbs.push(carry as u32);
+        }
+    }
+
+    /// Multiplies in place by `5^power`.
+    fn mul_pow5(&mut self, mut power: u32) {
+        // 5^13 is the largest power of five below 2^32; chunking keeps the
+        // number of passes small even for the 1074-bit subnormal exponents.
+        const POW5_13: u32 = 1_220_703_125;
+        while power >= 13 {
+            self.mul_small(POW5_13);
+            power -= 13;
+        }
+        if power > 0 {
+            self.mul_small(5_u32.pow(power));
+        }
+    }
+
+    /// Shifts in place left by `bits`.
+    fn shl(&mut self, bits: u32) {
+        if bits == 0 {
+            return;
+        }
+        let words = (bits / 32) as usize;
+        let remainder = bits % 32;
+        if words > 0 {
+            let mut shifted = vec![0_u32; words];
+            shifted.extend_from_slice(&self.limbs);
+            self.limbs = shifted;
+        }
+        if remainder > 0 {
+            let mut carry = 0_u32;
+            for limb in &mut self.limbs {
+                let next_carry = *limb >> (32 - remainder);
+                *limb = (*limb << remainder) | carry;
+                carry = next_carry;
+            }
+            if carry != 0 {
+                self.limbs.push(carry);
+            }
+        }
+    }
+
+    /// Divides in place by a small divisor and returns the remainder.
+    fn div_rem_small(&mut self, divisor: u32) -> u32 {
+        let divisor = u64::from(divisor);
+        let mut remainder = 0_u64;
+        for limb in self.limbs.iter_mut().rev() {
+            let current = (remainder << 32) | u64::from(*limb);
+            *limb = (current / divisor) as u32;
+            remainder = current % divisor;
+        }
+        while self.limbs.len() > 1 && self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+        remainder as u32
+    }
+
+    fn is_zero(&self) -> bool {
+        self.limbs.len() == 1 && self.limbs[0] == 0
+    }
+
+    /// Converts to a decimal string without leading zeros.
+    fn to_decimal_string(&self) -> String {
+        if self.is_zero() {
+            return String::from("0");
+        }
+
+        let mut value = Self {
+            limbs: self.limbs.clone(),
+        };
+        let mut chunks = Vec::new();
+        while !value.is_zero() {
+            chunks.push(value.div_rem_small(1_000_000_000));
+        }
+
+        let mut result = String::new();
+        let mut chunks = chunks.iter().rev();
+        if let Some(first) = chunks.next() {
+            result.push_str(&first.to_string());
+        }
+        for chunk in chunks {
+            result.push_str(&format!("{chunk:09}"));
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn special_values_and_signed_zero() {
+        assert_eq!(to_string(f64::NAN), "NaN");
+        assert_eq!(to_string(f64::INFINITY), "Infinity");
+        assert_eq!(to_string(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(to_string(0.0), "0");
+        assert_eq!(to_string(-0.0), "0");
+
+        assert_eq!(to_fixed(-0.0, 2).unwrap(), "0.00");
+        assert_eq!(to_fixed(f64::NAN, 2).unwrap(), "NaN");
+        assert_eq!(to_fixed(f64::NEG_INFINITY, 2).unwrap(), "-Infinity");
+        assert_eq!(to_exponential(-0.0, None).unwrap(), "0e+0");
+        assert_eq!(to_exponential(-0.0, Some(2)).unwrap(), "0.00e+0");
+        assert_eq!(to_precision(-0.0, None).unwrap(), "0");
+        assert_eq!(to_precision(-0.0, Some(3)).unwrap(), "0.00");
+    }
+
+    #[test]
+    fn shortest_thresholds_and_exponents() {
+        assert_eq!(to_string(0.000001), "0.000001");
+        assert_eq!(to_string(0.0000001), "1e-7");
+        assert_eq!(to_string(1e20), "100000000000000000000");
+        assert_eq!(to_string(1e21), "1e+21");
+        assert_eq!(to_string(1e-7), "1e-7");
+        assert_eq!(to_string(1e21 + 1.0), "1e+21");
+        assert_eq!(to_string(1.7976931348623157e308), "1.7976931348623157e+308");
+        assert_eq!(to_string(5e-324), "5e-324");
+        assert_eq!(
+            to_string(2.2250738585072014e-308),
+            "2.2250738585072014e-308"
+        );
+    }
+
+    #[test]
+    fn shortest_tricky_digits() {
+        assert_eq!(to_string(0.1), "0.1");
+        assert_eq!(to_string(0.30000000000000004), "0.30000000000000004");
+        assert_eq!(to_string(9007199254740992.0), "9007199254740992");
+        assert_eq!(to_string(1.2345678901234567), "1.2345678901234567");
+        assert_eq!(to_string(623203260495222.8), "623203260495222.8");
+        // Exact halfway between two shortest candidates; the even candidate wins.
+        assert_eq!(to_string(1113178120592002.2), "1113178120592002.2");
+        assert_eq!(to_string(2152548015248394.2), "2152548015248394.2");
+        assert_eq!(to_string(233891771783429.62), "233891771783429.62");
+    }
+
+    #[test]
+    fn fixed_rounding_and_limits() {
+        assert_eq!(to_fixed(1.25, 1).unwrap(), "1.3");
+        assert_eq!(to_fixed(1.005, 2).unwrap(), "1.00");
+        assert_eq!(to_fixed(2.55, 1).unwrap(), "2.5");
+        assert_eq!(to_fixed(9.999, 2).unwrap(), "10.00");
+        assert_eq!(to_fixed(2.5, 0).unwrap(), "3");
+        assert_eq!(to_fixed(-2.5, 0).unwrap(), "-3");
+        assert_eq!(to_fixed(0.5, 0).unwrap(), "1");
+        assert_eq!(to_fixed(-0.5, 0).unwrap(), "-1");
+        assert_eq!(to_fixed(-0.0001, 2).unwrap(), "-0.00");
+        assert_eq!(to_fixed(-1e-7, 2).unwrap(), "-0.00");
+        assert_eq!(to_fixed(1e21, 2).unwrap(), "1e+21");
+        assert_eq!(to_fixed(-1e21, 2).unwrap(), "-1e+21");
+        assert_eq!(to_fixed(1e-7, 2).unwrap(), "0.00");
+        assert_eq!(
+            to_fixed(1.5, 100).unwrap(),
+            "1.5000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        );
+        assert_eq!(to_fixed(1.0, 0).unwrap(), "1");
+        assert_eq!(to_fixed(1.0, 2).unwrap(), "1.00");
+        assert_eq!(to_fixed(1.0, 101), Err(NumberFormatError::Range));
+    }
+
+    #[test]
+    fn exponential_rounding_and_limits() {
+        assert_eq!(to_exponential(123.456, Some(2)).unwrap(), "1.23e+2");
+        assert_eq!(to_exponential(9.999, Some(2)).unwrap(), "1.00e+1");
+        assert_eq!(to_exponential(1.25, Some(1)).unwrap(), "1.3e+0");
+        assert_eq!(to_exponential(-1.25, Some(1)).unwrap(), "-1.3e+0");
+        assert_eq!(to_exponential(999.9, Some(2)).unwrap(), "1.00e+3");
+        assert_eq!(to_exponential(123.456, None).unwrap(), "1.23456e+2");
+        assert_eq!(to_exponential(1e21, None).unwrap(), "1e+21");
+        assert_eq!(to_exponential(1e-7, None).unwrap(), "1e-7");
+        assert_eq!(to_exponential(0.0, Some(2)).unwrap(), "0.00e+0");
+        assert_eq!(to_exponential(0.0, None).unwrap(), "0e+0");
+        assert_eq!(
+            to_exponential(0.1, Some(100)).unwrap(),
+            "1.0000000000000000555111512312578270211815834045410156250000000000000000000000000000000000000000000000e-1"
+        );
+        assert_eq!(
+            to_exponential(1.0, Some(101)),
+            Err(NumberFormatError::Range)
+        );
+    }
+
+    #[test]
+    fn precision_rounding_formatting_and_limits() {
+        assert_eq!(to_precision(123.456, Some(4)).unwrap(), "123.5");
+        assert_eq!(to_precision(1.25, Some(2)).unwrap(), "1.3");
+        assert_eq!(to_precision(-1.25, Some(2)).unwrap(), "-1.3");
+        assert_eq!(to_precision(0.09999, Some(2)).unwrap(), "0.10");
+        assert_eq!(to_precision(1e21, Some(2)).unwrap(), "1.0e+21");
+        assert_eq!(to_precision(0.000001234, Some(2)).unwrap(), "0.0000012");
+        assert_eq!(to_precision(0.0000001234, Some(2)).unwrap(), "1.2e-7");
+        assert_eq!(to_precision(1234.0, Some(2)).unwrap(), "1.2e+3");
+        assert_eq!(to_precision(999.9, Some(3)).unwrap(), "1.00e+3");
+        assert_eq!(to_precision(9.999, Some(2)).unwrap(), "10");
+        assert_eq!(to_precision(0.00009999, Some(2)).unwrap(), "0.00010");
+        assert_eq!(to_precision(0.0, Some(3)).unwrap(), "0.00");
+        assert_eq!(to_precision(1.0, Some(1)).unwrap(), "1");
+        assert_eq!(
+            to_precision(0.1, Some(100)).unwrap(),
+            "0.1000000000000000055511151231257827021181583404541015625000000000000000000000000000000000000000000000"
+        );
+        assert_eq!(to_precision(1.0, None).unwrap(), "1");
+        assert_eq!(to_precision(1.0, Some(0)), Err(NumberFormatError::Range));
+        assert_eq!(to_precision(1.0, Some(101)), Err(NumberFormatError::Range));
+    }
+
+    #[test]
+    fn big_uint_matches_known_decimal_expansions() {
+        let mut value = BigUint::from_u64(1);
+        value.mul_pow5(1074);
+        let digits = value.to_decimal_string();
+        assert_eq!(digits.len(), 751);
+        assert!(digits.starts_with("49406564584124654417"));
+        assert!(digits.ends_with("19718265533447265625"));
+        assert_eq!(BigUint::from_u64(0).to_decimal_string(), "0");
+        assert_eq!(
+            BigUint::from_u64(1_000_000_000).to_decimal_string(),
+            "1000000000"
+        );
+    }
+}

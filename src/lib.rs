@@ -7,6 +7,7 @@ pub mod decimal;
 pub mod interpreter;
 pub mod json;
 pub mod lexer;
+pub mod number_format;
 pub mod numeric;
 pub mod regexp;
 pub mod uri;
