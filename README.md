@@ -67,14 +67,14 @@ for each call. It roots live objects in a tracing heap.
 
 The shell handles numbers, BigInt arithmetic and fixed-width conversions,
 booleans, null, undefined, UTF-16 strings, templates, object literals with
-methods and dense or sparse arrays. It supports branches, `switch`, loops, recursion, destructuring in
-declarations and parameters, default and rest parameters, mapped and strict
-`arguments`, `throw` and `try`/`catch`/`finally`.
+methods and dense or sparse arrays. It supports branches, `switch`, loops,
+recursion, destructuring in declarations and parameters, default and rest
+parameters, mapped and strict `arguments`, `throw` and `try`/`catch`/`finally`.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
-functions support `call` and `apply`. A closure
-can retain the `let` binding of a particular loop iteration. Captured frames
+functions support `call` and `apply`. A closure can retain the `let` binding
+of a particular loop iteration. Captured frames
 and saved bindings count against the register limit. Arrow functions inherit
 `this` from their enclosing scope. Primitive receivers in non-strict functions
 still need boxing support.
@@ -85,11 +85,13 @@ links. Arrays, Maps and Sets have live iterators that work with `for...of`
 and `Array.from`, including its mapping callback. Set operations such as
 `union` and `intersection` accept Sets and the keys of Maps. Scripts can
 parse and serialize JSON data and access `ArrayBuffer` storage through
-numeric typed arrays and `DataView`. UTC date operations work in the default build.
-Local time requires the `system-icu` feature.
+numeric typed arrays and `DataView`. UTC date operations work in the
+default build. Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
-`search`, `split`, `replace` and `replaceAll`. Unicode mode handles code
+`search`, `split`, `replace` and `replaceAll`. Named captures are available
+through `match.groups`, named backreferences and `$<name>` replacement
+strings. Unicode mode handles code
 points while reporting UTF-16 offsets. Unicode property escapes and the
 `v` flag remain unsupported. Large strings can share storage through
 [ropes](src/rope.rs).
@@ -158,8 +160,12 @@ handles, contexts, syntax checking, script evaluation, BigInt conversions,
 object, array, Date and RegExp creation, property reads and writes,
 enumeration, prototype links and JSON parsing and serialization.
 
-The C API takes snapshots of plain objects, arrays, dates and regular
-expressions returned by scripts.
+The C API takes snapshots of plain objects, arrays, dates, regular
+expressions, fixed-size ArrayBuffers and supported typed arrays returned
+by scripts. Views into the same buffer continue to share their bytes.
+See the [typed array client](src/embedding/typed.c) for an example.
+Resizable buffers, Float16 views and DataViews cannot yet cross this boundary.
+
 Contexts in the same group can share handles to those snapshots and see
 each other's changes. Each evaluation still has an independent global
 environment. Keep a context alive while using it and use each handle only
