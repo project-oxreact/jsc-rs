@@ -58,12 +58,12 @@ fn conversions_preserve_negative_zero_and_reject_non_scalars() {
         ("-0.125", -0.125, true),
     ] {
         let v = Value::scalar(evaluate(&source(text), 100).unwrap()).unwrap();
-        assert_eq!(v.number().to_bits(), expected.to_bits(), "{text}");
+        assert_eq!(v.number().unwrap().to_bits(), expected.to_bits(), "{text}");
         assert_eq!(v.truthy(), truthy, "{text}");
     }
     for word in [ValueBits::UNDEFINED, ValueBits::nan()] {
         let value = Value::scalar(word).unwrap();
-        assert!(value.number().is_nan());
+        assert!(value.number().unwrap().is_nan());
         assert!(!value.truthy());
     }
     for word in [
@@ -71,7 +71,7 @@ fn conversions_preserve_negative_zero_and_reject_non_scalars() {
         ValueBits::DELETED,
         ValueBits::from_raw(0x1000),
     ] {
-        assert_eq!(Value::scalar(word), None);
+        assert!(Value::scalar(word).is_none());
     }
 }
 
@@ -79,6 +79,106 @@ fn conversions_preserve_negative_zero_and_reject_non_scalars() {
 fn custom_global_classes_are_rejected_without_inspection() {
     let mut marker = 0_u8;
     assert!(JSGlobalContextCreate(std::ptr::from_mut(&mut marker).cast()).is_null());
+}
+
+#[test]
+fn strings_compare_as_code_units_and_coerce_only_when_needed() {
+    let text = |s: &str| Value::String(source(s).into());
+    let one = text("1");
+    let hex = text("\u{feff}0x1");
+    assert!(one.strict_equal(&text("1")));
+    assert!(!one.strict_equal(&Value::Number(1.0)));
+    assert!(!one.equal(&hex).unwrap());
+    assert!(hex.equal(&Value::Boolean(true)).unwrap());
+    assert!(Value::Boolean(false).equal(&text("")).unwrap());
+    assert!(!Value::Null.equal(&text("")).unwrap());
+    assert!(Value::Null.equal(&Value::Undefined).unwrap());
+    assert!(!text("é").strict_equal(&text("e\u{301}")));
+    assert!(!text("1\0").equal(&Value::Number(1.0)).unwrap());
+    let units = [0, 0xd800, 0x31, 0xdc00];
+    let malformed = Value::String(Arc::from(units));
+    assert_eq!(malformed.text().unwrap().as_ref(), units);
+    assert!(malformed.truthy());
+    assert!(malformed.number().unwrap().is_nan());
+}
+
+#[test]
+fn symbols_have_identity_and_cannot_be_coerced_to_numbers_or_strings() {
+    let symbol = || Value::Symbol(Arc::new(Some(source("name").into())));
+    let a = symbol();
+    assert!(a.strict_equal(&a.clone()));
+    assert!(!a.equal(&symbol()).unwrap());
+    assert!(!a.equal(&Value::Boolean(true)).unwrap());
+    assert!(a.truthy());
+    assert!(a.number().is_err());
+    assert!(a.text().is_err());
+}
+
+#[test]
+fn predicates_require_issued_handles_and_preserve_numeric_semantics() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = std::ptr::without_provenance(id);
+    let unissued = std::ptr::without_provenance(ValueBits::from_i32(7).raw() as usize);
+    assert!(!JSValueIsNumber(ctx, unissued));
+    assert!(!JSValueIsUndefined(ctx, unissued));
+    assert!(!JSValueIsStrictEqual(ctx, unissued, unissued));
+    assert!(JSValueIsNull(ctx, std::ptr::null()));
+    let seven = JSValueMakeNumber(ctx, 7.0);
+    assert!(JSValueIsNumber(ctx, seven));
+    assert!(JSValueIsStrictEqual(
+        ctx,
+        seven,
+        JSValueMakeNumber(ctx, 7.0)
+    ));
+    let zero = JSValueMakeNumber(ctx, -0.0);
+    assert!(JSValueIsStrictEqual(ctx, zero, JSValueMakeNumber(ctx, 0.0)));
+    assert!(!JSValueIsStrictEqual(
+        ctx,
+        zero,
+        JSValueMakeBoolean(ctx, false)
+    ));
+    let nan = JSValueMakeNumber(ctx, f64::from_bits(u64::MAX));
+    assert!(JSValueIsNumber(ctx, nan));
+    assert!(!JSValueIsStrictEqual(ctx, nan, nan));
+    OpaqueJSContext::release(id);
+    assert!(!JSValueIsNumber(ctx, seven));
+    assert!(JSValueMakeNull(ctx).is_null());
+}
+
+#[test]
+fn roots_are_counted_and_context_release_reclaims_storage() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let string: Arc<[u16]> = source("test").into();
+    let weak = Arc::downgrade(&string);
+    let cell = ctx.allocate(Value::String(string)).unwrap();
+    let number = ctx.immediate(ValueBits::from_i32(123)).unwrap();
+    assert_eq!(ctx.protect(number, true), Some(0));
+    assert_eq!(ctx.protect(cell, true), Some(1));
+    assert_eq!(ctx.protect(cell, true), Some(2));
+    assert_eq!(ctx.protect(cell, false), Some(1));
+    assert_eq!(ctx.protect(cell, false), Some(0));
+    assert_eq!(ctx.protect(cell, false), None);
+    assert_eq!(ctx.protect(cell, true), Some(1));
+
+    assert_eq!(OpaqueJSContext::retain(id), Some(id));
+    OpaqueJSContext::release(id);
+    assert!(OpaqueJSContext::lookup(id).is_some());
+    OpaqueJSContext::release(id);
+    assert!(OpaqueJSContext::lookup(id).is_none());
+    // In-flight operations still own the context until their last Arc drops.
+    assert!(ctx.decode(cell).is_some());
+    drop(ctx);
+    assert!(weak.upgrade().is_none());
+    assert!(OpaqueJSContext::retain(id).is_none());
+
+    let next = OpaqueJSContext::create().unwrap();
+    let other = OpaqueJSContext::lookup(next).unwrap();
+    assert_ne!(id, next);
+    assert!(other.decode(cell).is_none());
+    assert!(other.decode(number).is_none());
+    assert!(other.protect(cell, true).is_none());
+    OpaqueJSContext::release(next);
 }
 
 // Run with WEBKIT_RELEASE set and cargo test embedding::tests::native_client -- --ignored.
@@ -117,7 +217,7 @@ fn native_client() {
         let compiled = cc
             .arg("-I")
             .arg(native.join("JavaScriptCore/Headers"))
-            .args(["src/embedding/client.c", "-L"])
+            .args(["src/embedding/client.c", "src/embedding/values.c", "-L"])
             .arg(dir)
             .arg(format!("-l{library}"))
             .arg("-o")
@@ -142,7 +242,27 @@ fn native_client() {
 
     let reference = run(&native.join("lib"), "JavaScriptCore");
     let actual = run(&target.join("release"), "jsc_rs");
-    assert_eq!(reference.lines().count(), 304);
+    // 304 script cases, 3 malformed JSON inputs, and conversion and
+    // equality rows for each of the primitive values.
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("syntax="))
+            .count(),
+        304
+    );
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("invalid json "))
+            .count(),
+        3
+    );
+    assert_eq!(
+        reference.lines().filter(|s| s.starts_with("type=")).count(),
+        62
+    );
+    assert_eq!(reference.lines().count(), 431);
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {
         assert_eq!(rust, native, "case {index}");

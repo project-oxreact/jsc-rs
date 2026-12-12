@@ -56,6 +56,8 @@ static void check_rejected(JSContextRef ctx, const char *text)
     JSStringRelease(source);
 }
 
+void compare_values(JSGlobalContextRef ctx);
+
 int main(void)
 {
     JSGlobalContextRef first = JSGlobalContextCreate(NULL);
@@ -130,6 +132,7 @@ int main(void)
     JSStringRelease(source);
 #endif
 
+    compare_values(ctx);
     assert(JSValueGetType(ctx, saved) == kJSTypeNumber);
     assert(JSValueToBoolean(ctx, saved));
     assert(JSValueToNumber(ctx, saved, NULL) == 42);
