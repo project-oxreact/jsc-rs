@@ -209,7 +209,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "get-private-name-with-constant-symbol.js",
-        Fails("Unsupported binary operator"),
+        Fails("Unsupported class declaration"),
     ),
     (
         "proxy-get-symbol.js",
@@ -248,14 +248,14 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-tostringtag.js",
         Fails("Invalid or unsupported binding foo"),
     ),
-    // Constructors other than the builtin ones: `Proxy`, `String` and user functions.
+    // Constructors and prototype lookups in scripts with symbol keys.
     (
         "get-by-val-with-symbol-constructor.js",
-        Fails("Unsupported constructor"),
+        Fails("Getter must be a function"),
     ),
     (
         "out-of-memory-while-describing-symbol-for-error.js",
-        Fails("Unsupported constructor"),
+        Fails("StringLimit"),
     ),
     (
         "proxy-with-private-symbols.js",
@@ -267,16 +267,19 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
-        Fails("Unsupported constructor"),
+        Fails("Unsupported call target"),
     ),
     (
         "symbol-enumeration-order.js",
         Fails("Unsupported constructor"),
     ),
-    ("symbol-hasInstance.js", Fails("Unsupported constructor")),
+    (
+        "symbol-hasInstance.js",
+        Fails("Invalid or unsupported binding foo"),
+    ),
     (
         "symbol-tostringtag-watchpoints.js",
-        Fails("Unsupported constructor"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     // Generator functions.
     (
@@ -295,22 +298,25 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // `instanceof`.
     (
         "instanceof-custom-hasinstancesymbol.js",
-        Fails("Unsupported binary operator"),
+        Fails("Invalid or unsupported binding x"),
     ),
     (
         "private-method-polymorphic-with-constant-symbol.js",
-        Fails("Unsupported binary operator"),
+        Fails("Unsupported class declaration"),
     ),
-    ("symbol-instanceof.js", Fails("Unsupported binary operator")),
+    (
+        "symbol-instanceof.js",
+        Fails("Invalid or unsupported binding Symbol"),
+    ),
     (
         "symbol-prototype-to-string-intrinsic.js",
-        Fails("Unsupported binary operator"),
+        Fails("Invalid or unsupported binding Symbol"),
     ),
     (
         "symbol-toprimitive-errors.js",
-        Fails("Unsupported binary operator"),
+        Fails("Unsupported symbol property key"),
     ),
-    // Spread in an array literal.
+    // Spread in method calls.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
         Fails("Unsupported spread in constructor or method call"),

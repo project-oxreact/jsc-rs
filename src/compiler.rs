@@ -24,6 +24,10 @@
 //! selected method across argument evaluation. Known intrinsic names
 //! fall back to host dispatch when no script property shadows them.
 //! Computed method keys support primitive values, excluding symbols.
+//! Script construction snapshots the callee before arguments, then uses
+//! the current prototype for the receiver. Ordinary functions can construct.
+//! Arrows and concise methods remain callable even without that capability.
+//! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -222,8 +226,8 @@ struct Compiler<'a> {
     finalizers: Vec<finally::Finally>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
-    // Source spans for `in`, which quotes the failed expression.
-    in_spans: HashMap<usize, (usize, usize)>,
+    // Source spans for exceptions from calls, constructors, in and instanceof.
+    expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
 }
 
@@ -270,7 +274,7 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
     script.body(&tree, &tree.body, None, 0)?;
-    let main = script.finish(0)?;
+    let main = script.finish(0, false)?;
     Ok(Script {
         main,
         functions: functions
@@ -316,12 +320,12 @@ impl<'a> Compiler<'a> {
             finalizers: vec![],
             handlers: vec![],
             completion: -1,
-            in_spans: HashMap::new(),
+            expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
         }
     }
 
-    fn finish(mut self, parameters: usize) -> Result<Block<Builtin>> {
+    fn finish(mut self, parameters: usize, constructible: bool) -> Result<Block<Builtin>> {
         debug_assert_eq!(self.scopes.len(), self.base + 1);
         self.leave_scope();
         Ok(Block {
@@ -330,9 +334,10 @@ impl<'a> Compiler<'a> {
             constants: self.constants,
             locals: self.locals as usize,
             parameters,
+            constructible,
             calls: self.calls,
             handlers: self.handlers,
-            in_spans: self.in_spans,
+            expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
             environments: self.environments,
         })
@@ -589,15 +594,7 @@ impl<'a> Compiler<'a> {
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         match self.resolve(name)? {
             Some(Binding::Local { slot, .. }) => return self.load(slot),
-            Some(Binding::Function(index)) if !self.is_private_function(name) => {
-                return self.function_value(index, true);
-            }
-            Some(Binding::Function(_)) => {
-                return Err(Error::Unsupported {
-                    offset,
-                    feature: "function value",
-                });
-            }
+            Some(Binding::Function(index)) => return self.function_value(index, true),
             Some(Binding::Arguments) => {
                 return Err(Error::Unsupported {
                     offset,
@@ -785,9 +782,28 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let left = self.expr(p, *left, next)?;
+                if *op == BinaryOp::Instanceof {
+                    let constructor = self.constructor_operand(p, *right, next)?;
+                    let dst = self.local()?;
+                    let scratch = self.local()?;
+                    self.expression_spans
+                        .insert(self.out.position(), (offset, e.span.end.offset));
+                    self.emit(
+                        "op_instanceof",
+                        &[
+                            Register(dst),
+                            Register(left),
+                            Register(constructor),
+                            Register(scratch),
+                            Unsigned(0),
+                            Unsigned(0),
+                        ],
+                    )?;
+                    return Ok(dst);
+                }
                 if *op == BinaryOp::In {
                     let base = self.expr(p, *right, next)?;
-                    self.in_spans.insert(
+                    self.expression_spans.insert(
                         self.out.position(),
                         (e.span.start.offset, e.span.end.offset),
                     );
@@ -885,13 +901,38 @@ impl<'a> Compiler<'a> {
                 prefix,
             } => self.update(p, *op, *argument, *prefix, next),
             ExprKind::Construct { callee, arguments } => {
-                self.construct_date(p, *callee, arguments, (offset, e.span.end.offset), next)
+                let call = (offset, e.span.end.offset);
+                if let ExprKind::Identifier(name) = &p.expr(*callee).kind
+                    && self.binding(name).is_none()
+                    && !matches!(
+                        name.as_str(),
+                        "undefined" | "NaN" | "Infinity" | "globalThis"
+                    )
+                {
+                    // Keep unsupported built-in constructors explicit.
+                    return self.construct_date(p, *callee, arguments, call, next);
+                }
+                // Capture the function before arguments run. Its current
+                // prototype is only consulted by op_construct afterwards.
+                let target = self.constructor_operand(p, *callee, next)?;
+                let mut args = Vec::with_capacity(arguments.len());
+                for &arg in arguments {
+                    args.push(self.expr(p, arg, next)?);
+                }
+                self.emit_call_with_receiver(
+                    Callee::Register(target),
+                    &args,
+                    call,
+                    true,
+                    Some(target),
+                )
             }
             ExprKind::Spread(_) => Err(Error::Unsupported {
                 offset,
                 feature: "spread outside an array literal or script call",
             }),
             ExprKind::This => self.identifier("this", offset),
+            ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
                 self.function_value(index, false)

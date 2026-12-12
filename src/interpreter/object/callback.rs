@@ -15,9 +15,13 @@ impl Realm {
         self: &Rc<Self>,
         index: usize,
         parent: Link,
+        constructible: bool,
     ) -> Result<R, Error> {
         let value = self.create(None)?;
         let id = value.object()?.identity();
+        if constructible {
+            self.install_prototype(id)?;
+        }
         self.callbacks
             .borrow_mut()
             .insert(id, Callback { index, parent });

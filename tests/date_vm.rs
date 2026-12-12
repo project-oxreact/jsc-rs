@@ -213,7 +213,6 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).getUTCYear()",
         "new Date(0).unknown()",
         "let k = 'getTime'; new Date(0)[k]()",
-        "let Date = 1; new Date(0)",
         "new Foo()",
         "new Date(...[1, 2])",
         "Date.prototype.getTime()",

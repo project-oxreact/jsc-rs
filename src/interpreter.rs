@@ -39,7 +39,9 @@ pub(crate) use object::{
 };
 use std::rc::Rc;
 mod stack;
-pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};
+pub(crate) use stack::{
+    Block, CALLEE, Callee, FIRST_ARGUMENT, Handler, NEW_TARGET, execute_script,
+};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
 
@@ -152,6 +154,7 @@ enum Exit {
         resume: usize,
         dst: i32,
         callee: i32,
+        construct: bool,
         receiver: RuntimeValue,
         args: Vec<RuntimeValue>,
     },
@@ -324,7 +327,7 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
 struct SourceText<'a> {
     text: &'a [u16],
     spread_sites: &'a [usize],
-    in_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
+    expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
 }
 
 impl Frame<'_> {
@@ -340,7 +343,7 @@ impl Frame<'_> {
             &mut object::CallArguments::default(),
             SourceText {
                 text: &[],
-                in_spans: None,
+                expression_spans: None,
                 spread_sites: &[],
             },
         )? {
@@ -361,9 +364,11 @@ impl Frame<'_> {
                 offset,
                 opcode: "op_new_func_exp",
             }),
-            Exit::Call { offset, .. } => Err(Error::Unsupported {
+            Exit::Call {
+                offset, construct, ..
+            } => Err(Error::Unsupported {
                 offset,
-                opcode: "op_call",
+                opcode: if construct { "op_construct" } else { "op_call" },
             }),
         }
     }
@@ -541,11 +546,12 @@ where
                         resume: pc,
                         dst: reg(0)?,
                         callee: reg(1)?,
+                        construct: false,
                         receiver: read(2)?,
                         args,
                     });
                 }
-                "call" => {
+                "call" | "construct" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;
                     let count = inst.operands().nth(2).unwrap().raw as usize;
@@ -567,6 +573,7 @@ where
                         resume: pc,
                         dst,
                         callee,
+                        construct: op == "construct",
                         receiver: self.read(!(end as i32))?,
                         args,
                     });
@@ -704,12 +711,22 @@ where
                     }
                     self.write(reg(0)?, realm.create(Some(n as u32))?)?;
                 }
+                "instanceof" => {
+                    let offset = inst.offset();
+                    let text = source
+                        .expression_spans
+                        .and_then(|spans| spans.get(&offset))
+                        .and_then(|&(start, end)| source.text.get(start..end))
+                        .unwrap_or_default();
+                    let result = realm.instance_of(&read(1)?, &read(2)?, offset, text, budget)?;
+                    self.write(reg(0)?, Word::from_bool(result).into())?;
+                }
                 "get_by_val" | "put_by_val_direct" | "put_by_val" | "del_by_val" | "in_by_val" => {
                     if op == "in_by_val" {
                         let base = read(1)?;
                         let RuntimeValue::Object(object) = &base else {
                             let span = source
-                                .in_spans
+                                .expression_spans
                                 .and_then(|spans| spans.get(&inst.offset()))
                                 .copied();
                             let message = in_error_message(&base, source.text, span)?;

@@ -84,6 +84,7 @@ pub(super) enum Host {
     ArrayIteration(Iteration),
     HasMethod(Option<PrototypeKind>),
     CheckMethod,
+    ConstructorMember,
     CheckFunctionMethod,
     Forward(bool),
     FlatMapAppend,
@@ -640,6 +641,9 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if let Host::ConstructorMember = self.host {
+            return runtime.constructor_member(first, argument(args, 1), site);
+        }
         if let Host::CheckFunctionMethod = self.host {
             if matches!(first, RuntimeValue::Object(obj) if obj.is_callback()) {
                 return Ok(Word::UNDEFINED.into());
@@ -947,6 +951,7 @@ impl Builtin {
             Host::ArrayIteration(_)
             | Host::HasMethod(_)
             | Host::CheckMethod
+            | Host::ConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
             Host::FlatMapAppend => {

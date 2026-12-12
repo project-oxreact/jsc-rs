@@ -342,7 +342,8 @@ fn the_storage_limits_are_unchanged() {
     assert_eq!(out, ["4999 8 true"]);
 }
 
-const SHADOWS: [&str; 4] = [
+const SHADOWS: [&str; 5] = [
+    "let DataView = 1; try { new DataView(new ArrayBuffer(1)) } catch(e) { print(e.name) }",
     "try { for (let k of new DataView(new ArrayBuffer(8))) {} } catch (e) { print(e) }",
     "let d = new DataView(new ArrayBuffer(4)); d.getInt8 = 1; try { d.getInt8(0) } catch (e) { print(e) }",
     "let o = {setUint16: 1}; try { o.setUint16(0, 1) } catch (e) { print(e) }",
@@ -352,6 +353,7 @@ const SHADOWS: [&str; 4] = [
 #[test]
 fn shadowed_accessors_use_the_property_value() {
     let expected = [
+        "TypeError",
         "TypeError: {} is not iterable",
         "TypeError: d.getInt8 is not a function. (In 'd.getInt8(0)', 'd.getInt8' is 1)",
         "TypeError: o.setUint16 is not a function. (In 'o.setUint16(0, 1)', 'o.setUint16' is 1)",
@@ -401,7 +403,6 @@ fn unsupported_paths_fail_explicitly() {
     }
     for source in [
         "new DataView(...[new ArrayBuffer(1)])",
-        "let DataView = 1; new DataView(new ArrayBuffer(1))",
         "DataView.BYTES_PER_ELEMENT",
         "new SharedArrayBuffer(8)",
         "new BigInt64Array(1)",

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Ordinary script constructors. The function and its default prototype are
+//! distinct heap objects. The writable property is independent of the code
+//! block's immutable ability to construct. Behavior checked against
+//! Source/JavaScriptCore/runtime/JSFunction.cpp and the pinned shell.
+
+use super::*;
+use crate::property::Descriptor;
+
+impl Runtime<'_> {
+    pub(crate) fn constructor_member(&self, base: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
+        let value = self.realm.read_property(base, key)?;
+        if value.as_scalar().is_some_and(Word::is_undefined)
+            && key.key()? == PropertyKey::from("constructor")
+            && !self.has_method(
+                base,
+                key,
+                Some(crate::interpreter::PrototypeKind::Object),
+                site,
+            )?
+        {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "native constructor",
+            });
+        }
+        Ok(value)
+    }
+}
+
+impl Realm {
+    pub(super) fn install_prototype(self: &Rc<Self>, function: Value) -> Result<(), Error> {
+        let prototype = self.create(None)?;
+        let prototype = prototype.object()?.identity();
+        for (owner, key, value, configurable) in [
+            (function, "prototype", prototype, false),
+            (prototype, "constructor", function, true),
+        ] {
+            self.space
+                .define_own_property(
+                    owner,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(true), Some(false), Some(configurable)),
+                )
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::interpreter) fn construct_receiver(
+        self: &Rc<Self>,
+        target: &R,
+    ) -> Result<R, Error> {
+        self.collect()?;
+        let prototype = match target.get(&R::text("prototype"))? {
+            R::Object(object) => object.identity(),
+            _ => self.prototypes()?.object,
+        };
+        let id = self
+            .space
+            .new_object(Some(prototype))
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
+    pub(in crate::interpreter) fn not_constructor(
+        self: &Rc<Self>,
+        target: &R,
+        source: &[u16],
+    ) -> Result<R, Error> {
+        let description = match target {
+            R::Object(o) if o.is_callback() => "function".into(),
+            R::Object(o) if o.is_array()? => "Array".into(),
+            R::Object(o) if o.is_regexp() => "RegExp".into(),
+            R::Object(_) => "Object".into(),
+            R::String(_) | R::Rope(_) => format!("\"{target}\""),
+            _ => target.to_string(),
+        };
+        let text = String::from_utf16_lossy(source);
+        self.exception(
+            "TypeError",
+            R::text(&format!(
+                "{description} is not a constructor (evaluating '{text}')"
+            )),
+        )
+    }
+
+    pub(in crate::interpreter) fn instance_of(
+        self: &Rc<Self>,
+        value: &R,
+        constructor: &R,
+        offset: usize,
+        source: &[u16],
+        budget: &mut usize,
+    ) -> Result<bool, Error> {
+        let fail = |message: &str| {
+            Err(Error::Thrown {
+                offset,
+                value: self.exception("TypeError", R::text(message))?,
+            })
+        };
+        let R::Object(function) = constructor else {
+            return fail("Right hand side of instanceof is not an object");
+        };
+        if !function.is_callback() {
+            let text = String::from_utf16_lossy(source);
+            let rhs = text
+                .rsplit_once("instanceof")
+                .map_or("Value", |(_, rhs)| rhs.trim());
+            return fail(&format!("{rhs} is not a function. (evaluating '{text}')"));
+        }
+        // OrdinaryHasInstance rejects a primitive LHS before reading the
+        // prototype, even for a callable without a default prototype.
+        let R::Object(object) = value else {
+            return Ok(false);
+        };
+        let R::Object(prototype) = constructor.get(&R::text("prototype"))? else {
+            return fail("instanceof called on an object with an invalid prototype property.");
+        };
+        let mut current = object.identity();
+        loop {
+            *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
+            let Some(parent) = self
+                .space
+                .get_prototype_of(current)
+                .map_err(|_| Error::Heap)?
+            else {
+                return Ok(false);
+            };
+            if parent == prototype.identity() {
+                return Ok(true);
+            }
+            current = parent;
+        }
+    }
+}

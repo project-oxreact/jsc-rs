@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, HashMap};
 // In JSVALUE64 five header registers precede 'this'. Keep the layout for
 // argument addressing, but store control state separately from scalar words.
 pub(crate) const FIRST_ARGUMENT: usize = 6;
+// The interpreter keeps control state out of line, leaving a header
+// word free to retain new.target independently of the fresh receiver.
+pub(crate) const NEW_TARGET: usize = 2;
+pub(crate) const CALLEE: usize = 3;
 const MAX_CALLS: usize = 256;
 const MAX_STACK_WORDS: usize = 1 << 20;
 
@@ -39,12 +43,13 @@ pub(crate) struct Block<B> {
     pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
+    pub constructible: bool,
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
-    /// Source span of each `in` expression, keyed by its instruction offset.
+    /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
-    pub in_spans: HashMap<usize, (usize, usize)>,
+    pub expression_spans: HashMap<usize, (usize, usize)>,
     /// Iterator opens using spread diagnostics, in bytecode order.
     pub spread_sites: Vec<usize>,
 }
@@ -69,6 +74,7 @@ struct Activation<'a, B> {
     arguments: CallArguments,
     pc: usize,
     call_site: usize,
+    constructing: bool,
     // When suspended, this is the destination in this frame for op_ret.
     dst: i32,
 }
@@ -102,6 +108,7 @@ impl<'a, B> Activation<'a, B> {
             arguments: CallArguments::new(args.len(), block.parameters),
             pc: 0,
             call_site: 0,
+            constructing: false,
             dst: 0,
         })
     }
@@ -316,7 +323,7 @@ pub(crate) fn execute_script<B: Copy>(
             arguments,
             super::SourceText {
                 text: source,
-                in_spans: Some(&block.in_spans),
+                expression_spans: Some(&block.expression_spans),
                 spread_sites: &block.spread_sites,
             },
         );
@@ -372,7 +379,7 @@ pub(crate) fn execute_script<B: Copy>(
                 {
                     value.clone()
                 } else {
-                    let value = realm.callback(index, parent)?;
+                    let value = realm.callback(index, parent, functions[index].constructible)?;
                     stack.capture(parent);
                     if declaration {
                         stack
@@ -385,6 +392,14 @@ pub(crate) fn execute_script<B: Copy>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
+                // Ordinary construction substitutes the allocated receiver
+                // only for a normal return of a primitive. Throws unwind
+                // without passing through this path.
+                let value = if active.constructing && !matches!(value, RuntimeValue::Object(_)) {
+                    active.registers[block.locals + FIRST_ARGUMENT - 1].clone()
+                } else {
+                    value
+                };
                 stack.pop(&mut available);
                 let Some(caller) = stack.last_mut() else {
                     return Ok(value);
@@ -432,24 +447,25 @@ pub(crate) fn execute_script<B: Copy>(
                 resume,
                 dst,
                 callee,
-                receiver,
+                construct,
+                mut receiver,
                 args,
             } => {
                 let unsupported = Error::Unsupported {
                     offset,
-                    opcode: "op_call",
+                    opcode: if construct { "op_construct" } else { "op_call" },
                 };
                 let Some(&(reg, target)) = block.calls.get(&offset) else {
                     return Err(unsupported);
                 };
-                if reg != callee {
+                if reg != callee || (construct && !matches!(target, Callee::Register(_))) {
                     return Err(unsupported);
                 }
                 active.pc = resume;
                 // An exported function of a WebAssembly instance is a value that
                 // runs here, like a builtin, and not a script function.
                 let wasm = match target {
-                    Callee::Register(reg) => {
+                    Callee::Register(reg) if !construct => {
                         let value = active.frame().0.read(reg)?;
                         value
                             .object()
@@ -462,7 +478,7 @@ pub(crate) fn execute_script<B: Copy>(
                 let hosted = match (&wasm, target) {
                     (Some(function), _) => {
                         let text = block
-                            .in_spans
+                            .expression_spans
                             .get(&offset)
                             .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
@@ -549,7 +565,7 @@ pub(crate) fn execute_script<B: Copy>(
                     (None, Callee::Function(_) | Callee::Register(_)) => {
                         active.dst = dst;
                         active.call_site = offset;
-                        let (index, parent) = match target {
+                        let (index, parent, identity) = match target {
                             Callee::Function(index) => {
                                 let callee =
                                     functions.get(index).ok_or_else(|| unsupported.clone())?;
@@ -559,14 +575,15 @@ pub(crate) fn execute_script<B: Copy>(
                                     .and_then(|level| block.level.checked_sub(level))
                                     .and_then(|hops| stack.ancestor(hops))
                                     .ok_or_else(|| unsupported.clone())?;
-                                (index, parent)
+                                (index, parent, None)
                             }
                             Callee::Register(reg) => {
                                 let value = active.frame().0.read(reg)?;
-                                if let Some(method) = value
-                                    .object()
-                                    .ok()
-                                    .and_then(|obj| obj.collection_function())
+                                if !construct
+                                    && let Some(method) = value
+                                        .object()
+                                        .ok()
+                                        .and_then(|obj| obj.collection_function())
                                 {
                                     match Runtime::new(&realm)
                                         .call_collection_function(method, &receiver, &args, offset)
@@ -583,13 +600,30 @@ pub(crate) fn execute_script<B: Copy>(
                                     }
                                     continue;
                                 }
-                                let Some(info) =
-                                    value.object().ok().and_then(|obj| obj.callback_info())
+                                let Some(info) = value
+                                    .object()
+                                    .ok()
+                                    .and_then(|obj| obj.callback_info())
+                                    .filter(|info| {
+                                        !construct
+                                            || functions
+                                                .get(info.index)
+                                                .is_some_and(|block| block.constructible)
+                                    })
                                 else {
-                                    let value = realm.exception(
-                                        "TypeError",
-                                        RuntimeValue::text("Value is not a function"),
-                                    )?;
+                                    let value = if construct {
+                                        let text = block
+                                            .expression_spans
+                                            .get(&offset)
+                                            .and_then(|&(start, end)| source.get(start..end))
+                                            .unwrap_or_default();
+                                        realm.not_constructor(&value, text)?
+                                    } else {
+                                        realm.exception(
+                                            "TypeError",
+                                            RuntimeValue::text("Value is not a function"),
+                                        )?
+                                    };
                                     if let Some(value) =
                                         unwind(&mut stack, &mut available, offset, value)?
                                     {
@@ -597,7 +631,7 @@ pub(crate) fn execute_script<B: Copy>(
                                     }
                                     continue;
                                 };
-                                (info.index, info.parent)
+                                (info.index, info.parent, Some(value))
                             }
                             Callee::Host(_) => unreachable!(),
                         };
@@ -630,6 +664,14 @@ pub(crate) fn execute_script<B: Copy>(
                             Err(e) => return Err(e),
                         };
                         let mut child = child;
+                        if let Some(identity) = identity {
+                            if construct {
+                                child.constructing = true;
+                                child.registers[callee.locals + NEW_TARGET] = receiver;
+                                receiver = realm.construct_receiver(&identity)?;
+                            }
+                            child.registers[callee.locals + CALLEE] = identity;
+                        }
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         available -= child.registers.len();
                         stack.push(child);

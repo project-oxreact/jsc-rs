@@ -7,6 +7,7 @@ mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
 mod callback;
+mod constructors;
 pub(super) use callback::ClosureTrace;
 mod collection_iterators;
 mod collections;
@@ -358,7 +359,7 @@ impl ObjectRef {
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
         if self.is_callback()
             && !self.is_wasm_function()
-            && ["arguments", "caller", "prototype", "name", "length"]
+            && ["arguments", "caller", "name", "length"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
         {

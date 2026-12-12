@@ -197,6 +197,10 @@ fn oversized_modules_are_refused_not_truncated() {
 
 const EXPORTED_CALLS: &[(&str, &str)] = &[
     (
+        "var f=inst(MATH).exports.add; try { new f(1,2) } catch(e) { print(e.name) }",
+        "TypeError",
+    ),
+    (
         "try { var i = inst(INT64); print(i.exports.id('x')) } catch(e) { print(e.name) }",
         "SyntaxError",
     ),

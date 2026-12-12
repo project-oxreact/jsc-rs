@@ -146,7 +146,7 @@ impl Compiler<'_> {
         }
         for (id, name) in declarations {
             let slot = self.reserve_function();
-            self.compile_function(p, id, slot, depth + 1)?;
+            self.compile_function(p, id, slot, None, depth + 1)?;
             if last[name] == id {
                 // A fresh callback on every block entry, including loop trips.
                 let value = self.function_value(slot, false)?;

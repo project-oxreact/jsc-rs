@@ -57,7 +57,7 @@ impl Compiler<'_> {
             }
         }
         for (slot, id) in declarations {
-            self.compile_function(p, id, slot, depth + 1)?;
+            self.compile_function(p, id, slot, None, depth + 1)?;
             let function = p.function(id);
             let name = function.name.as_deref().unwrap();
             if aliases.contains(name) {
@@ -79,11 +79,10 @@ impl Compiler<'_> {
         let slot = reserved.unwrap_or_else(|| self.reserve_function());
         // A named expression has a private name outside its parameter and
         // var scopes. It is invisible even to its own call's arguments.
-        if let Some(name) = &function.name {
-            self.scopes
-                .push(Scope::from([(name.clone(), Entry::private_function(slot))]));
+        if function.name.is_some() {
+            self.scopes.push(Scope::new());
         }
-        self.compile_function(p, id, slot, depth)?;
+        self.compile_function(p, id, slot, function.name.as_deref(), depth)?;
         if function.name.is_some() {
             self.scopes.pop();
         }
@@ -95,6 +94,7 @@ impl Compiler<'_> {
         p: &Program,
         id: FunctionId,
         slot: usize,
+        private_name: Option<&str>,
         depth: u16,
     ) -> Result<()> {
         if depth > 96 {
@@ -104,6 +104,7 @@ impl Compiler<'_> {
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
+        let constructible = self.argument_references[id.0].constructible;
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -114,6 +115,11 @@ impl Compiler<'_> {
         child.level = self.level + 1;
         child.strict = function.strict;
         child.emit("op_enter", &[])?;
+        if let Some(name) = private_name {
+            let callee = child.snapshot(interpreter::CALLEE as i32)?;
+            child.scopes[child.base - 1]
+                .insert(name.into(), Entry::private_function(child.level, callee));
+        }
         child.hidden_body_names = hidden.as_ref().or(self.hidden_body_names);
         let parameters = child.parameters(p, id, depth)?;
         child.hidden_body_names = self.hidden_body_names;
@@ -126,8 +132,35 @@ impl Compiler<'_> {
         if params.is_some() {
             child.leave_scope();
         }
-        self.functions[slot] = Some(child.finish(parameters)?);
+        self.functions[slot] = Some(child.finish(parameters, constructible)?);
         Ok(())
+    }
+
+    // Computed references can require user code for key coercion. A
+    // missing 'constructor' can also denote a native function for which
+    // this VM has no first-class value. Check both before evaluating args.
+    pub(super) fn constructor_operand(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+    ) -> Result<i32> {
+        let expr = p.expr(id);
+        if let ExprKind::Member { object, property } = &expr.kind
+            && (matches!(property, parser::Property::Computed(_))
+                || matches!(property, parser::Property::Named(name) if name == "constructor"))
+            && self.prototype_kind(p, *object, property).is_none()
+        {
+            let (base, key) = self.member(p, *object, property, depth + 1)?;
+            let key = self.property_key(key)?;
+            return self.emit_call(
+                Callee::Host(Host::ConstructorMember),
+                &[base, key],
+                (expr.span.start.offset, expr.span.end.offset),
+                false,
+            );
+        }
+        self.expr(p, id, depth)
     }
 
     pub(super) fn call(
@@ -153,6 +186,9 @@ impl Compiler<'_> {
         }
         let mut inputs = Vec::new();
         let callee = match &p.expr(callee).kind {
+            ExprKind::Function(id) if p.function(*id).name.is_some() => {
+                Callee::Register(self.expr(p, callee, next)?)
+            }
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 Callee::Function(self.direct_function(p, *id, None, next)?)
             }
@@ -188,7 +224,7 @@ impl Compiler<'_> {
                     return self.member_call(p, (*object, property), host, arguments, call, next);
                 }
             },
-            ExprKind::Call { .. } | ExprKind::Conditional { .. } => {
+            ExprKind::Construct { .. } | ExprKind::Call { .. } | ExprKind::Conditional { .. } => {
                 Callee::Register(self.expr(p, callee, next)?)
             }
             _ => return Err(unsupported()),
@@ -397,8 +433,14 @@ impl Compiler<'_> {
             _ => self.local()?,
         };
         let argc = inputs.len() as u32 + 1;
+        let op = if construct && matches!(callee, Callee::Register(_)) {
+            self.expression_spans.insert(self.out.position(), call);
+            "op_construct"
+        } else {
+            "op_call"
+        };
         let site = self.out.emit(
-            opcode("op_call"),
+            opcode(op),
             &[
                 Register(dst),
                 Register(target),
@@ -416,7 +458,7 @@ impl Compiler<'_> {
             }),
             Callee::Function(index) => Callee::Function(index),
             Callee::Register(reg) => {
-                self.in_spans.insert(site.offset(), call);
+                self.expression_spans.insert(site.offset(), call);
                 Callee::Register(reg)
             }
         };

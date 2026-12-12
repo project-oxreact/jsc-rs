@@ -169,7 +169,6 @@ fn unsupported_method_forms() {
         "({get x(){return 1}})",
         "({set x(v){}})",
         "({m(){return super.x}}).m()",
-        "new ({m(){}}).m()",
         "({[Symbol.iterator](){}})",
     ] {
         assert!(

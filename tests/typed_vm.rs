@@ -305,7 +305,6 @@ fn unsupported_paths_fail_explicitly() {
         "new SharedArrayBuffer(1)",
         "Uint8Array.BYTES_PER_ELEMENT",
         "new Uint8Array(...[1, 2])",
-        "let Uint8Array = 1; new Uint8Array(1)",
         "ArrayBuffer.unknown(1)",
     ] {
         match compile_error(source) {

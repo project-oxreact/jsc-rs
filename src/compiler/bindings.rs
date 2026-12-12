@@ -85,10 +85,10 @@ impl Entry {
         }
     }
 
-    pub(super) fn private_function(index: usize) -> Self {
+    pub(super) fn private_function(level: u32, reg: i32) -> Self {
         Self {
             private_function: true,
-            ..Self::function(index)
+            ..Self::local(level, reg, false)
         }
     }
 
@@ -131,10 +131,13 @@ impl Compiler<'_> {
             let mut entry = if self.controls.is_empty()
                 && decl.kind == DeclKind::Const
                 && b.init.is_some_and(|id| {
-                    matches!(
-                        p.expr(id).kind,
-                        ExprKind::Function(_) | ExprKind::Arrow { .. }
-                    )
+                    match p.expr(id).kind {
+                        // A named expression needs the actual callee as its
+                        // private binding, including on ordinary calls.
+                        ExprKind::Function(id) => p.function(id).name.is_none(),
+                        ExprKind::Arrow { .. } => true,
+                        _ => false,
+                    }
                 }) {
                 Entry::function(self.reserve_function())
             } else {
@@ -600,7 +603,7 @@ impl Compiler<'_> {
                     slot,
                     mutable: true,
                 }) => self.store(slot, value),
-                Some(Binding::Local { mutable: false, .. }) => {
+                Some(Binding::Local { mutable: false, .. }) if !self.is_private_function(name) => {
                     self.throw_error("TypeError", "Attempted to assign to readonly property.")
                 }
                 Some(Binding::Arguments) => Err(Error::Unsupported {

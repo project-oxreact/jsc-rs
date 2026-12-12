@@ -412,13 +412,9 @@ fn constructor_lengths_holes_and_identity() {
         value("function Array(n){return n+5} Array(3)"),
         Word::from_i32(8).into()
     );
-    assert!(
-        compile(
-            &"function Array(){} new Array(3)"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        )
-        .is_err()
+    assert_eq!(
+        value("function Array(n){this.n=n} let a=new Array(3); a.n===3 && a instanceof Array"),
+        Word::TRUE.into()
     );
 }
 

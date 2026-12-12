@@ -11,6 +11,8 @@ use std::collections::HashSet;
 pub(super) struct References {
     arguments: bool,
     receiver: bool,
+    new_target: bool,
+    pub(super) constructible: bool,
 }
 
 // Associate each use with the innermost ordinary function. Arrows do
@@ -18,13 +20,20 @@ pub(super) struct References {
 // but nested ordinary functions never force one on their callers.
 pub(super) fn references(p: &Program) -> Vec<References> {
     let mut needed = vec![References::default(); p.functions.len()];
+    enum Event {
+        Enter(parser::FunctionId),
+        Arguments,
+        Receiver,
+        NewTarget,
+    }
     let mut events = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
             ExprKind::Identifier(name) if name == "arguments" => {
-                events.push((expr.span.start.offset, None, false))
+                events.push((expr.span.start.offset, Event::Arguments))
             }
-            ExprKind::This => events.push((expr.span.start.offset, None, true)),
+            ExprKind::NewTarget => events.push((expr.span.start.offset, Event::NewTarget)),
+            ExprKind::This => events.push((expr.span.start.offset, Event::Receiver)),
             ExprKind::ObjectLiteral(properties) => {
                 for property in properties {
                     if let parser::ObjectProperty::Method { key, function, .. } = property {
@@ -34,38 +43,38 @@ pub(super) fn references(p: &Program) -> Vec<References> {
                             parser::ObjectKey::Computed(id) => p.expr(*id).span.end.offset,
                             _ => p.function(*function).span.start.offset,
                         };
-                        events.push((start, Some(*function), false));
+                        events.push((start, Event::Enter(*function)));
                     }
                 }
             }
             ExprKind::Function(id) => {
-                events.push((p.function(*id).span.start.offset, Some(*id), false))
+                needed[id.0].constructible = true;
+                events.push((p.function(*id).span.start.offset, Event::Enter(*id)))
             }
             _ => {}
         }
     }
     for stmt in &p.statements {
         if let StmtKind::Function(id) = stmt.kind {
-            events.push((p.function(id).span.start.offset, Some(id), false));
+            needed[id.0].constructible = true;
+            events.push((p.function(id).span.start.offset, Event::Enter(id)));
         }
     }
-    events.sort_unstable_by_key(|&(pos, _, _)| pos);
+    events.sort_unstable_by_key(|(pos, _)| *pos);
     let mut enclosing = Vec::new();
-    for (pos, function, receiver) in events {
+    for (pos, event) in events {
         while enclosing
             .last()
             .is_some_and(|&id| p.function(id).span.end.offset <= pos)
         {
             enclosing.pop();
         }
-        if let Some(id) = function {
-            enclosing.push(id);
-        } else if let Some(id) = enclosing.last() {
-            if receiver {
-                needed[id.0].receiver = true;
-            } else {
-                needed[id.0].arguments = true;
-            }
+        match (event, enclosing.last()) {
+            (Event::Enter(id), _) => enclosing.push(id),
+            (Event::Receiver, Some(id)) => needed[id.0].receiver = true,
+            (Event::Arguments, Some(id)) => needed[id.0].arguments = true,
+            (Event::NewTarget, Some(id)) => needed[id.0].new_target = true,
+            (_, None) => {}
         }
     }
     needed
@@ -142,6 +151,11 @@ impl Compiler<'_> {
         // including supplied undefined values, before any initializer runs.
         let mut mapped = None;
         let refs = self.argument_references[id.0];
+        if refs.new_target {
+            let target = self.snapshot(interpreter::NEW_TARGET as i32)?;
+            self.scopes[self.base]
+                .insert("new.target".into(), Entry::local(self.level, target, false));
+        }
         if refs.receiver {
             let receiver = self.snapshot(FIRST_ARGUMENT as i32 - 1)?;
             if !self.strict {
