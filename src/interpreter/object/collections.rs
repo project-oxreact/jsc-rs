@@ -43,6 +43,13 @@ pub(crate) enum CollectionMethod {
     Add,
     Delete,
     Clear,
+    Union,
+    Intersection,
+    Difference,
+    SymmetricDifference,
+    IsSubsetOf,
+    IsSupersetOf,
+    IsDisjointFrom,
 }
 
 impl CollectionMethod {
@@ -54,6 +61,13 @@ impl CollectionMethod {
             "add" => Self::Add,
             "delete" => Self::Delete,
             "clear" => Self::Clear,
+            "union" => Self::Union,
+            "intersection" => Self::Intersection,
+            "difference" => Self::Difference,
+            "symmetricDifference" => Self::SymmetricDifference,
+            "isSubsetOf" => Self::IsSubsetOf,
+            "isSupersetOf" => Self::IsSupersetOf,
+            "isDisjointFrom" => Self::IsDisjointFrom,
             _ => return None,
         })
     }
@@ -63,7 +77,14 @@ impl CollectionMethod {
     pub(crate) const fn applies_to(self, kind: CollectionKind) -> bool {
         match self {
             Self::Get | Self::Set => matches!(kind, CollectionKind::Map),
-            Self::Add => matches!(kind, CollectionKind::Set),
+            Self::Add
+            | Self::Union
+            | Self::Intersection
+            | Self::Difference
+            | Self::SymmetricDifference
+            | Self::IsSubsetOf
+            | Self::IsSupersetOf
+            | Self::IsDisjointFrom => matches!(kind, CollectionKind::Set),
             Self::Has | Self::Delete | Self::Clear => true,
         }
     }
@@ -115,7 +136,11 @@ impl Realm {
         Ok(R::Object(self.root(id)?))
     }
 
-    fn collection_key(self: &Rc<Self>, value: &R, site: Site<'_>) -> Result<CollectionKey, Error> {
+    pub(super) fn collection_key(
+        self: &Rc<Self>,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<CollectionKey, Error> {
         Ok(match value {
             R::Scalar(word) => {
                 if word.is_undefined() {
@@ -376,6 +401,13 @@ impl Runtime<'_> {
                     Err(self.full(site))
                 }
             }
+            CollectionMethod::Union
+            | CollectionMethod::Intersection
+            | CollectionMethod::Difference
+            | CollectionMethod::SymmetricDifference
+            | CollectionMethod::IsSubsetOf
+            | CollectionMethod::IsSupersetOf
+            | CollectionMethod::IsDisjointFrom => self.set_algebra(method, args, site),
         }
     }
 }

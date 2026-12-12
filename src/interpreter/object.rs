@@ -17,6 +17,7 @@ mod prototypes;
 mod reflect;
 mod regex;
 mod regex_replace;
+mod set_algebra;
 mod string_split;
 mod typed;
 use super::HOST_STRING_LIMIT;

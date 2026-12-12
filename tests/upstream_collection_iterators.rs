@@ -92,7 +92,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-set-iterator-next-deferred-commit.js",
         Fails("Unsupported call target"),
     ),
-    // The set methods `intersection` and friends.
+    // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
     // A user-defined subclass.
     (

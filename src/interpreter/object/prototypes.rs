@@ -153,7 +153,21 @@ impl Realm {
             (CollectionKind::Map, map, map_iterator),
             (CollectionKind::Set, set, set_iterator),
         ] {
-            for name in ["get", "set", "has", "delete", "clear", "add"] {
+            for name in [
+                "get",
+                "set",
+                "has",
+                "delete",
+                "clear",
+                "add",
+                "union",
+                "intersection",
+                "difference",
+                "symmetricDifference",
+                "isSubsetOf",
+                "isSupersetOf",
+                "isDisjointFrom",
+            ] {
                 let method = CollectionMethod::from_name(name).unwrap();
                 if method.applies_to(kind) {
                     let id = space.new_object(Some(object))?;

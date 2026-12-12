@@ -35,6 +35,11 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("set-add-does-not-clobber-map-get.js", Passes),
     ("map-set-clobber-map-get.js", Passes),
     ("set-clear-has.js", Passes),
+    ("set-prototype-union-empty-sets.js", Passes),
+    ("set-prototype-difference-empty-sets.js", Passes),
+    ("set-prototype-isSubsetOf-empty-sets.js", Passes),
+    ("set-prototype-isSupersetOf-empty-sets.js", Passes),
+    ("set-prototype-isDisjointFrom-empty-sets.js", Passes),
     // `Symbol` values.
     ("map-untyped-normalize.js", Fails("Unsupported call target")),
     (
