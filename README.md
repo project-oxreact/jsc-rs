@@ -65,14 +65,15 @@ instructions using the pinned [bytecode schema](src/bytecode/schema.rs).
 The [interpreter](src/interpreter.rs) executes them with a register frame
 for each call. It roots live objects in a tracing heap.
 
-The shell handles numbers, BigInt literals and arithmetic, booleans, null,
-undefined, UTF-16 strings, templates, plain objects and dense or sparse
-arrays. It supports branches, `switch`, loops, recursion, destructuring in
+The shell handles numbers, BigInt arithmetic and fixed-width conversions,
+booleans, null, undefined, UTF-16 strings, templates, object literals with
+methods and dense or sparse arrays. It supports branches, `switch`, loops, recursion, destructuring in
 declarations and parameters, default and rest parameters, mapped and strict
-`arguments`, `throw` and `try`/`catch`.
+`arguments`, `throw` and `try`/`catch`/`finally`.
 
 Functions can be declared inside blocks, passed to array methods such as
-`map`, `flatMap`, `filter` and `reduce`, or returned as closures. A closure
+`map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
+functions support `call` and `apply`. A closure
 can retain the `let` binding of a particular loop iteration. Captured frames
 and saved bindings count against the register limit. Arrow functions inherit
 `this` from their enclosing scope. Primitive receivers in non-strict functions
@@ -80,9 +81,11 @@ still need boxing support.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
-links. Scripts can iterate over `Map` and `Set` entries, parse and serialize
-JSON data, and read and write `ArrayBuffer` storage through numeric typed
-arrays and `DataView`. UTC date operations work in the default build.
+links. Arrays, Maps and Sets have live iterators that work with `for...of`
+and `Array.from`, including its mapping callback. Set operations such as
+`union` and `intersection` accept Sets and the keys of Maps. Scripts can
+parse and serialize JSON data and access `ArrayBuffer` storage through
+numeric typed arrays and `DataView`. UTC date operations work in the default build.
 Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
@@ -151,7 +154,7 @@ support through the system ICU library.
 
 Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
-handles, contexts, syntax checking, script evaluation, primitive conversions,
+handles, contexts, syntax checking, script evaluation, BigInt conversions,
 object, array, Date and RegExp creation, property reads and writes,
 enumeration, prototype links and JSON parsing and serialization.
 
