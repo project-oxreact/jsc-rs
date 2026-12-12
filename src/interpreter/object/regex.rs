@@ -44,7 +44,7 @@
 //! is no longer live.
 
 use super::*;
-use crate::regex_exec::RegExp;
+use crate::regex_exec::{RegExp, StringMatch};
 use crate::regexp::{Flags, flags_string};
 use crate::yarr::CompileError;
 use std::cell::RefCell;
@@ -245,6 +245,60 @@ impl Realm {
 }
 
 impl ObjectRef {
+    pub(crate) fn is_regexp(&self) -> bool {
+        self.0.realm.regexes.get(self.0.id).is_some()
+    }
+
+    pub(crate) fn regex_search(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
+            return Err(unsupported(offset));
+        };
+        let previous = self.get(&LAST_INDEX.encode_utf16().collect::<Vec<_>>())?;
+        let mut regex = regex.borrow_mut();
+        regex.last_index = 0;
+        let matched = regex.exec(input);
+        drop(regex);
+        self.put(property(LAST_INDEX), previous, false, true)?;
+        match matched.map_err(|_| unsupported(offset))? {
+            Some(matched) => Ok(Word::from_number_purified(matched.index as f64).into()),
+            None => Ok(Word::from_i32(-1).into()),
+        }
+    }
+
+    pub(crate) fn regex_match(&self, input: &[u16], offset: usize) -> Result<R, Error> {
+        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
+            return Err(unsupported(offset));
+        };
+        if !regex.borrow().global() {
+            return self.regex_exec(input, offset);
+        }
+        let mut regex = regex.borrow_mut();
+        regex.last_index = 0;
+        let matched = regex.string_match(input);
+        let end = regex.last_index;
+        drop(regex);
+        self.set_last_index(end)?;
+        let Some(StringMatch::Global(matches)) = matched.map_err(|_| unsupported(offset))? else {
+            return Ok(Word::NULL.into());
+        };
+        if matches.len() > input.len().saturating_add(1) {
+            return Err(Error::StringLimit);
+        }
+        let count = u32::try_from(matches.len()).map_err(|_| Error::StringLimit)?;
+        let R::Object(array) = self.0.realm.create(Some(count))? else {
+            return Err(unsupported(offset));
+        };
+        for (index, units) in matches.into_iter().enumerate() {
+            array.put(
+                PropertyKey::from(index.to_string()),
+                R::String(units.into()),
+                true,
+                false,
+            )?;
+        }
+        Ok(R::Object(array))
+    }
+
     pub(crate) fn regex_parts(&self) -> Option<(Vec<u16>, Flags)> {
         let regex = self.0.realm.regexes.get(self.0.id)?;
         let regex = regex.borrow();
@@ -369,10 +423,7 @@ impl ObjectRef {
 
 impl R {
     pub(crate) fn is_regexp(&self) -> bool {
-        matches!(
-            self,
-            R::Object(object) if object.0.realm.regexes.get(object.0.id).is_some()
-        )
+        matches!(self, R::Object(object) if object.is_regexp())
     }
 
     pub(crate) fn regex_test(&self, input: &[u16], offset: usize) -> Result<R, Error> {

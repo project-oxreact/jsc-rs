@@ -301,6 +301,88 @@ mod tests {
         assert_eq!(lines, ["SyntaxError", "SyntaxError", "SyntaxError"]);
     }
 
+    const STRING_SEARCH_MATCH_SCRIPT: &str = r#"
+        let global=/a/g; global.lastIndex=5;
+        let all="aba".match(global);
+        print(all.length, all[0], all[1], global.lastIndex);
+        let empty=/(?:)/g; empty.lastIndex=3;
+        let empties="ab".match(empty);
+        print(empties.length, empties[0]==="", empties[1]==="", empties[2]==="", empty.lastIndex);
+        let miss=/(?:z)/g; miss.lastIndex=4;
+        let none="ab".match(miss);
+        print(none, miss.lastIndex);
+        let non=/a/; non.lastIndex=1;
+        let one="ba".match(non);
+        print(one[0], one.index, one.length, non.lastIndex);
+        let capture="b".match(/(a)?b/);
+        print(capture[0], capture[1], capture.index, capture.length);
+        let sticky=/a/y; sticky.lastIndex=1;
+        let stickyMatch="ba".match(sticky);
+        print(stickyMatch[0], stickyMatch.index, sticky.lastIndex);
+        let searchGlobal=/a/g; searchGlobal.lastIndex=5;
+        print("ba".search(searchGlobal), searchGlobal.lastIndex);
+        let searchSticky=/a/y; searchSticky.lastIndex=1;
+        print("ba".search(searchSticky), searchSticky.lastIndex);
+        let searchNon=/a/; searchNon.lastIndex=1;
+        print("ba".search(searchNon), searchNon.lastIndex);
+        print("ba".match("a")[0], "ba".match("a").index, "ba".search("a"));
+        let undefinedMatch="ab".match(undefined);
+        print(undefinedMatch.length, undefinedMatch[0]==="", undefinedMatch.index);
+        let badMatch="";
+        try { "a".match("("); } catch(e) { badMatch=e.name+": "+e.message }
+        print(badMatch);
+        let badSearch="";
+        try { "a".search("("); } catch(e) { badSearch=e.name+": "+e.message }
+        print(badSearch);
+        let text="ab".repeat(2048);
+        let bounded=/(?:)/g;
+        let matches=text.match(bounded);
+        print(matches.length, bounded.lastIndex);
+    "#;
+
+    #[test]
+    fn string_search_and_match_reuse_regex_state() {
+        assert_eq!(
+            run(STRING_SEARCH_MATCH_SCRIPT),
+            [
+                "2 a a 0",
+                "3 true true true 0",
+                "null 0",
+                "a 1 1 1",
+                "b undefined 0 2",
+                "a 1 2",
+                "1 5",
+                "-1 1",
+                "1 1",
+                "a 1 1",
+                "1 true 0",
+                "SyntaxError: Invalid regular expression: missing )",
+                "SyntaxError: Invalid regular expression: missing )",
+                "4097 0",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_string_search_and_match_match() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", STRING_SEARCH_MATCH_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(STRING_SEARCH_MATCH_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
     #[test]
     fn plain_objects_cannot_spoof_the_regexp_brand() {
         for method in ["test", "exec"] {

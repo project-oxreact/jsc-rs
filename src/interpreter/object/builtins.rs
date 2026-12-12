@@ -198,6 +198,47 @@ impl Runtime<'_> {
         self.realm.create_regex(&source, flags, site.offset)
     }
 
+    pub(crate) fn string_search(
+        &self,
+        string: &[u16],
+        pattern: Option<&R>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let R::Object(regex) = self.regexp_argument(pattern, site)? else {
+            unreachable!("regex construction returns an object")
+        };
+        regex.regex_search(string, site.offset)
+    }
+
+    pub(crate) fn string_match(
+        &self,
+        string: &[u16],
+        pattern: Option<&R>,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let R::Object(regex) = self.regexp_argument(pattern, site)? else {
+            unreachable!("regex construction returns an object")
+        };
+        regex.regex_match(string, site.offset)
+    }
+
+    fn regexp_argument(&self, pattern: Option<&R>, site: Site<'_>) -> Result<R, Error> {
+        if let Some(R::Object(object)) = pattern
+            && object.is_regexp()
+        {
+            return Ok(R::Object(object.clone()));
+        }
+        let mut source = match pattern {
+            None => Vec::new(),
+            Some(value) if value.as_scalar().is_some_and(Word::is_undefined) => Vec::new(),
+            Some(value) => self.regexp_units(value, site)?,
+        };
+        if source.is_empty() {
+            source = "(?:)".encode_utf16().collect();
+        }
+        self.realm.create_regex(&source, Flags::EMPTY, site.offset)
+    }
+
     fn regexp_flags(&self, value: &R, site: Site<'_>) -> Result<Flags, Error> {
         let text = value.to_js_string();
         let units = text.as_utf16().ok_or_else(|| self.unsupported(site))?;
