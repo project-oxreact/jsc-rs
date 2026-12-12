@@ -14,6 +14,7 @@ mod prototypes;
 mod reflect;
 mod regex;
 mod regex_replace;
+mod string_split;
 mod typed;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};

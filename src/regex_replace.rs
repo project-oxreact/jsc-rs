@@ -115,6 +115,10 @@ use crate::yarr::{CompileError, MatchError};
 /// `undefined`, used for an unmatched capture group.
 pub type SplitPart = Option<Vec<u16>>;
 
+/// Bound the number of elements a split can build at once. The builtin's
+/// dense result arrays use the same bulk-operation limit.
+const MAX_SPLIT_PARTS: usize = 1 << 20;
+
 /// A split limit accepted by [`split`].
 ///
 /// Both an explicit [`u32`] and the builtin's optional [`Option<u32>`] form are
@@ -451,6 +455,9 @@ pub fn split<L: SplitLimit>(
             continue;
         }
 
+        if parts.len() >= MAX_SPLIT_PARTS {
+            return Err(ReplaceError::OutputTooLarge.into());
+        }
         parts.push(Some(input[last_match_end..search_index].to_vec()));
         if parts.len() == limit {
             return Ok(parts);
@@ -458,6 +465,9 @@ pub fn split<L: SplitLimit>(
 
         last_match_end = match_end;
         for slot in matched.captures.iter().skip(1) {
+            if parts.len() >= MAX_SPLIT_PARTS {
+                return Err(ReplaceError::OutputTooLarge.into());
+            }
             parts.push(slot.map(|(start, end)| input[start..end].to_vec()));
             if parts.len() == limit {
                 return Ok(parts);
@@ -467,6 +477,9 @@ pub fn split<L: SplitLimit>(
         search_index = last_match_end;
     }
 
+    if parts.len() >= MAX_SPLIT_PARTS {
+        return Err(ReplaceError::OutputTooLarge.into());
+    }
     parts.push(Some(input[last_match_end..size].to_vec()));
     Ok(parts)
 }

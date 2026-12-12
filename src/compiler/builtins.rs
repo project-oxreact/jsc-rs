@@ -9,8 +9,9 @@
 //! hidden-receiver dispatch sends `this` as the first host argument. Names
 //! shared by Array and String first branch on `is_array()` so the same call
 //! site handles both heap arrays and primitive strings; other receivers fail
-//! with Unsupported until the VM can throw a TypeError. Replacement accepts
-//! primitive strings, without callbacks or RegExp.
+//! with Unsupported until the VM can throw a TypeError. Replacement and split
+//! dispatch regular expressions through the runtime bridge; replacement
+//! callbacks remain unsupported.
 
 use super::{
     Compiler, ExprId, ExprKind, Program, RuntimeValue, Word,
@@ -154,6 +155,7 @@ pub(super) enum StringMethod {
     Concat,
     Replace,
     ReplaceAll,
+    Split,
 }
 
 impl Compiler<'_> {
@@ -331,6 +333,7 @@ impl Compiler<'_> {
             "concat" => StringMethod::Concat,
             "replace" => StringMethod::Replace,
             "replaceAll" => StringMethod::ReplaceAll,
+            "split" => StringMethod::Split,
             _ => return None,
         }))
     }
@@ -809,6 +812,25 @@ impl Builtin {
                         };
                     }
                 }
+                if matches!(method, StringMethod::Split) {
+                    let flattened;
+                    let receiver: &[u16] = match first {
+                        RuntimeValue::String(receiver) => receiver,
+                        RuntimeValue::Rope(rope) => {
+                            flattened = rope
+                                .flatten(crate::interpreter::HOST_STRING_LIMIT)
+                                .map_err(|_| Error::StringLimit)?;
+                            &flattened
+                        }
+                        _ => {
+                            return Err(Error::Unsupported {
+                                offset: self.offset,
+                                opcode: "op_call",
+                            });
+                        }
+                    };
+                    return runtime.string_split(receiver, args.get(1), args.get(2), site);
+                }
                 let RuntimeValue::String(receiver) = first else {
                     return Err(Error::Unsupported {
                         offset: self.offset,
@@ -1151,6 +1173,7 @@ impl StringMethod {
                 }
                 string(result)
             }
+            Self::Split => unreachable!("split is dispatched before StringMethod::call"),
             Self::Replace | Self::ReplaceAll => {
                 let replacement = text(argument(args, 1));
                 if first.is_regexp() {
