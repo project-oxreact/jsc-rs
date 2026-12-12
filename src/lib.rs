@@ -24,6 +24,7 @@ pub mod liveness;
 pub mod number;
 pub mod number_format;
 pub mod numeric;
+pub mod objects;
 pub mod parser;
 pub mod property;
 pub mod regexp;

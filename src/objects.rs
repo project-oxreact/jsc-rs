@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A Rust-owned ordinary object model on top of [`crate::handles::Vm`].
+//!
+//! [`ObjectSpace`] owns a [`Vm`] whose cells are [`Object`]s and implements the
+//! ECMAScript ordinary-object internal methods over them: `[[GetPrototypeOf]]`,
+//! `[[SetPrototypeOf]]` with cycle rejection, `[[IsExtensible]]`,
+//! `[[PreventExtensions]]`, `[[GetOwnProperty]]`, `[[DefineOwnProperty]]`,
+//! `[[HasProperty]]`, `[[Get]]`, `[[Set]]`, `[[Delete]]` and
+//! `[[OwnPropertyKeys]]`, plus `for-in` style enumeration. Objects reference
+//! each other only through [`Value`] handles, never pointers.
+//!
+//! Descriptor rules (`ValidateAndApplyPropertyDescriptor`, key ordering) come
+//! from [`crate::property`], which carries the WebKit notices for the code it
+//! adapts. This module's own code is new and follows the specification and the
+//! concepts of `Source/JavaScriptCore/runtime/JSObject.cpp` in the pinned
+//! WebKit revision (6468bf53e0a3a1fb364fc0bd894b35dbc50af01b)
+//! (`JSObject::putInlineSlow`, `setPrototypeWithCycleCheck`, `deleteProperty`,
+//! `preventExtensions`, `defineOwnProperty`, `getPropertyNames`). No WebKit text is
+//! copied, so only the repository BSD-3-Clause license applies here.
+//!
+//! # Callbacks and re-entry
+//!
+//! Accessors are function objects holding a Rust [`Callback`]. Every internal
+//! method copies what it needs out of the heap before calling one, so no heap
+//! borrow is held while user code runs and a callback may freely read, write,
+//! delete, change prototypes or collect garbage. The values a call needs
+//! (callee, `this`, arguments, captures) are rooted for its duration. Anything
+//! a method returns is unrooted, as in [`crate::handles`].
+//!
+//! A callback reports a JavaScript exception with [`ObjectSpace::throw`]; the
+//! exception stays pending (and rooted) in the VM until the caller handles it
+//! with [`Vm::catch`]. [`ObjectSpace::call`] returns early while one is pending.
+//! Callback nesting is limited by [`ObjectSpace::max_call_depth`] and fails with
+//! [`ObjError::StackOverflow`] instead of exhausting the Rust stack.
+//!
+//! # Limits
+//!
+//! No exotic objects (arrays, proxies, typed arrays), no strings or symbols as
+//! values, no realm, no property inline caches, no immutable-prototype
+//! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
+
+mod storage;
+
+use crate::handles::{Thrown, Vm, VmError};
+use crate::heap::{Handle, Trace, Tracer};
+use crate::property::{
+    DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId, order_own_keys,
+    validate_and_apply,
+};
+use core::fmt;
+use std::cell::Cell as StdCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use storage::PropertyMap;
+
+pub use crate::handles::Value;
+
+/// Default for [`ObjectSpace::max_call_depth`].
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 64;
+
+/// Why an object operation failed. A rejected operation that the specification
+/// reports as `false` (for example a failed `[[Set]]`) is `Ok(false)`, not an error,
+/// except for descriptor definition, whose rejection reason is [`ObjError::Define`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum ObjError {
+    /// The VM refused: stale handle, wrong VM, busy and so on.
+    Vm(VmError),
+    /// `ValidateAndApplyPropertyDescriptor` rejected the definition.
+    Define(DefineError),
+    /// A getter or setter in a descriptor was neither undefined nor callable.
+    Descriptor(DescriptorError),
+    /// An object was required and a scalar was given.
+    NotAnObject,
+    /// A callable was required.
+    NotCallable,
+    /// An exception is pending in the VM; recover it with [`Vm::catch`].
+    Thrown(Thrown),
+    /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
+    StackOverflow,
+}
+
+impl fmt::Display for ObjError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Vm(error) => error.fmt(f),
+            Self::Define(error) => error.fmt(f),
+            Self::Descriptor(error) => error.fmt(f),
+            Self::NotAnObject => f.write_str("an object is required"),
+            Self::NotCallable => f.write_str("a function is required"),
+            Self::Thrown(_) => f.write_str("an exception is pending"),
+            Self::StackOverflow => f.write_str("callbacks are nested too deeply"),
+        }
+    }
+}
+
+impl core::error::Error for ObjError {}
+
+impl From<VmError> for ObjError {
+    fn from(error: VmError) -> Self {
+        Self::Vm(error)
+    }
+}
+
+/// The arguments of a native function call.
+pub struct Call<'a> {
+    /// The function being called.
+    pub callee: Value,
+    /// The `this` value; any value, including a scalar.
+    pub this: Value,
+    /// The arguments.
+    pub args: &'a [Value],
+    /// The values the function was created with. They are kept alive with it.
+    pub captures: &'a [Value],
+}
+
+/// A native function body. It must not capture [`Value`]s that need to stay
+/// alive: pass those as captures to [`ObjectSpace::new_function`] instead.
+pub type Callback = Rc<dyn Fn(&ObjectSpace, &Call<'_>) -> Result<Value, ObjError>>;
+
+#[derive(Clone)]
+struct Function {
+    callback: Callback,
+    captures: Vec<Value>,
+}
+
+/// The payload of every cell in an [`ObjectSpace`]: an ordinary object that may
+/// also be callable. Obtain and inspect objects through [`ObjectSpace`].
+pub struct Object {
+    proto: Option<Handle>,
+    extensible: bool,
+    props: PropertyMap,
+    function: Option<Function>,
+}
+
+impl fmt::Debug for Object {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Object")
+            .field("proto", &self.proto)
+            .field("extensible", &self.extensible)
+            .field("callable", &self.function.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Trace for Object {
+    fn trace(&self, tracer: &mut Tracer<'_, Self>) {
+        if let Some(proto) = self.proto {
+            tracer.visit(proto);
+        }
+        for (_, property) in self.props.iter() {
+            match property {
+                Property::Data { value, .. } => value.trace(tracer),
+                Property::Accessor { get, set, .. } => {
+                    get.trace(tracer);
+                    set.trace(tracer);
+                }
+            }
+        }
+        if let Some(function) = &self.function {
+            for capture in &function.captures {
+                capture.trace(tracer);
+            }
+        }
+    }
+}
+
+/// ECMAScript SameValue over [`Value`]s: numbers compare by value with `NaN`
+/// equal to itself and `+0` different from `-0`; cells compare by identity.
+#[must_use]
+pub fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Cell(x), Value::Cell(y)) => x == y,
+        (Value::Scalar(x), Value::Scalar(y)) => match (x.as_number(), y.as_number()) {
+            (Some(x), Some(y)) => (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits(),
+            _ => x == y,
+        },
+        _ => false,
+    }
+}
+
+/// A VM of ordinary objects.
+pub struct ObjectSpace {
+    vm: Vm<Object>,
+    next_symbol: StdCell<u64>,
+    max_call_depth: usize,
+}
+
+impl Default for ObjectSpace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ObjectSpace {
+    /// An empty space with [`DEFAULT_MAX_CALL_DEPTH`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_max_call_depth(DEFAULT_MAX_CALL_DEPTH)
+    }
+
+    /// An empty space whose nested callbacks are limited to `depth`.
+    #[must_use]
+    pub fn with_max_call_depth(depth: usize) -> Self {
+        Self {
+            vm: Vm::new(),
+            next_symbol: StdCell::new(0),
+            max_call_depth: depth,
+        }
+    }
+
+    /// The underlying VM: use it for scopes, [`crate::handles::Strong`],
+    /// [`crate::handles::Weak`], protect counts and explicit collection.
+    #[must_use]
+    pub const fn vm(&self) -> &Vm<Object> {
+        &self.vm
+    }
+
+    /// The nesting limit for callbacks.
+    #[must_use]
+    pub const fn max_call_depth(&self) -> usize {
+        self.max_call_depth
+    }
+
+    /// A fresh symbol identity for use as a property key.
+    pub fn new_symbol(&self) -> SymbolId {
+        let id = self.next_symbol.get();
+        self.next_symbol.set(id + 1);
+        SymbolId::new(id)
+    }
+
+    /// Records a pending exception and returns the error that unwinds with it.
+    pub fn throw(&self, value: Value) -> ObjError {
+        match self.vm.throw(value) {
+            Ok(thrown) => ObjError::Thrown(thrown),
+            Err(error) => ObjError::Vm(error),
+        }
+    }
+
+    fn object(&self, value: Value) -> Result<Handle, ObjError> {
+        value.handle().ok_or(ObjError::NotAnObject)
+    }
+
+    /// Allocates an ordinary object whose prototype is `proto` (`None` for null).
+    /// The result is unrooted.
+    pub fn new_object(&self, proto: Option<Value>) -> Result<Value, ObjError> {
+        self.alloc(proto, None)
+    }
+
+    /// Allocates a callable object. `captures` are traced with the function.
+    pub fn new_function(
+        &self,
+        callback: Callback,
+        captures: Vec<Value>,
+    ) -> Result<Value, ObjError> {
+        self.alloc(None, Some(Function { callback, captures }))
+    }
+
+    fn alloc(&self, proto: Option<Value>, function: Option<Function>) -> Result<Value, ObjError> {
+        let proto = proto.map(|value| self.object(value)).transpose()?;
+        if let Some(proto) = proto {
+            self.require_live(Value::Cell(proto))?;
+        }
+        if let Some(function) = &function {
+            for capture in &function.captures {
+                self.require_live(*capture)?;
+            }
+        }
+        Ok(self.vm.alloc(Object {
+            proto,
+            extensible: true,
+            props: PropertyMap::default(),
+            function,
+        })?)
+    }
+
+    fn require_live(&self, value: Value) -> Result<(), ObjError> {
+        if self.vm.is_live(value)? {
+            Ok(())
+        } else {
+            Err(ObjError::Vm(VmError::Stale))
+        }
+    }
+
+    /// Whether `value` is a live function object.
+    pub fn is_callable(&self, value: Value) -> Result<bool, ObjError> {
+        match value {
+            Value::Scalar(_) => Ok(false),
+            Value::Cell(_) => Ok(self.vm.read(value, |o| o.function.is_some())?),
+        }
+    }
+
+    // Runs `f` one callback level deeper. Returns early while an exception is
+    // pending, and fails instead of nesting past the limit.
+    fn nested<R>(&self, f: impl FnOnce() -> Result<R, ObjError>) -> Result<R, ObjError> {
+        if self.vm.depth() >= self.max_call_depth {
+            return Err(ObjError::StackOverflow);
+        }
+        let mut outcome = None;
+        match self.vm.call(|_| {
+            outcome = Some(f());
+            Ok(())
+        }) {
+            Ok(()) => outcome.unwrap_or(Err(ObjError::StackOverflow)),
+            Err(thrown) => Err(ObjError::Thrown(thrown)),
+        }
+    }
+
+    /// Calls a function object. The callee, `this`, arguments and captures are
+    /// rooted while the callback runs, and no heap borrow is held.
+    pub fn call(&self, callee: Value, this: Value, args: &[Value]) -> Result<Value, ObjError> {
+        self.nested(|| {
+            if !callee.is_cell() {
+                return Err(ObjError::NotCallable);
+            }
+            self.require_live(callee)?;
+            let Some(function) = self.vm.read(callee, |o| o.function.clone())? else {
+                return Err(ObjError::NotCallable);
+            };
+            let scope = self.vm.scope()?;
+            for value in [callee, this].iter().chain(args).chain(&function.captures) {
+                scope.root(*value)?;
+            }
+            (function.callback)(
+                self,
+                &Call {
+                    callee,
+                    this,
+                    args,
+                    captures: &function.captures,
+                },
+            )
+        })
+    }
+
+    fn own(&self, object: Handle, key: &PropertyKey) -> Result<Option<Property<Value>>, ObjError> {
+        Ok(self
+            .vm
+            .read(Value::Cell(object), |o| o.props.get(key).cloned())?)
+    }
+
+    fn proto_of(&self, object: Handle) -> Result<Option<Handle>, ObjError> {
+        Ok(self.vm.read(Value::Cell(object), |o| o.proto)?)
+    }
+
+    /// `[[GetPrototypeOf]]`: the prototype, or `None` for null.
+    pub fn get_prototype_of(&self, object: Value) -> Result<Option<Value>, ObjError> {
+        let handle = self.object(object)?;
+        Ok(self.proto_of(handle)?.map(Value::Cell))
+    }
+
+    /// `[[SetPrototypeOf]]`. Returns `false` if the object is not extensible and
+    /// the prototype would change, or if the change would make a prototype cycle.
+    pub fn set_prototype_of(&self, object: Value, proto: Option<Value>) -> Result<bool, ObjError> {
+        let handle = self.object(object)?;
+        let proto = proto.map(|value| self.object(value)).transpose()?;
+        if let Some(proto) = proto {
+            self.require_live(Value::Cell(proto))?;
+        }
+        let (current, extensible) = self.vm.read(object, |o| (o.proto, o.extensible))?;
+        if current == proto {
+            return Ok(true);
+        }
+        if !extensible {
+            return Ok(false);
+        }
+        // Reject a cycle: walk up from the new prototype looking for `object`.
+        let mut cursor = proto;
+        while let Some(step) = cursor {
+            if step == handle {
+                return Ok(false);
+            }
+            cursor = self.proto_of(step)?;
+        }
+        self.vm.write(object, |o| o.proto = proto)?;
+        Ok(true)
+    }
+
+    /// `[[IsExtensible]]`.
+    pub fn is_extensible(&self, object: Value) -> Result<bool, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| o.extensible)?)
+    }
+
+    /// `[[PreventExtensions]]`. Always succeeds for ordinary objects.
+    pub fn prevent_extensions(&self, object: Value) -> Result<bool, ObjError> {
+        self.object(object)?;
+        self.vm.write(object, |o| o.extensible = false)?;
+        Ok(true)
+    }
+
+    /// `[[GetOwnProperty]]`.
+    pub fn get_own_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+    ) -> Result<Option<Property<Value>>, ObjError> {
+        let handle = self.object(object)?;
+        self.own(handle, key)
+    }
+
+    /// `[[DefineOwnProperty]]`. A rejected definition is [`ObjError::Define`]
+    /// carrying JavaScriptCore's reason; `Reflect.defineProperty` would report
+    /// `false` for it.
+    pub fn define_own_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        descriptor: &Descriptor<Value>,
+    ) -> Result<(), ObjError> {
+        self.object(object)?;
+        for value in [descriptor.value(), descriptor.getter(), descriptor.setter()]
+            .into_iter()
+            .flatten()
+        {
+            self.require_live(*value)?;
+        }
+        let callable_or_undefined = |value: Option<&Value>| match value {
+            Some(&value) if value != Value::UNDEFINED => self.is_callable(value),
+            _ => Ok(true),
+        };
+        if !callable_or_undefined(descriptor.getter())? {
+            return Err(ObjError::Descriptor(DescriptorError::GetterNotCallable));
+        }
+        if !callable_or_undefined(descriptor.setter())? {
+            return Err(ObjError::Descriptor(DescriptorError::SetterNotCallable));
+        }
+        let outcome = self.vm.write(object, |o| {
+            let applied = validate_and_apply(
+                o.props.get(key),
+                o.extensible,
+                descriptor,
+                &Value::UNDEFINED,
+                same_value,
+                |a, b| a == b,
+            )?;
+            o.props.insert(key.clone(), applied);
+            Ok(())
+        })?;
+        outcome.map_err(ObjError::Define)
+    }
+
+    /// `CreateDataProperty`: defines a writable, enumerable, configurable data
+    /// property. Returns `false` if the definition was rejected.
+    pub fn create_data_property(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        let descriptor = Descriptor::data(Some(value), Some(true), Some(true), Some(true));
+        match self.define_own_property(object, key, &descriptor) {
+            Ok(()) => Ok(true),
+            Err(ObjError::Define(_)) => Ok(false),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// `HasOwnProperty`.
+    pub fn has_own_property(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
+        Ok(self.get_own_property(object, key)?.is_some())
+    }
+
+    /// `[[HasProperty]]`: searches the prototype chain.
+    pub fn has_property(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
+        let mut cursor = Some(self.object(object)?);
+        while let Some(step) = cursor {
+            if self.own(step, key)?.is_some() {
+                return Ok(true);
+            }
+            cursor = self.proto_of(step)?;
+        }
+        Ok(false)
+    }
+
+    /// `[[Get]]` with an explicit receiver, which becomes `this` for a getter.
+    pub fn get(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        receiver: Value,
+    ) -> Result<Value, ObjError> {
+        let mut cursor = Some(self.object(object)?);
+        while let Some(step) = cursor {
+            match self.own(step, key)? {
+                Some(Property::Data { value, .. }) => return Ok(value),
+                Some(Property::Accessor { get, .. }) => {
+                    return if get == Value::UNDEFINED {
+                        Ok(Value::UNDEFINED)
+                    } else {
+                        self.call(get, receiver, &[])
+                    };
+                }
+                None => cursor = self.proto_of(step)?,
+            }
+        }
+        Ok(Value::UNDEFINED)
+    }
+
+    /// `[[Set]]` (`OrdinarySet`) with an explicit receiver. Returns `false` when
+    /// the assignment is refused: a read-only or setter-less property found
+    /// first, a receiver that is not an object, or a receiver that cannot take
+    /// the new property.
+    pub fn set(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+    ) -> Result<bool, ObjError> {
+        let mut cursor = Some(self.object(object)?);
+        let mut found = None;
+        while let Some(step) = cursor {
+            found = self.own(step, key)?;
+            if found.is_some() {
+                break;
+            }
+            cursor = self.proto_of(step)?;
+        }
+        match found {
+            Some(Property::Accessor { set, .. }) => {
+                if set == Value::UNDEFINED {
+                    return Ok(false);
+                }
+                self.call(set, receiver, &[value])?;
+                Ok(true)
+            }
+            Some(Property::Data {
+                writable: false, ..
+            }) => Ok(false),
+            Some(Property::Data { .. }) | None => {
+                let Some(target) = receiver.handle() else {
+                    return Ok(false);
+                };
+                match self.own(target, key)? {
+                    Some(Property::Accessor { .. }) => Ok(false),
+                    Some(Property::Data {
+                        writable: false, ..
+                    }) => Ok(false),
+                    Some(Property::Data { .. }) => {
+                        let update = Descriptor::data(Some(value), None, None, None);
+                        match self.define_own_property(receiver, key, &update) {
+                            Ok(()) => Ok(true),
+                            Err(ObjError::Define(_)) => Ok(false),
+                            Err(other) => Err(other),
+                        }
+                    }
+                    None => self.create_data_property(receiver, key, value),
+                }
+            }
+        }
+    }
+
+    /// `[[Delete]]`: `true` if the property is gone afterwards, `false` if it is
+    /// non-configurable.
+    pub fn delete(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.write(object, |o| match o.props.get(key) {
+            None => true,
+            Some(property) if property.configurable() => {
+                o.props.remove(key);
+                true
+            }
+            Some(_) => false,
+        })?)
+    }
+
+    /// `[[OwnPropertyKeys]]`: integer indices ascending, then strings, then
+    /// symbols, each in insertion order; non-enumerable keys included.
+    pub fn own_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| {
+            let mut keys: Vec<PropertyKey> = o.props.iter().map(|(key, _)| key.clone()).collect();
+            order_own_keys(&mut keys);
+            keys
+        })?)
+    }
+
+    /// The enumerable own string keys, as `Object.keys` lists them.
+    pub fn keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        let handle = self.object(object)?;
+        Ok(self
+            .own_string_keys(handle)?
+            .into_iter()
+            .filter_map(|(key, enumerable)| enumerable.then_some(key))
+            .collect())
+    }
+
+    fn own_string_keys(&self, object: Handle) -> Result<Vec<(PropertyKey, bool)>, ObjError> {
+        Ok(self.vm.read(Value::Cell(object), |o| {
+            let mut keys: Vec<PropertyKey> = o
+                .props
+                .iter()
+                .filter(|(key, _)| key.as_string().is_some())
+                .map(|(key, _)| key.clone())
+                .collect();
+            order_own_keys(&mut keys);
+            keys.into_iter()
+                .map(|key| {
+                    let enumerable = o.props.get(&key).is_some_and(Property::enumerable);
+                    (key, enumerable)
+                })
+                .collect()
+        })?)
+    }
+
+    /// The keys a `for-in` loop visits: enumerable string keys of the object and
+    /// then of each prototype, skipping any key already seen on a closer object,
+    /// even if that closer property is non-enumerable.
+    pub fn for_in_keys(&self, object: Value) -> Result<Vec<PropertyKey>, ObjError> {
+        let mut cursor = Some(self.object(object)?);
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        while let Some(step) = cursor {
+            for (key, enumerable) in self.own_string_keys(step)? {
+                if seen.insert(key.clone()) && enumerable {
+                    result.push(key);
+                }
+            }
+            cursor = self.proto_of(step)?;
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod differential;
