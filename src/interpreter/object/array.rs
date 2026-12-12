@@ -81,6 +81,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod mutators;
+
 // Bound visits across the entire nested join, including holes.
 const MAX_JOIN_ELEMENTS: u32 = 1 << 20;
 // Batch short fragments to avoid repeated copies. Keep large repeated

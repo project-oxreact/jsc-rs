@@ -122,6 +122,8 @@ pub(super) enum ArrayMethod {
     Unshift,
     Join,
     Reverse,
+    Fill,
+    CopyWithin,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +254,8 @@ impl Compiler<'_> {
             "unshift" => return Some(Host::ArrayMethod(ArrayMethod::Unshift)),
             "join" => return Some(Host::ArrayMethod(ArrayMethod::Join)),
             "reverse" => return Some(Host::ArrayMethod(ArrayMethod::Reverse)),
+            "fill" => return Some(Host::ArrayMethod(ArrayMethod::Fill)),
+            "copyWithin" => return Some(Host::ArrayMethod(ArrayMethod::CopyWithin)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -536,6 +540,8 @@ impl Builtin {
                     ArrayMethod::Unshift => first.array_unshift(&args[1..]),
                     ArrayMethod::Join => first.array_join(&args[1..]),
                     ArrayMethod::Reverse => first.array_reverse(),
+                    ArrayMethod::Fill => first.array_fill(&args[1..]),
+                    ArrayMethod::CopyWithin => first.array_copy_within(&args[1..]),
                 };
             }
             Host::NumberMethod(method) => {
