@@ -17,8 +17,9 @@
 //! those inside comments. Regexp checks cover flags and pattern structure,
 //! but do not implement the full Yarr grammar.
 //!
-//! Excludes modules, decorators, async/generator functions, block-level
-//! functions, destructuring assignments and catch patterns, labels, switch,
+//! Block functions are lexical, with Annex B aliases in sloppy code.
+//! Excludes modules, decorators, async/generator functions,
+//! destructuring assignments and catch patterns, labels, switch,
 //! for-await-of and optional chains.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -93,6 +94,7 @@ pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
     if parser.token.kind != TokenKind::Eof {
         return Err(parser.error("unexpected closing brace"));
     }
+    parser.finish_hoists(None, &[]);
     Ok(parser.program)
 }
 
@@ -121,6 +123,9 @@ struct Scope {
     // super properties in computed names inside a more deeply nested class.
     enclosing_classes: usize,
     lexical: HashSet<String>,
+    // Only ordinary functions can redeclare each other in a sloppy block.
+    block_functions: HashSet<String>,
+    candidates: Vec<FunctionId>,
     // VarDeclaredNames also includes vars in nested blocks. The function's
     // outer scope includes its parameter names for collision checks.
     vars: HashSet<String>,

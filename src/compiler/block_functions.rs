@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Adapted from WebKit Source/JavaScriptCore/bytecompiler/BytecodeGenerator.cpp
+// (hoistSloppyModeFunctionIfNecessary). Full terms in WEBKIT-LICENSES.
+
+use super::*;
+use parser::FunctionId;
+use std::collections::HashSet;
+
+// A strict block function can be referred to outside its block. If no
+// enclosing binding resolves, reads and calls then throw at runtime.
+pub(super) fn block_names(p: &Program) -> HashSet<&str> {
+    let mut names = HashSet::new();
+    for stmt in &p.statements {
+        if let StmtKind::Block(body) = &stmt.kind {
+            for &id in body {
+                if let StmtKind::Function(f) = p.stmt(id).kind {
+                    names.extend(p.function(f).name.as_deref());
+                }
+            }
+        }
+    }
+    names
+}
+
+impl Compiler<'_> {
+    pub(super) fn is_hidden_name(&self, name: &str) -> bool {
+        self.hidden_in_default(name) || (self.block_names.contains(name) && !self.host_global(name))
+    }
+
+    fn host_global(&self, name: &str) -> bool {
+        self.builtin(name).is_some()
+            || matches!(
+                name,
+                "undefined"
+                    | "Infinity"
+                    | "NaN"
+                    | "Date"
+                    | "Math"
+                    | "JSON"
+                    | "Reflect"
+                    | "Symbol"
+                    | "Intl"
+                    | "eval"
+                    | "globalThis"
+                    | "Function"
+                    | "BigInt"
+                    | "Promise"
+                    | "Map"
+                    | "Set"
+                    | "WeakMap"
+                    | "WeakSet"
+                    | "Proxy"
+                    | "ArrayBuffer"
+            )
+            || self.shell
+                && matches!(
+                    name,
+                    "testLoopCount" | "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
+                )
+            || interpreter::ERROR_NAMES.contains(&name)
+    }
+
+    // Eligible declarations share one var per name. Keep the destination
+    // for each declaration, bypassing intervening simple catch bindings.
+    pub(super) fn reserve_hoists<'p>(
+        &mut self,
+        p: &'p Program,
+        owner: Option<FunctionId>,
+    ) -> Result<HashSet<&'p str>> {
+        let mut aliases = HashSet::new();
+        let scope = self.scopes.len() - 1;
+        for &id in p.sloppy_hoists.get(&owner).into_iter().flatten() {
+            let function = p.function(id);
+            let name = function.name.as_deref().unwrap();
+            if self.is_script() && self.host_global(name) {
+                return Err(Error::Unsupported {
+                    offset: function.span.start.offset,
+                    feature: "block function replacing a host global",
+                });
+            }
+            let entry = if let Some(entry) = self.scopes[scope].get(name) {
+                *entry
+            } else {
+                // Non-simple parameter lists can put the implicit arguments
+                // object one scope outside the var environment.
+                let entry = if name == "arguments"
+                    && scope != self.base
+                    && let Some(entry) = self.scopes[self.base].get(name)
+                {
+                    *entry
+                } else {
+                    Entry::local(self.level, self.local()?, true)
+                };
+                self.scopes[scope].insert(name.into(), entry);
+                entry
+            };
+            let Binding::Local {
+                slot,
+                mutable: true,
+            } = entry.binding
+            else {
+                return Err(Error::Binding {
+                    offset: function.span.start.offset,
+                    name: name.into(),
+                });
+            };
+            self.annex.insert(id, slot);
+            aliases.insert(name);
+        }
+        Ok(aliases)
+    }
+
+    pub(super) fn block_functions(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        depth: u16,
+    ) -> Result<()> {
+        // Reserve every name before compiling any body, for mutual recursion.
+        // The final declaration supplies the initial value for sloppy duplicates.
+        let mut declarations = Vec::new();
+        let mut last = HashMap::new();
+        for &stmt in body {
+            let StmtKind::Function(id) = p.stmt(stmt).kind else {
+                continue;
+            };
+            let name = p.function(id).name.as_deref().unwrap();
+            if last.insert(name, id).is_none() {
+                let entry = Entry::local(self.level, self.local()?, true);
+                self.scopes.last_mut().unwrap().insert(name.into(), entry);
+            }
+            declarations.push((id, name));
+        }
+        for (id, name) in declarations {
+            let slot = self.reserve_function();
+            self.compile_function(p, id, slot, depth + 1)?;
+            if last[name] == id {
+                // A fresh callback on every block entry, including loop trips.
+                let value = self.function_value(slot, false)?;
+                self.initialize_name(DeclKind::Var, name, p.function(id).span.start.offset, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_function(&mut self, p: &Program, id: FunctionId) -> Result<()> {
+        if let Some(&dst) = self.annex.get(&id) {
+            let function = p.function(id);
+            let name = function.name.as_deref().unwrap();
+            // The mutable lexical may have been reassigned since entry.
+            let current = self.identifier(name, function.span.start.offset)?;
+            self.store(dst, current)?;
+        }
+        Ok(())
+    }
+}

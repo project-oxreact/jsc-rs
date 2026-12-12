@@ -453,11 +453,8 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // `eval`, `Intl`, `class` and function declarations inside blocks.
-    (
-        "json-range-error.js",
-        Some("function declarations require a script or function body"),
-    ),
+    // Parsing now reaches the optional chain in this.g.Number?.MAX_VALUE.
+    ("json-range-error.js", Some("13:56: expected ')'")),
 ];
 
 #[test]

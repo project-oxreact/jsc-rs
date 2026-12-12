@@ -108,6 +108,11 @@ pub struct Frame<'a, T = Word> {
 }
 
 enum Exit {
+    Environment {
+        offset: usize,
+        resume: usize,
+        table: usize,
+    },
     NewCallback {
         declaration: bool,
         offset: usize,
@@ -315,6 +320,10 @@ impl Frame<'_> {
                     "op_get_from_scope"
                 },
             }),
+            Exit::Environment { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_create_lexical_environment",
+            }),
             Exit::NewCallback { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_new_func_exp",
@@ -407,6 +416,17 @@ where
                     return Err(Error::Thrown {
                         offset: inst.offset(),
                         value: read(0)?,
+                    });
+                }
+                "create_lexical_environment" => {
+                    let table = read(2)?
+                        .as_scalar()
+                        .and_then(Word::get_u32)
+                        .ok_or(unsupported)?;
+                    return Ok(Exit::Environment {
+                        offset: inst.offset(),
+                        resume: pc,
+                        table: table as usize,
                     });
                 }
                 "new_func_exp" | "new_func" => {

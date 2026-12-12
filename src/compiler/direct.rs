@@ -23,6 +23,7 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         body: &[StmtId],
+        aliases: &std::collections::HashSet<&str>,
         depth: u16,
     ) -> Result<()> {
         let mut declarations = Vec::new();
@@ -31,6 +32,12 @@ impl Compiler<'_> {
                 let function = p.function(id);
                 let name = function.name.as_ref().expect("declaration has a name");
                 let slot = self.reserve_function();
+                // Body functions replaced by Annex B code must resolve via
+                // the same mutable var before and after the block executes.
+                if aliases.contains(name.as_str()) {
+                    declarations.push((slot, id));
+                    continue;
+                }
                 if matches!(
                     name.as_str(),
                     "undefined" | "NaN" | "Infinity" | "arguments"
@@ -51,6 +58,12 @@ impl Compiler<'_> {
         }
         for (slot, id) in declarations {
             self.compile_function(p, id, slot, depth + 1)?;
+            let function = p.function(id);
+            let name = function.name.as_deref().unwrap();
+            if aliases.contains(name) {
+                let value = self.function_value(slot, true)?;
+                self.initialize_name(DeclKind::Var, name, function.span.start.offset, value)?;
+            }
         }
         Ok(())
     }
@@ -77,7 +90,7 @@ impl Compiler<'_> {
         Ok(slot)
     }
 
-    fn compile_function(
+    pub(super) fn compile_function(
         &mut self,
         p: &Program,
         id: FunctionId,
@@ -96,6 +109,7 @@ impl Compiler<'_> {
             self.functions,
             self.shell,
             self.argument_references,
+            self.block_names,
         );
         child.level = self.level + 1;
         child.strict = function.strict;
@@ -108,7 +122,7 @@ impl Compiler<'_> {
         if params.is_some() {
             child.scopes.push(Scope::new());
         }
-        child.body(p, &function.body, depth)?;
+        child.body(p, &function.body, Some(id), depth)?;
         if params.is_some() {
             child.leave_scope();
         }
@@ -157,7 +171,7 @@ impl Compiler<'_> {
                 }
                 None => match self.builtin(name) {
                     Some(host) => Callee::Host(host),
-                    None if self.hidden_in_default(name) => return self.missing_in_default(name),
+                    None if self.is_hidden_name(name) => return self.missing_in_default(name),
                     None => return Err(unsupported()),
                 },
                 _ => return Err(unsupported()),

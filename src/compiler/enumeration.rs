@@ -125,6 +125,10 @@ impl Compiler<'_> {
         depth: u16,
     ) -> Result<()> {
         self.scopes.push(Scope::new());
+        let lexical = Self::lexical_header(left).is_some();
+        if lexical && !self.loops.is_empty() {
+            self.fresh_environment()?;
+        }
         match left {
             // Sloppy for-in permits an initializer for a simple var only.
             ForInit::Declaration(decl) if decl.kind == DeclKind::Var => {
@@ -156,6 +160,9 @@ impl Compiler<'_> {
             self.next_key(&regs, stop)?;
             (regs.state, regs.key)
         };
+        if lexical {
+            self.fresh_environment()?;
+        }
         self.bind_item(p, left, item, depth)?;
         self.loops.push((stop, step));
         self.statement(p, body, depth)?;

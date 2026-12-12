@@ -20,6 +20,9 @@ pub struct Program {
     /// Complete parameter lists for functions with patterns, initializers or rest.
     /// Simple parameter lists stay in Function::params.
     pub parameter_patterns: std::collections::HashMap<FunctionId, Vec<BindingElement>>,
+    /// Sloppy block declarations that copy into a var binding at their
+    /// statement position, grouped by enclosing function (None for script).
+    pub sloppy_hoists: std::collections::HashMap<Option<FunctionId>, Vec<FunctionId>>,
     pub strict: bool,
 }
 

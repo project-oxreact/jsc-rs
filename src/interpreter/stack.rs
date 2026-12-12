@@ -6,7 +6,7 @@
 use super::object::{CallArguments, ClosureTrace, Realm};
 use super::{Error, Exit, Frame, Runtime, RuntimeValue, Word};
 use crate::emitter::Bytecode;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // In JSVALUE64 five header registers precede 'this'. Keep the layout for
 // argument addressing, but store control state separately from scalar words.
@@ -40,17 +40,28 @@ pub(crate) struct Block<B> {
     pub locals: usize,
     pub parameters: usize,
     pub handlers: Vec<Handler>,
+    pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
     /// Source span of each `in` expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub in_spans: HashMap<usize, (usize, usize)>,
 }
 
+// A callback points at a particular iteration of its lexical parent.
+// Registers outside a repeated scope stay shared across all versions.
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    pub(super) frame: usize,
+    version: usize,
+}
+
 struct Activation<'a, B> {
     block: &'a Block<B>,
     // Stack index of the lexical parent, which can differ from the caller.
-    parent: Option<usize>,
-    captured: bool,
+    parent: Option<Link>,
+    last_capture: Option<usize>,
+    version: usize,
+    saved: BTreeMap<(i32, usize), RuntimeValue>,
     declarations: Vec<(usize, RuntimeValue)>,
     registers: Vec<RuntimeValue>,
     arguments: CallArguments,
@@ -65,7 +76,7 @@ impl<'a, B> Activation<'a, B> {
         block: &'a Block<B>,
         args: &[RuntimeValue],
         available: usize,
-        parent: Option<usize>,
+        parent: Option<Link>,
     ) -> Result<Self, Error> {
         let size = block
             .locals
@@ -81,7 +92,9 @@ impl<'a, B> Activation<'a, B> {
         Ok(Self {
             block,
             parent,
-            captured: false,
+            last_capture: None,
+            version: 0,
+            saved: BTreeMap::new(),
             declarations: Vec::new(),
             registers,
             arguments: CallArguments::new(args.len(), block.parameters),
@@ -89,6 +102,58 @@ impl<'a, B> Activation<'a, B> {
             call_site: 0,
             dst: 0,
         })
+    }
+
+    // Preserve only bindings whose previous lifetime could be visible
+    // through a callback. Entries are keyed by the last version in that
+    // lifetime. Nested scopes can advance independently of outer slots.
+    fn reenter(
+        &mut self,
+        slots: &[i32],
+        available: &mut usize,
+        budget: &mut usize,
+        offset: usize,
+    ) -> Result<(), Error> {
+        let Some(capture) = self.last_capture else {
+            return Ok(());
+        };
+        if slots.is_empty() {
+            return Ok(());
+        }
+        *budget = budget
+            .checked_sub(slots.len())
+            .ok_or(Error::BudgetExceeded(offset))?;
+        for &reg in slots {
+            if self
+                .saved
+                .range((reg, capture)..=(reg, usize::MAX))
+                .next()
+                .is_none()
+            {
+                *available = available.checked_sub(1).ok_or(Error::StackOverflow)?;
+                let value = self.frame().0.read(reg)?;
+                self.saved.insert((reg, self.version), value);
+            }
+        }
+        self.version = self.version.checked_add(1).ok_or(Error::StackOverflow)?;
+        Ok(())
+    }
+
+    fn words(&self) -> usize {
+        self.registers.len() + self.saved.len()
+    }
+
+    fn captured_slot(&mut self, version: usize, reg: i32) -> Result<&mut RuntimeValue, Error> {
+        if let Some((_, value)) = self
+            .saved
+            .range_mut((reg, version)..=(reg, usize::MAX))
+            .next()
+        {
+            return Ok(value);
+        }
+        self.registers[..self.block.locals]
+            .get_mut((!reg) as usize)
+            .ok_or(Error::BadRegister(reg))
     }
 
     fn frame(&mut self) -> (Frame<'_, RuntimeValue>, &mut CallArguments) {
@@ -132,10 +197,10 @@ impl<'a, B> Stack<'a, B> {
         let id = self.live.pop().unwrap();
         let slot = &mut self.frames[id];
         let frame = slot.as_ref().unwrap();
-        if frame.captured {
-            self.retired_words += frame.registers.len();
+        if frame.last_capture.is_some() {
+            self.retired_words += frame.words();
         } else {
-            *available += slot.take().unwrap().registers.len();
+            *available += slot.take().unwrap().words();
             self.free.push(id);
         }
     }
@@ -154,7 +219,10 @@ impl<'a, B> Stack<'a, B> {
             }
             marked[id] = true;
             let frame = self.frames[id].as_ref().ok_or(Error::Heap)?;
-            pending.extend(frame.parent);
+            pending.extend(frame.parent.map(|link| link.frame));
+            for value in frame.saved.values() {
+                objects.register(value);
+            }
             for value in &frame.registers {
                 objects.register(value);
             }
@@ -170,7 +238,7 @@ impl<'a, B> Stack<'a, B> {
             if !marked[id]
                 && let Some(frame) = slot.take()
             {
-                *available += frame.registers.len();
+                *available += frame.words();
                 self.free.push(id);
             }
         }
@@ -187,24 +255,28 @@ impl<'a, B> Stack<'a, B> {
         Some(self.frame(id))
     }
 
-    fn capture(&mut self, id: usize) {
+    fn capture(&mut self, id: Link) {
         let mut next = Some(id);
         while let Some(owner) = next {
-            let frame = self.frame(owner);
-            if frame.captured {
+            let frame = self.frame(owner.frame);
+            if frame.last_capture.is_some_and(|v| v >= owner.version) {
                 break;
             }
-            frame.captured = true;
+            frame.last_capture = Some(owner.version);
             next = frame.parent;
         }
     }
 
-    fn ancestor(&self, hops: u32) -> Option<usize> {
-        let mut index = *self.live.last()?;
+    fn ancestor(&self, hops: u32) -> Option<Link> {
+        let frame = *self.live.last()?;
+        let mut link = Link {
+            frame,
+            version: self.frames.get(frame)?.as_ref()?.version,
+        };
         for _ in 0..hops {
-            index = self.frames.get(index)?.as_ref()?.parent?;
+            link = self.frames.get(link.frame)?.as_ref()?.parent?;
         }
-        Some(index)
+        Some(link)
     }
 }
 
@@ -252,6 +324,18 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
+            Exit::Environment {
+                offset,
+                resume,
+                table,
+            } => {
+                let slots = block.environments.get(table).ok_or(Error::Unsupported {
+                    offset,
+                    opcode: "op_create_lexical_environment",
+                })?;
+                active.reenter(slots, &mut available, &mut budget, offset)?;
+                active.pc = resume;
+            }
             Exit::NewCallback {
                 declaration,
                 offset,
@@ -278,7 +362,7 @@ pub(crate) fn execute_script<B: Copy>(
                 // recursive calls, without allocating on direct calls.
                 let callback = if declaration
                     && let Some((_, value)) = stack
-                        .frame(parent)
+                        .frame(parent.frame)
                         .declarations
                         .iter()
                         .find(|(key, _)| *key == index)
@@ -289,7 +373,7 @@ pub(crate) fn execute_script<B: Copy>(
                     stack.capture(parent);
                     if declaration {
                         stack
-                            .frame(parent)
+                            .frame(parent.frame)
                             .declarations
                             .push((index, value.clone()));
                     }
@@ -327,13 +411,18 @@ pub(crate) fn execute_script<B: Copy>(
                             },
                         })?;
                 let current = *stack.live.last().unwrap();
-                let (src, from, dst, to) = if store {
-                    (current, local, owner, slot)
+                if store {
+                    let value = stack.frame(current).frame().0.read(local)?;
+                    *stack
+                        .frame(owner.frame)
+                        .captured_slot(owner.version, slot)? = value;
                 } else {
-                    (owner, slot, current, local)
-                };
-                let value = stack.frame(src).frame().0.read(from)?;
-                stack.frame(dst).frame().0.write(to, value)?;
+                    let value = stack
+                        .frame(owner.frame)
+                        .captured_slot(owner.version, slot)?
+                        .clone();
+                    stack.frame(current).frame().0.write(local, value)?;
+                }
             }
             Exit::Call {
                 offset,
@@ -490,7 +579,7 @@ fn unwind<B>(
             // other temporary roots before entering the catch block. The
             // thrown value itself is held independently in this function.
             // A closure can still reference a lexical in the protected block.
-            if !frame.captured {
+            if frame.last_capture.is_none() {
                 frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
             }
             frame.frame().0.write(handler.binding, value)?;

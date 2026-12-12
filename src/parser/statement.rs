@@ -55,8 +55,8 @@ impl Parser<'_> {
             }
             StmtKind::Class(self.class(true)?)
         } else if self.word("function") {
-            if !list_item || self.scopes.len() != self.function_scope + 1 {
-                return Err(self.error("function declarations require a script or function body"));
+            if !list_item {
+                return Err(self.error("function declaration requires a statement list"));
             }
             StmtKind::Function(self.function(true)?)
         } else if let Some(kind) = self.declaration_kind() {
@@ -72,10 +72,10 @@ impl Parser<'_> {
         } else if self.word("if") {
             self.bump();
             let test = self.condition()?;
-            let consequent = self.statement(false)?;
+            let consequent = self.if_arm()?;
             let alternate = if self.word("else") {
                 self.bump();
-                Some(self.statement(false)?)
+                Some(self.if_arm()?)
             } else {
                 None
             };
@@ -190,6 +190,54 @@ impl Parser<'_> {
         id
     }
 
+    // Annex B treats a function in a sloppy if arm as a singleton
+    // block. This exception does not apply to a bare loop body.
+    fn if_arm(&mut self) -> Parsed<StmtId> {
+        if self.strict() || !self.word("function") {
+            return self.statement(false);
+        }
+        self.enter()?;
+        let start = self.token.span.start;
+        self.scopes.push(Scope::default());
+        let decl = self.statement(true)?;
+        self.pop_block();
+        Ok(self.finish_statement(start, StmtKind::Block(vec![decl])))
+    }
+
+    // Parser.h: bubbleSloppyModeFunctionHoistingCandidates. Wait until
+    // the scope closes so a later lexical declaration can block a hoist.
+    // The simple catch name is in vars, which deliberately permits it.
+    fn pop_block(&mut self) {
+        let scope = self.scopes.pop().unwrap();
+        let parent = self.scopes.last_mut().unwrap();
+        for id in scope.candidates {
+            let name = self.program.function(id).name.as_ref().unwrap();
+            if !scope.lexical.contains(name) {
+                parent.candidates.push(id);
+            }
+        }
+    }
+
+    pub(super) fn finish_hoists(&mut self, owner: Option<FunctionId>, params: &[BindingElement]) {
+        let scope = &mut self.scopes[self.function_scope];
+        if scope.candidates.is_empty() {
+            return;
+        }
+        let mut names = Vec::new();
+        for param in params {
+            param.names(&mut names);
+        }
+        let parameters: HashSet<_> = names.into_iter().map(|(name, _)| name).collect();
+        let mut candidates = std::mem::take(&mut scope.candidates);
+        candidates.retain(|&id| {
+            let name = self.program.function(id).name.as_ref().unwrap();
+            !scope.lexical.contains(name) && !parameters.contains(name.as_str())
+        });
+        if !candidates.is_empty() {
+            self.program.sloppy_hoists.insert(owner, candidates);
+        }
+    }
+
     fn required_block(&mut self, catch: Option<&str>) -> Parsed<StmtId> {
         self.enter()?;
         let start = self.token.span.start;
@@ -203,7 +251,7 @@ impl Parser<'_> {
         self.scopes.push(scope);
         let body = self.statement_list()?;
         self.expect("}")?;
-        self.scopes.pop();
+        self.pop_block();
         Ok(self.finish_statement(start, StmtKind::Block(body)))
     }
 
@@ -277,7 +325,7 @@ impl Parser<'_> {
             let right = self.expression(if of { ASSIGN } else { COMMA }, true)?;
             self.expect(")")?;
             let body = self.loop_body()?;
-            self.scopes.pop();
+            self.pop_block();
             return Ok(if of {
                 StmtKind::ForOf { left, right, body }
             } else {
@@ -299,7 +347,7 @@ impl Parser<'_> {
         };
         self.expect(")")?;
         let body = self.loop_body()?;
-        self.scopes.pop();
+        self.pop_block();
         Ok(StmtKind::For {
             init,
             test,
@@ -356,17 +404,34 @@ impl Parser<'_> {
         let start = self.token.span.start;
         self.bump();
         let name_span = self.token.span;
+        let block = declaration && self.scopes.len() > self.function_scope + 1;
         let name = if declaration || !self.at("(") {
             let name = self.identifier()?;
-            if declaration {
+            if block {
+                if self.strict()
+                    || self
+                        .scopes
+                        .last_mut()
+                        .unwrap()
+                        .block_functions
+                        .insert(name.clone())
+                {
+                    self.declare(DeclKind::Let, &name, name_span)?;
+                }
+            } else if declaration {
                 self.declare(DeclKind::Var, &name, name_span)?;
             }
             Some(name)
         } else {
             None
         };
-        self.function_body(start, name.map(|n| (n, name_span)), Body::Ordinary)
-            .map(|(id, _)| id)
+        let (id, _) = self.function_body(start, name.map(|n| (n, name_span)), Body::Ordinary)?;
+        if block && !self.strict() {
+            // Skip the declaring block's own lexical binding.
+            let parent = self.scopes.len() - 2;
+            self.scopes[parent].candidates.push(id);
+        }
+        Ok(id)
     }
 
     pub(super) fn method(
@@ -494,6 +559,8 @@ impl Parser<'_> {
             self.bump();
             self.statement_list()?
         };
+        let id = FunctionId(self.program.functions.len());
+        self.finish_hoists(Some(id), &params);
         self.scopes.pop();
         self.function_scope = outer_scope;
         self.loops = outer_loops;
@@ -503,7 +570,6 @@ impl Parser<'_> {
         if block {
             self.expect("}")?;
         }
-        let id = FunctionId(self.program.functions.len());
         let params = if simple {
             params.into_iter().map(|b| b.into_binding().name).collect()
         } else {

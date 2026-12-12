@@ -257,6 +257,13 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
 }
 
 const VALID: &[&str] = &[
+    "{function f(){}}",
+    "'use strict';{f();function f(){}}",
+    "{function f(){} function f(){}}",
+    "if(1)function f(){}else function f(){}",
+    "function g(f){{function f(){}}}",
+    "{function f(){}}let f;",
+    "try{}catch(f){{function f(){}}}",
     "({m(...args){}})",
     "for (const [k,v] of entries) {}",
     "let [a]=x",
@@ -459,6 +466,14 @@ const VALID: &[&str] = &[
 ];
 
 const INVALID: &[&str] = &[
+    "'use strict'; {function f(){} function f(){}}",
+    "'use strict'; if(1)function f(){}",
+    "while(false)function f(){}",
+    "{var f;function f(){}}",
+    "{function f(){} {var f}}",
+    "{let f;function f(){}}",
+    "{function f(){} const f=1}",
+    "try{}catch(e){function e(){}}",
     "class C {} 077;",
     "class C {} static;",
     "class {}",
@@ -777,7 +792,6 @@ const UNSUPPORTED: &[&str] = &[
     "async (x)=>x",
     "function* f(){}",
     "async function f(){}",
-    "{function f(){}}",
     "class C{async f(){}}",
     "class C{*f(){}}",
     "@dec class C{}",

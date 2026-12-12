@@ -2,18 +2,19 @@
 //! A function value identifies a code block and a stable lexical parent
 //! in the current execution's activation table.
 use super::*;
+use crate::interpreter::stack::Link;
 
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) struct Callback {
     pub index: usize,
-    pub parent: usize,
+    pub parent: Link,
 }
 
 impl Realm {
     pub(in crate::interpreter) fn callback(
         self: &Rc<Self>,
         index: usize,
-        parent: usize,
+        parent: Link,
     ) -> Result<R, Error> {
         let value = self.create(None)?;
         let id = value.object()?.identity();
@@ -74,7 +75,7 @@ impl<'a> ClosureTrace<'a> {
         let functions = realm.callbacks.borrow();
         while let Some(value) = self.pending.pop() {
             if let Some(callback) = functions.get(&value) {
-                frames.push(callback.parent);
+                frames.push(callback.parent.frame);
             }
             realm
                 .space

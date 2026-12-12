@@ -191,3 +191,28 @@ fn retired_frames_follow_heap_edges_and_reclaim_cycles() {
     let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
     assert_eq!(code.execute_value(5_000_000).unwrap().to_number(), 104.);
 }
+
+#[test]
+fn callbacks_in_earlier_loop_bindings_survive_collection() {
+    let code = compile(
+        &r#"
+        function factory(n){return ()=>++n;}
+        function make(){
+            let save=[];
+            for (let i=0; i<3; i++){
+                let get=factory(i*10);
+                save.push(()=>get()+i);
+            }
+            return save;
+        }
+        let handlers=make();
+        for(let j=0;j<10000;++j)factory(j);
+        let a=handlers[0],b=handlers[1],c=handlers[2];
+        a()+b()+c()
+    "#
+        .encode_utf16()
+        .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(code.execute_value(2_000_000).unwrap().to_number(), 36.);
+}

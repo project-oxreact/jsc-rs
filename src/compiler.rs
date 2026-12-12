@@ -15,8 +15,10 @@
 //! Parameter patterns share declaration limits, including intrinsic
 //! iterators and string keys for object rest.
 //! Arrows inherit the surrounding binding. Escaping function expressions
-//! retain lexical frames. Per-iteration lexical environments, direct
-//! arguments.callee access and sloppy boxing of primitive receivers are unsupported.
+//! retain lexical frames. Block functions are instantiated on entry. Sloppy
+//! aliases are copied at the declaration. Captured loop locals retain earlier
+//! iterations under the stack budget. Direct arguments.callee access and
+//! sloppy boxing of primitive receivers are unsupported.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!
 //! [Script::execute_value] and [Script::execute_value_with_output] expose
@@ -35,6 +37,7 @@
 mod arguments;
 mod array_iteration;
 mod bindings;
+mod block_functions;
 mod builtins;
 mod date;
 mod destructuring;
@@ -176,6 +179,7 @@ impl Script {
 }
 
 struct Compiler<'a> {
+    block_names: &'a std::collections::HashSet<&'a str>,
     // Names local to a body whose parameter initializers are being emitted.
     // These are consulted only after lexical and global resolution fails.
     hidden_body_names: Option<&'a std::collections::HashSet<&'a str>>,
@@ -192,6 +196,9 @@ struct Compiler<'a> {
     locals: i32,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     scopes: &'a mut Vec<Scope>,
+    environments: Vec<Vec<i32>>,
+    pending_environments: Vec<(usize, usize)>,
+    annex: HashMap<parser::FunctionId, bindings::Slot>,
     loops: Vec<(Label, Label)>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
@@ -231,10 +238,17 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     let mut scopes = Vec::new();
     let mut functions = Vec::new();
     let uses_arguments = arguments::references(&tree);
-    let mut script = Compiler::new(&mut scopes, &mut functions, shell, &uses_arguments);
+    let block_names = block_functions::block_names(&tree);
+    let mut script = Compiler::new(
+        &mut scopes,
+        &mut functions,
+        shell,
+        &uses_arguments,
+        &block_names,
+    );
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
-    script.body(&tree, &tree.body, 0)?;
+    script.body(&tree, &tree.body, None, 0)?;
     let main = script.finish(0)?;
     Ok(Script {
         main,
@@ -256,6 +270,7 @@ impl<'a> Compiler<'a> {
         functions: &'a mut Vec<Option<Block<Builtin>>>,
         shell: bool,
         argument_references: &'a [arguments::References],
+        block_names: &'a std::collections::HashSet<&'a str>,
     ) -> Self {
         let base = scopes.len();
         scopes.push(Scope::new());
@@ -263,6 +278,7 @@ impl<'a> Compiler<'a> {
             shell,
             hidden_body_names: None,
             argument_references,
+            block_names,
             strict: false,
             base,
             level: 0,
@@ -272,6 +288,9 @@ impl<'a> Compiler<'a> {
             constants: vec![],
             locals: 1,
             calls: HashMap::new(),
+            environments: vec![],
+            pending_environments: vec![],
+            annex: HashMap::new(),
             loops: vec![],
             handlers: vec![],
             completion: -1,
@@ -291,13 +310,21 @@ impl<'a> Compiler<'a> {
             calls: self.calls,
             handlers: self.handlers,
             in_spans: self.in_spans,
+            environments: self.environments,
         })
     }
 
-    fn body(&mut self, p: &Program, body: &[StmtId], depth: u16) -> Result<()> {
+    fn body(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+        owner: Option<parser::FunctionId>,
+        depth: u16,
+    ) -> Result<()> {
         self.hoist_vars(p, body)?;
         self.reserve_lexicals(p, body)?;
-        self.compile_declarations(p, body, depth)?;
+        let aliases = self.reserve_hoists(p, owner)?;
+        self.compile_declarations(p, body, &aliases, depth)?;
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
         let mut prologue = !self.is_script();
@@ -561,7 +588,7 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            _ if self.hidden_in_default(name) && self.builtin(name).is_none() => {
+            _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }
             _ => Err(Error::Binding {
@@ -948,11 +975,21 @@ impl<'a> Compiler<'a> {
                     binding,
                 });
                 reset(self)?;
-                let mut scope = Scope::new();
+                self.scopes.push(Scope::new());
                 if let Some(name) = name {
-                    scope.insert(name.clone(), Entry::local(self.level, binding, true));
+                    // Unwinding writes a temporary before the catch scope
+                    // can preserve its previous iteration's binding.
+                    let reg = if self.loops.is_empty() {
+                        binding
+                    } else {
+                        self.fresh_environment()?;
+                        self.snapshot(binding)?
+                    };
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .insert(name.clone(), Entry::local(self.level, reg, true));
                 }
-                self.scopes.push(scope);
                 self.statement(p, *block, next)?;
                 self.leave_scope();
                 self.out.bind(done)?;
@@ -972,7 +1009,18 @@ impl<'a> Compiler<'a> {
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
             StmtKind::Block(body) => {
                 self.scopes.push(HashMap::new());
+                if !self.loops.is_empty()
+                    && body.iter().any(|&id| match &p.stmt(id).kind {
+                        StmtKind::Function(_) => true,
+                        StmtKind::Declaration(d) => d.kind != DeclKind::Var,
+                        StmtKind::PatternDeclaration(d) => d.kind != DeclKind::Var,
+                        _ => false,
+                    })
+                {
+                    self.fresh_environment()?;
+                }
                 self.reserve_lexicals(p, body)?;
+                self.block_functions(p, body, next)?;
                 for &s in body {
                     self.statement(p, s, next)?
                 }
@@ -1019,6 +1067,15 @@ impl<'a> Compiler<'a> {
             | StmtKind::DoWhile { body, .. }
             | StmtKind::For { body, .. } => {
                 self.scopes.push(HashMap::new());
+                let header = match &stmt.kind {
+                    StmtKind::For {
+                        init: Some(left), ..
+                    } => Self::lexical_header(left),
+                    _ => None,
+                };
+                if header.is_some() && !self.loops.is_empty() {
+                    self.fresh_environment()?;
+                }
                 let (test, update) = match &stmt.kind {
                     StmtKind::DoWhile { .. } => (None, None),
                     StmtKind::While { test, .. } => (Some(*test), None),
@@ -1050,6 +1107,9 @@ impl<'a> Compiler<'a> {
                 let start = self.out.new_label();
                 let step = self.out.new_label();
                 let stop = self.out.new_label();
+                if header == Some(DeclKind::Let) {
+                    self.fresh_environment()?;
+                }
                 self.out.bind(start)?;
                 if let Some(test) = test {
                     let check = self.expr(p, test, next)?;
@@ -1060,6 +1120,9 @@ impl<'a> Compiler<'a> {
                 self.statement(p, *body, next)?;
                 self.loops.pop();
                 self.out.bind(step)?;
+                if header == Some(DeclKind::Let) {
+                    self.fresh_environment()?;
+                }
                 if let Some(update) = update {
                     self.expr(p, update, next)?;
                 }
@@ -1080,7 +1143,7 @@ impl<'a> Compiler<'a> {
                 };
                 self.emit("op_ret", &[Register(reg)])?;
             }
-            StmtKind::Function(_) => {}
+            StmtKind::Function(id) => self.publish_function(p, *id)?,
         }
         Ok(())
     }

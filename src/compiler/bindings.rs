@@ -30,6 +30,7 @@ pub(super) struct Entry {
     pub(super) binding: Binding,
     ready: Option<Slot>,
     captured: bool,
+    captured_ready: Option<i32>,
     private_function: bool,
     parameter: bool,
     // Deferred constant for a local store compiled before its initializer.
@@ -58,6 +59,7 @@ impl Entry {
             },
             ready: None,
             captured: false,
+            captured_ready: None,
             private_function: false,
             parameter: false,
             skip_rhs: None,
@@ -76,6 +78,7 @@ impl Entry {
             },
             ready: None,
             captured: false,
+            captured_ready: None,
             private_function: false,
             parameter: false,
             skip_rhs: None,
@@ -94,6 +97,7 @@ impl Entry {
             binding: Binding::Function(index),
             ready: None,
             captured: false,
+            captured_ready: None,
             private_function: false,
             parameter: false,
             skip_rhs: None,
@@ -291,8 +295,60 @@ impl Compiler<'_> {
         self.mov(ready.reg, initialized)
     }
 
+    pub(super) fn lexical_header(left: &ForInit) -> Option<DeclKind> {
+        let kind = match left {
+            ForInit::Declaration(d) => d.kind,
+            ForInit::PatternDeclaration(d) => d.kind,
+            ForInit::Expression(_) => return None,
+        };
+        (kind != DeclKind::Var).then_some(kind)
+    }
+
+    // BytecodeGenerator::prepareLexicalScopeForNextForLoopIteration.
+    // The VM keeps current values in locals. A symbolic table identifies
+    // the bindings to preserve before those registers are reused. Capture
+    // information is complete only after compiling the entire scope.
+    pub(super) fn fresh_environment(&mut self) -> Result<()> {
+        if self.argument_references.is_empty() {
+            return Ok(());
+        }
+        let index = self.environments.len();
+        let table = self.constant(Word::from_u32(index.try_into().map_err(|_| Error::Limit)?))?;
+        let dst = self.local()?;
+        let init = self.constant(Word::UNDEFINED)?;
+        self.emit(
+            "op_create_lexical_environment",
+            &[
+                Register(dst),
+                Register(self.completion),
+                Register(table),
+                Register(init),
+            ],
+        )?;
+        self.pending_environments.push((self.scopes.len(), index));
+        self.environments.push(Vec::new());
+        Ok(())
+    }
+
     pub(super) fn leave_scope(&mut self) {
-        for entry in self.scopes.pop().unwrap().into_values() {
+        let depth = self.scopes.len();
+        let scope = self.scopes.pop().unwrap();
+        while let Some(&(owner, index)) = self.pending_environments.last()
+            && owner == depth
+        {
+            self.pending_environments.pop();
+            let slots = &mut self.environments[index];
+            for entry in scope.values() {
+                if entry.captured
+                    && let Binding::Local { slot, .. } = entry.binding
+                {
+                    slots.push(slot.reg);
+                    slots.extend(entry.captured_ready);
+                }
+            }
+            slots.sort_unstable();
+        }
+        for entry in scope.into_values() {
             if let Some(reg) = entry.skip_rhs {
                 self.constants[(reg - FIRST_CONSTANT_REGISTER) as usize] =
                     Word::from_bool(entry.captured).into();
@@ -327,6 +383,9 @@ impl Compiler<'_> {
         let entry = self.scopes[scope].get_mut(name)?;
         if scope < self.base {
             entry.captured = true;
+            if let Some(flag) = entry.ready {
+                entry.captured_ready = Some(flag.reg);
+            }
         }
         Some((scope, *entry))
     }
@@ -439,7 +498,7 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
-    fn store(&mut self, slot: Slot, value: i32) -> Result<()> {
+    pub(super) fn store(&mut self, slot: Slot, value: i32) -> Result<()> {
         if let Some(index) = slot.argument {
             let object = self.arguments_register(slot)?;
             self.emit(
@@ -476,8 +535,7 @@ impl Compiler<'_> {
         }
     }
 
-    // Evaluate a loop target once per successful step. A fresh lexical
-    // binding can reuse its register because no function can escape the step.
+    // Evaluate a loop target once per successful step.
     pub(super) fn bind_item(
         &mut self,
         p: &Program,
@@ -541,6 +599,11 @@ impl Compiler<'_> {
                     offset,
                     feature: "arguments object",
                 }),
+                // Strict assignment to an out-of-scope block name must
+                // throw after the RHS. Sloppy implicit globals are unsupported.
+                None if self.strict && self.is_hidden_name(name) => {
+                    self.throw_error("ReferenceError", &format!("Can't find variable: {name}"))
+                }
                 _ => Err(Error::Binding {
                     offset,
                     name: name.into(),
