@@ -14,6 +14,16 @@ static void describe(JSContextRef ctx, JSValueRef value, JSValueRef sentinel)
     JSValueRef exception = sentinel;
     double n = JSValueToNumber(ctx, value, &exception);
     assert(exception == sentinel);
+    if (JSValueIsString(ctx, value)) {
+        JSStringRef text = JSValueToStringCopy(ctx, value, &exception);
+        assert(text && exception == sentinel);
+        const JSChar *units = JSStringGetCharactersPtr(text);
+        printf("utf16=");
+        for (size_t i = 0; i < JSStringGetLength(text); ++i)
+            printf("%04x", (unsigned)units[i]);
+        putchar(' ');
+        JSStringRelease(text);
+    }
     printf("%u %d ", (unsigned)JSValueGetType(ctx, value), JSValueToBoolean(ctx, value));
     if (isnan(n))
         puts("nan");
@@ -36,11 +46,46 @@ static void compare(JSContextRef ctx, JSValueRef sentinel, JSStringRef script)
 
     exception = sentinel;
     JSValueRef value = JSEvaluateScript(ctx, script, NULL, url, 42, &exception);
+    assert(value ? exception == sentinel : exception && exception != sentinel);
+    JSValueRef completion = value ? value : exception;
+    JSValueProtect(ctx, completion);
     JSStringRelease(url);
     JSStringRelease(script);
-    assert(value ? exception == sentinel : exception && exception != sentinel);
     printf("result=%d ", value != NULL);
-    describe(ctx, value ? value : exception, sentinel);
+    describe(ctx, completion, sentinel);
+    JSValueUnprotect(ctx, completion);
+}
+
+static void check_string_lifetime(bool throws)
+{
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    JSStringRef script = JSStringCreateWithUTF8CString(throws
+        ? "throw '\\ud800' + '\\0x\\udfff'" : "'\\ud800' + '\\0x\\udfff'");
+    JSValueRef ex = NULL;
+    JSValueRef result = JSEvaluateScript(ctx, script, NULL, NULL, 1, &ex);
+    assert(throws ? (!result && ex) : (result && !ex));
+    JSValueRef value = throws ? ex : result;
+    JSValueProtect(ctx, value);
+    if (throws)
+        assert(!JSEvaluateScript(ctx, script, NULL, NULL, 1, NULL));
+    JSStringRelease(script);
+
+    JSGlobalContextRef held = JSGlobalContextRetain(ctx);
+    JSGlobalContextRelease(ctx);
+    JSStringRef next = JSStringCreateWithUTF8CString("'other'");
+    assert(JSEvaluateScript(held, next, NULL, NULL, 1, &ex));
+    assert(ex == (throws ? value : NULL));
+    JSStringRelease(next);
+
+    assert(JSValueIsString(held, value));
+    JSStringRef copy = JSValueToStringCopy(held, value, NULL);
+    assert(copy && JSValueIsStrictEqual(held, value, JSValueMakeString(held, copy)));
+    JSValueUnprotect(held, value);
+    JSGlobalContextRelease(held);
+    const JSChar expected[] = { 0xd800, 0, 'x', 0xdfff };
+    assert(JSStringGetLength(copy) == 4);
+    assert(!memcmp(JSStringGetCharactersPtr(copy), expected, sizeof expected));
+    JSStringRelease(copy);
 }
 
 static void check_rejected(JSContextRef ctx, const char *text)
@@ -60,6 +105,8 @@ void compare_values(JSGlobalContextRef ctx);
 
 int main(void)
 {
+    check_string_lifetime(false);
+    check_string_lifetime(true);
     JSGlobalContextRef first = JSGlobalContextCreate(NULL);
     assert(first);
     JSGlobalContextRef ctx = JSGlobalContextRetain(first);
@@ -78,6 +125,14 @@ int main(void)
         "function f(x) { return x * 2; } f(21)",
         "typeof print === 'undefined'", "typeof 's' === 'string'",
         "Number('4' + '2')", "function join(a,b){return a+b} join('a','b') === 'ab'",
+        "''", "'string'", "'\\ud800'", "'\\udfff'",
+        "'\\u{1f600}'", "'a\\0b'", "String(-0)", "typeof null",
+        "'4' + 2", "function greet(s){return 'hi '+s} greet('JS')",
+        "try {throw 'caught'} catch(e) {e + '!'}", "'\\ud83d' + '\\ude00'",
+        "throw null", "throw undefined", "throw false", "throw true",
+        "throw -0", "throw -123.5", "throw NaN", "throw Infinity",
+        "throw ''", "throw '4' + '2'", "function fail(n){throw n} fail(7)",
+        "try {throw 'a'} catch(e) {throw e+'\\udfff'}",
         "Math.sqrt(2)", "Math.round(-0.4)", "Math.imul(65536, 65537)",
         "{let x=3; x + ++x;}", "{let s=0;for(let i=0;i<10;i++){s+=i;} s;}",
         "if(false) 12;", "let bad = ;", "1 +", "return 1", "absentName", "print(1)",
@@ -93,14 +148,23 @@ int main(void)
     compare(ctx, saved, JSStringCreateWithCharacters(comment, 7));
     compare(ctx, saved, JSStringCreateWithCharacters(wide, 6));
 
+    // Exercise every surrogate as a raw, unpaired code unit in both
+    // completion paths. The embedded NUL must not end the script or value.
+    for (unsigned unit = 0xd800; unit <= 0xdfff; ++unit) {
+        const JSChar text[] = { 't', 'h', 'r', 'o', 'w', ' ', '\'', unit, 0, 'x', '\'' };
+        compare(ctx, saved, JSStringCreateWithCharacters(text + 6, 5));
+        compare(ctx, saved, JSStringCreateWithCharacters(text, 11));
+    }
+
     for (int i = 1; i <= 256; ++i) {
         char expression[96];
         snprintf(expression, sizeof expression, "(%d * 12345 - 765432) / %d", i, i - 128);
         compare(ctx, saved, JSStringCreateWithUTF8CString(expression));
     }
     check_rejected(ctx, "({x: 1})");
-    check_rejected(ctx, "'string'");
+    check_rejected(ctx, "throw ({x: 1})");
     check_rejected(ctx, "[1,2]");
+    check_rejected(ctx, "throw [1,2]");
     check_rejected(ctx, "1n");
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));

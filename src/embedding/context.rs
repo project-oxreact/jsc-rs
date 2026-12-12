@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Issue opaque handles without ever borrowing memory at a caller-provided address.
 
-use super::{Failure, Value, ValueBits};
+use super::{Failure, RuntimeValue, Value, ValueBits};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -100,6 +100,19 @@ impl OpaqueJSContext {
 
     pub(super) fn exception(&self, failure: Failure) -> usize {
         self.failures[failure as usize]
+    }
+
+    /// Share the engine's UTF-16 storage without going through a Unicode
+    /// scalar or C string conversion. Other non-scalar values, including
+    /// objects, have no representation at this boundary.
+    pub(super) fn store_primitive(&self, value: RuntimeValue) -> Result<usize, Failure> {
+        if let RuntimeValue::String(units) = value {
+            self.allocate(Value::String(units))
+                .ok_or(Failure::Execution)
+        } else {
+            let word = value.as_scalar().ok_or(Failure::Unsupported)?;
+            self.immediate(word).ok_or(Failure::Unsupported)
+        }
     }
 
     pub(super) fn immediate(&self, word: ValueBits) -> Option<usize> {

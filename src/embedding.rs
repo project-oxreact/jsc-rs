@@ -2,13 +2,13 @@
 // Adapted from WebKit Source/JavaScriptCore/API/JSBase, JSContextRef,
 // JSValueRef and APICast.h. See embedding/NOTICE for paths and original terms.
 
-//! Initial Linux x86-64 context and evaluation API for independent scalar scripts.
+//! Initial Linux x86-64 context and evaluation API for independent primitive scripts.
 //!
-//! Scripts return numbers, booleans, null or undefined. The value API also
-//! constructs UTF-16 strings and unique symbols. This subset does
+//! Scripts can return or throw numbers, booleans, null, undefined and UTF-16
+//! strings. The value API can also construct unique symbols. This subset does
 //! not maintain a global environment across evaluations or implement custom
 //! classes, objects, host functions, or debugger metadata. Syntax checking
-//! uses the Rust parser's grammar, which is broader than the scalar compiler's.
+//! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
 //! Each create or retain owns one reference. Keep a reference alive while
 //! using the context or any of its values. Use handles from this library only.
@@ -18,11 +18,13 @@
 //! until final release. Protect and unprotect count roots for cells, but this
 //! subset has no tracing collector. JSStringRef inputs are borrowed for the
 //! call. JSValueToStringCopy returns a separately owned JSStringRef.
-//! Failures return null (or false) and optionally an opaque exception marker
-//! owned by the context. These markers have object type and no properties.
+//! An uncaught throw returns a null pointer and writes the thrown value to
+//! the optional exception slot. For other failures, the context supplies
+//! opaque exception markers with object type and no properties.
 //! Successful calls leave the caller's exception slot untouched except for
 //! JSValueCreateJSONString, which clears it as in the native API.
 
+use crate::compiler::RuntimeValue;
 use crate::parser;
 use crate::values::{Kind, ValueBits};
 use crate::{compiler, interpreter, number, number_format};
@@ -168,7 +170,13 @@ fn check_syntax(source: &[u16]) -> Result<(), Failure> {
         .map_err(|_| Failure::Syntax)
 }
 
-fn evaluate(source: &[u16], budget: usize) -> Result<ValueBits, Failure> {
+#[derive(Debug, PartialEq)]
+enum Completion {
+    Normal(RuntimeValue),
+    Thrown(RuntimeValue),
+}
+
+fn evaluate(source: &[u16], budget: usize) -> Result<Completion, Failure> {
     let script = compiler::compile_with_shell(source, false).map_err(|error| match error {
         compiler::Error::Parse(_) => Failure::Syntax,
         compiler::Error::Binding { .. } => Failure::Binding,
@@ -176,12 +184,12 @@ fn evaluate(source: &[u16], budget: usize) -> Result<ValueBits, Failure> {
         compiler::Error::Limit | compiler::Error::Emit(_) => Failure::Execution,
     })?;
 
-    let result = script.execute(budget).map_err(|error| match error {
-        interpreter::Error::Unsupported { .. } | interpreter::Error::NonScalar => {
-            Failure::Unsupported
+    match script.execute_value(budget) {
+        Ok(value) => Ok(Completion::Normal(value)),
+        Err(interpreter::Error::Thrown { value, .. }) => Ok(Completion::Thrown(value)),
+        Err(interpreter::Error::Unsupported { .. } | interpreter::Error::NonScalar) => {
+            Err(Failure::Unsupported)
         }
-        _ => Failure::Execution,
-    })?;
-    Value::scalar(result).ok_or(Failure::Unsupported)?;
-    Ok(result)
+        Err(_) => Err(Failure::Execution),
+    }
 }

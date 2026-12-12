@@ -3,7 +3,7 @@
 // See NOTICE in this directory for the full paths and original licenses.
 
 pub use super::context::OpaqueJSContext;
-use super::{Failure, INSTRUCTION_BUDGET, JSType, Value, check_syntax, evaluate};
+use super::{Completion, Failure, INSTRUCTION_BUDGET, JSType, Value, check_syntax, evaluate};
 use crate::api_string::JSStringRef;
 mod values;
 use std::ffi::{c_int, c_void};
@@ -98,7 +98,9 @@ unsafe fn run<T>(
 
 /// Evaluate one independent script. A non-null this object is unsupported.
 /// The URL and starting line have no effect without diagnostic metadata.
-/// On failure return null and set the optional exception slot.
+/// On success leave the exception slot untouched. On a throw return a null
+/// pointer and write the thrown primitive to the optional slot. Other errors
+/// use an opaque exception marker instead.
 ///
 /// # Safety
 /// Non-null context and string handles must belong to this library and
@@ -119,12 +121,23 @@ pub unsafe extern "C" fn JSEvaluateScript(
         if !this_object.is_null() {
             return Err(Failure::Unsupported);
         }
-        ctx.immediate(evaluate(source, INSTRUCTION_BUDGET)?)
-            .ok_or(Failure::Execution)
+        match evaluate(source, INSTRUCTION_BUDGET)? {
+            Completion::Normal(value) => ctx.store_primitive(value).map(Some),
+            Completion::Thrown(value) => {
+                // A discarded throw needs no context allocation. JS null
+                // and undefined both have non-null handles when requested.
+                if !exception.is_null() {
+                    let id = ctx.store_primitive(value)?;
+                    // SAFETY: The caller grants exclusive access to one aligned slot.
+                    unsafe { exception.write(ptr::without_provenance(id)) };
+                }
+                Ok(None)
+            }
+        }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };
-    value_ref(result)
+    value_ref(result.flatten())
 }
 
 /// Parse without compiling or executing. Failure includes grammar outside

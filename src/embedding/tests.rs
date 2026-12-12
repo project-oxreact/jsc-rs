@@ -16,7 +16,11 @@ fn distinguishes_completion_from_failure() {
         ("3 < 4", ValueBits::TRUE),
         ("let x = 2; x * 21", ValueBits::from_i32(42)),
     ] {
-        assert_eq!(evaluate(&source(text), 100), Ok(expected), "{text}");
+        assert_eq!(
+            evaluate(&source(text), 100),
+            Ok(Completion::Normal(expected.into())),
+            "{text}"
+        );
     }
     let input = source("let x = ;");
     assert_eq!(check_syntax(&input), Err(Failure::Syntax));
@@ -25,26 +29,30 @@ fn distinguishes_completion_from_failure() {
 }
 
 #[test]
-fn checking_never_executes_or_requires_scalar_lowering() {
+fn checking_never_executes_or_requires_primitive_lowering() {
     let infinite = source("while(true) {}");
     assert_eq!(check_syntax(&infinite), Ok(()));
     assert_eq!(evaluate(&infinite, 64), Err(Failure::Execution));
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
     for text in [
         "({a:1})",
-        "'hello'",
+        "throw ({a:1})",
         "1n",
         "[1]",
+        "throw [1]",
         "print(1)",
         "function f(){} noInline(f)",
         r"pr\u0069nt(1)",
     ] {
         assert_eq!(check_syntax(&source(text)), Ok(()), "{text}");
-        assert_eq!(
-            evaluate(&source(text), 100),
-            Err(Failure::Unsupported),
-            "{text}"
-        );
+        // Even if the compiler supports objects, the C API must reject them.
+        let result = evaluate(&source(text), 100).and_then(|completion| match completion {
+            Completion::Normal(value) | Completion::Thrown(value) => ctx.store_primitive(value),
+        });
+        assert_eq!(result, Err(Failure::Unsupported), "{text}");
     }
+    OpaqueJSContext::release(id);
 }
 
 #[test]
@@ -57,7 +65,11 @@ fn conversions_preserve_negative_zero_and_reject_non_scalars() {
         ("Infinity", f64::INFINITY, true),
         ("-0.125", -0.125, true),
     ] {
-        let v = Value::scalar(evaluate(&source(text), 100).unwrap()).unwrap();
+        let Completion::Normal(RuntimeValue::Scalar(word)) = evaluate(&source(text), 100).unwrap()
+        else {
+            panic!("expected a scalar result for {text}");
+        };
+        let v = Value::scalar(word).unwrap();
         assert_eq!(v.number().unwrap().to_bits(), expected.to_bits(), "{text}");
         assert_eq!(v.truthy(), truthy, "{text}");
     }
@@ -73,6 +85,87 @@ fn conversions_preserve_negative_zero_and_reject_non_scalars() {
     ] {
         assert!(Value::scalar(word).is_none());
     }
+}
+
+#[test]
+fn thrown_scalars_keep_their_type_and_payload() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    for (expr, expected) in [
+        ("null", ValueBits::NULL),
+        ("undefined", ValueBits::UNDEFINED),
+        ("false", ValueBits::FALSE),
+        ("true", ValueBits::TRUE),
+        ("-0", ValueBits::from_number_purified(-0.0)),
+        ("-123.5", ValueBits::from_number_purified(-123.5)),
+        ("6 * 7", ValueBits::from_i32(42)),
+        ("Infinity", ValueBits::from_number_purified(f64::INFINITY)),
+    ] {
+        let input = source(&format!("function fail() {{throw {expr}}} fail()"));
+        let Completion::Thrown(value) = evaluate(&input, 100).unwrap() else {
+            panic!("expected an uncaught throw for {expr}");
+        };
+        let token = ctx.store_primitive(value).unwrap();
+        assert_ne!(token, 0);
+        assert_eq!(token, expected.raw() as usize, "{expr}");
+        assert_eq!(
+            ctx.decode(token).unwrap().ty(),
+            Value::scalar(expected).unwrap().ty()
+        );
+    }
+    assert_eq!(
+        ctx.store_primitive(ValueBits::EMPTY.into()),
+        Err(Failure::Unsupported)
+    );
+    assert_eq!(
+        ctx.store_primitive(ValueBits::from_raw(0x1000).into()),
+        Err(Failure::Unsupported)
+    );
+    OpaqueJSContext::release(id);
+}
+
+#[test]
+fn string_completions_keep_the_engine_buffer_until_context_release() {
+    let id = OpaqueJSContext::create().unwrap();
+    let ctx = OpaqueJSContext::lookup(id).unwrap();
+    let expected = [0xd800, 0, 0xd83d, 0xde00, 0xdfff];
+    let mut buffers = Vec::new();
+    for (text, thrown) in [
+        (r"'\ud800' + '\0\u{1f600}\udfff'", false),
+        (
+            r"function fail(s){throw s + '\udfff'} fail('\ud800\0\u{1f600}')",
+            true,
+        ),
+        (
+            r"try {throw '\ud800\0'} catch (e) {e + '\u{1f600}\udfff'}",
+            false,
+        ),
+        (
+            r"try {throw '\ud800\0'} catch (e) {throw e + '\u{1f600}\udfff'}",
+            true,
+        ),
+    ] {
+        let completion = evaluate(&source(text), 100).unwrap();
+        let value = match (completion, thrown) {
+            (Completion::Normal(v), false) | (Completion::Thrown(v), true) => v,
+            _ => panic!("wrong completion for {text}"),
+        };
+        let RuntimeValue::String(units) = &value else {
+            panic!("expected a string")
+        };
+        let weak = Arc::downgrade(units);
+        let token = ctx.store_primitive(value).unwrap();
+        let Some(Value::String(stored)) = ctx.decode(token) else {
+            panic!("missing string")
+        };
+        assert!(Arc::ptr_eq(&weak.upgrade().unwrap(), &stored));
+        assert_eq!(&*stored, &expected);
+        buffers.push(weak);
+    }
+    drop(ctx);
+    assert!(buffers.iter().all(|s| s.upgrade().is_some()));
+    OpaqueJSContext::release(id);
+    assert!(buffers.iter().all(|s| s.upgrade().is_none()));
 }
 
 #[test]
@@ -242,27 +335,32 @@ fn native_client() {
 
     let reference = run(&native.join("lib"), "JavaScriptCore");
     let actual = run(&target.join("release"), "jsc_rs");
-    // 304 script cases, 3 malformed JSON inputs, and conversion and
-    // equality rows for each of the primitive values.
+    const SCRIPTS: usize = 328 + 2 * 2048; // Return and throw every surrogate.
+    const INVALID_JSON: usize = 3;
+    const VALUES: usize = 62;
     assert_eq!(
         reference
             .lines()
             .filter(|s| s.starts_with("syntax="))
             .count(),
-        304
+        SCRIPTS
     );
     assert_eq!(
         reference
             .lines()
             .filter(|s| s.starts_with("invalid json "))
             .count(),
-        3
+        INVALID_JSON
     );
     assert_eq!(
         reference.lines().filter(|s| s.starts_with("type=")).count(),
-        62
+        VALUES
     );
-    assert_eq!(reference.lines().count(), 431);
+    // Each value contributes a conversion row and an equality row.
+    assert_eq!(
+        reference.lines().count(),
+        SCRIPTS + INVALID_JSON + 2 * VALUES
+    );
     assert_eq!(actual.lines().count(), reference.lines().count());
     for (index, (rust, native)) in actual.lines().zip(reference.lines()).enumerate() {
         assert_eq!(rust, native, "case {index}");
