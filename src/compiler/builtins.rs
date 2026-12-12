@@ -20,7 +20,7 @@ use super::{
     uri::{self, UriBuiltin},
 };
 use crate::{
-    interpreter::{Error, JsonMethod, ObjectMethod, Runtime, Site},
+    interpreter::{Error, JsonMethod, ObjectMethod, ReflectMethod, Runtime, Site, reflect_call},
     number, number_format, numeric, string_replace, strings,
 };
 use std::sync::Arc;
@@ -54,6 +54,7 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(Math),
     Object(ObjectMethod),
+    Reflect(ReflectMethod),
     Array,
     ArrayOf,
     ArrayFrom,
@@ -248,6 +249,9 @@ impl Compiler<'_> {
                         "fromCodePoint" => Host::StringFromCodePoint,
                         _ => return None,
                     });
+                }
+                "Reflect" => {
+                    return ReflectMethod::from_name(key).map(Host::Reflect);
                 }
                 "Math" => {
                     return Some(Host::Math(match key {
@@ -616,6 +620,7 @@ impl Builtin {
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);
             }
+            Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
             Host::Json(method) => {
                 let call = source.get(self.call.0..self.call.1).unwrap_or_default();
                 return json_builtins::call(method, args, runtime, self.offset, call);

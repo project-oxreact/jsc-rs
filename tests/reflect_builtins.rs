@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+use jsc_rs::compiler::{RuntimeValue, Script, compile};
+use jsc_rs::interpreter::Error;
+use jsc_rs::values::ValueBits as Word;
+use std::process::Command;
+
+fn script(source: &str) -> Script {
+    compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap()
+}
+
+fn value(source: &str) -> RuntimeValue {
+    script(source).execute_value(100_000).unwrap()
+}
+
+fn text(source: &str) -> Vec<u16> {
+    value(source).as_utf16().unwrap().to_vec()
+}
+
+#[test]
+fn reflect_ordinary_data_operations_share_object_space() {
+    assert_eq!(
+        script(
+            r"
+            var o = {x: 1};
+            Reflect.get(o, 'x') === 1 && Reflect.has(o, 'x') &&
+                Reflect.set(o, 'x', 2) && o.x === 2 &&
+                Reflect.defineProperty(o, 'y', {value: 3, enumerable: true, configurable: true}) &&
+                o.y === 3 && Reflect.deleteProperty(o, 'y') &&
+                !Reflect.has(o, 'y') &&
+                Reflect.getPrototypeOf(o) === Object.getPrototypeOf(o) &&
+                Reflect.isExtensible(o)
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+
+    assert_eq!(
+        script(
+            r"
+            var inherited = Object.create({x: 1});
+            var receiver = {};
+            Reflect.get(Object.getPrototypeOf({}), '__proto__', receiver) ===
+                Object.getPrototypeOf(receiver) &&
+                Reflect.set(inherited, 'y', 2, receiver) &&
+                receiver.y === 2 && !Reflect.has(inherited, 'y') &&
+                Reflect.has(inherited, 'x')
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn reflect_own_keys_and_prototype_operations_keep_order() {
+    assert_eq!(
+        text(
+            r"
+            var o = {b: 1, 2: 2, a: 3, 1: 4};
+            Object.defineProperty(o, 'hidden', {value: 5});
+            var keys = Reflect.ownKeys(o);
+            keys.join(',') + '|' +
+                Reflect.ownKeys([1,,3]).join(',') + '|' +
+                Reflect.ownKeys(Object.create(null)).length
+            "
+        ),
+        "1,2,b,a,hidden|0,2,length|0"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    assert_eq!(
+        script(
+            r"
+            var a = {};
+            var b = {};
+            Reflect.setPrototypeOf(a, b) === true &&
+                Reflect.getPrototypeOf(a) === b &&
+                Reflect.preventExtensions(b) === true &&
+                Reflect.isExtensible(b) === false &&
+                Reflect.preventExtensions(a) === true &&
+                Reflect.setPrototypeOf(a, {}) === false
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn reflect_define_property_distinguishes_false_from_exceptions() {
+    assert_eq!(
+        script(
+            r"
+            var frozen = Object.preventExtensions({});
+            var readonly = {};
+            Object.defineProperty(readonly, 'x', {
+                value: 1, writable: false, configurable: false
+            });
+            var nonconfig = {};
+            Object.defineProperty(nonconfig, 'x', {
+                value: 1, writable: true, configurable: false
+            });
+            Reflect.defineProperty(frozen, 'x', {value: 1}) === false &&
+                Reflect.defineProperty(readonly, 'x', {value: 2}) === false &&
+                Reflect.set(readonly, 'x', 2) === false &&
+                Reflect.deleteProperty(nonconfig, 'x') === false &&
+                Reflect.deleteProperty(nonconfig, 'missing') === true
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+
+    assert_eq!(
+        script(
+            r"
+            var a = [1, 2, 3];
+            Reflect.defineProperty(a, 'length', {value: 1}) &&
+                a.length === 1 && !(1 in a) &&
+                Reflect.defineProperty(a, 'length', {value: 3}) &&
+                a.length === 3 && !(1 in a)
+            "
+        )
+        .execute(10_000),
+        Ok(Word::TRUE)
+    );
+
+    for (source, expected) in [
+        (
+            "var e; try { Reflect.defineProperty([], 'length', {value:-1}) } catch (x) { e=x.name+':'+x.message } e",
+            "RangeError:Invalid array length",
+        ),
+        (
+            "var e; try { Reflect.defineProperty({}, 'x', 1) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Property description must be an object.",
+        ),
+        (
+            "var e; try { Reflect.get(1, 'x') } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Reflect.get requires the first argument be an object",
+        ),
+        (
+            "var e; try { Reflect.set(1, 'x', 2) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Reflect.set requires the first argument be an object",
+        ),
+        (
+            "var e; try { Reflect.ownKeys(null) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Reflect.ownKeys requires the first argument be an object",
+        ),
+        (
+            "var e; try { Reflect.setPrototypeOf({}, 1) } catch (x) { e=x.name+':'+x.message } e",
+            "TypeError:Reflect.setPrototypeOf requires the second argument be either an object or null",
+        ),
+    ] {
+        assert_eq!(
+            text(source),
+            expected.encode_utf16().collect::<Vec<_>>(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn reflect_accessor_descriptors_are_rejected_explicitly() {
+    assert!(matches!(
+        script("Reflect.defineProperty({}, 'x', {get: undefined})").execute_value(10_000),
+        Err(Error::Unsupported {
+            opcode: "op_call",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn reflect_is_shadowable() {
+    assert_eq!(
+        text("var Reflect = {get: 7, ownKeys: 'local'}; Reflect.get + ':' + Reflect.ownKeys"),
+        "7:local".encode_utf16().collect::<Vec<_>>()
+    );
+}
+
+fn native_reflect() -> String {
+    let native = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
+    let release = std::env::var_os("WEBKIT_RELEASE")
+        .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
+    let lib = std::path::PathBuf::from(release).join("lib");
+    assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
+
+    let source = r#"
+        var o = {x: 1, b: 2, 2: 3, 1: 4};
+        Object.defineProperty(o, 'hidden', {value: 5});
+        print(Reflect.get(o, 'x'), Reflect.has(o, 'x'), Reflect.has(o, 'missing'));
+        print(Reflect.ownKeys(o).join(','));
+        print(Reflect.set(o, 'x', 6), o.x, Reflect.deleteProperty(o, 'b'), 'b' in o);
+        print(Reflect.getPrototypeOf(o) === Object.getPrototypeOf({}));
+        print(Reflect.isExtensible(o), Reflect.preventExtensions(o), Reflect.isExtensible(o));
+        var a = [1, 2, 3];
+        print(Reflect.defineProperty(a, 'length', {value: 1}), a.length, 1 in a);
+        var frozen = Object.preventExtensions({});
+        print(Reflect.defineProperty(frozen, 'x', {value: 1}), Reflect.set(frozen, 'x', 1));
+        var nonconfig = {};
+        Object.defineProperty(nonconfig, 'x', {value: 1, configurable: false});
+        print(Reflect.deleteProperty(nonconfig, 'x'), Reflect.deleteProperty(nonconfig, 'missing'));
+        var proto = {inherited: 1};
+        var child = Object.create(proto);
+        print(Reflect.has(child, 'inherited'), Reflect.get(child, 'inherited'));
+        print(Reflect.setPrototypeOf(child, null), Reflect.getPrototypeOf(child) === null);
+        try { Reflect.get(1, 'x'); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.set(1, 'x', 2); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.deleteProperty(1, 'x'); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.ownKeys(null); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.defineProperty([], 'length', {value: -1}); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.defineProperty({}, 'x', 1); } catch (e) { print(e.name + ':' + e.message); }
+        try { Reflect.setPrototypeOf({}, 1); } catch (e) { print(e.name + ':' + e.message); }
+    "#;
+
+    let run = |shell: &std::ffi::OsStr, native: bool| {
+        let mut command = Command::new("timeout");
+        command.arg("20s").arg(shell);
+        if native {
+            command.env("LD_LIBRARY_PATH", &lib);
+        }
+        command
+            .arg("-e")
+            .arg(source)
+            .output()
+            .expect("run Reflect shell")
+    };
+    let expected = run(&native, true);
+    let actual = run(env!("CARGO_BIN_EXE_jsc").as_ref(), false);
+    assert!(
+        expected.status.success() && expected.stderr.is_empty(),
+        "native: {:?} {}",
+        expected.status,
+        String::from_utf8_lossy(&expected.stderr)
+    );
+    assert!(
+        actual.status.success() && actual.stderr.is_empty(),
+        "rust: {:?} {}",
+        actual.status,
+        String::from_utf8_lossy(&actual.stderr)
+    );
+    let actual = String::from_utf8(actual.stdout).unwrap();
+    assert_eq!(actual, String::from_utf8(expected.stdout).unwrap());
+    actual
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn reflect_matches_native_jsc() {
+    assert!(native_reflect().lines().count() >= 14);
+}

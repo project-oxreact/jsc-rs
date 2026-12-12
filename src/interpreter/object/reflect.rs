@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The `Reflect` object's ordinary-object operations.
+//!
+//! Each function delegates to [`ObjectSpace`](crate::objects::ObjectSpace),
+//! which already implements the ordinary internal methods. Operations that
+//! return a boolean in JavaScript (`set`, `deleteProperty`, `setPrototypeOf`,
+//! `preventExtensions`, `defineProperty`) return `false` for a refused
+//! operation, while a non-object target, malformed descriptor or real
+//! exception is thrown. Only own data descriptors are supported, matching the
+//! existing `Object.defineProperty` subset.
+
+use super::define_property;
+use super::{ObjectRef, Runtime, Site};
+use crate::interpreter::{Error, RuntimeValue as R, Word};
+use crate::property::PropertyKey;
+
+/// A function of the `Reflect` object that a script can call directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReflectMethod {
+    Get,
+    Has,
+    Set,
+    DeleteProperty,
+    GetPrototypeOf,
+    SetPrototypeOf,
+    IsExtensible,
+    PreventExtensions,
+    OwnKeys,
+    DefineProperty,
+}
+
+impl ReflectMethod {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "get" => Self::Get,
+            "has" => Self::Has,
+            "set" => Self::Set,
+            "deleteProperty" => Self::DeleteProperty,
+            "getPrototypeOf" => Self::GetPrototypeOf,
+            "setPrototypeOf" => Self::SetPrototypeOf,
+            "isExtensible" => Self::IsExtensible,
+            "preventExtensions" => Self::PreventExtensions,
+            "ownKeys" => Self::OwnKeys,
+            "defineProperty" => Self::DefineProperty,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Has => "has",
+            Self::Set => "set",
+            Self::DeleteProperty => "deleteProperty",
+            Self::GetPrototypeOf => "getPrototypeOf",
+            Self::SetPrototypeOf => "setPrototypeOf",
+            Self::IsExtensible => "isExtensible",
+            Self::PreventExtensions => "preventExtensions",
+            Self::OwnKeys => "ownKeys",
+            Self::DefineProperty => "defineProperty",
+        }
+    }
+}
+
+const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+fn argument(args: &[R], index: usize) -> &R {
+    args.get(index).unwrap_or(&UNDEFINED)
+}
+
+fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
+    value.key().map_err(|_| Error::Unsupported {
+        offset: site.offset,
+        opcode: "op_call",
+    })
+}
+
+fn target<'a>(
+    runtime: &Runtime<'_>,
+    value: &'a R,
+    method: ReflectMethod,
+    site: Site<'_>,
+) -> Result<&'a ObjectRef, Error> {
+    match value {
+        R::Object(object) => Ok(object),
+        _ => Err(runtime.throw_type_error(
+            &format!(
+                "Reflect.{} requires the first argument be an object",
+                method.name()
+            ),
+            site,
+        )),
+    }
+}
+
+fn boolean(value: bool) -> R {
+    Word::from_bool(value).into()
+}
+
+/// Runs a Reflect function over the shared object space.
+pub(crate) fn call(
+    method: ReflectMethod,
+    args: &[R],
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+) -> Result<R, Error> {
+    if method == ReflectMethod::DefineProperty {
+        return define_property::define_reflect(runtime, args, site);
+    }
+    if method == ReflectMethod::OwnKeys {
+        let object = target(runtime, argument(args, 0), method, site)?;
+        let keys = runtime
+            .realm()
+            .space
+            .own_keys(object.0.id)
+            .map_err(|error| define_property::fail(runtime, error, site))?;
+        return define_property::array_of_keys(runtime, &keys, site);
+    }
+    let object = target(runtime, argument(args, 0), method, site)?;
+    let realm = runtime.realm();
+    let space = &realm.space;
+    match method {
+        ReflectMethod::Get => {
+            let property = key(argument(args, 1), site)?;
+            let receiver = match args.get(2) {
+                Some(value) => realm.store(value.clone()).map_err(|_| Error::Heap)?,
+                None => object.0.id,
+            };
+            let value = space
+                .get(object.0.id, &property, receiver)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            realm.load(value).map_err(|_| Error::Heap)
+        }
+        ReflectMethod::Has => {
+            let property = key(argument(args, 1), site)?;
+            let found = space
+                .has_property(object.0.id, &property)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(found))
+        }
+        ReflectMethod::Set => {
+            let property = key(argument(args, 1), site)?;
+            let value = realm
+                .store(argument(args, 2).clone())
+                .map_err(|_| Error::Heap)?;
+            let receiver = match args.get(3) {
+                Some(value) => realm.store(value.clone()).map_err(|_| Error::Heap)?,
+                None => object.0.id,
+            };
+            let result = space
+                .set(object.0.id, &property, value, receiver)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(result))
+        }
+        ReflectMethod::DeleteProperty => {
+            let property = key(argument(args, 1), site)?;
+            let result = space
+                .delete(object.0.id, &property)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(result))
+        }
+        ReflectMethod::GetPrototypeOf => {
+            let proto = space
+                .get_prototype_of(object.0.id)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            match proto {
+                Some(proto) => realm.load(proto).map_err(|_| Error::Heap),
+                None => Ok(Word::NULL.into()),
+            }
+        }
+        ReflectMethod::SetPrototypeOf => {
+            let proto = match argument(args, 1) {
+                R::Object(proto) => Some(proto.0.id),
+                R::Scalar(word) if word.is_null() => None,
+                _ => {
+                    return Err(runtime.throw_type_error(
+                        "Reflect.setPrototypeOf requires the second argument be either an object or null",
+                        site,
+                    ));
+                }
+            };
+            let result = space
+                .set_prototype_of(object.0.id, proto)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(result))
+        }
+        ReflectMethod::IsExtensible => {
+            let result = space
+                .is_extensible(object.0.id)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(result))
+        }
+        ReflectMethod::PreventExtensions => {
+            let result = space
+                .prevent_extensions(object.0.id)
+                .map_err(|error| define_property::fail(runtime, error, site))?;
+            Ok(boolean(result))
+        }
+        ReflectMethod::OwnKeys | ReflectMethod::DefineProperty => unreachable!(),
+    }
+}

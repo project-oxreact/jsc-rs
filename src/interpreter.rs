@@ -30,7 +30,9 @@
 mod date;
 mod object;
 pub use object::ObjectRef;
-pub(crate) use object::{ERROR_NAMES, JsonMethod, ObjectMethod, Runtime, Site};
+pub(crate) use object::{
+    ERROR_NAMES, JsonMethod, ObjectMethod, ReflectMethod, Runtime, Site, reflect_call,
+};
 use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{Block, Callee, FIRST_ARGUMENT, Handler, execute_script};

@@ -35,7 +35,7 @@ fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
     })
 }
 
-fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Error {
+pub(super) fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Error {
     match error {
         ObjError::Define(error) => runtime.throw_type_error(error.message(), site),
         ObjError::Descriptor(error) => runtime.throw_type_error(error.message(), site),
@@ -59,7 +59,7 @@ fn descriptor_error(runtime: &Runtime<'_>, error: DescriptorError, site: Site<'_
     runtime.throw_type_error(error.message(), site)
 }
 
-fn to_descriptor(
+pub(super) fn to_descriptor(
     runtime: &Runtime<'_>,
     value: &R,
     site: Site<'_>,
@@ -431,7 +431,45 @@ pub(super) fn get_own_descriptors(
     Ok(result)
 }
 
-fn array_of_keys(runtime: &Runtime<'_>, keys: &[PropertyKey], site: Site<'_>) -> Result<R, Error> {
+pub(super) fn define_reflect(
+    runtime: &Runtime<'_>,
+    args: &[R],
+    site: Site<'_>,
+) -> Result<R, Error> {
+    let target = argument(args, 0);
+    let R::Object(object) = target else {
+        return Err(runtime.throw_type_error(
+            "Reflect.defineProperty requires the first argument be an object",
+            site,
+        ));
+    };
+    let property = key(argument(args, 1), site)?;
+    let descriptor = to_descriptor(runtime, argument(args, 2), site)?;
+    if matches!(descriptor, Descriptor::Accessor { .. }) {
+        return Err(Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_call",
+        });
+    }
+    let result = runtime
+        .realm()
+        .space
+        .define_own_property(object.0.id, &property, &descriptor);
+    match result {
+        Ok(()) => Ok(Word::from_bool(true).into()),
+        Err(ObjError::Define(_)) => Ok(Word::from_bool(false).into()),
+        Err(ObjError::Array(error)) if error.js_name() != "RangeError" => {
+            Ok(Word::from_bool(false).into())
+        }
+        Err(error) => Err(fail(runtime, error, site)),
+    }
+}
+
+pub(super) fn array_of_keys(
+    runtime: &Runtime<'_>,
+    keys: &[PropertyKey],
+    site: Site<'_>,
+) -> Result<R, Error> {
     let length = u32::try_from(keys.len()).map_err(|_| Error::Heap)?;
     let realm = runtime.realm();
     let result = realm.create(Some(length))?;

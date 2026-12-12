@@ -10,6 +10,7 @@ mod callback;
 mod define_property;
 mod iteration;
 mod prototypes;
+mod reflect;
 mod regex;
 use super::HOST_STRING_LIMIT;
 use super::{Error, RuntimeValue as R, Word, date::DateSlots};
@@ -30,6 +31,7 @@ mod builtins;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use json::JsonMethod;
+pub(crate) use reflect::{ReflectMethod, call as reflect_call};
 
 #[derive(Default)]
 pub(super) struct Realm {
