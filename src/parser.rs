@@ -5,15 +5,17 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary functions with simple parameters, classic for and while
-//! loops, lexical and var declarations, if/else, unlabeled jumps, returns,
-//! expressions, arrays and explicit data properties. Strict directives apply
-//! to scripts and function bodies. Automatic semicolon insertion uses the
-//! lexer's line breaks, including those inside comments.
+//! Supports ordinary and arrow functions with simple parameters, classic for
+//! and while, do-while loops, lexical and var declarations, if/else, unlabeled jumps,
+//! returns, throw, try, new, expressions, templates, regexp literals, arrays and explicit data
+//! properties. Strict directives apply to scripts and function bodies.
+//! Automatic semicolon insertion uses the lexer's line breaks, including
+//! those inside comments. Regexp checks cover flags and pattern structure,
+//! but do not implement the full Yarr grammar.
 //!
-//! Excludes modules, classes, async/generator/arrow functions, block-level
+//! Excludes modules, classes, async/generator functions, block-level
 //! functions, destructuring, spread, labels, switch, for-in/of,
-//! destructuring catch parameters, optional chains, regexps and templates. Object
+//! destructuring catch parameters, optional chains. Object
 //! keys are names or strings. Prototype setters and methods are unsupported.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -24,6 +26,7 @@
 
 pub mod ast;
 mod expression;
+mod pattern;
 mod statement;
 #[cfg(test)]
 mod tests;
@@ -60,9 +63,11 @@ pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
         lexer.mode = Mode::StrictScript;
     }
     let end = lexer.position();
+    let before_token = lexer.clone();
     let token = lexer.next_token();
     let mut parser = Parser {
         lexer,
+        before_token,
         token,
         end,
         program: Program {
@@ -110,6 +115,8 @@ struct Scope {
 
 struct Parser<'a> {
     lexer: Lexer<'a>,
+    // Includes leading trivia, so changing lexical goals preserves ASI and spans.
+    before_token: Lexer<'a>,
     token: Token,
     end: Position,
     program: Program,
@@ -153,7 +160,13 @@ impl Parser<'_> {
 
     fn bump(&mut self) -> TokenKind {
         self.end = self.token.span.end;
+        self.before_token = self.lexer.clone();
         std::mem::replace(&mut self.token, self.lexer.next_token()).kind
+    }
+
+    fn rescan(&mut self, goal: crate::lexer::Goal) {
+        self.lexer = self.before_token.clone();
+        self.token = self.lexer.next_with_goal(goal);
     }
 
     fn at(&self, punct: &str) -> bool {

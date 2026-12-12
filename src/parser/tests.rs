@@ -230,6 +230,8 @@ fn recursion_is_bounded_and_flat_chains_do_not_recurse() {
         "[",
         "{",
         "a=",
+        "x=>",
+        "`${",
         "a**",
         "a?b:",
         "f(",
@@ -253,6 +255,58 @@ const VALID: &[&str] = &[
     "try{}catch{}",
     "try{}finally{}",
     "do {} while (0) x++",
+    "x=>x",
+    "a=x=>{}\n/foo/",
+    "x?b:y=>{}\n+1",
+    "'use strict'\n`x`; var eval;",
+    "async=>async",
+    "let=>let",
+    "await=>await",
+    "(yield,await,)=>yield+await",
+    "(/*a*/) => 1",
+    "(x, y,) /*ok*/ => x+y",
+    "x => y => x*y",
+    "f(x=>1, (a,b)=>{return a+b;})",
+    "(x=>x)(2); (()=>({a:1}))().a",
+    "a=x=>x?y=>y:z=>z; b = (x=>x, y=>y)",
+    "var f=(x)=>x=1, g=()=>0; a, b=>{}, c=>c",
+    "for(let f=x=>(x in obj);;);",
+    "x =>\n x; x => /*\n*/ { return x }",
+    "x=>{var x; {let x;} return x;}",
+    "x=>{ function inner(x,x){} return inner; }",
+    "x=>{'use strict'; return x} \n 077",
+    "x=>'use strict'; var eval",
+    "function f(){return\nx=>x}",
+    "function f(){return (x)=>{return\n/x/}}",
+    "while(true){let f=()=>{while(x)break;};break;}",
+    "`x`",
+    "tag`x`",
+    "``; ````; tag.foo()`x`.value[0]",
+    "`a${x, y}b${z}`",
+    "`${({a:`${1}`}).a}`",
+    "tag`a${x => { return /}/; }}b${x / 2}`",
+    "`${x /* } */}a${/[/]/.test(x)}`",
+    r"`\`\n\${x}`",
+    r"tag`\8${x}\xZ${y}\u{}`",
+    "tag\n`str`; 'use strict'\n`x`; var eval;",
+    "`a${()=>`x${/a/}`}b`",
+    "`${function(){return {x:42}}()}`",
+    "/a/gi",
+    "/(?:a|b){2,4}?c+?$/i",
+    r"/\(\?\)[()]/; /(?<=a)b(?!c)/; /(?i:a)/",
+    r"/[[a]--[b]]/v; /[a--b]/v; /[\p{ASCII}--[ab]]/v",
+    r"/\u{1f600}/u; /(?<\u{41}>x)/u",
+    "/a{foo}/; /[[]/; /(?=a)+/",
+    "/=/dgimsuy; /x/v",
+    r"/a[\/]b\/c/.test(t); /[/]/; /(?:ab)+/g",
+    r"/(?<a>a)\k<a>/u; /\p{Letter}+/u; /[[a]&&[ab]]/v",
+    "if (x) /a/.test(s); else /b/.test(t)",
+    "while (b) /x/.exec(y); {} /x/",
+    "x / /a/g.test(s); x /= /a/.exec(s); x /= y / z",
+    "a=>/x/.test(a); a=>a/b/g; /a/ / /b/",
+    "x ? /a/ : /=b/; // comment\n /x/",
+    "x++ / y; x + /y/; x\n/ y / g",
+    "function f(){return /*a*/ /=a/;} function g(){return\n/=b/}",
     "",
     "#!js\n; // ok",
     "var x,y=2; let a,b; const c=4,d=5",
@@ -313,6 +367,80 @@ const INVALID: &[&str] = &[
     "new ;",
     "new f() = 1",
     "do {}",
+    "x\n=>x",
+    "(x)/*\n*/=>x",
+    "()\u{2028}=>x",
+    "x=>",
+    "=> x",
+    "(,)=>x",
+    "(a,,b)=>a",
+    "((a))=>a",
+    "(a+b)=>a",
+    "obj.x=>x",
+    "a+b=>b",
+    "!a=>a",
+    "(if)=>1",
+    "x=>{x:1, y:2}",
+    "x=>{}()",
+    "a,b=>{}+1",
+    "x=>{}?a:b",
+    "a=x=>{}+1",
+    "a=x=>{}?1:2",
+    "a?b:x=>{}+1",
+    "a=x=>{}&&c",
+    "a=x=>{} / 2",
+    "(x=>x)=x",
+    "(x,x)=>x",
+    r"(a,\u0061)=>a",
+    "eval=>{'use strict'}",
+    "(arguments)=>{'use strict'}",
+    "(static)=>{'use strict'}",
+    "yield=>{'use strict'}",
+    "'use strict'; (eval)=>1",
+    "'use strict'; x=>delete x",
+    "x=>{'use strict'; 077}",
+    "x=>{let x;}",
+    "while(true){(()=>{break})()}",
+    "x=>{}; return 1",
+    "`",
+    "`a${x}b",
+    "`${}`",
+    "tag`${/* nothing */}`",
+    "`${x y}`",
+    "`${x`",
+    "`${x;}`",
+    r"`\1`",
+    r"`ok${x}\x4`",
+    r"`\u{110000}`",
+    "tag`x`=1",
+    "`x`++",
+    "/x",
+    "/[x/",
+    "/a\nb/",
+    "/x/gg",
+    "/[/]/v",
+    r"/\u{110000}/u",
+    r"/\x4/u",
+    r"/\q/u",
+    "/(/",
+    "/a)/",
+    "/[z-a]/",
+    "/a{4,2}/",
+    "/(?x:foo)/",
+    "/(?<>foo)/",
+    "/^*/",
+    "/a++/",
+    "/{2}b/",
+    "/(?=a)+/u",
+    "/(?<=a)+/",
+    "/a{/u",
+    "/}/v",
+    "/x/uv",
+    "/x/q",
+    "/x/π",
+    "/x/g1",
+    "x / /unterminated",
+    "/x/ = y",
     "1 2",
     "}",
     "{",
@@ -399,7 +527,11 @@ const INVALID: &[&str] = &[
 ];
 
 const UNSUPPORTED: &[&str] = &[
-    "x=>x",
+    "async x=>x",
+    "async (x)=>x",
+    "(a=1)=>a",
+    "(...args)=>args",
+    "({x})=>x",
     "function* f(){}",
     "async function f(){}",
     "function f(a=1){}",
@@ -407,9 +539,6 @@ const UNSUPPORTED: &[&str] = &[
     "{function f(){}}",
     "class C{}",
     "a?.b",
-    "/a/gi",
-    "`x`",
-    "tag`x`",
     "var {a}=x",
     "let [a]=x",
     "({a}=b)",
@@ -440,12 +569,12 @@ fn script_syntax_corpus() {
 }
 
 // The JSC shell's checkScriptSyntax parses source text without evaluating it.
-// Run with NATIVE_JSC=/path/to/jsc cargo test native_syntax -- --ignored
+// Set NATIVE_JSC and run cargo test --lib parser:: -- --include-ignored.
 #[test]
 #[ignore = "requires the native JavaScriptCore shell"]
 fn native_syntax() {
     use std::process::Command;
-    let shell = std::env::var_os("NATIVE_JSC").unwrap_or_else(|| "jsc".into());
+    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to a native jsc binary");
     let mut scripts: Vec<String> = VALID.iter().chain(INVALID).map(|s| s.to_string()).collect();
     let ops = [
         "+",
@@ -482,6 +611,26 @@ fn native_syntax() {
     for a in ops {
         for b in ops {
             scripts.push(format!("x {a} y {b} z"));
+        }
+    }
+    for param in ["x", "(x)", "(a,b,)", "()", "eval", "(x,x)"] {
+        for gap in ["", "/*ok*/", "\n", "/*\r\n*/"] {
+            for body in [
+                "a+b",
+                "x=>x",
+                "{}",
+                "{'use strict';return x}",
+                "`${x}`",
+                "/x/g",
+            ] {
+                scripts.push(format!("let f = {param}{gap}=>{body};"));
+            }
+        }
+    }
+    for a in "dgimsuvyq".chars() {
+        for b in "dgimsuvyq".chars() {
+            scripts.push(format!(r"const re = /=a[\\/]/{a}{b};"));
+            scripts.push(format!(r"const re = /=a[\/]/{a}{b};"));
         }
     }
     // jsc treats argv bytes as Latin-1. Send ASCII hex so both parsers
@@ -538,4 +687,141 @@ fn construction_precedes_following_calls() {
     };
     assert_eq!(p.expr(callee).span.range(), 4..7);
     assert_eq!(p.expr(object).span.range(), 0..10);
+}
+
+#[test]
+fn regexp_rescan_keeps_pattern_flags_and_following_division() {
+    use crate::regexp::Flags;
+    let src = r"/* x */ /=𐐀[\/]a/yg / 2; a /= /b/u;";
+    let p = script(src).unwrap();
+    let (re, _) = binary(&p, expression(&p, p.body[0]), BinaryOp::Div);
+    let literal = p.expr(re);
+    assert_eq!(
+        literal.kind,
+        ExprKind::RegExp {
+            pattern: r"=𐐀[\/]a".encode_utf16().collect(),
+            flags: Flags::STICKY.union(Flags::GLOBAL),
+        }
+    );
+    assert_eq!(literal.span.start.offset, 8);
+    assert_eq!(
+        literal.span.end.offset,
+        src.split(" / 2").next().unwrap().encode_utf16().count()
+    );
+    let ExprKind::Assignment {
+        op: AssignOp::Div,
+        value,
+        ..
+    } = p.expr(expression(&p, p.body[1])).kind
+    else {
+        panic!("expected division assignment")
+    };
+    assert_eq!(
+        p.expr(value).kind,
+        ExprKind::RegExp {
+            pattern: vec![98],
+            flags: Flags::UNICODE
+        }
+    );
+    let error = script("0;\r\n  /x/uu").unwrap_err();
+    assert_eq!(error.span.range(), 6..11);
+    assert_eq!(error.span.start.line, 2);
+    let lone = parse(&[47, 0xd800, 47]).unwrap();
+    assert_eq!(
+        lone.expressions[0].kind,
+        ExprKind::RegExp {
+            pattern: vec![0xd800],
+            flags: Flags::EMPTY
+        }
+    );
+}
+
+#[test]
+fn template_chunks_nest_and_preserve_delimiters_and_cooking() {
+    let src = "obj.tag`a\r\n${({x: `${x}`}).x /*}*/}\\xZ${a,b}\\n`.length";
+    let p = script(src).unwrap();
+    let ExprKind::Member { object, .. } = p.expr(expression(&p, p.body[0])).kind else {
+        panic!()
+    };
+    let ExprKind::TaggedTemplate { tag, template } = p.expr(object).kind else {
+        panic!()
+    };
+    assert_eq!(p.expr(tag).span.range(), 0..7);
+    let ExprKind::Template {
+        chunks,
+        substitutions,
+    } = &p.expr(template).kind
+    else {
+        panic!()
+    };
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(substitutions.len(), 2);
+    let utf16 = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(chunks[0].raw, utf16("a\n"));
+    assert_eq!(chunks[0].cooked, Some(utf16("a\n")));
+    assert_eq!(chunks[0].span.start.offset, 7);
+    assert_eq!(chunks[0].span.end.line, 2);
+    assert_eq!(chunks[1].raw, utf16(r"\xZ"));
+    assert_eq!(chunks[1].cooked, None);
+    assert_eq!(&src[chunks[1].span.range()], r"}\xZ${");
+    assert_eq!(chunks[2].raw, utf16(r"\n"));
+    assert_eq!(chunks[2].cooked, Some(utf16("\n")));
+    assert_eq!(chunks[2].span.end, p.expr(template).span.end);
+    assert!(matches!(
+        p.expr(substitutions[0]).kind,
+        ExprKind::Member { .. }
+    ));
+    binary(&p, substitutions[1], BinaryOp::Comma);
+    assert_eq!(
+        p.expressions
+            .iter()
+            .filter(|e| matches!(e.kind, ExprKind::Template { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn arrow_arenas_keep_scopes_body_forms_and_comma_precedence() {
+    let p = script("(a,b,) => x => { 'use strict'; return a + x; }, z; 077").unwrap();
+    assert!(!p.strict);
+    let (outer, z) = binary(&p, expression(&p, p.body[0]), BinaryOp::Comma);
+    assert_eq!(p.expr(z).kind, ExprKind::Identifier("z".into()));
+    let ExprKind::Arrow {
+        function,
+        expression_body: true,
+    } = p.expr(outer).kind
+    else {
+        panic!()
+    };
+    let f = p.function(function);
+    assert_eq!(f.params, ["a", "b"]);
+    assert!(!f.strict);
+    assert_eq!(f.span, p.expr(outer).span);
+    let implicit = p.stmt(f.body[0]);
+    let StmtKind::Return(Some(inner)) = implicit.kind else {
+        panic!()
+    };
+    assert_eq!(implicit.span, p.expr(inner).span);
+    let ExprKind::Arrow {
+        function,
+        expression_body: false,
+    } = p.expr(inner).kind
+    else {
+        panic!()
+    };
+    let g = p.function(function);
+    assert_eq!(g.params, ["x"]);
+    assert!(g.strict);
+    assert!(matches!(p.stmt(g.body[1]).kind, StmtKind::Return(Some(_))));
+    let p = script("'use strict'; x=>y=>x;").unwrap();
+    assert_eq!(p.functions.len(), 2);
+    assert!(p.functions.iter().all(|f| f.strict));
+    let p = script("x=>{'use strict'; return\n/x/}").unwrap();
+    let f = &p.functions[0];
+    assert_eq!(p.stmt(f.body[1]).kind, StmtKind::Return(None));
+    assert!(matches!(
+        p.expr(expression(&p, f.body[2])).kind,
+        ExprKind::RegExp { .. }
+    ));
 }

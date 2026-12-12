@@ -49,6 +49,15 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// One segment of a template. The span includes its opening and closing delimiters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateChunk {
+    pub raw: Vec<u16>,
+    /// Absent only for an invalid escape in a tagged template.
+    pub cooked: Option<Vec<u16>>,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Number(f64),
@@ -57,6 +66,19 @@ pub enum ExprKind {
         radix: u8,
     },
     String(Vec<u16>),
+    RegExp {
+        pattern: Vec<u16>,
+        flags: crate::regexp::Flags,
+    },
+    Template {
+        /// Always one more chunk than substitutions, including empty segments.
+        chunks: Vec<TemplateChunk>,
+        substitutions: Vec<ExprId>,
+    },
+    TaggedTemplate {
+        tag: ExprId,
+        template: ExprId,
+    },
     Bool(bool),
     Null,
     This,
@@ -66,6 +88,11 @@ pub enum ExprKind {
     /// Ordered literal data properties, including duplicate keys.
     Object(Vec<(Vec<u16>, ExprId)>),
     Function(FunctionId),
+    Arrow {
+        function: FunctionId,
+        /// A concise body is stored as one implicit return in the function arena.
+        expression_body: bool,
+    },
     Unary {
         op: UnaryOp,
         argument: ExprId,

@@ -6,6 +6,12 @@
 use super::expression::{ASSIGN, COMMA};
 use super::*;
 
+enum Body {
+    Ordinary,
+    ArrowBlock,
+    ArrowExpression { allow_in: bool },
+}
+
 impl Parser<'_> {
     pub(super) fn statement_list(&mut self) -> Parsed<Vec<StmtId>> {
         let mut body = Vec::new();
@@ -335,6 +341,11 @@ impl Parser<'_> {
         } else {
             None
         };
+        let params = self.parameters()?;
+        self.function_body(start, name.map(|n| (n, name_span)), params, Body::Ordinary)
+    }
+
+    fn parameters(&mut self) -> Parsed<Vec<(String, Span)>> {
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.at(")") {
@@ -345,17 +356,49 @@ impl Parser<'_> {
             }
         }
         self.expect(")")?;
-        if !self.at("{") {
+        Ok(params)
+    }
+
+    pub(super) fn arrow(&mut self, allow_in: bool) -> Parsed<ExprKind> {
+        let span = self.token.span;
+        let params = if self.at("(") {
+            self.parameters()?
+        } else {
+            vec![(self.identifier()?, span)]
+        };
+        self.expect("=>")?;
+        let expression_body = !self.at("{");
+        let body = if expression_body {
+            Body::ArrowExpression { allow_in }
+        } else {
+            Body::ArrowBlock
+        };
+        let function = self.function_body(span.start, None, params, body)?;
+        Ok(ExprKind::Arrow {
+            function,
+            expression_body,
+        })
+    }
+
+    fn function_body(
+        &mut self,
+        start: Position,
+        name: Option<(String, Span)>,
+        params: Vec<(String, Span)>,
+        kind: Body,
+    ) -> Parsed<FunctionId> {
+        let block = !matches!(kind, Body::ArrowExpression { .. });
+        if block && !self.at("{") {
             return Err(self.error("expected a function body"));
         }
-        // The lexer cursor is after '{'. Switch before reading the first
-        // body token and restore before reading past the matching '}'.
+        // Only a block has a directive prologue. Switch before reading the
+        // first body token and restore before reading past the matching '}'.
         let outer_mode = self.lexer.mode;
-        let strict = self.strict() || strict_prologue(self.lexer.clone());
+        let strict = self.strict() || (block && strict_prologue(self.lexer.clone()));
         if strict {
             self.lexer.mode = Mode::StrictScript;
-            if let Some(name) = &name {
-                check_strict_binding(name, name_span)?;
+            if let Some((name, span)) = &name {
+                check_strict_binding(name, *span)?;
             }
         }
 
@@ -364,10 +407,15 @@ impl Parser<'_> {
             if strict {
                 check_strict_binding(param, *span)?;
             }
-            if !scope.vars.insert(param.clone()) && strict {
+            if !scope.vars.insert(param.clone()) && (strict || !matches!(kind, Body::Ordinary)) {
                 return Err(ParseError {
                     span: *span,
-                    message: "duplicate strict-mode parameter".into(),
+                    message: if strict {
+                        "duplicate strict-mode parameter"
+                    } else {
+                        "duplicate arrow parameter"
+                    }
+                    .into(),
                 });
             }
         }
@@ -376,16 +424,28 @@ impl Parser<'_> {
         self.function_scope = self.scopes.len();
         self.scopes.push(scope);
         self.loops = 0;
-        self.bump();
-        let body = self.statement_list()?;
+        let body = if let Body::ArrowExpression { allow_in } = kind {
+            let value = self.expression(ASSIGN, allow_in)?;
+            let id = StmtId(self.program.statements.len());
+            self.program.statements.push(Stmt {
+                kind: StmtKind::Return(Some(value)),
+                span: self.program.expr(value).span,
+            });
+            vec![id]
+        } else {
+            self.bump();
+            self.statement_list()?
+        };
         self.scopes.pop();
         self.function_scope = outer_scope;
         self.loops = outer_loops;
         self.lexer.mode = outer_mode;
-        self.expect("}")?;
+        if block {
+            self.expect("}")?;
+        }
         let id = FunctionId(self.program.functions.len());
         self.program.functions.push(Function {
-            name,
+            name: name.map(|(n, _)| n),
             params: params.into_iter().map(|(name, _)| name).collect(),
             body,
             strict,

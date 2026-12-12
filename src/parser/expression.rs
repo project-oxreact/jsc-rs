@@ -3,6 +3,8 @@
 // grammar) and ParserTokens.h (precedence). See NOTICE and COPYING.LIB.
 
 use super::*;
+use crate::lexer::Goal;
+use crate::regexp::parse_flags_latin1;
 
 pub(super) const COMMA: u8 = 1;
 pub(super) const ASSIGN: u8 = 2;
@@ -99,6 +101,13 @@ fn update(token: &Token) -> Option<UpdateOp> {
     }
 }
 
+fn possible_identifier(token: &Token) -> bool {
+    matches!(
+        token.kind,
+        TokenKind::Identifier(_) | TokenKind::Keyword("let" | "await" | "yield")
+    )
+}
+
 pub(super) fn continues_string(token: &Token) -> bool {
     binary(token).is_some()
         || assignment(token).is_some()
@@ -140,65 +149,112 @@ impl Parser<'_> {
     pub(super) fn expression(&mut self, min: u8, allow_in: bool) -> Parsed<ExprId> {
         self.enter()?;
         let start = self.token.span.start;
+        let mut left = self.assignment_or_higher(min.max(ASSIGN), allow_in)?;
+        // An unparenthesized arrow ends an assignment expression. Only
+        // commas can extend it here, including after a block body.
+        while min == COMMA && self.eat(",") {
+            let right = self.assignment_or_higher(ASSIGN, allow_in)?;
+            left = self.add_expr(
+                start,
+                ExprKind::Binary {
+                    op: BinaryOp::Comma,
+                    left,
+                    right,
+                },
+            );
+        }
+        self.depth -= 1;
+        Ok(left)
+    }
+
+    // Probe only the supported binding syntax. A failed probe leaves the
+    // cursor and arenas untouched for ordinary parenthesized expressions.
+    fn arrow_head(&self) -> bool {
+        let mut probe = self.lexer.clone();
+        if self.at("(") {
+            let mut next = probe.next_token();
+            while possible_identifier(&next) {
+                next = probe.next_token();
+                if next.kind != TokenKind::Punctuator(",") {
+                    break;
+                }
+                next = probe.next_token();
+            }
+            if next.kind != TokenKind::Punctuator(")") {
+                return false;
+            }
+        } else if !possible_identifier(&self.token) {
+            return false;
+        }
+        let arrow = probe.next_token();
+        arrow.kind == TokenKind::Punctuator("=>") && !arrow.line_break_before
+    }
+
+    fn assignment_or_higher(&mut self, min: u8, allow_in: bool) -> Parsed<ExprId> {
+        let start = self.token.span.start;
+        if min == ASSIGN && self.arrow_head() {
+            let kind = self.arrow(allow_in)?;
+            return Ok(self.add_expr(start, kind));
+        }
         let prefix = unary(&self.token);
         let mut left = self.prefix(start, prefix)?;
         if prefix.is_some() && self.at("**") {
             return Err(self.error("parenthesize unary operand before '**'"));
         }
         let mut coalescing = None;
-        loop {
-            let kind = if min <= CONDITIONAL && self.eat("?") {
-                // The consequent allows 'in' even in a for initializer.
-                let consequent = self.expression(ASSIGN, true)?;
-                self.expect(":")?;
-                let alternate = self.expression(ASSIGN, allow_in)?;
+        while let Some((op, precedence)) = binary(&self.token) {
+            if precedence < min || (!allow_in && op == BinaryOp::In) {
+                break;
+            }
+            // Both sides of ?? are at most bitwise expressions. Keep
+            // && and || visible at this level to diagnose illegal mixes.
+            if matches!(op, BinaryOp::Or | BinaryOp::And | BinaryOp::Nullish) {
+                let is_nullish = op == BinaryOp::Nullish;
+                if coalescing.is_some_and(|previous| previous != is_nullish) {
+                    return Err(self.error("parenthesize mixed '??' and logical operators"));
+                }
+                coalescing = Some(is_nullish);
+            }
+            self.bump();
+            let right_min = match op {
+                BinaryOp::Pow => precedence,
+                BinaryOp::Nullish => BIT_OR,
+                _ => precedence + 1,
+            };
+            let right = self.expression(right_min, allow_in)?;
+            left = self.add_expr(start, ExprKind::Binary { op, left, right });
+        }
+
+        // The right operand consumes a complete assignment expression.
+        // Resuming the binary loop here would accept 'a = x => {} + 1'.
+        if min <= CONDITIONAL && self.eat("?") {
+            // The consequent allows 'in' even in a for initializer.
+            let consequent = self.expression(ASSIGN, true)?;
+            self.expect(":")?;
+            let alternate = self.expression(ASSIGN, allow_in)?;
+            left = self.add_expr(
+                start,
                 ExprKind::Conditional {
                     test: left,
                     consequent,
                     alternate,
-                }
-            } else if min <= ASSIGN
-                && let Some(op) = assignment(&self.token)
-            {
-                self.check_target(left)?;
-                self.bump();
-                let value = self.expression(ASSIGN, allow_in)?;
+                },
+            );
+        } else if min <= ASSIGN
+            && let Some(op) = assignment(&self.token)
+        {
+            self.check_target(left)?;
+            self.bump();
+            let value = self.expression(ASSIGN, allow_in)?;
+            left = self.add_expr(
+                start,
                 ExprKind::Assignment {
                     op,
                     target: left,
                     value,
-                }
-            } else if let Some((op, precedence)) = binary(&self.token) {
-                if precedence < min || (!allow_in && op == BinaryOp::In) {
-                    break;
-                }
-                // Both sides of ?? are at most bitwise expressions. Keep
-                // && and || visible at this level to diagnose illegal mixes.
-                match op {
-                    BinaryOp::Comma => coalescing = None,
-                    BinaryOp::Or | BinaryOp::And | BinaryOp::Nullish => {
-                        let is_nullish = op == BinaryOp::Nullish;
-                        if coalescing.is_some_and(|previous| previous != is_nullish) {
-                            return Err(self.error("parenthesize mixed '??' and logical operators"));
-                        }
-                        coalescing = Some(is_nullish);
-                    }
-                    _ => {}
-                }
-                self.bump();
-                let right_min = match op {
-                    BinaryOp::Pow => precedence,
-                    BinaryOp::Nullish => BIT_OR,
-                    _ => precedence + 1,
-                };
-                let right = self.expression(right_min, allow_in)?;
-                ExprKind::Binary { op, left, right }
-            } else {
-                break;
-            };
-            left = self.add_expr(start, kind);
+                },
+            );
         }
-        self.depth -= 1;
         Ok(left)
     }
 
@@ -274,6 +330,12 @@ impl Parser<'_> {
                         arguments,
                     }
                 }
+            } else if matches!(self.token.kind, TokenKind::Template { .. }) {
+                let template = self.template(true)?;
+                ExprKind::TaggedTemplate {
+                    tag: base,
+                    template,
+                }
             } else {
                 break;
             };
@@ -317,12 +379,14 @@ impl Parser<'_> {
             self.array()?
         } else if self.eat("{") {
             self.object()?
-        } else if matches!(
-            self.token.kind,
-            TokenKind::Identifier(_) | TokenKind::Keyword("let" | "await" | "yield")
-        ) {
+        } else if possible_identifier(&self.token) {
             ExprKind::Identifier(self.identifier()?)
+        } else if matches!(self.token.kind, TokenKind::Template { .. }) {
+            return self.template(false);
         } else {
+            if self.at("/") || self.at("/=") {
+                self.rescan(Goal::RegExp);
+            }
             let span = self.token.span;
             let escaped = self.token.escaped;
             if matches!(self.token.kind, TokenKind::Error(_) | TokenKind::Eof) {
@@ -332,6 +396,19 @@ impl Parser<'_> {
                 TokenKind::Number { value, .. } => ExprKind::Number(value),
                 TokenKind::BigInt { digits, radix } => ExprKind::BigInt { digits, radix },
                 TokenKind::String(value) => ExprKind::String(value),
+                TokenKind::RegExp { pattern, flags } => {
+                    let flags = parse_flags_latin1(flags.as_bytes()).ok_or_else(|| ParseError {
+                        span,
+                        message: "invalid regular expression flags".into(),
+                    })?;
+                    if !pattern::valid_structure(&pattern, flags) {
+                        return Err(ParseError {
+                            span,
+                            message: "invalid regular expression pattern".into(),
+                        });
+                    }
+                    ExprKind::RegExp { pattern, flags }
+                }
                 TokenKind::Keyword("true") if !escaped => ExprKind::Bool(true),
                 TokenKind::Keyword("false") if !escaped => ExprKind::Bool(false),
                 TokenKind::Keyword("this") if !escaped => ExprKind::This,
@@ -345,6 +422,45 @@ impl Parser<'_> {
             }
         };
         Ok(self.add_expr(start, kind))
+    }
+
+    fn template(&mut self, tagged: bool) -> Parsed<ExprId> {
+        let start = self.token.span.start;
+        let mut chunks = Vec::new();
+        let mut substitutions = Vec::new();
+        loop {
+            let span = self.token.span;
+            if !matches!(self.token.kind, TokenKind::Template { .. }) {
+                return Err(self.error("expected a template segment"));
+            }
+            let TokenKind::Template { raw, cooked, tail } = self.bump() else {
+                unreachable!()
+            };
+            if !tagged && cooked.is_none() {
+                return Err(ParseError {
+                    span,
+                    message: "invalid template escape".into(),
+                });
+            }
+            chunks.push(TemplateChunk { raw, cooked, span });
+            if tail {
+                break;
+            }
+            substitutions.push(self.expression(COMMA, true)?);
+            if !self.at("}") {
+                return Err(self.error("expected '}' after template expression"));
+            }
+            // Nested blocks, object literals and templates have consumed
+            // their own braces. Only this brace begins the continuation.
+            self.rescan(Goal::TemplateTail);
+        }
+        Ok(self.add_expr(
+            start,
+            ExprKind::Template {
+                chunks,
+                substitutions,
+            },
+        ))
     }
 
     fn array(&mut self) -> Parsed<ExprKind> {
