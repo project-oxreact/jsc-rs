@@ -7,10 +7,13 @@
 //! `Vec<u64>` holding, for each frame, its parameters, its locals and then its
 //! operands.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::compile::{Branch, Func, Op};
 use super::host::{Caller, HostError, Linked};
+use super::shared::Memory;
 use super::{Trap, Value, numeric};
 
 /// Why execution stopped before the function returned.
@@ -45,11 +48,13 @@ struct Frame {
 pub(super) struct State {
     stack: Vec<u64>,
     frames: Vec<Frame>,
-    pub memory: Vec<u8>,
-    /// The most pages the memory may reach: its declared maximum or the
-    /// engine's, whichever is smaller, and no more than the configured limit.
-    pub max_pages: usize,
-    pub globals: Vec<u64>,
+    /// The linear memory, shared with whoever else holds the handle.
+    pub memory: Memory,
+    /// The most pages this instance will grow the memory to, whatever the
+    /// memory itself allows: the configured limit.
+    pub page_limit: usize,
+    /// Every global, imported ones first; a handle may be shared.
+    pub globals: Vec<Rc<Cell<u64>>>,
     /// The entries of each table, as reference slots (see
     /// [`NULL_REF`](super::NULL_REF)).
     pub tables: Vec<Vec<u64>>,
@@ -71,8 +76,8 @@ impl State {
         State {
             stack: Vec::new(),
             frames: Vec::new(),
-            memory: Vec::new(),
-            max_pages: 0,
+            memory: Memory::none(),
+            page_limit: 0,
             globals: Vec::new(),
             tables: Vec::new(),
             table_max: Vec::new(),
@@ -163,7 +168,7 @@ impl State {
         self.stack.truncate(base);
         let results = {
             let mut caller = Caller {
-                memory: self.memory.as_mut_slice(),
+                memory: &self.memory,
             };
             (host.call)(&mut caller, &args).map_err(Stop::Host)?
         };
@@ -185,19 +190,20 @@ impl State {
 
     // ----- memory -----
 
-    fn access(&self, base: u32, offset: u32, size: usize) -> Result<Range<usize>, Trap> {
+    fn access(len: usize, base: u32, offset: u32, size: usize) -> Result<Range<usize>, Trap> {
         let start = u64::from(base) + u64::from(offset);
         let start = usize::try_from(start).map_err(|_| Trap::OutOfBoundsMemory)?;
         let end = start.checked_add(size).ok_or(Trap::OutOfBoundsMemory)?;
-        if end > self.memory.len() {
+        if end > len {
             return Err(Trap::OutOfBoundsMemory);
         }
         Ok(start..end)
     }
 
     fn load<const N: usize>(&self, base: u32, offset: u32) -> Result<[u8; N], Trap> {
-        let range = self.access(base, offset, N)?;
-        self.memory
+        let data = self.memory.lock()?;
+        let range = Self::access(data.bytes.len(), base, offset, N)?;
+        data.bytes
             .get(range)
             .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
             .ok_or(Trap::Inconsistent)
@@ -209,8 +215,9 @@ impl State {
         offset: u32,
         bytes: [u8; N],
     ) -> Result<(), Trap> {
-        let range = self.access(base, offset, N)?;
-        match self.memory.get_mut(range) {
+        let mut data = self.memory.lock()?;
+        let range = Self::access(data.bytes.len(), base, offset, N)?;
+        match data.bytes.get_mut(range) {
             Some(target) if target.len() == N => {
                 target.copy_from_slice(&bytes);
                 Ok(())
@@ -268,24 +275,18 @@ impl State {
 
     fn memory_grow(&mut self) -> Result<(), Trap> {
         let delta = self.pop()? as u32 as usize;
-        let pages = self.memory.len() / PAGE_SIZE;
-        let new_pages = pages.saturating_add(delta);
-        let new_len = new_pages
-            .checked_mul(PAGE_SIZE)
-            .filter(|_| new_pages <= self.max_pages);
-        let result = match new_len {
-            Some(new_len)
-                if self
-                    .memory
-                    .try_reserve_exact(new_len - self.memory.len())
-                    .is_ok() =>
-            {
-                self.memory.resize(new_len, 0);
-                pages as u32
-            }
-            _ => u32::MAX,
-        };
+        let result = self
+            .memory
+            .lock()?
+            .grow(delta, self.page_limit)
+            .unwrap_or(u32::MAX);
         self.push(u64::from(result));
+        Ok(())
+    }
+
+    fn memory_size(&mut self) -> Result<(), Trap> {
+        let pages = self.memory.lock()?.pages();
+        self.push(pages as u64);
         Ok(())
     }
 
@@ -294,9 +295,10 @@ impl State {
         let source = self.pop()? as u32;
         let target = self.pop()? as u32;
         let data = self.data.get(segment as usize).ok_or(Trap::Inconsistent)?;
+        let mut memory = self.memory.lock()?;
         let from = Self::bulk(data.len(), source, count)?;
-        let to = Self::bulk(self.memory.len(), target, count)?;
-        match (data.get(from), self.memory.get_mut(to)) {
+        let to = Self::bulk(memory.bytes.len(), target, count)?;
+        match (data.get(from), memory.bytes.get_mut(to)) {
             (Some(from), Some(to)) if from.len() == to.len() => {
                 to.copy_from_slice(from);
                 Ok(())
@@ -309,9 +311,10 @@ impl State {
         let count = self.pop()? as u32;
         let source = self.pop()? as u32;
         let target = self.pop()? as u32;
-        let from = Self::bulk(self.memory.len(), source, count)?;
-        let to = Self::bulk(self.memory.len(), target, count)?;
-        self.memory.copy_within(from, to.start);
+        let mut memory = self.memory.lock()?;
+        let from = Self::bulk(memory.bytes.len(), source, count)?;
+        let to = Self::bulk(memory.bytes.len(), target, count)?;
+        memory.bytes.copy_within(from, to.start);
         Ok(())
     }
 
@@ -435,8 +438,9 @@ impl State {
         let count = self.pop()? as u32;
         let value = self.pop()? as u8;
         let target = self.pop()? as u32;
-        let range = Self::bulk(self.memory.len(), target, count)?;
-        if let Some(bytes) = self.memory.get_mut(range) {
+        let mut memory = self.memory.lock()?;
+        let range = Self::bulk(memory.bytes.len(), target, count)?;
+        if let Some(bytes) = memory.bytes.get_mut(range) {
             bytes.fill(value);
         }
         Ok(())
@@ -599,25 +603,24 @@ pub(super) fn run(
                     .ok_or(Trap::Inconsistent)? = value;
             }
             Op::GlobalGet(index) => {
-                let value = *state
+                let value = state
                     .globals
                     .get(index as usize)
-                    .ok_or(Trap::Inconsistent)?;
+                    .ok_or(Trap::Inconsistent)?
+                    .get();
                 state.push(value);
             }
             Op::GlobalSet(index) => {
                 let value = state.pop()?;
-                *state
+                state
                     .globals
-                    .get_mut(index as usize)
-                    .ok_or(Trap::Inconsistent)? = value;
+                    .get(index as usize)
+                    .ok_or(Trap::Inconsistent)?
+                    .set(value);
             }
             Op::Load { op, offset } => state.load_op(op, offset)?,
             Op::Store { op, offset } => state.store_op(op, offset)?,
-            Op::MemorySize => {
-                let pages = state.memory.len() / PAGE_SIZE;
-                state.push(pages as u64);
-            }
+            Op::MemorySize => state.memory_size()?,
             Op::MemoryGrow => state.memory_grow()?,
             Op::MemoryInit(segment) => state.memory_init(segment)?,
             Op::DataDrop(segment) => {

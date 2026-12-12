@@ -175,14 +175,14 @@ fn a_host_function_must_have_the_imported_signature() {
 }
 
 #[test]
-fn only_function_imports_are_supported() {
+fn imported_tables_are_still_refused() {
     let mut m = Module::new();
-    m.import_memory("env", "memory", 1);
+    m.import_table("env", "table", 1);
     m.export_func("g", &[], &[], &[], Code::new());
     let mut imports = Imports::new();
     imports.module("env");
     match Instance::with_imports(&m.build(), imports) {
-        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("memory"), "{what}"),
+        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("table"), "{what}"),
         other => panic!("{:?}", other.err()),
     }
 }
@@ -490,7 +490,7 @@ fn host_functions_can_reach_the_memory_and_only_the_memory() {
             };
             let total: i32 = caller
                 .memory()
-                .get(at as usize..(at as usize).saturating_add(len as usize))
+                .read(at as usize, len as usize)
                 .ok_or_else(|| HostError::new("out of range"))?
                 .iter()
                 .map(|&b| i32::from(b))
@@ -505,11 +505,9 @@ fn host_functions_can_reach_the_memory_and_only_the_memory() {
             let Value::I32(at) = args[0] else {
                 return Err(HostError::new("types"));
             };
-            caller
-                .memory_mut()
-                .get_mut(at as usize..at as usize + 3)
-                .ok_or_else(|| HostError::new("out of range"))?
-                .fill(0xee);
+            if !caller.memory().write(at as usize, &[0xee; 3]) {
+                return Err(HostError::new("out of range"));
+            }
             Ok(vec![])
         }),
     );

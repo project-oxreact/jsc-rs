@@ -161,10 +161,11 @@
 //!
 //! [`Instance::new`] takes only import-free modules; a module with imports is
 //! refused unless it is instantiated with [`Instance::with_imports`], which
-//! links function imports only (see Host functions below). An imported
-//! table, memory or global is refused either way, and so is an imported
-//! function whose type mentions a reference. Everything [`crate::wasm_validate`]
-//! does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
+//! links function, numeric global and memory imports (see Host functions and
+//! Shared memory and globals below). An imported table is refused either way,
+//! and so is an imported function or global whose type mentions a reference,
+//! and a module that both imports and defines a memory. Everything
+//! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
 //! references), fail
 //! [`Instance::new`] with [`InstantiateError::Unsupported`] before anything
 //! runs; no function is ever executed partially.
@@ -213,6 +214,53 @@
 //! is `import function env:f must be callable`. The signature check is this
 //! crate's own, because JavaScript functions have no signature.
 //!
+//! # Shared memory and globals
+//!
+//! A [`Memory`] or a [`Global`] is a handle, like the `WebAssembly.Memory` and
+//! `WebAssembly.Global` objects of the JavaScript API: cloning it names the
+//! same object. [`Imports::memory`] and [`Imports::global`] hand one to a
+//! module, which then uses it as its own, so the host and every instance that
+//! holds it see each other's changes at once: during a call (a host function
+//! sees what the wasm code before it wrote, and the code after it sees what
+//! the host wrote or grew), between calls, and after an instantiation that
+//! failed half way (the data segments and start function effects already
+//! made stay made). [`Instance::exported_memory`] and
+//! [`Instance::exported_global`] give back the instance's own objects, which
+//! another instance can import. The sharing is `Rc`, `RefCell` and `Cell`,
+//! with no `unsafe`. Every access borrows for its own duration only, and the
+//! methods of [`Memory`] copy bytes in and out rather than lend them, so the
+//! borrows cannot overlap; if one ever did, the access would fail (the
+//! executor traps with [`Trap::Inconsistent`]) rather than panic. The
+//! handles are `!Send`, like the instance.
+//!
+//! The link checks and their order are the engine's, in the module's import
+//! order, with its messages. An immutable global accepts a global object of
+//! its type and mutability, or a plain value ([`Imports::global_value`]) which the
+//! module copies; a mutable one accepts only a global object of its type
+//! and mutability. A memory import needs a memory at least as large (now, not
+//! as first made) as the module's initial size and, if the module declares a
+//! maximum, one that has a maximum no larger.
+//!
+//! ```
+//! use jsc_rs::wasm_exec::{Imports, Instance, Memory, Value};
+//!
+//! // (module (import "env" "mem" (memory 1))
+//! //   (func (export "store") (param i32 i32)
+//! //     local.get 0 local.get 1 i32.store8))
+//! let module = [
+//!     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x02, 0x7f, 0x7f,
+//!     0x00, 0x02, 0x0c, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x01,
+//!     0x03, 0x02, 0x01, 0x00, 0x07, 0x09, 0x01, 0x05, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x00, 0x00,
+//!     0x0a, 0x0b, 0x01, 0x09, 0x00, 0x20, 0x00, 0x20, 0x01, 0x3a, 0x00, 0x00, 0x0b,
+//! ];
+//! let memory = Memory::new(1, None).unwrap();
+//! let mut imports = Imports::new();
+//! imports.memory("env", "mem", &memory);
+//! let mut instance = Instance::with_imports(&module, imports).unwrap();
+//! instance.call("store", &[Value::I32(7), Value::I32(42)]).unwrap();
+//! assert_eq!(memory.read(7, 1), Some(vec![42]));
+//! ```
+//!
 //! # Bounds
 //!
 //! Nothing here recurses on the host stack and nothing allocates without a
@@ -227,7 +275,11 @@
 //!
 //! `memory.grow` past [`Limits::max_memory_pages`] returns `-1` where the
 //! engine would keep growing, and a module whose memory starts larger than
-//! the limit is refused. A call stack deeper than [`Limits::max_call_depth`]
+//! the limit is refused. An imported memory is the host's allocation, so it
+//! is not refused for being larger than the limit, and the limit bounds only
+//! what the instance grows it to (the host's own [`Memory::grow`] is not
+//! bound by it, and a memory shared by two instances is bound by each one's
+//! limit when that one grows it). A call stack deeper than [`Limits::max_call_depth`]
 //! traps with [`Trap::StackOverflow`]; the engine's depth depends on the
 //! machine stack, and with host calls in the frames the number of host calls
 //! made before the overflow differs too. Floating point results that are NaN
@@ -243,6 +295,18 @@
 //! the executor only stores it, copies it and tests it against null, so the
 //! differential tests, which use numbers, compare it faithfully.
 //!
+//! The JavaScript API coerces a plain value given for an imported global (a
+//! string, a fraction for an `i32`, a `BigInt` for a number) and this crate
+//! does not: a plain value must have the global's own type, and the engine's
+//! "must be a number" and "must be a BigInt" messages are given only for the
+//! wrong class (a number for `i64`, a `BigInt` for the others); a value of
+//! another numeric type is "must be a same type", which is this crate's own.
+//! Where the engine reports a `TypeError` for a missing module and a
+//! `LinkError` for everything else, [`LinkErrorKind`] says which. Memories of
+//! 64-bit address type, shared memories, imported tables and imported
+//! globals of reference types are not supported, and neither is more than one
+//! memory.
+//!
 //! A host function returns exactly its declared result types. The engine
 //! coerces what a JavaScript function returns (`undefined` to `0`, a string
 //! to a number) and throws a `TypeError` for a `BigInt` where a number is
@@ -250,8 +314,10 @@
 //! failure carries a message, not a JavaScript value, and a host function
 //! cannot call back into the instance.
 
+use std::cell::{Cell, Ref};
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 use crate::wasm_module::{
     self, ConstExpr, DataMode, ElementMode, ExternalKind, FuncType, GlobalType, ImportDesc,
@@ -263,9 +329,14 @@ mod compile;
 mod host;
 mod interp;
 mod numeric;
+mod shared;
 
 #[cfg(test)]
 mod builder;
+#[cfg(test)]
+mod data_import_differential;
+#[cfg(test)]
+mod data_import_tests;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]
@@ -282,9 +353,10 @@ mod table_tests;
 mod tests;
 
 pub use host::{Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind};
+pub use shared::{Global, GlobalError, Memory, MemoryError};
 
 use host::{Linked, Linker};
-use interp::{MAX_PAGES, PAGE_SIZE, State, Stop};
+use interp::{State, Stop};
 
 /// Caps on what an instance may consume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +666,11 @@ fn inconsistent(what: &str) -> InstantiateError {
 }
 
 /// The bits of a constant expression.
-fn evaluate(expr: ConstExpr, globals: &[u64], functions: usize) -> Result<u64, InstantiateError> {
+fn evaluate(
+    expr: ConstExpr,
+    globals: &[Rc<Cell<u64>>],
+    functions: usize,
+) -> Result<u64, InstantiateError> {
     match expr {
         ConstExpr::I32(v) => Ok(u64::from(v as u32)),
         ConstExpr::I64(v) => Ok(v as u64),
@@ -602,7 +678,7 @@ fn evaluate(expr: ConstExpr, globals: &[u64], functions: usize) -> Result<u64, I
         ConstExpr::F64(bits) => Ok(bits),
         ConstExpr::GlobalGet(index) => globals
             .get(index as usize)
-            .copied()
+            .map(|cell| cell.get())
             .ok_or_else(|| inconsistent("constant expression names an unknown global")),
         ConstExpr::RefNull(_) => Ok(NULL_REF),
         ConstExpr::RefFunc(index) if (index as usize) < functions => Ok(function_reference(index)),
@@ -610,7 +686,7 @@ fn evaluate(expr: ConstExpr, globals: &[u64], functions: usize) -> Result<u64, I
     }
 }
 
-/// Links every function import of `module` against `imports`.
+/// Links every import of `module` against `imports`, in the module's order.
 fn link_imports(
     module: &wasm_module::Module<'_>,
     imports: Imports,
@@ -620,12 +696,31 @@ fn link_imports(
     let mut linker = Linker::new(imports);
     let mut slots = Vec::new();
     let mut type_ids = Vec::new();
+    let mut globals = Vec::new();
+    let mut memory = None;
     for (position, import) in module.imports.iter().enumerate() {
         let type_index = match import.desc {
             ImportDesc::Func(type_index) => type_index as usize,
             ImportDesc::Table(_) => return Err(unsupported("table imports")),
-            ImportDesc::Memory(_) => return Err(unsupported("memory imports")),
-            ImportDesc::Global(_) => return Err(unsupported("global imports")),
+            ImportDesc::Memory(declared) => {
+                memory = Some(
+                    linker
+                        .link_memory(import.module, import.name, declared)
+                        .map_err(InstantiateError::Link)?,
+                );
+                continue;
+            }
+            ImportDesc::Global(ty) => {
+                if !compile::is_numeric(ty.value) {
+                    return Err(unsupported("imported globals with reference types"));
+                }
+                globals.push(
+                    linker
+                        .link_global(import.module, import.name, ty)
+                        .map_err(InstantiateError::Link)?,
+                );
+                continue;
+            }
         };
         let ty = module
             .types
@@ -654,6 +749,8 @@ fn link_imports(
         hosts: linker.hosts,
         slots,
         type_ids,
+        globals,
+        memory,
     })
 }
 
@@ -671,20 +768,24 @@ impl Instance {
         Instance::build(bytes, None, limits)
     }
 
-    /// Instantiates `bytes`, linking its function imports against `imports`,
-    /// with the default [`Limits`].
+    /// Instantiates `bytes`, linking its imports against `imports`, with the
+    /// default [`Limits`].
     pub fn with_imports(bytes: &[u8], imports: Imports) -> Result<Instance, InstantiateError> {
         Instance::with_imports_and_limits(bytes, imports, Limits::default())
     }
 
-    /// Instantiates `bytes`, linking its function imports against `imports`.
+    /// Instantiates `bytes`, linking its imports against `imports`.
     ///
     /// The imports are linked in the module's order, before anything else, so
-    /// the first one that cannot be linked is the one reported. Only function
-    /// imports are supported; a module that imports a table, a memory or a
-    /// global is refused as unsupported, and so is an imported function whose
-    /// type mentions a reference type. Entries of `imports` that the module
-    /// does not import are ignored.
+    /// the first one that cannot be linked is the one reported. Functions,
+    /// numeric globals and one linear memory can be imported; a module that
+    /// imports a table is refused as unsupported, and so is an imported
+    /// function or global whose type mentions a reference type. Entries of
+    /// `imports` that the module does not import are ignored.
+    ///
+    /// An imported memory or global is the host's object, not a copy. What
+    /// the instantiation did to it before it failed (data segments written,
+    /// globals set by the start function) stays done.
     pub fn with_imports_and_limits(
         bytes: &[u8],
         imports: Imports,
@@ -756,36 +857,34 @@ impl Instance {
 
         // Globals, in order, so that an initialiser can read an earlier one.
         let function_count = linked.slots.len() + funcs.len();
+        // The imported ones come first and are the host's objects.
+        state.globals.extend(linked.globals.iter().cloned());
         let mut global_types = Vec::with_capacity(module.globals.len());
-        for global in &module.globals {
+        for (index, global) in module.globals.iter().enumerate() {
+            global_types.push(global.ty);
+            if index < module.imported_global_count {
+                continue;
+            }
             let init = global
                 .init
                 .ok_or_else(|| inconsistent("global without an initialiser"))?;
             let value = evaluate(init, &state.globals, function_count)?;
-            state.globals.push(value);
-            global_types.push(global.ty);
+            state.globals.push(Rc::new(Cell::new(value)));
         }
 
-        // Memory.
-        if let Some(limits_of_memory) = module.memories.first() {
+        // Memory: the host's if it is imported, else a new one.
+        state.page_limit = limits.max_memory_pages as usize;
+        if let Some(memory) = &linked.memory {
+            state.memory = memory.clone();
+        } else if let Some(limits_of_memory) = module.memories.first() {
             if limits_of_memory.initial > limits.max_memory_pages {
                 return Err(InstantiateError::Limit(format!(
                     "memory of {} pages exceeds the limit of {}",
                     limits_of_memory.initial, limits.max_memory_pages
                 )));
             }
-            let size = (limits_of_memory.initial as usize)
-                .checked_mul(PAGE_SIZE)
-                .ok_or_else(|| InstantiateError::Limit("memory size overflows".to_string()))?;
-            state
-                .memory
-                .try_reserve_exact(size)
-                .map_err(|_| InstantiateError::Limit("memory allocation failed".to_string()))?;
-            state.memory.resize(size, 0);
-            let declared = limits_of_memory
-                .maximum
-                .map_or(MAX_PAGES, |maximum| maximum as usize);
-            state.max_pages = declared.min(limits.max_memory_pages as usize);
+            state.memory = Memory::new(limits_of_memory.initial, limits_of_memory.maximum)
+                .map_err(|error| InstantiateError::Limit(error.to_string()))?;
         }
 
         // Tables.
@@ -866,11 +965,9 @@ impl Instance {
                     if offset > memory - length {
                         return Err(describe("segment writes outside of memory"));
                     }
-                    let target = state
-                        .memory
-                        .get_mut(offset as usize..(offset + length) as usize)
-                        .ok_or_else(|| inconsistent("data segment bounds"))?;
-                    target.copy_from_slice(contents);
+                    if !state.memory.write(offset as usize, contents) {
+                        return Err(inconsistent("data segment bounds"));
+                    }
                     state.data.push(Vec::new());
                 }
             }
@@ -1003,8 +1100,33 @@ impl Instance {
             return None;
         }
         let ty = self.global_types.get(entry.index as usize)?;
-        let bits = *self.state.globals.get(entry.index as usize)?;
+        let bits = self.state.globals.get(entry.index as usize)?.get();
         Value::from_bits(ty.value, bits)
+    }
+
+    /// The exported global `name` as a shared object: the instance and the
+    /// handle see each other's changes, and the handle can be imported by
+    /// another module. `None` if it is not an exported global of a numeric
+    /// type.
+    pub fn exported_global(&self, name: &str) -> Option<Global> {
+        let entry = self.entry(name)?;
+        if entry.kind != ExternalKind::Global {
+            return None;
+        }
+        let ty = self.global_types.get(entry.index as usize)?;
+        if !compile::is_numeric(ty.value) {
+            return None;
+        }
+        let cell = self.state.globals.get(entry.index as usize)?;
+        Some(Global::from_cell(ty.value, ty.mutable, Rc::clone(cell)))
+    }
+
+    /// The exported memory `name` as a shared object: the instance and the
+    /// handle see each other's changes (and each other's growth), and the
+    /// handle can be imported by another module.
+    pub fn exported_memory(&self, name: &str) -> Option<Memory> {
+        let entry = self.entry(name)?;
+        (entry.kind == ExternalKind::Memory).then(|| self.state.memory.clone())
     }
 
     /// The number of entries of the exported table `name`.
@@ -1027,9 +1149,13 @@ impl Instance {
         Value::from_bits(ValueType::Ref(element), bits)
     }
 
-    /// The bytes of the exported memory `name`.
-    pub fn memory(&self, name: &str) -> Option<&[u8]> {
+    /// The bytes of the exported memory `name`. The guard must be dropped
+    /// before anything else touches the memory.
+    pub fn memory(&self, name: &str) -> Option<Ref<'_, [u8]>> {
         let entry = self.entry(name)?;
-        (entry.kind == ExternalKind::Memory).then_some(self.state.memory.as_slice())
+        if entry.kind != ExternalKind::Memory {
+            return None;
+        }
+        self.state.memory.bytes()
     }
 }

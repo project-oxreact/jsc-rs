@@ -328,6 +328,7 @@ pub(super) struct Module {
     data: Vec<Vec<u8>>,
     imports: Vec<Vec<u8>>,
     imported_funcs: u32,
+    imported_globals: u32,
     pub data_count: Option<u32>,
 }
 
@@ -415,7 +416,7 @@ impl Module {
         bytes.extend(init.0);
         bytes.push(0x0b);
         self.globals.push(bytes);
-        (self.globals.len() - 1) as u32
+        self.imported_globals + self.globals.len() as u32 - 1
     }
 
     pub fn start(&mut self, function: u32) {
@@ -525,6 +526,16 @@ impl Module {
         self.data.push(bytes);
     }
 
+    /// An active data segment at the offset held by global `global`.
+    pub fn data_at_global(&mut self, global: u32, contents: &[u8]) {
+        let mut bytes = vec![0];
+        bytes.extend(Code::new().global_get(global).0);
+        bytes.push(0x0b);
+        bytes.extend(uleb(contents.len() as u64));
+        bytes.extend_from_slice(contents);
+        self.data.push(bytes);
+    }
+
     /// A passive data segment.
     pub fn passive(&mut self, contents: &[u8]) {
         let mut bytes = vec![1];
@@ -548,15 +559,44 @@ impl Module {
         self.imported_funcs - 1
     }
 
-    /// An import of a memory of the given limits (for the refusal tests).
-    pub fn import_memory(&mut self, module: &str, name: &str, min: u32) {
+    fn import_header(module: &str, name: &str, kind: u8) -> Vec<u8> {
         let mut bytes = uleb(module.len() as u64);
         bytes.extend_from_slice(module.as_bytes());
         bytes.extend(uleb(name.len() as u64));
         bytes.extend_from_slice(name.as_bytes());
-        bytes.push(2);
+        bytes.push(kind);
+        bytes
+    }
+
+    /// An import of a memory of the given limits.
+    pub fn import_memory(&mut self, module: &str, name: &str, min: u32) {
+        self.import_memory_limits(module, name, min, None);
+    }
+
+    /// An import of a memory with a maximum, if given.
+    pub fn import_memory_limits(&mut self, module: &str, name: &str, min: u32, max: Option<u32>) {
+        let mut bytes = Module::import_header(module, name, 2);
+        bytes.extend(limits(min, max));
+        self.imports.push(bytes);
+    }
+
+    /// An import of a table (for the refusal tests).
+    pub fn import_table(&mut self, module: &str, name: &str, min: u32) {
+        let mut bytes = Module::import_header(module, name, 1);
+        bytes.push(FUNCREF);
         bytes.extend(limits(min, None));
         self.imports.push(bytes);
+    }
+
+    /// An import of a global; it takes the next index in the global index
+    /// space, so import before defining globals. Returns that index.
+    pub fn import_global(&mut self, module: &str, name: &str, ty: u8, mutable: bool) -> u32 {
+        let mut bytes = Module::import_header(module, name, 3);
+        bytes.push(ty);
+        bytes.push(u8::from(mutable));
+        self.imports.push(bytes);
+        self.imported_globals += 1;
+        self.imported_globals - 1
     }
 
     pub fn build(&self) -> Vec<u8> {

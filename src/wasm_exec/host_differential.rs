@@ -291,7 +291,9 @@ fn observe(linked: &Linked) -> Result<String, InstantiateError> {
         Err(InstantiateError::Link(error)) => {
             let class = match error.kind {
                 LinkErrorKind::MissingModule => "TypeError",
-                LinkErrorKind::MissingFunction => "LinkError",
+                LinkErrorKind::MissingFunction | LinkErrorKind::Global | LinkErrorKind::Memory => {
+                    "LinkError"
+                }
                 LinkErrorKind::Signature => return Err(InstantiateError::Link(error)),
             };
             return Ok(format!("I:{class}:{}|{}", error.message, flush(&log)));
@@ -320,7 +322,7 @@ fn observe(linked: &Linked) -> Result<String, InstantiateError> {
             ExternalKind::Memory => {
                 if let Some(memory) = instance.memory(&name) {
                     let mut hash = 0x811c_9dc5u32;
-                    for &byte in memory {
+                    for &byte in memory.iter() {
                         hash = (hash ^ u32::from(byte)).wrapping_mul(16_777_619);
                     }
                     parts.push(format!("M:{name}:{}:{hash:x}", memory.len()));

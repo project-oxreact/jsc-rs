@@ -11,7 +11,11 @@
 //! the instance: it cannot call back into it, and the instance's other state
 //! is out of reach. What it can reach is the linear memory, through
 //! [`Caller`], and whatever state it captured itself (`FnMut`, so it can
-//! count and remember). It cannot grow the memory.
+//! count and remember), which includes any [`Memory`] or [`Global`] handle
+//! the instance also uses: those are shared, not copied.
+//!
+//! [`Imports`] also carries the memory and the numeric globals a module
+//! imports (see [`shared`](super::shared)).
 //!
 //! Every value that crosses is checked against the declared signature. The
 //! arguments are always of the declared parameter types. A closure that
@@ -22,9 +26,14 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::wasm_module::ValueType;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::wasm_module::{GlobalType, Limits, ValueType};
 
 use super::Value;
+use super::interp::PAGE_SIZE;
+use super::shared::{Global, Memory};
 
 /// Why a host function failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,17 +89,14 @@ impl std::error::Error for HostError {}
 
 /// What a running host function can reach of the instance that called it.
 pub struct Caller<'a> {
-    pub(super) memory: &'a mut [u8],
+    pub(super) memory: &'a Memory,
 }
 
 impl Caller<'_> {
-    /// The instance's linear memory; empty when it has none.
-    pub fn memory(&self) -> &[u8] {
-        self.memory
-    }
-
-    /// The instance's linear memory, for writing.
-    pub fn memory_mut(&mut self) -> &mut [u8] {
+    /// The instance's linear memory (an empty one when the module has none),
+    /// whichever way the instance got it: it is the same object as the
+    /// handle the host gave it, if it imported the memory.
+    pub fn memory(&self) -> &Memory {
         self.memory
     }
 }
@@ -130,10 +136,26 @@ impl fmt::Debug for HostFunction {
     }
 }
 
-/// The host functions available to a module, by module and import name.
+/// What a host provides under one name.
+#[derive(Debug)]
+enum Entry {
+    Function(HostFunction),
+    Global(GlobalSource),
+    Memory(Memory),
+}
+
+/// A global import is satisfied by a global object, or, for an immutable
+/// import, by a plain value.
+#[derive(Debug)]
+enum GlobalSource {
+    Object(Global),
+    Value(Value),
+}
+
+/// What the host provides to a module, by module and import name.
 #[derive(Debug, Default)]
 pub struct Imports {
-    modules: HashMap<String, HashMap<String, HostFunction>>,
+    modules: HashMap<String, HashMap<String, Entry>>,
 }
 
 impl Imports {
@@ -150,21 +172,61 @@ impl Imports {
         self
     }
 
-    /// Provides `function` as `module.name`, replacing any earlier one.
-    pub fn function(&mut self, module: &str, name: &str, function: HostFunction) -> &mut Imports {
+    fn entry(&mut self, module: &str, name: &str, entry: Entry) -> &mut Imports {
         self.modules
             .entry(module.to_string())
             .or_default()
-            .insert(name.to_string(), function);
+            .insert(name.to_string(), entry);
         self
+    }
+
+    /// Provides `function` as `module.name`, replacing any earlier entry.
+    pub fn function(&mut self, module: &str, name: &str, function: HostFunction) -> &mut Imports {
+        self.entry(module, name, Entry::Function(function))
+    }
+
+    /// Provides `global` as `module.name`: the module shares it, so each sees
+    /// the other's changes. It satisfies an import of the same type and
+    /// mutability.
+    pub fn global(&mut self, module: &str, name: &str, global: &Global) -> &mut Imports {
+        self.entry(
+            module,
+            name,
+            Entry::Global(GlobalSource::Object(global.clone())),
+        )
+    }
+
+    /// Provides the plain `value` as `module.name`, which satisfies an
+    /// immutable import of its type; the module gets its own copy. (A
+    /// JavaScript number or `BigInt` does the same.)
+    pub fn global_value(&mut self, module: &str, name: &str, value: Value) -> &mut Imports {
+        self.entry(module, name, Entry::Global(GlobalSource::Value(value)))
+    }
+
+    /// Provides `memory` as `module.name`: the module shares it.
+    pub fn memory(&mut self, module: &str, name: &str, memory: &Memory) -> &mut Imports {
+        self.entry(module, name, Entry::Memory(memory.clone()))
     }
 
     pub(super) fn has_module(&self, module: &str) -> bool {
         self.modules.contains_key(module)
     }
 
-    pub(super) fn take(&mut self, module: &str, name: &str) -> Option<HostFunction> {
-        self.modules.get_mut(module)?.remove(name)
+    /// Takes the host function `module.name`; anything else under that name
+    /// stays.
+    pub(super) fn take_function(&mut self, module: &str, name: &str) -> Option<HostFunction> {
+        let entries = self.modules.get_mut(module)?;
+        match entries.remove(name)? {
+            Entry::Function(function) => Some(function),
+            other => {
+                entries.insert(name.to_string(), other);
+                None
+            }
+        }
+    }
+
+    fn get(&self, module: &str, name: &str) -> Option<&Entry> {
+        self.modules.get(module)?.get(name)
     }
 }
 
@@ -181,15 +243,21 @@ pub enum LinkErrorKind {
     /// engine has no such failure, because JavaScript functions have no
     /// signature.
     Signature,
+    /// A global import is not satisfied. The engine reports this as a
+    /// `LinkError`.
+    Global,
+    /// A memory import is not satisfied. The engine reports this as a
+    /// `LinkError`.
+    Memory,
 }
 
-/// A function import that could not be linked.
+/// An import that could not be linked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkError {
     /// What went wrong.
     pub kind: LinkErrorKind,
-    /// The text of the engine's message, or for a signature mismatch this
-    /// crate's own.
+    /// The text of the engine's message, or for a signature mismatch (and a
+    /// plain value of the wrong numeric type) this crate's own.
     pub message: String,
 }
 
@@ -209,6 +277,10 @@ pub(super) struct Linked {
     pub slots: Vec<usize>,
     /// For each imported function, the canonical id of its type.
     pub type_ids: Vec<u32>,
+    /// The cells of the imported globals, in import order.
+    pub globals: Vec<Rc<Cell<u64>>>,
+    /// The imported memory.
+    pub memory: Option<Memory>,
 }
 
 impl Linked {
@@ -217,6 +289,8 @@ impl Linked {
             hosts: Vec::new(),
             slots: Vec::new(),
             type_ids: Vec::new(),
+            globals: Vec::new(),
+            memory: None,
         }
     }
 }
@@ -269,7 +343,7 @@ impl Linker {
                         message: format!("import {module}:{name} must be an object"),
                     });
                 }
-                let Some(function) = self.imports.take(module, name) else {
+                let Some(function) = self.imports.take_function(module, name) else {
                     return Err(LinkError {
                         kind: LinkErrorKind::MissingFunction,
                         message: format!("import function {module}:{name} must be callable"),
@@ -296,4 +370,133 @@ impl Linker {
             }),
         }
     }
+}
+
+fn global_error(module: &str, name: &str, what: &str) -> LinkError {
+    LinkError {
+        kind: LinkErrorKind::Global,
+        message: format!("imported global {module}:{name} {what}"),
+    }
+}
+
+fn memory_error(module: &str, name: &str, what: &str) -> LinkError {
+    LinkError {
+        kind: LinkErrorKind::Memory,
+        message: format!("Memory import {module}:{name} {what}"),
+    }
+}
+
+impl Linker {
+    fn module_exists(&self, module: &str, name: &str) -> Result<(), LinkError> {
+        if self.imports.has_module(module) {
+            return Ok(());
+        }
+        Err(LinkError {
+            kind: LinkErrorKind::MissingModule,
+            message: format!("import {module}:{name} must be an object"),
+        })
+    }
+
+    /// Links the global import `module.name` of type `ty` and returns the
+    /// cell that holds it. The checks and their order are the engine's.
+    pub(super) fn link_global(
+        &self,
+        module: &str,
+        name: &str,
+        ty: GlobalType,
+    ) -> Result<Rc<Cell<u64>>, LinkError> {
+        self.module_exists(module, name)?;
+        let entry = self.imports.get(module, name);
+        if ty.mutable {
+            let Some(Entry::Global(GlobalSource::Object(global))) = entry else {
+                return Err(global_error(
+                    module,
+                    name,
+                    "must be a WebAssembly.Global object since it is mutable",
+                ));
+            };
+            if global.ty() != ty.value {
+                return Err(global_error(module, name, "must be a same type"));
+            }
+            if !global.is_mutable() {
+                return Err(global_error(module, name, "must be a same mutability"));
+            }
+            return Ok(Rc::clone(global.cell()));
+        }
+        match entry {
+            Some(Entry::Global(GlobalSource::Object(global))) => {
+                if global.ty() != ty.value {
+                    return Err(global_error(module, name, "must be a same type"));
+                }
+                if global.is_mutable() {
+                    return Err(global_error(module, name, "must be a same mutability"));
+                }
+                Ok(Rc::clone(global.cell()))
+            }
+            Some(Entry::Global(GlobalSource::Value(value))) => {
+                let wants_bigint = ty.value == ValueType::I64;
+                let is_bigint = matches!(value, Value::I64(_));
+                if wants_bigint && !is_bigint {
+                    return Err(global_error(module, name, "must be a BigInt"));
+                }
+                if !wants_bigint && (is_bigint || !is_number(*value)) {
+                    return Err(global_error(module, name, "must be a number"));
+                }
+                if value.ty() != ty.value {
+                    return Err(global_error(module, name, "must be a same type"));
+                }
+                Ok(Rc::new(Cell::new(value.bits())))
+            }
+            _ if ty.value == ValueType::I64 => Err(global_error(module, name, "must be a BigInt")),
+            _ => Err(global_error(module, name, "must be a number")),
+        }
+    }
+
+    /// Links the memory import `module.name` that declares `declared`.
+    pub(super) fn link_memory(
+        &self,
+        module: &str,
+        name: &str,
+        declared: Limits,
+    ) -> Result<Memory, LinkError> {
+        self.module_exists(module, name)?;
+        let Some(Entry::Memory(memory)) = self.imports.get(module, name) else {
+            return Err(memory_error(
+                module,
+                name,
+                "is not an instance of WebAssembly.Memory",
+            ));
+        };
+        if memory.len() < (declared.initial as usize).saturating_mul(PAGE_SIZE) {
+            return Err(memory_error(
+                module,
+                name,
+                "provided a 'size' that is smaller than the module's declared 'initial' import memory size",
+            ));
+        }
+        if let Some(declared_maximum) = declared.maximum {
+            match memory.maximum() {
+                None => {
+                    return Err(memory_error(
+                        module,
+                        name,
+                        "did not have a 'maximum' but the module requires that it does",
+                    ));
+                }
+                Some(maximum) if maximum > declared_maximum => {
+                    return Err(memory_error(
+                        module,
+                        name,
+                        "provided a 'maximum' that is larger than the module's declared 'maximum' import memory size",
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(memory.clone())
+    }
+}
+
+fn is_number(value: Value) -> bool {
+    matches!(value, Value::I32(_) | Value::F32(_) | Value::F64(_))
 }
