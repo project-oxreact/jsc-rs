@@ -22,9 +22,10 @@
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
 //! code-point `.` and quantified atoms, and code-point boundary rules for
 //! sticky and global search. Property escapes (`\p{...}`), Unicode Sets (`v`),
-//! lookbehind, named groups and backreferences, and inline modifiers remain
-//! rejected with [`CompileError::Unsupported`] rather than silently
-//! approximated.
+//! lookbehind, and inline modifiers remain rejected with
+//! [`CompileError::Unsupported`] rather than silently approximated. Named
+//! capture groups, named backreferences, and duplicate names in disjoint
+//! alternatives are supported.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -106,6 +107,7 @@
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //! ```
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
@@ -173,6 +175,8 @@ pub enum CompileError {
     InvalidBackreference,
     InvalidOctalEscape,
     InvalidRange,
+    DuplicateGroupName,
+    InvalidNamedBackreference,
     IncompleteQuantifier,
     UnmatchedBracket,
     Unsupported(&'static str),
@@ -209,6 +213,8 @@ impl Display for CompileError {
             Self::InvalidBackreference => write!(f, "invalid backreference for Unicode pattern"),
             Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
             Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
+            Self::DuplicateGroupName => write!(f, "duplicate group specifier name"),
+            Self::InvalidNamedBackreference => write!(f, "invalid \\k<> named backreference"),
             Self::IncompleteQuantifier => {
                 write!(f, "incomplete {{}} quantifier for Unicode pattern")
             }
@@ -274,6 +280,14 @@ impl Match {
     pub fn capture(&self, index: usize) -> CaptureSlot {
         self.captures.get(index).copied().flatten()
     }
+}
+
+/// One named capture declaration. A name can have more than one index when
+/// duplicate names appear in disjoint alternatives.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedGroup {
+    pub name: Vec<u16>,
+    pub indices: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -469,6 +483,21 @@ fn combine_surrogates(high: u16, low: u16) -> u32 {
     0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(low) - 0xdc00)
 }
 
+fn group_name_code_point(pattern: &[u16], index: usize) -> Option<(u32, usize)> {
+    let first = *pattern.get(index)?;
+    if is_high_surrogate(first) {
+        let second = *pattern.get(index + 1)?;
+        if is_low_surrogate(second) {
+            return Some((combine_surrogates(first, second), 2));
+        }
+        return None;
+    }
+    if is_low_surrogate(first) {
+        return None;
+    }
+    Some((u32::from(first), 1))
+}
+
 /// Decode one input code point. In Unicode mode a surrogate pair is one code
 /// point; otherwise every UTF-16 code unit is its own value.
 fn code_point_at(input: &[u16], position: usize, unicode: bool) -> Option<(u32, usize)> {
@@ -511,6 +540,8 @@ enum Node {
     End,
     WordBoundary(bool),
     BackRef(usize),
+    NamedBackReference { name: Vec<u16>, terminated: bool },
+    NamedBackRefs(Vec<usize>),
     Lookahead { positive: bool, body: Box<Node> },
     Group { index: usize, body: Box<Node> },
     Alt(Vec<Node>),
@@ -563,6 +594,7 @@ struct Program {
     body: Node,
     group_count: usize,
     flags: Flags,
+    named_groups: Vec<NamedGroup>,
 }
 
 #[derive(Clone, Debug)]
@@ -570,14 +602,17 @@ struct Parsed {
     body: Node,
     group_count: usize,
     max_backreference: usize,
+    group_names: Vec<Option<Vec<u16>>>,
+    unterminated_named_backreference: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Escaped {
     Literal(u32),
     BuiltIn(BuiltInClass),
     WordBoundary(bool),
     BackReference(usize),
+    NamedBackReference { name: Vec<u16>, terminated: bool },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -714,6 +749,8 @@ struct Parser<'a> {
     group_count: usize,
     max_backreference: usize,
     backreference_limit: usize,
+    group_names: Vec<Option<Vec<u16>>>,
+    unterminated_named_backreference: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -725,6 +762,8 @@ impl<'a> Parser<'a> {
             group_count: 0,
             max_backreference: 0,
             backreference_limit,
+            group_names: vec![None],
+            unterminated_named_backreference: false,
         }
     }
 
@@ -740,6 +779,8 @@ impl<'a> Parser<'a> {
             body,
             group_count: self.group_count,
             max_backreference: self.max_backreference,
+            group_names: self.group_names,
+            unterminated_named_backreference: self.unterminated_named_backreference,
         })
     }
 
@@ -856,6 +897,9 @@ impl<'a> Parser<'a> {
                         ),
                         Escaped::WordBoundary(invert) => (Node::WordBoundary(invert), false),
                         Escaped::BackReference(index) => (Node::BackRef(index), true),
+                        Escaped::NamedBackReference { name, terminated } => {
+                            (Node::NamedBackReference { name, terminated }, true)
+                        }
                     };
                     nodes.push(node);
                     last_was_atom = atom;
@@ -903,7 +947,18 @@ impl<'a> Parser<'a> {
                         Some(b'=') | Some(b'!') => {
                             Err(CompileError::Unsupported("lookbehind assertions"))
                         }
-                        _ => Err(CompileError::Unsupported("named capture groups")),
+                        _ => {
+                            let name = self.parse_group_name()?;
+                            self.group_count += 1;
+                            let index = self.group_count;
+                            self.group_names.push(Some(name));
+                            let body = self.parse_alternation()?;
+                            self.expect(b')')?;
+                            Ok(Node::Group {
+                                index,
+                                body: Box::new(body),
+                            })
+                        }
                     }
                 }
                 Some(b'i' | b'm' | b's' | b'-') => Err(CompileError::Unsupported(
@@ -914,6 +969,7 @@ impl<'a> Parser<'a> {
         } else {
             self.group_count += 1;
             let index = self.group_count;
+            self.group_names.push(None);
             let body = self.parse_alternation()?;
             self.expect(b')')?;
             Ok(Node::Group {
@@ -949,7 +1005,9 @@ impl<'a> Parser<'a> {
                             builder.push_character(character, false)?;
                         }
                         Escaped::BuiltIn(class) => builder.push_class(class)?,
-                        Escaped::WordBoundary(_) | Escaped::BackReference(_) => {
+                        Escaped::WordBoundary(_)
+                        | Escaped::BackReference(_)
+                        | Escaped::NamedBackReference { .. } => {
                             unreachable!("character class escape returned a non-class value")
                         }
                     }
@@ -1133,7 +1191,16 @@ impl<'a> Parser<'a> {
             b'k' => {
                 self.index += 1;
                 if !in_class && self.peek() == Some(b'<' as u16) {
-                    Err(CompileError::Unsupported("named backreferences"))
+                    if !self.pattern[self.index + 1..].contains(&(b'>' as u16)) {
+                        if self.flags.unicode {
+                            return Err(CompileError::InvalidUnicodeEscape);
+                        }
+                        self.unterminated_named_backreference = true;
+                        return Ok(Escaped::Literal(u32::from(b'k')));
+                    }
+                    self.index += 1;
+                    let (name, terminated) = self.parse_named_backreference_name()?;
+                    Ok(Escaped::NamedBackReference { name, terminated })
                 } else if self.flags.unicode {
                     Err(CompileError::InvalidUnicodeEscape)
                 } else {
@@ -1205,6 +1272,127 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(u32::from(value))
+    }
+
+    fn parse_group_name(&mut self) -> Result<Vec<u16>, CompileError> {
+        let mut name = Vec::new();
+        let mut first = true;
+        loop {
+            let Some(ch) = self.peek() else {
+                return Err(CompileError::ParenthesesTypeInvalid);
+            };
+            if ch == b'>' as u16 {
+                self.index += 1;
+                if name.is_empty() {
+                    return Err(CompileError::ParenthesesTypeInvalid);
+                }
+                return Ok(name);
+            }
+            let code_point = if ch == b'\\' as u16 {
+                self.index += 1;
+                if self.peek() != Some(b'u' as u16) {
+                    return Err(CompileError::InvalidUnicodeEscapeSequence);
+                }
+                self.index += 1;
+                self.parse_group_name_escape()?
+            } else {
+                let Some((code_point, width)) = group_name_code_point(self.pattern, self.index)
+                else {
+                    return Err(CompileError::ParenthesesTypeInvalid);
+                };
+                self.index += width;
+                code_point
+            };
+            let Some(character) = char::from_u32(code_point) else {
+                return Err(CompileError::ParenthesesTypeInvalid);
+            };
+            let valid = if first {
+                crate::lexer::is_identifier_start(character)
+            } else {
+                crate::lexer::is_identifier_part(character)
+            };
+            if !valid {
+                return Err(CompileError::ParenthesesTypeInvalid);
+            }
+            let mut units = [0u16; 2];
+            name.extend_from_slice(character.encode_utf16(&mut units));
+            first = false;
+        }
+    }
+
+    fn parse_group_name_escape(&mut self) -> Result<u32, CompileError> {
+        if self.eat(b'{') {
+            let mut value = 0u32;
+            let mut digits = 0usize;
+            while let Some(ch) = self.peek() {
+                if ch == b'}' as u16 {
+                    break;
+                }
+                let digit = hex_value(ch).ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+                value = value
+                    .checked_mul(16)
+                    .and_then(|value| value.checked_add(digit))
+                    .filter(|&value| value <= MAX_CODE_POINT)
+                    .ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+                digits += 1;
+                self.index += 1;
+            }
+            if digits == 0 || !self.eat(b'}') {
+                return Err(CompileError::InvalidUnicodeEscapeSequence);
+            }
+            if (0xd800..=0xdfff).contains(&value) {
+                return Err(CompileError::ParenthesesTypeInvalid);
+            }
+            return Ok(value);
+        }
+        let value = self
+            .try_hex(4)
+            .ok_or(CompileError::InvalidUnicodeEscapeSequence)?;
+        if is_high_surrogate(value) {
+            let saved = self.index;
+            if self.peek() == Some(b'\\' as u16)
+                && self.pattern.get(self.index + 1) == Some(&(b'u' as u16))
+            {
+                self.index += 2;
+                if let Some(low) = self.try_hex(4)
+                    && is_low_surrogate(low)
+                {
+                    return Ok(combine_surrogates(value, low));
+                }
+                self.index = saved;
+            }
+            return Err(CompileError::ParenthesesTypeInvalid);
+        }
+        if is_low_surrogate(value) {
+            return Err(CompileError::ParenthesesTypeInvalid);
+        }
+        Ok(u32::from(value))
+    }
+
+    fn parse_named_backreference_name(&mut self) -> Result<(Vec<u16>, bool), CompileError> {
+        let mut name = Vec::new();
+        while let Some(ch) = self.peek() {
+            if ch == b'>' as u16 {
+                self.index += 1;
+                return Ok((name, true));
+            }
+            if ch == b'\\' as u16 {
+                self.index += 1;
+                if self.peek() != Some(b'u' as u16) {
+                    return Err(CompileError::InvalidNamedBackreference);
+                }
+                self.index += 1;
+                let code_point = self.parse_group_name_escape()?;
+                let Some(character) = char::from_u32(code_point) else {
+                    return Err(CompileError::InvalidNamedBackreference);
+                };
+                let mut units = [0u16; 2];
+                name.extend_from_slice(character.encode_utf16(&mut units));
+            } else {
+                name.push(self.consume());
+            }
+        }
+        Ok((name, false))
     }
 
     fn try_parse_braced_quantifier(&mut self) -> Result<Option<(usize, usize)>, CompileError> {
@@ -1357,6 +1545,143 @@ fn hex_value(ch: u16) -> Option<u32> {
     }
 }
 
+fn collect_named_groups(group_names: &[Option<Vec<u16>>]) -> Vec<NamedGroup> {
+    let mut groups: Vec<NamedGroup> = Vec::new();
+    for (index, name) in group_names.iter().enumerate().skip(1) {
+        let Some(name) = name else {
+            continue;
+        };
+        if let Some(group) = groups.iter_mut().find(|group| group.name == *name) {
+            group.indices.push(index);
+        } else {
+            groups.push(NamedGroup {
+                name: name.clone(),
+                indices: vec![index],
+            });
+        }
+    }
+    groups
+}
+
+fn name_ids_for_groups(
+    group_names: &[Option<Vec<u16>>],
+    named_groups: &[NamedGroup],
+) -> Vec<Option<usize>> {
+    let mut ids = vec![None; group_names.len()];
+    for (id, group) in named_groups.iter().enumerate() {
+        for &index in &group.indices {
+            ids[index] = Some(id);
+        }
+    }
+    ids
+}
+
+fn validate_named_groups(
+    node: &Node,
+    name_ids: &[Option<usize>],
+) -> Result<HashSet<usize>, CompileError> {
+    match node {
+        Node::Group { index, body } => {
+            let mut names = validate_named_groups(body, name_ids)?;
+            if let Some(id) = name_ids.get(*index).copied().flatten()
+                && !names.insert(id)
+            {
+                return Err(CompileError::DuplicateGroupName);
+            }
+            Ok(names)
+        }
+        Node::Alt(alternatives) => {
+            let mut names = HashSet::new();
+            for alternative in alternatives {
+                names.extend(validate_named_groups(alternative, name_ids)?);
+            }
+            Ok(names)
+        }
+        Node::Concat(nodes) => {
+            let mut names = HashSet::new();
+            for node in nodes {
+                let current = validate_named_groups(node, name_ids)?;
+                if current.iter().any(|id| names.contains(id)) {
+                    return Err(CompileError::DuplicateGroupName);
+                }
+                names.extend(current);
+            }
+            Ok(names)
+        }
+        Node::Repeat(repeat) => validate_named_groups(&repeat.body, name_ids),
+        Node::Lookahead { body, .. } => validate_named_groups(body, name_ids),
+        _ => Ok(HashSet::new()),
+    }
+}
+
+fn resolve_named_backrefs(
+    node: Node,
+    named_groups: &[NamedGroup],
+    unicode: bool,
+) -> Result<Node, CompileError> {
+    match node {
+        Node::NamedBackReference { name, terminated } => {
+            if named_groups.is_empty() {
+                if unicode {
+                    return Err(CompileError::InvalidNamedBackreference);
+                }
+                let mut nodes = vec![Node::Char(u32::from(b'k')), Node::Char(u32::from(b'<'))];
+                nodes.extend(name.into_iter().map(|unit| Node::Char(u32::from(unit))));
+                if terminated {
+                    nodes.push(Node::Char(u32::from(b'>')));
+                }
+                return Ok(sequence(nodes));
+            }
+            if !terminated {
+                return Err(CompileError::InvalidNamedBackreference);
+            }
+            let Some(group) = named_groups.iter().find(|group| group.name == name) else {
+                return Err(CompileError::InvalidNamedBackreference);
+            };
+            Ok(Node::NamedBackRefs(group.indices.clone()))
+        }
+        Node::Group { index, body } => Ok(Node::Group {
+            index,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        Node::Alt(alternatives) => Ok(Node::Alt(
+            alternatives
+                .into_iter()
+                .map(|node| resolve_named_backrefs(node, named_groups, unicode))
+                .collect::<Result<_, _>>()?,
+        )),
+        Node::Concat(nodes) => Ok(Node::Concat(
+            nodes
+                .into_iter()
+                .map(|node| resolve_named_backrefs(node, named_groups, unicode))
+                .collect::<Result<_, _>>()?,
+        )),
+        Node::Repeat(mut repeat) => {
+            repeat.body = Box::new(resolve_named_backrefs(*repeat.body, named_groups, unicode)?);
+            Ok(Node::Repeat(repeat))
+        }
+        Node::Lookahead { positive, body } => Ok(Node::Lookahead {
+            positive,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        other => Ok(other),
+    }
+}
+
+fn finalize_named_groups(
+    parsed: Parsed,
+    unicode: bool,
+) -> Result<(Node, Vec<NamedGroup>), CompileError> {
+    let named_groups = collect_named_groups(&parsed.group_names);
+    if parsed.unterminated_named_backreference && !named_groups.is_empty() {
+        return Err(CompileError::InvalidNamedBackreference);
+    }
+    let name_ids = name_ids_for_groups(&parsed.group_names, &named_groups);
+    validate_named_groups(&parsed.body, &name_ids)?;
+    let body = resolve_named_backrefs(parsed.body, &named_groups, unicode)?;
+    Ok((body, named_groups))
+}
+
 /// A compiled legacy ECMAScript regular expression.
 #[derive(Clone, Debug)]
 pub struct Regex {
@@ -1373,11 +1698,14 @@ impl Regex {
         } else {
             first
         };
+        let group_count = parsed.group_count;
+        let (body, named_groups) = finalize_named_groups(parsed, flags.unicode)?;
         Ok(Self {
             program: Program {
-                body: parsed.body,
-                group_count: parsed.group_count,
+                body,
+                group_count,
                 flags,
+                named_groups,
             },
             limits: Limits::default(),
         })
@@ -1402,6 +1730,12 @@ impl Regex {
 
     pub fn group_count(&self) -> usize {
         self.program.group_count
+    }
+
+    /// Named capture declarations in declaration order. Duplicate names in
+    /// disjoint alternatives share one entry with several indices.
+    pub fn named_groups(&self) -> &[NamedGroup] {
+        &self.program.named_groups
     }
 
     /// `RegExp.prototype.exec` offset selection: `last_index` is used only for
@@ -1571,6 +1905,12 @@ impl Program {
             Node::BackRef(index) => {
                 self.match_backreference(*index, context, position, continuation)
             }
+            Node::NamedBackRefs(indices) => {
+                self.match_named_backrefs(indices, context, position, continuation)
+            }
+            Node::NamedBackReference { .. } => {
+                unreachable!("named backreference resolved before matching")
+            }
             Node::Lookahead { positive, body } => {
                 let snapshot = context.captures.clone();
                 // The assertion is atomic: once the body matches, later
@@ -1732,6 +2072,31 @@ impl Program {
         }
 
         continuation(context, position + length)
+    }
+
+    fn match_named_backrefs(
+        &self,
+        indices: &[usize],
+        context: &mut Context<'_>,
+        position: usize,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        let mut participated = false;
+        for &index in indices {
+            if context.captures.get(index).copied().flatten().is_some() {
+                participated = true;
+                let snapshot = context.captures.clone();
+                if self.match_backreference(index, context, position, continuation) {
+                    return true;
+                }
+                context.captures = snapshot;
+            }
+        }
+        if participated {
+            false
+        } else {
+            continuation(context, position)
+        }
     }
 
     fn match_repeat(
@@ -2271,6 +2636,73 @@ mod tests {
     }
 
     #[test]
+    fn named_captures_and_backreferences() {
+        let pattern = regex("(?<a>x)(?<b>y)", "");
+        assert_eq!(
+            pattern.named_groups(),
+            &[
+                NamedGroup {
+                    name: utf16("a"),
+                    indices: vec![1],
+                },
+                NamedGroup {
+                    name: utf16("b"),
+                    indices: vec![2],
+                },
+            ]
+        );
+        let matched = pattern.exec_str("xy", 0).unwrap().unwrap();
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(2), Some((1, 2)));
+
+        assert_eq!(span(&exec(r"(?<a>xy)\k<a>", "", "xyxy")), Some((0, 4)));
+        assert_eq!(span(&exec(r"\k<a>(?<a>x)", "", "x")), Some((0, 1)));
+        assert_eq!(span(&exec(r"(?<a>x)?\k<a>y", "", "y")), Some((0, 1)));
+        let matched = exec(r"(?<a>a)(.*?)(\k<a>)", "", "a b a").expect("lazy named backreference");
+        assert_eq!((matched.start, matched.end), (0, 5));
+        assert_eq!(matched.capture(2), Some((1, 4)));
+
+        let matched = exec("(?<a>x)|(?<a>y)", "", "y").expect("duplicate alternative");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(2), Some((0, 1)));
+        let pattern = regex("(?<a>x)|(?<a>y)", "");
+        assert_eq!(pattern.named_groups()[0].indices, vec![1, 2]);
+        assert_eq!(span(&exec(r"(?<a>x)|(?<a>y)\k<a>", "", "yy")), Some((0, 2)));
+    }
+
+    #[test]
+    fn named_group_names_and_errors() {
+        assert!(Regex::new(r"(?<\u0061>x)", "").is_ok());
+        assert!(Regex::new(r"(?<\u{1d4d1}>x)", "").is_ok());
+        assert!(Regex::new("(?<狸>x)", "").is_ok());
+        assert!(Regex::new("(?<😀>x)", "").is_err());
+        assert!(Regex::new("(?<1a>x)", "").is_err());
+        assert_eq!(
+            Regex::new("(?<a>x)(?<a>y)", "").unwrap_err(),
+            CompileError::DuplicateGroupName
+        );
+        assert_eq!(
+            Regex::new("(?<a>x(?<a>y))", "").unwrap_err(),
+            CompileError::DuplicateGroupName
+        );
+        assert!(Regex::new("(?:(?<a>x)|(?<a>y))", "").is_ok());
+        assert_eq!(
+            Regex::new(r"(?<a>x)\k<b>", "").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+        assert_eq!(
+            Regex::new(r"(?<a>x)\k<a", "").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+        assert!(Regex::new(r"\k<a>x", "").is_ok());
+        assert_eq!(span(&exec(r"\k<a>x", "", "k<a>x")), Some((0, 5)));
+        assert_eq!(
+            Regex::new(r"\k<a>x", "u").unwrap_err(),
+            CompileError::InvalidNamedBackreference
+        );
+    }
+
+    #[test]
     fn lookahead_assertions_keep_atomic_captures_and_backreferences() {
         let matched = exec("(?=(a+))a", "", "aa").expect("positive lookahead");
         assert_eq!((matched.start, matched.end), (0, 1));
@@ -2357,10 +2789,6 @@ mod tests {
             Err(CompileError::Unsupported(_))
         ));
         assert!(matches!(
-            Regex::new("(?<name>a)", ""),
-            Err(CompileError::Unsupported(_))
-        ));
-        assert!(matches!(
             Regex::new("(?i:a)", ""),
             Err(CompileError::Unsupported(_))
         ));
@@ -2369,10 +2797,7 @@ mod tests {
             Regex::new("a", "v"),
             Err(CompileError::Unsupported(_))
         ));
-        assert!(matches!(
-            Regex::new("\\k<name>", ""),
-            Err(CompileError::Unsupported(_))
-        ));
+        assert!(Regex::new("\\k<name>", "").is_ok());
     }
 
     #[test]
@@ -3951,6 +4376,48 @@ mod tests {
                 pattern: "[\\uD800-\\uDFFF]",
                 flags: "u",
                 input: "😀",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>x)(?<b>y)",
+                flags: "",
+                input: "xy",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>xy)\\k<a>",
+                flags: "",
+                input: "xyxy",
+                start: 0,
+            },
+            Case {
+                pattern: "\\k<a>(?<a>x)",
+                flags: "",
+                input: "x",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>x)|(?<a>y)",
+                flags: "",
+                input: "y",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>x)|(?<a>y)\\k<a>",
+                flags: "",
+                input: "yy",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>x)?(?<b>y)",
+                flags: "",
+                input: "y",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<a>😀)\\k<a>",
+                flags: "u",
+                input: "😀😀",
                 start: 0,
             },
         ];

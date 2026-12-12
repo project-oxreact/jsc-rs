@@ -46,7 +46,7 @@
 use super::*;
 use crate::regex_exec::{RegExp, StringMatch};
 use crate::regexp::{Flags, flags_string};
-use crate::yarr::CompileError;
+use crate::yarr::{CompileError, NamedGroup};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -193,6 +193,12 @@ impl Realm {
             CompileError::InvalidRange => {
                 "Invalid regular expression: invalid range in character class for Unicode pattern"
                     .to_owned()
+            }
+            CompileError::DuplicateGroupName => {
+                "Invalid regular expression: duplicate group specifier name".to_owned()
+            }
+            CompileError::InvalidNamedBackreference => {
+                "Invalid regular expression: invalid \\k<> named backreference".to_owned()
             }
             CompileError::IncompleteQuantifier => {
                 "Invalid regular expression: incomplete {} quantifier for Unicode pattern"
@@ -375,10 +381,10 @@ impl ObjectRef {
     }
 
     fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
-        let Some(regex) = self.0.realm.regexes.get(self.0.id) else {
+        let Some(regex_cell) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));
         };
-        let mut regex = regex.borrow_mut();
+        let mut regex = regex_cell.borrow_mut();
         let uses_last_index = regex.uses_last_index();
         if uses_last_index {
             regex.last_index = self.last_index(offset)?;
@@ -391,7 +397,10 @@ impl ObjectRef {
         }
         match matched {
             None => Ok(R::Scalar(Word::NULL)),
-            Some(matched) => self.exec_result(&matched, input, offset),
+            Some(matched) => {
+                let regex = regex_cell.borrow();
+                self.exec_result(&matched, input, offset, regex.named_groups())
+            }
         }
     }
 
@@ -400,6 +409,7 @@ impl ObjectRef {
         matched: &crate::regex_exec::ExecResult,
         input: &[u16],
         offset: usize,
+        named_groups: &[NamedGroup],
     ) -> Result<R, Error> {
         let count = u32::try_from(matched.captures.len()).map_err(|_| unsupported(offset))?;
         let R::Object(array) = self.0.realm.create(Some(count))? else {
@@ -449,10 +459,68 @@ impl ObjectRef {
                 };
                 indices_array.put(PropertyKey::from(index.to_string()), value, true, false)?;
             }
+            if !named_groups.is_empty() {
+                let groups = self.named_groups_object(matched, input, named_groups, true)?;
+                indices_array.put(property(GROUPS), R::Object(groups), true, false)?;
+            }
             array.put(property(INDICES), R::Object(indices_array), true, false)?;
         }
-        array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
+        if named_groups.is_empty() {
+            array.put(property(GROUPS), Word::UNDEFINED.into(), true, false)?;
+        } else {
+            let groups = self.named_groups_object(matched, input, named_groups, false)?;
+            array.put(property(GROUPS), R::Object(groups), true, false)?;
+        }
         Ok(R::Object(array))
+    }
+
+    fn named_groups_object(
+        &self,
+        matched: &crate::regex_exec::ExecResult,
+        input: &[u16],
+        named_groups: &[NamedGroup],
+        indices: bool,
+    ) -> Result<ObjectRef, Error> {
+        let id = self
+            .0
+            .realm
+            .space
+            .new_object(None)
+            .map_err(|_| Error::Heap)?;
+        let groups = self.0.realm.root(id)?;
+        for group in named_groups {
+            let span = group.indices.iter().find_map(|&index| {
+                if indices {
+                    matched.indices.as_ref()?.get(index).copied().flatten()
+                } else {
+                    matched.captures.get(index).copied().flatten()
+                }
+            });
+            let value = match span {
+                Some((start, end)) if indices => {
+                    let R::Object(pair) = self.0.realm.create(Some(2))? else {
+                        return Err(Error::Property);
+                    };
+                    pair.put(
+                        PropertyKey::from("0"),
+                        Word::from_number_purified(start as f64).into(),
+                        true,
+                        false,
+                    )?;
+                    pair.put(
+                        PropertyKey::from("1"),
+                        Word::from_number_purified(end as f64).into(),
+                        true,
+                        false,
+                    )?;
+                    R::Object(pair)
+                }
+                Some((start, end)) => R::String(input[start..end].into()),
+                None => R::Scalar(Word::UNDEFINED),
+            };
+            groups.put(PropertyKey::from(group.name.clone()), value, true, false)?;
+        }
+        Ok(groups)
     }
 }
 

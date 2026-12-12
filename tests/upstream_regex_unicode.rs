@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Live comparison for a pinned WebKit Unicode-regexp stress case.
+//! Live comparisons for pinned WebKit Unicode and named-capture stress cases.
 //!
 //! The upstream file is read from `WEBKIT_SOURCE`, so no checkout path is
 //! committed. The test runs both the pinned native shell and the Rust shell
@@ -54,6 +54,32 @@ fn unicode_regexp_pinned_stress_matches_native() {
     for name in [
         "regexp-unicode-within-string.js",
         "yarr-word-boundary-surrogate-pair.js",
+    ] {
+        let path = root.join("JSTests/stress").join(name);
+        let expected = run_file(&native, Some(&lib), &path);
+        let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
+        assert_success(&format!("native {name}"), &expected);
+        assert_success(&format!("rust {name}"), &actual);
+        assert_eq!(
+            String::from_utf8(actual.stdout).unwrap(),
+            String::from_utf8(expected.stdout).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn named_capture_pinned_stress_matches_native() {
+    let root = PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE")
+            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
+    );
+    let (native, lib) = native_shell();
+
+    for name in [
+        "regexp-duplicate-named-captures-indices.js",
+        "regexp-named-capture-groups.js",
     ] {
         let path = root.join("JSTests/stress").join(name);
         let expected = run_file(&native, Some(&lib), &path);

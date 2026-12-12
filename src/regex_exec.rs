@@ -376,6 +376,13 @@ impl RegExp {
         &self.source
     }
 
+    /// Named capture declarations. A duplicate name in disjoint alternatives
+    /// is one entry with several capture indices.
+    #[must_use]
+    pub fn named_groups(&self) -> &[yarr::NamedGroup] {
+        self.regex.named_groups()
+    }
+
     /// Return whether the `g` flag is set.
     #[must_use]
     pub const fn global(&self) -> bool {

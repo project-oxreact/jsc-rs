@@ -42,6 +42,16 @@ mod unicode;
 #[cfg(test)]
 mod tests;
 
+/// Unicode identifier start for regular-expression group names.
+pub(crate) fn is_identifier_start(c: char) -> bool {
+    unicode::is_start(c)
+}
+
+/// Unicode identifier continuation for regular-expression group names.
+pub(crate) fn is_identifier_part(c: char) -> bool {
+    unicode::is_part(c)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
     /// Zero-based index into the original slice.

@@ -106,9 +106,10 @@ use std::error::Error;
 use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
 use crate::regexp::Flags;
 use crate::string_replace::{
-    LimitedBuffer, MAX_STRING_LENGTH, ReplaceError, get_substitution_length_with_limit,
-    get_substitution_with_limit,
+    LimitedBuffer, MAX_STRING_LENGTH, NamedCaptureLookup, ReplaceError,
+    get_substitution_length_with_limit, get_substitution_with_limit,
 };
+use crate::yarr::NamedGroup;
 use crate::yarr::{CompileError, MatchError};
 
 /// One element of a split result. `None` is the JavaScript array's
@@ -301,6 +302,7 @@ pub fn replace_with_limit(
     limit: usize,
 ) -> Result<Vec<u16>, RegexReplaceError<Infallible>> {
     let global = regex.global();
+    let named_groups = regex.named_groups().to_vec();
     if global {
         regex.set_last_index(0);
     }
@@ -312,12 +314,19 @@ pub fn replace_with_limit(
         if matched.index >= next_source_position {
             let captures = capture_texts(input, &matched);
             let matched_text = &input[matched.index..matched.end];
+            let named_lookup =
+                |name: &[u16]| named_capture_text(input, &matched, &named_groups, name);
+            let named = if named_groups.is_empty() {
+                None
+            } else {
+                Some(&named_lookup as &NamedCaptureLookup<'_>)
+            };
             let replacement_length = get_substitution_length_with_limit(
                 matched_text,
                 input,
                 matched.index,
                 &captures,
-                None,
+                named,
                 replacement,
                 limit,
             )?;
@@ -337,7 +346,7 @@ pub fn replace_with_limit(
                 input,
                 matched.index,
                 &captures,
-                None,
+                named,
                 replacement,
                 limit,
             )?;
@@ -536,6 +545,23 @@ fn collect_matches(input: &[u16], regex: &mut RegExp) -> Result<Vec<ExecResult>,
         }
     }
     Ok(results)
+}
+
+fn named_capture_text(
+    input: &[u16],
+    matched: &ExecResult,
+    named_groups: &[NamedGroup],
+    name: &[u16],
+) -> Option<Vec<u16>> {
+    let group = named_groups.iter().find(|group| group.name == name)?;
+    group.indices.iter().find_map(|&index| {
+        matched
+            .captures
+            .get(index)
+            .copied()
+            .flatten()
+            .map(|(start, end)| input[start..end].to_vec())
+    })
 }
 
 fn capture_texts(input: &[u16], matched: &ExecResult) -> Vec<Option<Vec<u16>>> {

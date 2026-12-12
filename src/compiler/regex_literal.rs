@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn unsupported_literal_syntax_is_rejected_at_compile_time() {
-        for source in [r"/(?<=a)b/", r"/\k<name>/", r"/a/v"] {
+        for source in [r"/(?<=a)b/", r"/a/v"] {
             assert!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
                 "{source}"
@@ -619,6 +619,87 @@ mod tests {
                 "SyntaxError: Invalid regular expression: invalid escaped character for Unicode pattern",
             ]
         );
+    }
+
+    const NAMED_CAPTURE_SCRIPT: &str = r#"
+        let m=/(?<a>x)(?<b>y)/d.exec("xy");
+        print(m[1], m[2], m.groups.a, m.groups.b, Object.getPrototypeOf(m.groups) === null,
+              m.indices.groups.a.join(","), m.indices.groups.b.join(","));
+        let u=/(?<a>x)?(?<b>y)/d.exec("y");
+        print(u.groups.a === undefined, Object.keys(u.groups).join(","),
+              u.indices.groups.a === undefined, Object.keys(u.indices.groups).join(","));
+        let d=/(?<a>x)|(?<a>y)/d.exec("y");
+        print(d.groups.a, Object.keys(d.groups).join(","), d.indices.groups.a.join(","));
+        let matched="xy".match(/(?<a>x)(?<b>y)/);
+        print(matched.groups.a, matched.groups.b, Object.getPrototypeOf(matched.groups) === null);
+        print(/(?<a>xy)\k<a>/.test("xyxy"), /\k<a>(?<a>x)/.test("x"),
+              /(?<a>x)|(?<a>y)\k<a>/.test("yy"));
+        print("xy".replace(/(?<a>x)(?<b>y)/,"$<b>$<a>"));
+        print("x".replace(/(?<a>x)/,"$<z>"));
+        print("y".replace(/(?<a>x)?(?<b>y)/,"[$<a>][$<b>]"));
+        print("x".replace(/(x)/,"$<z>"));
+        print("x y".replaceAll(/(?<w>\w+)/g,"[$<w>]"));
+        print("a1b".split(/(?<n>\d)/).join("|"));
+        let e1="";
+        try { new RegExp("(?<a>x)(?<a>y)") } catch(err) { e1=err.name+": "+err.message }
+        print(e1);
+        let e2="";
+        try { new RegExp("(?<a>x)\\k<b>") } catch(err) { e2=err.name+": "+err.message }
+        print(e2);
+        let e3="";
+        try { new RegExp("(?<😀>x)") } catch(err) { e3=err.name+": "+err.message }
+        print(e3);
+        print(/\k<a>x/.test("k<a>x"));
+        let escaped=new RegExp("(?<\\u0061>x)","u").exec("x");
+        print(escaped.groups.a);
+        let astral=/(?<𐐀>x)/.exec("x");
+        print(Object.keys(astral.groups).join(","), astral.groups["𐐀"]);
+    "#;
+
+    #[test]
+    fn named_captures_reach_exec_groups_indices_and_substitution() {
+        assert_eq!(
+            run(NAMED_CAPTURE_SCRIPT),
+            [
+                "x y x y true 0,1 1,2",
+                "true a,b true a,b",
+                "y a 0,1",
+                "x y true",
+                "true true true",
+                "yx",
+                "",
+                "[][y]",
+                "$<z>",
+                "[x] [y]",
+                "a|1|b",
+                "SyntaxError: Invalid regular expression: duplicate group specifier name",
+                r"SyntaxError: Invalid regular expression: invalid \k<> named backreference",
+                "SyntaxError: Invalid regular expression: invalid group specifier name",
+                "true",
+                "x",
+                "𐐀 x",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_named_captures_match() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", NAMED_CAPTURE_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(NAMED_CAPTURE_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
     }
 
     #[test]
