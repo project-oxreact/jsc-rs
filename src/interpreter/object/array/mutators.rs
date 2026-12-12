@@ -3,12 +3,13 @@
 // Original jsc-rs code is distributed under the BSD 3-Clause license in
 // LICENSE.
 //
-// This file adapts the Array.prototype.fill and Array.prototype.copyWithin
-// algorithms from WebKit:
+// This file adapts the Array.prototype.fill, copyWithin and splice algorithms
+// from WebKit:
 //
 //   Source/JavaScriptCore/runtime/ArrayPrototype.cpp
 //     arrayProtoFuncFill
 //     arrayProtoFuncCopyWithin
+//     arrayProtoFuncSplice
 //
 // at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
 //
@@ -122,5 +123,101 @@ impl R {
             }
         }
         Ok(R::Object(array.clone()))
+    }
+
+    /// `Array.prototype.splice`: removes a range, inserts items, and returns
+    /// the removed elements as a new array.
+    ///
+    /// Holes remain holes in the removed array and delete their destination
+    /// while shifting. A one-argument call removes through the end, while an
+    /// omitted `deleteCount` after a start removes nothing. The shift direction
+    /// follows the specification for overlapping moves. The work limit is
+    /// checked before any mutation.
+    pub(crate) fn array_splice(&self, args: &[R]) -> Result<R, Error> {
+        let array = self.object()?;
+        let length = array.array_length()?;
+        let actual_start = clamped_start(args.first(), length);
+
+        let (insert_count, delete_count) = if args.is_empty() {
+            (0, 0)
+        } else if args.len() == 1 {
+            (0, length - actual_start)
+        } else {
+            let insert_count = u32::try_from(args.len() - 2).map_err(|_| Error::StringLimit)?;
+            let requested = to_integer(&args[1]);
+            let remaining = length - actual_start;
+            let delete_count = if requested <= 0.0 {
+                0
+            } else if requested >= f64::from(remaining) {
+                remaining
+            } else {
+                requested as u32
+            };
+            (insert_count, delete_count)
+        };
+
+        let new_length = u64::from(length) - u64::from(delete_count) + u64::from(insert_count);
+        if new_length > u64::from(u32::MAX) {
+            return Err(Error::StringLimit);
+        }
+        let new_length = new_length as u32;
+        let tail = length - actual_start - delete_count;
+        let work = if insert_count < delete_count {
+            u64::from(delete_count)
+                + u64::from(tail)
+                + u64::from(delete_count - insert_count)
+                + u64::from(insert_count)
+        } else if insert_count > delete_count {
+            u64::from(delete_count) + u64::from(tail) + u64::from(insert_count)
+        } else {
+            u64::from(delete_count) + u64::from(insert_count)
+        };
+        if work > MAX_MUTATION_WRITES {
+            return Err(Error::StringLimit);
+        }
+
+        let R::Object(removed) = array.0.realm.create(Some(delete_count))? else {
+            unreachable!("array creation yields an object")
+        };
+        for offset in 0..delete_count {
+            let source = actual_start + offset;
+            if array.has(index_key(source))? {
+                let value = array.array_get(source)?;
+                removed.array_put(offset, value)?;
+            }
+        }
+
+        let copy_one = |from: u32, to: u32| -> Result<(), Error> {
+            if array.has(index_key(from))? {
+                let value = array.array_get(from)?;
+                array.array_put(to, value)
+            } else {
+                array.array_delete(to)
+            }
+        };
+
+        if insert_count < delete_count {
+            for offset in 0..tail {
+                copy_one(
+                    actual_start + delete_count + offset,
+                    actual_start + insert_count + offset,
+                )?;
+            }
+            for index in (new_length..length).rev() {
+                array.array_delete(index)?;
+            }
+        } else if insert_count > delete_count {
+            for offset in (0..tail).rev() {
+                copy_one(
+                    actual_start + delete_count + offset,
+                    actual_start + insert_count + offset,
+                )?;
+            }
+        }
+        for (offset, value) in args.iter().skip(2).enumerate() {
+            array.array_put(actual_start + offset as u32, value.clone())?;
+        }
+        array.array_set_length(new_length)?;
+        Ok(R::Object(removed))
     }
 }

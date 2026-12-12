@@ -127,6 +127,7 @@ pub(super) enum ArrayMethod {
     Reverse,
     Fill,
     CopyWithin,
+    Splice,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +261,7 @@ impl Compiler<'_> {
             "reverse" => return Some(Host::ArrayMethod(ArrayMethod::Reverse)),
             "fill" => return Some(Host::ArrayMethod(ArrayMethod::Fill)),
             "copyWithin" => return Some(Host::ArrayMethod(ArrayMethod::CopyWithin)),
+            "splice" => return Some(Host::ArrayMethod(ArrayMethod::Splice)),
             "at" => StringMethod::At,
             "charAt" => StringMethod::CharAt,
             "charCodeAt" => StringMethod::CharCodeAt,
@@ -546,6 +548,7 @@ impl Builtin {
                     ArrayMethod::Reverse => first.array_reverse(),
                     ArrayMethod::Fill => first.array_fill(&args[1..]),
                     ArrayMethod::CopyWithin => first.array_copy_within(&args[1..]),
+                    ArrayMethod::Splice => first.array_splice(&args[1..]),
                 };
             }
             Host::NumberMethod(method) => {
