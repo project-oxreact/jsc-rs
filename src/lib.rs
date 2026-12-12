@@ -10,6 +10,7 @@ pub mod lexer;
 pub mod number_format;
 pub mod numeric;
 pub mod regexp;
+pub mod strings;
 pub mod uri;
 pub mod values;
 pub mod wasm;
