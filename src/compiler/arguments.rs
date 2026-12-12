@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Adapted from WebKit Source/JavaScriptCore/bytecompiler/BytecodeGenerator.cpp
-// (direct and cloned arguments, parameter loads/stores). See WEBKIT-LICENSES.
+// (direct and cloned arguments, parameter loads/stores,
+// initializeDefaultParameterValuesAndSetupFunctionScopeStack and
+// emitRestParameter). See WEBKIT-LICENSES.
 
 use super::*;
+use std::collections::HashSet;
 
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
@@ -42,24 +45,84 @@ pub(super) fn references(p: &Program) -> Vec<bool> {
     needed
 }
 
+// If a name exists only in the body, a default cannot resolve it. Defer
+// the error to execution: a supplied argument skips the entire expression,
+// and a default callback might never run.
+pub(super) fn body_names<'a>(
+    p: &'a Program,
+    body: &[StmtId],
+    outer: Option<&HashSet<&'a str>>,
+) -> HashSet<&'a str> {
+    let mut names = outer.cloned().unwrap_or_default();
+    names.extend(
+        Compiler::var_bindings(p, body)
+            .into_iter()
+            .map(|(name, _, _)| name),
+    );
+    for &stmt in body {
+        match &p.stmt(stmt).kind {
+            StmtKind::Function(id) => names.extend(p.function(*id).name.as_deref()),
+            StmtKind::PatternDeclaration(decl) if decl.kind != DeclKind::Var => {
+                for element in &decl.bindings {
+                    let mut bound = Vec::new();
+                    element.names(&mut bound);
+                    names.extend(bound.into_iter().map(|(name, _)| name));
+                }
+            }
+            StmtKind::Declaration(decl) if decl.kind != DeclKind::Var => {
+                names.extend(decl.bindings.iter().map(|b| b.name.as_str()))
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 impl Compiler<'_> {
-    pub(super) fn parameters(&mut self, params: &[String], needs_arguments: bool) -> Result<()> {
-        // Keep a private reference separate from the reassignable binding.
-        let mapped = if needs_arguments && !params.iter().any(|name| name == "arguments") {
+    pub(super) fn hidden_in_default(&self, name: &str) -> bool {
+        self.hidden_body_names
+            .is_some_and(|names| names.contains(name))
+    }
+
+    pub(super) fn missing_in_default(&mut self, name: &str) -> Result<i32> {
+        self.throw_error("ReferenceError", &format!("Can't find variable: {name}"))?;
+        self.constant(Word::UNDEFINED)
+    }
+
+    pub(super) fn parameters(
+        &mut self,
+        p: &Program,
+        id: parser::FunctionId,
+        depth: u16,
+    ) -> Result<usize> {
+        let params = &p.function(id).params;
+        let patterns = p.parameter_patterns.get(&id);
+        let shadows = match patterns {
+            Some(list) => list.iter().any(|param| {
+                matches!(&param.pattern, parser::BindingPattern::Identifier(name) if name == "arguments")
+            }),
+            None => params.iter().any(|name| name == "arguments"),
+        };
+        // Defaults and rest always see an independent snapshot of actuals,
+        // including supplied undefined values, before any initializer runs.
+        let mut mapped = None;
+        if self.argument_references[id.0] && !shadows {
             let object = self.local()?;
-            let op = if self.strict {
-                "op_create_cloned_arguments"
+            let visible = if !self.strict && patterns.is_none() {
+                self.emit("op_create_direct_arguments", &[Register(object)])?;
+                mapped = Some(object);
+                // Keep a private reference separate from the reassignable binding.
+                self.snapshot(object)?
             } else {
-                "op_create_direct_arguments"
+                self.emit("op_create_cloned_arguments", &[Register(object)])?;
+                object
             };
-            self.emit(op, &[Register(object)])?;
-            let visible = self.snapshot(object)?;
             self.scopes[self.base]
                 .insert("arguments".into(), Entry::local(self.level, visible, true));
-            (!self.strict).then_some(object)
-        } else {
-            None
-        };
+        }
+        if let Some(list) = patterns {
+            return self.initialize_parameters(p, list, depth);
+        }
         // Only the final occurrence of a duplicate name is addressable,
         // even if that actual is absent. Other indices remain ordinary data.
         for (index, name) in params.iter().enumerate() {
@@ -70,16 +133,63 @@ impl Compiler<'_> {
                     index.try_into().map_err(|_| Error::Limit)?,
                 )
             } else {
-                let argument = i32::try_from(FIRST_ARGUMENT + index).map_err(|_| Error::Limit)?;
-                if argument >= FIRST_CONSTANT_REGISTER {
-                    return Err(Error::Limit);
-                }
-                Entry::parameter(self.level, self.snapshot(argument)?)
+                Entry::parameter(self.level, self.snapshot(argument_register(index)?)?)
             };
             self.scopes[self.base].insert(name.clone(), entry);
         }
-        Ok(())
+        Ok(params.len())
     }
+
+    fn initialize_parameters(
+        &mut self,
+        p: &Program,
+        list: &[parser::BindingElement],
+        depth: u16,
+    ) -> Result<usize> {
+        // Enter all names in the TDZ first. A callback made by an earlier
+        // initializer can run either before or after a later name is ready.
+        let mut slots = Vec::with_capacity(list.len());
+        for param in list {
+            let parser::BindingPattern::Identifier(name) = &param.pattern else {
+                return Err(Error::Unsupported {
+                    offset: param.span.start.offset,
+                    feature: "destructuring parameter",
+                });
+            };
+            slots.push((name, self.reserve_parameter(name)?));
+        }
+        let undefined = self.constant(Word::UNDEFINED)?;
+        for (index, (param, (name, dst))) in list.iter().zip(slots).enumerate() {
+            if param.rest {
+                let skip = u32::try_from(index).map_err(|_| Error::Limit)?;
+                self.emit("op_create_rest", &[Register(dst), Unsigned(skip)])?;
+            } else {
+                self.mov(dst, argument_register(index)?)?;
+                if let Some(init) = param.init {
+                    let supplied = self.out.new_label();
+                    self.out.branch(
+                        opcode("op_jnstricteq"),
+                        &[Register(dst), Register(undefined)],
+                        supplied,
+                    )?;
+                    let value = self.expr(p, init, depth + 1)?;
+                    self.mov(dst, value)?;
+                    self.out.bind(supplied)?;
+                }
+            }
+            self.mark_initialized(name, param.span.start.offset)?;
+        }
+        // Only fixed parameters need padding when a call has too few actuals.
+        Ok(list.len() - usize::from(list.last().is_some_and(|p| p.rest)))
+    }
+}
+
+fn argument_register(index: usize) -> Result<i32> {
+    i32::try_from(index)
+        .ok()
+        .and_then(|i| i.checked_add(FIRST_ARGUMENT as i32))
+        .filter(|&reg| reg < FIRST_CONSTANT_REGISTER)
+        .ok_or(Error::Limit)
 }
 
 #[test]
@@ -114,4 +224,15 @@ fn arguments_bytecodes_follow_function_kind_and_binding() {
     assert_eq!(ops(5), ["op_create_direct_arguments"]);
     assert_eq!(ops(6), ["op_create_direct_arguments"]);
     assert!(ops(7).is_empty());
+}
+
+#[test]
+fn non_simple_lists_clone_arguments_and_materialize_rest() {
+    let source = "function f(a=1,...xs){a++; return arguments[0]+xs.length}";
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let ops = crate::bytecode::instructions(&script.functions[0].code.bytes)
+        .map(|inst| inst.unwrap().opcode().name)
+        .filter(|name| name.contains("arguments") || *name == "op_create_rest")
+        .collect::<Vec<_>>();
+    assert_eq!(ops, ["op_create_cloned_arguments", "op_create_rest"]);
 }

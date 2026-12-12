@@ -24,7 +24,8 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 //! Execution of pinned JavaScriptCore bytecode. Arithmetic follows
-//! runtime/CommonSlowPaths.cpp. A shared object space backs property operations
+//! runtime/CommonSlowPaths.cpp, as does rest array creation (slow_path_create_rest).
+//! A shared object space backs property operations
 //! across calls. The activation stack handles returns and thrown values.
 
 mod date;
@@ -364,6 +365,30 @@ where
                         callee,
                         args,
                     });
+                }
+                "create_rest" => {
+                    let skip = inst
+                        .operands()
+                        .nth(1)
+                        .ok_or_else(|| unsupported.clone())?
+                        .raw as usize;
+                    let count = arguments.actual.saturating_sub(skip);
+                    *budget = budget
+                        .checked_sub(count)
+                        .ok_or(Error::BudgetExceeded(inst.offset()))?;
+                    let values = self
+                        .arguments
+                        .get(FIRST_ARGUMENT..)
+                        .and_then(|args| args.get(..arguments.actual))
+                        .ok_or_else(|| unsupported.clone())?;
+                    let length = u32::try_from(count).map_err(|_| Error::StackOverflow)?;
+                    let rest = realm.create_dense_array(length)?;
+                    let array = rest.object()?;
+                    for (index, value) in values.iter().skip(skip).enumerate() {
+                        // Define own data properties, bypassing prototype setters.
+                        array.put(index.to_string().into(), value.clone().into(), true, true)?;
+                    }
+                    self.write(reg(0)?, rest)?;
                 }
                 "create_direct_arguments" | "create_cloned_arguments" => {
                     *budget = budget

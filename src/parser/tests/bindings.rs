@@ -263,13 +263,13 @@ fn bounded_patterns_and_nested_arrow_probes() {
 }
 
 #[test]
-fn compile_rejects_non_simple_parameters() {
+fn compile_rejects_destructuring_parameters() {
     use crate::compiler::{Error, compile};
     for source in [
-        "function f(x=1){} f()",
+        "function f({x}=obj){} f()",
         "function f([a]){} f([1])",
-        "((...xs)=>xs)(1)",
-        "const f = function(x,...y){}",
+        "((...[x])=>x)(1)",
+        "const f = function(x,...{length}){}",
     ] {
         assert!(
             matches!(

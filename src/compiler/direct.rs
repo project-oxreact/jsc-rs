@@ -34,7 +34,10 @@ impl Compiler<'_> {
                 if matches!(
                     name.as_str(),
                     "undefined" | "NaN" | "Infinity" | "arguments"
-                ) || self.scopes[self.base]
+                ) || self
+                    .scopes
+                    .last_mut()
+                    .unwrap()
                     .insert(name.clone(), Entry::function(slot))
                     .is_some()
                 {
@@ -81,7 +84,14 @@ impl Compiler<'_> {
         slot: usize,
         depth: u16,
     ) -> Result<()> {
+        if depth > 96 {
+            return Err(Error::Limit);
+        }
         let function = p.function(id);
+        let params = p.parameter_patterns.get(&id);
+        let hidden = params
+            .filter(|list| list.iter().any(|param| param.init.is_some()))
+            .map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
         let mut child = Compiler::new(
             self.scopes,
             self.functions,
@@ -91,9 +101,19 @@ impl Compiler<'_> {
         child.level = self.level + 1;
         child.strict = function.strict;
         child.emit("op_enter", &[])?;
-        child.parameters(&function.params, self.argument_references[id.0])?;
+        child.hidden_body_names = hidden.as_ref().or(self.hidden_body_names);
+        let parameters = child.parameters(p, id, depth)?;
+        child.hidden_body_names = self.hidden_body_names;
+        // Body declarations must not be visible to default expressions or
+        // to a callback created while evaluating them.
+        if params.is_some() {
+            child.scopes.push(Scope::new());
+        }
         child.body(p, &function.body, depth)?;
-        self.functions[slot] = Some(child.finish(function.params.len())?);
+        if params.is_some() {
+            child.leave_scope();
+        }
+        self.functions[slot] = Some(child.finish(parameters)?);
         Ok(())
     }
 
@@ -136,7 +156,11 @@ impl Compiler<'_> {
                 {
                     return self.constant(Word::UNDEFINED);
                 }
-                None => Callee::Host(self.builtin(name).ok_or_else(unsupported)?),
+                None => match self.builtin(name) {
+                    Some(host) => Callee::Host(host),
+                    None if self.hidden_in_default(name) => return self.missing_in_default(name),
+                    None => return Err(unsupported()),
+                },
                 _ => return Err(unsupported()),
             },
             ExprKind::Member { object, property } => {

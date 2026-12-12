@@ -227,8 +227,6 @@ fn bounded_rest_and_sparse_sources() {
 fn unsupported_protocols_do_not_fall_back_to_plain_data() {
     for source in [
         "function f([a]){return a} f([1])",
-        "function f(a=1){return a} f()",
-        "((...args)=>args)(1)",
         "let {x}={get x(){return 1}}",
         "let [a]={[Symbol.iterator](){return {}}}",
         "let {...r}={get x(){return 1}}",

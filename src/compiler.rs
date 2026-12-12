@@ -9,7 +9,9 @@
 //! literals use static links to live lexical parents. Outer variables stay in
 //! their defining registers. Reads and writes in a potentially uninitialized
 //! scope check the binding at runtime, including calls through a lexical name.
-//! Simple ordinary calls support mapped (sloppy) and cloned (strict) arguments.
+//! Only simple sloppy calls map parameters to arguments. Default and rest
+//! parameters use a separate scope and an independent arguments object.
+//! Destructuring formals are unsupported.
 //! Arrows inherit the surrounding binding. Escaping function expressions
 //! retain lexical frames. Per-iteration lexical environments, direct
 //! arguments.callee access and this are unsupported.
@@ -23,7 +25,7 @@
 //! For-of supports intrinsic arrays, arguments objects and primitive strings.
 //! Array patterns use the same intrinsic iteration as for-of.
 //! Object rest copies enumerable own string keys, with work charged to the
-//! instruction and key snapshot budgets. Non-simple parameters are unsupported.
+//! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
 
 mod arguments;
@@ -123,10 +125,10 @@ impl Script {
         self.execute_value_with_output(budget, |_| {})
     }
 
-    /// The budget counts instructions across all activations, plus work
-    /// copying actuals into arguments objects, copying for-in keys and
-    /// skipping deleted keys. Execution allows 256
-    /// nested calls, 2^20 live registers and 32 MiB of live key snapshots.
+    /// The budget counts instructions across all activations, actuals copied
+    /// into arguments objects and rest arrays, and for-in keys copied or
+    /// skipped after deletion. Execution allows 256 nested calls, 2^20 live
+    /// registers and 32 MiB of live key snapshots.
     /// Clone callback values to retain them after the call.
     pub fn execute_value_with_output(
         &self,
@@ -168,6 +170,9 @@ impl Script {
 }
 
 struct Compiler<'a> {
+    // Names local to a body whose parameter initializers are being emitted.
+    // These are consulted only after lexical and global resolution fails.
+    hidden_body_names: Option<&'a std::collections::HashSet<&'a str>>,
     argument_references: &'a [bool],
     shell: bool,
     strict: bool,
@@ -205,13 +210,13 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
         .parameter_patterns
         .values()
         .flatten()
-        .filter(|param| !param.is_simple_parameter())
+        .filter(|param| !matches!(param.pattern, parser::BindingPattern::Identifier(_)))
         .map(|param| param.span.start.offset)
         .min()
     {
         return Err(Error::Unsupported {
             offset,
-            feature: "non-simple parameters",
+            feature: "destructuring parameter",
         });
     }
     let mut scopes = Vec::new();
@@ -247,6 +252,7 @@ impl<'a> Compiler<'a> {
         scopes.push(Scope::new());
         Self {
             shell,
+            hidden_body_names: None,
             argument_references,
             strict: false,
             base,
@@ -302,15 +308,33 @@ impl<'a> Compiler<'a> {
         self.emit("op_ret", &[Register(result)])
     }
 
-    fn hoist_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+    // The body and its default expressions must agree about which nested
+    // declarations hoist into this function. Never descend into a child.
+    fn var_bindings<'p>(p: &'p Program, body: &[StmtId]) -> Vec<(&'p str, usize, Option<ExprId>)> {
+        fn collect<'p>(
+            pattern: &'p parser::PatternDeclaration,
+            vars: &mut Vec<(&'p str, usize, Option<ExprId>)>,
+        ) {
+            if pattern.kind == DeclKind::Var {
+                for element in &pattern.bindings {
+                    let mut names = Vec::new();
+                    element.names(&mut names);
+                    vars.extend(
+                        names
+                            .into_iter()
+                            .map(|(name, span)| (name, span.start.offset, element.init)),
+                    );
+                }
+            }
+        }
+        let mut vars = Vec::new();
         let mut pending = body.to_vec();
         while let Some(id) = pending.pop() {
-            let names;
             let decl = match &p.stmt(id).kind {
                 StmtKind::Declaration(decl) => decl,
                 StmtKind::PatternDeclaration(pattern) => {
-                    names = destructuring::declarations(pattern);
-                    &names
+                    collect(pattern, &mut vars);
+                    continue;
                 }
                 StmtKind::Try {
                     body,
@@ -352,8 +376,8 @@ impl<'a> Compiler<'a> {
                     match left {
                         ForInit::Declaration(decl) => decl,
                         ForInit::PatternDeclaration(pattern) => {
-                            names = destructuring::declarations(pattern);
-                            &names
+                            collect(pattern, &mut vars);
+                            continue;
                         }
                         ForInit::Expression(_) => continue,
                     }
@@ -366,33 +390,45 @@ impl<'a> Compiler<'a> {
                 }
                 _ => continue,
             };
-            if decl.kind != DeclKind::Var {
+            if decl.kind == DeclKind::Var {
+                vars.extend(
+                    decl.bindings
+                        .iter()
+                        .map(|b| (b.name.as_str(), b.span.start.offset, b.init)),
+                );
+            }
+        }
+        vars
+    }
+
+    fn hoist_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
+        let scope = self.scopes.len() - 1;
+        for (name, offset, init) in Self::var_bindings(p, body) {
+            if matches!(
+                self.scopes[scope].get(name).map(|entry| entry.binding),
+                Some(Binding::Local { .. })
+            ) {
                 continue;
             }
-            for b in &decl.bindings {
-                if matches!(
-                    self.scopes[self.base]
-                        .get(&b.name)
-                        .map(|entry| entry.binding),
-                    Some(Binding::Local { .. })
-                ) {
-                    continue;
-                }
-                if self.scopes[self.base].contains_key(&b.name)
-                    || (self.is_script()
-                        && ((b.init.is_none()
-                            && (self.builtin(&b.name).is_some()
-                                || matches!(b.name.as_str(), "Math" | "Date")))
-                            || matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")))
-                {
-                    return Err(Error::Binding {
-                        offset: b.span.start.offset,
-                        name: b.name.clone(),
-                    });
-                }
-                let reg = self.local()?;
-                self.scopes[self.base].insert(b.name.clone(), Entry::local(self.level, reg, true));
+            if self.scopes[scope].contains_key(name)
+                || (self.is_script()
+                    && ((init.is_none()
+                        && (self.builtin(name).is_some() || matches!(name, "Math" | "Date")))
+                        || matches!(name, "undefined" | "NaN" | "Infinity")))
+            {
+                return Err(Error::Binding {
+                    offset,
+                    name: name.into(),
+                });
             }
+            let entry = if scope != self.base
+                && let Some(parameter) = self.scopes[self.base].get(name).copied()
+            {
+                self.body_var(parameter)?
+            } else {
+                Entry::local(self.level, self.local()?, true)
+            };
+            self.scopes[scope].insert(name.into(), entry);
         }
         Ok(())
     }
@@ -501,6 +537,9 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
+            _ if self.hidden_in_default(name) && self.builtin(name).is_none() => {
+                self.missing_in_default(name)
+            }
             _ => Err(Error::Binding {
                 offset,
                 name: name.to_owned(),

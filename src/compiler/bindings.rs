@@ -31,6 +31,7 @@ pub(super) struct Entry {
     ready: Option<Slot>,
     captured: bool,
     private_function: bool,
+    parameter: bool,
     // Deferred constant for a local store compiled before its initializer.
     skip_rhs: Option<i32>,
 }
@@ -39,7 +40,10 @@ pub(super) type Scope = HashMap<String, Entry>;
 
 impl Entry {
     pub(super) fn parameter(level: u32, reg: i32) -> Self {
-        Self::local(level, reg, true)
+        Self {
+            parameter: true,
+            ..Self::local(level, reg, true)
+        }
     }
 
     pub(super) fn local(level: u32, reg: i32, mutable: bool) -> Self {
@@ -55,6 +59,7 @@ impl Entry {
             ready: None,
             captured: false,
             private_function: false,
+            parameter: false,
             skip_rhs: None,
         }
     }
@@ -72,6 +77,7 @@ impl Entry {
             ready: None,
             captured: false,
             private_function: false,
+            parameter: false,
             skip_rhs: None,
         }
     }
@@ -89,6 +95,7 @@ impl Entry {
             ready: None,
             captured: false,
             private_function: false,
+            parameter: false,
             skip_rhs: None,
         }
     }
@@ -236,7 +243,31 @@ impl Compiler<'_> {
         self.mark_initialized(name, offset)
     }
 
-    fn mark_initialized(&mut self, name: &str, offset: usize) -> Result<()> {
+    pub(super) fn reserve_parameter(&mut self, name: &str) -> Result<i32> {
+        let reg = self.local()?;
+        let mut entry = Entry::parameter(self.level, reg);
+        entry.ready = Some(Slot {
+            level: self.level,
+            reg: self.local()?,
+            argument: None,
+        });
+        self.scopes[self.base].insert(name.into(), entry);
+        Ok(reg)
+    }
+
+    // The body gets a copy of each redeclared parameter. A default callback
+    // continues to see the parameter slot even after the var is reassigned.
+    pub(super) fn body_var(&mut self, entry: Entry) -> Result<Entry> {
+        if entry.parameter
+            && let Binding::Local { slot, .. } = entry.binding
+        {
+            return Ok(Entry::parameter(self.level, self.load(slot)?));
+        }
+        // A var named arguments retains the implicit arguments binding.
+        Ok(entry)
+    }
+
+    pub(super) fn mark_initialized(&mut self, name: &str, offset: usize) -> Result<()> {
         if self.is_script()
             && self.scopes.len() == 1
             && matches!(name, "undefined" | "NaN" | "Infinity")
