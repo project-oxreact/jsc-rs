@@ -133,6 +133,9 @@ enum Hint {
 // Dates prefer a string for the default hint used by loose equality.
 fn primitive(values: &Values, id: usize, hint: Hint) -> Result<Value, Failure> {
     let input = value(values, id)?;
+    if let Some(text) = super::typed::primitive(values, id)? {
+        return Ok(text);
+    }
     if let Some(receiver) = input.regexp_receiver() {
         return regexp::primitive(values, id, receiver);
     }

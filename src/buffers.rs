@@ -700,6 +700,18 @@ fn decode_value(element: ElementType, bytes: &[u8], little_endian: bool) -> Valu
     }
 }
 
+// Fixed-size scratch words let the embedding reuse the same conversions
+// without sharing a realm's Rc-backed storage with native clients.
+impl Value {
+    pub(crate) fn from_native_bytes(element: ElementType, bytes: [u8; 8]) -> Self {
+        decode_value(element, &bytes, NATIVE_LITTLE_ENDIAN)
+    }
+
+    pub(crate) fn to_native_bytes(self, element: ElementType) -> Result<[u8; 8], Error> {
+        encode_value(element, self, NATIVE_LITTLE_ENDIAN).map(|(bytes, _)| bytes)
+    }
+}
+
 #[derive(Debug)]
 struct BufferInner {
     data: Vec<u8>,

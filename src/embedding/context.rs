@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 mod group;
 mod objects;
 pub use group::OpaqueJSContextGroup;
-pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames};
+pub(super) use objects::{MAX_PROPERTIES, Object, PropertyNames, typed};
 
 // Reserve cell-shaped words outside the immediate scalar encodings. Never
 // recycle an ID, even after the owning group has been released.
@@ -35,7 +35,27 @@ struct Entry {
     protections: usize,
 }
 
-type Values = HashMap<usize, Entry>;
+// Buffer accounting lives under the same group lock as publication. Cells
+// and their fixed storage are retired together on the last group release.
+#[derive(Default)]
+struct Values {
+    entries: HashMap<usize, Entry>,
+    buffer_bytes: usize,
+    typed_objects: usize,
+}
+
+impl std::ops::Deref for Values {
+    type Target = HashMap<usize, Entry>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for Values {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.entries
+    }
+}
 
 fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Failure> {
     let value = Value::scalar(word).ok_or(Failure::Unsupported)?;

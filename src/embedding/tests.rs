@@ -256,11 +256,9 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
     let id = OpaqueJSContext::create().unwrap();
     let ctx = OpaqueJSContext::lookup(id).unwrap();
     for text in [
-        "new ArrayBuffer(2)",
-        "new Uint8Array([1, 2])",
+        "new ArrayBuffer(2, {maxByteLength:8})",
         "new DataView(new ArrayBuffer(2))",
-        "({bytes: new Float64Array(1)})",
-        "[new Uint8Array(1)]",
+        "[new Uint8Array(new ArrayBuffer(2, {maxByteLength:8}))]",
         "new Map([[1,2]])",
         "({values:new Set([3])})",
         "new Map([[1,2]]).keys()",
@@ -546,6 +544,7 @@ fn native_client() {
                 "src/embedding/values.c",
                 "src/embedding/objects.c",
                 "src/embedding/dates.c",
+                "src/embedding/typed.c",
                 "-L",
             ])
             .arg(dir)
@@ -598,6 +597,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
     const DATE_CASES: usize =
         10 + 4 + 8 + 1 + 5 + 4 + if cfg!(feature = "system-icu") { 2 } else { 0 };
     const REGEXP_CASES: usize = 12;
+    const TYPED_CASES: usize = 11 + 4 + 1;
     const WRITE_CASES: usize = 8 * 2 + 2 + 3 + 3 + 2;
     const NAME_CASES: usize = 10 + 4 + 2;
     // Eight JSON texts, raw UTF-16, four wrappers and eight scripts at four indents.
@@ -674,6 +674,13 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
             .count(),
         REGEXP_CASES
     );
+    assert_eq!(
+        reference
+            .lines()
+            .filter(|s| s.starts_with("typed "))
+            .count(),
+        TYPED_CASES
+    );
     // Each value contributes a conversion row and an equality row.
     assert_eq!(
         reference.lines().count(),
@@ -681,6 +688,7 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
             + OBJECT_CASES
             + DATE_CASES
             + REGEXP_CASES
+            + TYPED_CASES
             + GROUP_CASES
             + WRITE_CASES
             + NAME_CASES

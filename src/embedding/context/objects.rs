@@ -17,6 +17,7 @@ mod json;
 mod mutation;
 mod prototypes;
 mod regexp;
+pub(in crate::embedding) mod typed;
 use mutation::Slot;
 pub(super) use prototypes::Prototypes;
 use prototypes::{Chain, Field};
@@ -33,6 +34,7 @@ pub(in crate::embedding) struct Properties {
     intrinsic: Option<prototypes::Intrinsic>,
     date: Option<crate::date_utc::UtcDate>,
     regexp: Option<Arc<regexp::Pattern>>,
+    typed: Option<typed::Typed>,
     frozen: bool,
     legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
@@ -124,7 +126,7 @@ impl Snapshot {
     fn object(&mut self, object: ObjectRef) -> Result<usize, Failure> {
         // A snapshot of data properties would lose these internal slots.
         if object.is_callback()
-            || object.is_typed()
+            || object.is_data_view()
             || object.collection_kind().is_some()
             || object.is_collection_iterator()
             || object.is_array_iterator()
@@ -226,14 +228,19 @@ impl Snapshot {
         while let Some((id, object, parent, frozen)) = self.pending.pop() {
             let array = object.is_array().map_err(|_| Failure::Execution)?;
             // Enumerate present keys only. A sparse array may have length 2^32-1.
-            let keys = object.own_keys().map_err(|_| Failure::Execution)?;
+            let mut keys = object.own_keys().map_err(|_| Failure::Execution)?;
+            let typed = self.snapshot_typed(&object, &mut keys)?;
             if keys.len() > MAX_PROPERTIES - self.properties {
                 return Err(Failure::Execution);
+            }
+            if parent.as_ref().is_some_and(ObjectRef::is_typed) {
+                return Err(Failure::Unsupported);
             }
             let prototype = parent.map(|p| self.object(p)).transpose()?;
             let mut properties =
                 self.prototypes
                     .snapshot_properties(prototype, object.date_value(), frozen);
+            properties.typed = typed;
             if let Some((source, flags)) = object.regex_parts() {
                 self.attach_regexp(&mut properties, source.into(), flags)?;
             }
@@ -274,16 +281,30 @@ impl OpaqueJSContext {
             _ => return None,
         };
         match object.as_ref() {
-            Object::Data { .. } => {
+            Object::Data { properties, .. } => {
                 let mut keys = Vec::new();
                 let mut seen = HashSet::new();
                 let mut units = 0;
+                if let Some(typed::Typed::View(view)) = properties.typed {
+                    if view.length > MAX_PROPERTIES {
+                        return None;
+                    }
+                    for index in 0..view.length {
+                        let key: Arc<[u16]> = index.to_string().encode_utf16().collect();
+                        units += key.len();
+                        keys.push(key);
+                    }
+                }
                 for level in Chain::new(&values, Some(id)) {
                     let (_, array, props) = level.ok()?;
                     for key in &props.ordered {
                         // JSObjectCopyPropertyNames skips non-enumerable keys
                         // before de-duplicating, unlike for-in.
-                        if (array && key.as_ref() == mutation::LENGTH)
+                        if properties
+                            .typed
+                            .as_ref()
+                            .is_some_and(|t| t.key(key).is_some())
+                            || (array && key.as_ref() == mutation::LENGTH)
                             || !props.lookup.get(key)?.enumerable()
                             || !seen.insert(key.as_ref())
                         {
@@ -317,6 +338,7 @@ impl OpaqueJSContext {
             .try_reserve(graph.entries.len())
             .map_err(|_| Failure::Execution)?;
         let mut edges = Vec::new();
+        let mut budget = typed::Budget::default();
         for (&id, value) in &graph.entries {
             if let Value::Object(object) = value
                 && let Object::Data { properties, .. } = object.as_ref()
@@ -324,15 +346,21 @@ impl OpaqueJSContext {
                 if let Some(parent) = self.prototypes.custom(properties.prototype) {
                     edges.push((id, parent));
                 }
+                if let Some(typed) = &properties.typed {
+                    budget.add(typed)?;
+                    if let typed::Typed::View(view) = typed {
+                        edges.push((id, view.buffer));
+                    }
+                }
                 edges.extend(properties.lookup.values().map(|slot| (id, slot.id)));
             }
         }
-        // A data slot explicitly referencing a shared prototype can join
-        // an existing C graph. Check its cost before publishing any node.
+        // Explicit prototype references and new views over existing buffers
+        // can join an existing graph. Check its cost before publishing.
         let shared: Vec<_> = edges
             .iter()
             .map(|&(_, target)| target)
-            .filter(|&target| self.prototypes.shared(target))
+            .filter(|&target| values.contains_key(&target) && !graph.entries.contains_key(&target))
             .collect();
         if !shared.is_empty() {
             mutation::Cost {
@@ -342,6 +370,7 @@ impl OpaqueJSContext {
             }
             .check(&values, shared, None)?;
         }
+        budget.commit(&mut values)?;
         for (id, value) in graph.entries {
             values.entry(id).or_insert(Entry {
                 value,
@@ -373,6 +402,15 @@ impl OpaqueJSContext {
             Value::Exception(_) => return Ok(None),
             _ => return Err(Failure::Unsupported),
         };
+        if let Object::Data { properties, .. } = object.as_ref()
+            && let Some(field) = properties.typed.as_ref().and_then(|t| t.key(key))
+        {
+            return Ok(match field {
+                typed::Key::Metadata(p) => Some(p),
+                typed::Key::Index(v, Some(i)) => Some(Property::Element(v.read(&values, i)?)),
+                typed::Key::Index(_, None) => None,
+            });
+        }
         Ok(match object.as_ref() {
             Object::Data { properties, .. } => match Chain::new(&values, Some(id)).lookup(key)? {
                 Some(Field::Data(slot)) if slot.is_regexp_getter() => {
@@ -411,6 +449,7 @@ impl OpaqueJSContext {
     ) -> Result<usize, Failure> {
         match self.property(id, key)? {
             Some(Property::UnsupportedGetter) => return Err(Failure::Unsupported),
+            Some(Property::Element(v)) => self.element_handle(v),
             Some(Property::Boolean(b)) => self.immediate(ValueBits::from_bool(b)),
             Some(Property::Null) => self.immediate(ValueBits::NULL),
             Some(Property::Handle(token)) => Some(token),
@@ -423,6 +462,7 @@ impl OpaqueJSContext {
 }
 
 enum Property {
+    Element(crate::buffers::Value),
     UnsupportedGetter,
     Boolean(bool),
     Null,

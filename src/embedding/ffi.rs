@@ -10,9 +10,11 @@ use std::ptr;
 
 mod names;
 mod objects;
+mod typed;
 mod values;
 pub use names::*;
 pub use objects::*;
+pub use typed::*;
 pub use values::*;
 
 pub type JSContextGroupRef = *const OpaqueJSContextGroup;

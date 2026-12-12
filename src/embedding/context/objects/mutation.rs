@@ -323,6 +323,12 @@ impl OpaqueJSContext {
         let null_input = input == 0;
         let value = validated(&values, input)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        if let Some(field) = props.typed.as_ref().and_then(|t| t.key(key)) {
+            return match field {
+                super::typed::Key::Metadata(_) => Ok(()),
+                super::typed::Key::Index(view, index) => view.write(&values, index, input),
+            };
+        }
         let old = props.lookup.get(key).copied();
         let flags = if old.is_none() {
             // Assignment to an inherited writable property creates a plain
@@ -395,6 +401,9 @@ impl OpaqueJSContext {
     ) -> Result<bool, Failure> {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
+        if let Some(field) = props.typed.as_ref().and_then(|t| t.key(key)) {
+            return Ok(!matches!(field, super::typed::Key::Index(_, Some(_))));
+        }
         let Some(slot) = props.lookup.get(key).copied() else {
             if props.legacy_proto && legacy_name(key) {
                 edit(&mut values, owner)

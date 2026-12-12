@@ -97,6 +97,7 @@ void compare_prototypes(void);
 void compare_groups(void);
 void compare_dates(void);
 void compare_regexps(void);
+void compare_typed(void);
 
 int main(void)
 {
@@ -164,6 +165,7 @@ int main(void)
     compare_groups();
     compare_dates();
     compare_regexps();
+    compare_typed();
     source = JSStringCreateWithUTF8CString("while(true){}");
     assert(JSCheckScriptSyntax(ctx, source, NULL, 1, NULL));
 #ifdef RUST_SUBSET

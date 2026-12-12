@@ -95,12 +95,16 @@ impl OpaqueJSContext {
         let Some(n) = input.as_bigint() else {
             return input.number().map(numeric::to_uint64);
         };
-        // A two's-complement mask works for either sign and every limb count.
-        n.bitand(&BigInt::from_u64(u64::MAX))
-            .ok()
-            .and_then(|low| low.to_u64())
-            .ok_or(Failure::Execution)
+        low_bits(n)
     }
+}
+
+// A two's-complement mask works for either sign and every limb count.
+pub(super) fn low_bits(n: &BigInt) -> Result<u64, Failure> {
+    n.bitand(&BigInt::from_u64(u64::MAX))
+        .ok()
+        .and_then(|low| low.to_u64())
+        .ok_or(Failure::Execution)
 }
 
 #[cfg(test)]

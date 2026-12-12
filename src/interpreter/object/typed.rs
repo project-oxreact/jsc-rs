@@ -431,6 +431,35 @@ impl ObjectRef {
         }
     }
 
+    /// Copy one fixed buffer for export, without exposing the realm's storage.
+    pub(crate) fn fixed_buffer_bytes(&self) -> Option<Vec<u8>> {
+        let Slot::Buffer { buffer, .. } = self.typed_slot()? else {
+            return None;
+        };
+        if buffer.is_resizable() || buffer.is_detached() {
+            return None;
+        }
+        let bytes = TypedArray::new(&buffer, ElementType::Uint8, 0, None).ok()?;
+        bytes.raw_bytes(0, bytes.byte_length())
+    }
+
+    /// A view's element layout and the private key of its buffer edge.
+    /// Exporters follow that edge through own_data to preserve aliases.
+    pub(crate) fn fixed_view_layout(&self) -> Option<(ElementType, usize, usize, PropertyKey)> {
+        let Slot::View(view) = self.typed_slot()? else {
+            return None;
+        };
+        if view.buffer().is_resizable() || view.is_detached() {
+            return None;
+        }
+        Some((
+            view.element_type(),
+            view.byte_offset(),
+            view.length(),
+            self.0.realm.edge_key(),
+        ))
+    }
+
     /// Whether this is an `ArrayBuffer` or a typed array.
     pub(crate) fn is_typed(&self) -> bool {
         self.typed_slot().is_some()

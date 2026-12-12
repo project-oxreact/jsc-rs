@@ -4,8 +4,9 @@
 
 //! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
-//! Scripts can return or throw primitives, plain objects, arrays, Dates
-//! and regular expressions. The context snapshots string-keyed data properties,
+//! Scripts can return or throw primitives, plain objects, arrays, Dates,
+//! regular expressions, fixed ArrayBuffers and supported typed arrays.
+//! The context snapshots string-keyed data properties,
 //! array lengths and direct prototype links, preserving aliases and data cycles.
 //! Each graph is limited to 4,096 objects, 16,384 properties and 1,048,576
 //! UTF-16 units across keys and string values. Each stored BigInt magnitude
@@ -53,7 +54,24 @@
 //! snapshots without retaining the interpreter realm or its matcher.
 //! User-defined conversions and modified built-in getters are unsupported.
 //!
-//! Snapshots reject functions, maps, sets, array buffers, typed arrays and DataViews,
+//! JSObjectMakeTypedArray supports the eleven element kinds in JSValueRef.h.
+//! Whole-buffer views discard any trailing partial element. Explicit offsets
+//! must be aligned and the requested element count must fit. Script snapshots
+//! copy each fixed buffer once, preserving the identity and offsets of views.
+//! Storage is limited to 16 MiB per buffer and 128 MiB per context group,
+//! rounded up to eight bytes with at least one word per allocation. A group
+//! retains at most 4,096 buffers and views combined. Indexed elements use this
+//! byte budget. Enumeration and JSON expansion retain their own limits.
+//!
+//! Both byte-pointer accessors return a temporary pointer to the buffer base.
+//! Add the view byte offset before accessing its elements. Reacquire the
+//! pointer after every JSC call. Keep the context and object live and exclude
+//! concurrent calls, release and raw access. Never free or resize the storage.
+//! Empty buffers have no accessible bytes. External no-copy buffers and
+//! deallocator callbacks are not exported. There are no typed prototypes or
+//! callable methods. String conversion joins at most 65,536 elements.
+//!
+//! Snapshots reject functions, maps, sets, resizable buffers, Float16 views and DataViews,
 //! including nested instances, because copying data properties alone
 //! would discard their internal state.
 //! Sparse arrays charge stored keys and length only. Serialization looks up

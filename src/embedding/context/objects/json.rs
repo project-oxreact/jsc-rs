@@ -201,6 +201,27 @@ impl Writer<'_> {
                         length,
                         start: self.output.len(),
                     });
+                    if let Some(super::typed::Typed::View(view)) = properties.typed {
+                        self.remaining = self
+                            .remaining
+                            .checked_sub(view.length)
+                            .ok_or(Failure::Execution)?;
+                        for i in 0..view.length {
+                            let crate::buffers::Value::Number(n) = view.read(self.values, i)?
+                            else {
+                                return Err(Failure::Unsupported);
+                            };
+                            if i != 0 {
+                                self.output.push(',');
+                            }
+                            self.newline()?;
+                            self.quote(&index_key(i))?;
+                            self.output
+                                .push_str(if self.indent == 0 { ":" } else { ": " });
+                            json::push_json_number(&mut self.output, n);
+                            self.check_size()?;
+                        }
+                    }
                 }
             },
         }

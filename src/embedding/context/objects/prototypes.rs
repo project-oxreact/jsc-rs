@@ -242,6 +242,9 @@ impl OpaqueJSContext {
             Some(_) if matches!(setter, Setter::Legacy) => return Ok(()),
             Some(_) => None,
         };
+        if parent.is_some_and(|id| data(values.get(&id)).is_some_and(|(_, p)| p.typed.is_some())) {
+            return Err(Failure::Unsupported);
+        }
         if parent == props.prototype {
             return Ok(());
         }
