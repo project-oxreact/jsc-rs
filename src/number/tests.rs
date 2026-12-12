@@ -145,7 +145,7 @@ fn large_integers_follow_jsc_accumulation_order() {
     assert_eq!(parse_int(&units(&overflow), 0), f64::INFINITY);
 }
 
-// Run with JSC=/path/to/jsc cargo test native_jsc -- --ignored
+// Run with NATIVE_JSC=/path/to/jsc cargo test native_jsc -- --ignored
 #[test]
 #[ignore = "requires the native JavaScriptCore shell"]
 fn native_jsc() {
