@@ -20,29 +20,60 @@ target/release/jsc -d --print-result -e 'let n=6; n * 7'
 ```
 
 Pass one UTF-8 filename or pipe a script to stdin. The default instruction
-budget is 10 million per script. A source file is parsed and compiled
+budget is 10 million per script. Use `--max-instructions N` to change it. A source file is parsed and compiled
 before execution, so a compilation failure produces no script output.
+
+A script can pass an object or an array through a function call.
+
+```sh
+target/release/jsc -e '
+  function sum(a) {
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i];
+    return s;
+  }
+  let o = {scores: [2, 3]};
+  o.scores.push(7);
+  print(o.scores.join("+"), sum(o.scores));
+'
+# 2+3+7 12
+```
 
 ## Execution coverage
 
-The executable supports scalar values (numbers, booleans, null and
-undefined), mutable and constant bindings, numeric and bitwise operations,
-comparisons, short-circuiting, conditional expressions, blocks, if/else,
-while and classic for loops, break and continue. It binds `print` and
-selected `Math` operations directly. The parser accepts more constructs
-than the compiler can run. Binding and completion semantics are incomplete.
-Unsupported syntax or execution paths can return an error.
+The shell runs numbers, booleans, null, undefined, UTF-16 strings, template
+literals, plain data objects and sparse arrays. It supports direct calls to
+top-level functions, recursion, branches, classic loops, throw and catch.
+Selected Math, Number, String and Array methods are bound directly. The
+interpreter uses a tracing heap for object properties and roots references
+held in registers. Large string concatenations share immutable storage.
 
-Several library components are tested independently. These include
-UTF-16 string operations, BigInt arithmetic, JSON, dates, property
-descriptors, sparse arrays, Map and Set storage, typed storage, promise
-jobs, a tracing heap and scoped roots. The Wasm module reader checks
-structure. It does not execute Wasm. The public C string API is available
-for isolated clients. Keep handles within the library that created them.
+The parser accepts more constructs than the compiler can run. Classes,
+general closures, prototype dispatch, coercions, binding and completion
+semantics are incomplete. Unsupported cases can fail during compilation
+or execution. The shell has no optimizing JIT, inspector or full ECMAScript
+runtime. Do not use this early port for untrusted scripts.
 
-This is an early port. A complete ECMAScript runtime, production GC,
-optimizing JIT tiers, WebAssembly execution, inspector integration and
-full C ABI compatibility remain open. Do not use it for untrusted scripts.
+Library modules also cover parts of BigInt, JSON, Date, Map and Set,
+regular expressions, typed storage, promises and Wasm validation. These
+APIs have separate tests. Shell coverage is narrower. The optional
+`system-icu` Cargo feature uses the Linux system ICU library for time zones.
+
+## Embedding
+
+The release build produces `libjsc_rs.rlib`, `libjsc_rs.so` and `jsc`.
+In Rust, pass a UTF-16 slice to `jsc_rs::compiler::compile` and call
+`execute_value` with an instruction budget. Use `cargo doc --no-deps`
+for individual module limits.
+
+For C clients, build against the pinned JavaScriptCore headers and link
+`-ljsc_rs`. The Linux x86-64 subset includes string handles, contexts,
+syntax checking, script evaluation, primitive conversions and read-only
+snapshots of returned objects and arrays. Evaluations use independent
+global environments. Keep a context alive while using its values. Handles
+belong to the library that issued them. See [the C client](src/embedding/client.c)
+and [the embedding module](src/embedding.rs) for examples and storage limits.
+Full C ABI compatibility remains open.
 
 ## Verify
 
@@ -55,16 +86,17 @@ RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps
 
 For differential tests, build the pinned WebKit checkout separately with
 Clang, CMake and Ninja. WebKit's JSCOnly build dependencies must be
-installed. The following commands run from the jsc-rs root.
+installed. Include `JSTests/stress` in the checkout. The following commands run from the jsc-rs root.
 
 ```sh
+export WEBKIT_SOURCE=/absolute/path/to/WebKit
 export WEBKIT_RELEASE=/absolute/path/to/jsc-build
 export NATIVE_JSC="$WEBKIT_RELEASE/bin/jsc"
-CC=clang CXX=clang++ cmake -S /path/to/WebKit -B "$WEBKIT_RELEASE" -G Ninja \
+CC=clang CXX=clang++ cmake -S "$WEBKIT_SOURCE" -B "$WEBKIT_RELEASE" -G Ninja \
   -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release -DENABLE_UNIFIED_BUILDS=OFF \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENABLE_TOOLS=ON
 ninja -C "$WEBKIT_RELEASE" jsc
-timeout 180 cargo test --workspace --release -- --include-ignored
+timeout 600 cargo test --workspace --release -- --include-ignored
 ```
 
 The C API test builds separate clients against the Rust library and the
