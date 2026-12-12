@@ -283,7 +283,9 @@ fn shadowed_object_is_not_the_builtin() {
 fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
     for source in [
         "Object.create(null, {x:{value:5}})",
-        "Object.defineProperty({}, 'a', {})",
+        "Object.defineProperty({}, 'a', {get: undefined})",
+        "Object.defineProperty({}, 'a', {set: undefined})",
+        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')",
         "Object.fromEntries([])",
         // These would box a primitive into a wrapper object.
         "Object.assign(5, {})",

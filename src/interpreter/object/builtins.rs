@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The `Object` constructor's static functions over the realm's object space:
 //! `keys`, `values`, `entries`, `assign`, `freeze`, `seal`, `preventExtensions`,
-//! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf` and
-//! `setPrototypeOf`.
+//! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf`,
+//! `setPrototypeOf`, `defineProperty` and `getOwnPropertyDescriptor`.
 //!
 //! The behaviour, argument coercions and error messages were checked against
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit
@@ -40,6 +40,8 @@ pub(crate) enum ObjectMethod {
     Is,
     GetPrototypeOf,
     SetPrototypeOf,
+    DefineProperty,
+    GetOwnPropertyDescriptor,
 }
 
 impl ObjectMethod {
@@ -60,6 +62,8 @@ impl ObjectMethod {
             "is" => Self::Is,
             "getPrototypeOf" => Self::GetPrototypeOf,
             "setPrototypeOf" => Self::SetPrototypeOf,
+            "defineProperty" => Self::DefineProperty,
+            "getOwnPropertyDescriptor" => Self::GetOwnPropertyDescriptor,
             _ => return None,
         })
     }
@@ -81,6 +85,10 @@ pub(crate) struct Runtime<'a> {
 impl<'a> Runtime<'a> {
     pub(in crate::interpreter) const fn new(realm: &'a Rc<Realm>) -> Self {
         Self { realm }
+    }
+
+    pub(super) const fn realm(&self) -> &'a Rc<Realm> {
+        self.realm
     }
 }
 
@@ -324,6 +332,10 @@ impl Runtime<'_> {
                 _ => self.realm.load(self.realm.primitive_prototype(arg(0))?),
             },
             ObjectMethod::SetPrototypeOf => self.set_prototype_of(arg(0), arg(1), site),
+            ObjectMethod::DefineProperty => super::define_property::define(self, args, site),
+            ObjectMethod::GetOwnPropertyDescriptor => {
+                super::define_property::get_own(self, args, site)
+            }
         }
     }
 

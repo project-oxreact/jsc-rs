@@ -4,6 +4,7 @@
 //! an object inside itself does not introduce a reference-count cycle.
 
 mod array;
+mod define_property;
 mod iteration;
 mod prototypes;
 mod regex;
