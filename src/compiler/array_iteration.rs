@@ -71,11 +71,36 @@ impl Compiler<'_> {
             false,
         )?;
         let zero = self.constant(Word::from_i32(0))?;
+        let mut output_index = None;
+        let result = self.local()?;
+        let stop = self.out.new_label();
+        if method == ForEach {
+            self.mov(result, undefined)?;
+            // The prepare call returns a Number length for arrays and the
+            // sentinels undefined (Set) or null (Map) for collections. The
+            // array loop below stays the indexed fast path.
+            let array_path = self.out.new_label();
+            let set_path = self.out.new_label();
+            let map_path = self.out.new_label();
+            let null = self.constant(Word::NULL)?;
+            let is_set = self.binary(BinaryOp::StrictEq, length, undefined, call.0)?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(is_set)], set_path)?;
+            let is_map = self.binary(BinaryOp::StrictEq, length, null, call.0)?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(is_map)], map_path)?;
+            self.out.branch(opcode("op_jmp"), &[], array_path)?;
+            self.out.bind(set_path)?;
+            self.collection_for_each(false, inputs, call, stop)?;
+            self.out.branch(opcode("op_jmp"), &[], stop)?;
+            self.out.bind(map_path)?;
+            self.collection_for_each(true, inputs, call, stop)?;
+            self.out.branch(opcode("op_jmp"), &[], stop)?;
+            self.out.bind(array_path)?;
+        }
         let reverse = matches!(method, FindLast | FindLastIndex | ReduceRight);
         let reducing = matches!(method, Reduce | ReduceRight);
         let index = self.snapshot(if reverse { length } else { zero })?;
-        let mut output_index = None;
-        let result = self.local()?;
         match method {
             Map | Filter | FlatMap => {
                 let size = if method == Map {
@@ -110,7 +135,6 @@ impl Compiler<'_> {
         };
         let start = self.out.new_label();
         let advance = self.out.new_label();
-        let stop = self.out.new_label();
         self.out.bind(start)?;
         if reverse {
             self.out
@@ -201,5 +225,44 @@ impl Compiler<'_> {
             self.out.bind(ready)?;
         }
         Ok(result)
+    }
+
+    /// A live `Map.prototype.forEach` or `Set.prototype.forEach` loop over a
+    /// collection iterator. Map entries arrive as `[key, value]` arrays.
+    fn collection_for_each(
+        &mut self,
+        map: bool,
+        inputs: &[i32],
+        call: (usize, usize),
+        stop: Label,
+    ) -> Result<()> {
+        let receiver = inputs[0];
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let callback = inputs.get(1).copied().unwrap_or(undefined);
+        let this_arg = inputs.get(2).copied().unwrap_or(undefined);
+        let iterator = self.open_iterator(receiver, true)?;
+        let step = self.out.new_label();
+        self.out.bind(step)?;
+        self.iterator_next(&iterator)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iterator.done)], stop)?;
+        let args = if map {
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            let key = self.get_member((iterator.item, zero))?;
+            let value = self.get_member((iterator.item, one))?;
+            [value, key, receiver]
+        } else {
+            [iterator.item, iterator.item, receiver]
+        };
+        self.emit_call_with_receiver(
+            Callee::Register(callback),
+            &args,
+            call,
+            false,
+            Some(this_arg),
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        Ok(())
     }
 }

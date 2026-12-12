@@ -662,6 +662,26 @@ impl Builtin {
         }
         if let Host::ArrayIteration(method) = self.host {
             if !first.is_array() {
+                if method == Iteration::ForEach
+                    && let Some(kind) = first.collection_kind()
+                {
+                    if !matches!(argument(args,1),RuntimeValue::Object(o) if o.is_callback()) {
+                        let name = match kind {
+                            crate::objects::CollectionKind::Map => "Map",
+                            crate::objects::CollectionKind::Set => "Set",
+                        };
+                        return Err(runtime.throw_type_error(
+                            &format!("{name}.prototype.forEach callback must be a function"),
+                            site,
+                        ));
+                    }
+                    // Sentinels select the collection loop in array_iteration:
+                    // undefined for Set and null for Map.
+                    return Ok(match kind {
+                        crate::objects::CollectionKind::Set => Word::UNDEFINED.into(),
+                        crate::objects::CollectionKind::Map => Word::NULL.into(),
+                    });
+                }
                 if matches!(first,RuntimeValue::Object(o) if o.is_typed() || o.collection_kind().is_some())
                 {
                     return Err(Error::Unsupported {
