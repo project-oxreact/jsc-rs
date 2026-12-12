@@ -1,92 +1,156 @@
 # jsc-rs
 
-An experimental Rust port of JavaScriptCore, targeting Linux x86-64 first.
-The shell compiles a subset of JavaScript to the bytecode format of
-[WebKit 6468bf53e0a3](https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/Source/JavaScriptCore).
-The Rust interpreter executes the resulting instructions without loading a
-native JavaScript engine.
+**jsc-rs is a Rust port of JavaScriptCore, the JavaScript and WebAssembly
+engine in WebKit.** The goal is a standalone Rust engine with JavaScriptCore's
+language behavior, execution tiers, embedding interfaces, tooling and
+performance. The project targets Linux x86-64 first, followed by macOS
+ARM64 and Windows x86-64.
+
+**Current status — experimental.** The Rust shell compiles and interprets a
+subset of JavaScript. You can run it without installing WebKit or linking a
+native JavaScript engine. The Rust library also exposes individual engine
+components and a partial C API. Full compatibility and performance parity
+remain open. Do not use this build for untrusted scripts.
+
+[Run a script](#run-a-script) · [Project scope](#project-scope) ·
+[Embedding](#embedding) · [Verification](#verification) · [Licensing](#licensing)
 
 ## Run a script
 
-Install the toolchain in `rust-toolchain.toml` with rustup. The default
-build uses the Rust standard library and has no external crate dependencies.
+Install [rustup](https://rustup.rs/). The repository pins Rust 1.98.1 in
+[rust-toolchain.toml](rust-toolchain.toml). The default build has no external
+crate dependencies.
 
 ```sh
 cargo build --release
-target/release/jsc -e 'let s=0; for(let i=0;i<=100;i++) s+=i; print(s,Math.sqrt(81))'
-# 5050 9
-target/release/jsc -d --print-result -e 'let n=6; n * 7'
-# 42 on stdout, decoded instructions on stderr
-```
-
-Pass one UTF-8 filename or pipe a script to stdin. The default instruction
-budget is 10 million per script. Use `--max-instructions N` to change it. A source file is parsed and compiled
-before execution, so a compilation failure produces no script output.
-
-A script can pass an object or an array through a function call.
-
-```sh
 target/release/jsc -e '
-  function sum(a) {
-    let s = 0;
-    for (let i = 0; i < a.length; i++) s += a[i];
-    return s;
+  function sum(scores) {
+    let total = 0;
+    for (let score of scores) total += score;
+    return total;
   }
-  let o = {scores: [2, 3]};
-  o.scores.push(7);
-  print(o.scores.join("+"), sum(o.scores));
+  let player = {scores: [2, 3]};
+  player.scores.push(7);
+  print(player.scores.join("+"), sum(player.scores));
 '
 # 2+3+7 12
 ```
 
-## Execution coverage
+Pass a UTF-8 filename, use `-` for standard input, or supply a script with
+`-e`. Use `-d` to inspect the bytecode on stderr and `--print-result` to
+print the completion value on stdout.
 
-The shell runs numbers, booleans, null, undefined, UTF-16 strings, template
-literals, plain data objects and sparse arrays. It supports direct calls to
-top-level functions, recursion, branches, classic loops, throw and catch.
-Selected Math, Number, String and Array methods are bound directly. The
-interpreter uses a tracing heap for object properties and roots references
-held in registers. Large string concatenations share immutable storage.
+```sh
+printf '%s\n' 'let n = 6; n * 7' | target/release/jsc -d --print-result -
+# 42
+```
 
-The parser accepts more constructs than the compiler can run. Classes,
-general closures, prototype dispatch, coercions, binding and completion
-semantics are incomplete. Unsupported cases can fail during compilation
-or execution. The shell has no optimizing JIT, inspector or full ECMAScript
-runtime. Do not use this early port for untrusted scripts.
+The shell compiles the entire script before execution. Its default budget
+is 10 million instructions per script. Change it with `--max-instructions N`.
+The budget does not bound the memory or time spent inside individual builtins.
 
-Library modules also cover parts of BigInt, JSON, Date, Map and Set,
-regular expressions, typed storage, promises and Wasm validation. These
-APIs have separate tests. Shell coverage is narrower. The optional
-`system-icu` Cargo feature uses the Linux system ICU library for time zones.
+## Project scope
+
+The reference is [WebKit at 6468bf53e0a3](https://github.com/WebKit/WebKit/tree/6468bf53e0a3a1fb364fc0bd894b35dbc50af01b/Source/JavaScriptCore).
+The port covers the engine from source input to machine code, including
+the services that embedders use to run, inspect and profile programs.
+WebKit's rendering engine, DOM implementation and browser UI remain host
+concerns. JavaScriptCore's interfaces to those hosts are in scope.
+
+### What runs today
+
+A script travels through the [lexer](src/lexer.rs), [parser](src/parser.rs)
+and [compiler](src/compiler.rs). The [emitter](src/emitter.rs) encodes
+instructions using the pinned [bytecode schema](src/bytecode/schema.rs).
+The [interpreter](src/interpreter.rs) executes them with a register frame
+for each call. It roots live objects in a tracing heap.
+
+The shell handles numbers, booleans, null, undefined, UTF-16 strings,
+templates, plain objects and dense or sparse arrays. It supports direct
+function calls, recursion, branches, loops, `throw` and `try`/`catch`.
+Selected `Math`, `Number`, `String`, `Array` and `Object` operations run
+through builtins. Large string concatenations and repetitions can share
+storage through [ropes](src/rope.rs).
+
+The parser accepts more syntax than the compiler can execute. General
+closures, classes, coercion, prototype dispatch and iterator protocols
+are incomplete. Some inputs fail during compilation, others at runtime.
+A library module can pass its own tests before scripts can use it.
+
+### What the complete port includes
+
+| Area | Current implementation | Remaining scope |
+| --- | --- | --- |
+| Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding and liveness analysis | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, modules, linking and code caches |
+| VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
+| Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
+| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
+| JavaScript execution | Rust bytecode interpreter and inline cache components | Low-level interpreter parity, profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
+| Machine code | Bytecode analysis provides a starting point | B3 and Air backends, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| Regular expressions | Pattern parsing, Yarr matching and replacement components | Full Unicode and capture semantics, JavaScript integration and regular expression JIT |
+| WebAssembly | Binary decoding, module parsing and instruction validation | Instantiation, imports, memories, tables, JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
+| Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
+
+The target is to run the complete engine without a native JavaScriptCore
+fallback. Each platform needs its own layout, calling convention, code
+generation and embedding checks. The current bytecode and value layout
+measurements apply to the pinned Linux x86-64 JSCOnly configuration.
 
 ## Embedding
 
-The release build produces `libjsc_rs.rlib`, `libjsc_rs.so` and `jsc`.
-In Rust, pass a UTF-16 slice to `jsc_rs::compiler::compile` and call
-`execute_value` with an instruction budget. Use `cargo doc --no-deps`
-for individual module limits.
+A release build produces `target/release/jsc`, `libjsc_rs.rlib` and
+`libjsc_rs.so` in the release directory on Linux.
 
-For C clients, build against the pinned JavaScriptCore headers and link
-`-ljsc_rs`. The Linux x86-64 subset includes string handles, contexts,
-syntax checking, script evaluation, primitive conversions and read-only
-snapshots of returned objects and arrays. Evaluations use independent
-global environments. Keep a context alive while using its values. Handles
-belong to the library that issued them. See [the C client](src/embedding/client.c)
-and [the embedding module](src/embedding.rs) for examples and storage limits.
-Full C ABI compatibility remains open.
+### Rust
 
-## Verify
+Pass UTF-16 source to [`compile`](src/compiler.rs), then supply an instruction
+budget for each execution. The result preserves JavaScript value types.
+
+```rust
+use jsc_rs::compiler::compile;
+
+fn main() {
+    let source: Vec<u16> = "6 * 7".encode_utf16().collect();
+    let script = compile(&source).expect("compile script");
+    let result = script.execute_value(1_000).expect("execute script");
+    assert_eq!(result.to_string(), "42");
+}
+```
+
+Run `cargo doc --no-deps` for the public APIs and their limits. On Linux,
+`cargo build --release --features system-icu` enables local time-zone
+support through the system ICU library.
+
+### C
+
+Compile against the pinned JavaScriptCore headers and link with
+`-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
+handles, contexts, syntax checking, script evaluation, primitive conversions,
+object and array snapshots, and JSON parsing and serialization.
+
+Evaluations currently use independent global environments. Keep a context
+alive while using its values and use each handle only with the library that
+issued it. See the [C client](src/embedding/client.c) and
+[embedding limits](src/embedding.rs) before integrating an application.
+
+## Verification
+
+Run the local checks from the repository root.
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps
 ```
 
-For differential tests, build the pinned WebKit checkout separately with
-Clang, CMake and Ninja. WebKit's JSCOnly build dependencies must be
-installed. Include `JSTests/stress` in the checkout. The following commands run from the jsc-rs root.
+### Compare with native JavaScriptCore
+
+The differential tests use a separate native build as the reference.
+Check out the pinned WebKit revision with `JSTests/stress` and the JSCOnly
+build inputs. Install the WebKit build dependencies, Clang, CMake, Ninja,
+system ICU and GNU `timeout`. Set the two directories below to your local
+checkout and build paths.
 
 ```sh
 export WEBKIT_SOURCE=/absolute/path/to/WebKit
@@ -96,15 +160,33 @@ CC=clang CXX=clang++ cmake -S "$WEBKIT_SOURCE" -B "$WEBKIT_RELEASE" -G Ninja \
   -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release -DENABLE_UNIFIED_BUILDS=OFF \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DENABLE_TOOLS=ON
 ninja -C "$WEBKIT_RELEASE" jsc
-timeout 600 cargo test --workspace --release -- --include-ignored
+timeout 600 cargo test --workspace --all-features --release -- --include-ignored
 ```
 
-The C API test builds separate clients against the Rust library and the
-native reference. The bytecode schema and value layout are specific to
-the pinned configuration. Regenerate the schema when changing that reference.
+These tests compare selected results, exceptions and shell output, run
+individual upstream stress scripts, and build C clients against both
+libraries. Regenerate and recheck the bytecode schema when changing the
+reference configuration.
+
+### How the project will establish parity
+
+- Run Test262, WebKit's JavaScriptCore and WebAssembly suites, embedding
+  clients and inspector tests on each target. Compare observable results,
+  errors, side effects and callback order with the same native revision.
+- Exercise each interpreter and compiler tier. Verify which paths ran,
+  including forced exits, cache invalidation and collection under pressure.
+- Check ABI layouts and exported symbols, use sanitizers where supported,
+  and verify that the standalone build runs with native JSC unavailable.
+- Compare cold and warm startup, throughput, latency, peak memory,
+  collection pauses, compilation time and generated code size on matching
+  hardware and workloads.
+
+A successful parse, a compiled script and a passing execution measure
+different things. None alone establishes engine compatibility.
 
 ## Licensing
 
-Original code is covered by [BSD-3-Clause](LICENSE). WebKit adaptations
-retain their upstream terms. See [NOTICE](NOTICE), the file headers,
-module notices, [COPYING.LIB](COPYING.LIB) and [LICENSE-ICU](LICENSE-ICU).
+Original project code is licensed under [BSD 3-Clause](LICENSE). Apple and
+other WebKit contributions retain their original licenses and copyright
+notices. See [NOTICE](NOTICE), the source headers, module notices,
+[COPYING.LIB](COPYING.LIB) and [LICENSE-ICU](LICENSE-ICU).
