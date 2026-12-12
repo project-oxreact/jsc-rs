@@ -32,9 +32,9 @@
 //! callbacks are provided here: [`ObjectSpace::collection_entries`] takes a
 //! snapshot for the constructors, and nothing runs user code.
 
-use super::{ObjError, Object, ObjectSpace, Value};
+use super::{ObjError, ObjectSpace, Value};
 use crate::collections::{MapKey, OrderedHashMap};
-use crate::heap::{Handle, Tracer};
+use crate::heap::Handle;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -137,10 +137,10 @@ impl Collection {
         self.kind
     }
 
-    pub(super) fn trace(&self, tracer: &mut Tracer<'_, Object>) {
+    pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         for entry in self.table.values() {
-            entry.key.trace(tracer);
-            entry.value.trace(tracer);
+            visit(entry.key);
+            visit(entry.value);
         }
     }
 

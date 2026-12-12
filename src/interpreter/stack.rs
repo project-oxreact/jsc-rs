@@ -3,7 +3,7 @@
 // adapted from WebKit Source/JavaScriptCore/interpreter/CallFrame.h and
 // llint/LowLevelInterpreter{,64}.asm. See WEBKIT-LICENSES and COPYING.LIB.
 
-use super::object::CallArguments;
+use super::object::{CallArguments, ClosureTrace, Realm};
 use super::{Error, Exit, Frame, Runtime, RuntimeValue, Word};
 use crate::emitter::Bytecode;
 use std::collections::HashMap;
@@ -106,13 +106,14 @@ impl<'a, B> Activation<'a, B> {
 }
 
 // The call stack and the lexical chain need different lifetimes. A frame
-// referenced by a function object keeps its slot until this execution ends.
+// referenced by a reachable function object keeps its slot after return.
 // Retained frames are charged to the same register budget as active ones.
 // Owning them here keeps cycles through the function object out of Rc.
 struct Stack<'a, B> {
     frames: Vec<Option<Activation<'a, B>>>,
     live: Vec<usize>,
     free: Vec<usize>,
+    retired_words: usize,
 }
 
 impl<'a, B> Stack<'a, B> {
@@ -130,10 +131,51 @@ impl<'a, B> Stack<'a, B> {
     fn pop(&mut self, available: &mut usize) {
         let id = self.live.pop().unwrap();
         let slot = &mut self.frames[id];
-        if !slot.as_ref().unwrap().captured {
+        let frame = slot.as_ref().unwrap();
+        if frame.captured {
+            self.retired_words += frame.registers.len();
+        } else {
             *available += slot.take().unwrap().registers.len();
             self.free.push(id);
         }
+    }
+
+    // Running code may reach a dormant activation through a closure stored
+    // in an object, a mapped argument, or another closure. Traverse both
+    // graphs to a fixed point before recycling any frame indices. The VM
+    // heap can then collect the cells whose last register roots went away.
+    fn reclaim(&mut self, realm: &Realm, available: &mut usize) -> Result<(), Error> {
+        let mut marked = vec![false; self.frames.len()];
+        let mut pending = self.live.clone();
+        let mut objects = ClosureTrace::new(realm);
+        while let Some(id) = pending.pop() {
+            if marked[id] {
+                continue;
+            }
+            marked[id] = true;
+            let frame = self.frames[id].as_ref().ok_or(Error::Heap)?;
+            pending.extend(frame.parent);
+            for value in &frame.registers {
+                objects.register(value);
+            }
+            for (_, value) in &frame.declarations {
+                objects.register(value);
+            }
+            frame
+                .arguments
+                .visit_detached(|value| objects.register(value));
+            objects.follow(&mut pending)?;
+        }
+        for (id, slot) in self.frames.iter_mut().enumerate() {
+            if !marked[id]
+                && let Some(frame) = slot.take()
+            {
+                *available += frame.registers.len();
+                self.free.push(id);
+            }
+        }
+        self.retired_words = 0;
+        Ok(())
     }
 
     fn frame(&mut self, id: usize) -> &mut Activation<'a, B> {
@@ -175,15 +217,19 @@ pub(crate) fn execute_script<B: Copy>(
     source: &[u16],
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
-    let realm = std::rc::Rc::default();
+    let realm = std::rc::Rc::<Realm>::default();
     let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
         frames: vec![Some(entry)],
         live: vec![0],
         free: Vec::new(),
+        retired_words: 0,
     };
     loop {
+        if stack.retired_words >= MAX_STACK_WORDS / 16 {
+            stack.reclaim(&realm, &mut available)?;
+        }
         let active = stack.last_mut().expect("script frame");
         let block = active.block;
         let pc = active.pc;
@@ -389,7 +435,15 @@ pub(crate) fn execute_script<B: Copy>(
                         let child = if stack.live.len() > MAX_CALLS {
                             Err(Error::StackOverflow)
                         } else {
-                            Activation::new(callee, &args, available, Some(parent))
+                            match Activation::new(callee, &args, available, Some(parent)) {
+                                // A large frame can exhaust the remaining budget
+                                // before the periodic reachability check is due.
+                                Err(Error::StackOverflow) if stack.retired_words != 0 => {
+                                    stack.reclaim(&realm, &mut available)?;
+                                    Activation::new(callee, &args, available, Some(parent))
+                                }
+                                result => result,
+                            }
                         };
                         let child = match child {
                             Ok(child) => child,

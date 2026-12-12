@@ -33,3 +33,57 @@ impl ObjectRef {
         self.0.realm.callbacks.borrow().get(&self.0.id).copied()
     }
 }
+
+/// Trace from the realm and live registers only. Protected handles from
+/// dormant frames must not make the frames themselves roots of this walk.
+pub(in crate::interpreter) struct ClosureTrace<'a> {
+    realm: &'a Realm,
+    seen: std::collections::HashSet<Value>,
+    pending: Vec<Value>,
+}
+
+impl<'a> ClosureTrace<'a> {
+    pub(in crate::interpreter) fn new(realm: &'a Realm) -> Self {
+        let mut trace = Self {
+            realm,
+            seen: Default::default(),
+            pending: Vec::new(),
+        };
+        if let Some(roots) = realm.prototypes.get() {
+            for root in roots.roots() {
+                trace.mark(root);
+            }
+        }
+        trace
+    }
+
+    fn mark(&mut self, value: Value) {
+        if value.is_cell() && self.seen.insert(value) {
+            self.pending.push(value);
+        }
+    }
+
+    pub(in crate::interpreter) fn register(&mut self, value: &R) {
+        if let R::Object(obj) = value {
+            self.mark(obj.identity());
+        }
+    }
+
+    pub(in crate::interpreter) fn follow(&mut self, frames: &mut Vec<usize>) -> Result<(), Error> {
+        let realm = self.realm;
+        let functions = realm.callbacks.borrow();
+        while let Some(value) = self.pending.pop() {
+            if let Some(callback) = functions.get(&value) {
+                frames.push(callback.parent);
+            }
+            realm
+                .space
+                .vm()
+                .read(value, |object| {
+                    object.visit_values(&mut |edge| self.mark(edge))
+                })
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(())
+    }
+}

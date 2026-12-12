@@ -7,6 +7,7 @@ mod arguments;
 pub(super) use arguments::CallArguments;
 mod array;
 mod callback;
+pub(super) use callback::ClosureTrace;
 mod collections;
 mod define_property;
 mod iteration;

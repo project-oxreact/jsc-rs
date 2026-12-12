@@ -163,3 +163,31 @@ fn callback_output_matches_native() {
     }
     assert_eq!(results[0], results[1]);
 }
+
+#[test]
+fn retired_frames_follow_heap_edges_and_reclaim_cycles() {
+    let source = r#"
+        function factory(n){
+            let cell={};
+            cell.cycle=()=>cell;
+            return ()=>++n;
+        }
+        let saved = new Map();
+        saved.set('key',{fn:factory(10)});
+        Array.prototype.retained = factory(20);
+        globalThis.saved = factory(30);
+        function outer(f){
+            let a=arguments;
+            delete a[0];
+            f=factory(40);
+            return ()=>f();
+        }
+        let indirect = outer(null);
+        // Retaining every invocation here exhausts the register budget.
+        for(let i=0;i<60000;i++) factory(i);
+        let first=saved.get('key').fn, second=[].retained, third=globalThis.saved;
+        first()+second()+third()+indirect()
+    "#;
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert_eq!(code.execute_value(5_000_000).unwrap().to_number(), 104.);
+}

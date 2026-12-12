@@ -29,6 +29,12 @@ pub(in crate::interpreter) struct CallArguments {
 }
 
 impl CallArguments {
+    pub(in crate::interpreter) fn visit_detached(&self, visit: impl FnMut(&R)) {
+        if let Some(mapping) = &self.mapping {
+            mapping.detached.borrow().values().for_each(visit);
+        }
+    }
+
     pub(in crate::interpreter) fn new(actual: usize, formals: usize) -> Self {
         Self {
             actual,

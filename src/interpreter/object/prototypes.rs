@@ -18,6 +18,21 @@ pub(super) struct Prototypes {
     pub(super) set: Value,
 }
 
+impl Prototypes {
+    pub(super) fn roots(self) -> [Value; 8] {
+        [
+            self.object,
+            self.global,
+            self.array,
+            self.string,
+            self.number,
+            self.boolean,
+            self.map,
+            self.set,
+        ]
+    }
+}
+
 impl Realm {
     pub(super) fn prototypes(self: &Rc<Self>) -> Result<Prototypes, Error> {
         if let Some(roots) = self.prototypes.get() {
@@ -120,11 +135,7 @@ impl Realm {
                 &Descriptor::accessor(Some(size), None, Some(false), Some(true)),
             )?;
         }
-        // These handles live until the entire realm and its VM are dropped.
-        for id in [object, global, array, string, number, boolean, map, set] {
-            space.vm().protect(id)?;
-        }
-        Ok(Prototypes {
+        let roots = Prototypes {
             object,
             global,
             array,
@@ -133,7 +144,11 @@ impl Realm {
             boolean,
             map,
             set,
-        })
+        };
+        for id in roots.roots() {
+            space.vm().protect(id)?;
+        }
+        Ok(roots)
     }
 
     pub(super) fn change_prototype(

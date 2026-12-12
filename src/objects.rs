@@ -241,39 +241,47 @@ impl fmt::Debug for Object {
     }
 }
 
-impl Trace for Object {
-    fn trace(&self, tracer: &mut Tracer<'_, Self>) {
+impl Object {
+    /// Strong edges used both by the tracing heap and when determining
+    /// which suspended lexical environments remain reachable from scripts.
+    pub(crate) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         if let Some(proto) = self.proto {
-            tracer.visit(proto);
+            visit(Value::Cell(proto));
         }
         for (_, property) in self.props.iter() {
             match property {
-                Property::Data { value, .. } => value.trace(tracer),
+                Property::Data { value, .. } => visit(*value),
                 Property::Accessor { get, set, .. } => {
-                    get.trace(tracer);
-                    set.trace(tracer);
+                    visit(*get);
+                    visit(*set);
                 }
             }
         }
         if let Some(elements) = &self.array {
             for (_, slot) in elements.iter() {
                 match slot {
-                    Slot::Data(value) => value.trace(tracer),
+                    Slot::Data(value) => visit(*value),
                     Slot::Accessor { get, set } => {
-                        get.trace(tracer);
-                        set.trace(tracer);
+                        visit(*get);
+                        visit(*set);
                     }
                 }
             }
         }
         if let Some(function) = &self.function {
             for capture in &function.captures {
-                capture.trace(tracer);
+                visit(*capture);
             }
         }
         if let Some(collection) = &self.collection {
-            collection.trace(tracer);
+            collection.visit_values(visit);
         }
+    }
+}
+
+impl Trace for Object {
+    fn trace(&self, tracer: &mut Tracer<'_, Self>) {
+        self.visit_values(&mut |value| value.trace(tracer));
     }
 
     fn cost(&self) -> usize {
