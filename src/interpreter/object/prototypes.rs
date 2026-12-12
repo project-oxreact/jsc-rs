@@ -59,6 +59,8 @@ impl Realm {
             PrototypeKind::String => roots.string,
             PrototypeKind::Boolean => roots.boolean,
             PrototypeKind::BigInt => roots.bigint,
+            PrototypeKind::Map => roots.map,
+            PrototypeKind::Set => roots.set,
         };
         self.load(id)
     }
@@ -145,6 +147,53 @@ impl Realm {
         }
         let map_iterator = space.new_object(Some(object))?;
         let set_iterator = space.new_object(Some(object))?;
+        for (kind, collection, iterator) in [
+            (CollectionKind::Map, map, map_iterator),
+            (CollectionKind::Set, set, set_iterator),
+        ] {
+            for name in ["get", "set", "has", "delete", "clear", "add"] {
+                let method = CollectionMethod::from_name(name).unwrap();
+                if method.applies_to(kind) {
+                    let id = space.new_object(Some(object))?;
+                    self.collection_functions
+                        .borrow_mut()
+                        .insert(id, (kind, CollectionFunction::Method(method)));
+                    space.define_own_property(
+                        collection,
+                        &name.into(),
+                        &Descriptor::data(Some(id), Some(true), Some(false), Some(true)),
+                    )?;
+                }
+            }
+            // Set.keys and Set.values share a single function identity.
+            let mut values = None;
+            for (target, name, method) in [
+                (collection, "values", IteratorMethod::Values),
+                (collection, "keys", IteratorMethod::Keys),
+                (collection, "entries", IteratorMethod::Entries),
+                (iterator, "next", IteratorMethod::Next),
+            ] {
+                let function = if let (CollectionKind::Set, IteratorMethod::Keys, Some(id)) =
+                    (kind, method, values)
+                {
+                    id
+                } else {
+                    let id = space.new_object(Some(object))?;
+                    self.collection_functions
+                        .borrow_mut()
+                        .insert(id, (kind, CollectionFunction::Iterator(method)));
+                    id
+                };
+                if method == IteratorMethod::Values {
+                    values = Some(function);
+                }
+                space.define_own_property(
+                    target,
+                    &name.into(),
+                    &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+                )?;
+            }
+        }
         let roots = Prototypes {
             object,
             global,

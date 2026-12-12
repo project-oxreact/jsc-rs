@@ -227,7 +227,63 @@ impl Compiler<'_> {
         {
             return self.array_from_callback(&inputs, call);
         }
+        if let Callee::Host(Host::CollectionConstructor(kind)) = callee
+            && construct
+            && let Some(&source) = inputs.first()
+        {
+            return self.collection_from(kind, source, call);
+        }
         self.emit_call(callee, &inputs, call, construct)
+    }
+
+    /// Capture the adder once, before opening the iterator. A script method
+    /// runs in a real frame so it can throw, mutate the source or retain this.
+    fn collection_from(
+        &mut self,
+        kind: crate::objects::CollectionKind,
+        source: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let adder = self.emit_call(
+            Callee::Host(Host::CollectionAdder(kind)),
+            &[source],
+            call,
+            false,
+        )?;
+        let constructor = Callee::Host(Host::CollectionConstructor(kind));
+        let fast = self.out.new_label();
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(adder)], fast)?;
+        let result = self.emit_call(constructor, &[], call, true)?;
+        let iterator = self.open_iterator(source, true)?;
+        self.out.bind(step)?;
+        self.iterator_next(&iterator)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
+        let target = Callee::Register(adder);
+        if kind == crate::objects::CollectionKind::Map {
+            let pair = self.emit_call(
+                Callee::Host(Host::RequireMapEntry),
+                &[iterator.item],
+                call,
+                false,
+            )?;
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            let key = self.get_member((pair, zero))?;
+            let value = self.get_member((pair, one))?;
+            self.emit_call_with_receiver(target, &[key, value], call, false, Some(result))?;
+        } else {
+            self.emit_call_with_receiver(target, &[iterator.item], call, false, Some(result))?;
+        }
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(fast)?;
+        let plain = self.emit_call(constructor, &[source], call, true)?;
+        self.mov(result, plain)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     fn forwarding_method(p: &Program, property: &parser::Property) -> Option<bool> {

@@ -44,9 +44,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-constructor.js", Fails("Unsupported call target")),
     // `new String`.
     ("set-constructor.js", Fails("Unsupported constructor")),
-    // Function values passed as callbacks.
-    ("map-set-check-failure.js", Fails("Unsupported call target")),
-    ("set-add-check-failure.js", Fails("Unsupported call target")),
+    ("map-set-check-failure.js", Passes),
+    ("set-add-check-failure.js", Passes),
     // `Math.random`.
     ("map-rehash.js", Fails("Unsupported call target")),
     // `instanceof RangeError`.

@@ -93,6 +93,8 @@ pub(super) enum Host {
     TypedArray(ElementType),
     /// `new Map` and `new Set`.
     CollectionConstructor(CollectionKind),
+    CollectionAdder(CollectionKind),
+    RequireMapEntry,
     CollectionMethod(CollectionMethod),
     DataView,
     DataViewAccess {
@@ -248,6 +250,8 @@ impl Compiler<'_> {
             "String" => PrototypeKind::String,
             "Boolean" => PrototypeKind::Boolean,
             "BigInt" => PrototypeKind::BigInt,
+            "Map" => PrototypeKind::Map,
+            "Set" => PrototypeKind::Set,
             _ => return None,
         })
     }
@@ -945,6 +949,15 @@ impl Builtin {
             Host::IsView => Word::from_bool(
                 matches!(first, RuntimeValue::Object(object) if object.is_typed_view()),
             ),
+            Host::CollectionAdder(kind) => {
+                return runtime.collection_adder(kind, first, site);
+            }
+            Host::RequireMapEntry => {
+                if !matches!(first, RuntimeValue::Object(_)) {
+                    return Err(runtime.throw_type_error("Type error", site));
+                }
+                return Ok(first.clone());
+            }
             Host::CollectionConstructor(kind) => {
                 return runtime.construct_collection(kind, args, self.construct, site);
             }

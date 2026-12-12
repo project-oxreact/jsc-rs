@@ -39,6 +39,12 @@ mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::interpreter) enum CollectionFunction {
+    Method(CollectionMethod),
+    Iterator(IteratorMethod),
+}
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
@@ -64,6 +70,7 @@ pub(super) struct Realm {
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,
+    collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
@@ -142,6 +149,9 @@ impl Realm {
     fn prune(&self) {
         let vm = self.space.vm();
         self.arguments
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.collection_functions
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.callbacks

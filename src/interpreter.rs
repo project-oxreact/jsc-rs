@@ -56,6 +56,8 @@ pub(crate) enum PrototypeKind {
     String,
     Boolean,
     BigInt,
+    Map,
+    Set,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

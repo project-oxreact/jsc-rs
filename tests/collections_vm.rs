@@ -185,9 +185,26 @@ fn unsupported_forms_are_rejected_not_faked() {
         "[...new Set([1])]",
         "new WeakMap()",
         // The `Map` and `Set` globals are not values.
-        "Map.prototype",
         "var M = Map",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }
+}
+
+#[test]
+fn custom_adders_are_captured_once_and_receive_the_new_collection() {
+    let script = r#"
+        var seen = '', observed;
+        var input = [1, 2];
+        Set.prototype.add = function (value) {
+            observed = this;
+            seen += value;
+            Set.prototype.add = 0;
+            if (value === 1) input.push(3);
+        };
+        var result = new Set(input);
+        try { new Set([]); } catch (e) { seen += e.name; }
+        seen + ':' + (result === observed) + ':' + result.size + ':' + new Set(null).size
+    "#;
+    assert_eq!(eval(script).unwrap().to_string(), "123TypeError:true:0:0");
 }

@@ -21,9 +21,8 @@
 //!
 //! # Limits
 //!
-//! `Symbol.iterator`, `return` and iterator helpers do not exist: iterators are
-//! not values a script can take a method from, only objects `for-of` and the
-//! calls above understand. A source to `Array.from` is read to its end, at
+//! `Symbol.iterator`, `return` and iterator helpers remain unsupported.
+//! The non-mapping form of `Array.from` drains its input, at
 //! most [`MAX_DRAIN_ITEMS`] items, so a collection (itself bounded) always fits.
 //! The iterators of arrays, strings and typed arrays are not provided: calling
 //! `keys`, `values` or `entries` on those is unsupported rather than faked.
@@ -190,6 +189,52 @@ impl Realm {
 }
 
 impl Runtime<'_> {
+    /// Extracted methods keep their original receiver check even when
+    /// borrowed from another prototype or invoked through call or apply.
+    pub(in crate::interpreter) fn call_collection_function(
+        &self,
+        (kind, method): (CollectionKind, CollectionFunction),
+        receiver: &R,
+        args: &[R],
+        offset: usize,
+    ) -> Result<R, Error> {
+        let next = method == CollectionFunction::Iterator(IteratorMethod::Next);
+        let actual = match receiver {
+            R::Object(obj) if next => {
+                let root = &*obj.0;
+                root.realm
+                    .space
+                    .collection_iterator(root.id)
+                    .map_err(|_| Error::Heap)?
+                    .map(|(flavor, _)| flavor)
+            }
+            _ => receiver.collection_kind(),
+        };
+        if actual != Some(kind) {
+            let message = match (kind, next) {
+                (CollectionKind::Map, true) => {
+                    "%MapIteratorPrototype%.next requires that |this| be a Map Iterator instance"
+                }
+                (CollectionKind::Set, true) => {
+                    "%SetIteratorPrototype%.next requires that |this| be a Set Iterator instance"
+                }
+                (CollectionKind::Map, false) => "Map operation called on non-Map object",
+                (CollectionKind::Set, false) => "Set operation called on non-Set object",
+            };
+            return Err(self.throw_type_error(message, Site { offset, text: &[] }));
+        }
+        match method {
+            CollectionFunction::Iterator(op) => {
+                self.iterator_method(op, std::slice::from_ref(receiver))
+            }
+            CollectionFunction::Method(op) => {
+                let mut inputs = vec![receiver.clone()];
+                inputs.extend(args.iter().take(2).cloned());
+                self.collection_method(op, &inputs, Site { offset, text: &[] })
+            }
+        }
+    }
+
     /// `keys`, `values`, `entries` and `next`. `args[0]` is the receiver,
     /// which the caller has checked with [`IteratorMethod::receiver`].
     pub(crate) fn iterator_method(&self, method: IteratorMethod, args: &[R]) -> Result<R, Error> {

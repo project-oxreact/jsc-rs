@@ -152,6 +152,20 @@ fn the_entries_a_loop_added_are_visited_before_it_ends() {
 }
 
 #[test]
+fn extracted_methods_retain_their_brand_and_accept_live_receivers() {
+    let script = r#"
+        var m = new Map([['first', 1], ['second', 2]]);
+        var keys = Map.prototype.keys;
+        var cursor = keys.call(m);
+        var next = cursor.next;
+        var first = next.apply(cursor, []).value;
+        var same = Set.prototype.keys === Set.prototype.values;
+        first + ':' + next.call(cursor).value + ':' + next.call(cursor).done + ':' + same
+    "#;
+    assert_eq!(eval(script).unwrap().to_string(), "first:second:true:true");
+}
+
+#[test]
 fn shadowed_names_are_not_the_builtins() {
     let result = eval("var Map = {keys: 1}; typeof Map.keys").unwrap();
     assert_eq!(result.to_string(), "number");
@@ -174,7 +188,6 @@ fn unsupported_forms_are_rejected_not_faked() {
         "Array.from(new Set([1]), 1)",
         // Callbacks need function values, and the constructors are not values.
         "new Map().forEach(1)",
-        "Map.prototype.keys",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

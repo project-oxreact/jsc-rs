@@ -188,6 +188,46 @@ impl Runtime<'_> {
         self.throw_type_error("Type error", site)
     }
 
+    /// Undefined selects the intrinsic constructor. An explicit override
+    /// must be callable, even when the iterable is empty.
+    pub(crate) fn collection_adder(
+        &self,
+        kind: CollectionKind,
+        source: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if is_nullish(source) {
+            return Ok(UNDEFINED);
+        }
+        let roots = self.realm().prototypes()?;
+        let (id, name, error) = match kind {
+            CollectionKind::Map => (
+                roots.map,
+                "set",
+                "'set' property of a Map should be callable.",
+            ),
+            CollectionKind::Set => (
+                roots.set,
+                "add",
+                "'add' property of a Set should be callable.",
+            ),
+        };
+        let key = PropertyKey::from(name);
+        let space = &self.realm().space;
+        let method = self
+            .realm()
+            .load(space.get(id, &key, id).map_err(|_| Error::Heap)?)?;
+        let intrinsic = CollectionMethod::from_name(name).unwrap();
+        if matches!(&method, R::Object(obj) if obj.collection_function() == Some((kind, CollectionFunction::Method(intrinsic))))
+        {
+            return Ok(UNDEFINED);
+        }
+        if !matches!(&method, R::Object(obj) if obj.is_callback()) {
+            return Err(self.throw_type_error(error, site));
+        }
+        Ok(method)
+    }
+
     /// `new Map(iterable)` and `new Set(iterable)`.
     pub(crate) fn construct_collection(
         &self,

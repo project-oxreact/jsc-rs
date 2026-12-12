@@ -71,19 +71,9 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "set-iterator-result-should-have-expected-shape.js",
         Fails("Unsupported call target"),
     ),
-    // `Map.prototype.keys.call(...)`, which needs the methods to be values.
-    (
-        "map-set-iterator-next-intrinsic.js",
-        Fails("Unsupported call target"),
-    ),
-    (
-        "map-iterator-creation-fail.js",
-        Fails("Unsupported call target"),
-    ),
-    (
-        "map-iterator-check-before-fail.js",
-        Fails("Unsupported call target"),
-    ),
+    ("map-set-iterator-next-intrinsic.js", PassesWithBudget),
+    ("map-iterator-creation-fail.js", Passes),
+    ("map-iterator-check-before-fail.js", Passes),
     // Array iterators (`[].entries()`), which are not provided.
     ("map-iterators-next.js", Fails("opcode: \"op_call\"")),
     ("set-iterators-next.js", Fails("opcode: \"op_call\"")),
@@ -125,8 +115,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-iteration.js",
         Fails("invalid assignment or update target"),
     ),
-    // `Map` as a value.
-    ("map-clone.js", Fails("Invalid or unsupported binding")),
+    ("map-clone.js", Passes),
 ];
 
 struct Run {

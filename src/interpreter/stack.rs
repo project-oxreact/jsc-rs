@@ -529,6 +529,26 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             Callee::Register(reg) => {
                                 let value = active.frame().0.read(reg)?;
+                                if let Some(method) = value
+                                    .object()
+                                    .ok()
+                                    .and_then(|obj| obj.collection_function())
+                                {
+                                    match Runtime::new(&realm)
+                                        .call_collection_function(method, &receiver, &args, offset)
+                                    {
+                                        Ok(result) => active.frame().0.write(dst, result)?,
+                                        Err(Error::Thrown { value, .. }) => {
+                                            if let Some(value) =
+                                                unwind(&mut stack, &mut available, offset, value)?
+                                            {
+                                                return Err(Error::Thrown { offset, value });
+                                            }
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                    continue;
+                                }
                                 let Some(info) =
                                     value.object().ok().and_then(|obj| obj.callback_info())
                                 else {
