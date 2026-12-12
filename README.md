@@ -65,10 +65,11 @@ instructions using the pinned [bytecode schema](src/bytecode/schema.rs).
 The [interpreter](src/interpreter.rs) executes them with a register frame
 for each call. It roots live objects in a tracing heap.
 
-The shell handles numbers, booleans, null, undefined, UTF-16 strings,
-templates, plain objects and dense or sparse arrays. It supports branches,
-loops, recursion, destructuring in declarations and parameters, default
-and rest parameters, mapped and strict `arguments`, `throw` and `try`/`catch`.
+The shell handles numbers, BigInt literals and arithmetic, booleans, null,
+undefined, UTF-16 strings, templates, plain objects and dense or sparse
+arrays. It supports branches, `switch`, loops, recursion, destructuring in
+declarations and parameters, default and rest parameters, mapped and strict
+`arguments`, `throw` and `try`/`catch`.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. A closure
@@ -79,20 +80,23 @@ still need boxing support.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
-links. Other supported features include JSON data, UTC dates, basic `Map`
-and `Set` operations, `ArrayBuffer` and indexed access through numeric
-typed arrays. Local time requires the `system-icu` feature.
+links. Scripts can iterate over `Map` and `Set` entries, parse and serialize
+JSON data, and read and write `ArrayBuffer` storage through numeric typed
+arrays and `DataView`. UTC date operations work in the default build.
+Local time requires the `system-icu` feature.
 
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
-`search`, `split`, `replace` and `replaceAll`. Large strings can share
-storage through [ropes](src/rope.rs).
+`search`, `split`, `replace` and `replaceAll`. Unicode mode handles code
+points while reporting UTF-16 offsets. Unicode property escapes and the
+`v` flag remain unsupported. Large strings can share storage through
+[ropes](src/rope.rs).
 
 The [WebAssembly interpreter](src/wasm_exec.rs) is available through the
-Rust library. It can instantiate modules with
-[host function imports](src/wasm_exec/host.rs), run start functions and call
-exports with typed arguments. It supports numeric operations, control flow,
-function and external reference tables, and one linear memory. Integration
-with the JavaScript `WebAssembly` API is still ahead.
+Rust library. Modules can import [host functions](src/wasm_exec/host.rs),
+numeric globals and linear memory. The interpreter can run start functions
+and call exports with typed arguments. It supports numeric operations,
+control flow, function and external reference tables, and one linear
+memory. Integration with the JavaScript `WebAssembly` API is still ahead.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
@@ -148,10 +152,11 @@ support through the system ICU library.
 Compile against the pinned JavaScriptCore headers and link with
 `-Ltarget/release -ljsc_rs`. The Linux x86-64 subset includes string
 handles, contexts, syntax checking, script evaluation, primitive conversions,
-object, array and Date creation, property reads and writes, enumeration,
-prototype links and JSON parsing and serialization.
+object, array, Date and RegExp creation, property reads and writes,
+enumeration, prototype links and JSON parsing and serialization.
 
-The C API takes snapshots of plain objects, arrays and dates returned by scripts.
+The C API takes snapshots of plain objects, arrays, dates and regular
+expressions returned by scripts.
 Contexts in the same group can share handles to those snapshots and see
 each other's changes. Each evaluation still has an independent global
 environment. Keep a context alive while using it and use each handle only
