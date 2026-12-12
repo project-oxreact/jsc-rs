@@ -81,3 +81,35 @@ fn numeric_holdout() {
         assert_eq!(result, expected, "input {input}");
     }
 }
+
+#[test]
+#[ignore = "requires the NATIVE_JSC shell"]
+fn regexp_flags() {
+    use jsc_rs::regexp::{parse_flags, parse_flags_latin1};
+    let records = oracle(
+        r#"
+        for (let mask = 0; mask < 256; ++mask) {
+            const flags = [..."yvusmigd"].filter((_, i) => mask & (1 << i)).join("");
+            for (const suffix of ["", "g", "v", "u", "x"]) {
+                const input = flags + suffix;
+                try { print(input + ":" + new RegExp("", input).flags); }
+                catch (error) { print(input + ":" + error.name); }
+            }
+        }
+    "#,
+    );
+    assert_eq!(records.lines().count(), 1280);
+    for line in records.lines() {
+        let (input, expected) = line.split_once(':').unwrap();
+        let parsed = parse_flags_latin1(input.as_bytes());
+        assert_eq!(
+            parsed,
+            parse_flags(&input.encode_utf16().collect::<Vec<_>>())
+        );
+        assert_eq!(
+            parsed.map_or_else(|| "SyntaxError".to_string(), |f| f.to_string()),
+            expected,
+            "{input}"
+        );
+    }
+}
