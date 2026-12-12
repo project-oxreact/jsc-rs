@@ -135,13 +135,11 @@ fn register_limit_counts_only_live_activations() {
 #[test]
 fn reject_unsupported_calls_and_redeclarations() {
     for text in [
-        "function f(){function g(){} return g.call(null)}",
         "function f(){function g(){} return g()} g()",
         "function f(){} f=0; f()",
         "function f(){} function f(){}",
         "function f(){} var f=3",
         "function f(Math){return Math.sqrt(1)}",
-        "function f(){return 1} f.call(null)",
     ] {
         assert!(
             matches!(

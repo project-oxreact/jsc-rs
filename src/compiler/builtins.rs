@@ -76,6 +76,7 @@ pub(super) enum Host {
     IsArray,
     ArrayIteration(Iteration),
     CheckArrayMethod(Iteration),
+    CheckFunctionMethod(&'static str),
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
@@ -556,6 +557,24 @@ impl Builtin {
         zone: &mut date::Zone,
     ) -> Result<RuntimeValue, Error> {
         let first = argument(args, 0);
+        if let Host::CheckFunctionMethod(name) = self.host {
+            let site = Site {
+                offset: self.offset,
+                text: source.get(self.call.0..self.call.1).unwrap_or_default(),
+            };
+            if let RuntimeValue::Object(obj) = first {
+                if obj.has(name.into())? {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                if obj.is_callback() {
+                    return Ok(Word::UNDEFINED.into());
+                }
+            }
+            return Err(number_receiver_error(first, &runtime, site));
+        }
         if let Host::CheckArrayMethod(method) = self.host {
             if let RuntimeValue::Object(o) = first
                 && o.is_array()?
@@ -789,7 +808,9 @@ impl Builtin {
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
-            Host::ArrayIteration(_) | Host::CheckArrayMethod(_) => unreachable!(),
+            Host::ArrayIteration(_) | Host::CheckArrayMethod(_) | Host::CheckFunctionMethod(_) => {
+                unreachable!()
+            }
             Host::FlatMapAppend => {
                 first.array_flat_map_append(argument(args, 1))?;
                 Word::UNDEFINED

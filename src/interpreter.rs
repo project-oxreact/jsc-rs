@@ -485,6 +485,26 @@ where
                         }
                     }
                 }
+                "call_varargs" => {
+                    if inst.operands().nth(5).is_none_or(|start| start.raw != 0) {
+                        return Err(unsupported);
+                    }
+                    let offset = inst.offset();
+                    let args =
+                        realm
+                            .apply_arguments(read(3)?, offset, budget)
+                            .map_err(|error| {
+                                bigint_thrown(realm, offset, error).unwrap_or_else(|e| e)
+                            })?;
+                    return Ok(Exit::Call {
+                        offset,
+                        resume: pc,
+                        dst: reg(0)?,
+                        callee: reg(1)?,
+                        receiver: read(2)?,
+                        args,
+                    });
+                }
                 "call" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;

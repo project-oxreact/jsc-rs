@@ -88,3 +88,53 @@ impl<'a> ClosureTrace<'a> {
         Ok(())
     }
 }
+
+impl Realm {
+    /// Function.prototype.apply treats null and undefined as an empty list.
+    /// All other lists read length once and indexed properties in order,
+    /// including inherited values at holes. Iterators do not participate.
+    pub(in crate::interpreter) fn apply_arguments(
+        self: &Rc<Self>,
+        list: R,
+        offset: usize,
+        budget: &mut usize,
+    ) -> Result<Vec<R>, Error> {
+        let object = match list {
+            R::Scalar(word) if word.is_undefined_or_null() => return Ok(Vec::new()),
+            R::Object(object) => object,
+            _ => return Err(Error::Thrown {
+                offset,
+                value: self.exception(
+                    "TypeError",
+                    R::text(
+                        "second argument to Function.prototype.apply must be an Array-like object",
+                    ),
+                )?,
+            }),
+        };
+        let length = object.get(&"length".encode_utf16().collect::<Vec<_>>())?;
+        if matches!(length, R::Object(_)) {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "op_call_varargs",
+            });
+        }
+        let count = length.try_to_number()?.trunc() as usize;
+        // Pinned JavaScriptCore interpreter/Interpreter.h maxArguments.
+        if count > 1 << 20 {
+            return Err(Error::Thrown {
+                offset,
+                value: self
+                    .exception("RangeError", R::text("Maximum call stack size exceeded."))?,
+            });
+        }
+        *budget = budget
+            .checked_sub(count)
+            .ok_or(Error::BudgetExceeded(offset))?;
+        let mut values = Vec::with_capacity(count);
+        for i in 0..count {
+            values.push(object.get(&i.to_string().encode_utf16().collect::<Vec<_>>())?);
+        }
+        Ok(values)
+    }
+}

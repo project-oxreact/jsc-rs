@@ -177,6 +177,9 @@ impl Compiler<'_> {
                 _ => return Err(unsupported()),
             },
             ExprKind::Member { object, property } => {
+                if let Some(apply) = Self::forwarding_method(p, property) {
+                    return self.forward_call(p, *object, arguments, call, next, apply);
+                }
                 let host = self.method(p, *object, property).ok_or_else(unsupported)?;
                 if host.takes_receiver() {
                     // The host ABI omits `this`. Pass the evaluated receiver
@@ -220,6 +223,82 @@ impl Compiler<'_> {
             return self.array_iteration(method, &inputs, call);
         }
         self.emit_call(callee, &inputs, call, construct)
+    }
+
+    fn forwarding_method(p: &Program, property: &parser::Property) -> Option<bool> {
+        let key;
+        let name = match property {
+            parser::Property::Named(name) => name.as_str(),
+            parser::Property::Computed(id) => {
+                let ExprKind::String(units) = &p.expr(*id).kind else {
+                    return None;
+                };
+                key = String::from_utf16(units).ok()?;
+                &key
+            }
+            _ => return None,
+        };
+        match name {
+            "call" => Some(false),
+            "apply" => Some(true),
+            _ => None,
+        }
+    }
+
+    // Snapshot the target before evaluating even the receiver argument.
+    // Borrowing a method through a builtin prototype needs a separate path.
+    fn forward_call(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        arguments: &[ExprId],
+        call: (usize, usize),
+        depth: u16,
+        apply: bool,
+    ) -> Result<i32> {
+        let target = self.expr(p, object, depth)?;
+        self.emit_call(
+            Callee::Host(Host::CheckFunctionMethod(if apply {
+                "apply"
+            } else {
+                "call"
+            })),
+            &[target],
+            call,
+            false,
+        )?;
+        let mut inputs = Vec::with_capacity(arguments.len());
+        for &id in arguments {
+            inputs.push(self.expr(p, id, depth)?);
+        }
+        let receiver = inputs.first().copied();
+        if !apply {
+            return self.emit_call_with_receiver(
+                Callee::Register(target),
+                inputs.get(1..).unwrap_or_default(),
+                call,
+                false,
+                receiver,
+            );
+        }
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let dst = self.local()?;
+        let free = self.local()?;
+        let site = self.out.emit(
+            opcode("op_call_varargs"),
+            &[
+                Register(dst),
+                Register(target),
+                Register(receiver.unwrap_or(undefined)),
+                Register(inputs.get(1).copied().unwrap_or(undefined)),
+                Register(free),
+                Int(0),
+                Unsigned(0),
+            ],
+        )?;
+        self.calls
+            .insert(site.offset(), (target, Callee::Register(target)));
+        Ok(dst)
     }
 
     pub(super) fn function_value(&mut self, index: usize, declaration: bool) -> Result<i32> {
