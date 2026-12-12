@@ -9,6 +9,7 @@ mod array;
 mod callback;
 mod define_property;
 mod iteration;
+mod object_prototype;
 mod prototypes;
 mod reflect;
 mod regex;
@@ -32,6 +33,7 @@ mod builtins;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use json::JsonMethod;
+pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
 
 #[derive(Default)]

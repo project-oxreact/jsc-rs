@@ -23,7 +23,8 @@ use super::{
 };
 use crate::{
     interpreter::{
-        Error, JsonMethod, ObjectMethod, PrototypeKind, ReflectMethod, Runtime, Site, reflect_call,
+        Error, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrototypeKind, ReflectMethod,
+        Runtime, Site, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -58,6 +59,7 @@ pub(super) enum Host {
     NumberIsSafeInteger,
     Math(MathMethod),
     Object(ObjectMethod),
+    ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
     Array,
     ArrayOf,
@@ -82,6 +84,7 @@ impl Host {
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
             | Self::RegExpMethod(_) => true,
+            Self::ObjectPrototype(_) => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -270,6 +273,9 @@ impl Compiler<'_> {
         }
         if key == "exec" {
             return Some(Host::RegExpMethod(RegExpMethod::Exec));
+        }
+        if let Some(method) = ObjectPrototypeMethod::from_name(key) {
+            return Some(Host::ObjectPrototype(method));
         }
         Some(Host::StringMethod(match key {
             "toString" => StringMethod::ToString,
@@ -598,6 +604,9 @@ impl Builtin {
             }
             Host::ArrayFrom => return runtime.array_from(args, site),
             Host::Prototype(kind) => return runtime.prototype_object(kind),
+            Host::ObjectPrototype(method) => {
+                return runtime.object_prototype_method(method, args, site);
+            }
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
             Host::Object(method) => {
                 return object_builtins::call(method, args, runtime, site.offset, site.text);

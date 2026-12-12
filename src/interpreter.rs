@@ -31,7 +31,8 @@ mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
-    ERROR_NAMES, JsonMethod, ObjectMethod, ReflectMethod, Runtime, Site, reflect_call,
+    ERROR_NAMES, JsonMethod, ObjectMethod, ObjectPrototypeMethod, ReflectMethod, Runtime, Site,
+    reflect_call,
 };
 use std::rc::Rc;
 mod stack;
