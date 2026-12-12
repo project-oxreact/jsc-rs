@@ -5,8 +5,11 @@
 //!
 //! Each expression evaluates into a constant or a fresh local. In particular,
 //! a load of a mutable binding must survive side effects in the right operand.
-//! Each top-level function declaration compiles to a separate code block.
-//! Names resolve statically at direct calls, including mutual recursion.
+//! Direct calls target separate code blocks for top-level declarations,
+//! immediately invoked functions and function literals bound by const.
+//! These targets can call themselves and already initialized functions.
+//! Forward references to lexical functions fail compilation, including
+//! references from hoisted declarations that might run before initialization.
 //! Function objects, nested declarations, captured script variables, mutable
 //! function bindings, this and arguments are outside the current execution model.
 //! Blocks target the Rust interpreter, without native VM metadata.
@@ -17,6 +20,7 @@
 //! results use a persistent rope bounded by JavaScriptCore's JSString::MaxLength.
 
 mod builtins;
+mod direct;
 mod properties;
 use builtins::{Builtin, Host};
 
@@ -139,6 +143,7 @@ enum Binding {
     Pending,
     Function(usize),
     Captured,
+    Arguments,
 }
 
 type Scope = HashMap<String, Binding>;
@@ -146,12 +151,15 @@ type Scope = HashMap<String, Binding>;
 struct Compiler<'a> {
     shell: bool,
     strict: bool,
-    globals: Option<&'a Scope>,
+    // The first scope owned by this activation. Earlier scopes belong to
+    // outer blocks or to a private function-expression name.
+    base: usize,
+    functions: &'a mut Vec<Option<Block<Builtin>>>,
     out: Emitter,
     constants: Vec<RuntimeValue>,
     locals: i32,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
-    scopes: Vec<Scope>,
+    scopes: &'a mut Vec<Scope>,
     loops: Vec<(Label, Label)>,
     handlers: Vec<interpreter::Handler>,
     completion: i32,
@@ -172,55 +180,43 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
-    let mut script = Compiler::new(None, shell);
+    let mut scopes = Vec::new();
+    let mut functions = Vec::new();
+    let mut script = Compiler::new(&mut scopes, &mut functions, shell);
     script.strict = tree.strict;
-    let mut declarations = Vec::new();
-    // Resolve all declarations before emitting any calls. A function handle
-    // is meaningful only in the per-block call table, never as a scalar.
-    for &stmt in &tree.body {
-        if let StmtKind::Function(id) = tree.stmt(stmt).kind {
-            let function = tree.function(id);
-            let name = function.name.as_ref().expect("declaration has a name");
-            if matches!(
-                name.as_str(),
-                "undefined" | "NaN" | "Infinity" | "arguments"
-            ) || script.scopes[0]
-                .insert(name.clone(), Binding::Function(declarations.len()))
-                .is_some()
-            {
-                return Err(Error::Binding {
-                    offset: function.span.start.offset,
-                    name: name.clone(),
-                });
-            }
-            declarations.push(function);
-        }
-    }
-    script.body(&tree, &tree.body, &[])?;
-    let mut functions = Vec::with_capacity(declarations.len());
-    for function in declarations {
-        let mut compiler = Compiler::new(Some(&script.scopes[0]), shell);
-        compiler.strict = function.strict;
-        compiler.body(&tree, &function.body, &function.params)?;
-        functions.push(compiler.finish(function.params.len())?);
-    }
+    script.body(&tree, &tree.body, &[], 0)?;
+    let main = script.finish(0)?;
     Ok(Script {
-        main: script.finish(0)?,
-        functions,
+        main,
+        functions: functions
+            .into_iter()
+            .map(|b| b.expect("compiled function"))
+            .collect(),
     })
 }
 
 impl<'a> Compiler<'a> {
-    fn new(globals: Option<&'a Scope>, shell: bool) -> Self {
+    fn is_script(&self) -> bool {
+        self.base == 0
+    }
+
+    fn new(
+        scopes: &'a mut Vec<Scope>,
+        functions: &'a mut Vec<Option<Block<Builtin>>>,
+        shell: bool,
+    ) -> Self {
+        let base = scopes.len();
+        scopes.push(Scope::new());
         Self {
-            globals,
             shell,
             strict: false,
+            base,
+            scopes,
+            functions,
             out: Emitter::new(),
             constants: vec![],
             locals: 1,
             calls: HashMap::new(),
-            scopes: vec![Scope::new()],
             loops: vec![],
             handlers: vec![],
             completion: -1,
@@ -228,6 +224,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn finish(self, parameters: usize) -> Result<Block<Builtin>> {
+        self.scopes.truncate(self.base);
         Ok(Block {
             code: self.out.finish()?,
             constants: self.constants,
@@ -238,7 +235,7 @@ impl<'a> Compiler<'a> {
         })
     }
 
-    fn body(&mut self, p: &Program, body: &[StmtId], params: &[String]) -> Result<()> {
+    fn body(&mut self, p: &Program, body: &[StmtId], params: &[String], depth: u16) -> Result<()> {
         self.emit("op_enter", &[])?;
         for (index, name) in params.iter().enumerate() {
             let argument = i32::try_from(FIRST_ARGUMENT + index).map_err(|_| Error::Limit)?;
@@ -248,13 +245,16 @@ impl<'a> Compiler<'a> {
             // Formal bindings are writable. For duplicate sloppy formals,
             // the last slot wins even when the caller supplied fewer values.
             let reg = self.snapshot(argument)?;
-            self.scopes[0].insert(name.clone(), Binding::Local { reg, mutable: true });
+            self.scopes[self.base].insert(name.clone(), Binding::Local { reg, mutable: true });
         }
         self.hoist_vars(p, body)?;
         self.reserve_lexicals(p, body);
+        if self.is_script() {
+            self.compile_declarations(p, body)?;
+        }
         // A function has no statement completion value. Its string directives
         // have already been handled by the parser and need no runtime value.
-        let mut prologue = self.globals.is_some();
+        let mut prologue = !self.is_script();
         for &stmt in body {
             if prologue
                 && let StmtKind::Expression(id) = p.stmt(stmt).kind
@@ -263,9 +263,9 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             prologue = false;
-            self.statement(p, stmt, 0)?;
+            self.statement(p, stmt, depth)?;
         }
-        let result = if self.globals.is_some() {
+        let result = if !self.is_script() {
             self.constant(Word::UNDEFINED)?
         } else {
             self.completion
@@ -320,12 +320,15 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             for b in &decl.bindings {
-                if matches!(self.scopes[0].get(&b.name), Some(Binding::Local { .. })) {
+                if matches!(
+                    self.scopes[self.base].get(&b.name),
+                    Some(Binding::Local { .. })
+                ) {
                     continue;
                 }
-                if self.scopes[0].contains_key(&b.name)
-                    || (self.globals.is_some() && b.name == "arguments")
-                    || (self.globals.is_none()
+                if self.scopes[self.base].contains_key(&b.name)
+                    || (!self.is_script() && b.name == "arguments")
+                    || (self.is_script()
                         && (self.builtin(&b.name).is_some()
                             || matches!(
                                 b.name.as_str(),
@@ -338,7 +341,8 @@ impl<'a> Compiler<'a> {
                     });
                 }
                 let reg = self.local()?;
-                self.scopes[0].insert(b.name.clone(), Binding::Local { reg, mutable: true });
+                self.scopes[self.base]
+                    .insert(b.name.clone(), Binding::Local { reg, mutable: true });
             }
         }
         Ok(())
@@ -394,13 +398,26 @@ impl<'a> Compiler<'a> {
     }
 
     fn binding(&self, name: &str) -> Option<Binding> {
-        if let Some(binding) = self.scopes.iter().rev().find_map(|s| s.get(name)) {
+        let (outer, local) = self.scopes.split_at(self.base);
+        if let Some(binding) = local.iter().rev().find_map(|s| s.get(name)) {
             return Some(*binding);
         }
-        self.globals?.get(name).map(|binding| match binding {
-            Binding::Function(index) => Binding::Function(*index),
-            _ => Binding::Captured,
-        })
+        // An ordinary function has its own arguments object. An arrow
+        // would need its enclosing arguments binding. Neither may resolve
+        // to a same-named static function outside the local scopes.
+        if !self.is_script() && name == "arguments" {
+            return Some(Binding::Arguments);
+        }
+        // Only a static code-block index can cross a frame boundary.
+        // Retain pending names so a shadow cannot expose an outer builtin.
+        outer
+            .iter()
+            .rev()
+            .find_map(|s| s.get(name))
+            .map(|binding| match binding {
+                Binding::Local { .. } => Binding::Captured,
+                _ => *binding,
+            })
     }
 
     fn target(&self, p: &Program, id: ExprId) -> Result<i32> {
@@ -414,6 +431,14 @@ impl<'a> Compiler<'a> {
         };
         match self.binding(name) {
             Some(Binding::Local { reg, mutable: true }) => Ok(reg),
+            Some(Binding::Captured) => Err(Error::Unsupported {
+                offset,
+                feature: "captured variable",
+            }),
+            Some(Binding::Arguments) => Err(Error::Unsupported {
+                offset,
+                feature: "arguments object",
+            }),
             _ => Err(Error::Binding {
                 offset,
                 name: name.clone(),
@@ -471,6 +496,48 @@ impl<'a> Compiler<'a> {
         Ok(dst)
     }
 
+    fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
+        match self.binding(name) {
+            Some(Binding::Local { reg, .. }) => return self.snapshot(reg),
+            Some(Binding::Captured) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "captured variable",
+                });
+            }
+            Some(Binding::Function(_)) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "function value",
+                });
+            }
+            Some(Binding::Pending) => {
+                return Err(Error::Binding {
+                    offset,
+                    name: name.to_owned(),
+                });
+            }
+            Some(Binding::Arguments) => {
+                return Err(Error::Unsupported {
+                    offset,
+                    feature: "arguments object",
+                });
+            }
+            None => {}
+        }
+        match name {
+            "undefined" => self.constant(Word::UNDEFINED),
+            // Value exposed by the pinned release shell with its default options.
+            "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
+            "NaN" => self.constant(Word::nan()),
+            "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
+            _ => Err(Error::Binding {
+                offset,
+                name: name.to_owned(),
+            }),
+        }
+    }
+
     fn expr(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
         if depth > 96 {
             return Err(Error::Limit);
@@ -518,41 +585,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Number(n) => self.constant(Word::from_number_purified(*n)),
             ExprKind::Bool(b) => self.constant(Word::from_bool(*b)),
             ExprKind::Null => self.constant(Word::NULL),
-            ExprKind::Identifier(name) => {
-                match self.binding(name) {
-                    Some(Binding::Local { reg, .. }) => return self.snapshot(reg),
-                    Some(Binding::Captured) => {
-                        return Err(Error::Unsupported {
-                            offset,
-                            feature: "captured variable",
-                        });
-                    }
-                    Some(Binding::Function(_)) => {
-                        return Err(Error::Unsupported {
-                            offset,
-                            feature: "function value",
-                        });
-                    }
-                    Some(Binding::Pending) => {
-                        return Err(Error::Binding {
-                            offset,
-                            name: name.clone(),
-                        });
-                    }
-                    None => {}
-                }
-                match name.as_str() {
-                    "undefined" => self.constant(Word::UNDEFINED),
-                    // Value exposed by the pinned release shell with its default options.
-                    "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
-                    "NaN" => self.constant(Word::nan()),
-                    "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-                    _ => Err(Error::Binding {
-                        offset,
-                        name: name.clone(),
-                    }),
-                }
-            }
+            ExprKind::Identifier(name) => self.identifier(name, offset),
             ExprKind::Unary { op, argument } => {
                 // A bare unresolvable name is special to typeof. Never bypass
                 // lexical initialization checks or evaluate an operand twice.
@@ -572,12 +605,6 @@ impl<'a> Compiler<'a> {
                                 Some("function")
                             }
                             "NaN" | "Infinity" => Some("number"),
-                            "arguments" if self.globals.is_some() => {
-                                return Err(Error::Unsupported {
-                                    offset,
-                                    feature: "arguments object",
-                                });
-                            }
                             _ => Some("undefined"),
                         },
                     };
@@ -716,90 +743,7 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(result)
             }
-            ExprKind::Call { callee, arguments } => {
-                let unsupported = || Error::Unsupported {
-                    offset,
-                    feature: "call target",
-                };
-                let mut inputs = Vec::new();
-                let mut skip_arguments = None;
-                let callee = match &p.expr(*callee).kind {
-                    ExprKind::Identifier(name) => match self.binding(name) {
-                        Some(Binding::Function(index)) => Callee::Function(index),
-                        // Shell execution already uses separate interpreted frames.
-                        // These hints cannot enable a tier or skip argument effects.
-                        None if self.shell
-                            && matches!(
-                                name.as_str(),
-                                "noInline" | "neverInlineFunction" | "noDFG" | "noFTL"
-                            )
-                            && matches!(arguments.as_slice(), [arg] if matches!(
-                                &p.expr(*arg).kind, ExprKind::Identifier(id)
-                                    if matches!(self.binding(id), Some(Binding::Function(_)))
-                            )) =>
-                        {
-                            return self.constant(Word::UNDEFINED);
-                        }
-                        None => Callee::Host(self.builtin(name).ok_or_else(unsupported)?),
-                        _ => return Err(unsupported()),
-                    },
-                    ExprKind::Member { object, property } => {
-                        let host = self.method(p, *object, property).ok_or_else(unsupported)?;
-                        if matches!(host, Host::StringMethod(_) | Host::ArrayMethod(_)) {
-                            // The host ABI omits `this`. Pass the evaluated receiver
-                            // as a hidden first argument, before any argument effects.
-                            let receiver = self.expr(p, *object, next)?;
-                            inputs.push(receiver);
-                            if !arguments.is_empty() {
-                                // Nullish member access fails before evaluating arguments.
-                                let failure = self.out.new_label();
-                                self.out.branch(
-                                    opcode("op_jundefined_or_null"),
-                                    &[Register(receiver)],
-                                    failure,
-                                )?;
-                                skip_arguments = Some(failure);
-                            }
-                        }
-                        Callee::Host(host)
-                    }
-                    _ => return Err(unsupported()),
-                };
-                for &arg in arguments {
-                    inputs.push(self.expr(p, arg, next)?)
-                }
-                if let Some(label) = skip_arguments {
-                    self.out.bind(label)?;
-                }
-                let dst = self.local()?;
-                // Reserve a symbolic callee in the side table. No VM pointer is embedded.
-                let target = self.local()?;
-                for src in inputs.iter().rev() {
-                    let arg = self.local()?;
-                    self.mov(arg, *src)?;
-                }
-                let this = self.local()?;
-                let argc = inputs.len() as u32 + 1;
-                let site = self.out.emit(
-                    opcode("op_call"),
-                    &[
-                        Register(dst),
-                        Register(target),
-                        Unsigned(argc),
-                        Unsigned(this.unsigned_abs() + FIRST_ARGUMENT as u32 - 1),
-                        Unsigned(0),
-                    ],
-                )?;
-                let callee = match callee {
-                    Callee::Host(host) => Callee::Host(Builtin {
-                        host,
-                        offset: site.offset(),
-                    }),
-                    Callee::Function(index) => Callee::Function(index),
-                };
-                self.calls.insert(site.offset(), (target, callee));
-                Ok(dst)
-            }
+            ExprKind::Call { callee, arguments } => self.call(p, *callee, arguments, offset, next),
             ExprKind::Update {
                 op,
                 argument,
@@ -830,9 +774,13 @@ impl<'a> Compiler<'a> {
                 }
                 if *prefix { self.snapshot(dst) } else { Ok(old) }
             }
-            ExprKind::Function(_) => Err(Error::Unsupported {
+            ExprKind::This => Err(Error::Unsupported {
                 offset,
-                feature: "function expression",
+                feature: "this",
+            }),
+            ExprKind::Function(_) | ExprKind::Arrow { .. } => Err(Error::Unsupported {
+                offset,
+                feature: "function value",
             }),
             _ => Err(Error::Unsupported {
                 offset,
@@ -917,7 +865,7 @@ impl<'a> Compiler<'a> {
                 }
                 continue;
             }
-            if self.globals.is_none()
+            if self.is_script()
                 && self.scopes.len() == 1
                 && matches!(b.name.as_str(), "undefined" | "NaN" | "Infinity")
             {
@@ -925,6 +873,14 @@ impl<'a> Compiler<'a> {
                     offset,
                     name: b.name.clone(),
                 });
+            }
+            if decl.kind == DeclKind::Const
+                && let Some(init) = b.init
+                && let ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } =
+                    p.expr(init).kind
+            {
+                self.direct_function(p, id, Some(&b.name), depth)?;
+                continue;
             }
             let val = match b.init {
                 Some(e) => self.expr(p, e, depth)?,
@@ -992,7 +948,7 @@ impl<'a> Compiler<'a> {
                 finalizer: None,
             } => {
                 let reset = |compiler: &mut Self| -> Result<()> {
-                    if compiler.globals.is_none() {
+                    if compiler.is_script() {
                         let undefined = compiler.constant(Word::UNDEFINED)?;
                         compiler.mov(compiler.completion, undefined)?;
                     }
@@ -1034,7 +990,7 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Expression(e) => {
                 let value = self.expr(p, *e, next)?;
-                if self.globals.is_none() {
+                if self.is_script() {
                     self.mov(self.completion, value)?;
                 }
             }
@@ -1055,7 +1011,7 @@ impl<'a> Compiler<'a> {
                 let no = self.out.new_label();
                 let end = self.out.new_label();
                 let check = self.expr(p, *test, next)?;
-                if self.globals.is_none() {
+                if self.is_script() {
                     let undefined = self.constant(Word::UNDEFINED)?;
                     self.mov(self.completion, undefined)?;
                 }
@@ -1108,7 +1064,7 @@ impl<'a> Compiler<'a> {
                     }
                     _ => unreachable!(),
                 };
-                if self.globals.is_none() {
+                if self.is_script() {
                     let undefined = self.constant(Word::UNDEFINED)?;
                     self.mov(self.completion, undefined)?;
                 }
@@ -1145,7 +1101,7 @@ impl<'a> Compiler<'a> {
                 };
                 self.emit("op_ret", &[Register(reg)])?;
             }
-            StmtKind::Function(_) if self.globals.is_none() => {}
+            StmtKind::Function(_) if self.is_script() => {}
             StmtKind::Function(_) => {
                 return Err(Error::Unsupported {
                     offset,

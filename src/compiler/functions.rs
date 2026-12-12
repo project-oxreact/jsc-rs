@@ -201,11 +201,7 @@ fn native_function_calls() {
         print(false && mark(777), true || mark(888), 0 ?? mark(999));
         for(let j=0;j<12;j++)print(fib(j),even(j),sum(j));
     "#;
-    let output =
-        std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
-            .args(["-e", source])
-            .output()
-            .expect("launch native JSC");
+    let output = native(source);
     assert!(
         output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
         "{output:?}"
@@ -235,5 +231,253 @@ fn native_function_calls() {
     eprintln!(
         "{} ordered output lines matched native JSC",
         actual.lines().count()
+    );
+}
+
+fn native(source: &str) -> std::process::Output {
+    std::process::Command::new("timeout")
+        .arg("15s")
+        .arg(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+        .args(["-e", source])
+        .output()
+        .expect("launch native JSC")
+}
+
+#[test]
+fn direct_literals_and_const_calls_use_independent_frames() {
+    for (source, expected) in [
+        ("(function(x){return x+1})(41)", 42),
+        ("(function(x,x){return x}(4,5))", 5),
+        ("(x=>x+1)(41)", 42),
+        ("((x,y)=>{'use strict';return x*y})(6,7)", 42),
+        ("(x=>({a:x}))(42).a", 42),
+        ("const f=x=>x*2,g=function(x){return f(x)+2}; g(20)", 42),
+        (
+            "function outer(x){const inc=n=>n+1;return inc(x)} outer(41)",
+            42,
+        ),
+        (
+            "(function(){const fib=n=>n<2?n:fib(n-2)+fib(n-1);return fib(10)})()",
+            55,
+        ),
+        (
+            "(function fact(n){'use strict';return n?n*fact(n-1):1})(5)",
+            120,
+        ),
+        ("const f=function(n){return n?1+f(n-1):0}; f(9)", 9),
+        ("const f=function g(n){return n?f(n-1)+g(n-1):1}; f(5)", 32),
+        ("const f=()=>1; {const f=()=>2; f()} f()", 1),
+        (
+            "let x=0; for(let i=0;i<5;i++){const f=x=>x+1; x+=f(i)} x",
+            15,
+        ),
+        ("try{(()=>{throw 42})()}catch(x){x}", 42),
+        (
+            "function outer(n){return (x=>x*2)(n)} (()=>outer(21))()",
+            42,
+        ),
+    ] {
+        assert_eq!(eval(source), Word::from_i32(expected), "{source}");
+    }
+    assert_eq!(eval("(() => {42})()"), Word::UNDEFINED);
+    assert_eq!(eval("19; const f=()=>1"), Word::from_i32(19));
+    assert_eq!(eval("(function(a,a){return a})(1)"), Word::UNDEFINED);
+    assert_eq!(eval("((x,y)=>y)(1)"), Word::UNDEFINED);
+    let code = script("const recurse=n=>recurse(n+1); recurse(0)");
+    assert!(matches!(code.execute(20), Err(BudgetExceeded(_))));
+    assert_eq!(code.execute(100_000), Err(StackOverflow));
+}
+
+#[test]
+fn named_expression_scope_is_private_and_shadowed_by_locals() {
+    for source in [
+        "(function name(){return typeof name})() === 'function' && typeof name === 'undefined'",
+        "const f=function priv(){return typeof priv}; f()==='function' && typeof priv==='undefined'",
+        "(function f(f){return f})(3)===3",
+        "(function f(){var f;return typeof f})()==='undefined'",
+        "(function f(){let f=3;return f})()===3",
+        "let f=3; (function f(x){return typeof f+x})(f)==='function3'",
+        "const inc=x=>x+1; (function inc(x){return x?inc(x-1):9})(2)===9 && inc(2)===3",
+        "const f=()=>5; typeof f==='function' && (f=>f)(6)===6",
+        "'use strict'; (function fact(n){return n?n*fact(n-1):1})(4)===24",
+    ] {
+        assert_eq!(eval(source), Word::TRUE, "{source}");
+    }
+}
+
+const STRICT_ERRORS: &[&str] = &[
+    "(function(x,x){'use strict';return x})(1,2)",
+    "'use strict'; (function(x,x){return x})(1,2)",
+    "(function eval(){'use strict'})()",
+    "const fn = arguments=>{'use strict'; return arguments}",
+    "((a,a)=>a)(1,2)",
+    "(()=>{'use strict';return (function(x,x){return x})(1,2)})()",
+];
+
+const TDZ_ERRORS: &[&str] = &[
+    "f(); const f=()=>1",
+    "typeof f; const f=function(){}",
+    "const n=f(),f=()=>1",
+    "const f=(function(){return f()})()",
+    "const f=()=>1; {f();const f=()=>2}",
+    "function f(){} {typeof f; const f=()=>2}",
+    "function run(){return f()} run(); const f=()=>1",
+    "const run=()=>f();run();const f=()=>1",
+    "(()=>{return typeof f; const f=()=>1})()",
+    "(function f(){return f();const f=()=>2})()",
+    "(()=>{Number('1');const Number=()=>1})()",
+];
+
+#[test]
+fn reject_strict_early_errors_and_pending_function_bindings() {
+    for source in STRICT_ERRORS {
+        assert!(
+            matches!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()),
+                Err(Error::Parse(_))
+            ),
+            "{source}"
+        );
+    }
+    for source in TDZ_ERRORS {
+        assert!(
+            matches!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()),
+                Err(Error::Binding { .. })
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn reject_unsupported_lexical_contexts_explicitly() {
+    for (source, expected) in [
+        ("let x=1; (()=>x)()", "captured variable"),
+        ("const x=1; (function(){return x})()", "captured variable"),
+        (
+            "function f(x){return (function(){x++;return x})()} f(1)",
+            "captured variable",
+        ),
+        (
+            "(function(x){return (()=>arguments[0])()})(4)",
+            "arguments object",
+        ),
+        ("(()=>typeof arguments)()", "arguments object"),
+        (
+            "(function arguments(){return typeof arguments})()",
+            "arguments object",
+        ),
+        ("(function(){'use strict';return this})()", "this"),
+        ("(()=>this)()", "this"),
+    ] {
+        assert!(
+            matches!(compile(&source.encode_utf16().collect::<Vec<_>>()),
+          Err(Error::Unsupported { feature, .. }) if feature == expected),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn bound_nesting_across_literal_bodies() {
+    let source = format!("{}42{}", "(()=>".repeat(12), ")()".repeat(12));
+    assert_eq!(eval(&source), Word::from_i32(42));
+    // Long left-associated chains have shallow parser nesting. They must
+    // still respect the compiler depth bound inside function bodies.
+    let source = format!("const f=()=>1{}; f()", "+1".repeat(200));
+    assert!(matches!(
+        compile(&source.encode_utf16().collect::<Vec<_>>()),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn reject_closures_and_dynamic_function_values() {
+    for source in [
+        "function f(x){const g=()=>x;return g()} f(1)",
+        "const outer=x=>{const f=()=>typeof x;return f()};outer(1)",
+        "const outer=x=>()=>x;outer(1)",
+        "try{throw 2}catch(x){(()=>x)()}",
+        "let Number=42; (()=>Number(1))()",
+        "let Math=0; (()=>Math.abs(-1))()",
+        "let f=x=>x; f(1)",
+        "var f=function(){}",
+        "const f=()=>1; f=2",
+        "(function f(){'use strict';f=42})()",
+        "const f=x=>x; const g=f; g(1)",
+        "const f=x=>x; print(f)",
+        "(true?(()=>1):(()=>2))()",
+        "const f=function inner(){};inner()",
+    ] {
+        assert!(
+            matches!(
+                compile(&source.encode_utf16().collect::<Vec<_>>()),
+                Err(Error::Unsupported { .. } | Error::Binding { .. })
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and timeout"]
+fn native_direct_calls_and_early_errors() {
+    let source = r#"
+        function mark(x){print('arg',x);return x}
+        function run(n) {
+            const f = k=>k<2?k:f(k-1)+f(k-2);
+            const twice = function(x){'use strict';return 2*f(x)};
+            return (x=>x+1)(twice(n))
+        }
+        let i=0;
+        print((function(a,b){print('in',a,b);return b})(mark(i++),mark(i++),mark(i++)),i);
+        print(((a,b)=>a+b)(mark(i++),mark(i++)),(x=>x)(),(()=>{42})());
+        const square = x=>x*x, cube = function pow(x){return x*square(x)};
+        print(typeof square,typeof cube,typeof pow,cube(3));
+        const sum = function inner(n){return n ? inner(n-1)+n : 0};
+        for(let n=0;n<10;n++)print(n,run(n),sum(n),cube(n));
+        print((function fact(n){'use strict';return n?n*fact(n-1):1})(8),typeof fact);
+        print((function priv(x){return typeof priv+x})(typeof priv));
+        print((function f(f){return f})(9),(function f(){var f;return f})());
+        print((function(a,a){return a})(1),(function(a,a){return a})(1,2));
+        print((s=>s.trim().slice(1))(' ok '), (x=>({n:x+1}))(41).n);
+        print((x=>1/x)(-0), (x=>typeof x)(),((x)=>{'use strict';return x})(true));
+        try{(function boom(){throw 7})()}catch(e){print('caught',e)}
+    "#;
+    let output = native(source);
+    assert!(
+        output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+        "{output:?}"
+    );
+    let mut actual = String::new();
+    script(source)
+        .execute_value_with_output(1_000_000, |args| {
+            for (i, value) in args.iter().enumerate() {
+                if i != 0 {
+                    actual.push(' ')
+                }
+                actual.push_str(&value.to_string());
+            }
+            actual.push('\n');
+        })
+        .unwrap();
+    assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    for (cases, kind) in [
+        (STRICT_ERRORS, "SyntaxError"),
+        (TDZ_ERRORS, "ReferenceError"),
+    ] {
+        for source in cases {
+            let output = native(source);
+            assert!(
+                !output.status.success() && String::from_utf8_lossy(&output.stdout).contains(kind),
+                "{source}: {output:?}"
+            );
+        }
+    }
+    eprintln!(
+        "{} output lines and {} exception cases matched native JSC",
+        actual.lines().count(),
+        STRICT_ERRORS.len() + TDZ_ERRORS.len()
     );
 }
