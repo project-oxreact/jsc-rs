@@ -364,6 +364,15 @@ impl ObjectSpace {
         )
     }
 
+    pub(crate) fn array_own_indices(&self, object: Value) -> Result<Option<Vec<u32>>, ObjError> {
+        Ok(self.vm.read(object, |object| {
+            object
+                .array
+                .as_ref()
+                .map(|array| array.iter().map(|(index, _)| index).collect())
+        })?)
+    }
+
     pub(crate) fn array_present_count(&self, object: Value) -> Result<Option<usize>, ObjError> {
         Ok(self.vm.read(object, |object| {
             object.array.as_ref().map(|array| array.iter().count())

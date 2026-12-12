@@ -94,6 +94,38 @@ fn native_concat_dense_and_sparse_edges() {
         s[999999] = 7;
         const t = s.concat([8]);
         print(t.length, t[999999], t[1000000], 0 in t, 500000 in t);
+        const proto = Object.create(Object.getPrototypeOf([0]));
+        proto[1] = 'p1';
+        proto[3] = 'p3';
+        const ia = [0,,2,,4];
+        Object.setPrototypeOf(ia, proto);
+        const ic = ia.concat([5]);
+        const is = ia.slice(1, 4);
+        print(ic.length, ic[0], ic[1], ic[2], ic[3], ic[4], ic[5]);
+        print(is.length, is[0], is[1], is[2], ia.includes('p1'),
+              ia.indexOf('p3'), ia.lastIndexOf('p1'), ia.includes(undefined));
+        print(ia.join('-'), ia.at(1));
+        const pp = Object.create(Object.getPrototypeOf([0]));
+        pp[2] = 'q';
+        const pa = [0, 1];
+        pa.length = 3;
+        Object.setPrototypeOf(pa, pp);
+        print(pa.pop(), pa.length);
+        function inherited() {
+            const proto = Object.create(Object.getPrototypeOf([0]));
+            proto[1] = 'p';
+            const a = [0,,2];
+            Object.setPrototypeOf(a, proto);
+            return a;
+        }
+        const sh = inherited();
+        const first = sh.shift();
+        const un = inherited();
+        const n = un.unshift('x');
+        const rv = inherited();
+        rv.reverse();
+        print(first, sh.length, sh[0], sh[1], n, un[0], un[1], un[2], un[3],
+              rv.length, rv[0], rv[1], rv[2]);
     "#;
 
     let run = |binary: &std::ffi::OsStr, native: bool| {
@@ -126,4 +158,85 @@ fn native_concat_dense_and_sparse_edges() {
         String::from_utf8(actual.stdout).unwrap(),
         String::from_utf8(expected.stdout).unwrap()
     );
+}
+
+#[test]
+fn inherited_indexed_properties_are_visible_to_array_methods() {
+    let code = script(
+        r"
+        const proto = Object.create(Object.getPrototypeOf([0]));
+        proto[1] = 'p1';
+        proto[3] = 'p3';
+        const a = [0,,2,,4];
+        Object.setPrototypeOf(a, proto);
+        const c = a.concat([5]);
+        const s = a.slice(1, 4);
+        c.length === 6 && c[0] === 0 && c[1] === 'p1' && c[2] === 2 &&
+            c[3] === 'p3' && c[4] === 4 && c[5] === 5 &&
+            s.length === 3 && s[0] === 'p1' && s[1] === 2 && s[2] === 'p3' &&
+            a.includes('p1') && a.indexOf('p3') === 3 &&
+            a.lastIndexOf('p1') === 1 && !a.includes(undefined) &&
+            a.join('-') === '0-p1-2-p3-4' && a.at(1) === 'p1'
+        ",
+    );
+    assert_eq!(code.execute(10_000), Ok(Word::TRUE));
+}
+
+#[test]
+fn inherited_elements_participate_in_shift_unshift_and_reverse() {
+    let code = script(
+        r"
+        function inherited() {
+            const proto = Object.create(Object.getPrototypeOf([0]));
+            proto[1] = 'p';
+            const a = [0,,2];
+            Object.setPrototypeOf(a, proto);
+            return a;
+        }
+        const shifted = inherited();
+        const first = shifted.shift();
+        const unshifted = inherited();
+        const length = unshifted.unshift('x');
+        const reversed = inherited();
+        reversed.reverse();
+        first === 0 && shifted.length === 2 && shifted[0] === 'p' && shifted[1] === 2 &&
+            length === 4 && unshifted[0] === 'x' && unshifted[1] === 0 &&
+            unshifted[2] === 'p' && unshifted[3] === 2 &&
+            reversed.length === 3 && reversed[0] === 2 && reversed[1] === 'p' &&
+            reversed[2] === 0 &&
+            (function () {
+                const proto = Object.create(Object.getPrototypeOf([0]));
+                proto[2] = 'q';
+                const a = [0, 1];
+                a.length = 3;
+                Object.setPrototypeOf(a, proto);
+                return a.pop() === 'q' && a.length === 2;
+            })()
+        ",
+    );
+    assert_eq!(code.execute(10_000), Ok(Word::TRUE));
+}
+
+#[test]
+fn sparse_prototype_chains_and_own_shadowing_work() {
+    let code = script(
+        r"
+        const root = Object.create(Object.getPrototypeOf([0]));
+        root[4] = 'r4';
+        const mid = Object.create(root);
+        mid[2] = 'm2';
+        const a = [0];
+        a.length = 5;
+        let b = a.concat([]);
+        Object.setPrototypeOf(a, mid);
+        b = a.concat([]);
+        const shadowed = [0,,9];
+        Object.setPrototypeOf(shadowed, mid);
+        const c = shadowed.concat([]);
+        b.length === 5 && b[0] === 0 && b[2] === 'm2' && b[4] === 'r4' &&
+            !(1 in b) && !(3 in b) &&
+            c.length === 3 && c[2] === 9
+        ",
+    );
+    assert_eq!(code.execute(10_000), Ok(Word::TRUE));
 }

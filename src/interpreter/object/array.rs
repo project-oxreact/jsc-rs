@@ -294,15 +294,59 @@ impl ObjectRef {
     }
 
     fn array_indices(&self) -> Result<Vec<u32>, Error> {
-        let keys = self
+        Ok(self
             .0
             .realm
             .space
-            .own_keys(self.0.id)
+            .array_own_indices(self.0.id)
+            .map_err(|_| Error::Property)?
+            .unwrap_or_default())
+    }
+
+    fn has_inherited_indexed_properties(&self) -> Result<bool, Error> {
+        let space = &self.0.realm.space;
+        let mut current = space
+            .get_prototype_of(self.0.id)
             .map_err(|_| Error::Property)?;
-        Ok(keys
+        while let Some(id) = current {
+            if let Some(indices) = space.array_own_indices(id).map_err(|_| Error::Property)? {
+                if !indices.is_empty() {
+                    return Ok(true);
+                }
+            } else {
+                let keys = space.own_keys(id).map_err(|_| Error::Property)?;
+                if keys.iter().any(|key| key.array_index().is_some()) {
+                    return Ok(true);
+                }
+            }
+            current = space.get_prototype_of(id).map_err(|_| Error::Property)?;
+        }
+        Ok(false)
+    }
+
+    fn array_indices_with_inherited(&self) -> Result<BTreeSet<u32>, Error> {
+        let mut indices = self.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+        let space = &self.0.realm.space;
+        let mut current = space
+            .get_prototype_of(self.0.id)
+            .map_err(|_| Error::Property)?;
+        while let Some(id) = current {
+            if let Some(inherited) = space.array_own_indices(id).map_err(|_| Error::Property)? {
+                indices.extend(inherited);
+            } else {
+                let keys = space.own_keys(id).map_err(|_| Error::Property)?;
+                indices.extend(keys.into_iter().filter_map(|key| key.array_index()));
+            }
+            current = space.get_prototype_of(id).map_err(|_| Error::Property)?;
+        }
+        Ok(indices)
+    }
+
+    fn array_indices_with_inherited_below(&self, length: u32) -> Result<BTreeSet<u32>, Error> {
+        Ok(self
+            .array_indices_with_inherited()?
             .into_iter()
-            .filter_map(|key| key.array_index())
+            .filter(|&index| index < length)
             .collect())
     }
 
@@ -382,7 +426,12 @@ impl R {
         }
 
         let first = array.array_get(0)?;
-        let present = array.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+        let own = array.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+        let present = if array.has_inherited_indexed_properties()? {
+            array.array_indices_with_inherited_below(length)?
+        } else {
+            own.clone()
+        };
         let mut sources = BTreeMap::new();
         for &index in &present {
             if index >= 1 {
@@ -390,7 +439,7 @@ impl R {
             }
         }
         let mut destinations = BTreeSet::new();
-        for &index in &present {
+        for &index in &own {
             if index + 1 < length {
                 destinations.insert(index);
             }
@@ -401,7 +450,7 @@ impl R {
         for destination in destinations {
             if let Some(value) = sources.get(&(destination + 1)) {
                 array.array_put(destination, value.clone())?;
-            } else if present.contains(&destination) {
+            } else if own.contains(&destination) {
                 array.array_delete(destination)?;
             }
         }
@@ -418,13 +467,18 @@ impl R {
         let count = u32::try_from(args.len()).map_err(|_| Error::Property)?;
         let new_length = length.checked_add(count).ok_or(Error::Property)?;
         if count != 0 {
-            let present = array.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+            let own = array.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+            let present = if array.has_inherited_indexed_properties()? {
+                array.array_indices_with_inherited_below(length)?
+            } else {
+                own.clone()
+            };
             let mut sources = BTreeMap::new();
             for &index in &present {
                 sources.insert(index, array.array_get(index)?);
             }
             let mut destinations = BTreeSet::new();
-            for &index in &present {
+            for &index in &own {
                 if index >= count {
                     destinations.insert(index);
                 }
@@ -436,7 +490,7 @@ impl R {
                 let source = destination - count;
                 if let Some(value) = sources.get(&source) {
                     array.array_put(destination, value.clone())?;
-                } else if present.contains(&destination) {
+                } else if own.contains(&destination) {
                     array.array_delete(destination)?;
                 }
             }
@@ -453,7 +507,11 @@ impl R {
         let length = array.array_length()?;
         if length > 1 {
             let middle = length / 2;
-            let present = array.array_indices()?.into_iter().collect::<BTreeSet<_>>();
+            let present = if array.has_inherited_indexed_properties()? {
+                array.array_indices_with_inherited_below(length)?
+            } else {
+                array.array_indices()?.into_iter().collect::<BTreeSet<_>>()
+            };
             let mut pairs = BTreeSet::new();
             for &index in &present {
                 let lower = if index < middle {
@@ -518,21 +576,26 @@ impl R {
             return Ok(Word::from_bool(false).into());
         }
         let search = argument(args, 0);
-        let present = array
-            .array_indices()?
-            .into_iter()
-            .filter(|&index| index >= start && index < length)
-            .collect::<Vec<_>>();
-        for index in &present {
-            if same_value_zero(search, &array.array_get(*index)?) {
+        let indices: Vec<u32> = if array.has_inherited_indexed_properties()? {
+            array
+                .array_indices_with_inherited()?
+                .into_iter()
+                .filter(|&index| index >= start && index < length)
+                .collect()
+        } else {
+            array
+                .array_indices()?
+                .into_iter()
+                .filter(|&index| index >= start && index < length)
+                .collect()
+        };
+        if is_undefined(search) && indices.len() < (length - start) as usize {
+            return Ok(Word::from_bool(true).into());
+        }
+        for index in indices {
+            if same_value_zero(search, &array.array_get(index)?) {
                 return Ok(Word::from_bool(true).into());
             }
-        }
-        let range = u64::from(length - start);
-        if u64::try_from(present.len()).unwrap_or(u64::MAX) < range
-            && same_value_zero(search, &R::Scalar(Word::UNDEFINED))
-        {
-            return Ok(Word::from_bool(true).into());
         }
         Ok(Word::from_bool(false).into())
     }
@@ -545,11 +608,20 @@ impl R {
             return Ok(Word::from_i32(-1).into());
         }
         let search = argument(args, 0);
-        for index in array
-            .array_indices()?
-            .into_iter()
-            .filter(|&index| index >= start)
-        {
+        let indices: Vec<u32> = if array.has_inherited_indexed_properties()? {
+            array
+                .array_indices_with_inherited_below(length)?
+                .into_iter()
+                .filter(|&index| index >= start)
+                .collect()
+        } else {
+            array
+                .array_indices()?
+                .into_iter()
+                .filter(|&index| index >= start)
+                .collect()
+        };
+        for index in indices {
             if strict_equal(search, &array.array_get(index)?) {
                 return Ok(Word::from_number_purified(f64::from(index)).into());
             }
@@ -571,12 +643,20 @@ impl R {
             },
         };
         let search = argument(args, 0);
-        for index in array
-            .array_indices()?
-            .into_iter()
-            .rev()
-            .filter(|&index| index <= from)
-        {
+        let indices: Vec<u32> = if array.has_inherited_indexed_properties()? {
+            array
+                .array_indices_with_inherited()?
+                .into_iter()
+                .filter(|&index| index <= from)
+                .collect()
+        } else {
+            array
+                .array_indices()?
+                .into_iter()
+                .filter(|&index| index <= from)
+                .collect()
+        };
+        for index in indices.into_iter().rev() {
             if strict_equal(search, &array.array_get(index)?) {
                 return Ok(Word::from_number_purified(f64::from(index)).into());
             }
@@ -593,13 +673,22 @@ impl R {
         let R::Object(result) = array.0.realm.create(Some(count))? else {
             unreachable!("array creation yields an object")
         };
-        for index in array
-            .array_indices()?
-            .into_iter()
-            .filter(|&index| index >= begin && index < end)
-        {
-            let value = array.array_get(index)?;
-            result.array_put(index - begin, value)?;
+        if array.has_inherited_indexed_properties()? {
+            for index in array.array_indices_with_inherited()? {
+                if index >= begin && index < end {
+                    let value = array.array_get(index)?;
+                    result.array_put(index - begin, value)?;
+                }
+            }
+        } else {
+            for index in array
+                .array_indices()?
+                .into_iter()
+                .filter(|&index| index >= begin && index < end)
+            {
+                let value = array.array_get(index)?;
+                result.array_put(index - begin, value)?;
+            }
         }
         Ok(R::Object(result))
     }
@@ -632,15 +721,18 @@ impl R {
                 R::Object(object) if object.is_array()? => {
                     let length = object.array_length()?;
                     total = total.checked_add(length).ok_or(Error::Property)?;
-                    present = present.saturating_add(
+                    let count = if object.has_inherited_indexed_properties()? {
+                        object.array_indices_with_inherited_below(length)?.len()
+                    } else {
                         object
                             .0
                             .realm
                             .space
                             .array_present_count(object.0.id)
                             .map_err(|_| Error::Property)?
-                            .unwrap_or(0),
-                    );
+                            .unwrap_or(0)
+                    };
+                    present = present.saturating_add(count);
                 }
                 _ => {
                     total = total.checked_add(1).ok_or(Error::Property)?;
@@ -666,7 +758,13 @@ impl R {
             match item {
                 R::Object(object) if object.is_array()? => {
                     let length = object.array_length()?;
-                    if !array
+                    let inherited = object.has_inherited_indexed_properties()?;
+                    if inherited {
+                        for index in object.array_indices_with_inherited_below(length)? {
+                            let value = object.array_get(index)?;
+                            result.array_put(offset + index, value)?;
+                        }
+                    } else if !array
                         .0
                         .realm
                         .space
