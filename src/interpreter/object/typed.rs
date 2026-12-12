@@ -3,17 +3,21 @@
 // Original jsc-rs code is distributed under the BSD 3-Clause license in
 // LICENSE.
 //
-// The constructor argument order, ToIndex coercions and error messages below
-// are adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+// The constructor argument order, ToIndex coercions, DataView accessor order
+// of operations and error messages below are adapted from WebKit at revision
+// 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/runtime/JSArrayBufferConstructor.cpp
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewConstructorInlines.h
+//   Source/JavaScriptCore/runtime/JSDataView.cpp
+//   Source/JavaScriptCore/runtime/JSDataViewPrototype.cpp
 //   Source/JavaScriptCore/runtime/ExceptionHelpers.h (JSValue::toIndex)
 //
-// The first two files are covered by:
+// The first four files are covered by:
 //
 // Copyright (C) 2013, 2016 Apple Inc. All rights reserved.
 // Copyright (C) 2013-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2013-2023 Apple Inc. All rights reserved.
 // Copyright (C) 2020 Sony Interactive Entertainment Inc.
 //
 // Redistribution and use in source and binary forms, with or without
@@ -65,7 +69,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 // THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! `ArrayBuffer` and the numeric typed arrays as traced heap objects.
+//! `ArrayBuffer`, the numeric typed arrays and `DataView` as traced heap objects.
 //!
 //! Like a Date, each is an ordinary object cell with its internal slots in a
 //! side table keyed by the cell's handle, pruned when a collection finds the
@@ -74,7 +78,11 @@
 //! storage, so every view of a buffer sees every write. A view also owns a
 //! hidden, non-enumerable property keyed by a private symbol that holds its
 //! buffer object. That edge keeps the buffer cell alive for as long as a view
-//! needs it and gives `view.buffer` a stable identity.
+//! needs it and gives `view.buffer` a stable identity. A `DataView` is the same
+//! kind of cell over a [`crate::buffers::DataView`], with the same edge, and
+//! shares the buffer's bytes and its resizes; it has no elements, only the
+//! `buffer`, `byteLength` and `byteOffset` accessors and the numeric
+//! `get`/`set` accessors.
 //!
 //! Integer-indexed access, `length`, `byteLength`, `byteOffset` and `buffer`
 //! are answered before the ordinary property lookup, as the integer-indexed
@@ -166,6 +174,34 @@ const VIEW_READ_ONLY: [&str; 5] = [
     "BYTES_PER_ELEMENT",
 ];
 const BUFFER_READ_ONLY: [&str; 4] = ["byteLength", "maxByteLength", "resizable", "detached"];
+/// The accessors of `DataView.prototype` that no assignment can change.
+const DATA_VIEW_READ_ONLY: [&str; 3] = ["byteLength", "byteOffset", "buffer"];
+/// The `DataView.prototype` accessors this engine runs, spelled without the
+/// prefix. Reading one without calling it needs a function value. The BigInt
+/// pair is named only so that reading it is refused too.
+const DATA_VIEW_ACCESSORS: [&str; 11] = [
+    "Int8",
+    "Uint8",
+    "Int16",
+    "Uint16",
+    "Int32",
+    "Uint32",
+    "Float16",
+    "Float32",
+    "Float64",
+    "BigInt64",
+    "BigUint64",
+];
+/// The message of a `DataView` whose buffer has shrunk below it.
+const OUT_OF_BOUNDS_VIEW: &str =
+    "Underlying ArrayBuffer has been detached from the view or out-of-bounds";
+
+/// Whether `name` is a `get` or `set` method of `DataView.prototype`.
+fn is_data_view_method(name: &str) -> bool {
+    name.strip_prefix("get")
+        .or_else(|| name.strip_prefix("set"))
+        .is_some_and(|rest| DATA_VIEW_ACCESSORS.contains(&rest))
+}
 
 #[derive(Clone)]
 pub(super) enum Slot {
@@ -174,6 +210,7 @@ pub(super) enum Slot {
         reserved: usize,
     },
     View(TypedArray),
+    DataView(buffers::DataView),
 }
 
 #[derive(Default)]
@@ -353,7 +390,12 @@ impl Realm {
         buffer_object: &ObjectRef,
         view: TypedArray,
     ) -> Result<R, Error> {
-        let object = self.new_cell(Slot::View(view))?;
+        self.new_view_cell(buffer_object, Slot::View(view))
+    }
+
+    /// A view cell holding `slot`, with the hidden edge to `buffer_object`.
+    fn new_view_cell(self: &Rc<Self>, buffer_object: &ObjectRef, slot: Slot) -> Result<R, Error> {
+        let object = self.new_cell(slot)?;
         let hidden = Descriptor::data(
             Some(buffer_object.0.id),
             Some(false),
@@ -399,9 +441,14 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::Buffer { .. }))
     }
 
-    /// Whether this is a typed array, as `ArrayBuffer.isView` asks.
+    /// Whether this is a typed array or a `DataView`, as `ArrayBuffer.isView` asks.
     pub(crate) fn is_typed_view(&self) -> bool {
-        matches!(self.typed_slot(), Some(Slot::View(_)))
+        matches!(self.typed_slot(), Some(Slot::View(_) | Slot::DataView(_)))
+    }
+
+    /// Whether this is a `DataView`.
+    pub(crate) fn is_data_view(&self) -> bool {
+        matches!(self.typed_slot(), Some(Slot::DataView(_)))
     }
 
     /// The string conversion of the object, `ToString`, without a size limit: the
@@ -409,6 +456,7 @@ impl ObjectRef {
     pub(super) fn typed_join(&self) -> Option<String> {
         Some(match self.typed_slot()? {
             Slot::Buffer { .. } => "[object ArrayBuffer]".to_owned(),
+            Slot::DataView(_) => "[object DataView]".to_owned(),
             Slot::View(view) => (0..view.length() as u64)
                 .map(|index| match view.get(index) {
                     Some(buffers::Value::Number(n)) => crate::number_format::to_string(n),
@@ -467,6 +515,12 @@ impl ObjectRef {
                     _ => return self.typed_reserved(key, name, &VIEW_METHODS),
                 }
             }
+            Slot::DataView(view) => match name {
+                Some("byteLength") => number(self.data_view_bounds(view.byte_length())?),
+                Some("byteOffset") => number(self.data_view_bounds(view.byte_offset())?),
+                Some("buffer") => self.0.realm.buffer_object_of(self.0.id)?,
+                _ => return self.typed_reserved(key, name, &[]),
+            },
             Slot::Buffer { buffer, .. } => match name {
                 Some("byteLength") => number(buffer.byte_length()),
                 Some("maxByteLength") => {
@@ -480,6 +534,26 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
+    /// Whether the script gave this object a property named like a `DataView`
+    /// method, which a call must then reach instead of the method.
+    pub(crate) fn defines_data_view_method(&self, name: &str) -> Result<bool, Error> {
+        let key = name.encode_utf16().collect::<Vec<_>>();
+        if self.is_data_view() {
+            self.is_own(&key)
+        } else {
+            self.has(name.into())
+        }
+    }
+
+    /// The result of a `DataView` accessor, which throws once the view's
+    /// buffer has shrunk below it.
+    fn data_view_bounds(&self, result: Result<usize, buffers::Error>) -> Result<usize, Error> {
+        result.map_err(|_| {
+            self.0.realm.refuse("TypeError", OUT_OF_BOUNDS_VIEW);
+            Error::Property
+        })
+    }
+
     /// A name the prototypes define and the engine cannot run is refused,
     /// unless the script has given the object its own property of that name.
     fn typed_reserved(
@@ -488,7 +562,11 @@ impl ObjectRef {
         name: Option<&str>,
         methods: &[&str],
     ) -> Result<Option<R>, Error> {
-        let reserved = name.is_some_and(|n| SHARED_NAMES.contains(&n) || methods.contains(&n));
+        let reserved = name.is_some_and(|n| {
+            SHARED_NAMES.contains(&n)
+                || methods.contains(&n)
+                || (self.is_data_view() && is_data_view_method(n))
+        });
         if reserved && !self.is_own(key)? {
             return Err(unsupported());
         }
@@ -517,6 +595,7 @@ impl ObjectRef {
         }
         let read_only: &[&str] = match slot {
             Slot::View(_) => &VIEW_READ_ONLY,
+            Slot::DataView(_) => &DATA_VIEW_READ_ONLY,
             Slot::Buffer { .. } => &BUFFER_READ_ONLY,
         };
         if name_of(units).is_some_and(|name| read_only.contains(&name.as_str())) {
@@ -548,6 +627,13 @@ impl ObjectRef {
                 })
                 .map(|_| true)
             }
+            Slot::DataView(_) => name
+                .filter(|n| {
+                    DATA_VIEW_READ_ONLY.contains(n)
+                        || is_data_view_method(n)
+                        || SHARED_NAMES.contains(n)
+                })
+                .map(|_| true),
             Slot::Buffer { .. } => name
                 .filter(|n| {
                     BUFFER_READ_ONLY.contains(n)
@@ -691,8 +777,91 @@ impl Runtime<'_> {
                 self.view_over(element, source, &buffer, &args[1..], site)
             }
             Some(Slot::View(view)) => self.copy_of_view(element, &view, site),
-            None => self.copy_of_list(element, source, site),
+            // A DataView is an object without a length, so it makes no elements.
+            Some(Slot::DataView(_)) | None => self.copy_of_list(element, source, site),
         }
+    }
+
+    /// `new DataView(buffer, byteOffset, byteLength)`, checking its arguments in
+    /// the order `constructDataViewImpl` does.
+    pub(crate) fn construct_data_view(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.requires_new("DataView", construct, site)?;
+        let Some(first) = args.first() else {
+            return Err(
+                self.throw_type_error("DataView constructor requires at least one argument.", site)
+            );
+        };
+        let not_a_buffer =
+            || self.throw_type_error("Expected ArrayBuffer for the first argument.", site);
+        let R::Object(object) = first else {
+            return Err(not_a_buffer());
+        };
+        let Some(Slot::Buffer { buffer, .. }) = object.typed_slot() else {
+            return Err(not_a_buffer());
+        };
+        let mut offset = 0;
+        if let Some(argument) = args.get(1) {
+            offset = to_index(self, "byteOffset", argument, site)?;
+        }
+        if buffer.is_detached() {
+            let error = buffers::TypeError::BufferAlreadyDetached;
+            return Err(self.throw_type_error(&error.to_string(), site));
+        }
+        let buffer_length = buffer.byte_length() as u64;
+        if offset > buffer_length {
+            let error = buffers::RangeError::ByteOffsetExceedsBuffer;
+            return Err(self.throw_range_error(&error.to_string(), site));
+        }
+        let mut length = None;
+        if let Some(argument) = args.get(2)
+            && !argument.as_scalar().is_some_and(Word::is_undefined)
+        {
+            let wanted = to_index(self, "byteLength", argument, site)?;
+            if offset + wanted > buffer_length {
+                let error = buffers::RangeError::LengthOutOfRangeOfBuffer;
+                return Err(self.throw_range_error(&error.to_string(), site));
+            }
+            length = Some(wanted as usize);
+        }
+        let view = buffers::DataView::new(&buffer, offset as usize, length)
+            .map_err(|error| self.buffer_error(error, site))?;
+        self.realm().new_view_cell(object, Slot::DataView(view))
+    }
+
+    /// `DataView.prototype.get<Type>(byteOffset, littleEndian)` and
+    /// `set<Type>(byteOffset, value, littleEndian)`: `args` follows the receiver.
+    pub(crate) fn data_view_access(
+        &self,
+        element: ElementType,
+        set: bool,
+        receiver: &ObjectRef,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(Slot::DataView(view)) = receiver.typed_slot() else {
+            return Err(self.unsupported(site));
+        };
+        let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        let offset = to_index(self, "byteOffset", arg(0), site)?;
+        if !set {
+            let little = element.size() > 1 && arg(1).truthy();
+            return match view.get(element, offset, little) {
+                Ok(buffers::Value::Number(n)) => Ok(Word::from_number_purified(n).into()),
+                Ok(_) => Err(self.unsupported(site)),
+                Err(error) => Err(self.buffer_error(error, site)),
+            };
+        }
+        // The value converts before the endianness and before any bounds check.
+        let number = element_number(arg(1))?;
+        let little = element.size() > 1 && arg(2).truthy();
+        view.set_number(element, offset, number, little)
+            .map_err(|error| self.buffer_error(error, site))?;
+        Ok(UNDEFINED)
     }
 
     /// A zeroed view of `length` elements over a buffer of its own.
@@ -844,6 +1013,42 @@ mod tests {
             view.typed_join().as_deref(),
             Some("7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0")
         );
+    }
+
+    // A DataView reserves no storage of its own: its cell and slot go with the view, and the
+    // buffer it holds stays reserved for exactly as long as a view of it is alive.
+    #[test]
+    fn dead_data_views_release_their_slots_and_keep_only_their_buffer() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        let buffer = runtime
+            .construct_array_buffer(&[count(64.0)], true, SITE)
+            .unwrap();
+        let reserved = realm.typed.reserved.get();
+        assert_eq!(reserved, 64);
+        let mut last = None;
+        for offset in 0..2_000 {
+            let view = runtime
+                .construct_data_view(&[buffer.clone(), count(f64::from(offset % 32))], true, SITE)
+                .unwrap();
+            last = Some(view);
+        }
+        assert_eq!(realm.typed.reserved.get(), reserved);
+        drop(buffer);
+        realm.space.vm().collect().unwrap();
+        realm.prune();
+        // Only the last view and the buffer it alone keeps alive remain.
+        assert_eq!(realm.typed.len(), 2);
+        assert_eq!(realm.typed.reserved.get(), reserved);
+        let R::Object(view) = last.unwrap() else {
+            panic!()
+        };
+        assert!(view.is_data_view() && view.is_typed_view() && !view.is_array_buffer());
+        assert_eq!(view.typed_join().as_deref(), Some("[object DataView]"));
+        let buffer = view
+            .get(&"buffer".encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        assert!(buffer.object().unwrap().is_array_buffer());
     }
 
     // A request over either limit is refused without leaving a reservation behind.

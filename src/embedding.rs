@@ -37,7 +37,7 @@
 //! and JSON recognize built-in behavior without exporting callable methods.
 //! A Date with the standard toJSON method produces an ISO string or null.
 //!
-//! Snapshots reject functions, maps, sets, array buffers and typed arrays,
+//! Snapshots reject functions, maps, sets, array buffers, typed arrays and DataViews,
 //! including nested instances, because copying data properties alone
 //! would discard their internal state.
 //! Sparse arrays charge stored keys and length only. Serialization looks up

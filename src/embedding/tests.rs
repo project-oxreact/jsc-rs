@@ -258,6 +258,7 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
     for text in [
         "new ArrayBuffer(2)",
         "new Uint8Array([1, 2])",
+        "new DataView(new ArrayBuffer(2))",
         "({bytes: new Float64Array(1)})",
         "[new Uint8Array(1)]",
         "new Map([[1,2]])",

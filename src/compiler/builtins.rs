@@ -88,6 +88,11 @@ pub(super) enum Host {
     /// `new Map` and `new Set`.
     CollectionConstructor(CollectionKind),
     CollectionMethod(CollectionMethod),
+    DataView,
+    DataViewAccess {
+        element: ElementType,
+        set: bool,
+    },
 }
 
 impl Host {
@@ -101,7 +106,7 @@ impl Host {
             | Self::CollectionMethod(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
-            Self::BufferResize => true,
+            Self::BufferResize | Self::DataViewAccess { .. } => true,
             Self::Date(date) => date.takes_receiver(),
             _ => false,
         }
@@ -182,6 +187,7 @@ impl Compiler<'_> {
             "Object" => Host::NewObject,
             "RegExp" => Host::RegExpConstructor,
             "ArrayBuffer" => Host::ArrayBuffer,
+            "DataView" => Host::DataView,
             _ if let Some(element) = typed_array_element(name) => Host::TypedArray(element),
             "Map" => Host::CollectionConstructor(CollectionKind::Map),
             "Set" => Host::CollectionConstructor(CollectionKind::Set),
@@ -307,6 +313,9 @@ impl Compiler<'_> {
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
         }
+        if let Some(access) = data_view_access(key) {
+            return Some(access);
+        }
         if key == "test" {
             return Some(Host::RegExpMethod(RegExpMethod::Test));
         }
@@ -375,8 +384,20 @@ fn typed_array_element(name: &str) -> Option<ElementType> {
     (!element.is_bigint()).then_some(element)
 }
 
+/// `DataView.prototype.get<Type>` and `set<Type>`. The BigInt ones need BigInt values.
+fn data_view_access(key: &str) -> Option<Host> {
+    let (set, name) = match key.strip_prefix("get") {
+        Some(name) => (false, name),
+        None => (true, key.strip_prefix("set")?),
+    };
+    let element = ElementType::ALL
+        .into_iter()
+        .find(|element| element.name() == name && *element != ElementType::Uint8Clamped)?;
+    (!element.is_bigint()).then_some(Host::DataViewAccess { element, set })
+}
+
 pub(super) fn is_buffer_constructor(name: &str) -> bool {
-    name == "ArrayBuffer" || typed_array_element(name).is_some()
+    matches!(name, "ArrayBuffer" | "DataView") || typed_array_element(name).is_some()
 }
 
 fn argument(args: &[RuntimeValue], index: usize) -> &RuntimeValue {
@@ -794,6 +815,28 @@ impl Builtin {
             }
             Host::TypedArray(element) => {
                 return runtime.construct_typed_array(element, args, self.construct, site);
+            }
+            Host::DataView => {
+                return runtime.construct_data_view(args, self.construct, site);
+            }
+            Host::DataViewAccess { element, set } => {
+                // Only a DataView has the methods; elsewhere they are not functions.
+                let RuntimeValue::Object(view) = first else {
+                    return Err(number_receiver_error(first, &runtime, site));
+                };
+                // A property of the script's own with this name is the callee instead,
+                // and the host call cannot stand in for it.
+                let name = format!("{}{}", if set { "set" } else { "get" }, element.name());
+                if view.defines_data_view_method(&name)? {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                if !view.is_data_view() {
+                    return Err(number_receiver_error(first, &runtime, site));
+                }
+                return runtime.data_view_access(element, set, view, &args[1..], site);
             }
             Host::BufferResize => {
                 // Only an ArrayBuffer has the method; elsewhere it is not a function.

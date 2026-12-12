@@ -31,7 +31,7 @@
 //! Object rest copies enumerable own string keys, with work charged to the
 //! instruction and key snapshot budgets.
 //! Date is described in the `date` module: UTC always, local time with `system-icu`.
-//! ArrayBuffer and the numeric typed arrays are heap objects over shared, bounded
+//! ArrayBuffer, the numeric typed arrays and DataView are heap objects over shared, bounded
 //! storage; see `interpreter::object::typed` for what they support.
 
 mod arguments;

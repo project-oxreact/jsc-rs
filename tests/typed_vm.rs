@@ -302,7 +302,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         "new BigInt64Array(1)",
         "new BigUint64Array(1)",
-        "new DataView(new ArrayBuffer(1))",
         "new SharedArrayBuffer(1)",
         "Uint8Array.BYTES_PER_ELEMENT",
         "new Uint8Array(...[1, 2])",
