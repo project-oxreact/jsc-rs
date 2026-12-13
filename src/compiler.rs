@@ -1186,12 +1186,6 @@ impl<'a> Compiler<'a> {
                     None => self.constant(Word::UNDEFINED)?,
                 };
                 if *delegate {
-                    if self.async_generator {
-                        return Err(Error::Unsupported {
-                            offset,
-                            feature: "async generator delegation",
-                        });
-                    }
                     self.delegate_yield(src, (offset, p.expr(id).span.end.offset))
                 } else {
                     self.yield_expression(src)

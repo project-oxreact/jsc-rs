@@ -185,6 +185,139 @@ const CORE: &[(&str, &str)] = &[
     ),
 ];
 
+const DELEGATION: &[(&str, &str)] = &[
+    (
+        "let gate=Promise.withResolvers();
+         async function* inner(){try{yield 1}finally{print('inner')}}
+         async function* outer(){try{yield* inner()}finally{print('outer')}}
+         function start(){let i=outer();i.next().then(r=>print(r.value));i.return(gate.promise).then(r=>print(r.value.x));i.next().then(r=>print(r.done))}
+         function make(x){return ()=>x}start();drainMicrotasks();
+         let args=new Array(1200);for(let i=0;i<56;i++)make.apply(null,args);
+         fullGC();gate.resolve({x:42});gc()",
+        "1\ninner\nouter\n42\ntrue",
+    ),
+    (
+        "async function* g(){yield* arguments;yield* new Uint8Array([4]);print(yield* 'a')}
+         let i=g(Promise.resolve(1)),log=r=>print(r.value,r.done);
+         i.next().then(log);i.next().then(log);i.next().then(log);i.next().then(log)",
+        "1 false\n4 false\na false\nundefined\nundefined true",
+    ),
+    (
+        "async function* g(){let a={get [Symbol.asyncIterator](){a=[3];return null},[Symbol.iterator](){return [2][Symbol.iterator]()}};
+         yield* a}
+         g().next().then(r=>print(r.value))",
+        "2",
+    ),
+    (
+        "async function* inner(n){try{let x=yield await n;yield x+1;return 8}finally{print('inside')}}
+         async function* outer(){let y=yield* inner(2);return y+1}
+         let it=outer(),log=r=>print(r.value,r.done);it.next().then(log);it.next(4).then(log);it.next().then(log);fullGC()",
+        "2 false\n5 false\ninside\n9 true",
+    ),
+    (
+        "async function* inner(){try{yield 1}finally{yield await 2;print('closed')}}
+         async function* outer(){try{let x=yield* inner();print('result',x)}finally{print('outer')}}
+         let it=outer(),log=r=>print(r.value,r.done);it.next().then(log);it.return(Promise.resolve(9)).then(log);it.next().then(log);fullGC()",
+        "1 false\nclosed\n2 false\nresult 9\nouter\nundefined true",
+    ),
+    (
+        "let p=Promise.resolve(42),i=0;
+         let src={[Symbol.iterator](){throw 'bad'},[Symbol.asyncIterator](){print('open');return this},
+         get next(){print('get');return function(v){print(this===src,arguments.length,v);
+         return Promise.resolve({get done(){print('done');return i++>0},get value(){print('value');return p}})}}};
+         async function* g(){let x=yield* src;print(x===p)}
+         let it=g();it.next().then(r=>print(r.value===p));it.next(3).then(r=>print(r.done));print('now')",
+        "open\nget\ntrue 1 undefined\nnow\ndone\nvalue\ntrue 1 3\ntrue\ndone\nvalue\ntrue\ntrue",
+    ),
+    (
+        "let src={[Symbol.asyncIterator](){return this},next(){return {value:1}},
+         throw(x){print('caught',x);return {value:2}},return(x){print('return',x);return Promise.resolve({done:true,value:3})}};
+         async function* g(){try{yield* src}finally{print('done')}}
+         let it=g(),log=r=>print(r.value,r.done);
+         it.next().then(log);it.return(Promise.reject(6)).then(log);it.throw('t').then(log);it.return(Promise.resolve(7)).then(log)",
+        "1 false\ncaught 6\ncaught t\n2 false\n2 false\nreturn 7\ndone\n3 true",
+    ),
+    (
+        "let src={[Symbol.asyncIterator](){return this},next(){return {value:1}},
+         return(){print('close',arguments.length);return Promise.resolve(3)}};
+         async function* g(){try{yield* src}catch(e){print(e.name,e.message);yield 4}}
+         let it=g();it.next();it.throw(2).then(r=>print(r.value));print('now')",
+        "now\nclose 0\nTypeError Iterator result interface is not an object.\n4",
+    ),
+    (
+        "let src={[Symbol.asyncIterator](){return this},next(){return {value:1}},
+         return(){print('close',arguments.length);return {}}};
+         async function* g(){yield* src}
+         let it=g();it.next();it.throw(2).catch(e=>print(e.name,e.message));print('now')",
+        "now\nclose 0\nTypeError The iterator, to which yield* delegated iteration, does not have a 'throw' method.",
+    ),
+    (
+        "async function* g(){try{yield* {[Symbol.asyncIterator](){return this},next(){return Promise.reject(7)}}}catch(e){yield e}
+         try{yield* {[Symbol.asyncIterator](){return this},next(){return 1}}}catch(e){print(e.name)}
+         try{yield* {[Symbol.asyncIterator]:3,[Symbol.iterator](){print('bad')}}}catch(e){print(e.name)}}
+         let i=g();i.next().then(r=>print(r.value));i.next().then(r=>print(r.done))",
+        "7\nTypeError\nTypeError\ntrue",
+    ),
+    (
+        "async function* g(){yield* [Promise.resolve(1),2];yield* 'ab';yield* new Set([5]);return 6}
+         let i=g(),log=r=>print(r.value,r.done);for(let k=0;k<6;k++)i.next().then(log);
+         Promise.resolve().then(()=>print('a')).then(()=>print('b')).then(()=>print('c'));gc()",
+        "a\nb\n1 false\nc\n2 false\na false\nb false\n5 false\n6 true",
+    ),
+    (
+        "function* inner(){try{let y=yield Promise.resolve(1);yield y}finally{print('inner');yield 4}}
+         async function* g(){return yield* inner()}
+         let it=g(),log=r=>print(r.value,r.done);it.next().then(log);it.next(8).then(log);
+         it.return(2).then(log);it.next().then(log);fullGC()",
+        "1 false\n8 false\ninner\n4 false\n2 true",
+    ),
+    (
+        "let src={[Symbol.iterator](){return this},next(){return {value:Promise.reject('bad')}},
+         return(){print('close');throw 'ignore'}};
+         async function* g(){try{yield* src}catch(e){print('error',e);yield 2}}
+         g().next().then(r=>print(r.value));Promise.resolve().then(()=>print('tick'));print('now')",
+        "now\nclose\ntick\nerror bad\n2",
+    ),
+    (
+        "let src={[Symbol.iterator](){return this},next(){throw 12}};
+         async function* g(){try{yield* src}catch(e){print('caught',e)}}
+         g().next().then(r=>print(r.done));print('sync');Promise.resolve().then(()=>print('tick'))",
+        "sync\ncaught 12\ntick\ntrue",
+    ),
+    (
+        "async function* g(){try{yield* [1,2]}catch(e){print(e.name,e.message)}}
+         let it=g();it.next();it.throw(3).then(r=>print(r.done))",
+        "TypeError Iterator does not provide a throw method.\ntrue",
+    ),
+    (
+        "async function* g(){try{yield* { [Symbol.asyncIterator](){return this},next(){return {value:1}} }}
+         finally{print('finally')}}
+         let i=g();i.next().then(r=>print(r.value));i.return(2).then(r=>print(r.value,r.done));print('sync')",
+        "sync\n1\nfinally\n2 true",
+    ),
+    (
+        "function* inner(){try{yield 1}catch(e){yield e+2;return Promise.resolve(6)}}
+         async function* outer(){let v=yield* inner();print(v);return v+1}
+         let i=outer(),log=r=>print(r.value,r.done);i.next().then(log);i.throw(3).then(log);i.next().then(log)",
+        "1 false\n5 false\n6\n7 true",
+    ),
+];
+
+#[test]
+fn delegation() {
+    for &(source, expected) in DELEGATION {
+        assert_eq!(output(source), expected, "{source}")
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_delegation() {
+    for &(source, _) in DELEGATION {
+        assert_eq!(output(source), native(source), "{source}")
+    }
+}
+
 fn script(source: &str) -> jsc_rs::compiler::Script {
     jsc_rs::compiler::compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -235,6 +368,21 @@ fn shared_budget() {
     assert!(queued);
     assert!(matches!(result, Err(Error::BudgetExceeded(_))));
     assert_eq!(code.execute(10000).unwrap().get_u32(), Some(42));
+}
+
+#[test]
+fn delegation_budget() {
+    use jsc_rs::interpreter::Error;
+    let code = script(
+        "async function* inner(){yield* [1,2,3,4,5]}
+         async function* outer(){yield* inner()}
+         let i=outer();for(let n=0;n<6;n++)i.next();print(1);23",
+    );
+    let mut queued = false;
+    let result = code.execute_value_with_output(350, |_| queued = true);
+    assert!(queued);
+    assert!(matches!(result, Err(Error::BudgetExceeded(_))));
+    assert_eq!(code.execute(10000).unwrap().get_u32(), Some(23));
 }
 
 #[cfg(feature = "baseline-jit")]

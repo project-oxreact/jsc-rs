@@ -34,7 +34,7 @@ impl Tasks {
                 self.settle(realm, promise, true, reason)
             }
             Some(true) => {
-                self.next = Some(Step::Pump(receiver));
+                self.next = Some(Step::Pump(receiver, None));
                 Ok(())
             }
             Some(false) => {
@@ -74,6 +74,7 @@ impl<B: Copy> Stack<'_, B> {
     pub(super) fn pump_generator(
         &mut self,
         iterator: R,
+        resumed: Option<Outcome>,
         realm: &Rc<Realm>,
         available: &mut usize,
     ) -> Result<(), Error> {
@@ -90,8 +91,23 @@ impl<B: Copy> Stack<'_, B> {
             self.tasks.finish(Ok(UNDEFINED));
             return Ok(());
         };
-        let mode = request.mode;
-        let arg = realm.promise_value(request.argument)?;
+        // Unwrap return before dispatch. At a delegated yield a rejection
+        // must reach the inner iterator's throw hook, just like .throw().
+        let (mode, arg) = match resumed {
+            Some(Ok(value)) => (ResumeMode::Return, value),
+            Some(Err(reason)) => (ResumeMode::Throw, reason),
+            None if request.mode == ResumeMode::Return => {
+                self.tasks.after.push(After::AwaitReturn(iterator));
+                return self.tasks.intrinsic(
+                    realm,
+                    Function::Resolve,
+                    Runtime::new(realm).promise_constructor()?,
+                    &[realm.promise_value(request.argument)?],
+                    false,
+                );
+            }
+            None => (request.mode, realm.promise_value(request.argument)?),
+        };
         match object.generator_state().ok_or(Error::Heap)? {
             GeneratorState::Executing => return Err(Error::Heap),
             GeneratorState::Completed => {}
@@ -116,25 +132,11 @@ impl<B: Copy> Stack<'_, B> {
                 }
             }
         }
-        // A return on a completed (or never started) generator must still
-        // await its argument before processing later requests.
-        match mode {
-            ResumeMode::Next => self.tasks.complete_request(
-                realm,
-                iterator,
-                Ok(realm.iterator_result(UNDEFINED, true)?),
-            ),
-            ResumeMode::Throw => self.tasks.complete_request(realm, iterator, Err(arg)),
-            ResumeMode::Return => {
-                self.tasks.after.push(After::AwaitReturn(iterator));
-                self.tasks.intrinsic(
-                    realm,
-                    Function::Resolve,
-                    Runtime::new(realm).promise_constructor()?,
-                    &[arg],
-                    false,
-                )
-            }
-        }
+        let outcome = match mode {
+            ResumeMode::Next => Ok(realm.iterator_result(UNDEFINED, true)?),
+            ResumeMode::Throw => Err(arg),
+            ResumeMode::Return => Ok(realm.iterator_result(arg, true)?),
+        };
+        self.tasks.complete_request(realm, iterator, outcome)
     }
 }

@@ -24,7 +24,7 @@ enum Job {
 }
 
 enum Step {
-    Pump(R),
+    Pump(R, Option<Outcome>),
     CompleteRequest(R, Outcome),
     Nullish(Word),
     Resume(usize, Outcome),
@@ -169,8 +169,9 @@ impl Tasks {
             }
         }
         match &self.next {
-            Some(Step::Pump(iterator)) => mark(iterator),
-            Some(Step::CompleteRequest(iterator, Ok(value) | Err(value))) => {
+            Some(Step::Pump(iterator, None)) => mark(iterator),
+            Some(Step::Pump(iterator, Some(Ok(value) | Err(value))))
+            | Some(Step::CompleteRequest(iterator, Ok(value) | Err(value))) => {
                 mark(iterator);
                 mark(value)
             }
@@ -710,12 +711,9 @@ impl Tasks {
         let (reaction, rejected, value) = realm.take_reaction(&source)?;
         match reaction {
             Reaction::GeneratorReturn(iterator) => {
-                let outcome = if rejected {
-                    Err(value)
-                } else {
-                    Ok(realm.iterator_result(value, true)?)
-                };
-                self.complete_request(realm, realm.promise_value(iterator)?, outcome)
+                let outcome = if rejected { Err(value) } else { Ok(value) };
+                self.next = Some(Step::Pump(realm.promise_value(iterator)?, Some(outcome)));
+                Ok(())
             }
             Reaction::Module(id) => {
                 self.module_complete(realm, id, if rejected { Err(value) } else { Ok(value) })
@@ -789,7 +787,7 @@ impl Tasks {
     fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
         match after {
             After::Pump(iterator) => {
-                self.next = Some(Step::Pump(iterator));
+                self.next = Some(Step::Pump(iterator, None));
                 Ok(())
             }
             After::AwaitReturn(iterator) => match result {
@@ -802,7 +800,10 @@ impl Tasks {
                     self.finish(Ok(UNDEFINED));
                     Ok(())
                 }
-                Err(reason) => self.complete_request(realm, iterator, Err(reason)),
+                Err(reason) => {
+                    self.next = Some(Step::Pump(iterator, Some(Err(reason))));
+                    Ok(())
+                }
             },
             After::Module(id) => self.module_return(realm, id, result),
             After::Constructor { source, action } => {
@@ -873,7 +874,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             return self.tasks.run_job(realm, job);
         };
         match step {
-            Step::Pump(iterator) => self.pump_generator(iterator, realm, available),
+            Step::Pump(iterator, resumed) => {
+                self.pump_generator(iterator, resumed, realm, available)
+            }
             Step::CompleteRequest(iterator, outcome) => {
                 self.tasks.complete_request(realm, iterator, outcome)
             }
