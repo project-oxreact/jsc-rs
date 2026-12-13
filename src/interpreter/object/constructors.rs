@@ -40,6 +40,11 @@ impl ObjectRef {
         )
     }
 
+    /// Whether this is the built-in `Number` constructor.
+    pub(crate) fn is_number_constructor(&self) -> bool {
+        matches!(self.host_constructor(), Some(HostConstructor::Number))
+    }
+
     pub(crate) fn host_constructor(&self) -> Option<HostConstructor> {
         self.0
             .realm

@@ -1,0 +1,26 @@
+sub number 4|5|0|6
+sub number valueOf 42 42
+sub number toString only 43
+sub number toprim 44 44
+sub number toprim default NaN
+sub string 7|8|NaN
+sub string valueOf 45 45
+sub string toString 1
+sub boolean 1|0|1
+sub boolean valueOf 47 47
+sub chain 1 2
+sub super hook 48 49
+sub super hook order pre,v,post
+sub default ctor hook 50
+sub super sym TypeError: Cannot convert a symbol to a number
+sub super bigint 5
+sub super bigint obj 6
+sub new.target true true
+Reflect.construct nt false
+Reflect.construct nt2 true
+Reflect.construct class 52 true
+mixin 53 54
+shadowed Number shadow
+super non-number parent object 
+super Boolean parent true 
+super hook 6

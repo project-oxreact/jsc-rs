@@ -40,6 +40,11 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
         include_str!("number_conversions/arrays.js"),
         include_str!("number_conversions/arrays.txt"),
     ),
+    (
+        "subclasses",
+        include_str!("number_conversions/subclasses.js"),
+        include_str!("number_conversions/subclasses.txt"),
+    ),
 ];
 
 /// The program for each `show(...)` line of `script`, led by its preamble.

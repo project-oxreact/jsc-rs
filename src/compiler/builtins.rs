@@ -182,6 +182,8 @@ pub(super) enum Host {
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
+    /// Whether a super constructor is the built-in `Number`.
+    IsNumberConstructor,
     ApplyFirstArgument,
     RegExpMethod(RegExpMethod),
     IsProxy,
@@ -1445,6 +1447,7 @@ impl Builtin {
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
+                    | Host::IsNumberConstructor
                     | Host::ApplyFirstArgument
                     | Host::BigInt
                     | Host::BigIntAsIntN
@@ -2059,6 +2062,10 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
+            Host::IsNumberConstructor => Word::from_bool(matches!(
+                first,
+                RuntimeValue::Object(o) if o.is_number_constructor()
+            )),
             Host::ApplyFirstArgument => {
                 let RuntimeValue::Object(object) = first else {
                     if first.as_scalar().is_some_and(Word::is_undefined_or_null) {

@@ -288,6 +288,37 @@ impl Compiler<'_> {
 
     // The default derived constructor forwards all actual arguments without
     // invoking user iteration. A base constructor keeps its allocated receiver.
+    /// The built-in Number converts its argument itself, which cannot run a
+    /// script hook. When the parent is that constructor, the first of the
+    /// forwarded arguments is converted here, where the hooks are ordinary calls.
+    fn convert_number_arguments(
+        &mut self,
+        parent: i32,
+        list: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let number = self.emit_call(
+            Callee::Host(Host::IsNumberConstructor),
+            &[parent],
+            call,
+            false,
+        )?;
+        let skip = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(number)], skip)?;
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let length = self.get_member((list, length_key))?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let any = self.binary(BinaryOp::Gt, length, zero, call.0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(any)], skip)?;
+        let first = self.get_member((list, zero))?;
+        let primitive = self.primitive(first, call, conversion::Hint::Number)?;
+        self.set_member((list, zero), primitive, false)?;
+        self.out.bind(skip)?;
+        Ok(())
+    }
+
     fn default_constructor(&mut self, name: Option<&str>, derived: bool) -> Result<usize> {
         let index = self.reserve_function();
         let mut child = Compiler::new(
@@ -305,6 +336,7 @@ impl Compiler<'_> {
             let parent = child.get_parent(interpreter::CALLEE as i32)?;
             let args = child.local()?;
             child.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+            child.convert_number_arguments(parent, args, (0, 0))?;
             let receiver = child.emit_varargs(
                 Callee::Register(parent),
                 interpreter::NEW_TARGET as i32,
@@ -398,6 +430,7 @@ impl Compiler<'_> {
                 depth,
                 spread::List::Arguments,
             )?;
+            self.convert_number_arguments(parent, args, call)?;
             self.emit_varargs(
                 Callee::Register(parent),
                 target,
@@ -406,10 +439,28 @@ impl Compiler<'_> {
                 CallKind::SuperConstruct,
             )?
         } else {
-            let args = arguments
+            let mut args = arguments
                 .iter()
                 .map(|&id| self.expr(p, id, depth))
                 .collect::<Result<Vec<_>>>()?;
+            if let Some(first) = args.first().copied() {
+                // The built-in Number converts its argument itself, which
+                // cannot run a script hook, so the hooks run here first.
+                let number = self.emit_call(
+                    Callee::Host(Host::IsNumberConstructor),
+                    &[parent],
+                    call,
+                    false,
+                )?;
+                let converted = self.snapshot(first)?;
+                let skip = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(number)], skip)?;
+                let primitive = self.primitive(first, call, conversion::Hint::Number)?;
+                self.mov(converted, primitive)?;
+                self.out.bind(skip)?;
+                args[0] = converted;
+            }
             self.emit_call_kind(
                 Callee::Register(parent),
                 &args,
