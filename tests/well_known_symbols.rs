@@ -17,9 +17,9 @@
 //! kills a shell that outlives its timeout.
 //!
 //! A protocol that would need a script call, such as a replaced
-//! `Symbol.iterator` function or `Symbol.hasInstance`,
-//! stops with an explicit unsupported error that names it. The tests below
-//! pin each of those.
+//! `Symbol.iterator` function or `Symbol.match`, stops with an explicit
+//! unsupported error that names it. `Symbol.hasInstance` runs its hook
+//! through the instance frame and is no longer refused.
 
 use jsc_rs::compiler::{RuntimeValue, compile};
 use std::path::PathBuf;
@@ -286,19 +286,18 @@ fn extracted_string_iterator_requires_a_receiver() {
 
 #[test]
 fn protocols_that_need_a_script_call_name_themselves() {
-    for (source, protocol) in [
-        (
-            "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C",
-            "Symbol.hasInstance",
+    assert_eq!(
+        text(
+            "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C"
         ),
-        ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(
-            error.contains("Unsupported") && error.contains(protocol),
-            "{source}\n{error}"
-        );
-    }
+        "true"
+    );
+    let source = "'abc'.startsWith({[Symbol.match]: false})";
+    let error = eval(source).unwrap_err();
+    assert!(
+        error.contains("Unsupported") && error.contains("Symbol.match"),
+        "{source}\n{error}"
+    );
 }
 
 #[test]

@@ -800,6 +800,14 @@ impl Runtime<'_> {
         self.throw_error("TypeError", message, site)
     }
 
+    pub(crate) fn instance_not_callable(&self, site: Site<'_>) -> Error {
+        self.realm.instance_not_callable(site)
+    }
+
+    pub(crate) fn instance_hook_not_callable(&self, site: Site<'_>) -> Error {
+        self.realm.instance_hook_not_callable(site)
+    }
+
     /// Translates a failure of the object space into the exception or error
     /// the interpreter reports.
     pub(super) fn fail(&self, error: ObjError, site: Site<'_>) -> Error {

@@ -78,7 +78,9 @@ impl Compiler<'_> {
 }
 impl Compiler<'_> {
     // OrdinaryHasInstance of a bound function delegates to InstanceofOperator
-    // on its target. Perform that transition as a loop even for deep chains.
+    // on its target. The same frame observes a custom `Symbol.hasInstance`
+    // hook on a plain function or an ordinary object. Perform the transition
+    // as a loop even for deep chains.
     pub(super) fn instance_frame(&mut self, ordinary: bool) -> Result<(i32, usize)> {
         let value = FIRST_ARGUMENT as i32;
         let target = self.snapshot(value - 1)?;
@@ -107,10 +109,19 @@ impl Compiler<'_> {
         let invoke = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
-        self.throw_error(
-            "TypeError",
-            "function [Symbol.hasInstance] is not a function, undefined, or null",
-        )?;
+        if ordinary {
+            self.throw_error(
+                "TypeError",
+                "function [Symbol.hasInstance] is not a function, undefined, or null",
+            )?;
+        } else {
+            self.emit_call(
+                Callee::Host(Host::InstanceofHookNotCallable),
+                &[],
+                (0, 0),
+                false,
+            )?;
+        }
         self.out.bind(invoke)?;
         let builtin = self.emit_call(
             Callee::Host(Host::IsOrdinaryInstance),
@@ -133,8 +144,21 @@ impl Compiler<'_> {
         self.emit("op_ret", &[Register(yes)])?;
         self.out.bind(default_test)?;
         let callable = self.conversion_test("op_is_callable", target)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(callable)], no)?;
+        if ordinary {
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(callable)], no)?;
+        } else {
+            let callable_target = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(callable)], callable_target)?;
+            self.emit_call(
+                Callee::Host(Host::InstanceofNotCallable),
+                &[],
+                (0, 0),
+                false,
+            )?;
+            self.out.bind(callable_target)?;
+        }
         let next = self.emit_call(Callee::Host(Host::BoundTarget), &[target], (0, 0), false)?;
         self.out
             .branch(opcode("op_jundefined_or_null"), &[Register(next)], inspect)?;

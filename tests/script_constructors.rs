@@ -367,15 +367,15 @@ fn unsupported_constructor_protocols() {
         Err(Error::Unsupported { .. })
     ));
 
-    // A `Symbol.hasInstance` method takes over `instanceof`, which would need
-    // a script call: it compiles and running it is refused.
-    assert!(matches!(
-        script("function C(){}Object.defineProperty(C,Symbol.hasInstance,{value:()=>true});1 instanceof C").execute_value(1000),
-        Err(Error::Unsupported {
-            opcode: "Symbol.hasInstance",
-            ..
-        })
-    ));
+    // A `Symbol.hasInstance` method takes over `instanceof` and runs in the
+    // shared instance frame.
+    assert_eq!(
+        script("function C(){}Object.defineProperty(C,Symbol.hasInstance,{value:()=>true});1 instanceof C")
+            .execute_value(1000)
+            .unwrap()
+            .to_string(),
+        "true"
+    );
 }
 
 fn compare(args: &[&OsStr]) -> Vec<u8> {

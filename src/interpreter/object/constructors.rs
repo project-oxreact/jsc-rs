@@ -5,7 +5,7 @@
 //! Source/JavaScriptCore/runtime/JSFunction.cpp and the pinned shell.
 
 use super::*;
-use crate::property::Descriptor;
+use crate::property::{Descriptor, Property};
 
 /// A host function exposed as a first-class callable object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -415,6 +415,76 @@ impl Realm {
         )
     }
 
+    /// Whether `instanceof` must observe a custom `Symbol.hasInstance` hook.
+    /// The walk reads own properties without invoking an accessor. The ordinary
+    /// hook installed on this realm's `Function.prototype` keeps the fast path.
+    pub(in crate::interpreter) fn has_custom_instance_hook(
+        self: &Rc<Self>,
+        function: &ObjectRef,
+    ) -> Result<bool, Error> {
+        let key = self
+            .well_known_key(WellKnown::HasInstance)
+            .map_err(|_| Error::Heap)?;
+        let mut current = Some(function.0.id);
+        while let Some(id) = current {
+            // A proxy in the chain needs the frame for its observable lookups.
+            if matches!(self.space.proxy_slots(id), Ok(Some(_))) {
+                return Ok(true);
+            }
+            match self.space.get_own_property(id, &key) {
+                Ok(Some(Property::Data { value, .. })) => {
+                    return Ok(!matches!(
+                        self.load(value),
+                        Ok(R::Object(object))
+                            if matches!(
+                                object.host_constructor(),
+                                Some(HostConstructor::Builtin(BuiltinFrame::InstanceOf {
+                                    ordinary: true
+                                }))
+                            )
+                    ));
+                }
+                Ok(Some(Property::Accessor { .. })) => return Ok(true),
+                Ok(None) => match self.space.get_prototype_of(id) {
+                    Ok(next) => current = next,
+                    Err(_) => return Ok(true),
+                },
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
+    fn instance_error(self: &Rc<Self>, message: &str, site: Site<'_>) -> Error {
+        match self.exception("TypeError", R::text(message)) {
+            Ok(value) => Error::Thrown {
+                offset: site.offset,
+                value,
+            },
+            Err(error) => error,
+        }
+    }
+
+    pub(crate) fn instance_not_callable(self: &Rc<Self>, site: Site<'_>) -> Error {
+        let text = String::from_utf16_lossy(site.text);
+        let rhs = instance_rhs(&text);
+        self.instance_error(
+            &format!("{rhs} is not a function. (evaluating '{text}')"),
+            site,
+        )
+    }
+
+    pub(crate) fn instance_hook_not_callable(self: &Rc<Self>, site: Site<'_>) -> Error {
+        let text = String::from_utf16_lossy(site.text);
+        let rhs = instance_rhs(&text);
+        self.instance_error(
+            &format!(
+                "{rhs}[Symbol.hasInstance] is not a function, undefined, or null. (evaluating '{text}')"
+            ),
+            site,
+        )
+    }
+
     pub(in crate::interpreter) fn instance_of(
         self: &Rc<Self>,
         value: &R,
@@ -452,7 +522,8 @@ impl Realm {
             constructor
         };
         let function = constructor.object()?;
-        // A `Symbol.hasInstance` method would take over the whole test.
+        // A non-proxy `Symbol.hasInstance` hook enters the instance frame, so
+        // only a proxy whose lookup cannot be forwarded reaches this refusal.
         let has_instance = self
             .well_known_key(WellKnown::HasInstance)
             .map_err(|_| Error::Heap)?;
@@ -466,9 +537,7 @@ impl Realm {
         }
         if !function.is_callback() {
             let text = String::from_utf16_lossy(source);
-            let rhs = text
-                .rsplit_once("instanceof")
-                .map_or("Value", |(_, rhs)| rhs.trim());
+            let rhs = instance_rhs(&text);
             return fail(&format!("{rhs} is not a function. (evaluating '{text}')"));
         }
         // OrdinaryHasInstance rejects a primitive LHS before reading the
@@ -547,4 +616,10 @@ impl Realm {
             current = parent;
         }
     }
+}
+
+/// The right-hand expression text used by `instanceof` diagnostics.
+fn instance_rhs(text: &str) -> &str {
+    text.rsplit_once("instanceof")
+        .map_or("Value", |(_, rhs)| rhs.trim())
 }

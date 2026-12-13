@@ -109,6 +109,8 @@ pub(super) enum Host {
     ArrayFromRest,
     BoundTarget,
     IsOrdinaryInstance,
+    InstanceofNotCallable,
+    InstanceofHookNotCallable,
     BindFunction,
     FunctionToString,
     IteratorOp(crate::interpreter::IteratorOp),
@@ -1733,6 +1735,10 @@ impl Builtin {
             }
             Host::BoundTarget => return runtime.bound_target(first),
             Host::IsOrdinaryInstance => Word::from_bool(runtime.ordinary_instance_method(first)),
+            Host::InstanceofNotCallable => return Err(runtime.instance_not_callable(site)),
+            Host::InstanceofHookNotCallable => {
+                return Err(runtime.instance_hook_not_callable(site));
+            }
             Host::FunctionToString => return runtime.function_to_string(first, site),
             Host::BindFunction => return runtime.bind_function(args),
             Host::WeakReference(op) => return runtime.weak_reference(op, args, site),
