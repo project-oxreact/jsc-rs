@@ -263,13 +263,16 @@ fn what_needs_script_inside_a_conversion_is_refused_by_name() {
         "BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify({a: Object(2n)})",
         "toJSON",
     );
-    // The elements of a typed array are converted by the typed array.
-    refused("new BigInt64Array([Object(5n)])[0]", "op_get_by_val");
     // Object.prototype's toString and valueOf are reached only without BigInt's.
     refused(
         "delete BigInt.prototype.toString; (1n).toString()",
         "op_call",
     );
+}
+
+#[test]
+fn bigint_views_unbox_elements_before_storing_them() {
+    assert_eq!(text("new BigInt64Array([Object(5n)])[0] === 5n"), "true");
 }
 
 #[test]

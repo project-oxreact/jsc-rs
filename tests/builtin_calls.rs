@@ -76,12 +76,12 @@ fn resolve_shadowing_and_snapshot_receiver_before_arguments() {
     );
     assert_eq!(value("let Number='xy'; Number['at'](-1)").to_string(), "y");
     assert_eq!(value("let k='slice'; 'abcd'[k](1,3)").to_string(), "bc");
-    for source in ["Math.unknown(1)", "'s'.unknown()"] {
-        assert!(
-            compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
-            "{source}"
-        );
-    }
+    // A property lookup on Math can miss. Arguments run before the call throws.
+    assert_eq!(
+        value("let x = 0; try { Math.unknown(++x) } catch (e) { e.name + x }").to_string(),
+        "TypeError1"
+    );
+    assert!(compile(&"'s'.unknown()".encode_utf16().collect::<Vec<_>>()).is_err());
 }
 
 #[test]
