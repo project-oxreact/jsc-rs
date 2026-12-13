@@ -351,6 +351,8 @@ impl Parser<'_> {
             if self.await_mode != KeywordMode::Operator {
                 return Err(self.error("for-await-of requires an async function body"));
             }
+            // A loop can suspend the module even without an await expression.
+            self.top_level_await |= self.function_scope == 0;
             self.bump();
         }
         self.expect("(")?;

@@ -214,9 +214,11 @@ mod fixture;
 #[test]
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_async_module_graphs() {
-    for (id, files) in [BRANCHES, CYCLE, RELEASE, SHARED, PENDING, REJECT]
-        .into_iter()
-        .enumerate()
+    for (id, files) in [
+        BRANCHES, CYCLE, RELEASE, SHARED, PENDING, REJECT, ASYNC_LOOP,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let native = fixture::native(id, files);
         let (state, log) = run(files);
@@ -241,4 +243,39 @@ fn native_async_module_graphs() {
             }
         }
     }
+}
+
+const ASYNC_LOOP: Files = &[
+    (
+        "main",
+        "import {total} from './sum';print('ready',total);export {total}",
+    ),
+    (
+        "sum",
+        "import {stream} from './source';
+        export let total=0;
+        for await (const value of stream()) {
+            total+=value;
+            if (total===5) break;
+        }
+        print('sum',total)",
+    ),
+    (
+        "source",
+        "export async function* stream() {
+        try {
+            for await (const n of [Promise.resolve(1),2,3]) {
+                gc();
+                yield await Promise.resolve(n+1);
+            }
+        } finally { await 0;print('closed') }
+    }",
+    ),
+];
+
+#[test]
+fn async_loop_waits_for_generator_cleanup_before_importers_run() {
+    let (state, log) = run(ASYNC_LOOP);
+    assert_eq!(log, "closed\nsum 5\nready 5");
+    assert_eq!(export(state, "total"), "5");
 }
