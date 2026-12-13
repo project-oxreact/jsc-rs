@@ -86,7 +86,8 @@
 //! both start as the normalized virtual ID. They expose no host location.
 //! Mutating them does not change the module ID used for resolution.
 //! JSON and text imports each expose a single default binding. CSS, binary
-//! WebAssembly and deferred requests fail explicitly at link time. Dynamic import options and `import.defer`
+//! WebAssembly and deferred requests fail explicitly at link time. Dynamic import options
+//! follow the same type policy. Calls to `import.defer`
 //! are valid syntax but rejected by the bytecode compiler. Conversion uses
 //! the interpreter's existing subset of object hooks and string conversions.
 //! Source text and module identifiers must be representable in UTF-8.

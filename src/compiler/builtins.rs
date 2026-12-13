@@ -181,6 +181,7 @@ pub(super) enum Host {
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
     FunctionString,
+    ImportCheck(super::import_options::Check),
     HasMethod {
         home: Option<PrototypeKind>,
         optional: bool,
@@ -1935,6 +1936,7 @@ impl Builtin {
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));
             }
+            Host::ImportCheck(step) => return step.run(first, &runtime, site),
             Host::IteratorError(message) => return Err(runtime.throw_type_error(message, site)),
             Host::ArraySpreadLimit => {
                 return Err(Error::Unsupported {

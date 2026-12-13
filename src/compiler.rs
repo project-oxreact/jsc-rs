@@ -147,6 +147,7 @@ mod set_superset;
 mod typed;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod atomics;
+mod import_options;
 mod json_builtins;
 mod map_upsert;
 mod math_builtins;
@@ -1964,15 +1965,19 @@ impl<'a> Compiler<'a> {
             ExprKind::This => self.identifier("this", offset),
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::ImportMeta => self.static_identifier("import.meta", offset),
-            ExprKind::DynamicImport(_) if p.import_options.contains_key(&id) => {
+            ExprKind::DynamicImport(_) if p.import_options.get(&id).is_some_and(|o| o.deferred) => {
                 Err(Error::Unsupported {
                     offset,
-                    feature: "dynamic import options or deferred phase",
+                    feature: "deferred import phase",
                 })
             }
-            ExprKind::DynamicImport(specifier) => {
-                self.dynamic_import(p, *specifier, next, (offset, e.span.end.offset))
-            }
+            ExprKind::DynamicImport(specifier) => self.dynamic_import(
+                p,
+                *specifier,
+                p.import_options.get(&id).and_then(|o| o.options),
+                next,
+                (offset, e.span.end.offset),
+            ),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 self.function_expression(p, *id, next, inferred_name)
             }

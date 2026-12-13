@@ -120,3 +120,136 @@ fn native_static_types() {
     native(1, STATIC);
     native(2, TYPES);
 }
+
+const OPTIONS: Files = &[
+    (
+        "main",
+        r#"
+ import * as data from './obj' with {type:"json"};
+ import {load} from './dir/load';
+ JSON.parse=()=>{throw 3};
+ let key={toString(){print("convert");gc();return "./obj"}};
+ let opts={get with(){print("with");return attrs}};
+ let attrs=Object.create({extra:"ignored"});
+ Object.defineProperty(attrs,"skip",{get(){throw 1}});
+ attrs[Symbol()]=false;
+ Object.defineProperty(attrs,"type",{enumerable:true,get(){print("type");return "json"}});
+ let p=import(key,(key="wrong",print("argument"),opts));
+ print("returned");gc();
+ let ns=await p;
+ print(ns===data,ns.default===data.default,ns.default.a);
+ let result=await load();print(result===ns);
+ let t=await import('./obj',{with:{type:'text'}});
+ print(t===ns,typeof t.default);
+ let other=await import('./new',{with:{type:'json'}});
+ print(other.default.b);
+ "#,
+    ),
+    ("obj", r#"{"a":42}"#),
+    ("new", r#"{"b":55}"#),
+    (
+        "dir/load",
+        "export function load(){return import('../obj',{with:{type:'json'}})}",
+    ),
+];
+const ERRORS: Files = &[
+    (
+        "main",
+        r#"
+ function fail(){print('arg');throw 'arg-error'}
+ try{import({toString(){print("bad")}},fail())}catch(e){print(e)}
+ for(let options of [null,1,{with:null},{with:'json'},{with:{type:42}},{with:{bad:'a',get type(){print('type');return 'json'}}},{with:{type:'JSON'}},{with:{type:'css'}}]){
+    try{await import('./a',options)}catch(e){print(e.name,e.message)}
+ }
+ let marker={};
+ for(let opts of [{get with(){throw marker}},{with:{get type(){throw marker}}}]){
+    let p=import('./a',opts);print(p instanceof Promise);
+    try{await p}catch(e){print(e===marker)}
+ }
+ let p=import({toString(){throw marker}},{get with(){print("bad")}});
+ try{await p}catch(e){print(e===marker)}
+ let attrs={get bad(){print('bad key');return null},get type(){print('bad')}};
+ try{await import('./a',{with:attrs})}catch(e){print(e.name)}
+ let a=await import('./a',{with:undefined}); print(a.x);
+ "#,
+    ),
+    ("a", "export let x=1"),
+];
+const PROXY: Files = &[
+    (
+        "main",
+        r#"
+ let obj = new Proxy({type:"json",extra:"a"},{
+    ownKeys(t){print('keys');return ['extra','type']},
+    getOwnPropertyDescriptor(t,k){print('desc',k);return {enumerable:true,configurable:true}},
+    get(t,k){print('get',k);return t[k]}
+ });
+ try {await import('./a',{with:obj})}catch(e){print(e.name)}
+ "#,
+    ),
+    ("a", "42"),
+];
+#[test]
+fn dynamic_options() {
+    assert_eq!(
+        run(OPTIONS),
+        "argument\nconvert\nwith\ntype\nreturned\ntrue true 42\ntrue\nfalse string\n55"
+    );
+    let log = run(ERRORS);
+    assert!(
+        log.starts_with("arg\narg-error\nTypeError dynamic import's options should be an object"),
+        "{log}"
+    );
+    assert!(
+        log.ends_with("true\ntrue\ntrue\ntrue\ntrue\nbad key\nTypeError\n1"),
+        "{log}"
+    );
+    assert_eq!(
+        run(PROXY),
+        "keys\ndesc extra\ndesc type\nget extra\nget type\nTypeError"
+    );
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_options() {
+    native(3, OPTIONS);
+    native(4, ERRORS);
+    native(5, PROXY);
+}
+#[test]
+fn no_loader_still_observes_options() {
+    let s = "let marker={};import('missing',{get with(){print(1);throw marker}}).catch(e=>print(e===marker));import('missing',{with:{type:'json'}}).catch(e=>print(e.message));print(2)";
+    let mut lines = vec![];
+    jsc_rs::compiler::compile(&s.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(20000, |args| lines.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(
+        lines,
+        ["1", "2", "true", "No module loader for this script"]
+    );
+}
+#[test]
+fn type_specific_cache_and_failures() {
+    assert_eq!(
+        run(&[
+            (
+                "main",
+                r#"let opts={with:{type:'json'}};
+ let a=import('./bad',opts),b=import('./bad',opts);let err;
+ try{await a}catch(e){print(e.name);err=e}gc();
+ try{await b}catch(e){print(e===err)}
+ print((await import('./bad')).x);
+ let p=import('./a',opts),q=import('./a',opts);
+ print(p===q,(await p)===(await q));
+ try{await import('./a')}catch(e){print(e.name)}
+ print((await import('./a',opts)).default.a);
+ try{await import('./bad',{with:{type:"webassembly"}})}catch(e){print(e.name)}
+ "#
+            ),
+            ("bad", "export let x=42"),
+            ("a", r#"{"a":1}"#)
+        ]),
+        "SyntaxError\ntrue\n42\nfalse true\nSyntaxError\n1\nTypeError"
+    );
+}

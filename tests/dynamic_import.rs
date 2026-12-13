@@ -65,7 +65,7 @@ fn invalid_import_expressions() {
 }
 
 #[test]
-fn import_options_and_phase_require_loader_support() {
+fn import_options_and_phase_are_retained() {
     for (src, deferred, options) in [
         ("import('a',{with:{type:'json'}})", false, true),
         ("import.defer('a')", true, false),
@@ -84,10 +84,14 @@ fn import_options_and_phase_require_loader_support() {
             ));
             assert_eq!((info.deferred, info.options.is_some()), (deferred, options));
         }
+        if !deferred {
+            jsc_rs::compiler::compile(&text).unwrap();
+            continue;
+        }
         assert!(matches!(
             jsc_rs::compiler::compile(&text),
             Err(jsc_rs::compiler::Error::Unsupported {
-                feature: "dynamic import options or deferred phase",
+                feature: "deferred import phase",
                 ..
             })
         ));

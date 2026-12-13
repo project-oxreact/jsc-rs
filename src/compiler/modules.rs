@@ -398,12 +398,20 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         specifier: ExprId,
+        options: Option<ExprId>,
         depth: u16,
         call: (usize, usize),
     ) -> Result<i32> {
         // GetValue of the argument can throw synchronously. Conversion
         // exceptions instead become the new promise's rejection reason.
-        let input = self.expr(p, specifier, depth)?;
+        let mut input = self.expr(p, specifier, depth)?;
+        let options = if let Some(id) = options {
+            input = self.snapshot(input)?;
+            let arg = self.expr(p, id, depth)?;
+            Some(self.snapshot(arg)?)
+        } else {
+            None
+        };
         let reason = self.local()?;
         let result = self.local()?;
         let first = self.locals as usize;
@@ -415,10 +423,14 @@ impl Compiler<'_> {
             call,
             false,
         )?;
+        let kind = options
+            .map(|options| self.import_options(options, call))
+            .transpose()?;
         let end = self.out.position();
         let mut arguments = vec![text];
         if let Some(Binding::Local { slot, .. }) = self.binding("import.referrer") {
             arguments.push(self.load(slot)?);
+            arguments.extend(kind);
         }
         let promise =
             self.emit_call(Callee::Import { rejected: false }, &arguments, call, false)?;

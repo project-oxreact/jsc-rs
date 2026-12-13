@@ -335,7 +335,7 @@ impl Tasks {
         let promise = realm.new_promise()?;
         let reason = if rejected {
             args.into_iter().next().ok_or(Error::Heap)?
-        } else if let [specifier, referrer] = args.as_slice() {
+        } else if let [specifier, referrer, options @ ..] = args.as_slice() {
             let len = specifier.string_len().ok_or(Error::Heap)?;
             *budget = budget.checked_sub(len).ok_or(Error::BudgetExceeded(0))?;
             let referrer = referrer.try_display(4096)?;
@@ -343,7 +343,20 @@ impl Tasks {
                 && let Ok(text) = String::from_utf16(&specifier.try_string_units(4096)?)
                 && let Ok(key) = crate::modules::resolve(Some(&referrer), &text)
             {
-                let key = crate::modules::ModuleType::JavaScript.key(&key);
+                use crate::modules::ModuleType;
+                let kind = match options {
+                    [] => ModuleType::JavaScript,
+                    [value] if value.as_scalar().is_some_and(Word::is_undefined) => {
+                        ModuleType::JavaScript
+                    }
+                    [value] => match value.try_display(4)?.as_str() {
+                        "json" => ModuleType::Json,
+                        "text" => ModuleType::Text,
+                        _ => return Err(Error::Heap),
+                    },
+                    _ => return Err(Error::Heap),
+                };
+                let key = kind.key(&key);
                 self.imports.push_back(Job::Import(key, promise.clone()));
                 return Ok(promise);
             }
