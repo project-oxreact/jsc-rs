@@ -51,7 +51,11 @@ The shell compiles the entire script before execution. Its default budget is
 10 million instructions per script. Change it with `--max-instructions N`.
 Loop branches count toward the budget. Compiler-generated profiling hints do
 not. The budget does not bound the memory or time spent inside individual
-builtins. The shell's `gc()` hook runs the tracing collector.
+builtins. The shell's `gc()` and `fullGC()` hooks run a full tracing collection.
+[`edenGC()`](tests/shell.rs) reclaims only objects allocated since the last
+collection. The [collector](src/heap.rs) scans older objects for references
+to younger ones and promotes surviving young objects. All three hooks return
+the number of live bytes tracked by the heap.
 
 ## Project scope
 
@@ -167,9 +171,10 @@ collection lookup. Scripts can wrap numbers, booleans, strings, BigInts and symb
 as objects and recover their primitive values with `valueOf()`. Boxed strings
 expose their UTF-16 code units as indexed properties. Scripts can read
 well-known symbols, use `Symbol.toStringTag` and inspect built-in iterator
-methods. Support for custom iterators varies by consumer. `Object.fromEntries` builds
-objects from iterable key-value pairs, including symbol keys. Maps and
-Sets distinguish BigInt keys from numbers.
+methods. [Custom iterators](tests/script_iterators.rs) can supply values to
+`for...of`, `Array.from`, the Map and Set constructors, and the grouping
+methods. `Object.fromEntries` builds objects from iterable key-value pairs,
+including symbol keys. Maps and Sets distinguish BigInt keys from numbers.
 `Object.groupBy` and `Map.groupBy` group iterable values by callback result.
 Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
@@ -181,14 +186,15 @@ and `intersection` accept Sets and the keys of Maps.
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. A buffer transfer detaches the
 original buffer and its views. `Uint8Array` supports `fromHex`, `toHex`
-and `setFromHex`, and can encode bytes with [`toBase64`](tests/uint8_base64.rs).
+and `setFromHex`. It can encode bytes with [`toBase64`](tests/uint8_base64.rs)
+and decode strings with [`fromBase64`](tests/uint8_from_base64.rs).
 Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric and BigInt typed arrays also
 support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`.
 [`toReversed` and `with`](tests/typed_copying.rs) return a new typed array.
-[`sort` and `toSorted`](tests/typed_sorting.rs) support the default numeric order.
-Their
-[callback methods](tests/typed_bigint_callbacks.rs) include `forEach`,
+[`sort` and `toSorted`](tests/typed_sorting.rs) support the default numeric
+order and [custom comparison functions](tests/typed_comparators.rs).
+Their [callback methods](tests/typed_bigint_callbacks.rs) include `forEach`,
 `map`, `filter`, [both reductions](tests/typed_bigint_folds.rs), `every`,
 `some` and all four `find` variants.
 Scripts can sum an iterable of numbers with `Math.sumPrecise`.
@@ -197,6 +203,8 @@ UTC date operations work in the default build. Local time and
 
 Scripts can escape literal pattern text with `RegExp.escape` and inspect
 `source`, `flags` and individual flag getters on `RegExp.prototype`.
+[`RegExp.prototype.toString`](tests/regexp_to_string.rs) reads `source` and
+then `flags`, including getters on a custom receiver.
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
 `search`, `split`, `replace` and `replaceAll`. String `matchAll` returns a
 lazy iterator for global regular expressions and primitive patterns.
