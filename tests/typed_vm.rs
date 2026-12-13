@@ -861,7 +861,6 @@ fn unsupported_paths_fail_explicitly() {
         "new ArrayBuffer(2).slice",
         // Enumeration would skip the virtual elements.
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",
-        "Object.keys(new Uint8Array(2))",
         "Object.freeze(new Uint8Array(2))",
         // Converting an object needs user code.
         "new Uint8Array(1)[0] = {valueOf: 1}",
@@ -992,7 +991,6 @@ fn native_runs_what_this_engine_refuses() {
     let library = std::path::Path::new(&release).join("lib");
     for (index, source) in [
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
-        "print(Object.keys(new Uint8Array(2)))",
         "print(new ArrayBuffer(4).slice(1).byteLength)",
     ]
     .into_iter()

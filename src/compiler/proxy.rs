@@ -18,6 +18,12 @@ impl Compiler<'_> {
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(proxy)], slow)?;
+        if method == ObjectMethod::Keys {
+            let count =
+                self.emit_call(Callee::Host(Host::TypedKeyCount), &inputs[..1], call, false)?;
+            self.out
+                .branch(opcode("op_jnundefined_or_null"), &[Register(count)], slow)?;
+        }
         let result = self.emit_call(Callee::Host(Host::Object(method)), inputs, call, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(slow)?;

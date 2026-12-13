@@ -164,6 +164,10 @@ const NATIVE: &[(&str, &str)] = &[
         "10",
     ),
     (
+        "let a=new BigInt64Array(2);a['-0']=1n;a['01']=2n;a[Symbol()]=3n;let keys=Object.keys.bind(null,a);print(keys().join(),typeof keys()[0],Object.keys(new Uint8Array(2)).join())",
+        "0,1,01 string 0,1",
+    ),
+    (
         "let x=3;function f(){let x=4;let eval=globalThis.eval.bind(null);return eval('x')}print(f());Promise.resolve('x+2').then(globalThis.eval.bind(null)).then(print)",
         "3\n5",
     ),
@@ -204,6 +208,10 @@ fn live_native_targets() {
 
 #[test]
 fn shares_limits() {
+    assert!(matches!(
+        script("Object.keys.bind(null,new Uint8Array(128))()").execute_value(200),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
     let s = "let count=0;let f=function(x){print(x);return x};for(let i=0;i<24;i++)f=f.bind(null);for(let j=0;j<20;j++)count+=f(j);count";
     let code = script(s);
     let mut steps = 0;

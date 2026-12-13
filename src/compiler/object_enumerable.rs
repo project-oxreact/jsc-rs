@@ -29,6 +29,28 @@ impl Compiler<'_> {
         let zero = self.constant(Word::from_i32(0))?;
         let index = self.snapshot(zero)?;
         let output = self.snapshot(zero)?;
+        // Typed indices are virtual enumerable own keys. Emit them
+        // incrementally before the named keys so an instruction limit
+        // also bounds the work and allocation for a large view.
+        if method == ObjectMethod::Keys {
+            let count =
+                self.emit_call(Callee::Host(Host::TypedKeyCount), &[source], call, false)?;
+            let names = self.out.new_label();
+            let numeric = self.out.new_label();
+            self.out
+                .branch(opcode("op_jundefined_or_null"), &[Register(count)], names)?;
+            self.out.bind(numeric)?;
+            self.out.branch(
+                opcode("op_jstricteq"),
+                &[Register(output), Register(count)],
+                names,
+            )?;
+            let key = self.emit_call(Callee::Host(Host::ToStringValue), &[output], call, false)?;
+            self.set_member((result, output), key, true)?;
+            self.emit("op_inc", &[Register(output), Unsigned(0)])?;
+            self.out.branch(opcode("op_jmp"), &[], numeric)?;
+            self.out.bind(names)?;
+        }
         let step = self.out.new_label();
         let next = self.out.new_label();
         let done = self.out.new_label();

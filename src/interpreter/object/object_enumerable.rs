@@ -112,7 +112,9 @@ impl Runtime<'_> {
             }
             R::Object(object) => {
                 // A typed array's indexed elements are virtual own properties.
-                if let Some(length) = object.typed_array_length() {
+                if method != ObjectMethod::Keys
+                    && let Some(length) = object.typed_array_length()
+                {
                     for index in 0..length {
                         keys.push(R::text(&index.to_string()));
                     }

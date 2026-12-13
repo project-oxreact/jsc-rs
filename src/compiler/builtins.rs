@@ -215,6 +215,7 @@ pub(super) enum Host {
     ApplyFirstArgument,
     RegExpMethod(RegExpMethod),
     IsProxy,
+    TypedKeyCount,
     ProxyIntegrity(ObjectMethod),
     RegExpConstructor,
     RegExpValue,
@@ -2216,6 +2217,11 @@ impl Builtin {
                 };
             }
             Host::ProxyIntegrity(method) => return runtime.proxy_integrity(method, args, site),
+            Host::TypedKeyCount => (match first {
+                RuntimeValue::Object(o) => o.typed_array_length(),
+                _ => None,
+            })
+            .map_or(Word::UNDEFINED, |n| Word::from_number_purified(n as f64)),
             Host::IsProxy => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
             }

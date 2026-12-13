@@ -813,7 +813,7 @@ impl ObjectRef {
 
     /// The live element count of a numeric typed array, or `None` for any other
     /// object. A detached or out-of-bounds view has no enumerable indices.
-    pub(super) fn typed_array_length(&self) -> Option<u64> {
+    pub(crate) fn typed_array_length(&self) -> Option<u64> {
         let view = self.typed_array_view()?;
         if view.is_detached() || view.is_out_of_bounds() {
             Some(0)
