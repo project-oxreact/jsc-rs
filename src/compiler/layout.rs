@@ -125,3 +125,11 @@ impl Script {
             .collect()
     }
 }
+
+impl crate::modules::AsyncGraph {
+    /// Inspect the compiled graph, including top-level await bodies, without
+    /// evaluating a dependency or changing the scheduling of any job.
+    pub fn layout(&self) -> Vec<BlockLayout<'_>> {
+        self.0.layout()
+    }
+}

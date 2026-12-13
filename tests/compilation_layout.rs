@@ -83,3 +83,37 @@ fn repeated_graph_compilation_and_relink() {
     assert_eq!(layout[1].source[0].id, "lib");
     assert!(layout[1].function.as_ref().unwrap().start >= layout[1].source[0].units.start);
 }
+
+#[test]
+fn repeat_async_graph_compilation_keeps_await_body_origins() {
+    let files = HashMap::from([
+        (
+            "main",
+            "import {f} from './dep';export const answer=await f()",
+        ),
+        (
+            "dep",
+            "let x=await 41; export async function f(){try{await 0;return x+1}catch(e){throw e}}",
+        ),
+    ]);
+    let graph = modules::link("main", &files).unwrap();
+    assert!(graph.compile().is_err());
+    let a = graph.compile_async().unwrap();
+    let b = graph.compile_async().unwrap();
+    let layout = a.layout();
+    assert_eq!(layout, b.layout());
+    assert!(
+        layout
+            .iter()
+            .any(|block| !block.handlers.is_empty() && block.source[0].id == "dep")
+    );
+    assert!(matches!(
+        a.execute(100_000).unwrap(),
+        modules::Evaluation::Fulfilled(_)
+    ));
+    let cold = modules::link("main", &files)
+        .unwrap()
+        .compile_async()
+        .unwrap();
+    assert_eq!(a.layout(), cold.layout());
+}
