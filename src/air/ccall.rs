@@ -11,9 +11,16 @@
 // AirCustom.cpp (a late def or late use cannot also be a late clobber),
 // b3/B3Bank.h (conservative scalar widths, 8 bytes without vectors),
 // jit/GPRInfo.h and jit/FPRInfo.h (the SysV register numbers),
-// b3/B3Type.h (scalar byte sizes), and
+// b3/B3Type.h (scalar byte sizes),
 // b3/B3LowerToAir.cpp (straight-line CCall expansion: stack moves, then
-// register moves, unless a source is a hardware register).
+// register moves, unless a source is a hardware register; immOrTmp keeps
+// an integer that fits a signed 32-bit immediate and otherwise uses the
+// child's temporary),
+// AirEmitShuffle.cpp (an immediate with no direct form is Move BigImm
+// into a new temporary, then the width move), and
+// b3/air/AirOpcode.opcodes (Move sign-extends a signed 32-bit immediate
+// into a register or an address; Move32 zero-extends it; BigImm targets
+// a register only).
 // See air/WEBKIT-LICENSES for the original notices and terms.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
@@ -54,6 +61,18 @@
 //! or a stack-slot source is one simultaneous shuffle, so a source is not
 //! overwritten before it is read. Result moves stay in result order unless
 //! a destination is a hardware register. Nothing is emitted.
+//!
+//! An integer argument may be an immediate. A value that fits in a signed
+//! 32-bit immediate uses that form: `Move` sign-extends it and `Move32`
+//! zero-extends it, including a store into an ABI stack slot. A 64-bit
+//! value that does not fit is `BigImm` into a register. `BigImm` has no
+//! address form, so a stack destination is a `BigImm` into one fresh GP
+//! temporary and then a move into the slot. When another source is a
+//! hardware register or a stack slot, each immediate is materialized into
+//! its own fresh temporary and the existing shuffle plans those copies
+//! with the other sources. A non-integer immediate, or an Int32 that does
+//! not fit the signed 32-bit form, is refused before a temporary is chosen
+//! or a shuffle is planned.
 
 use super::{
     Bank, Inst, LINUX_X64_CALLEE_SAVES, MAX_TMP_INDEX, Mention, ParallelCopy, Role,
@@ -380,6 +399,17 @@ pub enum CCallError {
     Width {
         width: u32,
     },
+    /// The immediate is not an integer, or its place is not a GP register
+    /// or GP stack slot.
+    ImmediateKind {
+        index: usize,
+        value: i64,
+    },
+    /// An Int32 immediate does not fit in a signed 32-bit immediate.
+    ImmediateRange {
+        index: usize,
+        value: i64,
+    },
 }
 
 impl std::fmt::Display for CCallError {
@@ -456,6 +486,13 @@ impl std::fmt::Display for CCallError {
                     "c-call scratch {tmp} is the callee and is live across the moves"
                 )
             }
+            Self::ImmediateKind { index, value } => {
+                write!(f, "argument {index} immediate {value} is not a gp integer")
+            }
+            Self::ImmediateRange { index, value } => write!(
+                f,
+                "argument {index} immediate {value} does not fit in a signed 32-bit immediate"
+            ),
         }
     }
 }
@@ -619,25 +656,121 @@ pub fn marshal_c_call(
     Ok(CCallMoves { arguments, results })
 }
 
+/// Where one scalar argument comes from before it is placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CCallSource {
+    Loc(ShuffleLoc),
+    /// A GP integer immediate. Floating-point immediates are rejected.
+    Imm(i64),
+}
+
+/// How an x86-64 integer immediate is encoded.
+///
+/// `Imm` fits in a signed 32-bit immediate. `Move` sign-extends it and
+/// `Move32` zero-extends it. `BigImm` is the full 64-bit value and can
+/// target a register only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImmForm {
+    Imm,
+    BigImm,
+}
+
+impl ImmForm {
+    /// Bits written by this form. `Imm` at width 4 zero-extends. `Imm` at
+    /// width 8 sign-extends. `BigImm` keeps all 64 bits and only pairs
+    /// with width 8.
+    #[must_use]
+    pub const fn materialize(self, value: i64, width: u32) -> Option<u64> {
+        if !form_fits(self, value, width) {
+            return None;
+        }
+        match (self, width) {
+            (Self::Imm, 4) => Some((value as u32) as u64),
+            (Self::Imm, 8) => Some((value as i32) as u64),
+            (Self::BigImm, 8) => Some(value as u64),
+            _ => None,
+        }
+    }
+}
+
+const fn form_fits(form: ImmForm, value: i64, width: u32) -> bool {
+    match (form, width) {
+        (ImmForm::Imm, 4 | 8) => fits_signed_imm32(value),
+        (ImmForm::BigImm, 8) => true,
+        _ => false,
+    }
+}
+
+const fn fits_signed_imm32(value: i64) -> bool {
+    value >= i32::MIN as i64 && value <= i32::MAX as i64
+}
+
 /// One scalar argument before it is placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CCallArg {
     pub value: CValue,
-    pub source: ShuffleLoc,
+    pub source: CCallSource,
+}
+
+impl CCallArg {
+    #[must_use]
+    pub const fn loc(value: CValue, source: ShuffleLoc) -> Self {
+        Self {
+            value,
+            source: CCallSource::Loc(source),
+        }
+    }
+
+    #[must_use]
+    pub const fn imm(value: CValue, immediate: i64) -> Self {
+        Self {
+            value,
+            source: CCallSource::Imm(immediate),
+        }
+    }
+}
+
+/// One lowered argument move. The constant stays on the immediate form.
+/// [`Inst`] records only the temporaries liveness can see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CCallMove {
+    Copy(ShuffleStep),
+    Immediate {
+        value: i64,
+        dst: ShuffleLoc,
+        width: u32,
+        form: ImmForm,
+    },
+}
+
+impl CCallMove {
+    #[must_use]
+    pub const fn as_copy(self) -> Option<ShuffleStep> {
+        match self {
+            Self::Copy(step) => Some(step),
+            Self::Immediate { .. } => None,
+        }
+    }
 }
 
 /// Argument moves for a straight-line lowering.
 ///
 /// `Split` is the selection-time order: every stack destination, then
-/// every register destination, each in argument order. `Simultaneous` is
-/// one shuffle, used when a source is a hardware register or a stack slot.
+/// every register destination, each in argument order. `Simultaneous`
+/// materializes each immediate into a fresh GP temporary, then plans one
+/// shuffle of those temporaries and the other sources. The materializations
+/// run before the shuffle. A hardware register or a stack slot source
+/// selects this form. An immediate alone does not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CCallArguments {
     Split {
-        stack: Vec<ShuffleStep>,
-        registers: Vec<ShuffleStep>,
+        stack: Vec<CCallMove>,
+        registers: Vec<CCallMove>,
     },
-    Simultaneous(ShufflePlan),
+    Simultaneous {
+        copies: ShufflePlan,
+        immediates: Vec<CCallMove>,
+    },
 }
 
 /// Result moves for a straight-line lowering.
@@ -669,12 +802,15 @@ impl CCallLowering {
         let mut insts = Vec::new();
         match &self.arguments {
             CCallArguments::Split { stack, registers } => {
-                for step in stack.iter().chain(registers) {
-                    insts.push(step_inst(*step)?);
+                for mov in stack.iter().chain(registers) {
+                    insts.push(move_inst(*mov)?);
                 }
             }
-            CCallArguments::Simultaneous(plan) => {
-                for step in &plan.steps {
+            CCallArguments::Simultaneous { copies, immediates } => {
+                for mov in immediates {
+                    insts.push(move_inst(*mov)?);
+                }
+                for step in &copies.steps {
                     insts.push(step_inst(*step)?);
                 }
             }
@@ -700,23 +836,27 @@ impl CCallLowering {
 ///
 /// Argument and result types are placed with [`place_c_call`]. The patch
 /// is [`build_c_call`]. Moves use the shuffle planner: independently, in
-/// the pinned order, when every argument source is a virtual temporary;
-/// as one simultaneous group when a source could alias a destination.
-/// An empty result-destination list leaves the result moves empty. A
-/// non-empty list must match the placed results.
+/// the pinned order, when every non-immediate source is a virtual
+/// temporary; as one simultaneous group when a source could alias a
+/// destination. An integer immediate that fits a signed 32-bit form is
+/// moved directly on that ordered path. Any other integer is `BigImm`
+/// into a register first. An empty result-destination list leaves the
+/// result moves empty. A non-empty list must match the placed results.
+/// Every argument is checked before a fresh temporary is chosen or a
+/// shuffle is planned.
 ///
 /// ```
 /// use jsc_rs::air::{
-///     CCallee, CCallArg, CCallArguments, CReturn, CValue, CallingConvention, ShuffleLoc,
-///     ShuffleScratch, Tmp, lower_c_call,
+///     CCallee, CCallArg, CCallArguments, CCallMove, CReturn, CValue, CallingConvention,
+///     ShuffleLoc, ShuffleScratch, Tmp, lower_c_call,
 /// };
 /// let lowered = lower_c_call(
 ///     CallingConvention::LinuxX64SysV,
 ///     CCallee::tmp(Tmp::gp(20)),
-///     &[CCallArg {
-///         value: CValue::Int64,
-///         source: ShuffleLoc::reg(Tmp::gp(21)),
-///     }],
+///     &[CCallArg::loc(
+///         CValue::Int64,
+///         ShuffleLoc::reg(Tmp::gp(21)),
+///     )],
 ///     CReturn::Value(CValue::Void),
 ///     &[],
 ///     &ShuffleScratch::default(),
@@ -726,7 +866,10 @@ impl CCallLowering {
 /// };
 /// assert!(stack.is_empty());
 /// assert_eq!(registers.len(), 1);
-/// assert_eq!(registers[0].dst, ShuffleLoc::reg(Tmp::gp(7)));
+/// let CCallMove::Copy(step) = registers[0] else {
+///     panic!("a virtual source is a copy");
+/// };
+/// assert_eq!(step.dst, ShuffleLoc::reg(Tmp::gp(7)));
 /// # Ok::<(), jsc_rs::air::CCallError>(())
 /// ```
 #[must_use = "c-call lowering errors are returned, not logged"]
@@ -740,14 +883,13 @@ pub fn lower_c_call(
 ) -> Result<CCallLowering, CCallError> {
     let values: Vec<CValue> = args.iter().map(|arg| arg.value).collect();
     let plan = place_c_call(convention, &values, result)?;
-    let mut argument_copies = Vec::with_capacity(args.len());
-    for (arg, place) in args.iter().zip(&plan.args) {
-        argument_copies.push(copy_into(arg.source, *place)?);
-    }
+    let prepared = prepare_args(args, &plan)?;
     let call = build_c_call(&plan, callee)?;
     reject_callee_scratch(callee, scratch)?;
-    let arguments = lower_argument_moves(&argument_copies, scratch)?;
     let result_copies = result_copies(&plan, result_destinations)?;
+    reject_duplicate_destinations(&result_copies)?;
+    let mut forbidden = forbidden_gp(callee, &prepared, result_destinations, scratch);
+    let arguments = lower_argument_moves(&prepared, scratch, &mut forbidden)?;
     let results = lower_result_moves(&result_copies, scratch)?;
     Ok(CCallLowering {
         plan,
@@ -757,24 +899,265 @@ pub fn lower_c_call(
     })
 }
 
-fn lower_argument_moves(
-    copies: &[ParallelCopy],
-    scratch: &ShuffleScratch,
-) -> Result<CCallArguments, CCallError> {
-    if copies.iter().any(|copy| aliases_argument_source(copy.src)) {
-        let plan = plan_shuffle(copies, scratch).map_err(CCallError::Move)?;
-        return Ok(CCallArguments::Simultaneous(plan));
+#[derive(Clone, Copy)]
+struct PreparedArg {
+    place: CPlace,
+    source: PreparedSource,
+}
+
+#[derive(Clone, Copy)]
+enum PreparedSource {
+    Loc(ShuffleLoc),
+    Imm { value: i64, form: ImmForm },
+}
+
+fn prepare_args(args: &[CCallArg], plan: &CCallPlan) -> Result<Vec<PreparedArg>, CCallError> {
+    if args.len() != plan.args.len() {
+        return Err(CCallError::Count {
+            role: "argument",
+            expected: plan.args.len(),
+            got: args.len(),
+        });
     }
+    let mut prepared = Vec::with_capacity(args.len());
+    for (index, (arg, place)) in args.iter().zip(&plan.args).enumerate() {
+        let source = match arg.source {
+            CCallSource::Loc(src) => {
+                let dst = place.shuffle_loc();
+                if src.bank() != dst.bank() {
+                    return Err(CCallError::Bank { src, dst });
+                }
+                PreparedSource::Loc(src)
+            }
+            CCallSource::Imm(value) => PreparedSource::Imm {
+                value,
+                form: classify_immediate(arg.value, *place, index, value)?,
+            },
+        };
+        prepared.push(PreparedArg {
+            place: *place,
+            source,
+        });
+    }
+    Ok(prepared)
+}
+
+fn classify_immediate(
+    value_ty: CValue,
+    place: CPlace,
+    index: usize,
+    value: i64,
+) -> Result<ImmForm, CCallError> {
+    if place.bank() != Bank::Gp || !matches!(value_ty, CValue::Int32 | CValue::Int64) {
+        return Err(CCallError::ImmediateKind { index, value });
+    }
+    match value_ty {
+        CValue::Int32 => {
+            if place.width() == 4 && fits_signed_imm32(value) {
+                Ok(ImmForm::Imm)
+            } else {
+                Err(CCallError::ImmediateRange { index, value })
+            }
+        }
+        CValue::Int64 => {
+            if place.width() != 8 {
+                Err(CCallError::ImmediateRange { index, value })
+            } else if fits_signed_imm32(value) {
+                Ok(ImmForm::Imm)
+            } else {
+                Ok(ImmForm::BigImm)
+            }
+        }
+        CValue::Void | CValue::Float | CValue::Double | CValue::V128 | CValue::Tuple => {
+            Err(CCallError::ImmediateKind { index, value })
+        }
+    }
+}
+
+fn lower_argument_moves(
+    prepared: &[PreparedArg],
+    scratch: &ShuffleScratch,
+    forbidden: &mut BTreeSet<u32>,
+) -> Result<CCallArguments, CCallError> {
+    let simultaneous = prepared
+        .iter()
+        .any(|arg| matches!(arg.source, PreparedSource::Loc(src) if aliases_argument_source(src)));
+    if simultaneous {
+        return lower_simultaneous(prepared, scratch, forbidden);
+    }
+    lower_ordered(prepared, scratch, forbidden)
+}
+
+fn lower_ordered(
+    prepared: &[PreparedArg],
+    scratch: &ShuffleScratch,
+    forbidden: &mut BTreeSet<u32>,
+) -> Result<CCallArguments, CCallError> {
+    let needs_relay = prepared.iter().any(|arg| {
+        matches!(
+            (arg.source, arg.place),
+            (
+                PreparedSource::Imm {
+                    form: ImmForm::BigImm,
+                    ..
+                },
+                CPlace::Stack { .. }
+            )
+        )
+    });
+    let relay = if needs_relay {
+        Some(allocate_relay(forbidden)?)
+    } else {
+        None
+    };
     let mut stack = Vec::new();
     let mut registers = Vec::new();
-    for copy in copies {
-        let steps = one_move(*copy, scratch)?;
-        match copy.dst {
-            ShuffleLoc::Slot { .. } => stack.extend(steps),
-            ShuffleLoc::Reg(_) => registers.extend(steps),
+    for arg in prepared {
+        let moves = ordered_moves(arg, scratch, relay)?;
+        match arg.place {
+            CPlace::Stack { .. } => stack.extend(moves),
+            CPlace::Reg { .. } => registers.extend(moves),
         }
     }
     Ok(CCallArguments::Split { stack, registers })
+}
+
+fn ordered_moves(
+    arg: &PreparedArg,
+    scratch: &ShuffleScratch,
+    relay: Option<Tmp>,
+) -> Result<Vec<CCallMove>, CCallError> {
+    match arg.source {
+        PreparedSource::Loc(src) => {
+            let steps = one_move(copy_into(src, arg.place)?, scratch)?;
+            Ok(steps.into_iter().map(CCallMove::Copy).collect())
+        }
+        PreparedSource::Imm { value, form } => {
+            let dst = arg.place.shuffle_loc();
+            let width = arg.place.width();
+            match (form, dst) {
+                (ImmForm::BigImm, ShuffleLoc::Slot { .. }) => {
+                    let relay = relay.ok_or(CCallError::Overflow)?;
+                    let mut moves = vec![CCallMove::Immediate {
+                        value,
+                        dst: ShuffleLoc::reg(relay),
+                        width: 8,
+                        form: ImmForm::BigImm,
+                    }];
+                    let stored = one_move(
+                        ParallelCopy {
+                            src: ShuffleLoc::reg(relay),
+                            dst,
+                            width,
+                        },
+                        scratch,
+                    )?;
+                    moves.extend(stored.into_iter().map(CCallMove::Copy));
+                    Ok(moves)
+                }
+                (ImmForm::BigImm, ShuffleLoc::Reg(_)) | (ImmForm::Imm, _) => {
+                    Ok(vec![CCallMove::Immediate {
+                        value,
+                        dst,
+                        width,
+                        form,
+                    }])
+                }
+            }
+        }
+    }
+}
+
+fn lower_simultaneous(
+    prepared: &[PreparedArg],
+    scratch: &ShuffleScratch,
+    forbidden: &mut BTreeSet<u32>,
+) -> Result<CCallArguments, CCallError> {
+    let mut immediates = Vec::new();
+    let mut copies = Vec::with_capacity(prepared.len());
+    for arg in prepared {
+        match arg.source {
+            PreparedSource::Loc(src) => copies.push(copy_into(src, arg.place)?),
+            PreparedSource::Imm { value, form } => {
+                let relay = allocate_relay(forbidden)?;
+                let width = if form == ImmForm::BigImm {
+                    8
+                } else {
+                    arg.place.width()
+                };
+                immediates.push(CCallMove::Immediate {
+                    value,
+                    dst: ShuffleLoc::reg(relay),
+                    width,
+                    form,
+                });
+                copies.push(ParallelCopy {
+                    src: ShuffleLoc::reg(relay),
+                    dst: arg.place.shuffle_loc(),
+                    width: arg.place.width(),
+                });
+            }
+        }
+    }
+    let plan = plan_shuffle(&copies, scratch).map_err(CCallError::Move)?;
+    Ok(CCallArguments::Simultaneous {
+        copies: plan,
+        immediates,
+    })
+}
+
+fn forbidden_gp(
+    callee: CCallee,
+    prepared: &[PreparedArg],
+    destinations: &[ShuffleLoc],
+    scratch: &ShuffleScratch,
+) -> BTreeSet<u32> {
+    let mut forbidden = BTreeSet::new();
+    if let CCallee::Tmp { tmp, .. } | CCallee::Addr { base: tmp, .. } = callee
+        && tmp.bank == Bank::Gp
+    {
+        forbidden.insert(tmp.index);
+    }
+    for arg in prepared {
+        if let PreparedSource::Loc(ShuffleLoc::Reg(tmp)) = arg.source
+            && tmp.bank == Bank::Gp
+        {
+            forbidden.insert(tmp.index);
+        }
+        if let CPlace::Reg { tmp, .. } = arg.place
+            && tmp.bank == Bank::Gp
+        {
+            forbidden.insert(tmp.index);
+        }
+    }
+    for dst in destinations {
+        if let ShuffleLoc::Reg(tmp) = *dst
+            && tmp.bank == Bank::Gp
+        {
+            forbidden.insert(tmp.index);
+        }
+    }
+    for tmp in &scratch.gp {
+        forbidden.insert(tmp.index);
+    }
+    forbidden
+}
+
+fn allocate_relay(forbidden: &mut BTreeSet<u32>) -> Result<Tmp, CCallError> {
+    let mut index = forbidden
+        .iter()
+        .copied()
+        .filter(|index| *index >= GP_REGISTER_COUNT)
+        .max()
+        .map_or(GP_REGISTER_COUNT, |highest| highest.saturating_add(1));
+    while forbidden.contains(&index) {
+        index = index.checked_add(1).ok_or(CCallError::Overflow)?;
+    }
+    if index > MAX_TMP_INDEX {
+        return Err(CCallError::Overflow);
+    }
+    forbidden.insert(index);
+    Ok(Tmp::gp(index))
 }
 
 fn lower_result_moves(
@@ -859,6 +1242,48 @@ fn one_move(copy: ParallelCopy, scratch: &ShuffleScratch) -> Result<Vec<ShuffleS
     Ok(plan_shuffle(&[copy], scratch)
         .map_err(CCallError::Move)?
         .steps)
+}
+
+fn move_inst(mov: CCallMove) -> Result<Inst, CCallError> {
+    match mov {
+        CCallMove::Copy(step) => step_inst(step),
+        CCallMove::Immediate {
+            value,
+            dst,
+            width,
+            form,
+        } => immediate_inst(value, dst, width, form),
+    }
+}
+
+fn immediate_inst(
+    value: i64,
+    dst: ShuffleLoc,
+    width: u32,
+    form: ImmForm,
+) -> Result<Inst, CCallError> {
+    if form.materialize(value, width).is_none() {
+        return Err(CCallError::MoveForm);
+    }
+    match dst {
+        ShuffleLoc::Slot { .. } => {
+            if form != ImmForm::Imm {
+                return Err(CCallError::MoveForm);
+            }
+            Ok(Inst::pad())
+        }
+        ShuffleLoc::Reg(tmp) => {
+            if tmp.bank != Bank::Gp {
+                return Err(CCallError::MoveForm);
+            }
+            let role = match width {
+                4 => Role::ZDef,
+                8 => Role::Def,
+                _ => return Err(CCallError::MoveForm),
+            };
+            Ok(Inst::mentions([Mention::new(tmp, role)]))
+        }
+    }
 }
 
 fn step_inst(step: ShuffleStep) -> Result<Inst, CCallError> {
