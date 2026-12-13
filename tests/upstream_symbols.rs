@@ -187,7 +187,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Accessors, private names and user-defined coercion.
     (
         "by-val-symbol-key-collected-in-slow-path.js",
-        Fails("Unsupported call target at UTF-16 offset 724"),
+        Fails("Unsupported constructor at UTF-16 offset 1259"),
     ),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
