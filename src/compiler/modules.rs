@@ -86,6 +86,7 @@ impl Graph {
                 root.argument_references = &plan.references;
                 root.block_names = &plan.names;
                 root.reserve_module(plan.tree)?;
+                root.module_metadata(&self.units[index])?;
                 environments.push(std::mem::take(&mut root.scopes[1]));
             }
             let mut namespaces = Vec::new();
@@ -237,6 +238,29 @@ impl Compiler<'_> {
             (0, 0),
             false,
         )?;
+        Ok(())
+    }
+
+    fn module_metadata(&mut self, unit: &Unit) -> Result<()> {
+        let expressions = &unit.syntax.program.expressions;
+        if expressions
+            .iter()
+            .any(|e| matches!(e.kind, ExprKind::ImportMeta))
+        {
+            let object = self.local()?;
+            self.empty_object(object)?;
+            let value = self.constant(RuntimeValue::text(&unit.id))?;
+            for name in ["filename", "url"] {
+                let key = self.constant(RuntimeValue::text(name))?;
+                self.set_member((object, key), value, true)?;
+            }
+            // The unspellable binding lives in the lexical environment,
+            // including for closures invoked from a different module.
+            self.scopes[self.base].insert(
+                "import.meta".into(),
+                Entry::local(self.level, object, false),
+            );
+        }
         Ok(())
     }
 

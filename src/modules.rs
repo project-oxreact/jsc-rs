@@ -40,7 +40,11 @@
 //!
 //! A pending evaluation has no external job source. The shell helper
 //! `drainMicrotasks()` cannot reenter an active batch of module bodies.
-//! The module goal excludes dynamic import, `import.meta` and import attributes.
+//! Each module has its own extensible, null-prototype `import.meta` object.
+//! Its writable, enumerable and configurable `filename` and `url` properties
+//! both start as the normalized virtual ID. They expose no host location.
+//! Mutating them does not change the module ID used for resolution.
+//! The module goal excludes import attributes.
 //! Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
 //! 16,384 requests and 4 KiB per ID. Re-export propagation and materialized

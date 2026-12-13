@@ -1421,10 +1421,7 @@ impl<'a> Compiler<'a> {
             }),
             ExprKind::This => self.identifier("this", offset),
             ExprKind::NewTarget => self.identifier("new.target", offset),
-            ExprKind::ImportMeta => Err(Error::Unsupported {
-                offset,
-                feature: "import.meta",
-            }),
+            ExprKind::ImportMeta => self.static_identifier("import.meta", offset),
             ExprKind::DynamicImport(_) => Err(Error::Unsupported {
                 offset,
                 feature: "dynamic import",
