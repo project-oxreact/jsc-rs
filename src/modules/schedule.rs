@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Compute the waits from InnerModuleEvaluation before emitting bytecode.
+//! The DFS finishing order is also the tie breaker between ready ancestors.
+
+use super::Unit;
+
+impl Unit {
+    pub(super) fn is_async(&self) -> bool {
+        self.syntax.top_level_await || !self.async_dependencies.is_empty()
+    }
+}
+
+pub(super) fn prepare(units: &mut [Unit], order: &[usize]) {
+    if !units.iter().any(|m| m.syntax.top_level_await) {
+        return;
+    }
+    // Kosaraju's second pass labels each strongly connected component
+    // with the first module entered by the original depth-first traversal.
+    let mut incoming = vec![Vec::new(); units.len()];
+    for (parent, unit) in units.iter().enumerate() {
+        for &dep in &unit.dependencies {
+            incoming[dep].push(parent);
+        }
+    }
+    let mut root = vec![None; units.len()];
+    let mut stack = Vec::new();
+    for &id in order.iter().rev() {
+        stack.push(id);
+        while let Some(next) = stack.pop() {
+            if root[next].is_none() {
+                root[next] = Some(id);
+                stack.extend_from_slice(&incoming[next]);
+            }
+        }
+    }
+
+    // Within a cycle, a back edge reaches an unfinished DFS ancestor
+    // with no evaluation order yet. Waiting on it would deadlock. After
+    // leaving the cycle every incoming request waits on its root instead.
+    let mut finished = vec![false; units.len()];
+    let mut seen = vec![None; units.len()];
+    for &id in order {
+        let mut waits = Vec::new();
+        for &dep in &units[id].dependencies {
+            let target = if root[dep] == root[id] {
+                dep
+            } else {
+                root[dep].unwrap()
+            };
+            if finished[target] && units[target].is_async() && seen[target] != Some(id) {
+                seen[target] = Some(id);
+                waits.push(target);
+            }
+        }
+        units[id].async_dependencies = waits;
+        finished[id] = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::link;
+    use std::collections::HashMap;
+
+    #[test]
+    fn wait_for_cycle_root_outside_and_skip_back_edges_inside() {
+        let files = HashMap::from([
+            ("entry", "import 'a';import 'b';import 'mid';import 'side'"),
+            ("a", "import 'b';await 1"),
+            ("b", "import 'a';await 2"),
+            ("mid", "export * from 'b'"),
+            ("side", "export async function f(){await 3}"),
+        ]);
+        let graph = link("entry", &files).unwrap();
+        let waits = |name: &str| {
+            graph
+                .units
+                .iter()
+                .find(|m| m.id == name)
+                .unwrap()
+                .async_dependencies
+                .iter()
+                .map(|&d| graph.units[d].id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert!(graph.is_async());
+        assert_eq!(waits("entry"), ["a", "mid"]);
+        assert_eq!(waits("mid"), ["a"]);
+        assert_eq!(waits("a"), ["b"]);
+        assert!(waits("b").is_empty());
+        assert!(waits("side").is_empty());
+    }
+}

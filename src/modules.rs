@@ -29,6 +29,8 @@
 //! bindings also have work and size limits. Execution uses the interpreter's
 //! instruction budget, including initialization and calls across modules.
 
+mod schedule;
+
 use crate::parser::{self, ExportSource, ImportName};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -108,6 +110,7 @@ pub(crate) struct Unit {
     pub source: Vec<u16>,
     pub syntax: parser::Module,
     dependencies: Vec<usize>,
+    pub async_dependencies: Vec<usize>,
     pub imports: HashMap<String, Target>,
     pub exports: Vec<(String, Target)>,
 }
@@ -122,7 +125,7 @@ pub(crate) enum Target {
 impl Graph {
     /// Whether the entry or any reachable dependency contains top-level await.
     pub fn is_async(&self) -> bool {
-        self.units.iter().any(|unit| unit.syntax.top_level_await)
+        self.units[0].is_async()
     }
 
     /// Module identifiers in synchronous dependency-first evaluation order.
@@ -239,12 +242,14 @@ where
             source,
             syntax,
             dependencies,
+            async_dependencies: Vec::new(),
             imports: HashMap::new(),
             exports: Vec::new(),
         });
     }
     let order = postorder(&units);
     resolve_bindings(&mut units)?;
+    schedule::prepare(&mut units, &order);
     Ok(Graph { units, order })
 }
 
