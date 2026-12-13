@@ -159,14 +159,26 @@ impl Context {
                     opcode: "eval syntax",
                 };
             }
-            runtime.throw_error(
-                "SyntaxError",
-                &err.message,
-                Site {
-                    offset,
-                    text: source,
-                },
-            )
+            // Only a genuine parse error reaches this branch. Preserve
+            // unsupported grammar as a VM refusal above.
+            let message = match err.message.as_str() {
+                "line break after throw" => "Cannot have a newline after 'throw'.".into(),
+                "expected an expression" if err.span.start.offset == source.len() => {
+                    "Unexpected end of script".into()
+                }
+                "expected a supported expression"
+                    if let Some(token) = source.get(err.span.range())
+                        && token.len() == 1
+                        && token[0] <= 127
+                        && (token[0] as u8).is_ascii_punctuation() =>
+                {
+                    format!("Unexpected token '{}'", token[0] as u8 as char)
+                }
+                _ => err.message,
+            };
+            let line =
+                matches!(input.goal, DynamicGoal::Function(_)).then_some(err.span.start.line);
+            runtime.throw_dynamic_syntax(&message, line, offset)
         })?;
         if !self.scopes.is_empty() && !tree.strict && matches!(goal, Goal::Eval) {
             let scope = eval_bindings::var_scope(&self.scopes).ok_or(VmError::Unsupported {

@@ -130,7 +130,7 @@ impl Parser<'_> {
             }
         } else if self.word("throw") {
             self.bump();
-            if self.token.line_break_before {
+            if self.token.line_break_before || self.token.kind == TokenKind::Eof {
                 return Err(self.error("line break after throw"));
             }
             let value = self.expression(COMMA, true)?;

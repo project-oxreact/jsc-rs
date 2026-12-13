@@ -123,6 +123,14 @@ const CASES: &[(&str, &str)] = &[
         "let x=()=>null.f,o={f(){null.x}};for(let f of [x,o.f])try{f()}catch(e){print(e.stack.split('@')[0])}",
         "x\nf",
     ),
+    (
+        "function p(f){try{f()}catch(e){print(e.name,e.message,e.line,e.column,e.stack.split('\\n')[0])}}\np(()=>Function(\"let =\"))\np(()=>Function(\"x\",\"return )\"))\np(()=>Function(\"if(\"))\np(()=>Function(\"let ;\\nlet q = ;\"))\np(()=>eval(\"let =\"))\np(()=>eval(\"throw\"))\np(()=>eval(\"let x = ;\"))\np(()=>eval(\")\"))",
+        "SyntaxError Unexpected token '}' 4 15 Function@[native code]\nSyntaxError Unexpected token ')' 3 15 Function@[native code]\nSyntaxError Unexpected token '}' 4 15 Function@[native code]\nSyntaxError Unexpected token ';' 4 15 Function@[native code]\nSyntaxError Unexpected end of script 6 11 eval@[native code]\nSyntaxError Cannot have a newline after 'throw'. 7 11 eval@[native code]\nSyntaxError Unexpected token ';' 8 11 eval@[native code]\nSyntaxError Unexpected token ')' 9 11 eval@[native code]",
+    ),
+    (
+        "Error.stackTraceLimit=0;try{Function('let x =')}catch(e){print(e.line,e.column,e.stack)}try{eval('let x =')}catch(e){print(e.line,e.column,e.stack)}",
+        "4 undefined undefined\nundefined undefined undefined",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {

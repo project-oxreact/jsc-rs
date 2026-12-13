@@ -299,7 +299,9 @@ impl<'a> Sources<'a> {
             // Dynamic source has a position but no URL. A limit that
             // leaves only native frames exposes zero for both coordinates.
             let (label, line, column) = top.unwrap_or(("", 0, 0));
-            put("line", Word::from_u32(line as u32).into())?;
+            if !target.has_own_key(&"line".into())? {
+                put("line", Word::from_u32(line as u32).into())?;
+            }
             put("column", Word::from_u32(column as u32).into())?;
             if !label.is_empty() {
                 put("sourceURL", R::text(label))?;

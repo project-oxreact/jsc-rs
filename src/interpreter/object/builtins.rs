@@ -704,6 +704,30 @@ impl Runtime<'_> {
         }
     }
 
+    /// The Function constructor reports the parser's line on the error,
+    /// even if stack collection is disabled. The stack itself still points
+    /// to the constructor call. Eval uses the caller's position for both.
+    pub(crate) fn throw_dynamic_syntax(
+        &self,
+        message: &str,
+        line: Option<usize>,
+        offset: usize,
+    ) -> Error {
+        let error = self.throw("SyntaxError", message, Site { offset, text: &[] });
+        if let (Some(line), Error::Thrown { value, .. }) = (line, &error)
+            && let Err(failure) = self.realm.define_data(
+                value,
+                R::text("line"),
+                Word::from_u32(line as u32).into(),
+                crate::interpreter::METHOD_ATTRIBUTES,
+                offset,
+            )
+        {
+            return failure;
+        }
+        error
+    }
+
     /// Creates a catchable JavaScript exception carrying `name` and `message`.
     pub(crate) fn throw_error(&self, name: &'static str, message: &str, site: Site<'_>) -> Error {
         self.throw(name, message, site)
