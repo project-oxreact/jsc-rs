@@ -261,3 +261,51 @@ fn registry_pruning_accounts_for_ready_storage() {
         ready.live_bytes
     );
 }
+
+#[test]
+fn unwinding_writer_keeps_its_barrier_and_deferred_cost() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let owner = object(&space, &scope, None);
+    let before = collect(&space);
+    let child = space.new_object(None).unwrap();
+    let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        space
+            .vm()
+            .write(owner, |cell| {
+                let mut state = promise::State::default();
+                state.reactions.push_back(promise::Reaction::Forward(child));
+                cell.promise = Some(Box::new(promise::Slot::Promise(state)));
+                assert!(matches!(space.vm().collect(), Err(VmError::Busy)));
+                panic!("aborted write");
+            })
+            .unwrap()
+    }));
+    assert!(write.is_err());
+    let r = eden(&space);
+    assert_eq!(r.remembered_scans, 1);
+    assert!(alive(&space, child));
+    assert!(r.allocated_bytes > size_of::<Object>());
+    assert_eq!(before.live_bytes + r.allocated_bytes, r.live_bytes);
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn cached_data_property_store_uses_the_owner_barrier() {
+    let space = ObjectSpace::new();
+    let scope = space.vm().scope().unwrap();
+    let receiver = object(&space, &scope, None);
+    put(&space, receiver, "field", Value::NULL);
+    collect(&space);
+    let child = space.new_object(None).unwrap();
+    let handle = receiver.handle().unwrap();
+    assert!(space.write_cached_data_property(handle, 0, child).unwrap());
+    let report = eden(&space);
+    assert_eq!(report.remembered_scans, 1);
+    assert!(alive(&space, child));
+    assert_eq!(
+        space.read_cached_data_property(handle, 0).unwrap(),
+        Some(child)
+    );
+    assert_eq!(eden(&space).traced_cells, 0);
+}
