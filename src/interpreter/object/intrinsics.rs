@@ -75,6 +75,10 @@ pub(crate) enum BuiltinFrame {
     DateMethod(&'static str, u8),
     TypedConstruct,
     TypedPrototype(&'static str, u8),
+    /// `TypedArray.prototype.set` with an array-like source: observable length
+    /// and element Gets, per-element conversion, and a fixed target length for
+    /// the initial range check.
+    TypedSetArrayLike,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -137,6 +141,7 @@ impl BuiltinFrame {
             Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply | Self::TypedElementPut => 3,
+            Self::TypedSetArrayLike => 2,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0

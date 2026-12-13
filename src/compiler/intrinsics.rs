@@ -5,7 +5,9 @@
 
 use super::builtins::StringMethod;
 use super::*;
-use crate::interpreter::{BuiltinFrame, Error as VmError, ObjectPrototypeMethod, ScriptHost};
+use crate::interpreter::{
+    BuiltinFrame, Error as VmError, ObjectPrototypeMethod, ScriptHost, TypedOp,
+};
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
@@ -60,6 +62,59 @@ fn compile_frame(method: BuiltinFrame) -> Result<Block<Builtin>> {
 }
 
 impl Compiler<'_> {
+    /// `TypedArray.prototype.set` for an array-like source. The target is the
+    /// receiver, followed by the source and optional offset. The target length
+    /// is captured after offset conversion and before the source length Get,
+    /// then each source element is read and converted observable.
+    fn typed_set_array_like_frame(&mut self) -> Result<(i32, usize)> {
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let source = FIRST_ARGUMENT as i32;
+        let raw_offset = source + 1;
+        let offset = self.primitive(raw_offset, (0, 0), Hint::Number)?;
+        let offset = self.typed_step(TypedOp::SetOffset, &[offset])?;
+        let target_length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let raw_length = self.get_member((source, length_key))?;
+        let raw_length = self.primitive(raw_length, (0, 0), Hint::Number)?;
+        let source_length = self.emit_call(
+            Callee::Host(Host::ArrayIncludesLength),
+            &[raw_length],
+            (0, 0),
+            false,
+        )?;
+        let end = self.binary(BinaryOp::Add, offset, source_length, 0)?;
+        let too_long = self.binary(BinaryOp::Gt, end, target_length, 0)?;
+        let in_range = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(too_long)], in_range)?;
+        self.throw_error(
+            "RangeError",
+            "Range consisting of offset and length are out of bounds",
+        )?;
+        self.out.bind(in_range)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let step = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.bind(step)?;
+        let more = self.binary(BinaryOp::Lt, index, source_length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let value = self.get_member((source, index))?;
+        let converted = self.primitive(value, (0, 0), Hint::Element)?;
+        let destination = self.binary(BinaryOp::Add, offset, index, 0)?;
+        let strict = self.strict;
+        self.strict = true;
+        let written = self.set_member((target, destination), converted, false);
+        self.strict = strict;
+        written?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(done)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        Ok((undefined, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -254,6 +309,7 @@ impl Compiler<'_> {
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
+            TypedSetArrayLike => return self.typed_set_array_like_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

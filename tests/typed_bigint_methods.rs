@@ -300,12 +300,10 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 7] = [
+const REFUSED: [&str; 5] = [
     "var a = new BigInt64Array(2); try { print(a.fill({})) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(2); print(a.fill([1n]) + '')",
     "var a = new BigUint64Array(2); print(a.fill([]) + '')",
-    "var a = new BigInt64Array(5); try { a.set([{}]) } catch (e) { print(e.name) }",
-    "var a = new BigInt64Array(5); try { a.set({ length: 1, 0: {} }) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(5); print(a.fill(1n, { valueOf() { return 1 } }) + '')",
     "var a = new BigInt64Array(5); a.set('12'); print(a + '')",
 ];

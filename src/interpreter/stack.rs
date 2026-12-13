@@ -11,7 +11,9 @@ use super::object::GeneratorState;
 use super::object::{
     ArrayBuiltin, BuiltinFrame, CallArguments, ClosureTrace, DeferredWasm, HostConstructor, Realm,
 };
-use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
+use super::{
+    CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, TypedMethod, Word,
+};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -1981,6 +1983,37 @@ fn execute_script_inner<B: ScriptHost>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
+                                    if matches!(
+                                        method,
+                                        (
+                                            _,
+                                            super::object::CollectionFunction::TypedMethod(
+                                                TypedMethod::Set
+                                            )
+                                        )
+                                    ) && let RuntimeValue::Object(target) = &receiver
+                                        && target.is_typed_array()
+                                        && args.first().is_some_and(|source| {
+                                            matches!(
+                                                source,
+                                                RuntimeValue::Object(object)
+                                                    if !object.is_typed_array()
+                                            )
+                                        })
+                                    {
+                                        active.pc = resume;
+                                        active.call_site = offset;
+                                        active.dst = Destination::Register(dst);
+                                        stack.enter_builtin(
+                                            BuiltinFrame::TypedSetArrayLike,
+                                            receiver,
+                                            None,
+                                            &args,
+                                            &realm,
+                                            &mut available,
+                                        )?;
+                                        continue;
+                                    }
                                     let text = active.call_text(offset, script_source);
                                     match Runtime::new(&realm).call_collection_function(
                                         method,
