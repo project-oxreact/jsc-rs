@@ -106,11 +106,15 @@ order and observe changes to later properties.
 tag without converting them to strings. Each template site reuses a frozen
 array of cooked strings with a frozen `raw` array. A tag called through
 a property, including a `super` property, receives the original receiver.
+[`String.raw`](tests/string_raw_vm.rs) reads the raw segments and converts
+each substitution in order.
 
-A block can declare resources with [`using`](tests/resources.rs). On exit,
-the interpreter calls their `Symbol.dispose` methods in reverse order,
-including on `return` and `throw`. When cleanup throws during exception
-handling, a `SuppressedError` keeps both errors.
+[`using` and `await using`](tests/resources.rs) dispose of resources in
+reverse order when execution leaves their scope, including on a labelled
+break, a return or an exception. Asynchronous cleanup can suspend execution.
+If cleanup throws while handling another exception, `SuppressedError` keeps
+both errors. Scripts can also register cleanup callbacks on a
+`DisposableStack` or `AsyncDisposableStack`.
 
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
@@ -171,6 +175,11 @@ compiled code shares the script's execution budget. Source length and
 scope depth are bounded. The compiler checks global declarations against
 the current property descriptors before installing them.
 
+In non-strict code, [`with`](tests/with.rs) resolves names against an
+object, respecting inherited properties and `Symbol.unscopables`.
+A closure created inside the statement can keep using that object after
+the statement ends.
+
 In the shell, [`createGlobalObject()`](tests/realms.rs) creates a realm
 with its own global bindings and built-in prototypes. Calling `other.eval`
 on the returned object runs code in that realm. Functions retain their
@@ -225,7 +234,10 @@ writes, descriptors, membership, deletion, key enumeration, prototypes
 and extensibility. Callable targets support `apply` and constructible
 targets support `construct`. The interpreter checks target invariants
 after a trap returns. `Proxy.revocable` provides a function that
-disconnects the proxy. Some operations on nested proxies remain unsupported.
+disconnects the proxy. An outer proxy can forward
+[descriptor queries](tests/proxy_nested_descriptor.rs)
+and [key enumeration](tests/proxy_nested_keys.rs) to an inner proxy. Some
+nested traps still lack the checks needed to validate their results.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -245,11 +257,12 @@ Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
 callback. Maps and Sets support `forEach`. A Map can fill a missing entry
 with `getOrInsert` or compute it lazily with a direct call to
-`getOrInsertComputed`. Set operations such as `union`
-and `intersection` accept Sets and the keys of Maps.
+`getOrInsertComputed`. The Set methods [`union`](tests/set_union_setlike.rs),
+[`intersection`](tests/set_intersection_setlike.rs),
+[`difference`](tests/set_difference_setlike.rs),
 [`isSubsetOf`](tests/set_subset_setlike.rs),
 [`isSupersetOf`](tests/set_superset_setlike.rs) and
-[`isDisjointFrom`](tests/set_disjoint_setlike.rs) also accept set-like
+[`isDisjointFrom`](tests/set_disjoint_setlike.rs) accept set-like
 objects with `size`, `has` and `keys`. Scripts can borrow
 [Array sorting methods](tests/array_sort_builtin.rs) for array-like
 objects. `sort` writes back to the receiver and `toSorted` returns a copy.
@@ -261,8 +274,9 @@ and `setFromHex`. It can encode bytes with [`toBase64`](tests/uint8_base64.rs)
 and decode strings with [`fromBase64`](tests/uint8_from_base64.rs).
 [`setFromBase64`](tests/uint8_set_from_base64.rs) decodes into an existing
 view and reports the number of input characters read and bytes written.
-Typed arrays support `set`, `fill`,
-`copyWithin`, `slice` and `subarray`. Numeric and BigInt typed arrays also
+Typed arrays support `set`, [`fill`](tests/typed_fill_observable.rs),
+[`copyWithin`](tests/typed_copy_within_observable.rs), `slice` and `subarray`.
+Numeric and BigInt typed arrays also
 support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`.
 [`toReversed` and `with`](tests/typed_copying.rs) return a new typed array.
 [`sort` and `toSorted`](tests/typed_sorting.rs) support the default numeric
@@ -368,7 +382,10 @@ overflow can promote a 32-bit integer result to a double in compiled code.
 and NaN representation. Other supported operations include integer
 remainder, bitwise operations, shifts, nullish checks and logical negation.
 Comparisons and conditional branches can mix integers and doubles.
-Compiled code can start at function entry or a hot loop.
+Compiled code can start at function entry or a hot loop. At a supported
+call site, it hands the interpreter the current locals, call position and
+remaining budget. The compiler emits a continuation for the instruction
+after the call.
 If a guard fails, the interpreter resumes at the affected bytecode with
 the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
