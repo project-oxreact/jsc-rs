@@ -82,6 +82,17 @@ fn intl_locale_options_and_realm_behaviour() {
           shadowed.toString = function () { return 'en-!'; };
           print(Intl.getCanonicalLocales([shadowed]).join(','));
 
+          let target = { length: 1, 0: 'iw' };
+          let proxy = new Proxy(target, {
+              has: function (t, k) { return k in t; },
+              get: function (t, k) { return t[k]; }
+          });
+          print(Intl.getCanonicalLocales(proxy).join(','));
+          try { new Intl.Locale('en', { get calendar() { throw new RangeError('boom'); } }) }
+          catch (e) { print(e.name, e.message) }
+          try { Intl.getCanonicalLocales({ get length() { throw new TypeError('len'); } }) }
+          catch (e) { print(e.name, e.message) }
+
           let keep = new Intl.Locale('fr-CA');
           for (let i = 0; i < 2000; ++i) { let x = new Intl.Locale('en'); x.toString(); }
           print(keep.toString(), keep.region);",
@@ -108,6 +119,9 @@ fn intl_locale_options_and_realm_behaviour() {
             "true true en",
             "he",
             "he",
+            "he",
+            "RangeError boom",
+            "TypeError len",
             "fr-CA CA",
         ]
     );
