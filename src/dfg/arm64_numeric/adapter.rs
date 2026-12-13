@@ -17,7 +17,9 @@ use super::double::{DoubleIntrinsic, DoubleOp, double_sequence, intrinsic_sequen
 use super::encode::{EncodeError, EncodedProgram, encode};
 use super::int32::{Int32Op, int32_mul_sequence, int32_negate, int32_sequence};
 use super::int52::{Int52Op, int52_sequence};
-use super::{BailoutKind, Fpr, Gpr, Instruction, Machine, Recovery, RunOutcome, apple_assembly};
+use super::{
+    BailoutKind, Fpr, Gpr, Instruction, Machine, MachineError, Recovery, RunOutcome, apple_assembly,
+};
 use crate::baseline::VirtualRegister;
 use crate::dfg::graph::{DfgGraph, NodeKind, Prediction};
 use crate::dfg::predict::ResultKind;
@@ -182,6 +184,11 @@ pub enum PlanError {
         found: NumericKind,
     },
     TooManyRegisters,
+    Machine(MachineError),
+    BadLocation {
+        kind: NumericKind,
+        location: Location,
+    },
     UnsupportedConversion {
         node: usize,
         from: NumericKind,
@@ -213,6 +220,10 @@ impl fmt::Display for PlanError {
                 "argument {argument} has kind {found:?}, expected {expected:?}"
             ),
             Self::TooManyRegisters => write!(f, "plan needs more machine registers"),
+            Self::Machine(error) => write!(f, "machine: {error}"),
+            Self::BadLocation { kind, location } => {
+                write!(f, "{kind:?} value does not fit {location:?}")
+            }
             Self::UnsupportedConversion { node, from, to } => {
                 write!(f, "node {node} cannot convert {from:?} to {to:?}")
             }
@@ -258,43 +269,42 @@ impl GraphPlan {
                     found: value.kind(),
                 });
             }
-            set_value(&mut machine, binding.location, value);
+            set_value(&mut machine, binding.location, value)?;
         }
-        let outcome = machine.run(&self.code);
-        if outcome == RunOutcome::Completed {
-            let value = read_value(&machine, self.result, self.result_kind);
-            return Ok(PlanRun {
-                outcome,
-                value: Some(value),
-                bailout: None,
-                recovered: Vec::new(),
-            });
-        }
-        let RunOutcome::Bailed(kind) = outcome else {
-            unreachable!()
-        };
-        let pc = machine.bailout_pc.unwrap_or(usize::MAX);
-        let edge = self
-            .bailouts
-            .iter()
-            .find(|edge| edge.instruction == pc && edge.kind == kind)
-            .or_else(|| self.bailouts.iter().find(|edge| edge.kind == kind))
-            .cloned();
-        let recovered = edge
-            .as_ref()
-            .map(|edge| {
-                edge.live
+        let outcome = machine.run(&self.code).map_err(PlanError::Machine)?;
+        match outcome {
+            RunOutcome::Completed => {
+                let value = read_value(&machine, self.result, self.result_kind)?;
+                Ok(PlanRun {
+                    outcome,
+                    value: Some(value),
+                    bailout: None,
+                    recovered: Vec::new(),
+                })
+            }
+            RunOutcome::Bailed(kind) => {
+                let pc = machine.bailout_pc.unwrap_or(usize::MAX);
+                let edge = self
+                    .bailouts
                     .iter()
-                    .map(|live| (live.node, read_value(&machine, live.location, live.kind)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(PlanRun {
-            outcome,
-            value: None,
-            bailout: edge,
-            recovered,
-        })
+                    .find(|edge| edge.instruction == pc && edge.kind == kind)
+                    .or_else(|| self.bailouts.iter().find(|edge| edge.kind == kind))
+                    .cloned();
+                let mut recovered = Vec::new();
+                if let Some(edge) = &edge {
+                    for live in &edge.live {
+                        recovered
+                            .push((live.node, read_value(&machine, live.location, live.kind)?));
+                    }
+                }
+                Ok(PlanRun {
+                    outcome,
+                    value: None,
+                    bailout: edge,
+                    recovered,
+                })
+            }
+        }
     }
 
     /// Checked machine-code words for the whole plan.
@@ -806,7 +816,7 @@ impl<'a> Lowering<'a> {
     }
 }
 
-fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
+fn set_value(machine: &mut Machine, location: Location, value: ExitValue) -> Result<(), PlanError> {
     match (location, value) {
         (Location::Gpr(register), ExitValue::Int32(value)) => {
             machine.set_u64(register, u64::from(value as u32));
@@ -815,8 +825,14 @@ fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
             machine.set_u64(register, value as u64);
         }
         (Location::Fpr(register), ExitValue::Double(value)) => machine.set_f64(register, value),
-        _ => panic!("input kind does not match its location"),
+        _ => {
+            return Err(PlanError::BadLocation {
+                kind: value.kind(),
+                location,
+            });
+        }
     }
+    Ok(())
 }
 
 /// A hot loop that carries one Int32, one Int52 and one double accumulator.
@@ -974,44 +990,41 @@ impl MixedLoopPlan {
         }
     }
 
-    pub fn run(&self) -> MixedLoopRun {
+    pub fn run(&self) -> Result<MixedLoopRun, PlanError> {
         let mut machine = Machine::new();
-        let outcome = machine.run(&self.code);
-        if outcome == RunOutcome::Completed {
-            return MixedLoopRun {
+        let outcome = machine.run(&self.code).map_err(PlanError::Machine)?;
+        match outcome {
+            RunOutcome::Completed => Ok(MixedLoopRun {
                 outcome,
-                int32: Some(read_value(&machine, self.int32, NumericKind::Int32).into_int32()),
-                int52: Some(read_value(&machine, self.int52, NumericKind::Int52).into_int52()),
-                double: Some(read_value(&machine, self.double, NumericKind::Double).into_double()),
+                int32: Some(read_value(&machine, self.int32, NumericKind::Int32)?.into_int32()),
+                int52: Some(read_value(&machine, self.int52, NumericKind::Int52)?.into_int52()),
+                double: Some(read_value(&machine, self.double, NumericKind::Double)?.into_double()),
                 bailout: None,
                 recovered: Vec::new(),
-            };
-        }
-        let RunOutcome::Bailed(kind) = outcome else {
-            unreachable!()
-        };
-        let pc = machine.bailout_pc.unwrap_or(usize::MAX);
-        let edge = self
-            .bailouts
-            .iter()
-            .find(|edge| edge.instruction == pc && edge.kind == kind)
-            .cloned();
-        let recovered = edge
-            .as_ref()
-            .map(|edge| {
-                edge.live
+            }),
+            RunOutcome::Bailed(kind) => {
+                let pc = machine.bailout_pc.unwrap_or(usize::MAX);
+                let edge = self
+                    .bailouts
                     .iter()
-                    .map(|live| (live.node, read_value(&machine, live.location, live.kind)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        MixedLoopRun {
-            outcome,
-            int32: None,
-            int52: None,
-            double: None,
-            bailout: edge,
-            recovered,
+                    .find(|edge| edge.instruction == pc && edge.kind == kind)
+                    .cloned();
+                let mut recovered = Vec::new();
+                if let Some(edge) = &edge {
+                    for live in &edge.live {
+                        recovered
+                            .push((live.node, read_value(&machine, live.location, live.kind)?));
+                    }
+                }
+                Ok(MixedLoopRun {
+                    outcome,
+                    int32: None,
+                    int52: None,
+                    double: None,
+                    bailout: edge,
+                    recovered,
+                })
+            }
         }
     }
 
@@ -1043,8 +1056,12 @@ impl ExitValue {
     }
 }
 
-fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitValue {
-    match (location, kind) {
+fn read_value(
+    machine: &Machine,
+    location: Location,
+    kind: NumericKind,
+) -> Result<ExitValue, PlanError> {
+    Ok(match (location, kind) {
         (Location::Gpr(register), NumericKind::Int32) => {
             ExitValue::Int32(machine.u64(register) as u32 as i32)
         }
@@ -1052,6 +1069,6 @@ fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitV
             ExitValue::Int52(machine.u64(register) as i64)
         }
         (Location::Fpr(register), NumericKind::Double) => ExitValue::Double(machine.f64(register)),
-        _ => panic!("location kind does not match its value"),
-    }
+        _ => return Err(PlanError::BadLocation { kind, location }),
+    })
 }

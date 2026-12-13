@@ -75,7 +75,7 @@ fn double_arithmetic_matches_the_reference() {
                 let mut machine = Machine::new();
                 machine.set_f64(Fpr(1), lhs);
                 machine.set_f64(Fpr(2), rhs);
-                assert_eq!(machine.run(&code), RunOutcome::Completed);
+                assert_eq!(machine.run(&code).unwrap(), RunOutcome::Completed);
                 let expected = reference_double(op, lhs, rhs);
                 assert!(
                     same_f64(machine.f64(Fpr(0)), expected),
@@ -110,7 +110,7 @@ fn double_comparisons_match_the_reference() {
                 let mut machine = Machine::new();
                 machine.set_f64(Fpr(1), lhs);
                 machine.set_f64(Fpr(2), rhs);
-                assert_eq!(machine.run(&code), RunOutcome::Completed);
+                assert_eq!(machine.run(&code).unwrap(), RunOutcome::Completed);
                 assert_eq!(
                     machine.u64(Gpr(0)) != 0,
                     reference_compare(kind, lhs, rhs),
@@ -137,7 +137,7 @@ fn integer_to_double_conversions_match_rust() {
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), u64::from(value as u32));
         assert_eq!(
-            machine.run(&int32_to_double(Fpr(0), Gpr(1))),
+            machine.run(&int32_to_double(Fpr(0), Gpr(1))).unwrap(),
             RunOutcome::Completed
         );
         assert_eq!(machine.f64(Fpr(0)).to_bits(), f64::from(value).to_bits());
@@ -145,7 +145,7 @@ fn integer_to_double_conversions_match_rust() {
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), u64::from(value as u32));
         assert_eq!(
-            machine.run(&uint32_to_double(Fpr(0), Gpr(1))),
+            machine.run(&uint32_to_double(Fpr(0), Gpr(1))).unwrap(),
             RunOutcome::Completed
         );
         assert_eq!(
@@ -156,7 +156,7 @@ fn integer_to_double_conversions_match_rust() {
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), value as i64 as u64);
         assert_eq!(
-            machine.run(&int64_to_double(Fpr(0), Gpr(1))),
+            machine.run(&int64_to_double(Fpr(0), Gpr(1))).unwrap(),
             RunOutcome::Completed
         );
         assert_eq!(
@@ -167,7 +167,7 @@ fn integer_to_double_conversions_match_rust() {
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), value as u64);
         assert_eq!(
-            machine.run(&uint64_to_double(Fpr(0), Gpr(1))),
+            machine.run(&uint64_to_double(Fpr(0), Gpr(1))).unwrap(),
             RunOutcome::Completed
         );
         assert_eq!(
@@ -196,7 +196,7 @@ fn double_to_int32_checked_bailout_is_exact() {
         let code = double_to_int32_checked(Gpr(0), Fpr(1), Gpr(2), Gpr(3));
         let mut machine = Machine::new();
         machine.set_f64(Fpr(1), value);
-        let outcome = machine.run(&code);
+        let outcome = machine.run(&code).unwrap();
         match reference_double_to_int32_checked(value) {
             Some(expected) => {
                 assert_eq!(outcome, RunOutcome::Completed, "{value:?}");
@@ -215,7 +215,9 @@ fn double_to_int32_checked_bailout_is_exact() {
         let mut machine = Machine::new();
         machine.set_f64(Fpr(1), value);
         assert_eq!(
-            machine.run(&double_to_int32_javascript(Gpr(0), Fpr(1))),
+            machine
+                .run(&double_to_int32_javascript(Gpr(0), Fpr(1)))
+                .unwrap(),
             RunOutcome::Completed
         );
         assert_eq!(
@@ -252,7 +254,7 @@ fn checked_int32_arithmetic_matches_reference() {
                 let mut machine = Machine::new();
                 machine.set_u64(Gpr(1), lhs as u32 as u64);
                 machine.set_u64(Gpr(2), rhs as u32 as u64);
-                let outcome = machine.run(&code);
+                let outcome = machine.run(&code).unwrap();
                 if reference.1 {
                     assert_eq!(outcome, RunOutcome::Bailed(BailoutKind::Overflow), "{op:?}");
                 } else {
@@ -264,7 +266,9 @@ fn checked_int32_arithmetic_matches_reference() {
         let (expected, overflow, negative_zero) = reference_negate(lhs);
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), lhs as u32 as u64);
-        let outcome = machine.run(&int32_negate(Gpr(0), Gpr(1), true, true));
+        let outcome = machine
+            .run(&int32_negate(Gpr(0), Gpr(1), true, true))
+            .unwrap();
         if overflow {
             assert_eq!(outcome, RunOutcome::Bailed(BailoutKind::Overflow));
         } else if negative_zero {
@@ -277,7 +281,9 @@ fn checked_int32_arithmetic_matches_reference() {
         let (expected, overflow) = reference_abs(lhs);
         let mut machine = Machine::new();
         machine.set_u64(Gpr(1), lhs as u32 as u64);
-        let outcome = machine.run(&int32_abs(Gpr(0), Gpr(1), Gpr(2), true));
+        let outcome = machine
+            .run(&int32_abs(Gpr(0), Gpr(1), Gpr(2), true))
+            .unwrap();
         if overflow {
             assert_eq!(outcome, RunOutcome::Bailed(BailoutKind::Overflow));
         } else {
@@ -295,7 +301,7 @@ fn int32_mul_negative_zero_checks_match_pinned_mul() {
         machine.set_u64(Gpr(1), lhs as u32 as u64);
         machine.set_u64(Gpr(2), rhs as u32 as u64);
         assert_eq!(
-            machine.run(&code),
+            machine.run(&code).unwrap(),
             RunOutcome::Bailed(BailoutKind::NegativeZero),
             "{lhs} * {rhs}"
         );
@@ -303,7 +309,7 @@ fn int32_mul_negative_zero_checks_match_pinned_mul() {
     let mut machine = Machine::new();
     machine.set_u64(Gpr(1), 3);
     machine.set_u64(Gpr(2), 2);
-    assert_eq!(machine.run(&code), RunOutcome::Completed);
+    assert_eq!(machine.run(&code).unwrap(), RunOutcome::Completed);
     assert_eq!(machine.u64(Gpr(0)) as u32 as i32, 6);
     assert_eq!(
         apple_assembly(&code),
@@ -338,7 +344,7 @@ fn numeric_intrinsics_match_the_reference() {
                 let mut machine = Machine::new();
                 machine.set_f64(Fpr(1), lhs);
                 machine.set_f64(Fpr(2), rhs);
-                assert_eq!(machine.run(&code), RunOutcome::Completed);
+                assert_eq!(machine.run(&code).unwrap(), RunOutcome::Completed);
                 let expected = reference_intrinsic(intrinsic, lhs, rhs);
                 assert!(
                     same_f64(machine.f64(Fpr(0)), expected),
@@ -355,7 +361,7 @@ fn hot_double_loop_matches_reference() {
     for &addend in &addends {
         for iterations in [0, 1, 2, 7, 32] {
             let plan = double_accumulation_loop(addend.to_bits(), iterations);
-            let (outcome, result) = plan.run();
+            let (outcome, result) = plan.run().unwrap();
             assert_eq!(outcome, RunOutcome::Completed);
             let expected = reference_double_accumulation(addend, iterations);
             assert!(same_f64(result, expected), "{addend} {iterations}");
@@ -385,7 +391,7 @@ fn checked_int52_arithmetic_and_range_conversion() {
                 let mut machine = Machine::new();
                 machine.set_u64(Gpr(1), lhs as u64);
                 machine.set_u64(Gpr(2), rhs as u64);
-                let outcome = machine.run(&code);
+                let outcome = machine.run(&code).unwrap();
                 if reference.1 {
                     assert_eq!(
                         outcome,
@@ -419,7 +425,7 @@ fn checked_int52_arithmetic_and_range_conversion() {
         machine.set_f64(Fpr(1), value);
         machine.set_f64(Fpr(2), -LIMIT);
         machine.set_f64(Fpr(3), LIMIT - 1.0);
-        let outcome = machine.run(&code);
+        let outcome = machine.run(&code).unwrap();
         match reference_double_to_int52(value) {
             Some(expected) => {
                 assert_eq!(outcome, RunOutcome::Completed, "{value:?}");
@@ -468,7 +474,7 @@ fn branch_compare_matches_the_reference() {
                 let mut machine = Machine::new();
                 machine.set_f64(Fpr(1), lhs);
                 machine.set_f64(Fpr(2), rhs);
-                assert_eq!(machine.run(&code), RunOutcome::Completed);
+                assert_eq!(machine.run(&code).unwrap(), RunOutcome::Completed);
                 assert_eq!(
                     machine.u64(Gpr(0)) != 0,
                     reference_compare(kind, lhs, rhs),
@@ -560,7 +566,7 @@ fn numeric_model_timing() {
     const ROUNDS: usize = 2_000;
     let start = Instant::now();
     for _ in 0..ROUNDS {
-        black_box(machine.run(&code));
+        black_box(machine.run(&code).unwrap());
     }
     eprintln!(
         "arm64 numeric model ns/op: {:.1}",

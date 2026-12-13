@@ -167,7 +167,7 @@ fn osr_resumes_from_mid_loop_at_several_limits() {
 #[test]
 fn osr_entry_accepts_frame_imports_and_spills() {
     let shape = LoopShape::new(&loop_script());
-    let imports = shape.imports(6, 1, sum_to(1), Some(9));
+    let imports = shape.imports(6, 1, sum_to(1), Some(0));
     let entry = shape.kernel.osr_entry(&imports).unwrap();
     assert!(
         entry
@@ -210,4 +210,17 @@ fn osr_entry_reports_limit_bailouts() {
     let imports = shape.imports(4, 0, i32::MAX - 1, None);
     let error = shape.kernel.osr_entry(&imports).unwrap().run().unwrap_err();
     assert!(matches!(error, LoopKernelError::Bailed(_)));
+}
+
+#[test]
+fn osr_resume_budget_is_typed() {
+    let shape = LoopShape::new(&loop_script());
+    let imports = shape.imports(5, 0, 0, None);
+    let entry = shape.kernel.osr_entry(&imports).unwrap();
+    match entry.run_budget(1) {
+        Err(LoopKernelError::Machine(jsc_rs::dfg::arm64_numeric::MachineError::StepLimit {
+            ..
+        })) => {}
+        other => panic!("expected a typed step limit, got {other:?}"),
+    }
 }

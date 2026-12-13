@@ -123,24 +123,26 @@ pub enum IntervalError {
         position: Position,
         location: Location,
     },
-    ClobberedInput {
+    MissingInput(ValueId),
+    InputKindMismatch {
         value: ValueId,
-        position: Position,
-        location: Location,
-    },
-    ConflictingInputs {
-        first: ValueId,
-        second: ValueId,
-        location: Location,
-    },
-    InputInCycle {
-        value: ValueId,
-        block: u32,
+        expected: NumericKind,
+        found: NumericKind,
     },
     RematUnavailable(ValueId),
+    ReservedRegister {
+        value: ValueId,
+        register: u8,
+    },
+    FrameSlotOutOfRange {
+        value: ValueId,
+        slot: u32,
+        frame: usize,
+    },
     NoReturn,
     MultipleReturns(usize),
     StepLimit,
+    Machine(super::MachineError),
     Frame(super::exit::FrameError),
     Exit(ExitError),
 }
@@ -157,36 +159,32 @@ impl fmt::Display for IntervalError {
                 position,
                 location,
             } => write!(f, "value {value} at {position:?} does not fit {location:?}"),
-            Self::ClobberedInput {
+            Self::MissingInput(value) => write!(f, "input value {value} was not supplied"),
+            Self::InputKindMismatch {
                 value,
-                position,
-                location,
+                expected,
+                found,
             } => write!(
                 f,
-                "input {value} at {position:?} is clobbered in {location:?} before its block"
+                "input value {value} has kind {found:?}, expected {expected:?}"
             ),
-            Self::ConflictingInputs {
-                first,
-                second,
-                location,
-            } => write!(
-                f,
-                "inputs {first} and {second} both want {location:?} at entry"
-            ),
-            Self::InputInCycle { value, block } => {
-                write!(
-                    f,
-                    "input {value} is defined inside a cycle at block {block}"
-                )
-            }
             Self::RematUnavailable(value) => {
                 write!(f, "rematerialized value {value} is not representable")
             }
+            Self::ReservedRegister { value, register } => write!(
+                f,
+                "value {value} is allocated to reserved register {register}"
+            ),
+            Self::FrameSlotOutOfRange { value, slot, frame } => write!(
+                f,
+                "value {value} spills to slot {slot} outside the {frame}-slot frame"
+            ),
             Self::NoReturn => write!(f, "program has no return block"),
             Self::MultipleReturns(count) => {
                 write!(f, "program has {count} return blocks")
             }
             Self::StepLimit => write!(f, "execution exceeded the bounded step limit"),
+            Self::Machine(error) => write!(f, "machine: {error}"),
             Self::Frame(error) => write!(f, "frame: {error}"),
             Self::Exit(error) => write!(f, "exit: {error}"),
         }
@@ -996,6 +994,71 @@ pub struct LoweredIntervalPlan {
     pub exits: BTreeMap<usize, ExitSideTable>,
     pub result_block: usize,
     pub result_values: Vec<ValueId>,
+    /// Frame slots holding the formal arguments at entry, one per input value.
+    pub input_slots: BTreeMap<ValueId, u32>,
+}
+
+/// Structural checks a lowered plan needs before emitting words. A manual or
+/// edited graph can hand the allocator a reserved register, a frame slot
+/// outside its layout, a segment whose kind disagrees with the graph, or an
+/// unrepresentable rematerialization.
+pub fn validate_allocation(
+    program: &Program,
+    allocation: &IntervalAllocation,
+) -> Result<(), IntervalError> {
+    let frame = allocation.frame.len();
+    for (value, segments) in &allocation.segments {
+        let kind = *program
+            .value_kinds
+            .get(value)
+            .ok_or(IntervalError::MissingKind(*value))?;
+        for segment in segments {
+            let position = Position {
+                block: segment.block,
+                index: segment.start,
+            };
+            if segment.kind != kind {
+                return Err(IntervalError::KindMismatch {
+                    value: *value,
+                    position,
+                    location: segment.location,
+                });
+            }
+            match segment.location {
+                Location::Gpr(register) => {
+                    if register.0 > super::exit::MAX_ALLOC_GPR {
+                        return Err(IntervalError::ReservedRegister {
+                            value: *value,
+                            register: register.0,
+                        });
+                    }
+                }
+                Location::Fpr(register) => {
+                    if register.0 > super::exit::MAX_ALLOC_FPR {
+                        return Err(IntervalError::ReservedRegister {
+                            value: *value,
+                            register: register.0,
+                        });
+                    }
+                }
+                Location::Frame(slot) => {
+                    if slot as usize >= frame {
+                        return Err(IntervalError::FrameSlotOutOfRange {
+                            value: *value,
+                            slot,
+                            frame,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for (value, remat) in &allocation.remat {
+        if remat.evaluate().is_none() {
+            return Err(IntervalError::RematUnavailable(*value));
+        }
+    }
+    Ok(())
 }
 
 impl LoweredIntervalPlan {
@@ -1007,6 +1070,7 @@ impl LoweredIntervalPlan {
             .liveness()
             .map_err(|_| IntervalError::MissingKind(0))?;
         let allocation = allocate(&program, &liveness)?;
+        validate_allocation(&program, &allocation)?;
         let returns: Vec<usize> = program
             .blocks
             .iter()
@@ -1020,6 +1084,20 @@ impl LoweredIntervalPlan {
             [only] => *only,
             _ => return Err(IntervalError::MultipleReturns(returns.len())),
         };
+        let mut input_values = Vec::new();
+        for block in &program.blocks {
+            for op in &block.instructions {
+                if let Op::Input32 { dst } | Op::Input64 { dst } | Op::InputDouble { dst } = op {
+                    input_values.push(*dst);
+                }
+            }
+        }
+        let argument_base = allocation.frame.len() as u32;
+        let input_slots: BTreeMap<ValueId, u32> = input_values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (*value, argument_base + index as u32))
+            .collect();
         let mut code = Vec::new();
         let mut exits = BTreeMap::new();
         let terminal_label = program.blocks.len() as u32 + 1;
@@ -1041,7 +1119,14 @@ impl LoweredIntervalPlan {
                     block: block.id,
                     index: index as u32,
                 };
-                let (op_code, op_exits) = lower_op(op, &allocation, &liveness, block, index as u32);
+                let (op_code, op_exits) = lower_op(
+                    op,
+                    &allocation,
+                    &liveness,
+                    &input_slots,
+                    block,
+                    index as u32,
+                );
                 let start = code.len();
                 code.extend(op_code);
                 for op_exit in op_exits {
@@ -1135,6 +1220,7 @@ impl LoweredIntervalPlan {
             code,
             exits,
             result_block,
+            input_slots,
         })
     }
 
@@ -1157,23 +1243,33 @@ impl LoweredIntervalPlan {
         &self,
         inputs: &BTreeMap<ValueId, ExitValue>,
     ) -> Result<IntervalRun, IntervalError> {
-        let placed = self.input_placement(inputs)?;
         let mut machine = Machine::new();
-        machine.ensure_frame(self.allocation.frame.len());
-        for (value, (position, location)) in &placed {
+        let frame = self.allocation.frame.len();
+        let limit = frame + self.input_slots.len();
+        machine.ensure_frame(limit);
+        machine.frame_limit = Some(limit);
+        for (value, slot) in &self.input_slots {
+            let kind = *self
+                .program
+                .value_kinds
+                .get(value)
+                .ok_or(IntervalError::MissingKind(*value))?;
             let input = inputs
                 .get(value)
                 .copied()
-                .ok_or(IntervalError::NoLocation(*value, *position))?;
-            set_value(&mut machine, *location, input).map_err(|_| IntervalError::KindMismatch {
-                value: *value,
-                position: *position,
-                location: *location,
-            })?;
+                .ok_or(IntervalError::MissingInput(*value))?;
+            if input.kind() != kind {
+                return Err(IntervalError::InputKindMismatch {
+                    value: *value,
+                    expected: kind,
+                    found: input.kind(),
+                });
+            }
+            set_argument(&mut machine, *slot, input);
         }
         let outcome = machine
             .try_run_from(&self.code, 0, STEP_LIMIT)
-            .ok_or(IntervalError::StepLimit)?;
+            .map_err(IntervalError::Machine)?;
         if outcome == RunOutcome::Completed {
             let block = self
                 .program
@@ -1227,150 +1323,6 @@ impl LoweredIntervalPlan {
             exit: Some(exit),
             state: Some(state),
         })
-    }
-
-    /// Every input must be pre-seeded at entry, so a late input's home must be
-    /// free of earlier writes on every path that reaches its block.
-    ///
-    /// Inputs normally live in the entry block. When one is defined later, the
-    /// allocator may prefer a register or spill slot that an earlier block
-    /// rewrites; seeding it at entry would then silently lose the value. Refuse
-    /// that shape (and inputs inside cycles) instead of returning a wrong result.
-    fn input_placement(
-        &self,
-        inputs: &BTreeMap<ValueId, ExitValue>,
-    ) -> Result<BTreeMap<ValueId, (Position, Location)>, IntervalError> {
-        let mut placed = BTreeMap::new();
-        for block in &self.program.blocks {
-            for (index, op) in block.instructions.iter().enumerate() {
-                let dst = match op {
-                    Op::Input32 { dst } | Op::Input64 { dst } | Op::InputDouble { dst } => *dst,
-                    _ => continue,
-                };
-                let kind = *self
-                    .program
-                    .value_kinds
-                    .get(&dst)
-                    .ok_or(IntervalError::MissingKind(dst))?;
-                let position = Position {
-                    block: block.id,
-                    index: index as u32 + 1,
-                };
-                let input = inputs
-                    .get(&dst)
-                    .copied()
-                    .ok_or(IntervalError::NoLocation(dst, position))?;
-                if input.kind() != kind {
-                    return Err(IntervalError::NoLocation(dst, position));
-                }
-                let location = self
-                    .allocation
-                    .location_at(dst, position)
-                    .ok_or(IntervalError::NoLocation(dst, position))?;
-                if self.block_in_cycle(block.id) {
-                    return Err(IntervalError::InputInCycle {
-                        value: dst,
-                        block: block.id,
-                    });
-                }
-                if self.home_clobbered_before(block.id, position, location, dst) {
-                    return Err(IntervalError::ClobberedInput {
-                        value: dst,
-                        position,
-                        location,
-                    });
-                }
-                placed.insert(dst, (position, location));
-            }
-        }
-        let mut homes = BTreeMap::new();
-        for (value, (_, location)) in &placed {
-            if let Some(other) = homes.insert(*location, *value) {
-                return Err(IntervalError::ConflictingInputs {
-                    first: other,
-                    second: *value,
-                    location: *location,
-                });
-            }
-        }
-        Ok(placed)
-    }
-
-    fn block_in_cycle(&self, block: u32) -> bool {
-        let mut stack = self
-            .program
-            .blocks
-            .get(block as usize)
-            .map(Block::successors)
-            .unwrap_or_default();
-        let mut seen = BTreeSet::new();
-        while let Some(next) = stack.pop() {
-            if next == block {
-                return true;
-            }
-            if seen.insert(next)
-                && let Some(successor) = self.program.blocks.get(next as usize)
-            {
-                stack.extend(successor.successors());
-            }
-        }
-        false
-    }
-
-    fn home_clobbered_before(
-        &self,
-        block: u32,
-        position: Position,
-        location: Location,
-        value: ValueId,
-    ) -> bool {
-        let predecessors = self.program.predecessors();
-        let mut before = BTreeSet::new();
-        if let Some(list) = predecessors.get(block as usize) {
-            let mut stack = list.clone();
-            while let Some(pred) = stack.pop() {
-                if before.insert(pred)
-                    && let Some(more) = predecessors.get(pred as usize)
-                {
-                    stack.extend(more.iter().copied());
-                }
-            }
-        }
-        for (other, segments) in &self.allocation.segments {
-            if *other == value {
-                continue;
-            }
-            for segment in segments {
-                if segment.location != location {
-                    continue;
-                }
-                let overlaps = if segment.block == block {
-                    segment.start < position.index
-                } else {
-                    before.contains(&segment.block)
-                };
-                if overlaps {
-                    return true;
-                }
-            }
-        }
-        let caller_saved = match location {
-            Location::Gpr(register) => register.0 < CALLEE_GPR_START,
-            Location::Fpr(register) => register.0 < CALLEE_FPR_START,
-            Location::Frame(_) => false,
-        };
-        caller_saved
-            && before.iter().any(|index| {
-                self.program
-                    .blocks
-                    .get(*index as usize)
-                    .is_some_and(|block| {
-                        block
-                            .instructions
-                            .iter()
-                            .any(|op| matches!(op, Op::Call { .. }))
-                    })
-            })
     }
 }
 
@@ -1544,10 +1496,75 @@ fn materialize_to(remat: Remat, dst: Location) -> Vec<Instruction> {
     code
 }
 
+/// Load a formal argument from its entry frame slot into the allocator's home
+/// at the instruction position. This replaces entry-time pre-seeding, so a
+/// late input can reuse a register or spill slot without being clobbered.
+fn materialize_input(
+    value: ValueId,
+    kind: NumericKind,
+    allocation: &IntervalAllocation,
+    position: Position,
+    input_slots: &BTreeMap<ValueId, u32>,
+    code: &mut Vec<Instruction>,
+) {
+    let Some(slot) = input_slots.get(&value).copied() else {
+        return;
+    };
+    let Some(location) = allocation.location_at(value, position) else {
+        return;
+    };
+    match (location, kind) {
+        (Location::Gpr(register), NumericKind::Int32) => {
+            code.push(Instruction::LoadFrame32 {
+                dst: register,
+                slot,
+            });
+        }
+        (Location::Gpr(register), NumericKind::Int52) => {
+            code.push(Instruction::LoadFrame64 {
+                dst: register,
+                slot,
+            });
+        }
+        (Location::Fpr(register), NumericKind::Double) => {
+            code.push(Instruction::LoadFrameFpr {
+                dst: register,
+                slot,
+            });
+        }
+        (Location::Frame(destination), NumericKind::Int32) => {
+            let scratch = Gpr(super::exit::SPILL_SCRATCH_GPR);
+            code.push(Instruction::LoadFrame32 { dst: scratch, slot });
+            code.push(Instruction::StoreFrame32 {
+                src: scratch,
+                slot: destination,
+            });
+        }
+        (Location::Frame(destination), NumericKind::Int52) => {
+            let scratch = Gpr(super::exit::SPILL_SCRATCH_GPR);
+            code.push(Instruction::LoadFrame64 { dst: scratch, slot });
+            code.push(Instruction::StoreFrame64 {
+                src: scratch,
+                slot: destination,
+            });
+        }
+        (Location::Frame(destination), NumericKind::Double) => {
+            let scratch = Fpr(super::exit::SPILL_SCRATCH_FPR);
+            code.push(Instruction::LoadFrameFpr { dst: scratch, slot });
+            code.push(Instruction::StoreFrameFpr {
+                src: scratch,
+                slot: destination,
+            });
+        }
+        _ => {}
+    }
+}
+
 fn lower_op(
     op: &Op,
     allocation: &IntervalAllocation,
     liveness: &Liveness,
+    input_slots: &BTreeMap<ValueId, u32>,
     block: &Block,
     index: u32,
 ) -> (Vec<Instruction>, Vec<OpExit>) {
@@ -1559,7 +1576,30 @@ fn lower_op(
     let mut code = Vec::new();
     let mut exits = Vec::new();
     match op {
-        Op::Input32 { .. } | Op::Input64 { .. } | Op::InputDouble { .. } => {}
+        Op::Input32 { dst } => materialize_input(
+            *dst,
+            NumericKind::Int32,
+            allocation,
+            result,
+            input_slots,
+            &mut code,
+        ),
+        Op::Input64 { dst } => materialize_input(
+            *dst,
+            NumericKind::Int52,
+            allocation,
+            result,
+            input_slots,
+            &mut code,
+        ),
+        Op::InputDouble { dst } => materialize_input(
+            *dst,
+            NumericKind::Double,
+            allocation,
+            result,
+            input_slots,
+            &mut code,
+        ),
         Op::Const32 { dst, value } => {
             if allocation.location_at(*dst, result).is_none()
                 && allocation.remat_at(*dst, result).is_some()
@@ -2307,23 +2347,10 @@ fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> Optio
     })
 }
 
-fn set_value(machine: &mut Machine, location: Location, value: ExitValue) -> Result<(), ()> {
-    match (location, value) {
-        (Location::Gpr(register), ExitValue::Int32(value)) => {
-            machine.set_u64(register, u64::from(value as u32));
-        }
-        (Location::Gpr(register), ExitValue::Int52(value)) => {
-            machine.set_u64(register, value as u64);
-        }
-        (Location::Fpr(register), ExitValue::Double(value)) => machine.set_f64(register, value),
-        (Location::Frame(slot), ExitValue::Int32(value)) => {
-            machine.set_frame_u64(slot, u64::from(value as u32));
-        }
-        (Location::Frame(slot), ExitValue::Int52(value)) => {
-            machine.set_frame_u64(slot, value as u64);
-        }
-        (Location::Frame(slot), ExitValue::Double(value)) => machine.set_frame_f64(slot, value),
-        _ => return Err(()),
+fn set_argument(machine: &mut Machine, slot: u32, value: ExitValue) {
+    match value {
+        ExitValue::Int32(value) => machine.set_frame_u64(slot, u64::from(value as u32)),
+        ExitValue::Int52(value) => machine.set_frame_u64(slot, value as u64),
+        ExitValue::Double(value) => machine.set_frame_f64(slot, value),
     }
-    Ok(())
 }

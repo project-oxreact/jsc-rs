@@ -24,6 +24,9 @@ pub const TAG_INT32: u32 = 1;
 pub const TAG_INT52: u32 = 2;
 pub const TAG_DOUBLE: u32 = 3;
 
+/// Default budget for one OSR entry and its resumed suffix.
+pub const OSR_STEP_LIMIT: usize = 1_000_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelKind {
     Int32Add,
@@ -710,25 +713,50 @@ pub struct OsrRun {
 
 impl OsrEntry {
     pub fn run(&self) -> Result<OsrRun, LoopKernelError> {
+        self.run_budget(OSR_STEP_LIMIT)
+    }
+
+    /// Resume at the loop header with an explicit step budget for the entry
+    /// moves and the resumed code.
+    pub fn run_budget(&self, fuel: usize) -> Result<OsrRun, LoopKernelError> {
+        let frame = self.plan.allocation.frame.len();
+        let limit = frame + self.plan.input_slots.len();
         let mut machine = Machine::new();
-        machine.ensure_frame(self.plan.allocation.frame.len());
+        machine.ensure_frame(limit);
+        machine.frame_limit = Some(limit);
         for (location, value) in self.imports.values() {
             set_location(&mut machine, *location, *value)?;
         }
-        if let super::RunOutcome::Bailed(kind) = machine.run(&self.moves) {
+        if let super::RunOutcome::Bailed(kind) = machine
+            .try_run_from(&self.moves, 0, fuel)
+            .map_err(LoopKernelError::Machine)?
+        {
             return Err(LoopKernelError::Bailed(kind));
         }
-        if let super::RunOutcome::Bailed(kind) = machine.run_from(&self.code, self.entry_pc) {
+        if let super::RunOutcome::Bailed(kind) = machine
+            .try_run_from(&self.code, self.entry_pc, fuel)
+            .map_err(LoopKernelError::Machine)?
+        {
             return Err(LoopKernelError::Bailed(kind));
         }
-        let block = &self.plan.program.blocks[self.plan.result_block];
+        let block = self
+            .plan
+            .program
+            .blocks
+            .get(self.plan.result_block)
+            .ok_or(LoopKernelError::MissingFunction)?;
         let position = Position {
             block: block.id,
             index: block.instructions.len() as u32,
         };
         let mut values = BTreeMap::new();
         for value in &self.plan.result_values {
-            let kind = self.plan.program.value_kinds[value];
+            let kind = *self
+                .plan
+                .program
+                .value_kinds
+                .get(value)
+                .ok_or(LoopKernelError::MissingFunction)?;
             if let Some(location) = self.plan.allocation.location_at(*value, position) {
                 values.insert(*value, read_location(&machine, location, kind)?);
             } else if let Some(remat) = self.plan.allocation.remat_at(*value, position)
@@ -803,6 +831,7 @@ pub enum LoopKernelError {
     UnsupportedHome,
     Bailed(BailoutKind),
     Move(MoveError),
+    Machine(super::MachineError),
     Bytecode(super::bytecode_loop::BytecodeLoopError),
     Interval(super::interval::IntervalError),
 }
@@ -818,6 +847,7 @@ impl fmt::Display for LoopKernelError {
             Self::UnsupportedHome => write!(f, "unsupported OSR import or value home"),
             Self::Bailed(kind) => write!(f, "osr bailed with {kind:?}"),
             Self::Move(error) => write!(f, "osr move: {error}"),
+            Self::Machine(error) => write!(f, "machine: {error}"),
             Self::Bytecode(error) => write!(f, "bytecode: {error}"),
             Self::Interval(error) => write!(f, "interval: {error}"),
         }

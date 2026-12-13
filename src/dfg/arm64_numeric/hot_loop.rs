@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //! Small numeric hot-loop plans used by the differential model.
 
-use super::{Fpr, Gpr, Instruction, Machine, RunOutcome};
+use super::{Fpr, Gpr, Instruction, Machine, MachineError, RunOutcome};
 
 /// A straight-line loop plan with one live floating result.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,10 +11,10 @@ pub struct HotLoop {
 }
 
 impl HotLoop {
-    pub fn run(&self) -> (RunOutcome, f64) {
+    pub fn run(&self) -> Result<(RunOutcome, f64), MachineError> {
         let mut machine = Machine::new();
-        let outcome = machine.run(&self.code);
-        (outcome, machine.f64(self.result))
+        let outcome = machine.run(&self.code)?;
+        Ok((outcome, machine.f64(self.result)))
     }
 }
 

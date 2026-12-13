@@ -32,7 +32,9 @@ pub mod int52;
 pub mod interval;
 pub mod kernel;
 pub mod loop_plan;
+pub mod transfer;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// A general-purpose register number (`wN`/`xN`).
@@ -384,6 +386,157 @@ pub enum Instruction {
 }
 
 impl Instruction {
+    /// Every GPR operand, in encoding order.
+    pub fn gpr_operands(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Self::Cset { dst, .. } => out.push(dst.0),
+            Self::Csel {
+                dst,
+                then,
+                otherwise,
+                ..
+            } => out.extend([dst.0, then.0, otherwise.0]),
+            Self::MovImm32 { dst, .. } | Self::MovImm64 { dst, .. } => out.push(dst.0),
+            Self::FmovZero { .. } | Self::FmovBits { .. } => {}
+            Self::FmovFromGpr { src, .. } => out.push(src.0),
+            Self::FmovToGpr { dst, .. } => out.push(dst.0),
+            Self::Lsr64 { dst, src, .. } => out.extend([dst.0, src.0]),
+            Self::Scvtf32 { src, .. }
+            | Self::Ucvtf32 { src, .. }
+            | Self::Scvtf64 { src, .. }
+            | Self::Ucvtf64 { src, .. } => out.push(src.0),
+            Self::Fcvtzs32 { dst, .. }
+            | Self::Fcvtzs64 { dst, .. }
+            | Self::Fcvtzu32 { dst, .. }
+            | Self::Fcvtzu64 { dst, .. }
+            | Self::Fjcvtzs { dst, .. } => out.push(dst.0),
+            Self::Mov32 { dst, src } | Self::Mov64 { dst, src } => out.extend([dst.0, src.0]),
+            Self::LoadFrame32 { dst, .. } | Self::LoadFrame64 { dst, .. } => out.push(dst.0),
+            Self::StoreFrame32 { src, .. } | Self::StoreFrame64 { src, .. } => out.push(src.0),
+            Self::Sxtw { dst, src } => out.extend([dst.0, src.0]),
+            Self::Add32 { dst, lhs, rhs }
+            | Self::Sub32 { dst, lhs, rhs }
+            | Self::Mul32 { dst, lhs, rhs }
+            | Self::And32 { dst, lhs, rhs }
+            | Self::Eor32 { dst, lhs, rhs }
+            | Self::Add64 { dst, lhs, rhs }
+            | Self::Sub64 { dst, lhs, rhs } => out.extend([dst.0, lhs.0, rhs.0]),
+            Self::Neg32 { dst, src }
+            | Self::Lsl32 { dst, src, .. }
+            | Self::Asr32 { dst, src, .. } => out.extend([dst.0, src.0]),
+            Self::Tst32 { lhs, rhs } | Self::Cmp32 { lhs, rhs } | Self::Cmp64 { lhs, rhs } => {
+                out.extend([lhs.0, rhs.0])
+            }
+            Self::Call { .. }
+            | Self::B { .. }
+            | Self::Bcond { .. }
+            | Self::Label(_)
+            | Self::BailoutIf(_) => {}
+            Self::Fadd { .. }
+            | Self::Fsub { .. }
+            | Self::Fmul { .. }
+            | Self::Fdiv { .. }
+            | Self::Fabs { .. }
+            | Self::Fneg { .. }
+            | Self::Fsqrt { .. }
+            | Self::Fmin { .. }
+            | Self::Fmax { .. }
+            | Self::Frintn { .. }
+            | Self::Frintp { .. }
+            | Self::Frintm { .. }
+            | Self::Frintz { .. }
+            | Self::Fcmp { .. }
+            | Self::FcmpZero { .. }
+            | Self::FmovFpr { .. }
+            | Self::LoadFrameFpr { .. }
+            | Self::StoreFrameFpr { .. } => {}
+        }
+        out
+    }
+
+    /// Every FPR operand, in encoding order.
+    pub fn fpr_operands(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Self::Fadd { dst, lhs, rhs }
+            | Self::Fsub { dst, lhs, rhs }
+            | Self::Fmul { dst, lhs, rhs }
+            | Self::Fdiv { dst, lhs, rhs }
+            | Self::Fmin { dst, lhs, rhs }
+            | Self::Fmax { dst, lhs, rhs } => out.extend([dst.0, lhs.0, rhs.0]),
+            Self::Fabs { dst, src }
+            | Self::Fneg { dst, src }
+            | Self::Fsqrt { dst, src }
+            | Self::Frintn { dst, src }
+            | Self::Frintp { dst, src }
+            | Self::Frintm { dst, src }
+            | Self::Frintz { dst, src }
+            | Self::FmovFpr { dst, src } => out.extend([dst.0, src.0]),
+            Self::Fcmp { lhs, rhs } => out.extend([lhs.0, rhs.0]),
+            Self::FcmpZero { src } => out.push(src.0),
+            Self::FmovZero { dst }
+            | Self::FmovBits { dst, .. }
+            | Self::LoadFrameFpr { dst, .. } => out.push(dst.0),
+            Self::FmovFromGpr { dst, .. }
+            | Self::Scvtf32 { dst, .. }
+            | Self::Ucvtf32 { dst, .. }
+            | Self::Scvtf64 { dst, .. }
+            | Self::Ucvtf64 { dst, .. } => out.push(dst.0),
+            Self::FmovToGpr { src, .. }
+            | Self::Fcvtzs32 { src, .. }
+            | Self::Fcvtzs64 { src, .. }
+            | Self::Fcvtzu32 { src, .. }
+            | Self::Fcvtzu64 { src, .. }
+            | Self::Fjcvtzs { src, .. }
+            | Self::StoreFrameFpr { src, .. } => out.push(src.0),
+            Self::Cset { .. }
+            | Self::Csel { .. }
+            | Self::MovImm32 { .. }
+            | Self::MovImm64 { .. }
+            | Self::Lsr64 { .. }
+            | Self::Mov32 { .. }
+            | Self::Mov64 { .. }
+            | Self::LoadFrame32 { .. }
+            | Self::LoadFrame64 { .. }
+            | Self::StoreFrame32 { .. }
+            | Self::StoreFrame64 { .. }
+            | Self::Call { .. }
+            | Self::Sxtw { .. }
+            | Self::Add32 { .. }
+            | Self::Sub32 { .. }
+            | Self::Mul32 { .. }
+            | Self::Neg32 { .. }
+            | Self::And32 { .. }
+            | Self::Eor32 { .. }
+            | Self::Tst32 { .. }
+            | Self::Lsl32 { .. }
+            | Self::Asr32 { .. }
+            | Self::Add64 { .. }
+            | Self::Sub64 { .. }
+            | Self::Cmp32 { .. }
+            | Self::Cmp64 { .. }
+            | Self::B { .. }
+            | Self::Bcond { .. }
+            | Self::Label(_)
+            | Self::BailoutIf(_) => {}
+        }
+        out
+    }
+
+    /// The checked frame slot, when the instruction touches the spill frame.
+    pub fn frame_slot(&self) -> Option<u32> {
+        match self {
+            Self::LoadFrame32 { slot, .. }
+            | Self::LoadFrame64 { slot, .. }
+            | Self::LoadFrameFpr { slot, .. }
+            | Self::StoreFrame32 { slot, .. }
+            | Self::StoreFrame64 { slot, .. }
+            | Self::StoreFrameFpr { slot, .. } => Some(*slot),
+            _ => None,
+        }
+    }
+
     /// Apple assembler syntax for fixture comparisons.
     pub fn apple_asm(&self) -> String {
         match self {
@@ -523,6 +676,42 @@ pub enum RunOutcome {
     Bailed(BailoutKind),
 }
 
+/// A structural refusal from the bounded ARM64 model. These are checked before
+/// the first instruction executes so a malformed plan cannot leave the machine
+/// half-updated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachineError {
+    StartOutOfRange { start: usize, len: usize },
+    DuplicateLabel(u32),
+    MissingLabel(u32),
+    InvalidRegister(u8),
+    FrameSlotOutOfRange { slot: u32, limit: usize },
+    StepLimit { steps: usize },
+}
+
+impl fmt::Display for MachineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StartOutOfRange { start, len } => {
+                write!(f, "start {start} is outside code length {len}")
+            }
+            Self::DuplicateLabel(id) => write!(f, "duplicate label {id}"),
+            Self::MissingLabel(id) => write!(f, "missing label {id}"),
+            Self::InvalidRegister(register) => {
+                write!(f, "register {register} is outside the 32-register file")
+            }
+            Self::FrameSlotOutOfRange { slot, limit } => {
+                write!(f, "frame slot {slot} is outside the {limit}-slot frame")
+            }
+            Self::StepLimit { steps } => {
+                write!(f, "execution exceeded the {steps}-step budget")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MachineError {}
+
 /// A portable ARM64 register/flags machine for differential tests.
 #[derive(Clone, Debug)]
 pub struct Machine {
@@ -534,6 +723,14 @@ pub struct Machine {
     pub outcome: RunOutcome,
     /// Instruction index that bailed out, when `outcome` is `Bailed`.
     pub bailout_pc: Option<usize>,
+    /// Optional upper bound on frame slots checked before execution.
+    pub frame_limit: Option<usize>,
+    /// Optional label at which to stop before executing its block.
+    pub stop_label: Option<u32>,
+    /// Label that stopped the last run, when `stop_label` was set.
+    pub stopped_at: Option<u32>,
+    /// Instructions retired by the last run.
+    pub steps: usize,
 }
 
 impl Default for Machine {
@@ -552,6 +749,10 @@ impl Machine {
             pc: 0,
             outcome: RunOutcome::Completed,
             bailout_pc: None,
+            frame_limit: None,
+            stop_label: None,
+            stopped_at: None,
+            steps: 0,
         }
     }
 
@@ -594,27 +795,34 @@ impl Machine {
         f64::from_bits(self.frame_u64(slot))
     }
 
-    pub fn run(&mut self, code: &[Instruction]) -> RunOutcome {
+    pub fn run(&mut self, code: &[Instruction]) -> Result<RunOutcome, MachineError> {
         self.run_from(code, 0)
     }
 
     /// Run `code` starting at `start`, used for OSR entry at a loop header.
-    pub fn run_from(&mut self, code: &[Instruction], start: usize) -> RunOutcome {
+    pub fn run_from(
+        &mut self,
+        code: &[Instruction],
+        start: usize,
+    ) -> Result<RunOutcome, MachineError> {
         self.try_run_from(code, start, 1_000_000)
-            .expect("ARM64 model step limit")
     }
 
-    /// Bounded variant of [`Machine::run_from`]. Returns `None` instead of
-    /// panicking when the step budget is exhausted.
+    /// Bounded variant of [`Machine::run_from`]. Structural problems are
+    /// rejected before execution; exhausting the step budget returns
+    /// [`MachineError::StepLimit`].
     pub fn try_run_from(
         &mut self,
         code: &[Instruction],
         start: usize,
         max_steps: usize,
-    ) -> Option<RunOutcome> {
+    ) -> Result<RunOutcome, MachineError> {
+        Self::validate_code(code, start, self.frame_limit)?;
         self.pc = start;
         self.outcome = RunOutcome::Completed;
         self.bailout_pc = None;
+        self.stopped_at = None;
+        self.steps = 0;
         let labels: Vec<(u32, usize)> = code
             .iter()
             .enumerate()
@@ -628,24 +836,37 @@ impl Machine {
                 .iter()
                 .find(|(candidate, _)| *candidate == id)
                 .map(|(_, index)| *index)
-                .expect("label exists")
+                .ok_or(MachineError::MissingLabel(id))
         };
+        if let Some(stop) = self.stop_label
+            && !labels.iter().any(|(id, _)| *id == stop)
+        {
+            return Err(MachineError::MissingLabel(stop));
+        }
         let mut steps = 0usize;
         while self.pc < code.len() {
             steps += 1;
             if steps > max_steps {
-                return None;
+                self.steps = steps;
+                return Err(MachineError::StepLimit { steps });
+            }
+            if let Instruction::Label(id) = &code[self.pc]
+                && Some(*id) == self.stop_label
+            {
+                self.steps = steps - 1;
+                self.stopped_at = Some(*id);
+                return Ok(self.outcome);
             }
             let instruction = &code[self.pc];
             match instruction {
                 Instruction::Label(_) => {}
                 Instruction::B { target } => {
-                    self.pc = label(*target);
+                    self.pc = label(*target)?;
                     continue;
                 }
                 Instruction::Bcond { condition, target } => {
                     if condition_holds(*condition, self.flags) {
-                        self.pc = label(*target);
+                        self.pc = label(*target)?;
                         continue;
                     }
                 }
@@ -653,7 +874,8 @@ impl Machine {
                     if condition_holds(plan.condition, self.flags) {
                         self.outcome = RunOutcome::Bailed(plan.kind);
                         self.bailout_pc = Some(self.pc);
-                        return Some(self.outcome);
+                        self.steps = steps;
+                        return Ok(self.outcome);
                     }
                 }
                 Instruction::Fadd { dst, lhs, rhs } => {
@@ -944,7 +1166,73 @@ impl Machine {
             }
             self.pc += 1;
         }
-        Some(self.outcome)
+        self.steps = steps;
+        Ok(self.outcome)
+    }
+
+    /// Run until `label` is reached, leaving `pc` on that label. Structural
+    /// problems still surface before execution and the step budget stays
+    /// bounded.
+    pub fn run_until_label(
+        &mut self,
+        code: &[Instruction],
+        start: usize,
+        label: u32,
+        max_steps: usize,
+    ) -> Result<RunOutcome, MachineError> {
+        self.stop_label = Some(label);
+        let result = self.try_run_from(code, start, max_steps);
+        self.stop_label = None;
+        result
+    }
+
+    /// Validate labels, registers, start and frame slots without executing.
+    pub fn validate_code(
+        code: &[Instruction],
+        start: usize,
+        frame_limit: Option<usize>,
+    ) -> Result<(), MachineError> {
+        if start > code.len() {
+            return Err(MachineError::StartOutOfRange {
+                start,
+                len: code.len(),
+            });
+        }
+        let mut labels = BTreeSet::new();
+        for instruction in code {
+            if let Instruction::Label(id) = instruction
+                && !labels.insert(*id)
+            {
+                return Err(MachineError::DuplicateLabel(*id));
+            }
+        }
+        for instruction in code {
+            match instruction {
+                Instruction::B { target } | Instruction::Bcond { target, .. }
+                    if !labels.contains(target) =>
+                {
+                    return Err(MachineError::MissingLabel(*target));
+                }
+                _ => {}
+            }
+            for register in instruction.gpr_operands() {
+                if register >= 32 {
+                    return Err(MachineError::InvalidRegister(register));
+                }
+            }
+            for register in instruction.fpr_operands() {
+                if register >= 32 {
+                    return Err(MachineError::InvalidRegister(register));
+                }
+            }
+            if let Some(slot) = instruction.frame_slot()
+                && let Some(limit) = frame_limit
+                && slot as usize >= limit
+            {
+                return Err(MachineError::FrameSlotOutOfRange { slot, limit });
+            }
+        }
+        Ok(())
     }
 }
 

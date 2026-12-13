@@ -205,7 +205,7 @@ fn parallel_moves_handle_swaps_and_cycles() {
     let mut machine = Machine::new();
     machine.set_u64(Gpr(0), 1);
     machine.set_u64(Gpr(1), 2);
-    machine.run(&code);
+    machine.run(&code).unwrap();
     assert_eq!(machine.u64(Gpr(0)), 2);
     assert_eq!(machine.u64(Gpr(1)), 1);
 
@@ -231,7 +231,7 @@ fn parallel_moves_handle_swaps_and_cycles() {
     machine.set_u64(Gpr(0), 10);
     machine.set_u64(Gpr(1), 20);
     machine.set_u64(Gpr(2), 30);
-    machine.run(&code);
+    machine.run(&code).unwrap();
     assert_eq!(machine.u64(Gpr(0)), 20);
     assert_eq!(machine.u64(Gpr(1)), 30);
     assert_eq!(machine.u64(Gpr(2)), 10);
@@ -252,7 +252,7 @@ fn parallel_moves_handle_swaps_and_cycles() {
     let mut machine = Machine::new();
     machine.set_f64(Fpr(0), 1.5);
     machine.set_f64(Fpr(1), 2.5);
-    machine.run(&code);
+    machine.run(&code).unwrap();
     assert_eq!(machine.f64(Fpr(0)), 2.5);
     assert_eq!(machine.f64(Fpr(1)), 1.5);
 }
@@ -341,7 +341,7 @@ fn checked_exit_tables_rebuild_bytecode_state() {
     for op in &program.blocks[0].instructions {
         for instruction in op.lower(&allocation) {
             let code = [instruction];
-            machine.run(&code);
+            machine.run(&code).unwrap();
         }
     }
     assert_eq!(allocation.location(0), allocation.location(2));

@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use jsc_rs::dfg::arm64_numeric::Instruction;
 use jsc_rs::dfg::arm64_numeric::adapter::{ExitValue, NumericKind};
-use jsc_rs::dfg::arm64_numeric::exit::{Block, Op, Position, Program, Terminator, ValueLocator};
+use jsc_rs::dfg::arm64_numeric::encode::{DecodedWord, decode};
+use jsc_rs::dfg::arm64_numeric::exit::{Block, Op, Program, Terminator};
 use jsc_rs::dfg::arm64_numeric::interval::{IntervalError, LoweredIntervalPlan};
 
 fn block(id: u32, offset: u32, instructions: Vec<Op>, terminator: Terminator) -> Block {
@@ -63,28 +65,18 @@ fn clobbered_late_input_program() -> Program {
 }
 
 #[test]
-fn late_input_with_a_reused_home_is_refused() {
+fn late_input_with_a_reused_home_is_materialized() {
     let plan = LoweredIntervalPlan::compile(clobbered_late_input_program()).unwrap();
-    let home = plan
-        .allocation
-        .location_at(3, Position { block: 1, index: 1 })
-        .unwrap();
+    assert!(
+        plan.code
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::LoadFrame32 { .. }))
+    );
     let mut inputs = BTreeMap::new();
     inputs.insert(0, ExitValue::Int32(1));
     inputs.insert(3, ExitValue::Int32(100));
-    let error = plan.run_with_inputs(&inputs).unwrap_err();
-    match error {
-        IntervalError::ClobberedInput {
-            value,
-            position,
-            location,
-        } => {
-            assert_eq!(value, 3);
-            assert_eq!(position, Position { block: 1, index: 1 });
-            assert_eq!(location, home);
-        }
-        other => panic!("expected a clobbered late input, got {other:?}"),
-    }
+    let run = plan.run_with_inputs(&inputs).unwrap();
+    assert_eq!(run.values.get(&4), Some(&ExitValue::Int32(106)));
 }
 
 #[test]
@@ -189,5 +181,23 @@ fn return_before_a_later_block_terminates_cleanly() {
 fn a_missing_input_is_reported_without_panicking() {
     let plan = LoweredIntervalPlan::compile(clobbered_late_input_program()).unwrap();
     let error = plan.run_with_inputs(&BTreeMap::new()).unwrap_err();
-    assert!(matches!(error, IntervalError::NoLocation(0, _)));
+    assert!(matches!(error, IntervalError::MissingInput(0)));
+}
+
+#[test]
+fn input_materialization_uses_decodable_frame_loads() {
+    let plan = LoweredIntervalPlan::compile(clobbered_late_input_program()).unwrap();
+    let frame = plan.allocation.frame.len();
+    assert!(
+        plan.input_slots
+            .values()
+            .all(|slot| *slot as usize >= frame)
+    );
+    let encoded = plan.encode().unwrap();
+    let decoded = decode(&encoded.words).unwrap();
+    let loads = decoded
+        .iter()
+        .filter(|word| matches!(word, DecodedWord::Frame { load: true, .. }))
+        .count();
+    assert!(loads >= plan.input_slots.len());
 }

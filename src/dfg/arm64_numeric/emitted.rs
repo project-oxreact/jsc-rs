@@ -19,7 +19,7 @@ use super::call_frame::{
 };
 use super::call_sim::CallValue;
 use super::encode::{DecodeError, decode_word, encode};
-use super::{BailoutKind, Fpr, Gpr, Instruction, Machine, RunOutcome};
+use super::{BailoutKind, Fpr, Gpr, Instruction, Machine, MachineError, RunOutcome};
 
 #[derive(Clone, Debug)]
 pub enum EmittedOp {
@@ -79,6 +79,7 @@ pub enum EmittedError {
         kind: BailoutKind,
         snapshot: Box<EmittedSnapshot>,
     },
+    Machine(MachineError),
     MissingResult,
     TypeMismatch,
     DepthExceeded,
@@ -90,6 +91,7 @@ impl fmt::Display for EmittedError {
             Self::FuelExhausted => write!(f, "emitted fuel exhausted"),
             Self::StackBounds => write!(f, "stack bounds exceeded"),
             Self::InvalidLayout(error) => write!(f, "invalid frame layout: {error}"),
+            Self::Machine(error) => write!(f, "machine: {error}"),
             Self::Decode(error) => write!(f, "decode error: {error:?}"),
             Self::Bailout { pc, kind, .. } => write!(f, "bailout at {pc}: {kind:?}"),
             Self::MissingResult => write!(f, "missing result"),
@@ -278,7 +280,7 @@ impl EmittedProgram {
                 }
                 EmittedOp::Dfg(instruction) => {
                     let code = [instruction.clone()];
-                    let outcome = state.machine.run(&code);
+                    let outcome = state.machine.run(&code).map_err(EmittedError::Machine)?;
                     if let RunOutcome::Bailed(kind) = outcome {
                         return Err(EmittedError::Bailout {
                             pc: index,

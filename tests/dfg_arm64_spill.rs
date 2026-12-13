@@ -170,7 +170,7 @@ fn spill_aware_parallel_copy_swaps_register_and_frame() {
     machine.ensure_frame(1);
     machine.set_u64(Gpr(0), 3);
     machine.set_frame_u64(0, 7);
-    machine.run(&code);
+    machine.run(&code).unwrap();
     assert_eq!(machine.u64(Gpr(0)), 7);
     assert_eq!(machine.frame_u64(0), 3);
 }
@@ -200,7 +200,7 @@ fn spill_aware_parallel_copy_swaps_fpr_and_frame() {
     machine.ensure_frame(1);
     machine.set_f64(Fpr(0), 1.5);
     machine.set_frame_f64(0, 2.5);
-    machine.run(&code);
+    machine.run(&code).unwrap();
     assert_eq!(machine.f64(Fpr(0)), 2.5);
     assert_eq!(machine.frame_f64(0), 1.5);
 }

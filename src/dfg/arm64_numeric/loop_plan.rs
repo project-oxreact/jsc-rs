@@ -60,6 +60,21 @@ pub enum LoopError {
     },
     MissingExit(usize),
     NoReturn,
+    MultipleReturns(usize),
+    ReservedRegister {
+        value: ValueId,
+        register: u8,
+    },
+    FrameSlotOutOfRange {
+        value: ValueId,
+        slot: u32,
+        frame: usize,
+    },
+    BadLocation {
+        value: ValueId,
+        location: Location,
+    },
+    Machine(super::MachineError),
     MissingValue(ValueId),
     MissingInput(ValueId),
     InputKindMismatch {
@@ -82,6 +97,19 @@ impl fmt::Display for LoopError {
             ),
             Self::MissingExit(pc) => write!(f, "no exit side table at instruction {pc}"),
             Self::NoReturn => write!(f, "program has no return block"),
+            Self::MultipleReturns(count) => write!(f, "program has {count} return blocks"),
+            Self::ReservedRegister { value, register } => write!(
+                f,
+                "value {value} is allocated to reserved register {register}"
+            ),
+            Self::FrameSlotOutOfRange { value, slot, frame } => write!(
+                f,
+                "value {value} spills to slot {slot} outside the {frame}-slot frame"
+            ),
+            Self::BadLocation { value, location } => {
+                write!(f, "value {value} cannot use location {location:?}")
+            }
+            Self::Machine(error) => write!(f, "machine: {error}"),
             Self::MissingValue(value) => write!(f, "value {value} has no location"),
             Self::MissingInput(value) => write!(f, "input value {value} was not supplied"),
             Self::InputKindMismatch {
@@ -122,19 +150,66 @@ impl From<ExitError> for LoopError {
     }
 }
 
+fn validate_allocation(program: &Program, allocation: &Allocation) -> Result<(), LoopError> {
+    let frame = allocation.frame.len();
+    for (value, location) in &allocation.locations {
+        if !program.value_kinds.contains_key(value) {
+            return Err(LoopError::MissingValue(*value));
+        }
+        match location {
+            Location::Gpr(register) => {
+                if register.0 > super::exit::MAX_ALLOC_GPR {
+                    return Err(LoopError::ReservedRegister {
+                        value: *value,
+                        register: register.0,
+                    });
+                }
+            }
+            Location::Fpr(register) => {
+                if register.0 > super::exit::MAX_ALLOC_FPR {
+                    return Err(LoopError::ReservedRegister {
+                        value: *value,
+                        register: register.0,
+                    });
+                }
+            }
+            Location::Frame(slot) => {
+                if *slot as usize >= frame {
+                    return Err(LoopError::FrameSlotOutOfRange {
+                        value: *value,
+                        slot: *slot,
+                        frame,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl LoopPlan {
     pub fn compile(program: Program) -> Result<Self, LoopError> {
         program.validate()?;
         let liveness = program.liveness()?;
         let allocation = program.allocate(&liveness)?;
-        let result_block = program
+        validate_allocation(&program, &allocation)?;
+        let returns: Vec<usize> = program
             .blocks
             .iter()
-            .position(|block| matches!(block.terminator, Terminator::Return))
-            .ok_or(LoopError::NoReturn)?;
+            .enumerate()
+            .filter_map(|(index, block)| {
+                matches!(block.terminator, Terminator::Return).then_some(index)
+            })
+            .collect();
+        let result_block = match returns.as_slice() {
+            [] => return Err(LoopError::NoReturn),
+            [only] => *only,
+            _ => return Err(LoopError::MultipleReturns(returns.len())),
+        };
         let mut code = Vec::new();
         let mut exits = BTreeMap::new();
-        let mut next_label = program.blocks.len() as u32 + 1;
+        let terminal_label = program.blocks.len() as u32 + 1;
+        let mut next_label = terminal_label + 1;
         let mut next_exit = 0u32;
         for block in &program.blocks {
             code.push(Instruction::Label(block.id));
@@ -207,9 +282,14 @@ impl LoopPlan {
                     code.extend(edge_shuffle(&program, &allocation, block.id, taken)?);
                     code.push(Instruction::B { target: taken });
                 }
-                Terminator::Return => {}
+                Terminator::Return => {
+                    code.push(Instruction::B {
+                        target: terminal_label,
+                    });
+                }
             }
         }
+        code.push(Instruction::Label(terminal_label));
         Ok(Self {
             result_values: program.result_values.clone(),
             program,
@@ -261,9 +341,10 @@ impl LoopPlan {
                     found: input.kind(),
                 });
             }
-            set_value(&mut machine, location, input);
+            set_value(&mut machine, location, input)
+                .map_err(|_| LoopError::BadLocation { value, location })?;
         }
-        let outcome = machine.run(&self.code);
+        let outcome = machine.run(&self.code).map_err(LoopError::Machine)?;
         if outcome == RunOutcome::Completed {
             let mut values = BTreeMap::new();
             for value in &self.result_values {
@@ -276,7 +357,13 @@ impl LoopPlan {
                     .allocation
                     .location(*value)
                     .ok_or(LoopError::MissingValue(*value))?;
-                values.insert(*value, read_value(&machine, location, kind));
+                values.insert(
+                    *value,
+                    read_value(&machine, location, kind).map_err(|_| LoopError::BadLocation {
+                        value: *value,
+                        location,
+                    })?,
+                );
             }
             return Ok(LoopRun {
                 outcome,
@@ -286,7 +373,7 @@ impl LoopPlan {
             });
         }
         let RunOutcome::Bailed(_kind) = outcome else {
-            unreachable!()
+            return Err(LoopError::NoReturn);
         };
         let pc = machine.bailout_pc.unwrap_or(usize::MAX);
         let exit = self
@@ -364,8 +451,8 @@ fn edge_shuffle(
     lower_parallel_moves(&moves).map_err(LoopError::Move)
 }
 
-fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitValue {
-    match (location, kind) {
+fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> Result<ExitValue, ()> {
+    Ok(match (location, kind) {
         (Location::Gpr(register), NumericKind::Int32) => {
             ExitValue::Int32(machine.u64(register) as u32 as i32)
         }
@@ -380,11 +467,11 @@ fn read_value(machine: &Machine, location: Location, kind: NumericKind) -> ExitV
             ExitValue::Int52(machine.frame_u64(slot) as i64)
         }
         (Location::Frame(slot), NumericKind::Double) => ExitValue::Double(machine.frame_f64(slot)),
-        _ => panic!("location kind does not match its value"),
-    }
+        _ => return Err(()),
+    })
 }
 
-fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
+fn set_value(machine: &mut Machine, location: Location, value: ExitValue) -> Result<(), ()> {
     match (location, value) {
         (Location::Gpr(register), ExitValue::Int32(value)) => {
             machine.set_u64(register, u64::from(value as u32));
@@ -400,8 +487,9 @@ fn set_value(machine: &mut Machine, location: Location, value: ExitValue) {
             machine.set_frame_u64(slot, value as u64);
         }
         (Location::Frame(slot), ExitValue::Double(value)) => machine.set_frame_f64(slot, value),
-        _ => panic!("input kind does not match its location"),
+        _ => return Err(()),
     }
+    Ok(())
 }
 
 /// A small reference counted loop used by the bounded fixtures.

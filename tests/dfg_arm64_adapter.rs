@@ -270,7 +270,7 @@ fn invalid_inputs_and_undefined_locals_are_rejected() {
 #[test]
 fn mixed_hot_loop_carries_three_lanes_and_bails_exactly() {
     let plan = MixedLoopPlan::new(10, 0, 0);
-    let run = plan.run();
+    let run = plan.run().unwrap();
     assert_eq!(run.outcome, RunOutcome::Completed);
     assert_eq!(run.int32, Some(10));
     assert_eq!(run.int52, Some(10 * (1_i64 << 32)));
@@ -279,11 +279,11 @@ fn mixed_hot_loop_carries_three_lanes_and_bails_exactly() {
     assert!(encoded.bailout_offsets.len() == 2);
     assert!(encoded.words.len() >= 20);
 
-    let overflow = MixedLoopPlan::new(1, i32::MAX, 0).run();
+    let overflow = MixedLoopPlan::new(1, i32::MAX, 0).run().unwrap();
     assert_eq!(overflow.outcome, RunOutcome::Bailed(BailoutKind::Overflow));
     assert_eq!(overflow.bailout.expect("overflow edge").live.len(), 4);
 
-    let int52 = MixedLoopPlan::new(1, 0, i64::MAX).run();
+    let int52 = MixedLoopPlan::new(1, 0, i64::MAX).run().unwrap();
     assert_eq!(
         int52.outcome,
         RunOutcome::Bailed(BailoutKind::Int52Overflow)
