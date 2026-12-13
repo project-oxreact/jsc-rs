@@ -1,0 +1,77 @@
+dv getUint8 index detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv getInt32 shrink via index !! RangeError: Out of bounds access
+dv getInt32 grow via index ok => 0
+dv setUint8 value detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv setFloat64 value shrinks !! RangeError: Out of bounds access
+dv setFloat64 value shrinks length-tracking !! RangeError: Out of bounds access
+dv setBigInt64 value detaches !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv littleEndian conversion order => i,v
+dv getter conversion order => i
+dv out of range !! RangeError: Out of bounds access
+dv negative !! RangeError: byteOffset cannot be negative
+dv huge index !! RangeError: byteOffset larger than (2 ** 53) - 1
+dv NaN index => 0
+dv fraction index => 0
+dv infinity !! RangeError: byteOffset larger than (2 ** 53) - 1
+dv byteLength after detach !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv byteOffset after detach !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv buffer after detach => true
+dv byteLength oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv byteOffset oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+dv byteLength tracking => 8TypeError
+dv ctor offset detaches !! TypeError: Buffer is already detached
+dv ctor length shrinks !! RangeError: Length out of range of buffer
+dv ctor offset beyond !! RangeError: byteOffset exceeds source ArrayBuffer byteLength
+dv ctor offset equals => 0
+dv ctor length beyond !! RangeError: Length out of range of buffer
+dv ctor non buffer !! TypeError: Expected ArrayBuffer for the first argument.
+dv ctor no new !! TypeError: calling DataView constructor without new is invalid
+dv ctor detached !! TypeError: Buffer is already detached
+dv ctor negative offset !! RangeError: byteOffset cannot be negative
+dv ctor proto from newtarget detaches !! TypeError: Buffer is already detached
+dv ctor newtarget resize !! RangeError: Length out of range of buffer
+dv ctor newtarget resize tracking => 2
+dv float16 => [1.3369140625,15705]
+dv float16 ties => 7bff,7c00,0,1,0,1,7e00,8000
+dv float32 endian => [0,63,1.5,6.896490392174587e-41]
+dv bigint wrap => ["5","5","18446744073709551615"]
+dv bigint type !! TypeError: Invalid argument type in ToBigInt operation
+dv number type bigint !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+dv setUint8 wrap => [1,255,-56,3]
+dv method this !! TypeError: Receiver of DataView method must be a DataView
+dv method this ab !! TypeError: Receiver of DataView method must be a DataView
+dv not enough args => 0
+dv set not enough => undefined
+dv set detached before conv => i,v,TypeError
+dv get detached after idx => i,TypeError
+dv index range before detached check => RangeErrorbyteOffset cannot be negative
+dv oob view index range => TypeErrorUnderlying ArrayBuffer has been detached from the view or out-of-bounds
+dv shared => [7,true,8]
+dv growable shared => [12,0]
+dv growable shared fixed => [4]
+dv props => buffer,byteLength,byteOffset,constructor,getBigInt64,getBigUint64,getFloat16,getFloat32,getFloat64,getInt16,getInt32,getInt8,getUint16,getUint32,getUint8,setBigInt64,setBigUint64,setFloat16,setFloat32,setFloat64,setInt16,setInt32,setInt8,setUint16,setUint32,setUint8
+dv tag => [object DataView]
+set non-callable valueOf => undefined
+get non-callable valueOf => 0
+set out of range with object value !! RangeError: Out of bounds access
+set value converts before range => v,RangeError
+set negative index before value => RangeErrorbyteOffset cannot be negative
+get toString only => 0
+get symbol index !! TypeError: Cannot convert a symbol to a number
+get bigint index !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+set bigint into number view !! TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+set number into bigint view !! TypeError: Invalid argument type in ToBigInt operation
+set object to bigint view => 7
+set string bigint view => 12
+get index throws !! URIError: x
+littleEndian object => 0
+littleEndian no hooks => 0:0
+via call => 0
+via apply => undefined
+via bound => 0
+via Reflect.apply => 0
+via forEach => [9]
+wrong receiver object index !! TypeError: Receiver of DataView method must be a DataView
+wrong receiver typed array !! TypeError: Receiver of DataView method must be a DataView
+receiver detached before conv !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+subclass dataview => 0

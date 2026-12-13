@@ -120,6 +120,29 @@ impl Compiler<'_> {
         Ok((value, count))
     }
 
+    /// `DataView.prototype.get<Type>` and `set<Type>` with an object argument: `ToIndex` of the
+    /// byte offset, then the value of a setter, then the byte order, each as the engine
+    /// converts them, and the bounds and detach checks last.
+    fn data_view_access_frame(
+        &mut self,
+        element: crate::buffers::ElementType,
+        set: bool,
+    ) -> Result<(i32, usize)> {
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        let first = FIRST_ARGUMENT as i32;
+        let raw = self.primitive(first, (0, 0), Hint::Number)?;
+        // A negative or too large index throws before the value converts.
+        let index = self.typed_step(TypedOp::DataViewIndex, &[raw])?;
+        let (inputs, count) = if set {
+            let value = self.primitive(first + 1, (0, 0), Hint::Element)?;
+            (vec![receiver, index, value, first + 2], 3)
+        } else {
+            (vec![receiver, index, first + 1], 2)
+        };
+        let result = self.typed_step(TypedOp::DataViewAccess(element, set), &inputs)?;
+        Ok((result, count))
+    }
+
     /// `TypedArray.prototype.set` for an array-like source. The target is the
     /// receiver, followed by the source and optional offset. The target length
     /// is captured after offset conversion and before the source length Get,
@@ -685,6 +708,7 @@ impl Compiler<'_> {
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }
+            DataViewAccess(element, set) => return self.data_view_access_frame(element, set),
             Print(count) => return self.print_frame(first, usize::from(count), call),
             Substitution => {
                 let value = self.primitive(first, call, Hint::Join)?;

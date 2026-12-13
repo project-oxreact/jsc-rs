@@ -29,6 +29,10 @@ pub(crate) enum BuiltinFrame {
     Addition,
     /// A template substitution that is an object: the string hint.
     Substitution,
+    /// `DataView.prototype.get<Type>` and `set<Type>` with an object for the index or the
+    /// value: the index, the value and the byte order convert in that order in this frame,
+    /// before the view is checked.
+    DataViewAccess(crate::buffers::ElementType, bool),
     /// The shell's `print` called through a function object with a typed
     /// array argument whose string form is a hook: every argument converts in
     /// order in this frame, and the converted strings are printed.
@@ -265,6 +269,7 @@ impl BuiltinFrame {
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
+            Self::DataViewAccess(_, set) => 1 + u32::from(set),
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
             Self::TypedIncludesObservable

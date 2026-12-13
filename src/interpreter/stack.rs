@@ -118,6 +118,26 @@ fn typed_copy_within_observable(
             .any(|argument| matches!(argument, RuntimeValue::Object(_)))
 }
 
+/// The frame of a `DataView.prototype.get<Type>` or `set<Type>` call whose index or value is
+/// an object, which converts in the VM. A receiver that is no DataView throws first, in the
+/// host, and primitive arguments keep the native path.
+fn data_view_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> Option<BuiltinFrame> {
+    let (_, super::object::CollectionFunction::DataViewMethod(element, set)) = method else {
+        return None;
+    };
+    let is_object = |index: usize| matches!(args.get(index), Some(RuntimeValue::Object(_)));
+    (matches!(receiver, RuntimeValue::Object(target) if target.is_data_view())
+        && (is_object(0) || (set && is_object(1))))
+    .then_some(BuiltinFrame::DataViewAccess(element, set))
+}
+
 /// Whether this call is the default typed `at` with an object index, whose
 /// conversion must run in the VM. Primitive indices keep the native fast path.
 fn typed_at_observable(
@@ -933,6 +953,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     typed_copy_within_observable(method, &call.receiver, args)
                 }) {
                     Some(BuiltinFrame::TypedCopyWithinObservable)
+                } else if let Some(frame) = call
+                    .function
+                    .collection_function()
+                    .and_then(|method| data_view_observable(method, &call.receiver, args))
+                {
+                    Some(frame)
                 } else if call
                     .function
                     .collection_function()
@@ -3181,6 +3207,10 @@ fn drive<'a, B: ScriptHost>(
                                             method, &receiver, &args,
                                         ) {
                                             Some(BuiltinFrame::TypedCopyWithinObservable)
+                                        } else if let Some(frame) =
+                                            data_view_observable(method, &receiver, &args)
+                                        {
+                                            Some(frame)
                                         } else if typed_at_observable(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedAtObservable)
                                         } else if typed_includes_observable(

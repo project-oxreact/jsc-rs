@@ -406,13 +406,7 @@ fn native_method_values() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 4] = [
-    "print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty)",
-    "print(new DataView(new ArrayBuffer(8)).setInt8(0, {valueOf: 1}))",
-    "print(new DataView(new ArrayBuffer(8)).getInt8({valueOf: 1}))",
-    // The value converts before the bounds are checked, so the out-of-range offset comes second.
-    "try { new DataView(new ArrayBuffer(8)).setInt8(99, {valueOf: 1}) } catch (e) { print(e) }",
-];
+const REFUSED: [&str; 1] = ["print(typeof new DataView(new ArrayBuffer(8)).hasOwnProperty)"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

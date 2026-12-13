@@ -21,6 +21,11 @@ pub(crate) enum DataViewStep {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
     DataView(DataViewStep),
+    /// The `ToIndex` of the byte offset of a DataView accessor, from a primitive.
+    DataViewIndex,
+    /// A DataView accessor from converted arguments: the view, the index, the value of a
+    /// setter and the byte order.
+    DataViewAccess(ElementType, bool),
     Atomic(AtomicOp),
     BufferOp(BufferOp),
     CheckLength,
@@ -37,7 +42,9 @@ pub(crate) enum TypedOp {
     CopyWithinTyped,
     AtIndex,
     WithCommit,
-    Length { validate: bool },
+    Length {
+        validate: bool,
+    },
     DefaultConstructor,
     Buffer,
     ByteOffset,
@@ -358,6 +365,12 @@ impl Runtime<'_> {
                 Ok(Word::from_number_purified(offset as f64).into())
             }
             TypedOp::DataView(step) => self.data_view_step(step, args, site),
+            TypedOp::DataViewIndex => Ok(number(
+                to_index(self, "byteOffset", &args[0], site)? as usize
+            )),
+            TypedOp::DataViewAccess(element, set) => {
+                self.data_view_access(element, set, args[0].object()?, &args[1..], site)
+            }
             TypedOp::Construct => {
                 let [callee, target, prototype, inputs @ ..] = args else {
                     return Err(Error::Heap);
