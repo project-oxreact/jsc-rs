@@ -1,0 +1,22 @@
+define value detaches => [true,0]
+define value object => [0,7]
+define value shrinks => [true,4]
+define value grows => [true,8,9]
+define value throws !! RangeError: boom
+define value symbol !! TypeError: Cannot convert a symbol to a number
+define oob no conversion => [false,0]
+define accessor no conversion => ["TypeError",0]
+define nonwritable no conversion => [false,0]
+define bigint obj => 5
+define bigint number obj !! TypeError: Invalid argument type in ToBigInt operation
+define bigint detaches => [true,0]
+define returns target => true
+define float => 1.5
+define string obj => 9
+define defineProperties obj => [3,0]
+define value getter order => get,w,conv
+defineProperties detaches then second => ["TypeError","Underlying ArrayBuffer has been detached from the view or out-of-bounds",0]
+defineProperties order => ["g1,c0,c1",[1,2]]
+defineProperties reject before later conversion => ["Attempting to store out-of-bounds property on a typed array at index: 1",0]
+define tracking grows => [6,9]
+define non typed obj value => object

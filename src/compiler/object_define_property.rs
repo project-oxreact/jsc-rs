@@ -9,7 +9,8 @@
 //! `interpreter/object/define_property.rs`.
 
 use super::*;
-use crate::interpreter::ReflectMethod;
+use crate::interpreter::{ReflectMethod, TypedOp};
+use conversion::Hint;
 
 impl Compiler<'_> {
     /// Emit the six `ToPropertyDescriptor` field reads and return their values
@@ -79,12 +80,34 @@ impl Compiler<'_> {
 
         let mut finish = vec![target, property];
         finish.extend(self.descriptor_fields(descriptor, call)?);
-        self.emit_call(
+        // An object value stored into a typed array element converts in script, after the
+        // checks that precede it, and the store then ignores an index the conversion broke.
+        let result = self.local()?;
+        let converts = self.typed_step(TypedOp::DefineCheck, &finish)?;
+        let plain = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(converts)], plain)?;
+        // The field list is the target, the key, then each value with its presence flag.
+        let value = self.primitive(finish[6], call, Hint::Element)?;
+        self.typed_step(TypedOp::DefineStore, &[target, property, value])?;
+        let success = if reflect {
+            self.constant(Word::TRUE)?
+        } else {
+            target
+        };
+        self.mov(result, success)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(plain)?;
+        let defined = self.emit_call(
             Callee::Host(Host::DefinePropertyFinish(reflect)),
             &finish,
             call,
             false,
-        )
+        )?;
+        self.mov(result, defined)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     /// Emit the shared `Object.defineProperties` conversion and commit steps
@@ -175,6 +198,10 @@ impl Compiler<'_> {
         let commit_done = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(target_proxy)], per_key)?;
+        // A typed array converts each object value in script, between its definitions.
+        let typed = self.typed_step(TypedOp::IsTypedArray, &[target])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(typed)], per_key)?;
         self.emit_call(
             Callee::Host(Host::DefinePropertiesCommit),
             &[target, keys, records],
@@ -197,6 +224,17 @@ impl Compiler<'_> {
             &[Register(record)],
             commit_next,
         )?;
+        let converts = self.typed_step(TypedOp::DefineRecordCheck, &[target, key, record])?;
+        let plain = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(converts)], plain)?;
+        // Slot 2 of a record holds the value.
+        let slot = self.constant(Word::from_i32(2))?;
+        let value = self.get_member((record, slot))?;
+        let value = self.primitive(value, call, Hint::Element)?;
+        self.typed_step(TypedOp::DefineStore, &[target, key, value])?;
+        self.out.branch(opcode("op_jmp"), &[], commit_next)?;
+        self.out.bind(plain)?;
         self.emit_call(
             Callee::Host(Host::DefinePropertiesCommitAt),
             &[target, key, record],

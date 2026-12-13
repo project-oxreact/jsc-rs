@@ -23,6 +23,14 @@ pub(crate) enum TypedOp {
     DataView(DataViewStep),
     /// The `ToIndex` of the byte offset of a DataView accessor, from a primitive.
     DataViewIndex,
+    /// Whether a typed array define converts an object value, after its other checks.
+    DefineCheck,
+    /// Store the converted value of a typed array define.
+    DefineStore,
+    /// Like `DefineCheck`, for the descriptor record of `Object.defineProperties`.
+    DefineRecordCheck,
+    /// Whether the object is a typed array.
+    IsTypedArray,
     /// A DataView accessor from converted arguments: the view, the index, the value of a
     /// setter and the byte order.
     DataViewAccess(ElementType, bool),
@@ -365,6 +373,13 @@ impl Runtime<'_> {
                 Ok(Word::from_number_purified(offset as f64).into())
             }
             TypedOp::DataView(step) => self.data_view_step(step, args, site),
+            TypedOp::DefineCheck => self.typed_define_check(args, site),
+            TypedOp::DefineStore => self.typed_define_store(args, site),
+            TypedOp::DefineRecordCheck => self.typed_define_record_check(args, site),
+            TypedOp::IsTypedArray => Ok(Word::from_bool(
+                matches!(args.first(), Some(R::Object(o)) if o.is_typed_array()),
+            )
+            .into()),
             TypedOp::DataViewIndex => Ok(number(
                 to_index(self, "byteOffset", &args[0], site)? as usize
             )),

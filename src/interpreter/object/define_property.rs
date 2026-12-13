@@ -297,6 +297,57 @@ impl Runtime<'_> {
         })
     }
 
+    /// Whether the definition that `define_property_finish` would make stores an object value
+    /// into a typed array element, which script has to convert first.
+    pub(crate) fn typed_define_check(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = argument(args, 0) else {
+            return Ok(Word::from_bool(false).into());
+        };
+        if !object.is_typed_array() {
+            return Ok(Word::from_bool(false).into());
+        }
+        let property = key(argument(args, 1), site)?;
+        let descriptor = descriptor_from_args(self, args.get(2..).unwrap_or_default(), site)?;
+        let found = self
+            .realm()
+            .typed_define_converts(object.0.id, &property, &descriptor)?;
+        Ok(Word::from_bool(found).into())
+    }
+
+    /// `typed_define_check` for a key and the descriptor record `Object.defineProperties` made.
+    pub(crate) fn typed_define_record_check(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let (R::Object(object), R::Object(record)) = (argument(args, 0), argument(args, 2)) else {
+            return Ok(Word::from_bool(false).into());
+        };
+        if !object.is_typed_array() {
+            return Ok(Word::from_bool(false).into());
+        }
+        let property = key(argument(args, 1), site)?;
+        let descriptor = descriptor_from_record(&self.realm().space, record.0.id)?;
+        let found = self
+            .realm()
+            .typed_define_converts(object.0.id, &property, &descriptor)?;
+        Ok(Word::from_bool(found).into())
+    }
+
+    /// Store the value that script converted for a typed array element definition, ignoring an
+    /// index the conversion made invalid.
+    pub(crate) fn typed_define_store(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = argument(args, 0) else {
+            return Err(Error::Property);
+        };
+        let property = key(argument(args, 1), site)?;
+        if let Some(index) = property
+            .as_string()
+            .and_then(super::typed::canonical_numeric)
+            .filter(|number| *number == number.trunc() && *number >= 0.0)
+        {
+            self.realm()
+                .typed_store_element(object.0.id, index as u64, argument(args, 2))?;
+        }
+        Ok(Word::UNDEFINED.into())
+    }
+
     /// Validate the target and property-list argument before any key is read.
     pub(crate) fn define_properties_target(
         &self,

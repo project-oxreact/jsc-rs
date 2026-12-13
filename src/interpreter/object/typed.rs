@@ -888,38 +888,36 @@ impl Realm {
             .map(|outcome| outcome.is_ok()))
     }
 
-    /// `[[DefineOwnProperty]]` of a typed array for a canonical numeric key, which no ordinary
-    /// property of the object can hold. `None` for any other object or key. The answer is a
-    /// rejection message or success, after the value of a data descriptor was stored.
-    pub(super) fn typed_define(
-        self: &Rc<Self>,
+    /// The checks of `[[DefineOwnProperty]]` of a typed array for a canonical numeric key,
+    /// which no ordinary property of the object can hold, up to the value. `None` for any
+    /// other object or key; else a rejection message or the view and the index to store at.
+    fn typed_define_gate(
+        &self,
         id: Value,
         key: &PropertyKey,
         descriptor: &crate::property::Descriptor<Value>,
-    ) -> Result<Option<Result<(), String>>, Error> {
+    ) -> Option<Result<(TypedArray, u64), String>> {
         let Some(Slot::View(view)) = self.typed.get(id) else {
-            return Ok(None);
+            return None;
         };
-        let Some(number) = key.as_string().and_then(canonical_numeric) else {
-            return Ok(None);
-        };
+        let number = key.as_string().and_then(canonical_numeric)?;
         // An integer index of the 64-bit range, as the pinned engine reads one from a key.
         let integer = (number == number.trunc()
             && !(number == 0.0 && number.is_sign_negative())
             && (0.0..18446744073709551615.0).contains(&number))
         .then_some(number as u64);
         let Some(index) = integer else {
-            return Ok(Some(Err(
+            return Some(Err(
                 "Attempting to store canonical numeric string property on a typed array".into(),
-            )));
+            ));
         };
         let reject = |what: &str| {
-            Ok(Some(Err(format!(
+            Some(Err(format!(
                 "Attempting to store {what} property on a typed array at index: {index}"
-            ))))
+            )))
         };
         if view.is_detached() {
-            return Ok(Some(Err(OUT_OF_BOUNDS_VIEW.into())));
+            return Some(Err(OUT_OF_BOUNDS_VIEW.into()));
         }
         if view.is_out_of_bounds() || index >= view.length() as u64 {
             return reject("out-of-bounds");
@@ -936,23 +934,74 @@ impl Realm {
         if descriptor.writable_state() == Some(false) {
             return reject("non-writable");
         }
-        if let Some(&value) = descriptor.value() {
-            let value = self.load(value)?;
-            // The conversion can run script, so the index is checked again when it is stored.
-            if view.element_type().is_bigint() {
-                let element = element_bigint(view.element_type(), &value)?;
-                if index < view.length() as u64 {
-                    view.set(index, element).map_err(|_| unsupported())?;
-                }
-            } else {
-                let converted = element_number(&value)?;
-                if index < view.length() as u64 {
-                    view.set_number(index, converted)
-                        .map_err(|_| unsupported())?;
-                }
+        Some(Ok((view, index)))
+    }
+
+    /// Store an already converted element, unless the conversion changed the view so that the
+    /// index no longer names one.
+    pub(super) fn typed_store_element(
+        &self,
+        id: Value,
+        index: u64,
+        value: &R,
+    ) -> Result<(), Error> {
+        let Some(Slot::View(view)) = self.typed.get(id) else {
+            return Ok(());
+        };
+        // The conversion can run script, so the index is checked again when it is stored.
+        if view.element_type().is_bigint() {
+            let element = element_bigint(view.element_type(), value)?;
+            if index < view.length() as u64 {
+                view.set(index, element).map_err(|_| unsupported())?;
+            }
+        } else {
+            let converted = element_number(value)?;
+            if index < view.length() as u64 {
+                view.set_number(index, converted)
+                    .map_err(|_| unsupported())?;
             }
         }
+        Ok(())
+    }
+
+    /// `[[DefineOwnProperty]]` of a typed array for a canonical numeric key. `None` for any
+    /// other object or key. The answer is a rejection message or success, after the value of a
+    /// data descriptor was stored.
+    pub(super) fn typed_define(
+        self: &Rc<Self>,
+        id: Value,
+        key: &PropertyKey,
+        descriptor: &crate::property::Descriptor<Value>,
+    ) -> Result<Option<Result<(), String>>, Error> {
+        let Some(gate) = self.typed_define_gate(id, key, descriptor) else {
+            return Ok(None);
+        };
+        let (_, index) = match gate {
+            Ok(found) => found,
+            Err(message) => return Ok(Some(Err(message))),
+        };
+        if let Some(&value) = descriptor.value() {
+            let value = self.load(value)?;
+            self.typed_store_element(id, index, &value)?;
+        }
         Ok(Some(Ok(())))
+    }
+
+    /// Whether a define of `key` with `descriptor` would convert an object value in a typed
+    /// array element, past every check that runs before the conversion.
+    pub(super) fn typed_define_converts(
+        self: &Rc<Self>,
+        id: Value,
+        key: &PropertyKey,
+        descriptor: &crate::property::Descriptor<Value>,
+    ) -> Result<bool, Error> {
+        let Some(Ok(_)) = self.typed_define_gate(id, key, descriptor) else {
+            return Ok(false);
+        };
+        Ok(match descriptor.value() {
+            Some(&value) => matches!(self.load(value)?, R::Object(_)),
+            None => false,
+        })
     }
 }
 
