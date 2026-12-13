@@ -9,7 +9,6 @@ pub(in crate::interpreter) struct Callback {
     pub index: usize,
     pub parent: Link,
     pub(super) class_member: bool,
-    pub(super) generator: bool,
     pub(in crate::interpreter) constructible: bool,
 }
 
@@ -65,7 +64,6 @@ impl Realm {
                 index,
                 parent,
                 class_member: kind.is_class_member(),
-                generator: matches!(kind, FunctionKind::Generator { .. }),
                 constructible: kind.constructible(),
             },
         );

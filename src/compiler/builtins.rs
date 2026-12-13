@@ -216,6 +216,7 @@ pub(super) enum Host {
     /// `new Map` and `new Set`.
     CollectionConstructor(CollectionKind),
     CollectionAdder(CollectionKind),
+    CollectionSourceLimit,
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
     ErrorConstructor(usize),
@@ -2252,6 +2253,9 @@ impl Builtin {
             ),
             Host::CollectionAdder(kind) => {
                 return runtime.collection_adder(kind, first, site);
+            }
+            Host::CollectionSourceLimit => {
+                return runtime.collection_source_limit(first, argument(args, 1), site);
             }
             Host::RequireMapEntry => {
                 if !matches!(first, RuntimeValue::Object(_)) {

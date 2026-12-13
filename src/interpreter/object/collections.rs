@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `Map` and `Set` for compiled scripts: construction from an array, string,
-//! `Map`, `Set` or one of their iterators, and the `get`, `set`, `getOrInsert`,
-//! `has`, `add`, `delete` and `clear` methods. `getOrInsertComputed` is lowered
-//! by the compiler because its callback runs before the insertion.
+//! `Map` and `Set` storage for compiled scripts. Constructors process
+//! iterables in compiler/direct.rs, including user adders and entry getters.
 //! The size accessor lives on the realm's Map and Set prototypes.
 //! Iterator methods live in `collection_iterators.rs`, grouping in `group_by.rs`.
 //!
@@ -21,10 +19,9 @@
 //!
 //! A collection holds at most [`MAX_COLLECTION_ENTRIES`] entries and a source
 //! array at most [`MAX_SOURCE_ITEMS`] elements; going over throws a
-//! `RangeError`. Custom iterator protocols, extracting `getOrInsertComputed`,
-//! WeakMap and species are unsupported.
+//! `RangeError`. WeakMap, species and extracted getOrInsertComputed remain
+//! unsupported.
 
-use super::iteration::{ARRAY_VALUES, STRING_ITERATOR, at_site};
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
 use crate::objects::{CollectionKey, CollectionKind};
@@ -220,49 +217,47 @@ impl Runtime<'_> {
         self.throw_range_error("Out of memory", site)
     }
 
-    fn not_iterable(&self, site: Site<'_>) -> Error {
-        self.throw_type_error("Type error", site)
-    }
-
-    /// Undefined selects the intrinsic constructor. An explicit override
-    /// must be callable, even when the iterable is empty.
+    /// Called after the observable adder Get and before GetIterator.
     pub(crate) fn collection_adder(
         &self,
         kind: CollectionKind,
-        source: &R,
+        method: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        if is_nullish(source) {
-            return Ok(UNDEFINED);
+        if matches!(method,R::Object(f) if f.is_callable()?) {
+            return Ok(method.clone());
         }
-        let roots = self.realm().prototypes()?;
-        let (id, name, error) = match kind {
-            CollectionKind::Map => (
-                roots.map,
-                "set",
-                "'set' property of a Map should be callable.",
-            ),
-            CollectionKind::Set => (
-                roots.set,
-                "add",
-                "'add' property of a Set should be callable.",
-            ),
+        let error = match kind {
+            CollectionKind::Map => "'set' property of a Map should be callable.",
+            CollectionKind::Set => "'add' property of a Set should be callable.",
         };
-        let key = PropertyKey::from(name);
-        let space = &self.realm().space;
-        let method = self
-            .realm()
-            .load(space.get(id, &key, id).map_err(|_| Error::Heap)?)?;
-        let intrinsic = CollectionMethod::from_name(name).unwrap();
-        if matches!(&method, R::Object(obj) if obj.collection_function() == Some((kind, CollectionFunction::Method(intrinsic))))
-            && !matches!(source,R::Object(o) if o.generator_iterable()?)
+        Err(self.throw_type_error(error, site))
+    }
+
+    pub(crate) fn collection_source_limit(
+        &self,
+        iterator: &R,
+        mode: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        // Only a proven intrinsic cursor has an inspectable remaining size.
+        if !mode.as_scalar().is_some_and(Word::is_undefined)
+            && let R::Object(it) = iterator
+            && let Some((_, Some(id), index)) = self
+                .realm()
+                .space
+                .array_iterator_state(it.identity())
+                .map_err(|_| Error::Heap)?
+            && let Some(length) = self
+                .realm()
+                .space
+                .array_length(id)
+                .map_err(|_| Error::Heap)?
+            && length.saturating_sub(index) > MAX_SOURCE_ITEMS
         {
-            return Ok(UNDEFINED);
+            return Err(self.full(site));
         }
-        if !matches!(&method, R::Object(obj) if obj.is_callback()) {
-            return Err(self.throw_type_error(error, site));
-        }
-        Ok(method)
+        Ok(UNDEFINED)
     }
 
     /// `new Map(iterable)` and `new Set(iterable)`.
@@ -282,109 +277,11 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        let result = self.realm().create_collection(kind)?;
-        let R::Object(target) = &result else {
-            return Err(Error::Heap);
-        };
-        match args.first() {
-            None => {}
-            Some(source) if is_nullish(source) => {}
-            Some(source) => self.add_items(target, kind, source, site)?,
+        // Non-empty construction must pass through the bytecode loop.
+        if !args.is_empty() {
+            return Err(unsupported(site));
         }
-        Ok(result)
-    }
-
-    /// The adder the constructor calls for each element of the source.
-    fn add_item(
-        &self,
-        target: &ObjectRef,
-        kind: CollectionKind,
-        item: &R,
-        site: Site<'_>,
-    ) -> Result<(), Error> {
-        let added = match kind {
-            CollectionKind::Set => self.realm().collection_put(target, item, None, site)?,
-            CollectionKind::Map => {
-                // Each entry must be an object; its "0" and "1" are the pair.
-                let R::Object(entry) = item else {
-                    return Err(self.not_iterable(site));
-                };
-                let key = entry.get(&[u16::from(b'0')])?;
-                let value = entry.get(&[u16::from(b'1')])?;
-                self.realm()
-                    .collection_put(target, &key, Some(&value), site)?
-            }
-        };
-        if added { Ok(()) } else { Err(self.full(site)) }
-    }
-
-    fn add_items(
-        &self,
-        target: &ObjectRef,
-        kind: CollectionKind,
-        source: &R,
-        site: Site<'_>,
-    ) -> Result<(), Error> {
-        let realm = self.realm();
-        match source {
-            R::String(_) | R::Rope(_) => {
-                let units = source.try_string_units(HOST_STRING_LIMIT)?;
-                let mut index = 0;
-                while index < units.len() {
-                    let end = index + code_point_len(&units, index);
-                    let item = R::String(units[index..end].to_vec().into());
-                    self.add_item(target, kind, &item, site)?;
-                    index = end;
-                }
-                Ok(())
-            }
-            R::BigInt(_) | R::Symbol(_) => Err(unsupported(site)),
-            // A String object iterates the string it holds.
-            R::Object(object) if object.is_string_wrapper() => {
-                if realm
-                    .iterates_intrinsically(object.0.id, STRING_ITERATOR, false, Some("Type error"))
-                    .map_err(|error| at_site(error, site))?
-                    && let Some(text) = object.wrapped_text()
-                {
-                    return self.add_items(target, kind, &text, site);
-                }
-                Err(self.not_iterable(site))
-            }
-            R::Object(object) => {
-                let id = object.0.id;
-                if let Some(length) = realm.space.array_length(id).map_err(|_| Error::Heap)? {
-                    if !realm
-                        .iterates_intrinsically(id, ARRAY_VALUES, false, Some("Type error"))
-                        .map_err(|error| at_site(error, site))?
-                    {
-                        return Err(self.not_iterable(site));
-                    }
-                    if length > MAX_SOURCE_ITEMS {
-                        return Err(self.full(site));
-                    }
-                    for index in 0..length {
-                        let key = index.to_string().encode_utf16().collect::<Vec<_>>();
-                        let item = object.get(&key)?;
-                        self.add_item(target, kind, &item, site)?;
-                    }
-                    return Ok(());
-                }
-                // A `Map`, a `Set` or one of their iterators, read as `for-of`
-                // reads it. The iterator is the source's own or a fresh one.
-                let Some(R::Object(iterator)) = realm
-                    .open_collection_iteration(source, Some("Type error"))
-                    .map_err(|error| at_site(error, site))?
-                else {
-                    return Err(self.not_iterable(site));
-                };
-                while let Some(item) = iterator.iterator_step()? {
-                    self.add_item(target, kind, &item, site)?;
-                }
-                Ok(())
-            }
-            R::Scalar(_) => Err(self.not_iterable(site)),
-            R::RegExp { .. } => Err(unsupported(site)),
-        }
+        self.realm().create_collection(kind)
     }
 
     /// A `Map` or `Set` method. `args[0]` is the receiver, which the caller
@@ -457,19 +354,6 @@ impl Runtime<'_> {
             | CollectionMethod::IsDisjointFrom => self.set_algebra(method, args, site),
         }
     }
-}
-
-fn is_nullish(value: &R) -> bool {
-    value.as_scalar().is_some_and(Word::is_undefined_or_null)
-}
-
-/// The length in code units of the code point that starts at `index`.
-fn code_point_len(units: &[u16], index: usize) -> usize {
-    let is_pair = (0xd800..=0xdbff).contains(&units[index])
-        && units
-            .get(index + 1)
-            .is_some_and(|low| (0xdc00..=0xdfff).contains(low));
-    if is_pair { 2 } else { 1 }
 }
 
 #[cfg(test)]

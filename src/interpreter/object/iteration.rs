@@ -30,21 +30,6 @@ pub(super) enum IteratorMethodState {
     Custom,
 }
 
-/// Gives an unsupported-iterator error from a helper the offset of the
-/// instruction that opened the iteration.
-pub(super) fn at_site(error: Error, site: super::Site<'_>) -> Error {
-    match error {
-        Error::Unsupported {
-            opcode: "op_iterator_open",
-            ..
-        } => Error::Unsupported {
-            offset: site.offset,
-            opcode: "op_iterator_open",
-        },
-        other => other,
-    }
-}
-
 /// The built-in `Symbol.iterator` functions a source may resolve to.
 pub(super) type Expected = (CollectionKind, CollectionFunction);
 pub(super) const ARRAY_VALUES: Expected = (

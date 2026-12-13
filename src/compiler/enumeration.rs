@@ -20,6 +20,7 @@ pub(super) enum Consumer {
     ArrayFrom(Label),
     GroupBy(GroupByKind),
     FromEntries,
+    Collection,
 }
 
 pub(super) struct IteratorRegs {
@@ -107,6 +108,7 @@ impl Compiler<'_> {
             Consumer::ArrayFrom(_) => Host::ArrayFromIteratorError,
             Consumer::GroupBy(kind) => Host::GroupByIteratorError(kind),
             Consumer::FromEntries => Host::FromEntriesIteratorError,
+            Consumer::Collection => Host::IteratorError("Type error"),
             Consumer::Ordinary if spread => Host::IteratorError(
                 "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
             ),
@@ -156,7 +158,7 @@ impl Compiler<'_> {
         Ok(regs)
     }
 
-    pub(super) fn open_cursor(
+    fn open_cursor(
         &mut self,
         state: i32,
         cursor: i32,

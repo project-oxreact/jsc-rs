@@ -263,6 +263,7 @@ fn a_replaced_iterator_function_is_called() {
 #[test]
 fn constructor_overrides_are_explicit() {
     for source in [
+        "var s = new Set([1]); s[Symbol.iterator] = function () {}; new Set(s)",
         "var a = [1]; a[Symbol.iterator] = function () {}; Array.from(a)",
         "var s = new Set([1]); s[Symbol.iterator] = function () {}; Array.from(s)",
     ] {
@@ -270,13 +271,6 @@ fn constructor_overrides_are_explicit() {
             text(&format!("var r;try{{{source}}}catch(e){{r=e.name}}r")),
             "TypeError",
             "{source}"
-        );
-    }
-    for source in ["var s = new Set([1]); s[Symbol.iterator] = function () {}; new Set(s)"] {
-        let error = eval(source).unwrap_err();
-        assert!(
-            error.contains("Unsupported") && error.contains("op_iterator_open"),
-            "{source}\n{error}"
         );
     }
 }

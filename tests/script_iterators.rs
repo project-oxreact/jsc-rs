@@ -189,6 +189,7 @@ fn opt_in_baseline_preserves_suspensions_and_limits() {
         .chain(LIFETIME)
         .chain(ARRAY_FROM)
         .chain(CONSUMERS)
+        .chain(CONSTRUCTORS)
     {
         let mut lines = Vec::new();
         execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
@@ -297,4 +298,39 @@ fn script_iterators_consumers() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_consumers() {
     check(CONSUMERS, true)
+}
+
+const CONSTRUCTORS: &[(&str, &str)] = &[
+    (
+        "let captured;Object.defineProperty(Set.prototype,'add',{get(){print('adder');captured=this;return function(x){print('add',x,this===captured)}}});let xs={get [Symbol.iterator](){print('method');return function(){return [5,6].values()}}};print(new Set(xs)===captured,new Set(null).size)",
+        "adder\nmethod\nadd 5 true\nadd 6 true\ntrue 0",
+    ),
+    (
+        "let n=0;let it={[Symbol.iterator](){n=0;return this},next(){return {done:++n>1,value:{get 0(){print('zero');return 'a'},get 1(){throw 'one'}}}},return(){print('closed');throw 'cleanup'}};
+         try{new Map(it)}catch(e){print(e)}
+         Set.prototype.add=function(){throw 'adder'};try{new Set(it)}catch(e){print(e)}",
+        "zero\nclosed\none\nclosed\nadder",
+    ),
+    (
+        "let s=new Set([1,2]);s[Symbol.iterator]=function(){return [7,8].values()};print([...new Set(s)].join());s.forEach(x=>print(x));
+         let a=[0];a[Symbol.iterator]=function(){return [['a',3]].values()};print(new Map(a).get('a'));
+         let it=new Set([4]).values();it.next=()=>({done:true});print(new Set(it).size)",
+        "7,8\n1\n2\n3\n0",
+    ),
+    (
+        "let n=0;let src={get [Symbol.iterator](){print('get');return function(){return {next(){return {done:++n>1,value:1}},return(){print('close');return {}}}}}};
+         try{new Map(src)}catch(e){print(e.name)};Set.prototype.add=1;try{new Set(src)}catch(e){print(e.name)}",
+        "get\nclose\nTypeError\nTypeError",
+    ),
+];
+
+#[test]
+fn script_iterators_constructors() {
+    check(CONSTRUCTORS, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_constructors() {
+    check(CONSTRUCTORS, true)
 }

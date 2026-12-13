@@ -139,33 +139,6 @@ impl Realm {
 }
 
 impl ObjectRef {
-    // Only generator instances and generator-valued iterator methods
-    // opt into the script path. Do not invoke getters while choosing a
-    // path or silently accept unrelated custom iterator protocols.
-    pub(crate) fn generator_iterable(&self) -> Result<bool, Error> {
-        if self.generator_state().is_some() {
-            return Ok(true);
-        }
-        let realm = &self.0.realm;
-        let key = realm
-            .well_known_key(WellKnown::Iterator)
-            .map_err(|_| Error::Heap)?;
-        let mut current = Some(self.identity());
-        while let Some(id) = current {
-            if let Some(property) = realm
-                .space
-                .get_own_property(id, &key)
-                .map_err(|_| Error::Heap)?
-            {
-                return Ok(
-                    matches!(property,Property::Data{value,..} if realm.callbacks.borrow().get(&value).is_some_and(|info|info.generator)),
-                );
-            }
-            current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
-        }
-        Ok(false)
-    }
-
     // Only heap handles cross the boundary into the queue. In particular,
     // a queued value may itself refer to the iterator or its active frame.
     pub(in crate::interpreter) fn async_generator_queue<T>(

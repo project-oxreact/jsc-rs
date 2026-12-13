@@ -521,27 +521,46 @@ impl Compiler<'_> {
         source: i32,
         call: (usize, usize),
     ) -> Result<i32> {
-        let adder = self.emit_call(
-            Callee::Host(Host::CollectionAdder(kind)),
-            &[source],
+        use crate::objects::CollectionKind;
+        let source = self.snapshot(source)?;
+        let result = self.emit_call(
+            Callee::Host(Host::CollectionConstructor(kind)),
+            &[],
             call,
-            false,
+            true,
         )?;
-        let constructor = Callee::Host(Host::CollectionConstructor(kind));
-        let fast = self.out.new_label();
         let step = self.out.new_label();
         let done = self.out.new_label();
         self.out
-            .branch(opcode("op_jundefined_or_null"), &[Register(adder)], fast)?;
-        let result = self.emit_call(constructor, &[], call, true)?;
-        let iterator = self.open_iterator(source, true)?;
+            .branch(opcode("op_jundefined_or_null"), &[Register(source)], done)?;
+        let method = self.iterator_member(
+            result,
+            if kind == CollectionKind::Map {
+                "set"
+            } else {
+                "add"
+            },
+        )?;
+        let adder = self.emit_call(
+            Callee::Host(Host::CollectionAdder(kind)),
+            &[method],
+            call,
+            false,
+        )?;
+        let iterator = self.open_sync_iterator(source, true, enumeration::Consumer::Collection)?;
+        self.emit_call(
+            Callee::Host(Host::CollectionSourceLimit),
+            &[iterator.state, iterator.cursor_mode],
+            call,
+            false,
+        )?;
         self.out.bind(step)?;
         self.iterator_next(&iterator)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(iterator.done)], done)?;
         let guard = self.protect_iterator(None)?;
         let target = Callee::Register(adder);
-        if kind == crate::objects::CollectionKind::Map {
+        if kind == CollectionKind::Map {
             let pair = self.emit_call(
                 Callee::Host(Host::RequireMapEntry),
                 &[iterator.item],
@@ -557,9 +576,6 @@ impl Compiler<'_> {
             self.emit_call_with_receiver(target, &[iterator.item], call, false, Some(result))?;
         }
         self.finish_iterator(guard, &iterator, step)?;
-        self.out.bind(fast)?;
-        let plain = self.emit_call(constructor, &[source], call, true)?;
-        self.mov(result, plain)?;
         self.out.bind(done)?;
         Ok(result)
     }

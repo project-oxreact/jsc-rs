@@ -497,18 +497,28 @@ impl Compiler<'_> {
         let callback = inputs.get(1).copied().unwrap_or(undefined);
         let this_arg = inputs.get(2).copied().unwrap_or(undefined);
         // forEach walks the collection directly, never a script iterator.
-        let state = self.local()?;
-        let cursor = self.local()?;
+        use interpreter::IteratorMethod;
+        let method = if map {
+            IteratorMethod::Entries
+        } else {
+            IteratorMethod::Values
+        };
+        let state = self.emit_call(
+            Callee::Host(Host::CollectionIterator(method)),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let cursor = self.snapshot(zero)?;
         let item = self.local()?;
         let done = self.local()?;
-        self.open_cursor(state, cursor, receiver, undefined, true)?;
         let step = self.out.new_label();
         self.out.bind(step)?;
         self.advance_cursor(done, item, receiver, cursor, state)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(done)], stop)?;
         let args = if map {
-            let zero = self.constant(Word::from_i32(0))?;
             let one = self.constant(Word::from_i32(1))?;
             let key = self.get_member((item, zero))?;
             let value = self.get_member((item, one))?;
