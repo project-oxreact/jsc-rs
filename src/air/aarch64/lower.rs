@@ -319,6 +319,11 @@ impl Lowering {
     pub fn block_offset(&self, block: u32) -> Option<u32> {
         self.block_offsets.get(block as usize).copied()
     }
+
+    /// Run the linked layout, branch relaxation and metadata remap.
+    pub fn link(&self) -> Result<super::link::Linked, super::link::LinkError> {
+        super::link::link(super::link::LinkInput::from_lowering(self))
+    }
 }
 
 /// A bounded operation set for the first ARM64 lowering.

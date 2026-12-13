@@ -61,11 +61,14 @@
 //! constants, arithmetic, ordered/unordered compares, edges, checked int32
 //! conversions and FP spill/reload). The [`script`] submodule connects these
 //! lowerers to real frontend blocks: classification, liveness, register and
-//! spill assignment, checked ABI frames, slow exits and linked metadata.
+//! spill assignment, checked ABI frames, slow exits and linked metadata. The
+//! [`access`] submodule adds pointer-free dense-array and typed-view
+//! descriptors plus bounded ARM64 indexed-access plans.
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
 
+pub mod access;
 pub mod double;
 pub mod frame;
 pub mod integer;

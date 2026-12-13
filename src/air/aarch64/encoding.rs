@@ -847,3 +847,15 @@ pub fn stur_gpr(source: u8, base: u8, offset: i64, width: u32) -> Result<u32, En
     };
     Ok(opcode | unscaled(offset)? | (gpr_or_sp(base)? << 5) | gpr(source)?)
 }
+
+/// `ldr rt, label` for an 8-byte literal at a signed word offset.
+pub fn ldr_literal(dst: u8, offset: i64) -> Result<u32, EncodeError> {
+    if offset % 4 != 0 {
+        return Err(EncodeError::Offset(offset));
+    }
+    let words = offset / 4;
+    if !(-(1 << 18)..(1 << 18)).contains(&words) {
+        return Err(EncodeError::Offset(offset));
+    }
+    Ok(0x58000000 | ((words as u32 & 0x7ffff) << 5) | gpr(dst)?)
+}

@@ -7,13 +7,15 @@
 //! The emulator reads `LoweredFunction::bytes` as little-endian instruction
 //! words and interprets the subset the lowerer produces: add/sub immediate and
 //! shifted register, logical shifted register, move-wide, multiply/divide,
-//! shifts, compare/cset, branches, `ret`, `brk`, and unsigned/unscaled GPR
-//! loads and stores. It models two memory regions — a fixed stack below a
-//! separate linear-memory image — so a wrong memory base or a missing bounds
-//! guard shows up as a trap here. It executes no native code, allocates no
-//! executable memory, and is bounded by a step limit.
+//! shifts, compare/cset, `cbz`/`cbnz`, `b`/`b.cond`, `bl`, `ret`, `brk`, scalar
+//! FP moves/conversions, and zero- or sign-extending GPR loads and stores. It
+//! models two memory regions — a fixed stack below a separate linear-memory
+//! image — so a wrong memory base or a missing bounds guard shows up as a trap
+//! here. Calls, traps and `memory.grow` carry exact fuel, Wasm trap PCs and a
+//! call stack. It executes no native code, allocates no executable memory, and
+//! is bounded by a step limit.
 
-use super::lower::{CallSite, LoweredFunction, TrapKind, TrapSite};
+use super::lower::{CallSite, GrowthSite, LoweredFunction, ModulePlan, TrapKind, TrapSite};
 use crate::wasm_module::ValType;
 
 /// Default maximum number of instructions one emulation may execute.
@@ -26,8 +28,21 @@ const MAX_STACK_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on recursive Wasm calls in the model.
 const MAX_CALL_DEPTH: usize = 64;
 
+/// One active Wasm call edge, for a trap report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallFrame {
+    /// Callee defined-function index.
+    pub callee: u32,
+    /// Byte offset of the `bl` in the caller.
+    pub pc: usize,
+    /// Wasm offset of the `call` in the caller.
+    pub wasm_offset: usize,
+    /// Fuel consumed before the call.
+    pub fuel: usize,
+}
+
 /// Why emulation stopped without a normal return.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmuError {
     /// An instruction word is outside the modeled subset.
     Unsupported { pc: usize, word: u32 },
@@ -40,13 +55,36 @@ pub enum EmuError {
     /// The frame does not fit the bounded stack.
     StackTooLarge,
     /// `brk` with a matching trap site.
-    Trap { pc: usize, kind: TrapKind },
+    Trap {
+        pc: usize,
+        wasm_offset: usize,
+        kind: TrapKind,
+        call_stack: Vec<CallFrame>,
+        /// Instructions executed before the trap.
+        fuel: usize,
+    },
     /// `brk` without a matching site.
-    UnknownTrap { pc: usize },
+    UnknownTrap {
+        pc: usize,
+        wasm_offset: usize,
+        fuel: usize,
+    },
     /// A call site has no callee in the supplied function list.
     MissingCallee { pc: usize, callee: usize },
+    /// A call site's recorded signature does not match the callee.
+    CallSignature { pc: usize },
     /// Recursive calls exceeded the model's depth bound.
     CallDepth,
+    /// An entry argument count does not match the function signature.
+    ArgumentCount { expected: usize, found: usize },
+    /// An entry argument does not fit its declared type.
+    ArgumentType {
+        index: usize,
+        expected: ValType,
+        value: i64,
+    },
+    /// The requested export is not a function export.
+    MissingExport,
 }
 
 /// A normal return: the value in `x0` and the number of instructions run.
@@ -56,6 +94,10 @@ pub struct Emulation {
     pub value: u64,
     /// Instructions executed, including the prologue and epilogue.
     pub steps: usize,
+    /// Direct calls executed.
+    pub calls: usize,
+    /// Linear-memory length at return, in bytes.
+    pub memory_len: usize,
 }
 
 /// Executes `lowered` with `args` (parameters after the memory base/length) and
@@ -78,6 +120,30 @@ pub fn run_with_callees(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
+    run_with_callees_memory(lowered, callees, linear, linear.len(), args, step_limit)
+}
+
+/// Like [`run_with_callees`], but the caller supplies the initial linear-memory
+/// length and the slice is treated as the maximum capacity. `memory.grow` may
+/// extend the length up to the slice capacity; [`Emulation::memory_len`]
+/// reports the final length.
+pub fn run_with_callees_memory(
+    lowered: &LoweredFunction,
+    callees: &[LoweredFunction],
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    check_arguments(lowered, args)?;
+    if initial_len > linear.len() {
+        return Err(EmuError::OutOfBounds {
+            pc: 0,
+            address: initial_len as u64,
+            size: 0,
+        });
+    }
+    let max_linear_len = linear.len() as u64;
     let frame = lowered.layout.bytes as usize;
     let stack_bytes = frame
         .checked_add(4096)
@@ -88,9 +154,9 @@ pub fn run_with_callees(
         return Err(EmuError::StackTooLarge);
     }
     let linear_base = stack_bytes as u64;
-    let linear_len = linear.len() as u64;
+    let mut linear_len = initial_len as u64;
     let mut memory = vec![0u8; stack_bytes + linear.len()];
-    memory[stack_bytes..].copy_from_slice(linear);
+    memory[stack_bytes..stack_bytes + initial_len].copy_from_slice(&linear[..initial_len]);
 
     let mut x = [0u64; 31];
     let mut fp = [0u64; 32];
@@ -108,6 +174,8 @@ pub fn run_with_callees(
     }
 
     let mut steps = 0usize;
+    let mut calls = 0usize;
+    let mut call_stack = Vec::new();
     let outcome = execute_function(
         lowered,
         callees,
@@ -118,13 +186,107 @@ pub fn run_with_callees(
         &mut memory,
         stack_bytes,
         linear_base,
-        linear_len,
+        &mut linear_len,
+        max_linear_len,
         step_limit,
         &mut steps,
+        &mut calls,
+        &mut call_stack,
         0,
     );
     linear.copy_from_slice(&memory[stack_bytes..]);
     outcome
+}
+
+/// Runs a function export from a module plan, checking the entry signature.
+pub fn run_module(
+    plan: &ModulePlan,
+    export: &str,
+    linear: &mut [u8],
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    run_module_memory(plan, export, linear, linear.len(), args, step_limit)
+}
+
+/// Like [`run_module`], but with an explicit initial linear-memory length.
+pub fn run_module_memory(
+    plan: &ModulePlan,
+    export: &str,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    let function = plan.export(export).ok_or(EmuError::MissingExport)?;
+    run_with_callees_memory(
+        function,
+        &plan.functions,
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+/// Runs a defined function from a module plan by index, checking its signature.
+pub fn run_module_function(
+    plan: &ModulePlan,
+    index: u32,
+    linear: &mut [u8],
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    run_module_function_memory(plan, index, linear, linear.len(), args, step_limit)
+}
+
+/// Like [`run_module_function`], but with an explicit initial memory length.
+pub fn run_module_function_memory(
+    plan: &ModulePlan,
+    index: u32,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    run_with_callees_memory(
+        function,
+        &plan.functions,
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+fn check_arguments(function: &LoweredFunction, args: &[i64]) -> Result<(), EmuError> {
+    if args.len() != function.params.len() {
+        return Err(EmuError::ArgumentCount {
+            expected: function.params.len(),
+            found: args.len(),
+        });
+    }
+    for (index, (&arg, &ty)) in args.iter().zip(function.params.iter()).enumerate() {
+        match ty {
+            ValType::I32 if arg < i64::from(i32::MIN) || arg > i64::from(i32::MAX) => {
+                return Err(EmuError::ArgumentType {
+                    index,
+                    expected: ty,
+                    value: arg,
+                });
+            }
+            ValType::I32 | ValType::I64 => {}
+            _ => {
+                return Err(EmuError::ArgumentType {
+                    index,
+                    expected: ty,
+                    value: arg,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -138,9 +300,12 @@ fn execute_function(
     memory: &mut [u8],
     stack_bytes: usize,
     linear_base: u64,
-    linear_len: u64,
+    linear_len: &mut u64,
+    max_linear_len: u64,
     step_limit: usize,
     steps: &mut usize,
+    calls: &mut usize,
+    call_stack: &mut Vec<CallFrame>,
     depth: usize,
 ) -> Result<Emulation, EmuError> {
     let mut pc = 0usize;
@@ -153,7 +318,7 @@ fn execute_function(
             return Err(EmuError::Unsupported { pc, word: 0 });
         };
         let word = u32::from_le_bytes([word_bytes[0], word_bytes[1], word_bytes[2], word_bytes[3]]);
-        match execute(
+        let step = match execute(
             word,
             pc,
             x,
@@ -163,10 +328,24 @@ fn execute_function(
             memory,
             stack_bytes,
             linear_base,
-            linear_len,
+            *linear_len,
             &lowered.traps,
             &lowered.calls,
-        )? {
+            &lowered.growths,
+            call_stack,
+        ) {
+            Ok(step) => step,
+            Err(mut error) => {
+                match &mut error {
+                    EmuError::Trap { fuel, .. } | EmuError::UnknownTrap { fuel, .. } => {
+                        *fuel = *steps;
+                    }
+                    _ => {}
+                }
+                return Err(error);
+            }
+        };
+        match step {
             Step::Next => pc += 4,
             Step::Branch(offset) => {
                 let next = pc as i64 + offset;
@@ -175,14 +354,31 @@ fn execute_function(
                 }
                 pc = next as usize;
             }
-            Step::Call(callee) => {
+            Step::Call {
+                callee,
+                arguments,
+                result,
+                wasm_offset,
+            } => {
                 if depth >= MAX_CALL_DEPTH {
                     return Err(EmuError::CallDepth);
                 }
                 let callee_function = callees
                     .get(callee)
                     .ok_or(EmuError::MissingCallee { pc, callee })?;
-                execute_function(
+                if callee_function.params.len() as u32 != arguments
+                    || callee_function.result != result
+                {
+                    return Err(EmuError::CallSignature { pc });
+                }
+                *calls += 1;
+                call_stack.push(CallFrame {
+                    callee: callee as u32,
+                    pc,
+                    wasm_offset,
+                    fuel: *steps,
+                });
+                let outcome = execute_function(
                     callee_function,
                     callees,
                     x,
@@ -193,16 +389,42 @@ fn execute_function(
                     stack_bytes,
                     linear_base,
                     linear_len,
+                    max_linear_len,
                     step_limit,
                     steps,
+                    calls,
+                    call_stack,
                     depth + 1,
-                )?;
+                );
+                call_stack.pop();
+                outcome?;
+                pc += 4;
+            }
+            Step::Grow => {
+                let delta = x[0] as u32 as u64;
+                let old_pages = *linear_len / 65536;
+                let new_len = delta
+                    .checked_mul(65536)
+                    .and_then(|growth| linear_len.checked_add(growth));
+                if let Some(new_len) = new_len
+                    && new_len <= max_linear_len
+                    && new_len / 65536 <= 65536
+                {
+                    *linear_len = new_len;
+                    x[0] = old_pages;
+                    x[1] = new_len;
+                } else {
+                    x[0] = u64::from(u32::MAX);
+                    x[1] = *linear_len;
+                }
                 pc += 4;
             }
             Step::Return => {
                 return Ok(Emulation {
                     value: x[0],
                     steps: *steps,
+                    calls: *calls,
+                    memory_len: *linear_len as usize,
                 });
             }
         }
@@ -212,7 +434,13 @@ fn execute_function(
 enum Step {
     Next,
     Branch(i64),
-    Call(usize),
+    Call {
+        callee: usize,
+        arguments: u32,
+        result: Option<ValType>,
+        wasm_offset: usize,
+    },
+    Grow,
     Return,
 }
 
@@ -230,6 +458,8 @@ fn execute(
     linear_len: u64,
     traps: &[TrapSite],
     calls: &[CallSite],
+    growths: &[GrowthSite],
+    call_stack: &[CallFrame],
 ) -> Result<Step, EmuError> {
     if word == 0xd503_201f {
         return Ok(Step::Next); // nop
@@ -243,21 +473,54 @@ fn execute(
         return match traps.iter().find(|site| site.offset == pc) {
             Some(site) => Err(EmuError::Trap {
                 pc,
+                wasm_offset: site.wasm_offset,
                 kind: site.kind,
+                call_stack: call_stack.to_vec(),
+                fuel: 0,
             }),
-            None => Err(EmuError::UnknownTrap { pc }),
+            None => Err(EmuError::UnknownTrap {
+                pc,
+                wasm_offset: usize::MAX,
+                fuel: 0,
+            }),
         };
     }
     // b / bl
     if word & 0x7c00_0000 == 0x1400_0000 {
         if word & 0x8000_0000 != 0 {
+            if growths.iter().any(|site| site.offset == pc) {
+                return Ok(Step::Grow);
+            }
             if let Some(site) = calls.iter().find(|site| site.offset == pc) {
-                return Ok(Step::Call(site.callee as usize));
+                return Ok(Step::Call {
+                    callee: site.callee as usize,
+                    arguments: site.arguments,
+                    result: site.result,
+                    wasm_offset: site.wasm_offset,
+                });
             }
             return Err(EmuError::Unsupported { pc, word }); // unrecorded bl
         }
         let offset = sign_extend(word & 0x03ff_ffff, 26) << 2;
         return Ok(Step::Branch(offset));
+    }
+    // cbz / cbnz
+    if word & 0x7e00_0000 == 0x3400_0000 {
+        let size = word >> 31;
+        let nonzero = (word >> 24) & 1 == 1;
+        let rt = word & 0x1f;
+        let value = read_reg(x, *sp, rt, false);
+        let zero = if size == 1 {
+            value == 0
+        } else {
+            value as u32 == 0
+        };
+        let take = if nonzero { !zero } else { zero };
+        if take {
+            let offset = sign_extend((word >> 5) & 0x7ffff, 19) << 2;
+            return Ok(Step::Branch(offset));
+        }
+        return Ok(Step::Next);
     }
     // b.cond
     if word & 0xff00_0000 == 0x5400_0000 {
@@ -712,11 +975,25 @@ fn access(
                 *byte = (value >> (8 * index)) as u8;
             }
         }
-        1 => {
-            let mut value = 0u64;
+        1..=3 => {
+            let mut raw = 0u64;
             for (index, &byte) in memory[start..end].iter().enumerate() {
-                value |= u64::from(byte) << (8 * index);
+                raw |= u64::from(byte) << (8 * index);
             }
+            let value = match opc {
+                1 => raw,
+                2 => match size {
+                    0 => u64::from(raw as u8 as i8 as i32 as u32),
+                    1 => u64::from(raw as u16 as i16 as i32 as u32),
+                    2 => raw as u32 as i32 as i64 as u64,
+                    _ => return Err(EmuError::Unsupported { pc, word: opc }),
+                },
+                _ => match size {
+                    0 => raw as u8 as i8 as i64 as u64,
+                    1 => raw as u16 as i16 as i64 as u64,
+                    _ => return Err(EmuError::Unsupported { pc, word: opc }),
+                },
+            };
             write_reg(x, sp, rt, value, false);
         }
         _ => {

@@ -272,6 +272,12 @@ pub enum BranchForm {
     Unconditional(BranchKind),
     /// `b.cond`, a signed 19-bit word displacement (`imm19`).
     Conditional(Condition),
+    /// `cbz`/`cbnz`, a signed 19-bit word displacement (`imm19`).
+    CompareAndBranch {
+        size: DataSize,
+        nonzero: bool,
+        rt: Gpr,
+    },
 }
 
 /// A recorded branch fixup in an [`AArch64Encoder`] byte buffer.
@@ -609,6 +615,9 @@ pub fn patch_branch_form(
     let word = match form {
         BranchForm::Unconditional(kind) => branch_word(kind, imm)?,
         BranchForm::Conditional(cond) => cond_branch_word(cond, imm)?,
+        BranchForm::CompareAndBranch { size, nonzero, rt } => {
+            compare_branch_word(size, nonzero, rt, imm)?
+        }
     };
     bytes[site_offset..end].copy_from_slice(&word.to_le_bytes());
     Ok(imm)
@@ -1019,6 +1028,11 @@ pub enum MemOp {
     Store = 0,
     /// Load, zero-extending into the destination register (`opc = 0b01`).
     Load = 1,
+    /// Load and sign-extend to 32 bits (`opc = 0b10`; for a 32-bit access this
+    /// is the `ldrsw` form that sign-extends to 64 bits).
+    LoadSigned = 2,
+    /// Load and sign-extend to 64 bits (`opc = 0b11`; byte and halfword only).
+    LoadSignedTo64 = 3,
 }
 
 impl MemOp {
@@ -1453,6 +1467,21 @@ pub fn cond_branch_word(cond: Condition, imm19: i32) -> Result<u32, EncodeError>
         ));
     }
     Ok(COND_BRANCH_BASE | (((imm19 as u32) & 0x7ffff) << 5) | cond.bits())
+}
+
+/// Encode `cbz`/`cbnz` (`ARM64Assembler::compareAndBranchImmediate`) with a
+/// signed word-scaled `imm19`.
+pub fn compare_branch_word(
+    size: DataSize,
+    nonzero: bool,
+    rt: Gpr,
+    imm19: i32,
+) -> Result<u32, EncodeError> {
+    if !(COND_BRANCH_DISP_MIN..=COND_BRANCH_DISP_MAX).contains(&imm19) {
+        return Err(EncodeError::CondBranchDisplacementOutOfRange(imm19));
+    }
+    let base = if nonzero { 0x3500_0000 } else { 0x3400_0000 };
+    Ok(base | (size.sf() << 31) | (((imm19 as u32) & 0x7ffff) << 5) | u32::from(rt.code()))
 }
 
 /// Encode `cset rd, cond` (`csinc rd, zr, zr, invert(cond)`), producing 0/1.
@@ -1973,6 +2002,50 @@ impl AArch64Encoder {
         Ok(offset)
     }
 
+    /// Emit a placeholder `cbz rt, label` and record a relocation.
+    pub fn cbz_label(
+        &mut self,
+        size: DataSize,
+        rt: Gpr,
+        label: Label,
+    ) -> Result<usize, LabelError> {
+        self.check_label(label)?;
+        let offset =
+            self.emit_word(compare_branch_word(size, false, rt, 0).expect("zero is in range"));
+        self.label_relocs.push(LabelRelocation {
+            label,
+            site_offset: offset,
+            form: BranchForm::CompareAndBranch {
+                size,
+                nonzero: false,
+                rt,
+            },
+        });
+        Ok(offset)
+    }
+
+    /// Emit a placeholder `cbnz rt, label` and record a relocation.
+    pub fn cbnz_label(
+        &mut self,
+        size: DataSize,
+        rt: Gpr,
+        label: Label,
+    ) -> Result<usize, LabelError> {
+        self.check_label(label)?;
+        let offset =
+            self.emit_word(compare_branch_word(size, true, rt, 0).expect("zero is in range"));
+        self.label_relocs.push(LabelRelocation {
+            label,
+            site_offset: offset,
+            form: BranchForm::CompareAndBranch {
+                size,
+                nonzero: true,
+                rt,
+            },
+        });
+        Ok(offset)
+    }
+
     /// Resolve every branch-to-label relocation after all labels are bound.
     ///
     /// Forward and backward branches are handled uniformly because binding may
@@ -2016,7 +2089,7 @@ impl AArch64Encoder {
                 })?;
             let in_range = match reloc.form {
                 BranchForm::Unconditional(_) => (BRANCH_DISP_MIN..=BRANCH_DISP_MAX).contains(&disp),
-                BranchForm::Conditional(_) => {
+                BranchForm::Conditional(_) | BranchForm::CompareAndBranch { .. } => {
                     (COND_BRANCH_DISP_MIN..=COND_BRANCH_DISP_MAX).contains(&disp)
                 }
             };
@@ -2037,6 +2110,9 @@ impl AArch64Encoder {
                 }
                 BranchForm::Conditional(cond) => {
                     cond_branch_word(cond, disp).expect("validated displacement")
+                }
+                BranchForm::CompareAndBranch { size, nonzero, rt } => {
+                    compare_branch_word(size, nonzero, rt, disp).expect("validated displacement")
                 }
             };
             self.bytes[site..site + 4].copy_from_slice(&word.to_le_bytes());

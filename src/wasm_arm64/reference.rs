@@ -9,7 +9,7 @@
 //! comparisons and trap conditions match the interpreter's semantics. It is not
 //! a second execution engine for production use.
 
-use super::encoder::MemSize;
+use super::encoder::{MemOp, MemSize};
 use super::lower::{Instr, Op, TrapKind};
 use crate::wasm_module::ValType;
 
@@ -19,12 +19,19 @@ pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, Trap
     evaluate_memory(instructions, locals, &mut [])
 }
 
-/// Evaluates with a linear memory image for loads, stores and `memory.size`.
-pub fn evaluate_memory(
+/// Evaluates with a linear memory image for loads, stores, `memory.size` and
+/// `memory.grow`. The slice is the maximum capacity and `initial_len` is the
+/// current length; the final length is returned alongside the result.
+pub fn evaluate_memory_grow(
     instructions: &[Instr],
     locals: &[i64],
     memory: &mut [u8],
-) -> Result<Vec<i64>, TrapKind> {
+    initial_len: usize,
+) -> Result<(Vec<i64>, usize), TrapKind> {
+    if initial_len > memory.len() {
+        return Err(TrapKind::OutOfBoundsMemory);
+    }
+    let mut memory_len = initial_len;
     let mut locals = locals.to_vec();
     let mut stack: Vec<(ValType, i64)> = Vec::new();
     let mut pc = 0usize;
@@ -56,7 +63,7 @@ pub fn evaluate_memory(
                 stack.pop();
             }
             Op::Unreachable => return Err(TrapKind::Unreachable),
-            Op::Return => return Ok(result(&stack)),
+            Op::Return => return Ok((result(&stack), memory_len)),
             Op::Block { .. } | Op::Loop { .. } | Op::End { .. } => {}
             Op::If { else_target, .. } => {
                 let (_, condition) = pop(&mut stack)?;
@@ -116,31 +123,58 @@ pub fn evaluate_memory(
             }
             Op::Load {
                 size,
+                op,
                 result,
                 offset,
             } => {
                 let (_, pointer) = pop(&mut stack)?;
-                let (address, end) = memory_range(pointer, offset, size, memory.len())?;
+                let (address, end) = memory_range(pointer, offset, size, memory_len)?;
                 let mut word = 0u64;
                 for (index, &byte) in memory[address..end].iter().enumerate() {
                     word |= u64::from(byte) << (8 * index);
                 }
+                let bits = u32::from(size.bytes()) * 8;
+                let value = match op {
+                    MemOp::Load => word,
+                    MemOp::LoadSigned => match size {
+                        MemSize::B | MemSize::H => u64::from(sign_extend(word, bits) as i32 as u32),
+                        MemSize::W => sign_extend(word, 32) as u64,
+                        MemSize::X => return Err(TrapKind::Unreachable),
+                    },
+                    MemOp::LoadSignedTo64 => sign_extend(word, bits) as u64,
+                    MemOp::Store => return Err(TrapKind::Unreachable),
+                };
                 match result {
-                    ValType::I32 => push_i32(&mut stack, word as u32 as i32),
-                    ValType::I64 => stack.push((ValType::I64, word as i64)),
+                    ValType::I32 => push_i32(&mut stack, value as u32 as i32),
+                    ValType::I64 => stack.push((ValType::I64, value as i64)),
                     _ => return Err(TrapKind::Unreachable),
                 }
             }
             Op::Store { size, offset } => {
                 let (_, value) = pop(&mut stack)?;
                 let (_, pointer) = pop(&mut stack)?;
-                let (address, end) = memory_range(pointer, offset, size, memory.len())?;
+                let (address, end) = memory_range(pointer, offset, size, memory_len)?;
                 for (index, byte) in memory[address..end].iter_mut().enumerate() {
                     *byte = (value >> (8 * index)) as u8;
                 }
             }
             Op::MemorySize => {
-                push_i32(&mut stack, (memory.len() / 65536) as i32);
+                push_i32(&mut stack, (memory_len / 65536) as i32);
+            }
+            Op::MemoryGrow => {
+                let (_, delta) = pop(&mut stack)?;
+                let old_pages = (memory_len / 65536) as i32;
+                let delta = delta as u32 as usize;
+                let new_len = delta
+                    .checked_mul(65536)
+                    .and_then(|growth| memory_len.checked_add(growth));
+                if let Some(new_len) = new_len.filter(|&length| length <= memory.len()) {
+                    memory[memory_len..new_len].fill(0);
+                    memory_len = new_len;
+                    push_i32(&mut stack, old_pages);
+                } else {
+                    push_i32(&mut stack, -1);
+                }
             }
             Op::F64Const(bits) => stack.push((ValType::F64, bits as i64)),
             Op::F64ConvertI32S => {
@@ -261,7 +295,21 @@ pub fn evaluate_memory(
         }
         pc += 1;
     }
-    Ok(result(&stack))
+    Ok((result(&stack), memory_len))
+}
+
+/// Evaluates with a fixed linear-memory image.
+pub fn evaluate_memory(
+    instructions: &[Instr],
+    locals: &[i64],
+    memory: &mut [u8],
+) -> Result<Vec<i64>, TrapKind> {
+    evaluate_memory_grow(instructions, locals, memory, memory.len()).map(|(values, _)| values)
+}
+
+fn sign_extend(value: u64, bits: u32) -> i64 {
+    let shift = 64 - bits;
+    ((value << shift) as i64) >> shift
 }
 
 fn memory_range(

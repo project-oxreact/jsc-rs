@@ -5,6 +5,7 @@
 //! the pinned target. No instruction is executed.
 
 use super::encoding::*;
+use super::link::Origin as LinkOrigin;
 use super::lower::emit_moves;
 use super::*;
 use crate::air::{
@@ -2288,10 +2289,11 @@ fn an_integrated_call_preserves_live_through_values() {
         "live-through value was colored to {live_register:?}"
     );
     let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
     let mut machine = Machine::new(0x1000);
     machine.gp[3] = 0x2000;
     machine.gp[19] = 0x55;
-    let stop = machine.run(&lowering.bytes, 0, 300).unwrap();
+    let stop = machine.run(&linked.bytes, 0, 300).unwrap();
     assert_eq!(
         stop,
         Stop::Call {
@@ -2390,5 +2392,481 @@ fn the_decoder_reads_a_csel_condition_and_its_registers() {
             condition: Condition::Lt as u8,
             width: 8,
         })
+    );
+}
+
+fn linked_cancellation_example() -> (Lowering, usize) {
+    let out = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: out,
+                    value: 7,
+                    width: 8,
+                },
+                Op::Branch { target: 1 },
+            ],
+            [1],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(out, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let branch_word = (lowering.block_offsets[0] as usize) / 4 + 1;
+    (lowering, branch_word)
+}
+
+#[test]
+fn a_branch_to_the_next_block_is_cancelled_and_metadata_shifts() {
+    let (lowering, branch_word) = linked_cancellation_example();
+    let next_block_word = (lowering.block_offsets[1] as usize) / 4;
+    let mut input = LinkInput::from_lowering(&lowering);
+    input.origins.push(LinkOrigin {
+        word: next_block_word,
+        bytecode_index: 42,
+    });
+    input.stack_maps.push(StackMap {
+        word: next_block_word,
+        live: vec![1, 2],
+    });
+    input.register_locations.push(RegisterLocation {
+        word: next_block_word,
+        register: 0,
+        slot: -8,
+    });
+    input.relocations.push(Relocation {
+        word: next_block_word,
+        symbol: 9,
+        kind: RelocationKind::Call26,
+    });
+    let linked = link(input).unwrap();
+    println!(
+        "blocks={:?} linked_blocks={:?} branches={:?}",
+        lowering.block_offsets, linked.blocks, linked.branches
+    );
+    assert_eq!(linked.blocks[1], lowering.block_offsets[1] - 4);
+    assert_eq!(linked.origins[0].word, next_block_word - 1);
+    assert_eq!(linked.stack_maps[0].word, next_block_word - 1);
+    assert_eq!(linked.register_locations[0].word, next_block_word - 1);
+    assert_eq!(linked.relocations[0].word, next_block_word - 1);
+    assert!(
+        linked
+            .branches
+            .iter()
+            .any(|branch| { branch.word == branch_word && branch.form == BranchForm::Deleted })
+    );
+    let machine = run_to_ret(&linked.bytes);
+    assert_eq!(machine.gp[0], 7);
+}
+
+fn linked_inversion_example(rhs: i64) -> (Lowering, usize, usize) {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let out = Tmp::gp(3);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: a,
+                    value: 1,
+                    width: 8,
+                },
+                Op::MoveImm {
+                    dst: b,
+                    value: rhs,
+                    width: 8,
+                },
+                Op::Cmp {
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::BranchCond {
+                    condition: Condition::Eq,
+                    target: 1,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [1, 2],
+        ),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: out,
+                    value: 10,
+                    width: 8,
+                },
+                Op::Branch { target: 3 },
+            ],
+            [3],
+        ),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: out,
+                    value: 20,
+                    width: 8,
+                },
+                Op::Branch { target: 3 },
+            ],
+            [3],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    for (tmp, register) in [(a, 0), (b, 1), (out, 2)] {
+        options.gp.precolored.insert(tmp, register);
+    }
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let block0 = (lowering.block_offsets[0] as usize) / 4;
+    (lowering, block0 + 3, block0 + 4)
+}
+
+#[test]
+fn a_conditional_branch_is_inverted_over_a_fallthrough_jump() {
+    let (lowering, conditional_word, branch_word) = linked_inversion_example(1);
+    let mut input = LinkInput::from_lowering(&lowering);
+    input.origins.push(LinkOrigin {
+        word: (lowering.block_offsets[1] as usize) / 4,
+        bytecode_index: 7,
+    });
+    let linked = link(input).unwrap();
+    assert!(
+        linked.branches.iter().any(|branch| {
+            branch.word == conditional_word && branch.form == BranchForm::Inverted
+        })
+    );
+    assert!(
+        linked
+            .branches
+            .iter()
+            .any(|branch| { branch.word == branch_word && branch.form == BranchForm::Deleted })
+    );
+    assert_eq!(
+        linked.origins[0].word,
+        (lowering.block_offsets[1] as usize) / 4 - 1
+    );
+    let machine = run_to_ret(&linked.bytes);
+    assert_eq!(machine.gp[2], 10);
+    let (lowering, _, _) = linked_inversion_example(2);
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    assert_eq!(run_to_ret(&linked.bytes).gp[2], 20);
+}
+
+#[test]
+fn a_branch_threads_through_a_one_instruction_trampoline() {
+    let out = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new([Op::Branch { target: 1 }], [1]),
+        AirBlock::new([Op::Branch { target: 2 }], [2]),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: out,
+                    value: 3,
+                    width: 8,
+                },
+                Op::Ret,
+            ],
+            [],
+        ),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(out, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    assert!(
+        linked
+            .branches
+            .iter()
+            .any(|branch| branch.form == BranchForm::Retargeted)
+    );
+    let machine = run_to_ret(&linked.bytes);
+    assert_eq!(machine.gp[0], 3);
+}
+
+#[test]
+fn the_linker_refuses_invalid_targets_relocations_and_cycles() {
+    let (lowering, branch_word) = linked_cancellation_example();
+    let mut unknown = LinkInput::from_lowering(&lowering);
+    unknown.blocks.pop();
+    assert!(matches!(
+        link(unknown),
+        Err(LinkError::UnknownTarget { .. })
+    ));
+
+    let mut relocation = LinkInput::from_lowering(&lowering);
+    relocation.relocations.push(Relocation {
+        word: branch_word,
+        symbol: 1,
+        kind: RelocationKind::Call26,
+    });
+    assert_eq!(
+        link(relocation),
+        Err(LinkError::RelocationDeleted(branch_word))
+    );
+
+    let mut order = LinkInput::from_lowering(&lowering);
+    order.blocks.reverse();
+    assert_eq!(link(order), Err(LinkError::BlockOrder));
+
+    let cycle = Procedure::new([AirBlock::new([Op::Branch { target: 0 }], [0])]);
+    let allocated = allocate_with(&cycle, cycle.allocate_options());
+    let lowering = lower(&cycle, &allocated).unwrap();
+    assert_eq!(
+        link(LinkInput::from_lowering(&lowering)),
+        Err(LinkError::ThreadCycle(0))
+    );
+}
+
+#[test]
+fn branch_forms_are_chosen_by_distance_without_materializing_far_code() {
+    assert_eq!(
+        plan_branch(BranchClass::Conditional, 1 << 19),
+        BranchPlan::Compact
+    );
+    assert_eq!(
+        plan_branch(BranchClass::Conditional, 1 << 20),
+        BranchPlan::Expanded
+    );
+    assert_eq!(
+        plan_branch(BranchClass::Conditional, 1 << 21),
+        BranchPlan::Expanded
+    );
+    assert_eq!(
+        plan_branch(BranchClass::Conditional, 1 << 28),
+        BranchPlan::Veneer
+    );
+    assert_eq!(
+        plan_branch(BranchClass::Branch, 1 << 26),
+        BranchPlan::Compact
+    );
+    assert_eq!(
+        plan_branch(BranchClass::Branch, 1 << 28),
+        BranchPlan::Veneer
+    );
+    assert_eq!(plan_branch(BranchClass::CompareZero, 3), BranchPlan::TooFar);
+}
+
+#[test]
+fn a_far_conditional_expands_to_an_inverted_skip_and_a_branch() {
+    let [skip, far] = conditional_expansion(Condition::Eq, 10, 20).unwrap();
+    assert_eq!(
+        decode_word(skip),
+        Ok(Decoded::BranchCond {
+            condition: Condition::Ne as u8,
+            offset: 8,
+        })
+    );
+    assert_eq!(decode_word(far), Ok(Decoded::Branch { offset: 36 }));
+    // A far target expands to a valid unconditional branch without
+    // materializing the intervening code.
+    let [_, far] = conditional_expansion(Condition::Eq, 0, 300_000).unwrap();
+    assert_eq!(
+        decode_word(far),
+        Ok(Decoded::Branch {
+            offset: (300_000 - 1) * 4
+        })
+    );
+    assert_eq!(
+        conditional_expansion(Condition::Eq, 0, 40_000_000),
+        Err(LinkError::BranchTooFar {
+            word: 0,
+            distance: (40_000_000 - 1) * 4
+        })
+    );
+}
+
+#[test]
+fn an_external_call_gets_a_veneered_literal() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 0,
+        symbol: 7,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    assert_eq!(linked.veneers.len(), 1);
+    assert_eq!(linked.veneers[0].call_word, 0);
+    assert_eq!(linked.veneers[0].veneer_word, 2);
+    assert_eq!(linked.veneers[0].symbol, 7);
+    assert_eq!(linked.literals.len(), 1);
+    assert_eq!(linked.literals[0].word, 4);
+    assert!(linked.relocations.iter().any(|relocation| {
+        relocation.word == 4
+            && relocation.symbol == 7
+            && relocation.kind == RelocationKind::Absolute64
+    }));
+    let decoded = decode(&linked.bytes[..16]).unwrap();
+    assert_eq!(decoded[0], Decoded::Bl { offset: 8 });
+    assert_eq!(decoded[1], Decoded::Ret);
+    assert_eq!(decoded[2], Decoded::LoadLiteral { dst: 16, offset: 8 });
+    assert_eq!(decoded[3], Decoded::Br { register: 16 });
+    assert_eq!(linked.bytes.len(), 24);
+}
+
+#[test]
+fn a_call_record_that_does_not_name_a_bl_word_is_refused() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 1,
+        symbol: 7,
+        external: true,
+    });
+    assert_eq!(link(input), Err(LinkError::NotCall(1)));
+}
+
+#[test]
+fn a_selected_b3_procedure_links_and_runs_through_the_decoder() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let left = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, left);
+    let right = b3.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    append(&mut b3, block, right);
+    let first = b3.add_add(Origin::NONE, left, right).unwrap();
+    append(&mut b3, block, first);
+    let second = b3.add_add(Origin::NONE, first, left).unwrap();
+    append(&mut b3, block, second);
+    let third = b3.add_add(Origin::NONE, second, right).unwrap();
+    append(&mut b3, block, third);
+    let ret = b3.add_return(Origin::NONE, Some(third)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[0] = 5;
+    machine.gp[1] = 7;
+    let stop = machine.run(&linked.bytes, 0, 300).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[0], 24);
+}
+
+#[test]
+fn a_b3_selected_block_joins_with_a_constant_path() {
+    let mut b3 = B3Procedure::new();
+    let block = b3.append_block();
+    let left = b3.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    append(&mut b3, block, left);
+    let right = b3.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    append(&mut b3, block, right);
+    let sum = b3.add_add(Origin::NONE, left, right).unwrap();
+    append(&mut b3, block, sum);
+    let ret = b3.add_return(Origin::NONE, Some(sum)).unwrap();
+    append(&mut b3, block, ret);
+
+    let selected = select_b3(&b3).unwrap();
+    let ops = &selected.procedure.blocks[0].insts;
+    let ret_index = ops.iter().position(|inst| inst.op == Op::Ret).unwrap();
+    let return_move = &ops[ret_index - 1];
+    let (value, return_dst) = match return_move.op {
+        Op::Move { dst, source, .. } | Op::FMove { dst, source } => (source, dst),
+        _ => panic!("unexpected B3 return move"),
+    };
+    let mut selected_precolored = selected.precolored.clone();
+    selected_precolored.remove(&return_dst);
+
+    let cond = Tmp::gp(7);
+    let joined = Tmp::gp(8);
+    let mut selected_ops: Vec<Op> = ops[..ret_index - 1].iter().map(|inst| inst.op).collect();
+    selected_ops.push(Op::Move {
+        dst: joined,
+        source: value,
+        width: 8,
+    });
+    selected_ops.push(Op::Branch { target: 3 });
+
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: cond,
+                    value: 1,
+                    width: 8,
+                },
+                Op::CmpImm {
+                    left: cond,
+                    value: 0,
+                    width: 8,
+                },
+                Op::BranchCond {
+                    condition: Condition::Ne,
+                    target: 1,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [1, 2],
+        ),
+        AirBlock::new(selected_ops, [3]),
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: joined,
+                    value: 100,
+                    width: 8,
+                },
+                Op::Branch { target: 3 },
+            ],
+            [3],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    for (&tmp, &register) in &selected_precolored {
+        match tmp.bank {
+            Bank::Gp => {
+                options.gp.precolored.insert(tmp, register);
+            }
+            Bank::Fp => {
+                options.fp.precolored.insert(tmp, register);
+            }
+        }
+    }
+    options.gp.precolored.insert(cond, 2);
+    options.gp.precolored.insert(joined, 3);
+    let allocated = try_allocate_with(&procedure, options).unwrap();
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = lowering.link().unwrap();
+    let mut machine = Machine::new(0x1000);
+    machine.gp[0] = 5;
+    machine.gp[1] = 7;
+    let stop = machine.run(&linked.bytes, 0, 500).unwrap();
+    assert_eq!(stop, Stop::Ret);
+    assert_eq!(machine.gp[3], 12);
+}
+
+#[test]
+fn link_rejects_invalid_indices_before_remapping() {
+    let mut input = LinkInput::new(RET.to_le_bytes().to_vec(), vec![0]);
+    input.origins.push(LinkOrigin {
+        word: 1,
+        bytecode_index: 0,
+    });
+    assert_eq!(link(input.clone()), Err(LinkError::Metadata(1)));
+    input.origins.clear();
+    input.calls.push(DirectCall {
+        word: usize::MAX,
+        symbol: 0,
+        external: true,
+    });
+    assert_eq!(link(input), Err(LinkError::NotCall(usize::MAX)));
+    let negative = super::encoding::b(-4).unwrap().to_le_bytes();
+    assert_eq!(
+        link(LinkInput::new(negative.to_vec(), vec![0])),
+        Err(LinkError::Unsupported(0))
     );
 }

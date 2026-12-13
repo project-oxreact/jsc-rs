@@ -276,6 +276,16 @@ pub enum Decoded {
     Blr {
         register: u8,
     },
+    Bl {
+        offset: i64,
+    },
+    Br {
+        register: u8,
+    },
+    LoadLiteral {
+        dst: u8,
+        offset: i64,
+    },
     Ret,
 }
 
@@ -335,6 +345,22 @@ fn imm7_scaled(word: u32) -> i64 {
 pub fn decode_word(word: u32) -> Result<Decoded, DecodeError> {
     if word == 0xd65f03c0 {
         return Ok(Decoded::Ret);
+    }
+    if word & 0xfc000000 == 0x94000000 {
+        return Ok(Decoded::Bl {
+            offset: sign_extend(bits(word, 0, 26), 26) * 4,
+        });
+    }
+    if word & 0xfffffc1f == 0xd61f0000 {
+        return Ok(Decoded::Br {
+            register: reg(word, 5),
+        });
+    }
+    if word & 0xff000000 == 0x58000000 {
+        return Ok(Decoded::LoadLiteral {
+            dst: reg(word, 0),
+            offset: sign_extend(bits(word, 5, 19), 19) * 4,
+        });
     }
     if word & 0xfffffc1f == 0xd63f0000 {
         return Ok(Decoded::Blr {
@@ -981,6 +1007,9 @@ impl Machine {
     fn step(&mut self, instruction: Decoded) -> Result<Option<Stop>, RunError> {
         match instruction {
             Decoded::Ret => return Ok(Some(Stop::Ret)),
+            Decoded::Bl { .. } | Decoded::Br { .. } | Decoded::LoadLiteral { .. } => {
+                return Err(RunError::Unsupported(instruction));
+            }
             Decoded::Blr { register } => {
                 let target = self.data(register);
                 self.gp[30] = self.pc as u64;

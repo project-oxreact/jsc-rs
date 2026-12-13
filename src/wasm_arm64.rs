@@ -11,10 +11,12 @@
 //!
 //! This is a small direct backend, not a port of the Linux Wasm-to-B3/BBQ/OMG
 //! plans. It decodes a validated function body, lowers a bounded subset of
-//! integer, branch, local and memory instructions to AArch64 words through the
-//! pure [`encoder`], assigns registers and frame slots, emits bounds guards and
-//! trap exits, and records per-site metadata. It never allocates executable
-//! memory, publishes code or executes native code.
+//! integer, branch, local, memory, call and scalar-`f64` conversion
+//! instructions to AArch64 words through the pure [`encoder`] and [`fp`],
+//! assigns registers and frame slots, emits bounds guards and trap exits, and
+//! records per-site metadata, module exports and guarded dispatch information.
+//! It never allocates executable memory, publishes code or executes native
+//! code.
 //!
 //! [`emulate`] is a separate, bounded decoder and execution model for the words
 //! this backend emits. Tests use it to exercise the actual output — frame

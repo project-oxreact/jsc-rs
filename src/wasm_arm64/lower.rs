@@ -13,23 +13,26 @@
 //! i32/i64 constants, locals, wrapping arithmetic, bitwise/shift, comparisons,
 //! division/remainder with zero traps, `drop`, `select`, `return`,
 //! `unreachable`, value-carrying structured control flow with multi-depth
-//! branches, guarded integer loads/stores, `memory.size`, direct calls to
-//! defined functions, and a bounded scalar-`f64` conversion subset
-//! (`f64.const`, i32/i64 conversions in both directions, checked truncation
-//! traps, and reinterpretations) — and emits AArch64 through
-//! [`super::encoder`] and [`super::fp`] with a [`super::frame`] layout and
-//! simple integer/FP register allocators that spill the oldest live operand.
-//! Calls follow the frame contract (`x0`/`x1` memory base/length, `x2`..`x7`
+//! branches, zero/sign-extending narrow loads and stores, `memory.size`,
+//! `memory.grow`, direct calls to defined functions, and a bounded
+//! scalar-`f64` conversion subset (`f64.const`, i32/i64 conversions in both
+//! directions, checked truncation traps, and reinterpretations) — and emits
+//! AArch64 through [`super::encoder`] and [`super::fp`] with a
+//! [`super::frame`] layout and simple integer/FP register allocators that spill
+//! the oldest live operand. [`ModulePlan`] lowers every defined function,
+//! checks call signatures and records exports for guarded dispatch. Calls
+//! follow the frame contract (`x0`/`x1` memory base/length, `x2`..`x7`
 //! arguments, `x0` result), spill caller-saved live operands, and record a
-//! [`CallSite`] plus precise [`ExitSite`]s with live-value stack maps. It does
-//! not allocate executable memory or run native code.
+//! [`CallSite`] plus precise [`ExitSite`]s with live-value stack maps. The
+//! memory length lives in caller-visible `x26`, so growth survives a call. It
+//! does not allocate executable memory or run native code.
 //!
 //! `f64` is accepted only as an intermediate operand: floating-point
 //! parameters, locals, results, block results, `select`, loads/stores and
 //! arithmetic are outside this milestone, as are `f32`, imported calls, more
-//! than six arguments, multiple results, references, tables, globals,
-//! `br_table` and `memory.grow`. They are reported as
-//! [`LowerError::Unsupported`] rather than mis-lowered.
+//! than six arguments, multiple results, references, tables, globals and
+//! `br_table`. They are reported as [`LowerError::Unsupported`] rather than
+//! mis-lowered.
 
 use core::fmt;
 
@@ -43,11 +46,11 @@ use super::fp::{
     store_fp_slot, ucvtf_w_word, ucvtf_x_word,
 };
 use super::frame::{
-    ALLOCATABLE, FrameLayout, MEMORY_BASE, MEMORY_END, MEMORY_LEN, RETURN, SCRATCH0, SCRATCH1,
-    emit_epilogue, emit_prologue, load_slot, store_slot,
+    ALLOCATABLE, FrameLayout, MEMORY_BASE, MEMORY_LEN, RETURN, SCRATCH0, SCRATCH1, emit_epilogue,
+    emit_prologue, load_slot, store_slot,
 };
 use crate::wasm::Reader;
-use crate::wasm_module::{Module, ValType};
+use crate::wasm_module::{ExternalKind, Module, ValType};
 
 /// The largest number of locals this bounded backend accepts.
 pub const MAX_LOCALS: usize = 1024;
@@ -136,6 +139,17 @@ pub struct CallSite {
     /// Result type, if any.
     pub result: Option<ValType>,
     /// Live operand locations after the arguments were removed.
+    pub stack_map: Vec<ValueLocation>,
+}
+
+/// One `memory.grow` helper call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrowthSite {
+    /// Byte offset of the `bl` in [`LoweredFunction::bytes`].
+    pub offset: usize,
+    /// Offset of the Wasm `memory.grow` in the function body.
+    pub wasm_offset: usize,
+    /// Live operand locations before the helper.
     pub stack_map: Vec<ValueLocation>,
 }
 
@@ -282,6 +296,7 @@ pub enum Op {
     /// A guarded load; the pointer is the top operand.
     Load {
         size: MemSize,
+        op: MemOp,
         result: ValType,
         offset: u32,
     },
@@ -292,6 +307,8 @@ pub enum Op {
     },
     /// `memory.size` for the single memory.
     MemorySize,
+    /// `memory.grow` for the single memory.
+    MemoryGrow,
     /// An exact `f64` bit pattern.
     F64Const(u64),
     /// Signed/unsigned integer-to-`f64` conversions.
@@ -381,7 +398,9 @@ impl Op {
             Op::Select(ty) => Some(ty),
             Op::Call { result, .. } => result,
             Op::Load { result, .. } => Some(result),
-            Op::MemorySize | Op::I32TruncF64S | Op::I32TruncF64U => Some(ValType::I32),
+            Op::MemorySize | Op::MemoryGrow | Op::I32TruncF64S | Op::I32TruncF64U => {
+                Some(ValType::I32)
+            }
             Op::I64TruncF64S | Op::I64TruncF64U | Op::I64ReinterpretF64 => Some(ValType::I64),
             Op::F64Const(_)
             | Op::F64ConvertI32S
@@ -421,10 +440,98 @@ pub struct LoweredFunction {
     pub traps: Vec<TrapSite>,
     /// Emitted direct call sites.
     pub calls: Vec<CallSite>,
+    /// Emitted `memory.grow` helper sites.
+    pub growths: Vec<GrowthSite>,
     /// Precise returns and traps with live-value maps.
     pub exits: Vec<ExitSite>,
     /// Highest operand-stack depth seen.
     pub max_stack: u32,
+    /// Register-to-slot spills emitted while lowering.
+    pub spills: u32,
+}
+
+/// A module-level dispatch plan: every defined function plus its function
+/// exports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModulePlan {
+    /// Lowered defined functions, indexed by defined-function index.
+    pub functions: Vec<LoweredFunction>,
+    /// Function exports, in module order.
+    pub exports: Vec<ExportEntry>,
+}
+
+/// One exported Wasm function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportEntry {
+    /// Export name.
+    pub name: String,
+    /// Defined-function index.
+    pub function: u32,
+}
+
+impl ModulePlan {
+    /// Returns the lowered function at a defined-function index.
+    #[must_use]
+    pub fn function(&self, index: u32) -> Option<&LoweredFunction> {
+        self.functions.get(index as usize)
+    }
+
+    /// Returns the lowered function exported under `name`.
+    #[must_use]
+    pub fn export(&self, name: &str) -> Option<&LoweredFunction> {
+        self.export_index(name)
+            .and_then(|index| self.function(index))
+    }
+
+    /// Returns the defined-function index exported under `name`.
+    #[must_use]
+    pub fn export_index(&self, name: &str) -> Option<u32> {
+        self.exports
+            .iter()
+            .find(|export| export.name == name)
+            .map(|export| export.function)
+    }
+}
+
+/// Lowers every defined function and records its function exports. Each call
+/// site is checked against the callee's signature before the plan is returned.
+pub fn lower_module(module: &Module<'_>, bytes: &[u8]) -> Result<ModulePlan, LowerError> {
+    let mut functions = Vec::with_capacity(module.function_bodies.len());
+    for index in 0..module.function_bodies.len() {
+        functions.push(lower_function(module, bytes, index)?);
+    }
+    for caller in &functions {
+        for call in &caller.calls {
+            let callee = functions
+                .get(call.callee as usize)
+                .ok_or(LowerError::Invalid("call target out of range"))?;
+            if call.arguments as usize != callee.params.len() {
+                return Err(LowerError::Invalid("call argument count mismatch"));
+            }
+            if call.result != callee.result {
+                return Err(LowerError::Invalid("call result type mismatch"));
+            }
+        }
+    }
+    let mut exports = Vec::new();
+    for export in &module.exports {
+        if export.kind != ExternalKind::Func {
+            continue;
+        }
+        let index = export.index as usize;
+        if index < module.imported_function_count {
+            continue;
+        }
+        let defined = index - module.imported_function_count;
+        if defined >= functions.len() {
+            return Err(LowerError::Invalid("export target out of range"));
+        }
+        exports.push(ExportEntry {
+            name: export.name.to_string(),
+            function: defined as u32,
+        });
+    }
+    Ok(ModulePlan { functions, exports })
 }
 
 /// Lowers function `index` (among the module's own functions) of an already
@@ -527,7 +634,9 @@ pub fn lower_function(
         .collect(),
         traps: Vec::new(),
         calls: Vec::new(),
+        growths: Vec::new(),
         exits: Vec::new(),
+        spills: 0,
         labels: std::collections::BTreeMap::new(),
     };
     for (index, instr) in instructions.iter().enumerate() {
@@ -548,8 +657,10 @@ pub fn lower_function(
         instructions,
         traps: emitter.traps,
         calls: emitter.calls,
+        growths: emitter.growths,
         exits: emitter.exits,
         max_stack,
+        spills: emitter.spills,
     })
 }
 
@@ -1050,150 +1161,32 @@ fn decode(
             }
             0x28..=0x3e => {
                 let mem_offset = memarg(reader)?;
-                let (op, result) = match opcode {
-                    0x28 => (
-                        Op::Load {
-                            size: MemSize::W,
-                            result: ValType::I32,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I32),
-                    ),
-                    0x29 => (
-                        Op::Load {
-                            size: MemSize::X,
-                            result: ValType::I64,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I64),
-                    ),
-                    0x2d => (
-                        Op::Load {
-                            size: MemSize::B,
-                            result: ValType::I32,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I32),
-                    ),
-                    0x2f => (
-                        Op::Load {
-                            size: MemSize::H,
-                            result: ValType::I32,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I32),
-                    ),
-                    0x31 => (
-                        Op::Load {
-                            size: MemSize::B,
-                            result: ValType::I64,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I64),
-                    ),
-                    0x33 => (
-                        Op::Load {
-                            size: MemSize::H,
-                            result: ValType::I64,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I64),
-                    ),
-                    0x35 => (
-                        Op::Load {
-                            size: MemSize::W,
-                            result: ValType::I64,
-                            offset: mem_offset,
-                        },
-                        Some(ValType::I64),
-                    ),
-                    0x36 => {
-                        pop(&mut stack, ValType::I32)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::W,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x37 => {
-                        pop(&mut stack, ValType::I64)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::X,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x3a => {
-                        pop(&mut stack, ValType::I32)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::B,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x3b => {
-                        pop(&mut stack, ValType::I32)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::H,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x3c => {
-                        pop(&mut stack, ValType::I64)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::B,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x3d => {
-                        pop(&mut stack, ValType::I64)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::H,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    0x3e => {
-                        pop(&mut stack, ValType::I64)?;
-                        pop(&mut stack, ValType::I32)?;
-                        (
-                            Op::Store {
-                                size: MemSize::W,
-                                offset: mem_offset,
-                            },
-                            None,
-                        )
-                    }
-                    _ => return Err(LowerError::Unsupported("signed load or store width")),
-                };
-                if matches!(op, Op::Load { .. }) {
+                if let Some((size, op, result)) = load_info(opcode) {
                     pop(&mut stack, ValType::I32)?;
-                    stack.push(result.unwrap());
-                }
-                Instr {
-                    op,
-                    result,
-                    wasm_offset: offset,
+                    stack.push(result);
+                    Instr {
+                        op: Op::Load {
+                            size,
+                            op,
+                            result,
+                            offset: mem_offset,
+                        },
+                        result: Some(result),
+                        wasm_offset: offset,
+                    }
+                } else if let Some((size, value)) = store_info(opcode) {
+                    pop(&mut stack, value)?;
+                    pop(&mut stack, ValType::I32)?;
+                    Instr {
+                        op: Op::Store {
+                            size,
+                            offset: mem_offset,
+                        },
+                        result: None,
+                        wasm_offset: offset,
+                    }
+                } else {
+                    return Err(LowerError::Unsupported("floating-point load or store"));
                 }
             }
             0x3f => {
@@ -1210,7 +1203,21 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
-            0x40 => return Err(LowerError::Unsupported("memory.grow")),
+            0x40 => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("memory index"))?;
+                if index != 0 {
+                    return Err(LowerError::Unsupported("multiple memories"));
+                }
+                pop(&mut stack, ValType::I32)?;
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::MemoryGrow,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
             0x44 => {
                 let bits = reader
                     .parse_uint64()
@@ -1386,6 +1393,37 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
     }
 }
 
+fn load_info(opcode: u8) -> Option<(MemSize, MemOp, ValType)> {
+    Some(match opcode {
+        0x28 => (MemSize::W, MemOp::Load, ValType::I32),
+        0x29 => (MemSize::X, MemOp::Load, ValType::I64),
+        0x2c => (MemSize::B, MemOp::LoadSigned, ValType::I32),
+        0x2d => (MemSize::B, MemOp::Load, ValType::I32),
+        0x2e => (MemSize::H, MemOp::LoadSigned, ValType::I32),
+        0x2f => (MemSize::H, MemOp::Load, ValType::I32),
+        0x30 => (MemSize::B, MemOp::LoadSignedTo64, ValType::I64),
+        0x31 => (MemSize::B, MemOp::Load, ValType::I64),
+        0x32 => (MemSize::H, MemOp::LoadSignedTo64, ValType::I64),
+        0x33 => (MemSize::H, MemOp::Load, ValType::I64),
+        0x34 => (MemSize::W, MemOp::LoadSigned, ValType::I64),
+        0x35 => (MemSize::W, MemOp::Load, ValType::I64),
+        _ => return None,
+    })
+}
+
+fn store_info(opcode: u8) -> Option<(MemSize, ValType)> {
+    Some(match opcode {
+        0x36 => (MemSize::W, ValType::I32),
+        0x37 => (MemSize::X, ValType::I64),
+        0x3a => (MemSize::B, ValType::I32),
+        0x3b => (MemSize::H, ValType::I32),
+        0x3c => (MemSize::B, ValType::I64),
+        0x3d => (MemSize::H, ValType::I64),
+        0x3e => (MemSize::W, ValType::I64),
+        _ => return None,
+    })
+}
+
 fn decode_numeric(
     opcode: u8,
     stack: &mut Vec<ValType>,
@@ -1491,7 +1529,9 @@ struct Emitter {
     free_fp: Vec<Fpr>,
     traps: Vec<TrapSite>,
     calls: Vec<CallSite>,
+    growths: Vec<GrowthSite>,
     exits: Vec<ExitSite>,
+    spills: u32,
     labels: std::collections::BTreeMap<usize, Label>,
 }
 
@@ -1520,6 +1560,7 @@ impl Emitter {
         let slot = self.layout.stack_offset(position as u32);
         store_slot(&mut self.enc, &self.layout, slot, reg)?;
         self.values[position].loc = Location::Slot(position as u32);
+        self.spills += 1;
         self.free.push(reg);
         self.free
             .pop()
@@ -1565,6 +1606,7 @@ impl Emitter {
         let slot = self.layout.stack_offset(position as u32);
         store_fp_slot(&mut self.enc, &self.layout, slot, fpr)?;
         self.values[position].loc = Location::Slot(position as u32);
+        self.spills += 1;
         self.free_fp.push(fpr);
         self.free_fp.pop().ok_or(LowerError::Invalid(
             "spill did not free a floating-point register",
@@ -1672,10 +1714,9 @@ impl Emitter {
             Op::If { else_target, .. } => {
                 let condition = self.pop()?;
                 let reg = self.value_reg(condition, SCRATCH0)?;
-                self.enc.cmp_imm(DataSize::W, reg, 0, 0)?;
                 let label = self.label_for(else_target)?;
                 self.enc
-                    .b_cond_label(Condition::Eq, label)
+                    .cbz_label(DataSize::W, reg, label)
                     .map_err(|_| LowerError::Invalid("if branch"))?;
                 self.free(condition.loc);
             }
@@ -1778,10 +1819,9 @@ impl Emitter {
                     let offset = self.layout.join_offset(join);
                     store_slot(&mut self.enc, &self.layout, offset, reg)?;
                 }
-                self.enc.cmp_imm(DataSize::W, condition_reg, 0, 0)?;
                 let label = self.label_for(target)?;
                 self.enc
-                    .b_cond_label(Condition::Ne, label)
+                    .cbnz_label(DataSize::W, condition_reg, label)
                     .map_err(|_| LowerError::Invalid("conditional branch"))?;
                 self.free(condition.loc);
             }
@@ -1792,14 +1832,13 @@ impl Emitter {
                 let size = Self::size(ty);
                 let destination = self.alloc()?;
                 let condition_reg = self.value_reg(condition, SCRATCH0)?;
-                self.enc.cmp_imm(DataSize::W, condition_reg, 0, 0)?;
-                let lhs_reg = self.value_reg(lhs, SCRATCH1)?;
-                let rhs_reg = self.value_reg(rhs, SCRATCH0)?;
                 let choose_rhs = self.enc.new_label();
                 let done = self.enc.new_label();
                 self.enc
-                    .b_cond_label(Condition::Eq, choose_rhs)
+                    .cbz_label(DataSize::W, condition_reg, choose_rhs)
                     .map_err(|_| LowerError::Invalid("select branch"))?;
+                let lhs_reg = self.value_reg(lhs, SCRATCH1)?;
+                let rhs_reg = self.value_reg(rhs, SCRATCH0)?;
                 self.enc.mov_reg(size, destination, lhs_reg);
                 self.enc
                     .b_label(done)
@@ -1868,19 +1907,19 @@ impl Emitter {
             }
             Op::Load {
                 size,
+                op: mem_op,
                 result,
                 offset,
             } => {
                 let pointer = self.pop()?;
                 let pointer_reg = self.value_reg(pointer, SCRATCH0)?;
-                let (address, end) =
+                let (address, access_offset) =
                     self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
                 let destination = self.alloc()?;
                 self.enc
-                    .load_store_unsigned(size, MemOp::Load, destination, address, 0)?;
+                    .load_store_unsigned(size, mem_op, destination, address, access_offset)?;
                 self.free(pointer.loc);
                 self.free(Location::Reg(address));
-                self.free(Location::Reg(end));
                 self.push(result, destination);
             }
             Op::Store { size, offset } => {
@@ -1888,19 +1927,49 @@ impl Emitter {
                 let pointer = self.pop()?;
                 let value_reg = self.value_reg(value, SCRATCH0)?;
                 let pointer_reg = self.value_reg(pointer, SCRATCH1)?;
-                let (address, end) =
+                let (address, access_offset) =
                     self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
-                self.enc
-                    .load_store_unsigned(size, MemOp::Store, value_reg, address, 0)?;
+                self.enc.load_store_unsigned(
+                    size,
+                    MemOp::Store,
+                    value_reg,
+                    address,
+                    access_offset,
+                )?;
                 self.free(value.loc);
                 self.free(pointer.loc);
                 self.free(Location::Reg(address));
-                self.free(Location::Reg(end));
             }
             Op::MemorySize => {
                 let destination = self.alloc()?;
                 self.enc
                     .shift_imm(DataSize::X, Shift::Lsr, destination, MEMORY_LEN, 16)?;
+                self.push(ValType::I32, destination);
+            }
+            Op::MemoryGrow => {
+                let delta = self.pop()?;
+                let delta_reg = self.value_reg(delta, SCRATCH0)?;
+                self.spill_caller_saved()?;
+                self.enc.mov_reg(DataSize::W, RETURN, delta_reg);
+                self.enc.mov_reg(DataSize::X, Gpr::X1, MEMORY_LEN);
+                self.free(delta.loc);
+                let stack_map = self.stack_map();
+                let label = self.enc.new_label();
+                let offset = self
+                    .enc
+                    .bl_label(label)
+                    .map_err(|_| LowerError::Invalid("growth branch"))?;
+                self.enc
+                    .bind_label(label)
+                    .map_err(|_| LowerError::Invalid("growth label"))?;
+                self.growths.push(GrowthSite {
+                    offset,
+                    wasm_offset: instr.wasm_offset,
+                    stack_map,
+                });
+                self.enc.mov_reg(DataSize::X, MEMORY_LEN, Gpr::X1);
+                let destination = self.alloc()?;
+                self.enc.mov_reg(DataSize::W, destination, RETURN);
                 self.push(ValType::I32, destination);
             }
             Op::F64Const(bits) => {
@@ -1992,12 +2061,14 @@ impl Emitter {
                     let slot = self.layout.stack_offset(position as u32);
                     store_slot(&mut self.enc, &self.layout, slot, reg)?;
                     self.values[position].loc = Location::Slot(position as u32);
+                    self.spills += 1;
                     self.free.push(reg);
                 }
                 Location::Fpr(fpr) => {
                     let slot = self.layout.stack_offset(position as u32);
                     store_fp_slot(&mut self.enc, &self.layout, slot, fpr)?;
                     self.values[position].loc = Location::Slot(position as u32);
+                    self.spills += 1;
                     self.free_fp.push(fpr);
                 }
                 _ => {}
@@ -2210,43 +2281,81 @@ impl Emitter {
     /// Computes `memory_base + pointer + offset` into a fresh register and
     /// checks that the whole access is within `memory_len`, trapping otherwise.
     /// Returns the address and the end address (both caller-freed).
+    /// Checks that `pointer + offset + width - 1` is inside the current memory
+    /// and returns `(base + pointer, access_offset)`. The offset is folded into
+    /// the access when it is aligned and encodable, otherwise it is added to
+    /// the address.
     fn memory_guard(
         &mut self,
         pointer: Gpr,
         offset: u32,
         size: MemSize,
         wasm_offset: usize,
-    ) -> Result<(Gpr, Gpr), LowerError> {
-        let address = self.alloc()?;
-        self.enc
-            .add_reg(DataSize::X, address, MEMORY_BASE, pointer, Shift::Lsl, 0)?;
-        if offset != 0 {
-            if offset <= 0xfff {
-                self.enc.add_imm(DataSize::X, address, address, offset, 0)?;
-            } else {
-                let displacement = self.alloc()?;
-                self.enc.materialize_u32(offset, displacement);
-                self.enc
-                    .add_reg(DataSize::X, address, address, displacement, Shift::Lsl, 0)?;
-                self.free(Location::Reg(displacement));
-            }
-        }
-        let end = self.alloc()?;
-        self.enc
-            .add_imm(DataSize::X, end, address, u32::from(size.bytes()), 0)?;
-        self.enc
-            .cmp_reg(DataSize::X, end, MEMORY_END, Shift::Lsl, 0)?;
+    ) -> Result<(Gpr, i64), LowerError> {
+        let boundary = u64::from(offset) + u64::from(size.bytes()) - 1;
         let ok = self.enc.new_label();
-        self.enc
-            .b_cond_label(Condition::Ls, ok)
-            .map_err(|_| LowerError::Invalid("memory guard"))?;
+        if boundary == 0 {
+            self.enc
+                .cmp_reg(DataSize::X, pointer, MEMORY_LEN, Shift::Lsl, 0)?;
+            self.enc
+                .b_cond_label(Condition::Lo, ok)
+                .map_err(|_| LowerError::Invalid("memory guard"))?;
+        } else {
+            let limit = self.alloc()?;
+            if boundary <= u64::from(u32::MAX) {
+                let boundary = boundary as u32;
+                if boundary <= 0xfff {
+                    self.enc.add_imm(DataSize::X, limit, pointer, boundary, 0)?;
+                } else if boundary & 0xfff == 0 && boundary >> 12 <= 0xfff {
+                    self.enc
+                        .add_imm(DataSize::X, limit, pointer, boundary >> 12, 12)?;
+                } else {
+                    self.enc.materialize_u32(boundary, limit);
+                    self.enc
+                        .add_reg(DataSize::X, limit, pointer, limit, Shift::Lsl, 0)?;
+                }
+            } else {
+                self.enc.materialize_u64(boundary, limit);
+                self.enc
+                    .add_reg(DataSize::X, limit, pointer, limit, Shift::Lsl, 0)?;
+            }
+            self.enc
+                .cmp_reg(DataSize::X, limit, MEMORY_LEN, Shift::Lsl, 0)?;
+            self.enc
+                .b_cond_label(Condition::Lo, ok)
+                .map_err(|_| LowerError::Invalid("memory guard"))?;
+            self.free(Location::Reg(limit));
+        }
         let trap_offset = self.enc.len();
         self.enc.brk(0);
         self.record_trap(trap_offset, wasm_offset, TrapKind::OutOfBoundsMemory);
         self.enc
             .bind_label(ok)
             .map_err(|_| LowerError::Invalid("memory guard label"))?;
-        Ok((address, end))
+
+        let address = self.alloc()?;
+        self.enc
+            .add_reg(DataSize::X, address, MEMORY_BASE, pointer, Shift::Lsl, 0)?;
+        let width = i64::from(size.bytes());
+        let offset = i64::from(offset);
+        let access_offset = if offset != 0 && offset % width == 0 && offset / width <= 0xfff {
+            offset
+        } else {
+            if offset != 0 {
+                if offset <= 0xfff {
+                    self.enc
+                        .add_imm(DataSize::X, address, address, offset as u32, 0)?;
+                } else {
+                    let displacement = self.alloc()?;
+                    self.enc.materialize_u32(offset as u32, displacement);
+                    self.enc
+                        .add_reg(DataSize::X, address, address, displacement, Shift::Lsl, 0)?;
+                    self.free(Location::Reg(displacement));
+                }
+            }
+            0
+        };
+        Ok((address, access_offset))
     }
 
     /// Rejects `INT_MIN / -1`, which traps in Wasm but is defined in AArch64.

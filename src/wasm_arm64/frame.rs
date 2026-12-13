@@ -10,8 +10,10 @@
 //!
 //! The entry contract is: `x0` is the linear-memory base, `x1` is its length
 //! in bytes, and up to six Wasm parameters follow in `x2`..`x7`. The return
-//! value, if any, is left in `x0`. `x27`/`x28` hold the memory base/length
-//! during the body and are callee-saved with the rest of `x19`..`x28`.
+//! value, if any, is left in `x0`. `x27` holds the memory base and `x26` the
+//! memory length. `x27` is callee-saved with `x19`..`x25`; `x26` is
+//! intentionally caller-saved so a callee that grows memory leaves the new
+//! length visible to its caller.
 //!
 //! `x29` points at the bottom of the frame (the saved frame pointer), and
 //! locals and operand-stack spill slots sit at positive, 8-byte aligned
@@ -22,10 +24,10 @@ use super::encoder::{AArch64Encoder, DataSize, EncodeError, Gpr, MemOp, MemSize,
 
 /// Base of linear memory during a function body.
 pub const MEMORY_BASE: Gpr = Gpr::X27;
-/// Length of linear memory in bytes during a function body.
-pub const MEMORY_LEN: Gpr = Gpr::X28;
-/// One past the last addressable byte (`base + length`) during a body.
-pub const MEMORY_END: Gpr = Gpr::X26;
+/// Length of linear memory in bytes during a function body. This register is
+/// intentionally caller-saved so a callee that grows memory leaves the new
+/// length visible to its caller.
+pub const MEMORY_LEN: Gpr = Gpr::X26;
 /// Return-value register.
 pub const RETURN: Gpr = Gpr::X0;
 /// First scratch register.
@@ -60,8 +62,10 @@ pub const ALLOCATABLE: [Gpr; 21] = [
     Gpr::X25,
 ];
 
-/// Registers the prologue saves: `fp`, `lr`, and `x19`..`x28`.
-pub const SAVED: [Gpr; 12] = [
+/// Registers the prologue saves: `fp`, `lr`, `x19`..`x25` and the memory
+/// base register. The memory length is deliberately not saved so growth is
+/// visible across calls.
+pub const SAVED: [Gpr; 10] = [
     Gpr::FP,
     Gpr::LR,
     Gpr::X19,
@@ -71,9 +75,7 @@ pub const SAVED: [Gpr; 12] = [
     Gpr::X23,
     Gpr::X24,
     Gpr::X25,
-    Gpr::X26,
     MEMORY_BASE,
-    MEMORY_LEN,
 ];
 
 /// Bytes occupied by the saved registers at the bottom of the frame.
@@ -235,7 +237,6 @@ pub fn emit_prologue(enc: &mut AArch64Encoder, layout: &FrameLayout) -> Result<(
     enc.mov_reg(DataSize::X, Gpr::FP, Gpr::SP);
     enc.mov_reg(DataSize::X, MEMORY_BASE, Gpr::X0);
     enc.mov_reg(DataSize::X, MEMORY_LEN, Gpr::X1);
-    enc.add_reg(DataSize::X, MEMORY_END, Gpr::X0, Gpr::X1, Shift::Lsl, 0)?;
     Ok(())
 }
 

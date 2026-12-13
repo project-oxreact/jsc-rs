@@ -23,6 +23,7 @@ mod decoder;
 mod edge;
 mod encoding;
 mod frame;
+mod link;
 mod lower;
 mod registers;
 mod select;
@@ -35,6 +36,11 @@ pub use call::{
 pub use decoder::{DecodeError, Decoded, Flags, Machine, RunError, Stop, decode, decode_word};
 pub use edge::{EdgeError, EdgeMove, EdgePlan, plan_edge_moves};
 pub use frame::{FrameError, FramePlan, MAX_FRAME_BYTES, SaveSlot, plan_frame, plan_frame_full};
+pub use link::{
+    BranchClass, BranchForm, BranchPlan, BranchRecord, DirectCall, LinkError, LinkInput, Linked,
+    LiteralRecord, Origin, RegisterLocation, Relocation, RelocationKind, StackMap, VeneerRecord,
+    conditional_expansion, link, plan_branch,
+};
 pub use lower::{AirBlock, AirInst, Allocated, LowerError, Lowering, Op, Procedure, lower};
 pub use registers::{
     CALLEE_SAVED_FP, CALLEE_SAVED_GPR, CALLER_SAVED_FP, CALLER_SAVED_GPR, DEFAULT_FP_PALETTE,
@@ -48,10 +54,10 @@ pub use encoding::{
     asr_imm, b, b_cond, bl, blr, br, cbz, cmp_imm, cmp_reg, csel, eor_reg, fabs_double,
     fadd_double, fcmp_double, fcvtzs_gpr, fdiv_double, fmov_double, fmov_double_from_gpr,
     fmov_gpr_from_double, fmul_double, fneg_double, fsqrt_double, fsub_double, invert, ldp,
-    ldp_double, ldp_fp_lr_postindex, ldr_double, ldr_gpr, ldr_signed, ldur_gpr, lsl_imm, lsr_imm,
-    mov_imm, mov_reg, mov_sp_from, movk, movz, mul_reg, mvn_reg, neg_reg, orr_reg, scvtf_double,
-    sdiv_reg, stp, stp_double, stp_fp_lr_preindex, str_double, str_gpr, stur_gpr, sub_imm, sub_reg,
-    sxtw, udiv_reg, uxtw,
+    ldp_double, ldp_fp_lr_postindex, ldr_double, ldr_gpr, ldr_literal, ldr_signed, ldur_gpr,
+    lsl_imm, lsr_imm, mov_imm, mov_reg, mov_sp_from, movk, movz, mul_reg, mvn_reg, neg_reg,
+    orr_reg, scvtf_double, sdiv_reg, stp, stp_double, stp_fp_lr_preindex, str_double, str_gpr,
+    stur_gpr, sub_imm, sub_reg, sxtw, udiv_reg, uxtw,
 };
 
 #[cfg(test)]

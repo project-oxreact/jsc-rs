@@ -74,6 +74,16 @@
 //! [`CompiledScriptBlock::side_exit_state`] returns the exact live homes, kinds,
 //! resume PC and reason for any slow or budget exit.
 //!
+//! # Indexed access
+//!
+//! `op_get_by_val`/`op_put_by_val` become branch handoffs to a shared access
+//! stub. [`AccessHandoffSite`] records the bytecode PC, resume PC, base/key/value
+//! operands and the destination home; [`CompiledScriptBlock::access_resume`]
+//! returns the compiled re-entry and a post-access live set whose loaded value
+//! is typed [`ValueKind::Unknown`]. A descriptor plan or the shared interpreter
+//! may clobber caller-saved registers, so values live on both sides of the
+//! access are allocated to saved callee registers or spill slots.
+//!
 //! # Calls and recovery
 //!
 //! A supported `op_call`/`op_call_ignore_result` emits a branch to a shared call
@@ -120,6 +130,9 @@ const OP_JNSTRICTEQ: u8 = 83;
 const OP_RET: u8 = 107;
 const OP_LOOP_HINT: u8 = 94;
 const OP_CHECK_TRAPS: u8 = 125;
+const OP_GET_BY_VAL: u8 = 39;
+const OP_PUT_BY_VAL: u8 = 40;
+const OP_PUT_BY_VAL_DIRECT: u8 = 41;
 const OP_CALL: u8 = 27;
 const OP_CALL_IGNORE_RESULT: u8 = 28;
 const OP_BITAND: u8 = 165;
@@ -281,6 +294,9 @@ pub struct ScriptAnalysis {
     pub loops: Vec<LoopInfo>,
     /// Values live on both sides of a call, which must survive the VM call.
     pub call_live: BTreeSet<i32>,
+    /// Values live on both sides of an indexed access, which must survive the
+    /// plan or shared-interpreter fallback.
+    pub access_live: BTreeSet<i32>,
     pub arithmetic_feedback: Vec<(usize, u32)>,
     pub unsupported: Vec<UnsupportedOp>,
 }
@@ -380,12 +396,11 @@ fn decode_ops(block: BlockView<'_>) -> Result<Vec<DecodedOp>, ScriptError> {
                 limit: MAX_INSTRUCTIONS,
             });
         }
-        let branch_target =
-            instruction
-                .branch_target(|_| None)
-                .map_err(|_| ScriptError::UnsupportedBranch {
-                    offset: instruction.offset(),
-                })?;
+        let branch_target = instruction
+            .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+            .map_err(|_| ScriptError::UnsupportedBranch {
+                offset: instruction.offset(),
+            })?;
         let operands: Vec<Value> = instruction
             .operands()
             .map(|operand| operand.value)
@@ -454,9 +469,8 @@ fn constant_kind(word: ValueBits) -> ValueKind {
 fn classify_effect(opcode: u8) -> UnsupportedEffect {
     match opcode {
         OP_CHECK_TRAPS | 116 | 117 => UnsupportedEffect::Exception,
-        11 | 22 | 38 | 39 | 40 | 41 | 49 | 56 | 58 | 61 | 62 | 63 => {
-            UnsupportedEffect::PropertyAccess
-        }
+        11 | 22 | 38 | 39 | 40 | 41 | 49 | 56 | 58 | 61 | 62 | 63 | 64 | 65 | 66 | 67 | 68 | 69
+        | 70 | 71 => UnsupportedEffect::PropertyAccess,
         12 | 14 | 27 | 28 | 15 | 0 | 1 | 2 | 4 => UnsupportedEffect::Call,
         20 | 21 | 26 | 33 | 34 | 35 | 144 | 146 => UnsupportedEffect::Allocation,
         30 | 31 | 32 | 128 | 136 => UnsupportedEffect::GlobalAccess,
@@ -494,6 +508,9 @@ fn is_supported(opcode: u8) -> bool {
             | OP_JNSTRICTEQ
             | OP_RET
             | OP_LOOP_HINT
+            | OP_GET_BY_VAL
+            | OP_PUT_BY_VAL
+            | OP_PUT_BY_VAL_DIRECT
             | OP_CALL
             | OP_CALL_IGNORE_RESULT
             | OP_BITAND
@@ -556,7 +573,14 @@ fn operand_kind(
     match value {
         Value::Register(register) => {
             if let Some(index) = constant_index(register) {
-                Ok(constant_kind(constant_value(block, index)?))
+                Ok(match constant_value(block, index) {
+                    Ok(word) => constant_kind(word),
+                    Err(ScriptError::InvalidConstant {
+                        reason: "non-scalar constant",
+                        ..
+                    }) => ValueKind::NonNumber,
+                    Err(error) => return Err(error),
+                })
             } else {
                 Ok(*kinds.get(&register).unwrap_or(&ValueKind::Unknown))
             }
@@ -657,7 +681,8 @@ pub fn analyze_block(
                     };
                     operand_kind(block, &kinds, src)?
                 }
-                OP_GET_ARGUMENT | OP_CALL => ValueKind::Unknown,
+                OP_GET_ARGUMENT | OP_CALL | OP_GET_BY_VAL => ValueKind::Unknown,
+                OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => continue,
                 OP_ADD | OP_SUB | OP_MUL => {
                     let (Some(lhs), Some(rhs)) =
                         (op.operands.get(1).copied(), op.operands.get(2).copied())
@@ -727,7 +752,13 @@ pub fn analyze_block(
 
     // Flag unsupported operand kinds and non-scalar constants.
     for op in &ops {
-        if !is_supported(op.opcode) {
+        if !is_supported(op.opcode)
+            || op.opcode == OP_MOV
+            || matches!(
+                op.opcode,
+                OP_GET_BY_VAL | OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT
+            )
+        {
             continue;
         }
         let mut check = |value: Value, offset: usize| -> Result<(), ScriptError> {
@@ -936,9 +967,16 @@ pub fn analyze_block(
     loops.dedup_by_key(|loop_info| (loop_info.header, loop_info.backedge));
 
     let mut call_live = BTreeSet::new();
+    let mut access_live = BTreeSet::new();
     for (index, op) in ops.iter().enumerate() {
         if matches!(op.opcode, OP_CALL | OP_CALL_IGNORE_RESULT) {
             call_live.extend(live_in[index].intersection(&live_out[index]).copied());
+        }
+        if matches!(
+            op.opcode,
+            OP_GET_BY_VAL | OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT
+        ) {
+            access_live.extend(live_in[index].intersection(&live_out[index]).copied());
         }
     }
 
@@ -952,6 +990,7 @@ pub fn analyze_block(
         blocks,
         loops,
         call_live,
+        access_live,
         arithmetic_feedback,
         unsupported,
     })
@@ -994,6 +1033,24 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
             OP_GET_ARGUMENT => {
                 if let Some(dst) = register(&op.operands, 0) {
                     defs.insert(dst);
+                }
+            }
+            OP_GET_BY_VAL => {
+                if let Some(dst) = register(&op.operands, 0) {
+                    defs.insert(dst);
+                }
+                if let Some(base) = op.operands.get(1).copied() {
+                    use_operand(base);
+                }
+                if let Some(property) = op.operands.get(2).copied() {
+                    use_operand(property);
+                }
+            }
+            OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => {
+                for index in 0..3 {
+                    if let Some(value) = op.operands.get(index).copied() {
+                        use_operand(value);
+                    }
                 }
             }
             OP_CALL => {
@@ -1204,6 +1261,7 @@ pub const fn instruction_site(index: usize) -> SiteId {
 // Bounded emission.
 // ---------------------------------------------------------------------------
 
+use super::access::AccessKind;
 use super::double::{
     fadd_word, fcmp_word, fcmp_zero_word, fmov_from_gpr_word, fmov_to_gpr_word, fmul_word,
     fsub_word, scvtf_w_word,
@@ -1257,6 +1315,7 @@ pub enum ScriptSlowExitKind {
     UnsupportedTruthiness,
     UnsupportedEquality,
     NonNumberOperand,
+    NonScalarConstant,
     BudgetExceeded,
 }
 
@@ -1269,6 +1328,7 @@ impl fmt::Display for ScriptSlowExitKind {
             Self::UnsupportedTruthiness => "unsupported-truthiness",
             Self::UnsupportedEquality => "unsupported-equality",
             Self::NonNumberOperand => "non-number-operand",
+            Self::NonScalarConstant => "non-scalar-constant",
             Self::BudgetExceeded => "budget-exceeded",
         })
     }
@@ -1314,6 +1374,33 @@ pub struct CallHandoffSite {
     pub argv: u32,
     pub dst: Option<i32>,
     pub dst_home: Option<ScriptHome>,
+}
+
+/// One supported indexed access that hands off to a plan or interpreter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessHandoffSite {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub instruction: usize,
+    pub kind: AccessKind,
+    pub code_offset: usize,
+    pub stub_offset: usize,
+    pub dst: Option<i32>,
+    pub dst_home: Option<ScriptHome>,
+    pub base: i32,
+    pub property: i32,
+    pub value: Option<i32>,
+}
+
+/// How the dispatcher re-enters a compiled block after an indexed access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessResume {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub resume_entry: usize,
+    pub dst_home: Option<ScriptHome>,
+    pub dst_kind: ValueKind,
+    pub live: Vec<TypedStackValue>,
 }
 
 /// How the dispatcher re-enters a compiled block after a call.
@@ -1365,6 +1452,7 @@ pub struct AllocationMetrics {
     pub spill_reduction: usize,
     pub saved_gprs: usize,
     pub call_live: usize,
+    pub access_live: usize,
     pub entry_moves: usize,
     pub blocks: usize,
     pub loops: usize,
@@ -1427,6 +1515,9 @@ pub struct CompiledScriptBlock {
     pub saved_gprs: Vec<Gpr>,
     /// Loop-header OSR entries with their precise live state.
     pub osr_entries: Vec<OsrEntry>,
+    /// Indexed-access handoff sites.
+    pub access_handoffs: Vec<AccessHandoffSite>,
+    pub access_stub_offset: usize,
 }
 
 impl CompiledScriptBlock {
@@ -1531,6 +1622,56 @@ impl CompiledScriptBlock {
             .find(|exit| exit.kind == ScriptSlowExitKind::BudgetExceeded)
     }
 
+    /// Continuation metadata for an indexed access: where to store a loaded
+    /// value and which compiled instruction to re-enter. The loaded value is
+    /// typed Unknown because the plan or interpreter produced it.
+    #[must_use]
+    pub fn access_resume(&self, site: &AccessHandoffSite) -> Option<AccessResume> {
+        let resume_entry = self.resume_entry(site.resume_pc)?;
+        let dst_kind = site
+            .dst
+            .and_then(|register| self.analysis.kinds.get(&register).copied())
+            .unwrap_or(ValueKind::Unknown);
+        let live = self
+            .analysis
+            .live_out
+            .get(site.instruction)
+            .into_iter()
+            .flatten()
+            .filter_map(|register| {
+                let home = self.homes.get(register).copied()?;
+                let kind = if Some(*register) == site.dst {
+                    ValueKind::Unknown
+                } else {
+                    self.analysis
+                        .kinds
+                        .get(register)
+                        .copied()
+                        .unwrap_or(ValueKind::Unknown)
+                };
+                Some(TypedStackValue {
+                    register: *register,
+                    home,
+                    kind,
+                })
+            })
+            .collect();
+        Some(AccessResume {
+            pc: site.pc,
+            resume_pc: site.resume_pc,
+            resume_entry,
+            dst_home: site.dst_home,
+            dst_kind,
+            live,
+        })
+    }
+
+    /// Exact interpreter resume PC for an indexed access fallback.
+    #[must_use]
+    pub fn access_fallback_pc(&self, site: &AccessHandoffSite) -> usize {
+        site.pc
+    }
+
     /// Measured instruction count, frame and spill totals for this block.
     #[must_use]
     pub fn allocation_metrics(&self) -> AllocationMetrics {
@@ -1549,6 +1690,7 @@ impl CompiledScriptBlock {
             spill_reduction: spilled_registers.saturating_sub(spill_slots as usize),
             saved_gprs: self.saved_gprs.len(),
             call_live: self.analysis.call_live.len(),
+            access_live: self.analysis.access_live.len(),
             entry_moves: self.entry_moves.len(),
             blocks: self.analysis.blocks.len(),
             loops: self.analysis.loops.len(),
@@ -1646,6 +1788,7 @@ impl From<ScriptExecution> for super::super::function::NativeExecution {
                     ScriptSlowExitKind::UnsupportedTruthiness
                     | ScriptSlowExitKind::UnsupportedEquality
                     | ScriptSlowExitKind::NonNumberOperand
+                    | ScriptSlowExitKind::NonScalarConstant
                     | ScriptSlowExitKind::BudgetExceeded => {
                         SlowExitReason::NonInt32OrBooleanCondition
                     }
@@ -1724,13 +1867,17 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
     }
     candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
 
-    // Liveness-aware call preservation: values live on both sides of a call
-    // cannot stay in caller-saved home registers. Give them a callee-saved
-    // register (saved by the prologue) or a spill slot. Parameters that need
-    // this move out of their argument register at the entry edge.
+    // Liveness-aware handoff preservation: values live on both sides of a
+    // call or indexed access cannot stay in caller-saved home registers. Give
+    // them a callee-saved register (saved by the prologue) or a spill slot.
+    // Parameters that need this move out of their argument register at the
+    // entry edge.
+    let preserved = |register: i32| {
+        analysis.call_live.contains(&register) || analysis.access_live.contains(&register)
+    };
     let mut call_parameters: Vec<(i32, usize)> = (0..parameters)
         .map(|index| 6 + index as i32)
-        .filter(|register| analysis.call_live.contains(register))
+        .filter(|register| preserved(*register))
         .map(|register| (register, live_range(register)))
         .collect();
     call_parameters.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
@@ -1741,7 +1888,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
     let mut call_candidates: Vec<(i32, usize)> = candidates
         .iter()
         .copied()
-        .filter(|(register, _)| analysis.call_live.contains(register))
+        .filter(|(register, _)| preserved(*register))
         .collect();
     call_candidates.extend(call_parameters.iter().copied());
     call_candidates.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
@@ -1759,7 +1906,7 @@ fn allocate(block: BlockView<'_>, analysis: &ScriptAnalysis) -> Result<Allocatio
     }
     for (index, (register, _)) in candidates
         .iter()
-        .filter(|(register, _)| !analysis.call_live.contains(register))
+        .filter(|(register, _)| !preserved(*register))
         .enumerate()
     {
         if index < HOME_REGS.len() {
@@ -1885,6 +2032,9 @@ struct ScriptCompiler<'a> {
     typed_stack_maps: Vec<TypedStackMap>,
     entry_moves: Vec<(Gpr, Home)>,
     backedges: BTreeSet<usize>,
+    access_handoffs: Vec<AccessHandoffSite>,
+    access_stub: LabelId,
+    access_stub_offset: usize,
 }
 
 impl<'a> ScriptCompiler<'a> {
@@ -1904,6 +2054,7 @@ impl<'a> ScriptCompiler<'a> {
         let mut builder = BlockBuilder::new(frame.clone());
         let slow_label = builder.new_label().map_err(ScriptError::Block)?;
         let call_stub = builder.new_label().map_err(ScriptError::Block)?;
+        let access_stub = builder.new_label().map_err(ScriptError::Block)?;
         let next_exit_site = ops.len() as u32;
         let branch_targets = ops_branch_targets(&ops);
         // Create labels for every branch target before emission so backward
@@ -1932,6 +2083,9 @@ impl<'a> ScriptCompiler<'a> {
             typed_stack_maps: Vec::new(),
             entry_moves,
             backedges,
+            access_handoffs: Vec::new(),
+            access_stub,
+            access_stub_offset: 0,
         })
     }
 
@@ -3330,6 +3484,90 @@ impl<'a> ScriptCompiler<'a> {
                     let consumed = self.emit_mov(index, site)?;
                     index += consumed;
                 }
+                OP_GET_BY_VAL | OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => {
+                    let kind = if opcode == OP_GET_BY_VAL {
+                        AccessKind::Load
+                    } else {
+                        AccessKind::Store
+                    };
+                    let (dst, base, property, value) = if opcode == OP_GET_BY_VAL {
+                        (
+                            register(&operands, 0),
+                            register(&operands, 1),
+                            register(&operands, 2),
+                            None,
+                        )
+                    } else {
+                        (
+                            None,
+                            register(&operands, 0),
+                            register(&operands, 1),
+                            register(&operands, 2),
+                        )
+                    };
+                    let base = base.ok_or(ScriptError::UnsupportedValue {
+                        offset,
+                        reason: "indexed access base is not a virtual register",
+                    })?;
+                    let property = property.ok_or(ScriptError::UnsupportedValue {
+                        offset,
+                        reason: "indexed access key is not a virtual register",
+                    })?;
+                    let resume_pc = offset + self.ops[index].size;
+                    let dst_home = dst.and_then(|register| {
+                        self.allocation
+                            .homes
+                            .get(&register)
+                            .copied()
+                            .map(public_home)
+                    });
+                    let access_site = SiteId(self.next_exit_site);
+                    self.next_exit_site = self.next_exit_site.saturating_add(1);
+                    self.builder
+                        .begin_site(access_site)
+                        .map_err(ScriptError::Block)?;
+                    let code_offset = self.builder.len();
+                    self.builder
+                        .branch(access_site, self.access_stub)
+                        .map_err(ScriptError::Block)?;
+                    self.builder
+                        .end_site(access_site)
+                        .map_err(ScriptError::Block)?;
+                    self.builder.set_resume_offset(access_site, offset);
+                    self.builder.add_resume_edge(ResumeEdge {
+                        site: access_site,
+                        bytecode_offset: resume_pc,
+                        byte_offset: code_offset,
+                    });
+                    let mut gprs = Vec::new();
+                    let mut slots = Vec::new();
+                    for register in &self.analysis.live_in[index] {
+                        if let Some(home) = self.allocation.homes.get(register).copied() {
+                            match home {
+                                Home::ArgReg(reg) | Home::Reg(reg) => gprs.push(reg),
+                                Home::Slot(slot) => slots.push(self.slot_offset(slot)? as u32),
+                            }
+                        }
+                    }
+                    let map = StackMapEntry::new(code_offset, &gprs, &[], &slots, &self.frame)
+                        .map_err(|error| ScriptError::Block(BlockError::Metadata(error)))?;
+                    self.builder.add_stack_map(map);
+                    self.access_handoffs.push(AccessHandoffSite {
+                        pc: offset,
+                        resume_pc,
+                        instruction: index,
+                        kind,
+                        code_offset,
+                        stub_offset: 0,
+                        dst,
+                        dst_home,
+                        base,
+                        property,
+                        value,
+                    });
+                    self.resume_entries.insert(resume_pc, self.builder.len());
+                    index += 1;
+                }
                 OP_CALL | OP_CALL_IGNORE_RESULT => {
                     let (callee, argc, argv, dst) = if opcode == OP_CALL {
                         (
@@ -3643,6 +3881,13 @@ impl<'a> ScriptCompiler<'a> {
             self.builder.emit_return();
         }
 
+        // Indexed-access handoff stub.
+        self.access_stub_offset = self.builder.len();
+        self.builder
+            .bind(self.access_stub)
+            .map_err(ScriptError::Block)?;
+        self.builder.emit_return();
+
         // Call handoff stub: a dispatcher signal that leaves the frame intact so
         // the dispatcher can re-enter at the recorded resume entry.
         self.call_stub_offset = self.builder.len();
@@ -3679,6 +3924,13 @@ impl<'a> ScriptCompiler<'a> {
                 offset,
                 reason: "missing move source",
             })?;
+        if let Value::Register(register) = src
+            && let Some(constant) = constant_index(register)
+            && constant_kind(constant_value(self.block, constant)?) == ValueKind::NonNumber
+        {
+            self.emit_slow_branch(index, Condition::Al, ScriptSlowExitKind::NonScalarConstant)?;
+            return Ok(1);
+        }
 
         // Bytecode moves are sequential. Batch only a run whose destinations and
         // sources are pairwise disjoint, where scheduling order is irrelevant.
@@ -3768,6 +4020,8 @@ impl<'a> ScriptCompiler<'a> {
             call_stub_offset,
             typed_stack_maps,
             entry_moves,
+            access_handoffs,
+            access_stub_offset,
             ..
         } = self;
         let linked = builder.finish().map_err(ScriptError::Block)?;
@@ -3784,6 +4038,10 @@ impl<'a> ScriptCompiler<'a> {
             })
             .collect();
         let saved_gprs = allocation.saved_gprs.clone();
+        let mut access_handoffs = access_handoffs;
+        for site in &mut access_handoffs {
+            site.stub_offset = access_stub_offset;
+        }
         let mut osr_entries: Vec<OsrEntry> = Vec::new();
         for loop_info in &analysis.loops {
             let Some(&code_offset) = resume_entries.get(&loop_info.header_offset) else {
@@ -3831,6 +4089,8 @@ impl<'a> ScriptCompiler<'a> {
             entry_moves,
             saved_gprs,
             osr_entries,
+            access_handoffs,
+            access_stub_offset,
         })
     }
 }

@@ -4,6 +4,10 @@
 //! Tests for frontend script-block classification and analysis in
 //! `jsc_rs::baseline::aarch64::script`.
 
+use jsc_rs::baseline::aarch64::access::{
+    AccessContext, AccessDescriptor, AccessKind, AccessOutcome, DenseArrayDescriptor, DenseKind,
+    compile_plan,
+};
 use jsc_rs::baseline::aarch64::script::{
     BlockClass, ScriptError, UnsupportedEffect, ValueKind, analyze_block, classify_block,
 };
@@ -151,7 +155,7 @@ fn script_infers_scalar_kinds() {
 
 #[test]
 fn script_reports_unsupported_effects() {
-    let script = compile_source("let o = {}; o.x = 1;");
+    let script = compile_source("let o = {}; delete o.x;");
     let analysis = analyze_block(script.entry_block(), BlockClass::Entry).unwrap();
     let effects: Vec<_> = analysis.unsupported.iter().map(|op| op.effect).collect();
     assert!(effects.contains(&UnsupportedEffect::Allocation));
@@ -180,11 +184,12 @@ fn script_reports_unsupported_effects() {
     let block = compile_entry(&script).unwrap();
     assert_eq!(block.call_handoffs.len(), 1);
 
-    // Non-scalar constants are rejected rather than miscompiled.
+    // A non-scalar value reaching an arithmetic fast path is rejected rather
+    // than miscompiled; the move itself is a slow exit.
     let script = compile_source("let x = 'a'; x + 1;");
     assert!(matches!(
-        analyze_block(script.entry_block(), BlockClass::Entry),
-        Err(ScriptError::InvalidConstant { .. })
+        compile_block(script.entry_block(), BlockClass::Entry),
+        Err(ScriptError::Unsupported(_))
     ));
 }
 
@@ -225,6 +230,7 @@ struct ModelOutcome {
     slow: Option<ScriptSlowExitKind>,
     slow_branch: Option<usize>,
     call: Option<(usize, usize)>,
+    access: Option<(usize, usize)>,
     steps: usize,
     trace: Vec<usize>,
     budget_exceeded: Option<usize>,
@@ -442,6 +448,7 @@ fn run_script_block_state(
     let mut exited = false;
     let mut slow_branch: Option<usize> = None;
     let mut call_branch: Option<usize> = None;
+    let mut access_branch: Option<usize> = None;
     while pc < code_size {
         if steps >= budget {
             return ModelOutcome {
@@ -451,6 +458,7 @@ fn run_script_block_state(
                 slow: None,
                 slow_branch: None,
                 call: None,
+                access: None,
                 steps,
                 trace,
                 budget_exceeded: Some(pc),
@@ -466,6 +474,33 @@ fn run_script_block_state(
         steps += 1;
         trace.push(pc);
         assert!(steps < 4096, "model exceeded its step bound");
+        if pc == block.access_stub_offset {
+            let site = access_branch.and_then(|offset| {
+                block
+                    .access_handoffs
+                    .iter()
+                    .find(|site| site.code_offset == offset)
+            });
+            return ModelOutcome {
+                x0: x[0],
+                sp,
+                exited: false,
+                slow: None,
+                slow_branch: None,
+                call: None,
+                access: site.map(|site| (site.pc, site.resume_pc)),
+                steps,
+                trace,
+                budget_exceeded: None,
+                state: MachineState {
+                    x,
+                    fpr,
+                    memory,
+                    flags,
+                    sp,
+                },
+            };
+        }
         if pc == block.call_stub_offset {
             let site = call_branch.and_then(|offset| {
                 block
@@ -480,6 +515,7 @@ fn run_script_block_state(
                 slow: None,
                 slow_branch: None,
                 call: site.map(|site| (site.pc, site.resume_pc)),
+                access: None,
                 steps,
                 trace,
                 budget_exceeded: None,
@@ -513,6 +549,9 @@ fn run_script_block_state(
             if target == block.call_stub_offset {
                 call_branch = Some(pc);
             }
+            if target == block.access_stub_offset {
+                access_branch = Some(pc);
+            }
             pc = target;
             continue;
         }
@@ -526,6 +565,9 @@ fn run_script_block_state(
                 }
                 if target == block.call_stub_offset {
                     call_branch = Some(pc);
+                }
+                if target == block.access_stub_offset {
+                    access_branch = Some(pc);
                 }
                 pc = target;
             } else {
@@ -813,6 +855,7 @@ fn run_script_block_state(
         slow: exit,
         slow_branch,
         call: None,
+        access: None,
         steps,
         trace,
         budget_exceeded: None,
@@ -823,6 +866,175 @@ fn run_script_block_state(
             flags,
             sp,
         },
+    }
+}
+
+fn read_home(state: &MachineState, block: &CompiledScriptBlock, home: ScriptHome) -> u64 {
+    match home {
+        ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => state.x[reg.code() as usize],
+        ScriptHome::Slot(slot) => *state
+            .memory
+            .get(&(state.sp + u64::from(block.linked.frame.spill_offset) + u64::from(slot) * 8))
+            .unwrap_or(&0),
+    }
+}
+
+fn access_operand(
+    state: &MachineState,
+    block: &CompiledScriptBlock,
+    register: i32,
+    constants: &[RuntimeValue],
+) -> u64 {
+    use jsc_rs::bytecode::FIRST_CONSTANT_REGISTER;
+    if register >= FIRST_CONSTANT_REGISTER {
+        match constants[(register - FIRST_CONSTANT_REGISTER) as usize] {
+            RuntimeValue::Scalar(bits) => bits.raw(),
+            _ => 0,
+        }
+    } else {
+        read_home(state, block, block.homes[&register])
+    }
+}
+
+/// Run a real block, servicing indexed-access handoffs with a dense Int32
+/// plan and the shared interpreter fallback when the plan is stale or a guard
+/// fails. Backedge budget side exits re-enter at the loop OSR header.
+fn run_script_with_access(
+    block: &CompiledScriptBlock,
+    arguments: &[(Gpr, u64)],
+    sp: u64,
+    array: &mut [u64],
+    constants: &[RuntimeValue],
+    epoch: u64,
+    backedge_budget: u64,
+) -> (ModelOutcome, usize, usize) {
+    let spill_offset = block.linked.frame.spill_offset;
+    let mut state = initial_machine(block, arguments, sp, &[]);
+    state.x[28] = backedge_budget;
+    let mut start = 0usize;
+    let mut total_steps = 0usize;
+    let mut total_trace = Vec::new();
+    let mut fallbacks = 0usize;
+    let mut osr_resumes = 0usize;
+    loop {
+        let out = run_script_block_state(block, start, state, usize::MAX);
+        total_steps += out.steps;
+        total_trace.extend_from_slice(&out.trace);
+        if out.slow == Some(ScriptSlowExitKind::BudgetExceeded) {
+            let osr = block.osr_entries.first().expect("OSR entry");
+            state = out.state;
+            state.x[28] = backedge_budget.max(1);
+            start = osr.code_offset;
+            osr_resumes += 1;
+            continue;
+        }
+        if let Some((pc, _)) = out.call {
+            let site = block
+                .call_handoffs
+                .iter()
+                .find(|site| site.pc == pc)
+                .expect("call site");
+            let resume = block.call_resume(site).expect("call resume");
+            state = out.state;
+            apply_home(
+                &mut state.x,
+                &mut state.memory,
+                state.sp,
+                spill_offset,
+                resume.dst_home.unwrap(),
+                int(0),
+            );
+            start = resume.resume_entry;
+            continue;
+        }
+        let Some((pc, _)) = out.access else {
+            let mut final_out = out;
+            final_out.steps = total_steps;
+            final_out.trace = total_trace;
+            return (final_out, fallbacks, osr_resumes);
+        };
+        let site = block
+            .access_handoffs
+            .iter()
+            .find(|site| site.pc == pc)
+            .expect("access site");
+        let resume = block.access_resume(site).expect("access resume");
+        let key = access_operand(&out.state, block, site.property, constants);
+        let store_value = site
+            .value
+            .map(|register| access_operand(&out.state, block, register, constants))
+            .unwrap_or(0);
+        let descriptor = AccessDescriptor::Dense(
+            DenseArrayDescriptor::new(
+                0x1111,
+                0x2222,
+                array.len() as u32,
+                DenseKind::Int32,
+                false,
+                0,
+            )
+            .unwrap(),
+        );
+        let plan = compile_plan(descriptor, site.kind, site.pc, 1).unwrap();
+        let mut context = AccessContext::new(
+            0x1000,
+            array.len() as u64 * 4 + 8,
+            0x1111,
+            0x2222,
+            array.len() as u32,
+            key,
+        );
+        context.epoch = epoch;
+        context.store_value = store_value;
+        for (index, &value) in array.iter().enumerate() {
+            context
+                .memory
+                .insert(0x1000 + index as u64 * 4, value as u32 as u64);
+        }
+        let outcome = plan.execute(&context, 64);
+        state = out.state;
+        // A plan or shared interpreter may clobber every caller-saved register.
+        // Access-live values must already be in a callee-saved register or slot.
+        for register in 0..=15 {
+            state.x[register] = 0xDEAD_BEEF_0000_0000 | register as u64;
+        }
+        match outcome {
+            AccessOutcome::Loaded { value, .. } => {
+                apply_home(
+                    &mut state.x,
+                    &mut state.memory,
+                    state.sp,
+                    spill_offset,
+                    resume.dst_home.expect("load destination home"),
+                    value,
+                );
+            }
+            AccessOutcome::Stored { memory, .. } => {
+                for (index, slot) in array.iter_mut().enumerate() {
+                    let raw = *memory.get(&(0x1000 + index as u64 * 4)).unwrap_or(&0);
+                    *slot = ValueBits::from_i32(raw as u32 as i32).raw();
+                }
+            }
+            AccessOutcome::GuardFailed { .. } | AccessOutcome::Fallback { .. } => {
+                fallbacks += 1;
+                let key = key as u32 as i32;
+                if key >= 0 && (key as usize) < array.len() {
+                    match site.kind {
+                        AccessKind::Load => apply_home(
+                            &mut state.x,
+                            &mut state.memory,
+                            state.sp,
+                            spill_offset,
+                            resume.dst_home.expect("load destination home"),
+                            array[key as usize],
+                        ),
+                        AccessKind::Store => array[key as usize] = store_value,
+                    }
+                }
+            }
+            other => panic!("unexpected access outcome {other:?}"),
+        }
+        start = resume.resume_entry;
     }
 }
 
@@ -1008,7 +1220,7 @@ fn script_metadata_covers_sites_resumes_and_stack_maps() {
 
 #[test]
 fn script_unsupported_block_is_rejected() {
-    let script = compile_source("let o = {}; o.x = 1;");
+    let script = compile_source("let o = {};");
     assert!(matches!(
         compile_block(script.entry_block(), BlockClass::Entry),
         Err(ScriptError::Unsupported(_))
@@ -2056,7 +2268,16 @@ fn script_guarded_arithmetic_side_exit_state_is_precise() {
 /// Small reference interpreter for the bytecode subset used by the model
 /// comparison. It reads actual decoded bytecode, not the emitted words, and
 /// treats a call as returning `call_value`.
-fn reference_execute(block: &BlockView<'_>, arguments: &[u64], call_value: u64) -> u64 {
+fn reference_execute_plain(block: &BlockView<'_>, arguments: &[u64], call_value: u64) -> u64 {
+    reference_execute(block, arguments, call_value, &mut [])
+}
+
+fn reference_execute(
+    block: &BlockView<'_>,
+    arguments: &[u64],
+    call_value: u64,
+    array: &mut [u64],
+) -> u64 {
     use jsc_rs::bytecode::Value;
 
     const OP_ENTER: u8 = 135;
@@ -2083,6 +2304,9 @@ fn reference_execute(block: &BlockView<'_>, arguments: &[u64], call_value: u64) 
     const OP_JNSTRICTEQ: u8 = 83;
     const OP_RET: u8 = 107;
     const OP_LOOP_HINT: u8 = 94;
+    const OP_GET_BY_VAL: u8 = 39;
+    const OP_PUT_BY_VAL: u8 = 40;
+    const OP_PUT_BY_VAL_DIRECT: u8 = 41;
     const OP_CALL: u8 = 27;
     const OP_CALL_IGNORE_RESULT: u8 = 28;
     const FIRST_CONSTANT: i32 = 0x4000_0000;
@@ -2242,13 +2466,19 @@ fn reference_execute(block: &BlockView<'_>, arguments: &[u64], call_value: u64) 
                 pc += 1;
             }
             OP_JMP => {
-                let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                let target = instruction
+                    .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+                    .unwrap()
+                    .unwrap();
                 pc = index_of[&target];
             }
             OP_JTRUE | OP_JFALSE => {
                 let take = truthy(raw(operands[0], &registers)) == (opcode == OP_JTRUE);
                 if take {
-                    let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                    let target = instruction
+                        .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+                        .unwrap()
+                        .unwrap();
                     pc = index_of[&target];
                 } else {
                     pc += 1;
@@ -2262,11 +2492,34 @@ fn reference_execute(block: &BlockView<'_>, arguments: &[u64], call_value: u64) 
                 );
                 let take = equal == (opcode == OP_JEQ || opcode == OP_JSTRICTEQ);
                 if take {
-                    let target = instruction.branch_target(|_| None).unwrap().unwrap();
+                    let target = instruction
+                        .branch_target(|offset| block.bytecode().out_of_line.get(&offset).copied())
+                        .unwrap()
+                        .unwrap();
                     pc = index_of[&target];
                 } else {
                     pc += 1;
                 }
+            }
+            OP_GET_BY_VAL => {
+                let property = raw(operands[2], &registers);
+                let value = match int(property) {
+                    Some(key) if key >= 0 && (key as usize) < array.len() => array[key as usize],
+                    _ => ValueBits::UNDEFINED.raw(),
+                };
+                registers.insert(register(0), value);
+                pc += 1;
+            }
+            OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => {
+                let property = raw(operands[1], &registers);
+                let value = raw(operands[2], &registers);
+                if let Some(key) = int(property)
+                    && key >= 0
+                    && (key as usize) < array.len()
+                {
+                    array[key as usize] = value;
+                }
+                pc += 1;
             }
             OP_CALL => {
                 registers.insert(register(0), call_value);
@@ -2292,13 +2545,13 @@ fn script_model_matches_reference_interpreter_on_real_bytecode() {
     let args = [(Gpr::X0, int(2)), (Gpr::X1, int(4))];
 
     let (model, calls) = run_script_with_calls(&block, &args, 0x1000, |_site| int(3));
-    let reference = reference_execute(&reference_block, &[int(2), int(4)], int(3));
+    let reference = reference_execute_plain(&reference_block, &[int(2), int(4)], int(3));
     assert_eq!(calls, 4);
     assert!(!model.exited);
     assert_eq!(model.x0, reference);
 
     let (model, calls) = run_script_with_calls(&block, &args, 0x1000, |_site| double(1.5));
-    let reference = reference_execute(&reference_block, &[int(2), int(4)], double(1.5));
+    let reference = reference_execute_plain(&reference_block, &[int(2), int(4)], double(1.5));
     assert_eq!(calls, 4);
     assert!(!model.exited);
     assert_eq!(model.x0, reference);
@@ -2311,7 +2564,7 @@ fn script_model_matches_reference_interpreter_on_real_bytecode() {
     let block = compile_function(&script, 0).unwrap();
     let reference_block = script.function_block(0).unwrap();
     let model = run_script_block(&block, &[(Gpr::X0, int(1))], 0x1000);
-    let reference = reference_execute(&reference_block, &[int(1)], int(0));
+    let reference = reference_execute_plain(&reference_block, &[int(1)], int(0));
     assert!(!model.exited);
     assert_eq!(model.x0, reference);
 }
@@ -2389,8 +2642,149 @@ fn script_loop_edge_moves_match_reference() {
     assert!(block.analysis.blocks.len() >= 3);
     assert!(block.slot_reuse_is_sound());
     let model = run_script_block(&block, &[(Gpr::X0, int(3))], 0x1000);
-    let reference = reference_execute(&reference_block, &[int(3)], int(0));
+    let reference = reference_execute_plain(&reference_block, &[int(3)], int(0));
     assert!(!model.exited);
     assert_eq!(model.x0, reference);
     assert_eq!(model.x0, int(1));
+}
+
+#[test]
+fn script_array_loop_matches_reference_and_osr() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[1]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    assert!(!block.access_handoffs.is_empty());
+    assert!(!block.osr_entries.is_empty());
+    assert!(!block.analysis.access_live.is_empty());
+    assert_eq!(
+        block.allocation_metrics().access_live,
+        block.analysis.access_live.len()
+    );
+    for register in &block.analysis.access_live {
+        let Some(home) = block.homes.get(register).copied() else {
+            continue;
+        };
+        match home {
+            ScriptHome::Reg(reg) => assert!((19..=28).contains(&reg.code())),
+            ScriptHome::Slot(_) => {}
+            ScriptHome::ArgReg(_) => panic!("access-live value left in an argument register"),
+        }
+    }
+    for site in &block.access_handoffs {
+        assert_eq!(block.access_fallback_pc(site), site.pc);
+        assert_eq!(site.stub_offset, block.access_stub_offset);
+        assert_eq!(
+            block.access_resume(site).unwrap().resume_entry,
+            site.code_offset + 4
+        );
+    }
+
+    let mut array = vec![int(1), int(2), int(3)];
+    let (model, fallbacks, osr_resumes) = run_script_with_access(
+        &block,
+        &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+        0x1000,
+        &mut array,
+        script.function_block(0).unwrap().constants(),
+        1,
+        1 << 40,
+    );
+    assert_eq!(fallbacks, 0);
+    assert_eq!(osr_resumes, 0);
+    assert!(!model.exited);
+    assert_eq!(model.x0, int(6));
+
+    let mut reference_array = vec![int(1), int(2), int(3)];
+    let reference = reference_execute(
+        &script.function_block(0).unwrap(),
+        &[int(0), int(3)],
+        int(0),
+        &mut reference_array,
+    );
+    assert_eq!(model.x0, reference);
+}
+
+#[test]
+fn script_array_invalidation_uses_exact_pc_fallback() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[1]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    let mut array = vec![int(4), int(5), int(6)];
+    let (model, fallbacks, _) = run_script_with_access(
+        &block,
+        &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+        0x1000,
+        &mut array,
+        script.function_block(0).unwrap().constants(),
+        2,
+        1 << 40,
+    );
+    assert_eq!(fallbacks, 3);
+    assert!(!model.exited);
+    assert_eq!(model.x0, int(15));
+    for site in &block.access_handoffs {
+        assert_eq!(block.access_fallback_pc(site), site.pc);
+    }
+}
+
+#[test]
+fn script_array_loop_osr_budget_is_exact() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[1]; i=i+1; } return s; } f(0,3);",
+    );
+    let block = compile_function(&script, 0).unwrap();
+    for (budget, expected_resumes) in [(1u64, 3usize), (2, 1), (4, 0)] {
+        let mut array = vec![int(7), int(8), int(9)];
+        let (model, fallbacks, osr_resumes) = run_script_with_access(
+            &block,
+            &[(Gpr::X0, int(0)), (Gpr::X1, int(3))],
+            0x1000,
+            &mut array,
+            script.function_block(0).unwrap().constants(),
+            1,
+            budget,
+        );
+        assert_eq!(fallbacks, 0);
+        assert_eq!(osr_resumes, expected_resumes, "budget {budget}");
+        assert!(!model.exited);
+        assert_eq!(model.x0, int(24));
+    }
+}
+
+#[test]
+fn script_array_store_round_trip_matches_reference() {
+    let script = compile_source("function f(a){ a[1]=7; return a[1]; } f(0);");
+    let block = compile_function(&script, 0).unwrap();
+    assert!(
+        block
+            .access_handoffs
+            .iter()
+            .any(|site| site.kind == AccessKind::Store)
+    );
+    let mut array = vec![int(1), int(2), int(3)];
+    let (model, fallbacks, _) = run_script_with_access(
+        &block,
+        &[(Gpr::X0, int(0))],
+        0x1000,
+        &mut array,
+        script.function_block(0).unwrap().constants(),
+        1,
+        1 << 40,
+    );
+    assert_eq!(fallbacks, 0);
+    assert!(!model.exited);
+    assert_eq!(model.x0, int(7));
+    assert_eq!(array[1], int(7));
+
+    let mut reference_array = vec![int(1), int(2), int(3)];
+    let reference = reference_execute(
+        &script.function_block(0).unwrap(),
+        &[int(0)],
+        int(0),
+        &mut reference_array,
+    );
+    assert_eq!(model.x0, reference);
+    assert_eq!(array, reference_array);
 }
