@@ -121,7 +121,21 @@ pub(super) fn continues_string(token: &Token) -> bool {
 impl Parser<'_> {
     fn add_expr(&mut self, start: Position, kind: ExprKind) -> ExprId {
         let id = ExprId(self.program.expressions.len());
+        let divot = match &kind {
+            ExprKind::Identifier(_) => self.end.offset,
+            ExprKind::Binary {
+                op: BinaryOp::In | BinaryOp::Instanceof,
+                right,
+                ..
+            } => self.program.expr(*right).span.start.offset,
+            ExprKind::Assignment { target, .. }
+            | ExprKind::Update {
+                argument: target, ..
+            } => self.program.expr(*target).divot,
+            _ => start.offset,
+        };
         self.program.expressions.push(Expr {
+            divot,
             kind,
             span: self.span_since(start),
         });
@@ -442,7 +456,11 @@ impl Parser<'_> {
         };
         let mut chain = false;
         loop {
+            // Property operations point at the accessor token. Calls point
+            // just past the callee, before whitespace and arguments.
+            let accessor = self.token.span.start.offset;
             let optional = self.eat("?.");
+            let call_site = self.end.offset;
             if optional {
                 if !constructors.is_empty() {
                     return Err(self.error("cannot construct an optional chain"));
@@ -515,7 +533,13 @@ impl Parser<'_> {
             } else {
                 break;
             };
+            let divot = if matches!(kind, ExprKind::Call { .. } | ExprKind::Construct { .. }) {
+                call_site
+            } else {
+                accessor
+            };
             base = self.add_expr(base_start, kind);
+            self.program.expressions[base.0].divot = divot;
         }
         if chain {
             return Ok(self.add_expr(base_start, ExprKind::OptionalChain(base)));

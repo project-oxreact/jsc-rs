@@ -57,6 +57,8 @@ pub struct Function {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
+    /// UTF-16 position reported when evaluation of this operation throws.
+    pub divot: usize,
     pub kind: ExprKind,
     pub span: Span,
 }

@@ -172,6 +172,8 @@ pub(crate) struct Block<B> {
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,
+    /// Changes of UTF-16 source position in bytecode order.
+    pub locations: Vec<(usize, usize)>,
     pub native_frames: Vec<(std::ops::Range<usize>, &'static str)>,
     /// Iterator opens using spread diagnostics, in bytecode order.
     pub spread_sites: Vec<usize>,

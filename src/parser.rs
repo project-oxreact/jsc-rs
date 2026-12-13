@@ -150,6 +150,7 @@ pub(crate) fn parse_dynamic_function(
     }
     parser.cover.finish()?;
     parser.program.expressions.push(Expr {
+        divot: start.offset,
         kind: ExprKind::Function(id),
         span: parser.span_since(start),
     });

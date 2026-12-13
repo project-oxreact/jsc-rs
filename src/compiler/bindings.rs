@@ -636,7 +636,7 @@ impl Compiler<'_> {
 enum Target<'a> {
     Name(&'a str, usize),
     Dynamic(&'a str, usize, i32),
-    Member((i32, i32)),
+    Member((i32, i32), (usize, usize)),
     Private(&'a str, (i32, i32), (usize, usize)),
     Super(classes::SuperReference),
 }
@@ -663,7 +663,10 @@ impl Compiler<'_> {
                 self.member(p, id, depth)?,
                 (offset, e.span.end.offset),
             )),
-            ExprKind::Member { .. } => Ok(Target::Member(self.member(p, id, depth)?)),
+            ExprKind::Member { .. } => Ok(Target::Member(
+                self.member(p, id, depth)?,
+                (offset, e.span.end.offset),
+            )),
             _ => Err(Error::Unsupported {
                 offset,
                 feature: "assignment target",
@@ -728,7 +731,10 @@ impl Compiler<'_> {
                 self.read_object_name(name, offset, object, false)
             }
             Target::Name(name, offset) => self.identifier(name, offset),
-            Target::Member(pair) => self.get_member(pair),
+            Target::Member(pair, span) => {
+                self.expression_spans.insert(self.out.position(), span);
+                self.get_member(pair)
+            }
             Target::Private(name, pair, span) => self.get_private(name, pair, span),
             Target::Super(reference) => self.read_super(reference),
         }
@@ -752,7 +758,7 @@ impl Compiler<'_> {
 
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
-            Target::Member((base, key)) => {
+            Target::Member((base, key), span) => {
                 let key = self.assignment_key(base, key)?;
                 // A typed element converts an object value through ToNumber or
                 // ToBigInt before the store. Named typed properties and every
@@ -774,6 +780,7 @@ impl Compiler<'_> {
                 self.out.bind(store)?;
                 self.mov(converted, value)?;
                 self.out.bind(done)?;
+                self.expression_spans.insert(self.out.position(), span);
                 self.set_member((base, key), converted, false)
             }
             Target::Private(name, pair, span) => self.set_private(name, pair, span, value),
@@ -890,6 +897,9 @@ impl Compiler<'_> {
         if op == AssignOp::Assign {
             let rhs = self.assignment_rhs(p, target, Self::assignment_name(p, id), value, depth)?;
             let target = match target {
+                Target::Member(pair, (start, _)) => {
+                    Target::Member(pair, (start, p.expr(value).span.end.offset))
+                }
                 Target::Private(name, pair, (start, _)) => {
                     Target::Private(name, pair, (start, p.expr(value).span.end.offset))
                 }

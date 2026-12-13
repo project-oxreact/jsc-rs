@@ -35,6 +35,14 @@ const CASES: &[(&str, &str)] = &[
         "function bad(){let x=0;x()}for(let limit of [0,1,2]){Error.stackTraceLimit=limit;try{bad()}catch(e){print(typeof e.stack,e.stack&&e.stack.split('@').length,Object.hasOwn(e,'line'))}}let g=createGlobalObject();g.Error.stackTraceLimit=0;try{g.Object.keys(null)}catch(e){print(e instanceof g.TypeError,typeof e.stack)}",
         "undefined undefined false\nstring 2 true\nstring 3 true\ntrue undefined",
     ),
+    (
+        "function p(f){try{f()}catch(e){print(e.name,e.line,e.column)}}\np(()=>{let v=0;v  ()})\np(()=>{let z=null;z  .foo})\np(()=>{let z=null;z.a=3})\np(()=>{let z=Symbol();z   + 2})\np(()=>{throw new Error})\np(()=>{throw Error('a')})\np(()=>{let x=()=>null;x()()})\np(()=>{missingVariable})\np(()=>{let z;new z ()})\np(()=>{let z=0;1 instanceof z})\np(()=>{let z=0;'a' in z})\np(()=>{let z=0;1n/0n})\np(()=>{let z=0;+Symbol()})\np(()=>{let z=0;const c=1;c=2})\neval('')",
+        "TypeError 2 17\nTypeError 3 22\nTypeError 4 20\nTypeError 5 23\nError 6 14\nError 7 19\nTypeError 8 26\nReferenceError 9 23\nTypeError 10 19\nTypeError 11 29\nTypeError 12 23\nRangeError 13 16\nTypeError 14 16\nTypeError 15 27",
+    ),
+    (
+        "function deep(){let x=null;\r\n'🙃';x.y}\u{2028}function outer(){try{deep()}catch(e){throw e}}\ntry{outer()}catch(e){print(e.stack)}",
+        "deep@[Command Line]:2:7\nouter@[Command Line]:3:26\nglobal code@[Command Line]:4:10",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {

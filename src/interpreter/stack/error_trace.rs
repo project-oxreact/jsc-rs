@@ -76,15 +76,15 @@ impl<'a> Sources<'a> {
         budget: &mut usize,
         offset: usize,
     ) -> Result<Option<(&'static str, usize, usize)>, Error> {
-        let Some(&(start, end)) = frame.block.expression_spans.get(&frame.call_site) else {
+        let locations = &frame.block.locations;
+        let index = locations.partition_point(|&(pc, _)| pc <= frame.call_site);
+        let Some(&(_, pos)) = locations[..index].last() else {
             return Ok(None);
         };
         let source = frame.block.source(self.script);
-        let Some(call) = source.get(start..end).filter(|s| !s.is_empty()) else {
+        if pos > source.len() {
             return Ok(None);
-        };
-        // JSC points at the call parenthesis, or the start of a bare new.
-        let pos = start + call.iter().take(256).position(|&c| c == 40).unwrap_or(0);
+        }
         let local;
         let (label, lines) = match frame.block {
             Code::Script(_) => (

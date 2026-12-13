@@ -532,6 +532,7 @@ struct Compiler<'a> {
     async_generator: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
+    locations: Vec<(usize, usize)>,
     // Non-overlapping bytecode regions implementing native calls inline.
     native_frames: Vec<(std::ops::Range<usize>, &'static str)>,
     spread_sites: Vec<usize>,
@@ -676,6 +677,7 @@ impl<'a> Compiler<'a> {
             in_static_block: false,
             async_generator: false,
             expression_spans: HashMap::new(),
+            locations: Vec::new(),
             native_frames: Vec::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),
@@ -703,6 +705,7 @@ impl<'a> Compiler<'a> {
             shell_eval: (self.shell && self.base == 0).then(eval::shell_compiler),
             handlers: self.handlers,
             expression_spans: self.expression_spans,
+            locations: self.locations,
             native_frames: self.native_frames,
             spread_sites: self.spread_sites,
             arithmetic_profiles: self.arithmetic_profiles,
@@ -1143,6 +1146,24 @@ impl<'a> Compiler<'a> {
         self.constant(Word::from_number_purified(value)).map(Some)
     }
 
+    // Each instruction inherits the innermost operation being compiled.
+    // Coalesce empty ranges (e.g. constants) and adjacent equal locations.
+    fn mark_location(&mut self, position: usize) -> usize {
+        let pc = self.out.position();
+        let previous = self.locations.last().map_or(0, |&(_, pos)| pos);
+        if self.locations.last().is_some_and(|&(start, _)| start == pc) {
+            self.locations.pop();
+        }
+        if self
+            .locations
+            .last()
+            .is_none_or(|&(_, pos)| pos != position)
+        {
+            self.locations.push((pc, position));
+        }
+        previous
+    }
+
     fn expr(&mut self, p: &Program, id: ExprId, depth: u16) -> Result<i32> {
         self.expr_with_name(p, id, depth, InferredName::None)
     }
@@ -1150,6 +1171,19 @@ impl<'a> Compiler<'a> {
     // Named evaluation applies to the initializer itself, never to a
     // class nested inside a conditional, comma expression or call.
     fn expr_with_name(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        depth: u16,
+        inferred_name: InferredName<'_>,
+    ) -> Result<i32> {
+        let previous = self.mark_location(p.expr(id).divot);
+        let result = self.expression_body(p, id, depth, inferred_name);
+        self.mark_location(previous);
+        result
+    }
+
+    fn expression_body(
         &mut self,
         p: &Program,
         id: ExprId,
@@ -1654,6 +1688,7 @@ impl<'a> Compiler<'a> {
         let next = depth + 1;
         let stmt = p.stmt(id);
         let offset = stmt.span.start.offset;
+        self.mark_location(offset);
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}

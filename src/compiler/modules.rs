@@ -458,6 +458,9 @@ impl Compiler<'_> {
 // The script owns one diagnostic source buffer. AST offsets stay local to
 // each module until emission is complete, including nested function bodies.
 fn relocate(block: &mut Block<Builtin>, base: impl Fn(usize) -> usize) {
+    for (pc, pos) in &mut block.locations {
+        *pos += base(*pc);
+    }
     for (&pc, span) in &mut block.expression_spans {
         let start = base(pc);
         span.0 += start;

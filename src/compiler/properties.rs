@@ -93,7 +93,10 @@ impl Compiler<'_> {
             self.out.position(),
             (expr.span.start.offset, expr.span.end.offset),
         );
-        self.get_member(pair)
+        let previous = self.mark_location(expr.divot);
+        let value = self.get_member(pair);
+        self.mark_location(previous);
+        value
     }
 
     pub(super) fn put_private(&mut self, base: i32, key: i32, value: i32, kind: u32) -> Result<()> {
