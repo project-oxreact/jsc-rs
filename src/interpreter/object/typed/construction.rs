@@ -7,6 +7,7 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TypedOp {
     CheckLength,
+    ElementDefault,
     CheckStatic,
     Length { validate: bool },
     DefaultConstructor,
@@ -68,6 +69,9 @@ impl Runtime<'_> {
                         .constructors[element as usize]
                 {
                     return Ok(UNDEFINED);
+                }
+                if view.is_detached() {
+                    return Err(self.buffer_error(buffers::TypeError::Detached.into(), site));
                 }
                 let offset = args[3].try_to_number()? as usize;
                 let count = if args[5].as_scalar() == Some(Word::TRUE) {
@@ -138,6 +142,18 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error("Typed array length is too small", site));
                 }
                 Ok(args[0].clone())
+            }
+            TypedOp::ElementDefault => {
+                // A view's virtual toString joins its elements and validates
+                // the backing buffer before either numeric conversion.
+                if let R::Object(o) = &args[0]
+                    && o.is_typed()
+                    && !o.defines_method("toString")?
+                    && let Some(text) = o.typed_text()?
+                {
+                    return Ok(R::text(&text));
+                }
+                self.symbol_for_default(&args[0], site)
             }
             TypedOp::CheckLength => {
                 if !matches!(args[0], R::Object(_)) {

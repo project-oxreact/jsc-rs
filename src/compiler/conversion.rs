@@ -299,8 +299,7 @@ impl Compiler<'_> {
         self.out.bind(defaults)?;
         match hint {
             Hint::Element => {
-                let value =
-                    self.emit_call(Callee::Host(Host::SymbolForDefault), &[input], call, false)?;
+                let value = self.typed_step(interpreter::TypedOp::ElementDefault, &[input])?;
                 self.mov(result, value)?;
             }
             Hint::Number => {

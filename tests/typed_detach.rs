@@ -15,8 +15,7 @@
 //! ```
 //!
 //! Not covered: a buffer of `WebAssembly.Memory`, which cannot be detached and is refused with
-//! its own message but needs a module to make; a detached view as the left side of `in` or as
-//! an element of a typed array being built, which this engine refuses.
+//! its own message but needs a module to make.
 
 use jsc_rs::compiler::{Error as CompileError, Script, compile};
 use jsc_rs::interpreter::Error;
@@ -302,10 +301,28 @@ fn detached_key() {
     assert_eq!(lines(DETACHED_KEY), ["TypeError"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 3] = [
-    "var b = new ArrayBuffer(8); var a = new Uint8Array(b); b.transfer(); try { print(new BigInt64Array([a])) } catch (e) { print(e.name) }",
+const DETACHED_ELEMENT: &str = r"
+let view = new Uint8Array([5]);
+print(new BigInt64Array([view])[0]);
+view.buffer.transfer();
+for (let C of [Uint8Array, BigInt64Array]) {
+    try { new C([view]) } catch (e) { print(e.name + ': ' + e.message) }
+}
+view.valueOf = () => 7n;
+print(new BigInt64Array([view])[0]);";
+const DETACHED_ELEMENT_OUT: [&str; 4] = [
+    "5",
+    "TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "7",
+];
+
+#[test]
+fn detached_element_validates_during_conversion() {
+    assert_eq!(lines(DETACHED_ELEMENT), DETACHED_ELEMENT_OUT);
+}
+
+const REFUSED: [&str; 2] = [
     // The methods are no values, so they cannot be read or applied to another receiver.
     "var f = new ArrayBuffer(8).transfer; print(typeof f)",
     "print(ArrayBuffer.prototype.transfer.call(new ArrayBuffer(8)).byteLength)",
@@ -400,6 +417,7 @@ fn native_corpus() {
 fn native_programs() {
     assert_eq!(compare_with_native(DETACHED_KEY), "TypeError\n");
     for (program, expected) in [
+        (DETACHED_ELEMENT, &DETACHED_ELEMENT_OUT[..]),
         (TRANSFER, &TRANSFER_OUT[..]),
         (VIEWS, &VIEWS_OUT[..]),
         (GROW, &GROW_OUT[..]),
