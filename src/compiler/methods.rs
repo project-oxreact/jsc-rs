@@ -2176,6 +2176,7 @@ impl Compiler<'_> {
                     | "Array"
                     | "Promise"
                     | "Proxy"
+                    | "JSON"
                     | "Number"
                     | "Boolean"
                     | "String"

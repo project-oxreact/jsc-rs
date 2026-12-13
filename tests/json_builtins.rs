@@ -370,11 +370,18 @@ fn json_methods_are_available_through_the_global_object_value() {
 }
 
 #[test]
-fn unsupported_forms_are_rejected_not_faked() {
+fn revivers_are_callable_values() {
     for source in [
-        // The JSON builtins cannot yet invoke script functions.
         "function r(k, v) { return v } JSON.parse('1', r)",
         "JSON.parse('1', function (k, v) { return v })",
+    ] {
+        assert_eq!(eval(source).unwrap().to_string(), "1");
+    }
+}
+
+#[test]
+fn unsupported_forms_are_rejected_not_faked() {
+    for source in [
         "JSON.stringify({toJSON(){return 1}})",
         "JSON.stringify([{__proto__:{toJSON(){return 1}}}])",
         "JSON.stringify({}, function (k, v) { return v })",

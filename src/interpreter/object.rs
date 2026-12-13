@@ -216,6 +216,9 @@ struct Root {
     realm: Rc<Realm>,
     id: Value,
     snapshot: Option<Box<iteration::Snapshot>>,
+    // Only private registers of JSON frames carry a traversal. Dropping the
+    // frame releases its roots on both normal and exceptional exits.
+    json: Option<Box<RefCell<json::Walk>>>,
 }
 
 impl Drop for Root {
@@ -358,6 +361,7 @@ impl Realm {
             realm: self.clone(),
             id,
             snapshot,
+            json: None,
         })))
     }
 

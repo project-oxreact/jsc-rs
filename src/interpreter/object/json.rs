@@ -11,7 +11,7 @@
 //!
 //! # Gaps
 //!
-//! Script revivers and replacers are unsupported. A reviver or replacer
+//! Script replacers are unsupported. A reviver or replacer
 //! that is not a function or a property list is ignored, as
 //! it is natively, and an array `replacer` selects the property names of
 //! objects. Serialization supports the intrinsic Date `toJSON` but cannot
@@ -56,20 +56,22 @@ pub(crate) const MAX_STEPS: usize = 1 << 27;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonMethod {
     Parse,
+    Revive,
+    Next,
+    Holder,
+    Key,
+    Enter,
+    Leave,
+    Context,
+    AtRoot,
     Stringify,
     GapType,
     PropertyList,
 }
 
-impl JsonMethod {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "parse" => Some(Self::Parse),
-            "stringify" => Some(Self::Stringify),
-            _ => None,
-        }
-    }
-}
+mod walk;
+use walk::Sources;
+pub(super) use walk::Walk;
 
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 
@@ -86,7 +88,9 @@ impl super::Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
-        if matches!(arg(1), R::Object(object) if object.is_callback()) {
+        if method == JsonMethod::Stringify
+            && matches!(arg(1), R::Object(object) if object.is_callback())
+        {
             return Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "op_call",
@@ -121,7 +125,15 @@ impl super::Runtime<'_> {
                     ),
                 }
             }
-            JsonMethod::Parse => self.json_parse(arg(0), site),
+            JsonMethod::Parse => self.json_parse(arg(0), false, site),
+            JsonMethod::Revive => self.json_parse(arg(0), true, site),
+            JsonMethod::Next
+            | JsonMethod::Holder
+            | JsonMethod::Key
+            | JsonMethod::Enter
+            | JsonMethod::Leave
+            | JsonMethod::Context
+            | JsonMethod::AtRoot => self.json_walk(method, args, site),
             JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), arg(2), site),
         }
     }
@@ -144,15 +156,23 @@ impl super::Runtime<'_> {
         }
     }
 
-    fn json_parse(&self, text: &R, site: Site<'_>) -> Result<R, Error> {
+    fn json_parse(&self, text: &R, revive: bool, site: Site<'_>) -> Result<R, Error> {
         let text = self.json_text(text)?;
         let mut builder = Builder {
             realm: self.realm,
             open: Vec::new(),
             result: None,
+            sources: revive.then(|| Sources::new(text.clone())),
+            range: None,
         };
         match parse_with(&text, &mut builder) {
-            Ok(()) => Ok(builder.result.take().unwrap_or(UNDEFINED)),
+            Ok(()) => {
+                let result = builder.result.ok_or(Error::Heap)?;
+                match builder.sources {
+                    Some(sources) => self.start_reviver(result, sources),
+                    None => Ok(result),
+                }
+            }
             Err(Failure::Syntax(message)) => Err(self.throw("SyntaxError", &message, site)),
             Err(Failure::Sink(error)) => Err(error),
         }
@@ -166,6 +186,8 @@ struct Builder<'a> {
     realm: &'a Rc<Realm>,
     open: Vec<Open>,
     result: Option<R>,
+    sources: Option<Sources>,
+    range: Option<std::ops::Range<usize>>,
 }
 
 /// A container being built: the next index of an array, or the name of the
@@ -179,6 +201,9 @@ struct Open {
 impl Builder<'_> {
     fn put(&mut self, value: R) -> Result<(), Error> {
         let Some(parent) = self.open.last_mut() else {
+            if let Some(sources) = &mut self.sources {
+                sources.root = self.range.take();
+            }
             self.result = Some(value);
             return Ok(());
         };
@@ -191,6 +216,9 @@ impl Builder<'_> {
             }
         };
         let id = parent.object.0.id;
+        if let Some(sources) = &mut self.sources {
+            sources.record(id, key.clone(), value.clone(), self.range.take())?;
+        }
         let cell = self.realm.store(value)?;
         // CreateDataProperty: an own data property, replacing a duplicate key
         // in place and never running a setter.
@@ -222,6 +250,12 @@ impl Builder<'_> {
 
 impl Sink for Builder<'_> {
     type Error = Error;
+
+    fn source_range(&mut self, range: std::ops::Range<usize>) {
+        if self.sources.is_some() {
+            self.range = Some(range);
+        }
+    }
 
     fn leaf(&mut self, leaf: Leaf<'_>) -> Result<(), Error> {
         let value = match leaf {

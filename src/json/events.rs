@@ -69,6 +69,7 @@ pub(crate) enum Leaf<'a> {
 pub(crate) trait Sink {
     type Error;
 
+    fn source_range(&mut self, _range: std::ops::Range<usize>) {}
     fn leaf(&mut self, leaf: Leaf<'_>) -> Result<(), Self::Error>;
     fn begin_array(&mut self) -> Result<(), Self::Error>;
     fn end_array(&mut self) -> Result<(), Self::Error>;
@@ -125,6 +126,7 @@ enum Token {
 struct Lexer<'a> {
     input: &'a [u16],
     position: usize,
+    start: usize,
     /// The decoded text of the latest [`Token::String`].
     string: Vec<u16>,
 }
@@ -146,6 +148,7 @@ impl<'a> Lexer<'a> {
         {
             self.position += 1;
         }
+        self.start = self.position;
         let Some(&unit) = input.get(self.position) else {
             return Token::End;
         };
@@ -344,11 +347,20 @@ pub(crate) fn parse_with<S: Sink>(input: &[u16], sink: &mut S) -> Result<(), Fai
     let mut lexer = Lexer {
         input,
         position: 0,
+        start: 0,
         string: Vec::new(),
     };
     let mut token = lexer.next();
     let mut stack: Vec<Container> = Vec::new();
     loop {
+        // Only values have source ranges. Property names and surrounding
+        // whitespace never belong to the token passed to a reviver.
+        if matches!(
+            token,
+            Token::String | Token::Number(_) | Token::True | Token::False | Token::Null
+        ) {
+            sink.source_range(lexer.start..lexer.position);
+        }
         // `token` starts a value.
         let mut completed = true;
         match token {

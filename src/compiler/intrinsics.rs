@@ -946,10 +946,7 @@ impl Compiler<'_> {
                 self.prepare_json_gap(&mut inputs, call)?;
                 (Host::Json(interpreter::JsonMethod::Stringify), inputs)
             }
-            Json(false) => (
-                Host::Json(interpreter::JsonMethod::Parse),
-                vec![first, first + 1],
-            ),
+            Json(false) => return Ok((self.json_parse_frame(first)?, 2)),
             Global("noInline" | "neverInlineFunction" | "noDFG" | "noFTL") => {
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }
