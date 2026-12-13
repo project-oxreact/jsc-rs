@@ -301,9 +301,7 @@ fn the_borrowed_calls_consume_the_instruction_budget() {
         "var f = Array.prototype.fill; f.call(new Proxy({ length: 4294967295 }, {}), 0)",
         "var o = Object.create(Array.prototype); o.length = 100000000; o.copyWithin(1, 0)",
     ] {
-        // Reach the loop and exhaust its budget before a sparse fill spends
-        // minutes inserting properties. The host-limit probes below stay independent.
-        let result = outcome(body, 20_000);
+        let result = outcome(body, 2_000_000);
         assert!(
             matches!(result, Err(Error::BudgetExceeded(_))),
             "{body}: {result:?}"

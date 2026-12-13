@@ -157,6 +157,9 @@ struct Node {
     token: LayoutToken,
     prototype: Option<PrototypeId>,
     entries: Vec<Entry>,
+    // Transition chains stay short. Dictionary shapes can grow without bound,
+    // so use an index for lookup while retaining insertion order in entries.
+    positions: HashMap<PropertyKey, usize>,
     deleted_offsets: Vec<PropertyOffset>,
     dictionary: DictionaryKind,
 }
@@ -212,6 +215,7 @@ impl ShapeGraph {
             token,
             prototype,
             entries: Vec::new(),
+            positions: HashMap::new(),
             deleted_offsets: Vec::new(),
             dictionary: DictionaryKind::None,
         });
@@ -229,10 +233,8 @@ impl ShapeGraph {
         key: &PropertyKey,
     ) -> Option<(PropertyOffset, Attributes)> {
         let node = self.nodes.get(shape.0 as usize)?;
-        node.entries
-            .iter()
-            .find(|entry| entry.key == *key)
-            .map(|entry| (entry.offset, entry.attributes))
+        let entry = &node.entries[node.find(key)?];
+        Some((entry.offset, entry.attributes))
     }
 
     pub fn keys(&self, shape: ShapeId) -> impl Iterator<Item = &PropertyKey> {
@@ -317,7 +319,7 @@ impl ShapeGraph {
         attributes: Attributes,
     ) -> Result<Transition, ShapeError> {
         let node = self.node(shape)?;
-        if find(&node.entries, &key).is_some() {
+        if node.find(&key).is_some() {
             return Err(ShapeError::DuplicateProperty);
         }
         let dictionary = node.dictionary;
@@ -359,7 +361,7 @@ impl ShapeGraph {
     ) -> Result<Transition, ShapeError> {
         let (dictionary, index, offset, current) = {
             let node = self.node(shape)?;
-            let index = find(&node.entries, key).ok_or(ShapeError::MissingProperty)?;
+            let index = node.find(key).ok_or(ShapeError::MissingProperty)?;
             (
                 node.dictionary,
                 index,
@@ -386,8 +388,10 @@ impl ShapeGraph {
             } else {
                 self.become_dictionary(shape, DictionaryKind::Uncacheable)?
             };
-            let index =
-                find(&self.node(target)?.entries, key).ok_or(ShapeError::MissingProperty)?;
+            let index = self
+                .node(target)?
+                .find(key)
+                .ok_or(ShapeError::MissingProperty)?;
             match change {
                 Change::Remove => self.remove_in_place(target, index),
                 Change::Attributes => self.set_attributes_in_place(target, index, attributes),
@@ -397,8 +401,7 @@ impl ShapeGraph {
         }
         let new_shape = self.derive(shape, |node| match change {
             Change::Remove => {
-                node.entries.remove(index);
-                node.deleted_offsets.push(offset);
+                node.remove(index);
             }
             Change::Attributes => node.entries[index].attributes = attributes,
             _ => unreachable!(),
@@ -454,7 +457,17 @@ impl ShapeGraph {
         shape: ShapeId,
         kind: DictionaryKind,
     ) -> Result<ShapeId, ShapeError> {
-        self.derive(shape, |node| node.dictionary = kind)
+        self.derive(shape, |node| {
+            if node.dictionary == DictionaryKind::None {
+                node.positions = node
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, entry)| (entry.key.clone(), i))
+                    .collect();
+            }
+            node.dictionary = kind;
+        })
     }
 
     fn next_offset(&mut self, shape: ShapeId) -> PropertyOffset {
@@ -473,6 +486,8 @@ impl ShapeGraph {
         let offset = self.next_offset(shape);
         let token = self.fresh_token();
         let node = &mut self.nodes[shape.0 as usize];
+        debug_assert_ne!(node.dictionary, DictionaryKind::None);
+        node.positions.insert(key.clone(), node.entries.len());
         node.entries.push(Entry {
             key,
             offset,
@@ -485,8 +500,7 @@ impl ShapeGraph {
     fn remove_in_place(&mut self, shape: ShapeId, index: usize) {
         let token = self.fresh_token();
         let node = &mut self.nodes[shape.0 as usize];
-        let entry = node.entries.remove(index);
-        node.deleted_offsets.push(entry.offset);
+        node.remove(index);
         node.token = token;
     }
 
@@ -498,8 +512,28 @@ impl ShapeGraph {
     }
 }
 
-fn find(entries: &[Entry], key: &PropertyKey) -> Option<usize> {
-    entries.iter().position(|entry| entry.key == *key)
+impl Node {
+    fn find(&self, key: &PropertyKey) -> Option<usize> {
+        if self.dictionary == DictionaryKind::None {
+            self.entries.iter().position(|entry| entry.key == *key)
+        } else {
+            self.positions.get(key).copied()
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
+        let entry = self.entries.remove(index);
+        self.deleted_offsets.push(entry.offset);
+        if self.dictionary != DictionaryKind::None {
+            self.positions.remove(&entry.key);
+            for (position, moved) in self.entries.iter().enumerate().skip(index) {
+                *self
+                    .positions
+                    .get_mut(&moved.key)
+                    .expect("indexed dictionary entry") = position;
+            }
+        }
+    }
 }
 
 fn attributes_after<V>(
@@ -569,6 +603,27 @@ mod tests {
                 if a.is_enumerable() { "e" } else { "E" }, if a.is_configurable() { "c" } else { "C" },
                 if a.is_accessor() { "a" } else { "d" }, if a.is_writable() { "w" } else { "W" })
         }).collect::<Vec<_>>().join(",")
+    }
+
+    #[test]
+    fn dictionary_positions_follow_deletion_and_offset_reuse() {
+        for removal_limit in [0, 32] {
+            let mut g = ShapeGraph::with_limits(1, removal_limit);
+            let mut shape = g.root(None);
+            for name in ["a", "b", "c", "d"] {
+                shape = add(&mut g, shape, name, Attributes::NONE).shape;
+            }
+            let deleted = g.remove_property(shape, &key("b")).unwrap();
+            assert_eq!(g.property(deleted.shape, &key("b")), None);
+            let e = add(&mut g, deleted.shape, "e", Attributes::NONE);
+            assert_eq!(e.offset, deleted.offset);
+            let attrs = data(false, true, true);
+            let changed = g.change_attributes(e.shape, &key("d"), attrs).unwrap();
+            assert_eq!(g.property(changed.shape, &key("d")), Some((3, attrs)));
+            assert_eq!(g.property(changed.shape, &key("c")), Some((2, Attributes::NONE)));
+            assert_eq!(g.keys(changed.shape).cloned().collect::<Vec<_>>(), ["a","c","d","e"].map(key));
+            assert_eq!(g.add_property(changed.shape, key("e"), attrs), Err(ShapeError::DuplicateProperty));
+        }
     }
 
     #[test]
