@@ -632,11 +632,18 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
     "TypeError",
     "URIError",
 ];
-pub(crate) const ERROR_KIND_COUNT: usize = ERROR_NAMES.len();
+// WebAssembly exceptions inherit from Error but their constructors are
+// namespaced. Keep their names out of the compiler's global bindings.
+const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
+pub(crate) const ERROR_KIND_COUNT: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
+
+fn error_kinds() -> impl Iterator<Item = &'static str> {
+    ERROR_NAMES.into_iter().chain(WASM_ERRORS)
+}
 
 impl Realm {
     pub(super) fn exception(self: &Rc<Self>, name: &'static str, message: R) -> Result<R, Error> {
-        let kind = ERROR_NAMES.iter().position(|n| *n == name).unwrap_or(0);
+        let kind = error_kinds().position(|n| n == name).unwrap_or(0);
         let message = match message {
             R::Object(_) => return Err(Error::Property),
             R::Scalar(w) if w.is_undefined() => None,
@@ -652,7 +659,7 @@ impl Realm {
         message: Option<R>,
         cause: Option<R>,
     ) -> Result<R, Error> {
-        let prototype = self.prototypes()?.errors[kind.min(ERROR_KIND_COUNT - 1)];
+        let prototype = *self.prototypes()?.errors.get(kind).ok_or(Error::Property)?;
         let value = self.create_with_prototype(prototype)?;
         let object = value.object()?;
         for (key, item) in [("message", message), ("cause", cause)] {

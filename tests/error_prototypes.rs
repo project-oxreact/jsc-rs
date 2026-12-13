@@ -22,6 +22,24 @@ fn utf16(text: &str) -> Vec<u16> {
 }
 
 #[test]
+fn wasm_errors_inherit_their_name_without_adding_globals() {
+    let source = r#"
+        var result;
+        try { new WebAssembly.Module(new Uint8Array(0)) }
+        catch (e) {
+            result = [e.name, e instanceof Error, e.constructor.name,
+                Object.getPrototypeOf(e).name, e.hasOwnProperty("name"),
+                typeof CompileError].join(" ");
+        }
+        result
+    "#;
+    assert_eq!(
+        text(source),
+        utf16("CompileError true CompileError CompileError false undefined")
+    );
+}
+
+#[test]
 fn error_constructors_share_real_prototype_chains() {
     assert_eq!(
         text(

@@ -26,8 +26,6 @@ pub(super) struct Prototypes {
     pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
 }
 
-const _: () = assert!(super::ERROR_KIND_COUNT == 7);
-
 impl Prototypes {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
         [
@@ -105,7 +103,7 @@ impl Realm {
         let bigint = space.new_object(Some(object))?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
-        for (kind, name) in super::ERROR_NAMES.iter().enumerate() {
+        for (kind, name) in super::error_kinds().enumerate() {
             let prototype = if kind == 0 {
                 space.new_object(Some(object))?
             } else {
@@ -127,7 +125,7 @@ impl Realm {
                 &"prototype".into(),
                 &Descriptor::data(Some(prototype), Some(false), Some(false), Some(false)),
             )?;
-            for (key, text) in [("name", *name), ("length", "")] {
+            for (key, text) in [("name", name), ("length", "")] {
                 let value = if key == "length" {
                     Value::Scalar(Word::from_u32(1))
                 } else {
