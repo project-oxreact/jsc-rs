@@ -61,6 +61,7 @@ mod const_float;
 pub mod dominators;
 pub mod eval;
 mod float_common;
+pub mod lowering;
 pub mod natural_loops;
 pub mod optimize;
 pub mod procedure;
@@ -81,6 +82,10 @@ pub use eval::{
     EvalOutcome, EvalTermination, EvalValue, PatchpointEvent, TrapKind, eval_procedure,
 };
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
+pub use lowering::{
+    LowerBlock, LowerBlockId, LowerOp, LowerPatchpointContract, LowerValueId, LoweringPlan,
+    PhiSlotId, optimize_and_prepare_lowering,
+};
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
 pub use optimize::{
     PassRecord, PipelineConfig, PipelineReport, eliminate_dead_code, optimize_procedure,
