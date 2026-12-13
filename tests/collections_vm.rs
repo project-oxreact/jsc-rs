@@ -195,8 +195,8 @@ fn invalid_callback_throws_even_for_an_empty_map() {
 }
 
 #[test]
-fn weak_map_construction_is_still_unsupported() {
-    assert!(eval("new WeakMap()").is_err());
+fn weak_constructors_have_distinct_brands() {
+    assert_eq!(eval("let m=new WeakMap(),s=new WeakSet();m instanceof WeakMap && s instanceof WeakSet && !(m instanceof Map) && !(s instanceof Set)").unwrap().to_string(),"true");
 }
 
 #[test]

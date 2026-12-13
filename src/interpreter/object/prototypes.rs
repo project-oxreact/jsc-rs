@@ -69,7 +69,9 @@ pub(super) struct Prototypes {
     pub(super) string_constructor: Value,
     bigint_constructor: Value,
     pub(super) bigint: Value,
-    collection_constructors: [Value; 2],
+    collection_constructors: [Value; 4],
+    pub(super) weak_map: Value,
+    pub(super) weak_set: Value,
     pub(super) bigint_to_string: Value,
     pub(super) map: Value,
     pub(super) set: Value,
@@ -175,6 +177,7 @@ impl Prototypes {
         .chain(self.wasm.into_iter().flat_map(wasm::Roots::values))
         .chain(self.disposable_prototypes)
         .chain(self.iterator.values())
+        .chain([self.weak_map, self.weak_set])
         .chain(self.collection_constructors)
         .chain(self.errors)
         .chain([self.error_to_string])
@@ -1021,18 +1024,32 @@ impl Realm {
             self.install_disposable(global, object, function_prototype, true)?,
         ];
         let iterator = self.install_iterator(global, iterator_prototype, function_prototype)?;
+        let weak_map = self.weak_prototype(object, function_prototype, CollectionKind::Map)?;
+        let weak_set = self.weak_prototype(object, function_prototype, CollectionKind::Set)?;
         let collection_constructors = [
             self.install_collection_constructor(
                 global,
                 map,
                 function_prototype,
-                CollectionKind::Map,
+                CollectionConstructor::Strong(CollectionKind::Map),
             )?,
             self.install_collection_constructor(
                 global,
                 set,
                 function_prototype,
-                CollectionKind::Set,
+                CollectionConstructor::Strong(CollectionKind::Set),
+            )?,
+            self.install_collection_constructor(
+                global,
+                weak_map,
+                function_prototype,
+                CollectionConstructor::Weak(CollectionKind::Map),
+            )?,
+            self.install_collection_constructor(
+                global,
+                weak_set,
+                function_prototype,
+                CollectionConstructor::Weak(CollectionKind::Set),
             )?,
         ];
         let array_constructor =
@@ -1145,6 +1162,8 @@ impl Realm {
             disposable_prototypes,
             iterator,
             collection_constructors,
+            weak_map,
+            weak_set,
             array_constructor,
             async_from_sync,
             async_iterator,

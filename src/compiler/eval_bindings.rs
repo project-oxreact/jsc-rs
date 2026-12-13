@@ -342,6 +342,8 @@ impl Compiler<'_> {
             name,
             "Array"
                 | "Map"
+                | "WeakMap"
+                | "WeakSet"
                 | "Set"
                 | "Iterator"
                 | "DisposableStack"

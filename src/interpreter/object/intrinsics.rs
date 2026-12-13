@@ -118,7 +118,8 @@ pub(crate) enum BuiltinFrame {
     TypedElementPut,
     TypedFrom,
     TypedOf,
-    Collection(crate::objects::CollectionKind),
+    Collection(CollectionConstructor),
+    WeakMethod(CollectionKind, WeakMethod),
     CollectionForEach(crate::objects::CollectionKind),
     SetUnion,
     SetIntersection,
@@ -186,6 +187,7 @@ impl BuiltinFrame {
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
             Self::Iterator(method) => method.length(),
+            Self::WeakMethod(_, method) => method.length(),
             Self::Disposable(_, method) => method.length(),
             Self::Object(method) => method.length(),
             Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
@@ -548,6 +550,7 @@ impl HostConstructor {
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
             Self::BigInt => "BigInt",
+            Self::Builtin(BuiltinFrame::WeakMethod(_, method)) => method.name(),
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
@@ -567,7 +570,8 @@ impl HostConstructor {
                 | Self::Error(_)
                 | Self::Disposable(_)
                 | Self::Builtin(
-                    Disposable(..)
+                    WeakMethod(..)
+                        | Disposable(..)
                         | IsError
                         | CaptureStackTrace
                         | StringRaw

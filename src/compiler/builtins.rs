@@ -278,10 +278,11 @@ pub(super) enum Host {
     },
     TypedArray(ElementType),
     /// `new Map` and `new Set`.
-    AllocateCollection(CollectionKind),
-    CollectionAdder(CollectionKind),
+    AllocateCollection(crate::interpreter::CollectionConstructor),
+    CollectionAdder(crate::interpreter::CollectionConstructor),
+    WeakMethod(CollectionKind, crate::interpreter::WeakMethod),
     CollectionSourceLimit,
-    RequireMapEntry,
+    RequireMapEntry(crate::interpreter::CollectionConstructor),
     CollectionMethod(CollectionMethod),
     /// Steps of `Set.prototype.isSupersetOf`'s set-like path.
     SetInternalSize,
@@ -1432,6 +1433,7 @@ impl Builtin {
                     | Host::PadReceiver(_)
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
+                    | Host::WeakMethod(..)
                     | Host::StackOp(_)
                     | Host::SuppressError
                     | Host::ErrorString
@@ -2543,9 +2545,16 @@ impl Builtin {
             Host::CollectionSourceLimit => {
                 return runtime.collection_source_limit(first, argument(args, 1), site);
             }
-            Host::RequireMapEntry => {
+            Host::WeakMethod(kind, method) => return runtime.weak_method(kind, method, args, site),
+            Host::RequireMapEntry(ctor) => {
                 if !matches!(first, RuntimeValue::Object(_)) {
-                    return Err(runtime.throw_type_error("Type error", site));
+                    let message = match ctor {
+                        crate::interpreter::CollectionConstructor::Weak(_) => {
+                            "WeakMap requires that an entry be an Object."
+                        }
+                        _ => "Type error",
+                    };
+                    return Err(runtime.throw_type_error(message, site));
                 }
                 return Ok(first.clone());
             }

@@ -19,7 +19,7 @@
 //!
 //! A collection holds at most [`MAX_COLLECTION_ENTRIES`] entries and a source
 //! array at most [`MAX_SOURCE_ITEMS`] elements; going over throws a
-//! `RangeError`. WeakMap remains unsupported.
+//! `RangeError`. Weak tables have separate storage and prototype methods.
 
 use super::*;
 use crate::interpreter::{BuiltinFrame, HOST_STRING_LIMIT, WellKnown};
@@ -85,6 +85,29 @@ impl CollectionMethod {
             | Self::IsSupersetOf
             | Self::IsDisjointFrom => matches!(kind, CollectionKind::Set),
             Self::Has | Self::Delete | Self::Clear => true,
+        }
+    }
+}
+
+/// Strong and weak constructors share iterator consumption and new.target
+/// handling, but their prototypes and internal table brands are distinct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CollectionConstructor {
+    Strong(CollectionKind),
+    Weak(CollectionKind),
+}
+
+impl CollectionConstructor {
+    pub(crate) fn kind(self) -> CollectionKind {
+        match self {
+            Self::Strong(k) | Self::Weak(k) => k,
+        }
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Strong(k) => constructor_name(k),
+            Self::Weak(CollectionKind::Map) => "WeakMap",
+            Self::Weak(CollectionKind::Set) => "WeakSet",
         }
     }
 }
@@ -272,9 +295,9 @@ impl Realm {
         global: Value,
         prototype: Value,
         function: Value,
-        kind: CollectionKind,
+        kind: CollectionConstructor,
     ) -> Result<Value, ObjError> {
-        let name = constructor_name(kind);
+        let name = kind.name();
         let constructor =
             self.dynamic_intrinsic(function, name, HostConstructor::Collection(kind))?;
         for (owner, key, value, writable) in [
@@ -293,7 +316,10 @@ impl Realm {
                 ),
             )?;
         }
-        if kind == CollectionKind::Map {
+        if matches!(kind, CollectionConstructor::Weak(_)) {
+            return Ok(constructor);
+        }
+        if kind == CollectionConstructor::Strong(CollectionKind::Map) {
             let group_by = self.function_value(
                 function,
                 "groupBy",
@@ -412,18 +438,24 @@ impl Runtime<'_> {
     /// Called after the observable adder Get and before GetIterator.
     pub(crate) fn collection_adder(
         &self,
-        kind: CollectionKind,
+        kind: CollectionConstructor,
         method: &R,
         site: Site<'_>,
     ) -> Result<R, Error> {
         if matches!(method,R::Object(f) if f.is_callable()?) {
             return Ok(method.clone());
         }
-        let error = match kind {
-            CollectionKind::Map => "'set' property of a Map should be callable.",
-            CollectionKind::Set => "'add' property of a Set should be callable.",
+        let adder = match kind.kind() {
+            CollectionKind::Map => "set",
+            CollectionKind::Set => "add",
         };
-        Err(self.throw_type_error(error, site))
+        Err(self.throw_type_error(
+            &format!(
+                "'{adder}' property of a {} should be callable.",
+                kind.name()
+            ),
+            site,
+        ))
     }
 
     pub(crate) fn collection_source_limit(
@@ -452,19 +484,20 @@ impl Runtime<'_> {
         Ok(UNDEFINED)
     }
 
-    pub(crate) fn collection_call_error(&self, kind: CollectionKind, site: Site<'_>) -> Error {
+    pub(crate) fn collection_call_error(
+        &self,
+        kind: CollectionConstructor,
+        site: Site<'_>,
+    ) -> Error {
         self.throw_type_error(
-            &format!(
-                "calling {} constructor without new is invalid",
-                constructor_name(kind)
-            ),
+            &format!("calling {} constructor without new is invalid", kind.name()),
             site,
         )
     }
 
     pub(crate) fn allocate_collection(
         &self,
-        kind: CollectionKind,
+        kind: CollectionConstructor,
         target: &R,
         prototype: &R,
     ) -> Result<R, Error> {
@@ -472,9 +505,26 @@ impl Runtime<'_> {
         let proto = match prototype {
             R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(o) => o.identity(),
-            _ => collection_prototype(realm.constructor_roots(target)?, kind),
+            _ => {
+                let roots = realm.constructor_roots(target)?;
+                match kind {
+                    CollectionConstructor::Strong(k) => collection_prototype(roots, k),
+                    CollectionConstructor::Weak(CollectionKind::Map) => roots.weak_map,
+                    CollectionConstructor::Weak(CollectionKind::Set) => roots.weak_set,
+                }
+            }
         };
-        realm.create_collection_with_prototype(kind, proto)
+        match kind {
+            CollectionConstructor::Strong(k) => realm.create_collection_with_prototype(k, proto),
+            CollectionConstructor::Weak(k) => {
+                realm.collect()?;
+                let id = realm
+                    .space
+                    .new_weak_collection(Some(proto), k)
+                    .map_err(|_| Error::Heap)?;
+                realm.load(id)
+            }
+        }
     }
 
     /// A `Map` or `Set` method. `args[0]` is the receiver, which the caller

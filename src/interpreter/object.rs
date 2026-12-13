@@ -78,10 +78,12 @@ mod json;
 pub(crate) use array_constructor::ArrayBuiltin;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
-pub(crate) use collections::CollectionMethod;
+pub(crate) use collections::{CollectionConstructor, CollectionMethod};
+mod weak_collections;
 pub(crate) use constructors::HostConstructor;
 pub(crate) use group_by::GroupByKind;
 pub(crate) use wasm::WasmFunction;
+pub(crate) use weak_collections::WeakMethod;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter) enum CollectionFunction {

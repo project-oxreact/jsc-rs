@@ -557,6 +557,19 @@ impl Compiler<'_> {
             SetIsSubsetOf => return self.set_is_subset_of(call),
             SetIsSupersetOf => return self.set_is_superset_of(call),
             SetIsDisjointFrom => return self.set_is_disjoint_from(call),
+            WeakMethod(kind, method) => {
+                let n = method.length() as usize;
+                let args = [first - 1, first, first + 1];
+                return Ok((
+                    self.emit_call(
+                        Callee::Host(Host::WeakMethod(kind, method)),
+                        &args[..=n],
+                        call,
+                        false,
+                    )?,
+                    n,
+                ));
+            }
             Collection(kind) => {
                 return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
             }

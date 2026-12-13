@@ -22,7 +22,7 @@ pub(crate) enum HostConstructor {
     CreateGlobalObject,
     Object,
     Error(usize),
-    Collection(CollectionKind),
+    Collection(CollectionConstructor),
     Eval,
     Function,
     GeneratorFunction,

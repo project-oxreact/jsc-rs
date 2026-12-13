@@ -518,17 +518,18 @@ impl Compiler<'_> {
     /// runs in a real frame so it can throw, mutate the source or retain this.
     pub(super) fn collection_from(
         &mut self,
-        kind: crate::objects::CollectionKind,
+        constructor: interpreter::CollectionConstructor,
         new_target: i32,
         source: i32,
         call: (usize, usize),
     ) -> Result<i32> {
         use crate::objects::CollectionKind;
+        let kind = constructor.kind();
         let source = self.snapshot(source)?;
         // GetPrototypeFromConstructor may run a trap before the adder lookup.
         let prototype = self.iterator_member(new_target, "prototype")?;
         let result = self.emit_call(
-            Callee::Host(Host::AllocateCollection(kind)),
+            Callee::Host(Host::AllocateCollection(constructor)),
             &[new_target, prototype],
             call,
             false,
@@ -546,7 +547,7 @@ impl Compiler<'_> {
             },
         )?;
         let adder = self.emit_call(
-            Callee::Host(Host::CollectionAdder(kind)),
+            Callee::Host(Host::CollectionAdder(constructor)),
             &[method],
             call,
             false,
@@ -566,7 +567,7 @@ impl Compiler<'_> {
         let target = Callee::Register(adder);
         if kind == CollectionKind::Map {
             let pair = self.emit_call(
-                Callee::Host(Host::RequireMapEntry),
+                Callee::Host(Host::RequireMapEntry(constructor)),
                 &[iterator.item],
                 call,
                 false,
