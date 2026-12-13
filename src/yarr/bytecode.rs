@@ -84,7 +84,7 @@ const MAX_ASSERTION_DEPTH: usize = 8;
 const MAX_CODE_LEN: usize = 100_000;
 
 #[derive(Clone, Debug)]
-enum Instr {
+pub(super) enum Instr {
     Char(u32),
     Any,
     Class(CharacterClass),
@@ -114,9 +114,9 @@ enum Instr {
 /// A compiled bytecode program. It borrows nothing from the pattern.
 #[derive(Clone, Debug)]
 pub(super) struct Program {
-    code: Vec<Instr>,
-    group_count: usize,
-    flags: super::Flags,
+    pub(super) code: Vec<Instr>,
+    pub(super) group_count: usize,
+    pub(super) flags: super::Flags,
 }
 
 #[derive(Clone, Copy, Debug)]

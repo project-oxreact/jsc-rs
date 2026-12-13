@@ -131,6 +131,7 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
 mod bytecode;
+mod jit;
 
 /// The same source-size limit as `YarrParser::maxPatternSize`.
 const MAX_PATTERN_SIZE: usize = 1024 * 1024;
