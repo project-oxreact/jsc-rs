@@ -5,7 +5,10 @@
 //! and ordinary conversion of symbol wrappers when the hook is missing or
 //! null/undefined. The supported half of the pinned
 //! `symbol-object-ordinary-toprimitive.js` stress runs unmodified apart from a
-//! bounded loop; numeric conversion also runs replacement hooks.
+//! bounded loop; numeric conversion also runs replacement hooks. The tail's
+//! script `valueOf`/`toString` overrides still reach comparison, arithmetic
+//! and string-method conversions that cannot call script yet, so it is not
+//! run here.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -32,6 +35,29 @@ function withHook(value, fn) {
 function withoutHook(fn) {
     delete Symbol.prototype[key];
     try { return fn(); } finally { restore(); }
+}
+function withProtoValue(fn) {
+    const old = Object.getOwnPropertyDescriptor(Symbol.prototype, "valueOf");
+    Object.defineProperty(Symbol.prototype, "valueOf", {
+        value: function () { return 9; }, configurable: true
+    });
+    try { return fn(); } finally { Object.defineProperty(Symbol.prototype, "valueOf", old); }
+}
+function withProtoGetter(fn) {
+    const old = Object.getOwnPropertyDescriptor(Symbol.prototype, "valueOf");
+    let gets = 0, calls = 0;
+    Object.defineProperty(Symbol.prototype, "valueOf", {
+        get() { ++gets; return function () { ++calls; return 123; }; },
+        configurable: true
+    });
+    try { return [fn(), gets, calls]; } finally { Object.defineProperty(Symbol.prototype, "valueOf", old); }
+}
+function withProtoString(fn) {
+    const old = Object.getOwnPropertyDescriptor(Symbol.prototype, "toString");
+    Object.defineProperty(Symbol.prototype, "toString", {
+        value: function () { return "foo"; }, configurable: true
+    });
+    try { return fn(); } finally { Object.defineProperty(Symbol.prototype, "toString", old); }
 }
 show("typeof", () => typeof method);
 show("descriptor", () => {
@@ -104,6 +130,54 @@ show("invalidHook", () => withHook(42, () => {
     try { +Object(Symbol()); } catch (e) { return e.name + ": " + e.message; }
     return "no error";
 }));
+show("customProtoValueOfOnly", () => {
+    let w = Object(Symbol("x"));
+    Object.setPrototypeOf(w, Object.create({ valueOf() { return 5; } }));
+    return String(w);
+});
+show("customProtoStringTag", () => {
+    let w = Object(Symbol("x"));
+    Object.setPrototypeOf(w, Object.create({ valueOf() { return 5; }, [Symbol.toStringTag]: "T" }));
+    return String(w);
+});
+show("customProtoKey", () => {
+    let w = Object(Symbol("x"));
+    Object.setPrototypeOf(w, Object.create({ valueOf() { return 5; } }));
+    return { "[object Object]": 7 }[w];
+});
+show("nullPrototype", () => {
+    let w = Object(Symbol("x"));
+    Object.setPrototypeOf(w, null);
+    try { return String(w); } catch (e) { return e.name + ": " + e.message; }
+});
+show("inheritedValueOf", () => withoutHook(() => withProtoValue(() => {
+    let w = Object(Symbol("x"));
+    return [+w, Number(w), w.valueOf()];
+})));
+show("inheritedValueOfGetter", () => withoutHook(() => withProtoGetter(() => {
+    let w = Object(Symbol("x"));
+    return [+w, Number(w)];
+})));
+show("inheritedToString", () => withoutHook(() => withProtoString(() => {
+    let w = Object(Symbol("x"));
+    return [String(w), w.toString()];
+})));
+show("wrapperOwnDescriptors", () => {
+    let w = Object(Symbol("x"));
+    return [
+        w.hasOwnProperty("valueOf"),
+        w.hasOwnProperty("toString"),
+        w.hasOwnProperty("description"),
+        Object.getOwnPropertyDescriptor(w, "valueOf") === undefined
+    ];
+});
+show("wrapperInheritedDescriptor", () => {
+    let d = Object.getOwnPropertyDescriptor(Symbol.prototype, "valueOf");
+    return [
+        typeof d.value, d.writable, d.enumerable, d.configurable,
+        Object.getOwnPropertyDescriptor(Object(Symbol("x")), "valueOf") === undefined
+    ];
+});
 show("restored", () => {
     let s = Symbol("x");
     return [method.call(Object(s)) === s, Object(s) == s];
@@ -132,6 +206,15 @@ const EXPECTED: &[&str] = &[
     r#"builtinConcat:"TypeError: Cannot convert a symbol to a string""#,
     r#"missingHookConcat:"Symbol(x)""#,
     r#"invalidHook:"TypeError: Symbol.toPrimitive is not a function, undefined, or null""#,
+    r#"customProtoValueOfOnly:"[object Object]""#,
+    r#"customProtoStringTag:"[object T]""#,
+    r#"customProtoKey:7"#,
+    r#"nullPrototype:"TypeError: No default value""#,
+    r#"inheritedValueOf:[9,9,9]"#,
+    r#"inheritedValueOfGetter:[[123,123],2,2]"#,
+    r#"inheritedToString:["foo","foo"]"#,
+    r#"wrapperOwnDescriptors:[false,false,false,true]"#,
+    r#"wrapperInheritedDescriptor:["function",true,false,true,true]"#,
     r#"restored:[true,true]"#,
 ];
 

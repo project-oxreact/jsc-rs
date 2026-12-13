@@ -51,6 +51,16 @@ pub(crate) enum SymbolPrototypeMethod {
     ToPrimitive,
 }
 
+/// How a wrapper's ordinary `valueOf` or `toString` lookup resolves.
+enum WrapperMethod {
+    /// The intrinsic `Symbol.prototype` method of that name.
+    Intrinsic,
+    /// The virtual `Object.prototype` method of that name.
+    ObjectDefault,
+    /// Missing, nullish or not callable.
+    Absent,
+}
+
 /// What an object's `Symbol.toPrimitive` is, for the conversions that cannot
 /// run a script function.
 #[derive(Debug)]
@@ -401,11 +411,21 @@ impl ObjectRef {
                 ("toString", SymbolPrototypeMethod::ToString),
             )
         };
-        if self.wrapper_method(first_method)? {
-            return Ok(Some(first));
-        }
-        if self.wrapper_method(second_method)? {
-            return Ok(Some(second));
+        for (value, (name, wanted)) in [(first, first_method), (second, second_method)] {
+            match self.wrapper_method((name, wanted))? {
+                WrapperMethod::Intrinsic => return Ok(Some(value)),
+                // Object.prototype.toString is virtual, so it is not an own
+                // property on its prototype. A wrapper whose chain reaches it
+                // gets the ordinary object tag; valueOf returns the wrapper
+                // itself and conversion moves on to toString.
+                WrapperMethod::ObjectDefault if name == "toString" => {
+                    return Ok(Some(
+                        self.tagged_object_string()?
+                            .unwrap_or_else(|| R::text("[object Object]")),
+                    ));
+                }
+                WrapperMethod::ObjectDefault | WrapperMethod::Absent => {}
+            }
         }
         Err(Error::Unsupported {
             offset: 0,
@@ -413,10 +433,13 @@ impl ObjectRef {
         })
     }
 
-    /// Whether `name` resolves to the intrinsic `Symbol.prototype` method or
-    /// is absent. A script function or accessor is unsupported.
-    fn wrapper_method(&self, (name, wanted): (&str, SymbolPrototypeMethod)) -> Result<bool, Error> {
+    /// How the first conversion member named `name` resolves.
+    fn wrapper_method(
+        &self,
+        (name, wanted): (&str, SymbolPrototypeMethod),
+    ) -> Result<WrapperMethod, Error> {
         let realm = &self.0.realm;
+        let object_prototype = realm.prototypes().map_err(|_| Error::Heap)?.object;
         let key = PropertyKey::from(name);
         let mut cursor = Some(self.0.id);
         while let Some(step) = cursor {
@@ -427,12 +450,16 @@ impl ObjectRef {
             {
                 Some(Property::Data { value, .. }) => {
                     if value == Value::UNDEFINED || value == Value::NULL {
-                        return Ok(false);
+                        return Ok(WrapperMethod::Absent);
                     }
                     if let Some((_, CollectionFunction::SymbolPrototype(method))) =
                         realm.collection_functions.borrow().get(&value).copied()
                     {
-                        return Ok(method == wanted);
+                        return Ok(if method == wanted {
+                            WrapperMethod::Intrinsic
+                        } else {
+                            WrapperMethod::Absent
+                        });
                     }
                     let callable = match realm.load(value) {
                         Ok(R::Object(object)) => object.is_callable()?,
@@ -444,11 +471,11 @@ impl ObjectRef {
                             opcode: "Symbol.toPrimitive",
                         });
                     }
-                    return Ok(false);
+                    return Ok(WrapperMethod::Absent);
                 }
                 Some(Property::Accessor { get, .. }) => {
                     return if get == Value::UNDEFINED {
-                        Ok(false)
+                        Ok(WrapperMethod::Absent)
                     } else {
                         Err(Error::Unsupported {
                             offset: 0,
@@ -457,6 +484,9 @@ impl ObjectRef {
                     };
                 }
                 None => {
+                    if step == object_prototype && matches!(name, "toString" | "valueOf") {
+                        return Ok(WrapperMethod::ObjectDefault);
+                    }
                     cursor = realm
                         .space
                         .get_prototype_of(step)
@@ -464,7 +494,7 @@ impl ObjectRef {
                 }
             }
         }
-        Ok(false)
+        Ok(WrapperMethod::Absent)
     }
 
     /// Like [`Self::wrapper_primitive`], for a conversion that must also see
