@@ -159,6 +159,7 @@ pub(super) enum Host {
     /// `Number` and `Boolean` read as values.
     NumberValue,
     BooleanValue,
+    StringValue,
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -745,6 +746,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
         Host::StringMethod(method) => {
             receiver.is_string_like()
+                || object.is_some_and(|o| o.is_string_wrapper())
                 || (matches!(
                     method,
                     At | Slice | Concat | IndexOf | LastIndexOf | Includes
@@ -1237,6 +1239,21 @@ impl Builtin {
         if matches!(self.host, Host::TypedToHex | Host::TypedSetFromHex) {
             return Err(number_receiver_error(first, &runtime, site));
         }
+        // A string method of a String object works on the string it holds.
+        let boxed_receiver;
+        let args = match first {
+            RuntimeValue::Object(object)
+                if matches!(self.host, Host::StringMethod(_)) && object.is_string_wrapper() =>
+            {
+                let mut copy = args.to_vec();
+                if let Some(text) = object.boxed_primitive()? {
+                    copy[0] = text;
+                }
+                boxed_receiver = copy;
+                &boxed_receiver[..]
+            }
+            _ => args,
+        };
         if let Some(error) = symbol_conversion_error(self.host, args) {
             return Err(error);
         }
@@ -1271,6 +1288,9 @@ impl Builtin {
                     return Err(number_receiver_error(first, &runtime, site));
                 }
                 return date.call(self.offset, args, &runtime, site, zone);
+            }
+            Host::String if self.construct => {
+                return runtime.construct_string(args, true, self.offset);
             }
             Host::String if matches!(first, RuntimeValue::Object(_)) => {
                 return Ok(first
@@ -1697,6 +1717,7 @@ impl Builtin {
             Host::ShellFunction(print) => return runtime.shell_function(print),
             Host::NumberValue => return runtime.number_object(),
             Host::BooleanValue => return runtime.boolean_object(),
+            Host::StringValue => return runtime.string_object(),
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }

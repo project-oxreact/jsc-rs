@@ -1,0 +1,34 @@
+regex arg a1x-y2trueatrue
+Symbol desc Symbol(a)a
+Error msg aaa
+BigInt 13 16 bigint
+BigInt bad SyntaxError: Failed to parse String to BigInt
+fromCharCode AA
+parse 18 2.5 1s
+Array ctor 3
+Map false false
+date 1577836800000 1577836800000
+Math 229
+Number methods ff1.5
+charAt arg yyz  xyzxz
+repeat abab
+index 6 true
+array methods 2,3141,0,01/2/3
+concat 2xa65
+typed idx 1
+Object.keys on prim 0,120,1,lengtha,b
+Object.assign prim {"0":"a","1":"b"}{"0":"a","1":"b"}
+Object.assign wrapper target 10,1,q
+Object.assign wrapper idx TypeError: Attempted to assign to readonly property.
+Object.getOwnPropertyDescriptor prim {"value":"a","writable":false,"enumerable":true,"configurable":false}{"value":2,"writable":false,"enumerable":false,"configurable":false}
+instanceof sym true
+label {"1":2,"x":1}
+in2 true
+typeof method result stringstringstring
+new String(new String) false 2object
+Object(new String) true
+String(new String) string
+string concat obj abc
+switch no
+conditional 4
+compare relational true false true false

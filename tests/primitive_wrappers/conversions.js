@@ -35,3 +35,4 @@ show("pow", function () { return (n ** n) + " " + Math.pow(n, n) + " " + (n % 2)
 show("parseInt radix", function () { return parseInt("11", n) + " " + parseInt(" 12", new Number(10)) + (255).toString(new Number(16)) + (1.5).toFixed(n); });
 show("repeat", function () { return "ab".repeat(n) + "abc".padStart(new Number(5), "-") + "abc".substring(n) + "abcd".at(new Number(-1)); });
 show("Array(n)", function () { return Array(n).length + " " + new Array(n).length; });
+show("print", function () { print(n, b, new Number(5), new Boolean(false)); return "ok"; });

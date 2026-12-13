@@ -24,7 +24,7 @@
 //! `RangeError`. Custom iterator protocols, extracting `getOrInsertComputed`,
 //! WeakMap and species are unsupported.
 
-use super::iteration::{ARRAY_VALUES, at_site};
+use super::iteration::{ARRAY_VALUES, STRING_ITERATOR, at_site};
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
 use crate::objects::{CollectionKey, CollectionKind};
@@ -339,6 +339,17 @@ impl Runtime<'_> {
                 Ok(())
             }
             R::BigInt(_) | R::Symbol(_) => Err(unsupported(site)),
+            // A String object iterates the string it holds.
+            R::Object(object) if object.is_string_wrapper() => {
+                if realm
+                    .iterates_intrinsically(object.0.id, STRING_ITERATOR, false, Some("Type error"))
+                    .map_err(|error| at_site(error, site))?
+                    && let Some(text) = object.wrapped_text()
+                {
+                    return self.add_items(target, kind, &text, site);
+                }
+                Err(self.not_iterable(site))
+            }
             R::Object(object) => {
                 let id = object.0.id;
                 if let Some(length) = realm.space.array_length(id).map_err(|_| Error::Heap)? {

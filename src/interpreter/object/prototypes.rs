@@ -48,6 +48,7 @@ pub(super) struct Prototypes {
     pub(super) boolean: Value,
     number_constructor: Value,
     boolean_constructor: Value,
+    string_constructor: Value,
     bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
@@ -84,6 +85,7 @@ impl Prototypes {
             self.boolean,
             self.number_constructor,
             self.boolean_constructor,
+            self.string_constructor,
             self.bigint,
             self.map,
             self.set,
@@ -149,6 +151,11 @@ impl Realm {
         self.load(self.prototypes()?.number_constructor)
     }
 
+    /// The `String` function object.
+    pub(super) fn string_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.string_constructor)
+    }
+
     /// The `Boolean` function object.
     pub(super) fn boolean_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.boolean_constructor)
@@ -211,6 +218,9 @@ impl Realm {
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
         let boolean_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        let string_constructor =
+            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        self.init_string_objects(object, global, (string, string_constructor))?;
         self.init_primitive_objects(
             object,
             global,
@@ -782,6 +792,7 @@ impl Realm {
             boolean,
             number_constructor,
             boolean_constructor,
+            string_constructor,
             bigint,
             map,
             set,

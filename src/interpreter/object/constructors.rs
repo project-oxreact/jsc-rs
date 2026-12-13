@@ -18,6 +18,7 @@ pub(crate) enum HostConstructor {
     ProxyRevocable,
     Number,
     Boolean,
+    String,
 }
 
 impl ObjectRef {
@@ -45,9 +46,15 @@ impl Runtime<'_> {
         args: &[R],
         _site: Site<'_>,
     ) -> Result<R, Error> {
-        let message = args.first().and_then(|value| {
-            (!value.as_scalar().is_some_and(Word::is_undefined)).then(|| value.to_js_string())
-        });
+        let message = match args.first() {
+            Some(value) if !value.as_scalar().is_some_and(Word::is_undefined) => {
+                Some(match value.intrinsic_string()? {
+                    Some(text) => text,
+                    None => value.to_js_string(),
+                })
+            }
+            _ => None,
+        };
         let cause = match args.get(1) {
             Some(R::Object(options)) if options.has("cause".into())? => {
                 Some(options.get(&"cause".encode_utf16().collect::<Vec<_>>())?)

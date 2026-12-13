@@ -277,6 +277,15 @@ impl Realm {
                     return Ok(source.clone());
                 }
             }
+            // A String object iterates the string it holds, unless the
+            // iterator method was replaced.
+            R::Object(object) if object.is_string_wrapper() => {
+                if gate(object.identity(), STRING_ITERATOR, false)?
+                    && let Some(text) = object.wrapped_text()
+                {
+                    return Ok(text);
+                }
+            }
             // Arguments has its own iterator even when the prototype is null.
             R::Object(object) if object.is_arguments() => {
                 if gate(object.identity(), ARRAY_VALUES, true)? {

@@ -145,7 +145,7 @@ const RADIX_ERROR: &str = "toString() radix argument must be between 2 and 36";
 const FIXED_ERROR: &str = "toFixed() argument must be between 0 and 100";
 const EXPONENTIAL_ERROR: &str = "toExponential() argument must be between 0 and 100";
 const PRECISION_ERROR: &str = "toPrecision() argument must be between 1 and 100";
-const BOOLEAN_ERROR: &str = "Type error";
+const TYPE_ERROR: &str = "Type error";
 
 /// The function members of `Number.prototype` and `Boolean.prototype`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,12 +158,18 @@ pub(crate) enum PrimitiveMethod {
     NumberToPrecision,
     BooleanToString,
     BooleanValueOf,
+    StringToString,
+    StringValueOf,
 }
 
 impl PrimitiveMethod {
-    /// Whether this is a member of `Number.prototype`.
-    fn is_number(self) -> bool {
-        !matches!(self, Self::BooleanToString | Self::BooleanValueOf)
+    /// The kind of primitive whose prototype this is a member of.
+    fn primitive(self) -> Primitive {
+        match self {
+            Self::BooleanToString | Self::BooleanValueOf => Primitive::Boolean,
+            Self::StringToString | Self::StringValueOf => Primitive::String,
+            _ => Primitive::Number,
+        }
     }
 }
 
@@ -183,6 +189,7 @@ pub(crate) enum NumberStatic {
 pub(crate) enum Primitive {
     Number,
     Boolean,
+    String,
 }
 
 /// What a wrapper's conversion hooks are, for the conversions that cannot run
@@ -367,7 +374,7 @@ impl Realm {
     }
 
     /// A function value with a name and a length, run by `function`.
-    fn function_value(
+    pub(super) fn function_value(
         self: &Rc<Self>,
         object: Value,
         name: &str,
@@ -403,19 +410,27 @@ impl ObjectRef {
     /// Whether this is a wrapper of a number, a boolean or a symbol.
     pub(crate) fn is_primitive_wrapper(&self) -> bool {
         let Root { realm, id, .. } = &*self.0;
-        realm.boxed_scalar(*id).is_some() || realm.wrapped_cell(*id).is_some()
+        realm.is_boxed(*id) || realm.wrapped_cell(*id).is_some()
     }
 
-    /// The kind and value of the number or boolean this wrapper holds.
-    fn boxed_scalar(&self) -> Option<(Primitive, Word)> {
+    /// Whether this is a wrapper of a string.
+    pub(crate) fn is_string_wrapper(&self) -> bool {
         let Root { realm, id, .. } = &*self.0;
-        let word = realm.boxed_scalar(*id)?;
-        let kind = if word.is_boolean() {
-            Primitive::Boolean
-        } else {
-            Primitive::Number
-        };
-        Some((kind, word))
+        realm.boxed_text(*id).is_some()
+    }
+
+    /// The kind and value of the number, boolean or string this wrapper holds.
+    fn boxed_value(&self) -> Option<(Primitive, R)> {
+        let Root { realm, id, .. } = &*self.0;
+        if let Some(word) = realm.boxed_scalar(*id) {
+            let kind = if word.is_boolean() {
+                Primitive::Boolean
+            } else {
+                Primitive::Number
+            };
+            return Some((kind, R::Scalar(word)));
+        }
+        realm.boxed_text(*id).map(|text| (Primitive::String, text))
     }
 
     /// `ToPrimitive` of a number or boolean wrapper: the value it holds.
@@ -423,7 +438,7 @@ impl ObjectRef {
     /// `toString`, then `Symbol.toPrimitive`: it is refused when a script
     /// replaced any of them, since the replacement cannot be called here.
     pub(crate) fn boxed_primitive(&self) -> Result<Option<R>, Error> {
-        let Some((kind, word)) = self.boxed_scalar() else {
+        let Some((kind, primitive)) = self.boxed_value() else {
             return Ok(None);
         };
         let Root { realm, id, .. } = &*self.0;
@@ -435,6 +450,10 @@ impl ObjectRef {
             Primitive::Boolean => (
                 PrimitiveMethod::BooleanValueOf,
                 PrimitiveMethod::BooleanToString,
+            ),
+            Primitive::String => (
+                PrimitiveMethod::StringValueOf,
+                PrimitiveMethod::StringToString,
             ),
         };
         let space = &realm.space;
@@ -469,7 +488,7 @@ impl ObjectRef {
                 return Err(hook_refusal("Symbol.toPrimitive"));
             }
         }
-        realm.load(Value::Scalar(word)).map(Some)
+        Ok(Some(primitive))
     }
 
     /// The primitive of a `WebAssembly.Global` or of a number or boolean
@@ -488,17 +507,32 @@ impl R {
     fn this_scalar(&self, kind: Primitive) -> Option<Word> {
         let word = match self {
             R::Scalar(word) => *word,
-            R::Object(object) => object.boxed_scalar()?.1,
+            R::Object(object) => match object.boxed_value()?.1 {
+                R::Scalar(word) => word,
+                _ => return None,
+            },
             _ => return None,
         };
         match kind {
             Primitive::Number => word.is_number().then_some(word),
             Primitive::Boolean => word.is_boolean().then_some(word),
+            Primitive::String => None,
+        }
+    }
+
+    /// The string of a primitive or of a wrapper, for `thisStringValue`.
+    fn this_text(&self) -> Option<R> {
+        match self {
+            R::String(_) | R::Rope(_) => Some(self.clone()),
+            R::Object(object) => match object.boxed_value()? {
+                (Primitive::String, text) => Some(text),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
 
-/// `jsTypeStringForValue`: what `typeof` says of the receiver.
 /// The default `en-US` text of a number: digits grouped by thousands and at
 /// most three fraction digits, rounded half up on the shortest decimal.
 fn locale_text(value: f64) -> String {
@@ -576,6 +610,7 @@ fn locale_text(value: f64) -> String {
     out
 }
 
+/// `jsTypeStringForValue`: what `typeof` says of the receiver.
 fn type_string(value: &R) -> &'static str {
     match value {
         R::Scalar(word) if word.is_undefined() => "undefined",
@@ -604,7 +639,12 @@ impl Runtime<'_> {
         args: &[R],
         site: Site<'_>,
     ) -> Result<R, Error> {
-        if method.is_number() {
+        if method.primitive() == Primitive::String {
+            return receiver
+                .this_text()
+                .ok_or_else(|| self.throw_type_error(TYPE_ERROR, site));
+        }
+        if method.primitive() == Primitive::Number {
             let Some(word) = receiver.this_scalar(Primitive::Number) else {
                 let message = format!(
                     "thisNumberValue called on incompatible {}",
@@ -616,7 +656,7 @@ impl Runtime<'_> {
             return self.number_method(method, value, args, site);
         }
         let Some(word) = receiver.this_scalar(Primitive::Boolean) else {
-            return Err(self.throw_type_error(BOOLEAN_ERROR, site));
+            return Err(self.throw_type_error(TYPE_ERROR, site));
         };
         Ok(match method {
             PrimitiveMethod::BooleanToString => R::text(if word.as_bool() == Some(true) {
@@ -716,7 +756,10 @@ impl Runtime<'_> {
                     .map(string)
                     .map_err(|error| fail(error, PRECISION_ERROR))
             }
-            PrimitiveMethod::BooleanToString | PrimitiveMethod::BooleanValueOf => {
+            PrimitiveMethod::BooleanToString
+            | PrimitiveMethod::BooleanValueOf
+            | PrimitiveMethod::StringToString
+            | PrimitiveMethod::StringValueOf => {
                 unreachable!("not a Number member")
             }
         }

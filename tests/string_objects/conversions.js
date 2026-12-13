@@ -1,0 +1,43 @@
+// A String object where a string is converted: operators, methods, keys, JSON and printing.
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var w = new String("42"), x = new String("ab");
+show("print", function () { print(w, x, new Number(5), new Boolean(false)); return "ok"; });
+show("numeric", function () { return Number(w) + parseInt(w) + parseFloat(new String("1.5x")) + Math.max(w, 1) + Math.abs(new String("-3")) + " " + isNaN(x) + isFinite(w) + Number.isNaN(w); });
+show("ops", function () { return (w * 1) + (w - 1) + (w / 2) + " " + (w | 0) + (w << 1) + (~w) + " " + (-w) + (+w) + " " + (w ** 2) + (w % 5); });
+show("plus", function () { return (w + 1) + (1 + w) + (w + w) + (x + undefined) + (x + null) + (x + true); });
+show("cmp", function () { return (x < "b") + " " + (x > "a") + " " + (w == 42) + " " + (w === 42) + " " + (w == "42") + " " + (w <= x) + " " + (null == x) + (undefined == x); });
+show("inc", function () { var y = new String("5"); y++; var z = new String("a"); z += "b"; return typeof y + y + typeof z + z; });
+show("template", function () { return `${w}-${x}-${[x, w]}`; });
+show("string methods", function () { return x.toUpperCase() + x.charAt(1) + x.charCodeAt(0) + x.indexOf("b") + x.slice(-1) + x.substring(1) + x.split("").length + x.concat("!") + x.padEnd(4, "*") + x.at(-1) + x.codePointAt(0) + x.includes("a") + x.startsWith("a") + x.endsWith("b") + x.lastIndexOf("b") + x.repeat(2) + x.trim() + x.toLowerCase() + x.replace("a", "z") + x.replaceAll("b", "y") + x.substr(1) + x.search("b"); });
+show("string methods 2", function () { return x.match(/a/)[0] + x.isWellFormed() + x.toWellFormed(); });
+show("string method symbol arg", function () { return x.indexOf(Symbol()); });
+show("string method number sym", function () { return x.charAt(Symbol()); });
+show("map keys", function () { var m = new Map([[x, 1]]); return m.get(x) + " " + m.get("ab") + " " + new Set([x, "ab", x]).size; });
+show("array", function () { var a = [x, w]; return a.join("+") + " " + a.indexOf(x) + a.includes("ab") + " " + a.toString() + " " + String(a); });
+show("sort", function () { return [new String("b"), new String("a")].sort().join(); });
+show("json nested", function () { return JSON.stringify({a: [x, w], b: new Number(1), c: new Boolean(false), d: Object("q")}, null, 1).replace(/\s+/g, " "); });
+show("json key", function () { var o = {}; o[x] = 1; return JSON.stringify(o) + (x in o) + (Object("ab") in o); });
+show("object ops", function () { var o = Object("hi"); o.extra = 1; return Object.keys(o).join() + Object.getOwnPropertyNames(o).join() + JSON.stringify(Object.entries(o)); });
+show("long ok", function () { var l = new String("y".repeat(16384)); return l.length + l[16383] + Object.keys(l).length; });
+show("freeze/proto", function () { var o = Object.freeze(new String("ab")); o.q = 1; try { "use strict"; o[0] = "z"; } catch (e) { return "err"; } return o.q + o[0] + Object.isFrozen(o); });
+show("proto prop", function () { String.prototype.zz = 7; try { return "a".zz + new String("a").zz + Object("a").zz; } finally { delete String.prototype.zz; } });
+show("proto index", function () { var o = Object.create(new String("ab")); return o[0] + o.length + Object.keys(o).length + (1 in o) + o.hasOwnProperty(0); });
+show("setter on proto", function () { var o = Object.create(new String("ab")); Object.defineProperty(o, "0", {value: "q"}); return o[0] + Object.keys(o).join(); });
+show("symbols", function () { var s = Symbol("k"); var o = new String("a"); o[s] = 1; return Object.getOwnPropertySymbols(o).length + String(o[s]) + Reflect.ownKeys(o).length; });
+show("String() forms", function () { return String(1) + String(true) + String(null) + String(undefined) + String([1, [2, 3]]) + String({}) + String(Symbol("z")) + String(1n) + String(-0) + String(1e21); });
+show("new String forms", function () { return new String(1) + new String(true) + new String(null) + new String([1, 2]) + new String(1n) + new String(-0) + new String(1e21); });
+show("new String sym wrapper", function () { return new String(Object(Symbol("a"))); });
+show("String(sym wrapper)", function () { return String(Object(Symbol("a"))); });
+show("iter", function () { var r = ""; for (var c of new String("a😀b")) r += c.length; return r + [...new String("xy")].length; });
+show("destructure", function () { var [a, b] = new String("pq"); return a + b; });
+show("Array.from", function () { return Array.from(new String("ab")).join(); });
+show("hasOwn index types", function () { var o = new String("ab"); return Object.hasOwn(o, "01") + " " + Object.hasOwn(o, 1) + " " + Object.hasOwn(o, "1.0") + " " + Object.hasOwn(o, "-0") + " " + (4294967295 in o); });
+show("big index", function () { var o = new String("ab"); o[4294967294] = 1; o[4294967295] = 2; return Object.keys(o).join(); });
+show("define accessor idx", function () { var o = new String("ab"); Object.defineProperty(o, "0", {get: function () { return 1; }}); });
+show("defineProperties", function () { var o = new String("ab"); Object.defineProperties(o, {"0": {value: "a"}, q: {value: 1}}); return o[0] + o.q; });
+show("defineProperties bad", function () { var o = new String("ab"); Object.defineProperties(o, {"1": {value: "z"}}); });
+show("Reflect", function () { var o = new String("ab"); return Reflect.set(o, 0, "z") + " " + Reflect.deleteProperty(o, 0) + " " + Reflect.defineProperty(o, 0, {value: "q"}) + " " + Reflect.defineProperty(o, 0, {value: "a"}) + " " + Reflect.has(o, 1) + Reflect.get(o, 1) + Reflect.getOwnPropertyDescriptor(o, "length").value; });
+show("Object.is", function () { return Object.is(x, x) + " " + Object.is(Object(x), x); });
+show("setPrototypeOf", function () { var o = new String("ab"); Object.setPrototypeOf(o, null); return o[0] + o.length + typeof o.valueOf; });
+
+show("instance", function () { return (x instanceof String) + (Object(x) === x) + (typeof x.valueOf()) + (x.valueOf() === "ab") + (x.toString() === "ab"); });

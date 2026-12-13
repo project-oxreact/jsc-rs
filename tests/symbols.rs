@@ -185,9 +185,8 @@ fn unsupported_forms_are_rejected_not_faked() {
     for source in [
         // The functions of `Symbol` have no name or length here.
         "typeof Symbol.keyFor.name",
-        // User conversions of a description, and a string's wrapper.
+        // User conversions of a description.
         "Symbol({toString: 1})",
-        "Object('a')",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

@@ -1,0 +1,63 @@
+typeof objectobjectobjectstringobject
+length 3 0 4 3 0 9 4
+index abé undefined 55357 bundefinedundefined
+descs "a"/false/true/false "é"/false/true/false none number/false/false/false number/false/false/false
+names 0,1,2,length|length|length,toString,valueOf
+keys 0,1,2|2|[["0","x"],["1","y"]]["x","y"]
+keys extra 0,1,5,length,x,1.5|0,1,5,x,1.5
+for in 0,1,z
+in true false true falsetrue
+hasOwn true false true true truefalse
+assign idx a
+assign idx strict TypeError: Attempted to assign to readonly property.
+assign length 3
+assign length strict TypeError: Attempted to assign to readonly property.
+assign beyond cq20,1,2,7
+delete false
+delete strict TypeError: Unable to delete property.
+delete length false
+delete beyond true false true
+define idx TypeError: Attempting to change value of a readonly property.
+define idx same a
+define length TypeError: Attempting to change value of a readonly property.
+define beyond q0,1,5
+freeze true true falsea
+seal true trueundefined
+freeze empty true true
+gopd all {"0":{"value":"a","writable":false,"enumerable":true,"configurable":false},"1":{"value":"b","writable":false,"enumerable":true,"configurable":false},"length":{"value":2,"writable":false,"enumerable":false,"configurable":false}}
+assign obj {"0":"a","1":"b"}{"0":"a","1":"b"}
+json "ab"["a\"b"]{"k":"v"}
+coerce + ab ba 10 016 a1
+coerce cmp true false false true true false
+String() xytp-q2
+typeof ops stringnumbertfalse
+keys obj 1,k
+array idx 20 -1 false 2
+identity true false false true false
+valueOf/toString abéabéstringqw|
+receiver err Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error
+methods AbABbc2b2abcc--aabab
+methods args 2 true true 2 aXc xy abc--
+this sloppy object string object
+this value 3x2a
+Object(str) object2itrueString
+new String args 1.5truenullundefined[object Object]1,2Symbol.iterator|object
+sym TypeError: Cannot convert a symbol to a string
+String(sym) Symbol(a)
+str prim props 2b2undefinedundefined0,1,length
+str prim assign abundefined
+str prim assign strict TypeError: Attempted to assign to readonly property.
+str prim assign strict len TypeError: Attempted to assign to readonly property.
+str prim assign strict x TypeError: Attempted to assign to readonly property.
+long 5000x5000
+String vals 5objectundefinednulltrue1,2[object Object]
+same unit a4true
+unicode keys 0,1"éé"
+spread a,ba,b
+for of a.b.
+destructure xy
+lastIndex 3
+setProto 2function
+proto true true true truefalsetrue object 0 true
+proto names length,toString,valueOf
+String props object/false/false/false function/true/false/true number/false/false/true "String"/false/false/true 1Stringfunction

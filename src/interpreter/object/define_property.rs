@@ -639,6 +639,51 @@ fn string_descriptor(
     )
 }
 
+/// A string that equals the value of a read-only property is that value.
+/// Strings are cells and `SameValue` compares cells, so without this a
+/// redefinition with an equal string would be rejected as a change.
+fn same_text_as_current(
+    runtime: &Runtime<'_>,
+    target: Value,
+    property: &PropertyKey,
+    descriptor: &Descriptor<Value>,
+) -> Descriptor<Value> {
+    let realm = runtime.realm();
+    let Descriptor::Data {
+        value: Some(new),
+        writable,
+        enumerable,
+        configurable,
+    } = descriptor
+    else {
+        return descriptor.clone();
+    };
+    let Ok(Some(Property::Data {
+        value: old,
+        writable: false,
+        ..
+    })) = realm.space.get_own_property(target, property)
+    else {
+        return descriptor.clone();
+    };
+    let units = |cell: Value| {
+        let text = realm.load(cell).ok()?;
+        let units = text
+            .try_string_units(crate::interpreter::HOST_STRING_LIMIT)
+            .ok()?;
+        text.is_string_like().then(|| units.into_owned())
+    };
+    if old != *new && units(old).is_some() && units(old) == units(*new) {
+        return Descriptor::Data {
+            value: Some(old),
+            writable: *writable,
+            enumerable: *enumerable,
+            configurable: *configurable,
+        };
+    }
+    descriptor.clone()
+}
+
 fn define_one(
     runtime: &Runtime<'_>,
     target: Value,
@@ -675,7 +720,8 @@ fn define_one(
         // undefined or a callable script value, which ObjectSpace cannot see.
         space.define_own_property_validated(target, property, descriptor)
     } else {
-        space.define_own_property(target, property, descriptor)
+        let descriptor = same_text_as_current(runtime, target, property, descriptor);
+        space.define_own_property(target, property, &descriptor)
     };
     match result {
         Ok(()) => Ok(true),
@@ -906,6 +952,7 @@ pub(super) fn define_properties(
     };
     let descriptors = collect_descriptors(runtime, argument(args, 1), site)?;
     for (property, descriptor) in descriptors {
+        let descriptor = same_text_as_current(runtime, object.0.id, &property, &descriptor);
         runtime
             .realm()
             .space

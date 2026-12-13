@@ -237,8 +237,6 @@ fn what_has_no_value_here_is_refused_by_name() {
         // The accessor and the functions have no script-visible form yet.
         "Object.getOwnPropertyDescriptor(Symbol.prototype, 'description')",
         "Symbol.prototype.toString.name",
-        // Strings have no wrappers yet.
-        "Object('a')",
         // `Object.prototype.toString` is not a value either.
         "delete Symbol.prototype.toString; Symbol().toString()",
     ] {

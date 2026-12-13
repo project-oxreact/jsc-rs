@@ -987,6 +987,12 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
+            "String" => self.emit_call(
+                Callee::Host(Host::StringValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
             "RegExp" => self.emit_call(
                 Callee::Host(Host::RegExpValue),
                 &[],
@@ -1318,7 +1324,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
-                        | "Number" | "Boolean"
+                        | "Number" | "Boolean" | "String"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
                         || builtins::is_buffer_constructor(name))

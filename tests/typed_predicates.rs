@@ -395,7 +395,7 @@ fn the_searches_reserve_no_storage() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 9] = [
+const REFUSED: [&str; 8] = [
     "print(typeof new Uint8Array(2).every)",
     "print(typeof new Uint8Array(2).findLastIndex)",
     // `map` and `filter` still create their result through the species constructor.
@@ -407,8 +407,6 @@ const REFUSED: [&str; 9] = [
     "Object.prototype.findLast = function () { return 'polluted' }; print(new Uint8Array([1, 2]).findLast(function (x) { return x > 1 }))",
     // `flatMap` is still not implemented for typed arrays.
     "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
-    // A sloppy function boxes a string thisArg.
-    "new Uint8Array(1).some(function () { print(typeof this); return true }, 'text')",
 ];
 
 #[test]

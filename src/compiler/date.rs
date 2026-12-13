@@ -407,12 +407,22 @@ pub(super) fn printable<'a>(
     args: &'a [RuntimeValue],
     zone: &mut Zone,
 ) -> std::result::Result<Cow<'a, [RuntimeValue]>, Error> {
-    if args.iter().all(|arg| arg.date_value().is_none()) {
+    let wrapper = |arg: &RuntimeValue| matches!(arg, RuntimeValue::Object(object) if object.is_primitive_wrapper());
+    if args
+        .iter()
+        .all(|arg| arg.date_value().is_none() && !wrapper(arg))
+    {
         return Ok(Cow::Borrowed(args));
     }
     args.iter()
         .map(|arg| match arg.date_value() {
-            None => Ok(arg.clone()),
+            // A number, boolean or string object prints as the value it holds.
+            None => match arg {
+                RuntimeValue::Object(object) => {
+                    Ok(object.boxed_primitive()?.unwrap_or_else(|| arg.clone()))
+                }
+                _ => Ok(arg.clone()),
+            },
             Some(time) => zone
                 .format(Format::DateAndTime, time)
                 .map(|text| RuntimeValue::text(&text))

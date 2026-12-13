@@ -101,6 +101,10 @@ impl super::Runtime<'_> {
             // An array stringifies by joining its elements.
             R::Object(object) if object.is_array()? => value.array_join(&[])?,
             R::Symbol(_) => return Err(super::symbol_string_error()),
+            R::Object(_) => match value.intrinsic_string()? {
+                Some(text) => text,
+                None => value.to_js_string(),
+            },
             other => other.to_js_string(),
         };
         match text {
@@ -286,12 +290,14 @@ impl super::Runtime<'_> {
                 Node::Undefined
             }
             // A Number or Boolean wrapper is written as the value it holds.
-            cell if realm.boxed_scalar(cell).is_some() => {
-                match realm.root(cell)?.boxed_primitive()? {
-                    Some(R::Scalar(word)) => return self.json_node(Value::Scalar(word)),
-                    _ => return Err(Error::Heap),
+            cell if realm.is_boxed(cell) => match realm.root(cell)?.boxed_primitive()? {
+                Some(R::Scalar(word)) => return self.json_node(Value::Scalar(word)),
+                Some(R::String(text)) => Node::String(text),
+                Some(rope @ R::Rope(_)) => {
+                    Node::String(rope.try_string_units(MAX_OUTPUT)?.into_owned().into())
                 }
-            }
+                _ => return Err(Error::Heap),
+            },
             cell => match realm.strings.borrow().get(&cell) {
                 Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
                 Some(super::StoredString::Rope(rope)) => Node::String(

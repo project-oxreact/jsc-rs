@@ -1,0 +1,37 @@
+// A String object as the argument of built-ins that convert it.
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var a = new String("a"), n = new String("65"), d = new String("12");
+show("regex arg", function () { return "xay".match(a)[0] + "xay".search(a) + "xay".replace(a, "-") + "xay".split(a).length + /a/.test(a) + new RegExp(a).source + RegExp(a).test("a"); });
+show("Symbol desc", function () { return Symbol(a).toString() + Symbol(a).description; });
+show("Error msg", function () { return new Error(a).message + Error(a).message + new TypeError(a).message; });
+show("BigInt", function () { return BigInt(d) + 1n + " " + BigInt(new String("0x10")) + " " + typeof BigInt(d); });
+show("BigInt bad", function () { return BigInt(a); });
+show("fromCharCode", function () { return String.fromCharCode(n) + String.fromCodePoint(n); });
+show("parse", function () { return parseInt(d, new String("16")) + " " + parseFloat(new String("2.5")) + " " + JSON.parse(new String("[1]")).length + JSON.parse(new String('"s"')); });
+show("Array ctor", function () { return Array(a).length + Array(new String("3")).length + Array.of(a).length; });
+show("Map", function () { return new Map([[a, 1]]).has("a") + " " + new Set([a]).has("a"); });
+show("date", function () { return new Date(new String("2020-01-01T00:00:00Z")).getTime() + " " + Date.parse(new String("2020-01-01T00:00:00Z")); });
+show("Math", function () { return Math.max(n, d) + Math.min(n, d) + Math.pow(d, 2) + Math.floor(new String("2.7")) + Math.round(new String("2.5")) + Math.sqrt(new String("9")); });
+show("Number methods", function () { return (255).toString(new String("16")) + (1.5).toFixed(new String("1")); });
+show("charAt arg", function () { return "xyz".charAt(new String("1")) + "xyz".slice(new String("1")) + "xyz".padStart(new String("5")) + "xyz"[new String("0")] + "xyz".at(new String("-1")); });
+show("repeat", function () { return "ab".repeat(new String("2")); });
+show("index", function () { return [5, 6, 7][new String("1")] + " " + ([5, 6][new String("5")] === undefined); });
+show("array methods", function () { return [1, 2, 3].slice(new String("1")).join() + [1, 2, 3].indexOf(2, new String("1")) + [3, 4].at(new String("1")) + [1, 2, 3].fill(0, new String("1")).join() + [1, 2, 3].join(new String("/")); });
+show("concat", function () { return [1].concat(a).length + "x".concat(a, n); });
+show("typed idx", function () { return new Uint8Array(new String("2")).length; });
+show("Object.keys on prim", function () { return Object.keys("ab").join() + Object.entries("ab").length + Object.getOwnPropertyNames("ab").join() + Object.values("ab").join(); });
+show("Object.assign prim", function () { return JSON.stringify(Object.assign({}, "ab")) + JSON.stringify({..."ab"}); });
+show("Object.assign wrapper target", function () { var t = new String("ab"); Object.assign(t, {q: 1}); return t.q + Object.keys(t).join(); });
+show("Object.assign wrapper idx", function () { var t = new String("ab"); Object.assign(t, {0: "z"}); return t[0]; });
+show("Object.getOwnPropertyDescriptor prim", function () { return JSON.stringify(Object.getOwnPropertyDescriptor("ab", "0")) + JSON.stringify(Object.getOwnPropertyDescriptor("ab", "length")); });
+show("instanceof sym", function () { return Object(Symbol.iterator) instanceof Symbol; });
+show("label", function () { var o = {}; o[new String("x")] = 1; o[new String("1")] = 2; return JSON.stringify(o); });
+show("in2", function () { return (new String("length") in new String("ab")); });
+show("typeof method result", function () { var w = new String("ab"); return typeof w.toString() + typeof w.valueOf() + typeof w.slice(0); });
+show("new String(new String)", function () { var i = new String("in"); var o = new String(i); return (o === i) + " " + o.length + (typeof o); });
+show("Object(new String)", function () { var i = new String("in"); return Object(i) === i; });
+show("String(new String)", function () { var i = new String("in"); return typeof String(i); });
+show("string concat obj", function () { return "a" + Object("b") + Object("c"); });
+show("switch", function () { switch (new String("a")) { case "a": return "prim"; default: return "no"; } });
+show("conditional", function () { return (new String("") ? 1 : 2) + (Object("") ? 3 : 4); });
+show("compare relational", function () { return (new String("b") > new String("a")) + " " + (new String("a") < new String("a")) + " " + (new String("a") <= new String("a")) + " " + (new String("a") == new String("a")); });

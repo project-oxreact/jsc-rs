@@ -694,6 +694,7 @@ impl Compiler<'_> {
                     | "Proxy"
                     | "Number"
                     | "Boolean"
+                    | "String"
             ),
             ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
             ExprKind::Function(_) | ExprKind::Arrow { .. } => true,

@@ -215,6 +215,7 @@ impl Runtime<'_> {
             Some(R::Scalar(word)) if word.is_number() || word.is_boolean() => {
                 self.realm.box_scalar(*word)
             }
+            Some(text @ (R::String(_) | R::Rope(_))) => self.realm.box_text(text, offset),
             // Boxed primitive objects need their own internal slots.
             _ => Err(Error::Unsupported {
                 offset,

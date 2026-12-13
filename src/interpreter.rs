@@ -672,6 +672,10 @@ where
                             RuntimeValue::Scalar(w) if w.is_number() || w.is_boolean() => {
                                 self.write(reg(0)?, Runtime::new(realm).box_primitive(w)?)?;
                             }
+                            text @ (RuntimeValue::String(_) | RuntimeValue::Rope(_)) => {
+                                let boxed = Runtime::new(realm).box_string(&text, inst.offset())?;
+                                self.write(reg(0)?, boxed)?;
+                            }
                             _ => return Err(unsupported),
                         }
                     }
@@ -1016,12 +1020,13 @@ where
                                         return Err(Error::Property);
                                     }
                                 } else if strict()
-                                    && base
-                                        .as_scalar()
-                                        .is_some_and(|word| word.is_number() || word.is_boolean())
+                                    && (base.is_string_like()
+                                        || base.as_scalar().is_some_and(|word| {
+                                            word.is_number() || word.is_boolean()
+                                        }))
                                 {
-                                    // A number or boolean primitive has no own slot
-                                    // to store into.
+                                    // A number, boolean or string primitive has no own
+                                    // slot to store into.
                                     realm.refuse(
                                         "TypeError",
                                         "Attempted to assign to readonly property.",

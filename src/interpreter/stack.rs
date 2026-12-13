@@ -1301,6 +1301,9 @@ fn execute_script_inner<B: Copy>(
                             HostConstructor::Boolean => {
                                 Runtime::new(&realm).construct_boolean(&args, construct)
                             }
+                            HostConstructor::String => {
+                                Runtime::new(&realm).construct_string(&args, construct, offset)
+                            }
                         })
                     }
                     _ => None,

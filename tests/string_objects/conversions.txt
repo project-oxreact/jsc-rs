@@ -1,0 +1,40 @@
+42 ab 5 false
+print ok
+numeric 130.5 truetruefalse
+ops 104 4284-43 -4242 17642
+plus 4211424242abundefinedabnullabtrue
+cmp true true true false true true falsefalse
+inc number6stringab
+template 42-ab-ab,42
+string methods ABb971bb2ab!ab**b97truetruetrue1ababababzbayb1
+string methods 2 atrueab
+string method symbol arg TypeError: Cannot convert a symbol to a string
+string method number sym TypeError: Cannot convert a symbol to a number
+map keys 1 undefined 2
+array ab+42 0false ab,42 ab,42
+sort a,b
+json nested { "a": [ "ab", "42" ], "b": 1, "c": false, "d": "q" }
+json key {"ab":1}truetrue
+object ops 0,1,extra0,1,length,extra[["0","h"],["1","i"],["extra",1]]
+long ok 16384y16384
+freeze/proto undefinedatrue
+proto prop 21
+proto index a20truefalse
+setter on proto q
+symbols 113
+String() forms 1truenullundefined1,2,3[object Object]Symbol(z)101e+21
+new String forms 1truenull1,2101e+21
+new String sym wrapper TypeError: Cannot convert a symbol to a string
+String(sym wrapper) TypeError: Cannot convert a symbol to a string
+iter 1212
+destructure pq
+Array.from a,b
+hasOwn index types false true false false false
+big index 0,1,4294967294,4294967295
+define accessor idx TypeError: Attempting to change access mechanism for an unconfigurable property.
+defineProperties a1
+defineProperties bad TypeError: Attempting to change value of a readonly property.
+Reflect false false false true trueb2
+Object.is true true
+setPrototypeOf a2undefined
+instance 2stringtruetrue
