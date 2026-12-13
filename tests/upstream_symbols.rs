@@ -290,10 +290,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-prototype-to-string-intrinsic.js",
         Fails("Unsupported Symbol.prototype"),
     ),
-    (
-        "symbol-toprimitive-errors.js",
-        Fails("Invalid or unsupported binding TypeError"),
-    ),
+    ("symbol-toprimitive-errors.js", Fails("Symbol.toPrimitive")),
     // Math.random is unavailable.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
