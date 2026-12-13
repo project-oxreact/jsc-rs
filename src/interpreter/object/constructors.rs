@@ -12,6 +12,7 @@ use crate::property::Descriptor;
 pub(crate) enum HostConstructor {
     Eval,
     Function,
+    FunctionPrototype,
     RegExp,
     Proxy,
     ProxyRevocable,
@@ -246,11 +247,6 @@ impl Realm {
         super_call: bool,
     ) -> Result<R, Error> {
         let description = match target {
-            // A null heritage leaves the ordinary function parent in place.
-            // This VM shares that root with Object.prototype.
-            R::Object(o) if super_call && o.identity() == self.prototypes()?.object => {
-                "function".into()
-            }
             R::Object(o) if o.is_callback() => "function".into(),
             R::Object(o) if o.is_array()? => "Array".into(),
             R::Object(o) if o.is_regexp() => "RegExp".into(),
@@ -330,6 +326,25 @@ impl Realm {
         let R::Object(object) = value else {
             return Ok(false);
         };
+        if function.host_constructor() == Some(HostConstructor::Function)
+            && object.is_callback()
+            && object.callback_info().is_none()
+            && !matches!(
+                object.host_constructor(),
+                Some(
+                    HostConstructor::Function
+                        | HostConstructor::Eval
+                        | HostConstructor::FunctionPrototype
+                )
+            )
+        {
+            // An exported or virtual host function does not yet have its
+            // JavaScript function prototype chain in this object space.
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "host function prototype",
+            });
+        }
         let R::Object(prototype) = constructor.get(&R::text("prototype"))? else {
             return fail("instanceof called on an object with an invalid prototype property.");
         };

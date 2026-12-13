@@ -118,6 +118,11 @@ const CASES: &[(&str, &str)] = &[
        "6 a\nTypeError a\nTypeError"),
     ("let F=Function;let o={toString(){globalThis.Function=()=>0;return 'return 5'}};
        print(F(o)(),Function(),F===Function)","5 0 false"),
+    ("let f=Function('return 4');let p=Function.prototype;
+       print(f instanceof Function,eval instanceof Function,Function instanceof Function,
+          p===Object.getPrototypeOf(f),p.constructor===Function,typeof p,p());
+       print(f.constructor('return 8')(),(function(){}) instanceof Function, (()=>0) instanceof Function);
+       try{new p()}catch(e){print(e.name)}","true true true true true function undefined\n8 true true\nTypeError"),
 ];
 
 fn script(source: &str) -> Script {

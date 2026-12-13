@@ -102,7 +102,7 @@ impl Runtime<'_> {
                 }
                 if matches!(
                     object.host_constructor(),
-                    Some(super::HostConstructor::Eval)
+                    Some(super::HostConstructor::Eval | super::HostConstructor::FunctionPrototype)
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }

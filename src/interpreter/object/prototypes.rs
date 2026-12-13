@@ -57,6 +57,7 @@ pub(super) struct Prototypes {
     regexp_constructor: Value,
     eval: Value,
     function: Value,
+    pub(super) function_prototype: Value,
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
@@ -88,6 +89,7 @@ impl Prototypes {
             self.regexp_constructor,
             self.eval,
             self.function,
+            self.function_prototype,
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
@@ -143,29 +145,29 @@ impl Realm {
         self.load(self.prototypes()?.global)
     }
 
-    fn dynamic_global(
+    fn dynamic_intrinsic(
         self: &Rc<Self>,
-        global: Value,
-        object: Value,
+        parent: Value,
         name: &str,
         kind: HostConstructor,
     ) -> Result<Value, ObjError> {
         let function = self
             .space
             .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
-        self.space.set_prototype_of(function, Some(object))?;
+        self.space.set_prototype_of(function, Some(parent))?;
         let label = self
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
-        for (owner, key, value, writable) in [
-            (function, "name", label, false),
-            (function, "length", Value::number(1.0), false),
-            (global, name, function, true),
-        ] {
+        let length = if kind == HostConstructor::FunctionPrototype {
+            0.0
+        } else {
+            1.0
+        };
+        for (key, value) in [("name", label), ("length", Value::number(length))] {
             self.space.define_own_property(
-                owner,
+                function,
                 &key.into(),
-                &Descriptor::data(Some(value), Some(writable), Some(false), Some(true)),
+                &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
             )?;
         }
         self.host_constructors.borrow_mut().insert(function, kind);
@@ -692,6 +694,32 @@ impl Realm {
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object)?;
         let [promise, promise_prototype, drain, print] = self.promise_intrinsics(object, global)?;
+        let function_prototype =
+            self.dynamic_intrinsic(object, "", HostConstructor::FunctionPrototype)?;
+        let function =
+            self.dynamic_intrinsic(function_prototype, "Function", HostConstructor::Function)?;
+        let eval = self.dynamic_intrinsic(function_prototype, "eval", HostConstructor::Eval)?;
+        for (owner, name, value) in [
+            (global, "Function", function),
+            (global, "eval", eval),
+            (function_prototype, "constructor", function),
+        ] {
+            space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )?;
+        }
+        space.define_own_property(
+            function,
+            &"prototype".into(),
+            &Descriptor::data(
+                Some(function_prototype),
+                Some(false),
+                Some(false),
+                Some(false),
+            ),
+        )?;
         let roots = Prototypes {
             promise,
             promise_prototype,
@@ -708,8 +736,9 @@ impl Realm {
             set,
             regexp,
             regexp_constructor,
-            function: self.dynamic_global(global, object, "Function", HostConstructor::Function)?,
-            eval: self.dynamic_global(global, object, "eval", HostConstructor::Eval)?,
+            function,
+            function_prototype,
+            eval,
             map_iterator,
             set_iterator,
             array_iterator,

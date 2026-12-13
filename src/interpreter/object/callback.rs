@@ -39,6 +39,9 @@ impl Realm {
             }
         }
         let id = value.object()?.identity();
+        self.space
+            .set_prototype_of(id, Some(self.prototypes()?.function_prototype))
+            .map_err(|_| Error::Heap)?;
         // Class declarations define their own read-only prototype in bytecode.
         if matches!(kind, FunctionKind::Ordinary) {
             self.install_prototype(id)?;

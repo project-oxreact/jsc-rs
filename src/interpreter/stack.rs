@@ -966,10 +966,6 @@ pub(crate) fn execute_script<B: Copy>(
                             .unwrap_or_default();
                         Some(match host_constructor.expect("checked above") {
                             HostConstructor::Function => unreachable!(),
-                            HostConstructor::Eval => Err(Runtime::new(&realm).throw_type_error(
-                                "eval is not a constructor",
-                                Site { offset, text },
-                            )),
                             HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
                                 &args,
                                 construct,
@@ -983,6 +979,19 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             HostConstructor::ProxyRevocable => {
                                 Runtime::new(&realm).revocable_proxy(&args, Site { offset, text })
+                            }
+                            HostConstructor::FunctionPrototype if !construct => {
+                                Ok(Word::UNDEFINED.into())
+                            }
+                            HostConstructor::Eval | HostConstructor::FunctionPrototype => {
+                                Err(Error::Thrown {
+                                    offset,
+                                    value: realm.not_constructor(
+                                        &active.frame().0.read(callee)?,
+                                        text,
+                                        kind == CallKind::SuperConstruct,
+                                    )?,
+                                })
                             }
                             HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
                                 &args,
