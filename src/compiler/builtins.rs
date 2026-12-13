@@ -210,7 +210,6 @@ pub(super) enum Host {
     ToStringSymbolCheck,
     IsUndefined,
     /// Whether the value is a Date, which reads the default hint as a string.
-    IsDate,
     /// 1 for the built-in `Number`, 2 for `String`, else 0: the super
     /// constructors whose argument has to be converted before the call.
     BoxingKind,
@@ -1499,7 +1498,6 @@ impl Builtin {
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
-                    | Host::IsDate
                     | Host::BoxingKind
                     | Host::ApplyFirstArgument
                     | Host::BigInt
@@ -2186,7 +2184,6 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
-            Host::IsDate => Word::from_bool(first.date_value().is_some()),
             Host::BoxingKind => Word::from_i32(match first {
                 RuntimeValue::Object(o) if o.is_number_constructor() => 1,
                 RuntimeValue::Object(o) if o.is_string_constructor() => 2,

@@ -322,8 +322,8 @@ impl Compiler<'_> {
                 let text =
                     self.emit_call(Callee::Host(Host::ToStringValue), &[input], call, false)?;
                 self.mov(result, text)?;
-                self.out.branch(opcode("op_jmp"), &[], done)?;
-                return Ok(());
+                self.out.bind(done)?;
+                return Ok(result);
             }
             _ => self.out.bind(defaults)?,
         }
@@ -355,6 +355,7 @@ impl Compiler<'_> {
                 self.throw_error("TypeError", "No default value")?
             }
         }
-        Ok(())
+        self.out.bind(done)?;
+        Ok(result)
     }
 }
