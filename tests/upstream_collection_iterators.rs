@@ -60,10 +60,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding element"),
     ),
     ("map-set-iterator-speculated-types.js", Passes),
-    (
-        "modify-set-during-iteration.js",
-        Fails("Unsupported call target at UTF-16 offset 1852"),
-    ),
+    ("modify-set-during-iteration.js", Passes),
     ("set-iterator-result-should-have-expected-shape.js", Passes),
     ("map-set-iterator-next-intrinsic.js", PassesWithBudget),
     ("map-iterator-creation-fail.js", Passes),
@@ -71,11 +68,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Array iterators (`[].entries()`).
     ("map-iterators-next.js", Passes),
     ("set-iterators-next.js", Passes),
-    // The shell gc() call remains unsupported.
-    (
-        "modify-map-during-iteration.js",
-        Fails("Unsupported call target at UTF-16 offset 2044"),
-    ),
+    ("modify-map-during-iteration.js", Passes),
     (
         "map-set-iterator-next-deferred-commit.js",
         Fails("Unsupported call target"),

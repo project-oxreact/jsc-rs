@@ -51,6 +51,7 @@ pub(super) enum Host {
     /// `memory.grow(delta)`, a method of `WebAssembly.Memory` objects.
     WasmMemoryGrow,
     Print,
+    CollectGarbage,
     String,
     StringFromCharCode,
     StringFromCodePoint,
@@ -296,6 +297,7 @@ impl Compiler<'_> {
     pub(super) fn builtin(&self, name: &str) -> Option<Host> {
         Some(match name {
             "print" if self.shell => Host::Print,
+            "gc" | "fullGC" if self.shell => Host::CollectGarbage,
             "String" => Host::String,
             "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
@@ -970,6 +972,8 @@ impl Builtin {
             && !matches!(
                 self.host,
                 Host::Print
+                    | Host::CollectGarbage
+                    | Host::MathRandom
                     | Host::Json(_)
                     | Host::ArrayMethod(ArrayMethod::Join)
                     | Host::BigInt
@@ -1028,6 +1032,7 @@ impl Builtin {
         // Unlike the globals, Number predicates never coerce the argument.
         let number_value = || first.as_scalar().and_then(Word::as_number);
         let result = match self.host {
+            Host::CollectGarbage => Word::from_number_purified(runtime.collect_garbage()? as f64),
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED

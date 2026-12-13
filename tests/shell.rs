@@ -18,6 +18,23 @@ fn loop_and_output() {
 }
 
 #[test]
+fn shell_collection_preserves_live_objects_and_shadowing() {
+    let out = run("let a={n:41}, calls=0; a.self=a;
+        function collect(){return fullGC(++calls, Symbol())}
+        let b=gc(++calls, 1n), c=collect();
+        print(typeof gc, typeof fullGC, calls, Number.isInteger(b), b>0, c>0);
+        print(a.self===a,a.n+1);
+        function shadow(gc,fullGC){return gc()+fullGC()}
+        print(shadow(()=>7,()=>8))");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        out.stdout,
+        b"function function 2 true true true\ntrue 42\n15\n"
+    );
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn syntax_failure_precedes_execution() {
     let out = run("print(1); let a=;");
     assert!(!out.status.success());
@@ -58,6 +75,8 @@ fn compare_shells() {
     script.push_str("for(let i=0;i<100;i++){if(i%3===0)continue;if(i>80)break;print(i*2)}");
     script.push_str("function raise(n){if(n) return raise(n-1); throw -0;} try {raise(15)}catch(e){print(1/e)} try {try{throw true}catch(x){var x=7;throw x}}catch(y){print(y)} print(x);");
     script.push_str("let c=0; a=0; b=null; print(a ??= ++c, a &&= ++c, b ??= ++c, b ||= ++c, a ||= ++c, c); print((a &&= 5)+(a=9));");
+    script
+        .push_str("let x={n:42};x.ref=x;print(typeof gc,typeof fullGC,gc()>0,fullGC()>0,x.ref.n);");
     let reference = || {
         Command::new(std::env::var_os("NATIVE_JSC").unwrap())
             .args(["-e", &script])
