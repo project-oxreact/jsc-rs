@@ -172,7 +172,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Accessors, private names and user-defined coercion.
     (
         "by-val-symbol-key-collected-in-slow-path.js",
-        Fails("Unsupported constructor at UTF-16 offset 1259"),
+        Fails("Execution error: Unsupported { offset: 20, opcode: \"Proxy operation\" }"),
     ),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
@@ -231,7 +231,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-enumeration-order.js",
-        Fails("Unsupported constructor"),
+        Fails("Execution error: Unsupported { offset: 35, opcode: \"op_call\" }"),
     ),
     (
         "symbol-hasInstance.js",
