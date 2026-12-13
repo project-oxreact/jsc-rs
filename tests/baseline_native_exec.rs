@@ -664,6 +664,156 @@ fn baseline_candidate_osr_loop_entry_and_refusals() {
     ));
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_executes_bitwise_and_shift_ops_with_exact_js_semantics_and_slow_exits() {
+    let source = "
+        function mixBits(a, b) {
+            let t1 = (a & b) | (a ^ b);
+            let t2 = ~t1;
+            let t3 = (t2 & 0x0f0f0f0f) ^ (a & -1);
+            let t4 = (t3 | 0) ^ 0;
+            let s1 = (a << b) ^ (b >> 1);
+            let s2 = (a >>> 1) ^ (1 << (b & 7));
+            let s3 = (a << 0) ^ (a >> 0) ^ (a << 33);
+            return (t4 ^ s1 ^ s2 ^ s3) | 0;
+        }
+        function ushr(a, b) {
+            return a >>> b;
+        }
+        function bitAndAlias(a, b) {
+            let x = a;
+            x = x & b;
+            return x;
+        }
+        function bitNot(a) {
+            return ~a;
+        }
+        function negInt(a) {
+            return -a;
+        }
+    ";
+    let script = compile_js(source);
+
+    let mix = compile_script_function(&script, 0).expect("compile mixBits");
+    verify_objdump_decodes_all(mix.code_bytes());
+    for (a, b) in [
+        (0, 0),
+        (1, 3),
+        (-1, 1),
+        (-1, -1),
+        (i32::MAX, 31),
+        (i32::MIN, 32),
+        (0x1234_5678, 33),
+        (-0x55aa_55aa, -5),
+    ] {
+        let call_src = format!("{source}\nmixBits({a}, {b});");
+        let expected = compile_js(&call_src).execute_value(100_000).unwrap();
+        let NativeExecution::Return { value, .. } = mix
+            .execute_entry(&[i32_val(a), i32_val(b)], 100_000)
+            .unwrap()
+        else {
+            panic!("expected native return for mixBits({a}, {b})");
+        };
+        assert_eq!(value, expected, "mismatch for mixBits({a}, {b})");
+    }
+
+    // Verify op_urshift + op_unsigned: fast path for non-negative u32, exact Int32Overflow
+    // slow exit at op_unsigned when MSB is set (e.g. (-1) >>> 0 === 4294967295).
+    let ushr = compile_script_function(&script, 1).expect("compile ushr");
+    verify_objdump_decodes_all(ushr.code_bytes());
+    let NativeExecution::Return { value, .. } = ushr
+        .execute_entry(&[i32_val(-1), i32_val(1)], 10_000)
+        .unwrap()
+    else {
+        panic!("expected fast native return for (-1) >>> 1");
+    };
+    assert_eq!(value, i32_val(i32::MAX));
+
+    let NativeExecution::Return { value, .. } = ushr
+        .execute_entry(&[i32_val(42), i32_val(0)], 10_000)
+        .unwrap()
+    else {
+        panic!("expected fast native return for 42 >>> 0");
+    };
+    assert_eq!(value, i32_val(42));
+
+    let NativeExecution::SlowExit { pc, reason, .. } = ushr
+        .execute_entry(&[i32_val(-1), i32_val(0)], 10_000)
+        .unwrap()
+    else {
+        panic!("expected op_unsigned slow exit for (-1) >>> 0");
+    };
+    assert_eq!(reason, SlowExitReason::Int32Overflow);
+    let inst = decode_at(&script.function_block(1).unwrap().bytecode().bytes, pc).unwrap();
+    assert_eq!(inst.opcode().name, "op_unsigned");
+
+    // Non-Int32 slow exits preserve aliased destination local untouched.
+    let alias = compile_script_function(&script, 2).expect("compile bitAndAlias");
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); alias.locals()];
+    let NativeExecution::SlowExit { pc, reason, .. } = alias
+        .execute_entry_with_locals(
+            &mut locals,
+            &[
+                i32_val(77),
+                RuntimeValue::Scalar(ValueBits::from_number_purified(3.5)),
+            ],
+            10_000,
+        )
+        .unwrap()
+    else {
+        panic!("expected RhsNotInt32 slow exit for 77 & 3.5");
+    };
+    assert_eq!(reason, SlowExitReason::RhsNotInt32);
+    let inst = decode_at(&script.function_block(2).unwrap().bytecode().bytes, pc).unwrap();
+    assert_eq!(inst.opcode().name, "op_bitand");
+    // `x` was initialized to 77 before `x = x & b` faulted and must still be 77.
+    assert!(locals.contains(&i32_val(77)));
+
+    // op_bitnot fast path and -0.0 / string slow exits.
+    let bitnot = compile_script_function(&script, 3).expect("compile bitNot");
+    let NativeExecution::Return { value, .. } =
+        bitnot.execute_entry(&[i32_val(0)], 10_000).unwrap()
+    else {
+        panic!("expected fast return for ~0");
+    };
+    assert_eq!(value, i32_val(-1));
+
+    for bad in [
+        RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+        str_val("5"),
+        RuntimeValue::Scalar(ValueBits::UNDEFINED),
+    ] {
+        let NativeExecution::SlowExit { pc, reason, .. } =
+            bitnot.execute_entry(&[bad], 10_000).unwrap()
+        else {
+            panic!("expected LhsNotInt32 slow exit for ~non-int");
+        };
+        assert_eq!(reason, SlowExitReason::LhsNotInt32);
+        let inst = decode_at(&script.function_block(3).unwrap().bytecode().bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_bitnot");
+    }
+
+    // op_negate fast path and exact slow exits on 0 (-0.0) and i32::MIN (+2147483648.0).
+    let neg = compile_script_function(&script, 4).expect("compile negInt");
+    verify_objdump_decodes_all(neg.code_bytes());
+    let NativeExecution::Return { value, .. } = neg.execute_entry(&[i32_val(42)], 10_000).unwrap()
+    else {
+        panic!("expected fast return for -42");
+    };
+    assert_eq!(value, i32_val(-42));
+    for boundary in [0, i32::MIN] {
+        let NativeExecution::SlowExit { pc, reason, .. } =
+            neg.execute_entry(&[i32_val(boundary)], 10_000).unwrap()
+        else {
+            panic!("expected Int32Overflow slow exit for -({boundary})");
+        };
+        assert_eq!(reason, SlowExitReason::Int32Overflow);
+        let inst = decode_at(&script.function_block(4).unwrap().bytecode().bytes, pc).unwrap();
+        assert_eq!(inst.opcode().name, "op_negate");
+    }
+}
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[test]
 fn unsupported_platform_returns_explicit_platform_error() {

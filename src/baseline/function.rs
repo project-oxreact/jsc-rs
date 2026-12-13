@@ -2,7 +2,9 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/jit/{JIT.h,JITInlines.h,JITArithmetic.cpp,JITAddGenerator.cpp,
-//     JITSubGenerator.cpp,AssemblyHelpers.h,GPRInfo.h}
+//     JITSubGenerator.cpp,JITBitBinaryOpGenerator.h,JITBitAndGenerator.cpp,
+//     JITBitOrGenerator.cpp,JITBitXorGenerator.cpp,JITLeftShiftGenerator.cpp,
+//     JITRightShiftGenerator.cpp,AssemblyHelpers.h,GPRInfo.h}
 //   Source/JavaScriptCore/assembler/{X86Assembler.h,MacroAssemblerX86_64.h}
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
@@ -24,7 +26,7 @@ use super::{
     FIRST_ARGUMENT_REGISTER, FastOperandLoads, LoweringContext, LoweringError, VirtualRegister,
     is_valid_js_scalar, lower_op_add_instruction, lower_op_sub_instruction,
 };
-use crate::bytecode::{DecodeError, Instruction, Opcode, instructions, validate_branches};
+use crate::bytecode::{DecodeError, Instruction, Opcode, Value, instructions, validate_branches};
 use crate::compiler::{BaselineCandidate, BlockView, LoopLivenessError, Script};
 use crate::interpreter::RuntimeValue;
 use crate::tiering::Event;
@@ -808,6 +810,259 @@ fn compile_validated_block(
                     emit_store_local(&mut enc, Gpr::Rax, dst_local)?;
                 }
             }
+            "op_bitand" | "op_bitor" | "op_bitxor" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                validate_binary_profile(inst, pc, sites)?;
+
+                let lhs_const = const_int32(lhs, block.constants());
+                let rhs_const = const_int32(rhs, block.constants());
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                match (lhs_const, rhs_const) {
+                    (Some(lc), Some(rc)) => {
+                        let folded = match opcode.name {
+                            "op_bitand" => lc & rc,
+                            "op_bitor" => lc | rc,
+                            "op_bitxor" => lc ^ rc,
+                            _ => unreachable!(),
+                        };
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_i32r(folded, Gpr::Rax);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                    }
+                    (Some(c), None) | (None, Some(c)) => {
+                        let (var, reason) = if lhs_const.is_some() {
+                            (rhs, SlowExitReason::RhsNotInt32)
+                        } else {
+                            (lhs, SlowExitReason::LhsNotInt32)
+                        };
+                        emit_load_vreg(&mut enc, var, Gpr::Rsi)?;
+                        let bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: bad,
+                            pc,
+                            reason,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        match (opcode.name, c) {
+                            ("op_bitand", -1) | ("op_bitor" | "op_bitxor", 0) => {
+                                enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                            }
+                            ("op_bitand", imm) => {
+                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                                enc.andl_ir(imm, Gpr::Rax);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            ("op_bitor", imm) => {
+                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                                enc.orl_ir(imm, Gpr::Rax);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            ("op_bitxor", imm) => {
+                                enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                                enc.xorl_ir(imm, Gpr::Rax);
+                                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    (None, None) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        match opcode.name {
+                            "op_bitand" => enc.andl_rr(Gpr::Rdx, Gpr::Rax),
+                            "op_bitor" => enc.orl_rr(Gpr::Rdx, Gpr::Rax),
+                            "op_bitxor" => enc.xorl_rr(Gpr::Rdx, Gpr::Rax),
+                            _ => unreachable!(),
+                        }
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                    }
+                }
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_bitnot" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                let not_int = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                pending_slows.push(PendingSlow {
+                    site: not_int,
+                    pc,
+                    reason: SlowExitReason::LhsNotInt32,
+                });
+                enc.decq_r(Gpr::R13);
+                enc.notl_r(Gpr::Rax);
+                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_negate" => {
+                // Guarded Int32 unary negation: `0` must slow-exit to produce `-0.0` and
+                // `i32::MIN` must slow-exit to produce `+2147483648.0`.
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                let not_int = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                pending_slows.push(PendingSlow {
+                    site: not_int,
+                    pc,
+                    reason: SlowExitReason::LhsNotInt32,
+                });
+                enc.testl_rr(Gpr::Rax, Gpr::Rax);
+                let is_zero = enc.je_rel32();
+                pending_slows.push(PendingSlow {
+                    site: is_zero,
+                    pc,
+                    reason: SlowExitReason::Int32Overflow,
+                });
+                enc.negl_r(Gpr::Rax);
+                let overflow = enc.jo_rel32();
+                pending_slows.push(PendingSlow {
+                    site: overflow,
+                    pc,
+                    reason: SlowExitReason::Int32Overflow,
+                });
+                enc.decq_r(Gpr::R13);
+                enc.orq_rr(Gpr::R14, Gpr::Rax);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_lshift" | "op_rshift" | "op_urshift" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                if opcode.name != "op_urshift" {
+                    validate_binary_profile(inst, pc, sites)?;
+                }
+
+                let lhs_const = const_int32(lhs, block.constants());
+                let rhs_const = const_int32(rhs, block.constants());
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+
+                match (lhs_const, rhs_const) {
+                    (Some(lc), Some(rc)) => {
+                        let shift = (rc as u32) & 0x1f;
+                        let folded = match opcode.name {
+                            "op_lshift" => lc.wrapping_shl(shift),
+                            "op_rshift" => lc.wrapping_shr(shift),
+                            "op_urshift" => (lc as u32).wrapping_shr(shift) as i32,
+                            _ => unreachable!(),
+                        };
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_i32r(folded, Gpr::Rax);
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                    }
+                    (None, Some(rc)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        let shift = ((rc as u32) & 0x1f) as u8;
+                        if shift == 0 {
+                            enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+                        } else {
+                            enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                            match opcode.name {
+                                "op_lshift" => enc.shll_i8r(shift, Gpr::Rax),
+                                "op_rshift" => enc.sarl_i8r(shift, Gpr::Rax),
+                                "op_urshift" => enc.shrl_i8r(shift, Gpr::Rax),
+                                _ => unreachable!(),
+                            }
+                            enc.orq_rr(Gpr::R14, Gpr::Rax);
+                        }
+                    }
+                    (Some(lc), None) => {
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_i32r(lc, Gpr::Rax);
+                        enc.movl_rr(Gpr::Rdx, Gpr::Rcx);
+                        match opcode.name {
+                            "op_lshift" => enc.shll_cl_r(Gpr::Rax),
+                            "op_rshift" => enc.sarl_cl_r(Gpr::Rax),
+                            "op_urshift" => enc.shrl_cl_r(Gpr::Rax),
+                            _ => unreachable!(),
+                        }
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                    }
+                    (None, None) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+                        enc.movl_rr(Gpr::Rdx, Gpr::Rcx);
+                        match opcode.name {
+                            "op_lshift" => enc.shll_cl_r(Gpr::Rax),
+                            "op_rshift" => enc.sarl_cl_r(Gpr::Rax),
+                            "op_urshift" => enc.shrl_cl_r(Gpr::Rax),
+                            _ => unreachable!(),
+                        }
+                        enc.orq_rr(Gpr::R14, Gpr::Rax);
+                    }
+                }
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_unsigned" => {
+                // JSC emits `op_unsigned` after `op_urshift` to expose the unsigned 32-bit
+                // value: non-negative Int32 passes through untouched, while negative Int32
+                // (values in 2^31..2^32) slow-exits to box as an IEEE-754 double.
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                let not_int = enc.branch_if_not_int32(Gpr::Rax, Gpr::R14);
+                pending_slows.push(PendingSlow {
+                    site: not_int,
+                    pc,
+                    reason: SlowExitReason::LhsNotInt32,
+                });
+                enc.testl_rr(Gpr::Rax, Gpr::Rax);
+                let neg_u32 = enc.js_rel32();
+                pending_slows.push(PendingSlow {
+                    site: neg_u32,
+                    pc,
+                    reason: SlowExitReason::Int32Overflow,
+                });
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
             "op_to_numeric" | "op_to_number" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
@@ -1300,6 +1555,41 @@ fn resolve_target(
         .ok_or(CompileError::Refused(RefusalReason::InvalidBranchTarget {
             offset: pc,
         }))
+}
+
+fn const_int32(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<i32> {
+    let index = vreg.constant_index()?;
+    constants
+        .get(index as usize)
+        .and_then(RuntimeValue::as_scalar)
+        .and_then(ValueBits::as_i32)
+}
+
+fn validate_binary_profile(
+    inst: Instruction<'_>,
+    pc: usize,
+    sites: &[crate::interpreter::BinaryArithProfile],
+) -> Result<(), CompileError> {
+    let Some(Value::Unsigned(profile_index)) = inst.operands().nth(3).map(|op| op.value) else {
+        return Err(CompileError::Refused(RefusalReason::InvalidProfile {
+            offset: pc,
+            profile_index: u32::MAX,
+        }));
+    };
+    if let Some(site) = sites.get(profile_index as usize) {
+        if site.offset() != pc {
+            return Err(CompileError::Refused(RefusalReason::InvalidProfile {
+                offset: pc,
+                profile_index,
+            }));
+        }
+    } else if !sites.is_empty() {
+        return Err(CompileError::Refused(RefusalReason::InvalidProfile {
+            offset: pc,
+            profile_index,
+        }));
+    }
+    Ok(())
 }
 
 fn comparison_condition(name: &str) -> Condition {

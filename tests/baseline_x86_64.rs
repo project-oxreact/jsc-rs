@@ -1417,3 +1417,67 @@ fn contract_plan_and_link_error_handling_is_strict() {
         })
     );
 }
+
+#[test]
+fn bitwise_and_shift_encodings_match_gnu_as() {
+    let mut enc = X86_64Encoder::new();
+    let mut asm = String::new();
+
+    for (src, dst) in [
+        (Gpr::Rdx, Gpr::Rax),
+        (Gpr::Rsi, Gpr::Rcx),
+        (Gpr::R10, Gpr::Rax),
+        (Gpr::Rdx, Gpr::R11),
+        (Gpr::R14, Gpr::R15),
+    ] {
+        enc.andl_rr(src, dst);
+        asm.push_str(&format!("and {}, {}\n", gpr_name_32(dst), gpr_name_32(src)));
+        enc.orl_rr(src, dst);
+        asm.push_str(&format!("or {}, {}\n", gpr_name_32(dst), gpr_name_32(src)));
+        enc.xorl_rr(src, dst);
+        asm.push_str(&format!("xor {}, {}\n", gpr_name_32(dst), gpr_name_32(src)));
+    }
+
+    for dst in [Gpr::Rax, Gpr::Rcx, Gpr::R10, Gpr::R15] {
+        for imm in [0i32, 1, 127, -128, 128, -129, 0x1234_5678, i32::MIN] {
+            enc.andl_ir(imm, dst);
+            asm.push_str(&format!("and {}, {imm}\n", gpr_name_32(dst)));
+            enc.orl_ir(imm, dst);
+            asm.push_str(&format!("or {}, {imm}\n", gpr_name_32(dst)));
+            enc.xorl_ir(imm, dst);
+            asm.push_str(&format!("xor {}, {imm}\n", gpr_name_32(dst)));
+        }
+        enc.notl_r(dst);
+        asm.push_str(&format!("not {}\n", gpr_name_32(dst)));
+        enc.negl_r(dst);
+        asm.push_str(&format!("neg {}\n", gpr_name_32(dst)));
+        for shift in [0u8, 1, 2, 7, 31, 32, 33] {
+            let masked = shift & 31;
+            enc.shll_i8r(shift, dst);
+            asm.push_str(&format!("shl {}, {masked}\n", gpr_name_32(dst)));
+            enc.sarl_i8r(shift, dst);
+            asm.push_str(&format!("sar {}, {masked}\n", gpr_name_32(dst)));
+            enc.shrl_i8r(shift, dst);
+            asm.push_str(&format!("shr {}, {masked}\n", gpr_name_32(dst)));
+        }
+        enc.shll_cl_r(dst);
+        asm.push_str(&format!("shl {}, cl\n", gpr_name_32(dst)));
+        enc.sarl_cl_r(dst);
+        asm.push_str(&format!("sar {}, cl\n", gpr_name_32(dst)));
+        enc.shrl_cl_r(dst);
+        asm.push_str(&format!("shr {}, cl\n", gpr_name_32(dst)));
+    }
+
+    let expected = assemble_x86_64_intel(&asm);
+    assert_eq!(enc.bytes(), expected.as_slice());
+
+    let mut branch_enc = X86_64Encoder::new();
+    let js_site = branch_enc.js_rel32();
+    let target = branch_enc.len();
+    branch_enc
+        .patch_rel32(js_site, target)
+        .expect("patch js rel32");
+    let disasm = disassemble_x86_64(branch_enc.bytes());
+    assert_eq!(disasm.len(), 1);
+    assert_eq!(disasm[0].text, "js 0x6");
+}

@@ -317,6 +317,110 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: false,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "bitwise_and_shift_hot_loops_and_osr",
+        source: "
+            function xorshiftLoop(seed, steps) {
+                var x = seed | 0;
+                for (var i = 0; i < steps; i++) {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x = (x + (i & 255)) | 0;
+                }
+                return x;
+            }
+            function bitOps(a, b) {
+                var r1 = (a & b) ^ (~a | b);
+                var r2 = (a & -1) + (b | 0) + (a ^ 0);
+                var r3 = (a & 0x7fff0000) | (b & 0xff);
+                var r4 = (a << b) + (a >> b) + (a >>> 1);
+                var r5 = (1 << (b & 31)) ^ (-1 >> (b & 7)) ^ (-1 >>> 2);
+                var r6 = (a << 0) + (a >> 32) + (a << 33) + (a >> -1);
+                return (r1 ^ r2 ^ r3 ^ r4 ^ r5 ^ r6) | 0;
+            }
+            __emit('xs_osr', xorshiftLoop(246353424, 700));
+            __emit('xs_entry', xorshiftLoop(-1234567, 80));
+            var acc = 0;
+            for (var k = -25; k < 25; k++) {
+                acc = (acc ^ bitOps(k * 1000003 | 0, k)) | 0;
+            }
+            __emit('bit_acc', acc);
+            __emit('edge_min', bitOps(-2147483648, 31));
+            __emit('edge_max', bitOps(2147483647, -2147483648));
+            acc;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "bitwise_and_shift_slow_exits_unsigned_overflow_and_coercions",
+        source: "
+            function uRight(a, b) { return a >>> b; }
+            function bAnd(a, b) { return a & b; }
+            function bOr(a, b) { return a | b; }
+            function bXor(a, b) { return a ^ b; }
+            function bNot(a) { return ~a; }
+            function lSh(a, b) { return a << b; }
+            function rSh(a, b) { return a >> b; }
+            function osrUnsignedCross(start, count) {
+                var x = start;
+                var acc = 0;
+                for (var i = 0; i < count; i++) {
+                    acc = (acc + (x >>> 0)) | 0;
+                    x = x - 1;
+                }
+                return x >>> 0;
+            }
+            for (var i = 0; i < 45; i++) {
+                uRight(i + 1, 0);
+                bAnd(i, 15);
+                bOr(i, 7);
+                bXor(i, 3);
+                bNot(i);
+                lSh(i, 2);
+                rSh(i, 1);
+            }
+            __emit('u_neg1_0', uRight(-1, 0));
+            __emit('u_min_0', uRight(-2147483648, 0));
+            __emit('u_neg1_1', uRight(-1, 1));
+            __emit('u_neg1_32', uRight(-1, 32));
+            __emit('u_neg1_neg1', uRight(-1, -1));
+            __emit('u_dbl', uRight(3.9, 1));
+            __emit('u_undef', uRight(undefined, 0));
+            __emit('or_dbl', bOr(3.9, 0));
+            __emit('or_neg_dbl', bOr(-3.9, 0));
+            __emit('or_nz', bOr(-0, 0));
+            __emit('or_nan', bOr(NaN, 0));
+            __emit('or_inf', bOr(Infinity, 0));
+            __emit('or_big_dbl', bOr(4294967297, 0));
+            __emit('and_str', bAnd('12', '5'));
+            __emit('xor_null', bXor(null, 5));
+            __emit('lsh_bool', lSh(true, 3));
+            __emit('rsh_str', rSh('-16', '2'));
+            __emit('not_nz', bNot(-0));
+            __emit('not_dbl', bNot(1.9));
+            __emit('bi_and', bAnd(13n, 6n));
+            __emit('bi_not', bNot(5n));
+            __emit('bi_lsh', lSh(1n, 4n));
+            var errName = 'none';
+            try {
+                uRight(1n, 1n);
+            } catch (e) {
+                errName = e.name;
+            }
+            __emit('bi_ushr_err', errName);
+            var crossed = osrUnsignedCross(620, 650);
+            __emit('osr_u_cross', crossed);
+            crossed;
+        ",
+        budget: 1_000_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
