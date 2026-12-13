@@ -16,8 +16,9 @@
 //! registers keep their numbers, other temporaries take the first free
 //! palette register, and a move prefers its partner's register. Temporaries
 //! that do not fit are reported as spills. [`assign_spills`] then gives each
-//! spill a frame offset: overlapping live ranges stay disjoint, and ranges
-//! that do not overlap may share addresses. The frame is aligned.
+//! spill a frame offset. Locked slots are placed first and every spill stays
+//! off them. Overlapping live ranges stay disjoint, and ranges that do not
+//! overlap may share addresses. The frame is aligned.
 //! [`plan_spill_fills`] schedules a fill before each spilled use and a spill
 //! after each spilled def. Early and late roles stay on their own points
 //! unless the memory move has to cross the instruction. GP and FP are planned
@@ -28,8 +29,9 @@
 //! and a cycle of those copies keeps a second one. [`allocate`] runs coloring,
 //! spill assignment, and the spill/fill plan for both banks of one procedure.
 //! Precolored registers stay fixed, a scratch mention is not stored, and the
-//! two banks do not share addresses. [`verify_allocation`] checks a finished
-//! plan against interference without rerunning that allocator. Interfering
+//! two banks do not share addresses or a locked slot. [`verify_allocation`]
+//! checks a finished plan against interference without rerunning that
+//! allocator. Interfering
 //! temporaries in one bank do not share a register, precolored registers stay
 //! fixed, each temporary stays in its bank, spills match their slots and
 //! mentions, interfering spills do not alias, and every live temporary is
@@ -42,7 +44,9 @@
 //! scratch. [`plan_callee_saves`] then records the Linux x86-64 callee saves
 //! that coloring or that rewrite clobbers, including a scratch that no
 //! temporary was assigned. One save covers the procedure, and each block
-//! with no successor restores it. The slots are aligned, disjoint from
+//! with no successor restores it. A locked slot of that area's size is
+//! reused, so the saves sit in the region placed before spills; otherwise
+//! the area is placed below them. The slots are aligned, disjoint from
 //! spills, and rejected when the register or the frame is outside this
 //! subset. This does not emit code or allocate executable memory.
 //!
@@ -84,7 +88,7 @@ pub use allocate::{
 };
 pub use callee::{
     CalleeError, CalleeRestore, CalleeSave, CalleeSavePlan, LINUX_X64_CALLEE_SAVES,
-    plan_callee_saves,
+    callee_save_area, plan_callee_saves,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{
@@ -103,9 +107,9 @@ pub use shuffle::{
     ShuffleScratch, ShuffleStep, StepKind, plan_shuffle,
 };
 pub use spill::{
-    CALLER_FRAME_AND_PC_BYTES, Frame, MAX_PINNED_SLOTS, PinnedSlot, STACK_ADJUSTMENT_FOR_ALIGNMENT,
-    STACK_ALIGNMENT_BYTES, SpillError, SpillOptions, SpillSlot, SpillSpec, alignment_for_size,
-    assign_spills, spill_slot_size,
+    CALLER_FRAME_AND_PC_BYTES, Frame, LockedSlot, MAX_PINNED_SLOTS, PinnedSlot,
+    STACK_ADJUSTMENT_FOR_ALIGNMENT, STACK_ALIGNMENT_BYTES, SpillError, SpillOptions, SpillSlot,
+    SpillSpec, alignment_for_size, assign_spills, spill_slot_size,
 };
 pub use spill_plan::{
     FixKind, Fixup, SpillPlan, SpillPlanError, interval_for_spill, plan_spill_fills,

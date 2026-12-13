@@ -13,8 +13,9 @@
 //! share a register, precolored registers are unchanged, every temporary stays
 //! in its bank, every live temporary is colored or spilled, spill slots match
 //! the caller's widths and the mention schedule, and interfering spills do not
-//! alias. Spills that do not interfere may share an address. A scratch mention
-//! must keep a register. Nothing is rewritten and no code is emitted.
+//! alias. Spills that do not interfere may share an address. Locked slots are
+//! aligned, stay off spills and pins, and the frame covers them. A scratch
+//! mention must keep a register. Nothing is rewritten and no code is emitted.
 
 use super::{
     AllocateOptions, Allocation, Bank, BankAllocation, BankBudget, FixKind, Fixup, Frame,
@@ -95,7 +96,7 @@ impl std::fmt::Display for AllocationFault {
             }
             Self::Alias { tmp, .. } => write!(
                 f,
-                "spill slot for {tmp} aliases another live range or a pinned region"
+                "spill slot for {tmp} aliases another live range, a pinned region, or a locked slot"
             ),
             Self::Missing { tmp } => write!(f, "{tmp} has no register and no spill"),
             Self::Scratch { tmp } => write!(f, "scratch {tmp} needs a register"),
@@ -124,8 +125,9 @@ impl std::error::Error for AllocationFault {
 /// temporaries that interfere cannot share a register. A coalescable move does
 /// not interfere, so its ends may share. Stack aliasing follows spill
 /// placement: interfering spills stay disjoint, and a spill stays off the
-/// other bank and off pinned regions. Calling this twice returns the same
-/// fault.
+/// other bank, off pinned regions, and off locked slots. A locked slot is
+/// aligned to its alignment, disjoint from pins and other locked slots, and
+/// covered by the frame. Calling this twice returns the same fault.
 ///
 /// ```
 /// use std::collections::BTreeMap;
@@ -188,6 +190,7 @@ pub fn verify_allocation(
         &options.fp,
         &interference.fp,
     )?;
+    check_locked(allocation, &options.pinned)?;
     check_cross_alias(allocation, &options.pinned)?;
     check_frames(allocation, &options.pinned)?;
     check_schedule(code, &allocation.gp)?;
@@ -367,6 +370,77 @@ fn slot_matches(budget: &BankBudget, tmp: Tmp, slot: &SpillSlot) -> bool {
     }
 }
 
+fn check_locked(allocation: &Allocation, pinned: &[PinnedSlot]) -> Result<(), AllocationFault> {
+    let banks = [&allocation.gp.frame.locked, &allocation.fp.frame.locked];
+    for locked in banks {
+        if locked.len() > MAX_PINNED_SLOTS {
+            return Err(AllocationFault::Frame { bank: None });
+        }
+        for slot in locked {
+            if !locked_region_ok(slot) {
+                return Err(AllocationFault::Frame { bank: None });
+            }
+        }
+    }
+    let mut all: Vec<&PinnedSlot> = Vec::new();
+    all.extend(allocation.gp.frame.locked.iter());
+    all.extend(allocation.fp.frame.locked.iter());
+    for (index, slot) in all.iter().enumerate() {
+        for other in &all[index + 1..] {
+            if ranges_overlap(
+                slot.offset_from_fp,
+                slot.byte_size,
+                other.offset_from_fp,
+                other.byte_size,
+            ) {
+                return Err(AllocationFault::Frame { bank: None });
+            }
+        }
+        for pin in pinned {
+            if ranges_overlap(
+                slot.offset_from_fp,
+                slot.byte_size,
+                pin.offset_from_fp,
+                pin.byte_size,
+            ) {
+                return Err(AllocationFault::Frame { bank: None });
+            }
+        }
+    }
+    for (bank, frame) in [
+        (Bank::Gp, &allocation.gp.frame),
+        (Bank::Fp, &allocation.fp.frame),
+    ] {
+        for (&tmp, slot) in &frame.slots {
+            if all.iter().any(|locked| {
+                ranges_overlap(
+                    slot.offset_from_fp,
+                    slot.byte_size,
+                    locked.offset_from_fp,
+                    locked.byte_size,
+                )
+            }) {
+                return Err(AllocationFault::Alias { bank, tmp });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn locked_region_ok(slot: &PinnedSlot) -> bool {
+    if slot.byte_size == 0
+        || slot.alignment == 0
+        || !slot.alignment.is_power_of_two()
+        || slot.offset_from_fp >= 0
+    {
+        return false;
+    }
+    let Some(end) = slot.offset_from_fp.checked_add(i64::from(slot.byte_size)) else {
+        return false;
+    };
+    end <= 0 && slot.offset_from_fp.rem_euclid(i64::from(slot.alignment)) == 0
+}
+
 fn check_cross_alias(
     allocation: &Allocation,
     pinned: &[PinnedSlot],
@@ -428,14 +502,21 @@ fn ranges_overlap(left: i64, left_size: u32, right: i64, right_size: u32) -> boo
 }
 
 fn check_frames(allocation: &Allocation, pinned: &[PinnedSlot]) -> Result<(), AllocationFault> {
-    let gp = covered_size(&allocation.gp.frame, pinned, &[])?;
+    let gp = covered_size(
+        &allocation.gp.frame,
+        pinned,
+        &[],
+        &allocation.gp.frame.locked,
+    )?;
     if allocation.gp.frame.frame_size != gp {
         return Err(AllocationFault::Frame {
             bank: Some(Bank::Gp),
         });
     }
     let extras: Vec<SpillSlot> = allocation.gp.frame.slots.values().copied().collect();
-    let fp = covered_size(&allocation.fp.frame, pinned, &extras)?;
+    let mut shared = allocation.gp.frame.locked.clone();
+    shared.extend(allocation.fp.frame.locked.iter().copied());
+    let fp = covered_size(&allocation.fp.frame, pinned, &extras, &shared)?;
     if allocation.fp.frame.frame_size != fp {
         return Err(AllocationFault::Frame {
             bank: Some(Bank::Fp),
@@ -451,6 +532,7 @@ fn covered_size(
     frame: &Frame,
     pinned: &[PinnedSlot],
     extra: &[SpillSlot],
+    locked: &[PinnedSlot],
 ) -> Result<u32, AllocationFault> {
     let mut extent = 0u64;
     for slot in frame.slots.values() {
@@ -460,6 +542,9 @@ fn covered_size(
         grow(&mut extent, pin.offset_from_fp)?;
     }
     for slot in extra {
+        grow(&mut extent, slot.offset_from_fp)?;
+    }
+    for slot in locked {
         grow(&mut extent, slot.offset_from_fp)?;
     }
     let alignment = u64::from(STACK_ALIGNMENT_BYTES);

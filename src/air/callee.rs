@@ -22,13 +22,17 @@
 //! pinned regions. rsp, rbp, and a register outside the x86-64 file are
 //! rejected.
 //!
-//! This is not a second allocation pass. Spill slots stay where they are,
-//! so the callee area sits below them. There is no shrink wrapping, no
-//! floating-point callee save, and no code is emitted.
+//! When the allocation already holds a locked slot of this area's size and
+//! alignment, the saves are packed into the last such slot. Allocate places
+//! that slot before spill slots, so the callee area stays above them.
+//! Without a matching slot, the area is first-fit below the spills and pins
+//! already on the frame. There is no shrink wrapping, no floating-point
+//! callee save, and no code is emitted.
 
 use super::{
-    Allocation, Bank, Code, MAX_BLOCKS, MAX_INSTS, STACK_ADJUSTMENT_FOR_ALIGNMENT,
-    STACK_ALIGNMENT_BYTES, ShuffleLoc, SpillRewrite, Tmp, alignment_for_size,
+    Allocation, Bank, Code, LockedSlot, MAX_BLOCKS, MAX_INSTS, PinnedSlot,
+    STACK_ADJUSTMENT_FOR_ALIGNMENT, STACK_ALIGNMENT_BYTES, ShuffleLoc, SpillRewrite, Tmp,
+    alignment_for_size,
 };
 use std::collections::BTreeSet;
 
@@ -42,6 +46,32 @@ const STACK_POINTER: u32 = 4;
 const FRAME_POINTER: u32 = 5;
 const CALLEE_BYTES: u32 = 8;
 const CALLEE_ALIGNMENT: u32 = 8;
+
+/// Unassigned locked slot for `count` callee-saved registers.
+///
+/// `None` when `count` is zero or the byte size overflows. Alignment follows
+/// `StackSlot::alignment`: 8 bytes for one register, 16 above that.
+///
+/// ```
+/// use jsc_rs::air::callee_save_area;
+/// let area = callee_save_area(2).unwrap();
+/// assert_eq!(area.byte_size, 16);
+/// assert_eq!(area.alignment, 16);
+/// assert!(callee_save_area(0).is_none());
+/// ```
+#[must_use]
+pub const fn callee_save_area(count: u32) -> Option<LockedSlot> {
+    if count == 0 {
+        return None;
+    }
+    let Some(byte_size) = count.checked_mul(CALLEE_BYTES) else {
+        return None;
+    };
+    Some(LockedSlot {
+        byte_size,
+        alignment: alignment_for_size(byte_size),
+    })
+}
 
 /// One callee-saved register and the address where it is stored.
 ///
@@ -145,7 +175,9 @@ impl std::error::Error for CalleeError {}
 /// `allocation` and `rewrite` are read and not rebuilt. A scratch or shuffle
 /// register is saved even when no temporary was colored to it. Blocks with
 /// no successors are the returns. A procedure that never returns still
-/// records the saves.
+/// records the saves. A locked slot whose size and alignment match the save
+/// area is reused; the last match wins. Otherwise the area is placed below
+/// the frame's existing slots.
 ///
 /// ```
 /// use jsc_rs::air::{
@@ -194,15 +226,25 @@ pub fn plan_callee_saves(
         });
     }
     let packed = pack(&saves)?;
-    let slot_byte_size = u32::try_from(saves.len())
-        .ok()
-        .and_then(|count| count.checked_mul(CALLEE_BYTES))
-        .ok_or(CalleeError::Frame)?;
-    let slot_alignment = alignment_for_size(slot_byte_size);
+    let count = u32::try_from(saves.len()).map_err(|_| CalleeError::Frame)?;
+    let area = callee_save_area(count).ok_or(CalleeError::Frame)?;
+    let slot_byte_size = area.byte_size;
+    let slot_alignment = area.alignment;
+    let chosen = matching_locked(allocation, slot_byte_size, slot_alignment);
     let mut neighbors = obstacles(allocation);
-    neighbors.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
-    neighbors.dedup();
-    let slot_offset_from_fp = place_slot(slot_byte_size, slot_alignment, &neighbors)?;
+    let slot_offset_from_fp = if let Some(slot) = chosen {
+        if let Some(index) = neighbors
+            .iter()
+            .rposition(|&(offset, size)| offset == slot.offset_from_fp && size == slot.byte_size)
+        {
+            neighbors.remove(index);
+        }
+        slot.offset_from_fp
+    } else {
+        neighbors.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
+        neighbors.dedup();
+        place_slot(slot_byte_size, slot_alignment, &neighbors)?
+    };
     let addend = i64::from(slot_byte_size)
         .checked_add(slot_offset_from_fp)
         .ok_or(CalleeError::Frame)?;
@@ -293,6 +335,12 @@ fn check_frames(allocation: &Allocation) -> Result<(), CalleeError> {
         for pin in &frame.pinned {
             check_region(pin.offset_from_fp, pin.byte_size, pin.alignment)?;
             if extent_of(pin.offset_from_fp)? > u64::from(frame.frame_size) {
+                return Err(CalleeError::Frame);
+            }
+        }
+        for slot in &frame.locked {
+            check_region(slot.offset_from_fp, slot.byte_size, slot.alignment)?;
+            if extent_of(slot.offset_from_fp)? > u64::from(frame.frame_size) {
                 return Err(CalleeError::Frame);
             }
         }
@@ -448,8 +496,23 @@ fn obstacles(allocation: &Allocation) -> Vec<(i64, u32)> {
         for pin in &frame.pinned {
             regions.push((pin.offset_from_fp, pin.byte_size));
         }
+        for slot in &frame.locked {
+            regions.push((slot.offset_from_fp, slot.byte_size));
+        }
     }
     regions
+}
+
+/// Last locked slot whose size and alignment are the callee-save area.
+fn matching_locked(allocation: &Allocation, byte_size: u32, alignment: u32) -> Option<PinnedSlot> {
+    allocation
+        .gp
+        .frame
+        .locked
+        .iter()
+        .chain(allocation.fp.frame.locked.iter())
+        .rfind(|slot| slot.byte_size == byte_size && slot.alignment == alignment)
+        .copied()
 }
 
 fn place_slot(

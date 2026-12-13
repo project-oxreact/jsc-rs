@@ -377,6 +377,7 @@ Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+Source/JavaScriptCore/b3/air/AirStackSlotKind.h
 Source/JavaScriptCore/jit/RegisterAtOffsetList.h
 Source/JavaScriptCore/jit/RegisterAtOffsetList.cpp
 /*

@@ -6,17 +6,21 @@
 //! Checked register allocation for one Air procedure.
 //!
 //! Each bank is colored, then its spills receive frame slots, then each
-//! spilled use or def is given a fill or a spill. GP is placed first. FP
-//! slots treat those GP slots as pinned, so the two banks do not share
-//! addresses. A precolored temporary must keep its register. A scratch
-//! mention must keep one too: a scratch is not stored, and this planner
-//! does not split a live range to free a register for it. Nothing is
-//! rewritten and no code is emitted.
+//! spilled use or def is given a fill or a spill. Locked slots, including a
+//! callee-save area the caller reserved, are placed once before either bank's
+//! spills. GP is placed first. FP slots treat those GP slots and the locked
+//! area as obstacles, so the banks do not share addresses with each other or
+//! with a locked slot. This does not scan the callee-save set: a palette may
+//! still use rsp or rbp as an ordinary color. A precolored temporary must
+//! keep its register. A scratch mention must keep one too: a scratch is not
+//! stored, and this planner does not split a live range to free a register
+//! for it. Nothing is rewritten and no code is emitted.
 
+use super::spill::assign_spills_avoiding;
 use super::verify_allocation;
 use super::{
-    Bank, Code, ColorError, ColorOptions, Coloring, Frame, PinnedSlot, Role, SpillError,
-    SpillOptions, SpillPlan, SpillPlanError, SpillSlot, Storage, Temperature, Tmp, assign_spills,
+    Bank, Code, ColorError, ColorOptions, Coloring, Frame, LockedSlot, PinnedSlot, Role,
+    SpillError, SpillOptions, SpillPlan, SpillPlanError, SpillSlot, Storage, Temperature, Tmp,
     color, plan_spill_fills, spill_slot_size,
 };
 use std::collections::BTreeMap;
@@ -39,6 +43,10 @@ pub struct AllocateOptions {
     pub gp: BankBudget,
     pub fp: BankBudget,
     pub pinned: Vec<PinnedSlot>,
+    /// Unassigned locked regions, placed before spill slots. The last entry
+    /// is placed first. Pass the callee-save area here when it should sit
+    /// above spills. Empty leaves spill placement unchanged.
+    pub locked: Vec<LockedSlot>,
     pub minimum_temperature: Temperature,
     pub storage: Storage,
 }
@@ -101,7 +109,7 @@ impl std::fmt::Display for AllocateError {
             Self::SlotOverlap { tmp, .. } => {
                 write!(
                     f,
-                    "spill slot for {tmp} overlaps another bank or a pinned region"
+                    "spill slot for {tmp} overlaps another bank, a pinned region, or a locked slot"
                 )
             }
             Self::Fault(fault) => write!(f, "{fault}"),
@@ -123,9 +131,11 @@ impl std::error::Error for AllocateError {
 
 /// Allocate both banks of `code`.
 ///
-/// The result matches [`color`], [`assign_spills`], and [`plan_spill_fills`]
-/// run in that order. FP sees the GP slots as extra pins. The plan then has
-/// to pass [`verify_allocation`]. Calling this twice on the same input
+/// The result matches [`color`], locked-slot placement, [`assign_spills`],
+/// and [`plan_spill_fills`] in that order. Locked slots are placed once,
+/// against the caller's pinned regions, before either bank's spills. FP sees
+/// the GP slots as extra pins and stays off the locked area. The plan then
+/// has to pass [`verify_allocation`]. Calling this twice on the same input
 /// returns the same plan.
 ///
 /// ```
@@ -160,10 +170,26 @@ impl std::error::Error for AllocateError {
 /// ```
 #[must_use = "allocation errors are returned, not logged"]
 pub fn allocate(code: &Code, options: &AllocateOptions) -> Result<Allocation, AllocateError> {
-    let gp = allocate_bank(code, Bank::Gp, &options.gp, &options.pinned, options)?;
+    let gp = allocate_bank(
+        code,
+        Bank::Gp,
+        &options.gp,
+        &options.pinned,
+        &options.locked,
+        &[],
+        options,
+    )?;
     let mut pinned = options.pinned.clone();
     pinned.extend(gp.frame.slots.values().map(pin_from_slot));
-    let fp = allocate_bank(code, Bank::Fp, &options.fp, &pinned, options)?;
+    let fp = allocate_bank(
+        code,
+        Bank::Fp,
+        &options.fp,
+        &pinned,
+        &[],
+        &gp.frame.locked,
+        options,
+    )?;
     check_disjoint(&gp.frame, &fp.frame, &options.pinned)?;
     let allocation = Allocation {
         frame_size: gp.frame.frame_size.max(fp.frame.frame_size),
@@ -179,6 +205,8 @@ fn allocate_bank(
     bank: Bank,
     budget: &BankBudget,
     pinned: &[PinnedSlot],
+    locked: &[LockedSlot],
+    avoid: &[PinnedSlot],
     options: &AllocateOptions,
 ) -> Result<BankAllocation, AllocateError> {
     let coloring = color(
@@ -200,15 +228,17 @@ fn allocate_bank(
         };
         specs.insert(tmp, spill_slot_size(width).map_err(AllocateError::Spill)?);
     }
-    let frame = assign_spills(
+    let frame = assign_spills_avoiding(
         code,
         &coloring,
         &SpillOptions {
             specs,
             pinned: pinned.to_vec(),
+            locked: locked.to_vec(),
             minimum_temperature: options.minimum_temperature,
             storage: options.storage,
         },
+        avoid,
     )
     .map_err(AllocateError::Spill)?;
     let spills = plan_spill_fills(code, &frame).map_err(AllocateError::Schedule)?;
@@ -246,7 +276,7 @@ fn check_constraints(
 
 fn check_disjoint(gp: &Frame, fp: &Frame, pinned: &[PinnedSlot]) -> Result<(), AllocateError> {
     for (&tmp, slot) in &gp.slots {
-        if overlaps_any(slot, pinned) {
+        if overlaps_any(slot, pinned) || overlaps_locked(slot, gp) || overlaps_locked(slot, fp) {
             return Err(AllocateError::SlotOverlap {
                 bank: Bank::Gp,
                 tmp,
@@ -255,7 +285,11 @@ fn check_disjoint(gp: &Frame, fp: &Frame, pinned: &[PinnedSlot]) -> Result<(), A
     }
     for (&tmp, slot) in &fp.slots {
         let hits_gp = gp.slots.values().any(|other| ranges_overlap(slot, other));
-        if hits_gp || overlaps_any(slot, pinned) {
+        if hits_gp
+            || overlaps_any(slot, pinned)
+            || overlaps_locked(slot, gp)
+            || overlaps_locked(slot, fp)
+        {
             return Err(AllocateError::SlotOverlap {
                 bank: Bank::Fp,
                 tmp,
@@ -271,6 +305,19 @@ fn pin_from_slot(slot: &SpillSlot) -> PinnedSlot {
         alignment: slot.alignment,
         offset_from_fp: slot.offset_from_fp,
     }
+}
+
+fn overlaps_locked(slot: &SpillSlot, frame: &Frame) -> bool {
+    frame.locked.iter().any(|pin| {
+        ranges_overlap(
+            slot,
+            &SpillSlot {
+                byte_size: pin.byte_size,
+                alignment: pin.alignment,
+                offset_from_fp: pin.offset_from_fp,
+            },
+        )
+    })
 }
 
 fn overlaps_any(slot: &SpillSlot, pinned: &[PinnedSlot]) -> bool {

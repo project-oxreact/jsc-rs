@@ -1,6 +1,9 @@
 // Adapted from WebKit Source/JavaScriptCore/b3/air/AirStackAllocation.cpp
-// (first-fit offsets below the frame pointer), AirStackSlot.h (size-derived
-// alignment), AirAllocateRegistersByGreedy.cpp (spill-slot width), and
+// (first-fit offsets below the frame pointer; locked slots before other
+// slots), AirAllocateStackByGraphColoring.cpp (the callee-save area is a
+// locked slot placed before spill coloring), AirStackSlot.h and
+// AirStackSlotKind.h (a locked region and size-derived alignment),
+// AirAllocateRegistersByGreedy.cpp (spill-slot width), and
 // Source/JavaScriptCore/runtime/StackAlignment.h (16-byte frame alignment).
 // See air/WEBKIT-LICENSES for the original notices and terms.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
@@ -8,11 +11,14 @@
 
 //! Spill-slot assignment and stack-frame layout for one colored bank.
 //!
-//! Each spilled temporary gets one slot. The slot's low address is the least
-//! negative offset that stays clear of pinned slots and of spilled
-//! temporaries whose live ranges overlap. Ranges that do not overlap may
-//! occupy the same addresses. The frame is then rounded up to the stack
-//! alignment. Nothing is rewritten and no code is emitted.
+//! Locked slots are placed first, closest to the frame pointer when nothing
+//! else occupies that space. Each spilled temporary then gets one slot. The
+//! slot's low address is the least negative offset that stays clear of pinned
+//! slots, locked slots, and spilled temporaries whose live ranges overlap.
+//! A locked slot is live for the whole procedure, so no spill shares its
+//! addresses. Ranges that do not overlap may occupy the same addresses. The
+//! frame is then rounded up to the stack alignment. Nothing is rewritten and
+//! no code is emitted.
 
 use super::{
     Bank, Code, Coloring, InterferenceError, Options, Storage, Temperature, Tmp, build_interference,
@@ -57,12 +63,25 @@ pub struct PinnedSlot {
     pub offset_from_fp: i64,
 }
 
+/// A locked stack slot that does not have an offset yet.
+///
+/// Air treats offset zero as unassigned. The allocator first-fits these
+/// before spill slots. The last entry is placed first, matching the
+/// escaped-slot worklist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockedSlot {
+    pub byte_size: u32,
+    pub alignment: u32,
+}
+
 /// Sizes for the spills in one [`super::Coloring`], plus regions already
 /// placed on the frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpillOptions {
     pub specs: BTreeMap<Tmp, SpillSpec>,
     pub pinned: Vec<PinnedSlot>,
+    /// Unassigned locked regions. Placed before any spill of this bank.
+    pub locked: Vec<LockedSlot>,
     pub minimum_temperature: Temperature,
     pub storage: Storage,
 }
@@ -72,6 +91,7 @@ impl Default for SpillOptions {
         Self {
             specs: BTreeMap::new(),
             pinned: Vec::new(),
+            locked: Vec::new(),
             minimum_temperature: Temperature::Cold,
             storage: Storage::Auto,
         }
@@ -131,6 +151,19 @@ pub enum SpillError {
         index: usize,
     },
     PinnedExtent {
+        index: usize,
+    },
+    LockedLimit {
+        count: usize,
+    },
+    LockedSize {
+        index: usize,
+    },
+    LockedAlignment {
+        index: usize,
+        alignment: u32,
+    },
+    LockedExtent {
         index: usize,
     },
     FrameLimit {
@@ -204,6 +237,23 @@ impl std::fmt::Display for SpillError {
                     "pinned slot {index} extends past the frame pointer or overflows"
                 )
             }
+            Self::LockedLimit { count } => {
+                write!(
+                    f,
+                    "{count} locked slots exceeds the limit of {MAX_PINNED_SLOTS}"
+                )
+            }
+            Self::LockedSize { index } => write!(f, "locked slot {index} has size 0"),
+            Self::LockedAlignment { index, alignment } => write!(
+                f,
+                "locked slot {index} has alignment {alignment}, which is not a power of two"
+            ),
+            Self::LockedExtent { index } => {
+                write!(
+                    f,
+                    "locked slot {index} does not fit below the frame pointer"
+                )
+            }
             Self::FrameLimit { extent } => {
                 write!(f, "stack frame of {extent} bytes does not fit in 32 bits")
             }
@@ -239,6 +289,9 @@ pub struct Frame {
     pub bank: Bank,
     pub slots: BTreeMap<Tmp, SpillSlot>,
     pub pinned: Vec<PinnedSlot>,
+    /// Locked slots in input order, after first-fit. Each range is
+    /// `[offset_from_fp, offset_from_fp + byte_size)`.
+    pub locked: Vec<PinnedSlot>,
     pub frame_size: u32,
 }
 
@@ -285,10 +338,12 @@ pub fn spill_slot_size(width_bytes: u32) -> Result<SpillSpec, SpillError> {
 
 /// Assign spill slots for `coloring.bank` and report the aligned frame.
 ///
-/// Spills are placed in temporary-index order. A coalescable move's source
-/// and destination do not overlap, so they may share an address. Pinned
-/// regions are obstacles for every spill. There is no dead-store elimination
-/// and no instruction rewrite.
+/// Locked slots are first-fit before any spill, against pinned regions only.
+/// The last locked slot is placed first. Spills are then placed in
+/// temporary-index order. A coalescable move's source and destination do not
+/// overlap, so they may share an address. Pinned regions and locked slots are
+/// obstacles for every spill. There is no dead-store elimination and no
+/// instruction rewrite.
 ///
 /// ```
 /// use jsc_rs::air::{
@@ -324,7 +379,22 @@ pub fn assign_spills(
     coloring: &Coloring,
     options: &SpillOptions,
 ) -> Result<Frame, SpillError> {
+    assign_spills_avoiding(code, coloring, options, &[])
+}
+
+/// Assign spills, also staying clear of `avoid`.
+///
+/// `avoid` holds locked slots already placed for another bank. They are
+/// obstacles and they contribute to the frame, but they are not stored on
+/// this frame. The caller keeps the originals.
+pub(super) fn assign_spills_avoiding(
+    code: &Code,
+    coloring: &Coloring,
+    options: &SpillOptions,
+    avoid: &[PinnedSlot],
+) -> Result<Frame, SpillError> {
     validate(coloring, options)?;
+    let locked = place_locked(&options.pinned, &options.locked)?;
     let mut slots = BTreeMap::new();
     if !coloring.spills.is_empty() {
         let interference = build_interference(
@@ -348,6 +418,12 @@ pub fn assign_spills(
             let mut neighbors = Vec::new();
             for pin in &options.pinned {
                 neighbors.push((pin.offset_from_fp, pin.byte_size));
+            }
+            for slot in &locked {
+                neighbors.push((slot.offset_from_fp, slot.byte_size));
+            }
+            for slot in avoid {
+                neighbors.push((slot.offset_from_fp, slot.byte_size));
             }
             for &(other, slot) in &placed {
                 if graph.contains(tmp, other) {
@@ -376,12 +452,85 @@ pub fn assign_spills(
         let pin_extent = distance(pin.offset_from_fp).ok_or(SpillError::PinnedExtent { index })?;
         extent = extent.max(pin_extent);
     }
+    for (index, slot) in locked.iter().enumerate() {
+        let slot_extent =
+            distance(slot.offset_from_fp).ok_or(SpillError::LockedExtent { index })?;
+        extent = extent.max(slot_extent);
+    }
+    for (index, slot) in avoid.iter().enumerate() {
+        let slot_extent =
+            distance(slot.offset_from_fp).ok_or(SpillError::PinnedExtent { index })?;
+        extent = extent.max(slot_extent);
+    }
     Ok(Frame {
         bank: coloring.bank,
         slots,
         pinned: options.pinned.clone(),
+        locked,
         frame_size: frame_size(extent)?,
     })
+}
+
+/// `allocateAndGetEscapedStackSlotsWithoutChangingFrameSize`: pins that
+/// already have offsets are obstacles. Unassigned locked slots are taken
+/// from the end of the list, first-fit, and inserted back in offset order.
+fn place_locked(
+    pinned: &[PinnedSlot],
+    locked: &[LockedSlot],
+) -> Result<Vec<PinnedSlot>, SpillError> {
+    if locked.len() > MAX_PINNED_SLOTS {
+        return Err(SpillError::LockedLimit {
+            count: locked.len(),
+        });
+    }
+    for (index, slot) in locked.iter().enumerate() {
+        if slot.byte_size == 0 {
+            return Err(SpillError::LockedSize { index });
+        }
+        if slot.alignment == 0 || !slot.alignment.is_power_of_two() {
+            return Err(SpillError::LockedAlignment {
+                index,
+                alignment: slot.alignment,
+            });
+        }
+    }
+    let mut assigned = pinned.to_vec();
+    assigned.sort_by(|left, right| {
+        right
+            .offset_from_fp
+            .cmp(&left.offset_from_fp)
+            .then(right.byte_size.cmp(&left.byte_size))
+    });
+    let mut placed = Vec::with_capacity(locked.len());
+    placed.resize(
+        locked.len(),
+        PinnedSlot {
+            byte_size: 1,
+            alignment: 1,
+            offset_from_fp: -1,
+        },
+    );
+    for index in (0..locked.len()).rev() {
+        let slot = locked[index];
+        let neighbors: Vec<(i64, u32)> = assigned
+            .iter()
+            .map(|pin| (pin.offset_from_fp, pin.byte_size))
+            .collect();
+        let offset_from_fp = push_fit(slot.byte_size, slot.alignment, &neighbors)
+            .ok_or(SpillError::LockedExtent { index })?;
+        let stored = PinnedSlot {
+            byte_size: slot.byte_size,
+            alignment: slot.alignment,
+            offset_from_fp,
+        };
+        let insert_at = assigned
+            .iter()
+            .position(|other| other.offset_from_fp < offset_from_fp)
+            .unwrap_or(assigned.len());
+        assigned.insert(insert_at, stored);
+        placed[index] = stored;
+    }
+    Ok(placed)
 }
 
 fn validate(coloring: &Coloring, options: &SpillOptions) -> Result<(), SpillError> {
@@ -461,40 +610,30 @@ fn check_size(tmp: Tmp, byte_size: u32, alignment: u32) -> Result<(), SpillError
 }
 
 fn first_fit(tmp: Tmp, spec: SpillSpec, neighbors: &[(i64, u32)]) -> Result<i64, SpillError> {
-    let mut offset = aligned_offset(tmp, i64::from(spec.byte_size).checked_neg(), spec.alignment)?;
+    push_fit(spec.byte_size, spec.alignment, neighbors).ok_or(SpillError::Extent { tmp })
+}
+
+fn push_fit(byte_size: u32, alignment: u32, neighbors: &[(i64, u32)]) -> Option<i64> {
+    let mut offset = align_offset(i64::from(byte_size).checked_neg()?, alignment)?;
     for &(other_offset, other_size) in neighbors {
-        if ranges_overlap(offset, spec.byte_size, other_offset, other_size)
-            .ok_or(SpillError::Extent { tmp })?
-        {
-            let pushed = other_offset
-                .checked_sub(i64::from(spec.byte_size))
-                .ok_or(SpillError::Extent { tmp })?;
-            offset = aligned_offset(tmp, Some(pushed), spec.alignment)?;
+        if ranges_overlap(offset, byte_size, other_offset, other_size)? {
+            let pushed = other_offset.checked_sub(i64::from(byte_size))?;
+            offset = align_offset(pushed, alignment)?;
         }
     }
-    if offset >= 0 {
-        return Err(SpillError::Extent { tmp });
-    }
-    Ok(offset)
+    if offset >= 0 { None } else { Some(offset) }
 }
 
 /// `AirStackAllocation::assign` rounds the distance below the frame pointer
 /// up to the alignment, then stores the negated distance.
-fn aligned_offset(tmp: Tmp, offset: Option<i64>, alignment: u32) -> Result<i64, SpillError> {
-    let offset = offset.ok_or(SpillError::Extent { tmp })?;
+fn align_offset(offset: i64, alignment: u32) -> Option<i64> {
     if offset >= 0 {
-        return Err(SpillError::Extent { tmp });
+        return None;
     }
-    let span = distance(offset).ok_or(SpillError::Extent { tmp })?;
-    let rounded = round_up(span, alignment).ok_or(SpillError::Extent { tmp })?;
-    let placed = i64::try_from(rounded)
-        .ok()
-        .and_then(i64::checked_neg)
-        .ok_or(SpillError::Extent { tmp })?;
-    if placed >= 0 {
-        return Err(SpillError::Extent { tmp });
-    }
-    Ok(placed)
+    let span = distance(offset)?;
+    let rounded = round_up(span, alignment)?;
+    let placed = i64::try_from(rounded).ok()?.checked_neg()?;
+    if placed >= 0 { None } else { Some(placed) }
 }
 
 fn ranges_overlap(left: i64, left_size: u32, right: i64, right_size: u32) -> Option<bool> {

@@ -1808,6 +1808,63 @@ fn layout(procedure: &Code, mut colors: ColorOptions, spills: &SpillOptions) -> 
     frame
 }
 
+/// Escaped-slot worklist: the last locked slot is first-fit first.
+/// This is a separate search from `place_locked`.
+fn place_reference(pins: &[PinnedSlot], locked: &[LockedSlot]) -> Vec<PinnedSlot> {
+    let mut assigned = pins.to_vec();
+    assigned.sort_by(|left, right| {
+        right
+            .offset_from_fp
+            .cmp(&left.offset_from_fp)
+            .then(right.byte_size.cmp(&left.byte_size))
+    });
+    let mut placed = vec![
+        PinnedSlot {
+            byte_size: 1,
+            alignment: 1,
+            offset_from_fp: -1,
+        };
+        locked.len()
+    ];
+    for index in (0..locked.len()).rev() {
+        let slot = locked[index];
+        let neighbors: Vec<(i64, u32)> = assigned
+            .iter()
+            .map(|pin| (pin.offset_from_fp, pin.byte_size))
+            .collect();
+        let offset_from_fp = push_reference(slot.byte_size, slot.alignment, &neighbors);
+        let stored = PinnedSlot {
+            byte_size: slot.byte_size,
+            alignment: slot.alignment,
+            offset_from_fp,
+        };
+        let insert_at = assigned
+            .iter()
+            .position(|other| other.offset_from_fp < offset_from_fp)
+            .unwrap_or(assigned.len());
+        assigned.insert(insert_at, stored);
+        placed[index] = stored;
+    }
+    placed
+}
+
+fn push_reference(byte_size: u32, alignment: u32, neighbors: &[(i64, u32)]) -> i64 {
+    let mut offset = align_reference(-i64::from(byte_size), alignment);
+    for &(other_offset, other_size) in neighbors {
+        if occupied(offset, byte_size, other_offset, other_size) {
+            offset = align_reference(other_offset - i64::from(byte_size), alignment);
+        }
+    }
+    offset
+}
+
+fn align_reference(offset: i64, alignment: u32) -> i64 {
+    let span = u64::try_from(-offset).unwrap();
+    let align = u64::from(alignment);
+    let rounded = (span + align - 1) & !(align - 1);
+    -i64::try_from(rounded).unwrap()
+}
+
 fn assert_spill_invariants(
     procedure: &Code,
     coloring: &Coloring,
@@ -1857,12 +1914,50 @@ fn assert_spill_invariants(
                 "{tmp} overlaps a pinned slot"
             );
         }
+        for locked in &frame.locked {
+            assert!(
+                !ranges_overlap_pin(slot, locked),
+                "{tmp} overlaps a locked slot"
+            );
+        }
     }
     for &tmp in coloring.assignment.keys() {
         assert!(frame.slot(tmp).is_none());
     }
     for pin in &frame.pinned {
         extent = extent.max(u64::try_from(-pin.offset_from_fp).unwrap());
+    }
+    assert_eq!(
+        frame.locked,
+        place_reference(&options.pinned, &options.locked)
+    );
+    for (index, locked) in frame.locked.iter().enumerate() {
+        assert_eq!(locked.byte_size, options.locked[index].byte_size);
+        assert_eq!(locked.alignment, options.locked[index].alignment);
+        assert!(locked.offset_from_fp < 0);
+        assert_eq!(
+            locked
+                .offset_from_fp
+                .rem_euclid(i64::from(locked.alignment)),
+            0
+        );
+        extent = extent.max(u64::try_from(-locked.offset_from_fp).unwrap());
+        for pin in &frame.pinned {
+            assert!(!occupied(
+                locked.offset_from_fp,
+                locked.byte_size,
+                pin.offset_from_fp,
+                pin.byte_size
+            ));
+        }
+        for other in &frame.locked[index + 1..] {
+            assert!(!occupied(
+                locked.offset_from_fp,
+                locked.byte_size,
+                other.offset_from_fp,
+                other.byte_size
+            ));
+        }
     }
     let aligned = extent.div_ceil(u64::from(STACK_ALIGNMENT_BYTES))
         * u64::from(STACK_ALIGNMENT_BYTES)
@@ -2085,6 +2180,202 @@ fn pinned_regions_block_every_spill() {
     assert_eq!(frame.slot(first).unwrap().offset_from_fp, -16);
     assert_eq!(frame.slot(second).unwrap().offset_from_fp, -16);
     assert_eq!(frame.frame_size, 16);
+}
+
+#[test]
+fn locked_slots_are_placed_before_spills() {
+    let bare = Coloring {
+        bank: Bank::Gp,
+        assignment: BTreeMap::new(),
+        spills: BTreeSet::new(),
+    };
+    let widest = assign_spills(
+        &code([]),
+        &bare,
+        &SpillOptions {
+            locked: vec![LockedSlot {
+                byte_size: 8,
+                alignment: 16,
+            }],
+            ..SpillOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(widest.locked[0].offset_from_fp, -16);
+    assert_eq!(widest.frame_size, 16);
+    assert!(widest.slots.is_empty());
+
+    let ordered = assign_spills(
+        &code([]),
+        &bare,
+        &SpillOptions {
+            locked: vec![
+                LockedSlot {
+                    byte_size: 8,
+                    alignment: 8,
+                },
+                LockedSlot {
+                    byte_size: 16,
+                    alignment: 16,
+                },
+            ],
+            ..SpillOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ordered.locked[0].offset_from_fp, -24);
+    assert_eq!(ordered.locked[1].offset_from_fp, -16);
+    assert_eq!(ordered.frame_size, 32);
+    assert_eq!(
+        ordered.locked,
+        place_reference(
+            &[],
+            &[
+                LockedSlot {
+                    byte_size: 8,
+                    alignment: 8,
+                },
+                LockedSlot {
+                    byte_size: 16,
+                    alignment: 16,
+                },
+            ],
+        )
+    );
+
+    let blocked = assign_spills(
+        &code([]),
+        &bare,
+        &SpillOptions {
+            pinned: vec![PinnedSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -8,
+            }],
+            locked: vec![LockedSlot {
+                byte_size: 8,
+                alignment: 8,
+            }],
+            ..SpillOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(blocked.locked[0].offset_from_fp, -16);
+    assert_eq!(blocked.frame_size, 16);
+
+    let src = gp(0);
+    let dst = gp(1);
+    let mut shared_options = spill_specs(&[src, dst], 8, 8);
+    shared_options.locked.push(LockedSlot {
+        byte_size: 16,
+        alignment: 16,
+    });
+    let shared = layout(
+        &code([block(
+            [
+                op(src, Role::Def),
+                Inst::coalescable_move(src, dst),
+                op(dst, Role::Use),
+            ],
+            [],
+        )]),
+        gp_colors(),
+        &shared_options,
+    );
+    assert_eq!(shared.locked[0].offset_from_fp, -16);
+    assert_eq!(shared.slot(src).unwrap().offset_from_fp, -24);
+    assert_eq!(shared.slot(dst).unwrap().offset_from_fp, -24);
+    assert_eq!(shared.frame_size, 32);
+
+    let mut crowded = spill_specs(&[src, dst], 8, 8);
+    crowded.locked.push(LockedSlot {
+        byte_size: 16,
+        alignment: 16,
+    });
+    let interfere = layout(
+        &code([block([op(src, Role::Use), op(dst, Role::Use)], [])]),
+        gp_colors(),
+        &crowded,
+    );
+    assert_eq!(interfere.slot(src).unwrap().offset_from_fp, -24);
+    assert_eq!(interfere.slot(dst).unwrap().offset_from_fp, -32);
+    assert_eq!(interfere.frame_size, 32);
+
+    let empty_size = SpillOptions {
+        locked: vec![LockedSlot {
+            byte_size: 0,
+            alignment: 8,
+        }],
+        ..SpillOptions::default()
+    };
+    let err = assign_spills(&code([]), &bare, &empty_size).unwrap_err();
+    assert_eq!(err, SpillError::LockedSize { index: 0 });
+    assert!(err.to_string().contains("size 0"));
+    assert!(std::error::Error::source(&err).is_none());
+    assert!(matches!(
+        assign_spills(
+            &code([]),
+            &bare,
+            &SpillOptions {
+                locked: vec![LockedSlot {
+                    byte_size: 8,
+                    alignment: 3,
+                }],
+                ..SpillOptions::default()
+            }
+        )
+        .unwrap_err(),
+        SpillError::LockedAlignment {
+            index: 0,
+            alignment: 3
+        }
+    ));
+    let too_many = SpillOptions {
+        locked: vec![
+            LockedSlot {
+                byte_size: 8,
+                alignment: 8,
+            };
+            MAX_PINNED_SLOTS + 1
+        ],
+        ..SpillOptions::default()
+    };
+    assert!(matches!(
+        assign_spills(&code([]), &bare, &too_many).unwrap_err(),
+        SpillError::LockedLimit { count } if count == MAX_PINNED_SLOTS + 1
+    ));
+
+    let mut state = 0xA11C_51E7u32;
+    for _ in 0..8 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let count = (state % 3) as usize;
+        let mut options = spill_specs(&[gp(2)], 8, 8);
+        for index in 0..count {
+            let size = if (state >> index) & 1 == 0 { 8 } else { 16 };
+            options.locked.push(LockedSlot {
+                byte_size: size,
+                alignment: size,
+            });
+        }
+        if state & 32 != 0 {
+            options.pinned.push(PinnedSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -8,
+            });
+        }
+        let frame = layout(
+            &code([block([op(gp(2), Role::Def), op(gp(2), Role::Use)], [])]),
+            gp_colors(),
+            &options,
+        );
+        let spill = frame.slot(gp(2)).unwrap();
+        for locked in &frame.locked {
+            assert!(!ranges_overlap_pin(spill, locked));
+        }
+    }
 }
 
 #[test]
@@ -2367,6 +2658,7 @@ fn slot_frame(bank: Bank, slots: &[(Tmp, u32, i64)]) -> Frame {
         bank,
         slots: map,
         pinned: Vec::new(),
+        locked: Vec::new(),
         frame_size: 16,
     }
 }
@@ -2728,6 +3020,7 @@ fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
             },
         )]),
         pinned: Vec::new(),
+        locked: Vec::new(),
         frame_size: 0,
     };
     assert!(matches!(
@@ -2772,6 +3065,7 @@ fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
             bank: Bank::Gp,
             slots: wrong,
             pinned: Vec::new(),
+            locked: Vec::new(),
             frame_size: 16,
         }).unwrap_err(),
         SpillPlanError::SlotBank { tmp } if tmp == fp(0)
@@ -2793,6 +3087,7 @@ fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
                 bank: Bank::Gp,
                 slots: huge,
                 pinned: Vec::new(),
+                locked: Vec::new(),
                 frame_size: 16,
             }
         )
@@ -2816,6 +3111,7 @@ fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
             bank: Bank::Gp,
             slots: too_many,
             pinned: Vec::new(),
+            locked: Vec::new(),
             frame_size: 16,
         }).unwrap_err(),
         SpillPlanError::SlotLimit { count } if count == MAX_GRAPH_VERTICES + 1
@@ -3840,6 +4136,7 @@ fn vacant(bank: Bank) -> BankAllocation {
             bank,
             slots: BTreeMap::new(),
             pinned: Vec::new(),
+            locked: Vec::new(),
             frame_size: 0,
         },
         spills: SpillPlan {
@@ -3847,6 +4144,151 @@ fn vacant(bank: Bank) -> BankAllocation {
             fixups: Vec::new(),
         },
     }
+}
+
+#[test]
+fn locked_slots_steer_spill_colors() {
+    let src = gp(8);
+    let dst = gp(9);
+    let moved = code([block(
+        [
+            op(src, Role::Def),
+            Inst::coalescable_move(src, dst),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    let shared_options = AllocateOptions {
+        gp: budget(&[], &[], &[(src, 8), (dst, 8)]),
+        locked: vec![LockedSlot {
+            byte_size: 16,
+            alignment: 16,
+        }],
+        ..AllocateOptions::default()
+    };
+    let shared = allocate(&moved, &shared_options).unwrap();
+    verify_allocation(&moved, &shared_options, &shared).unwrap();
+    assert_eq!(shared.gp.frame.locked[0].offset_from_fp, -16);
+    assert_eq!(shared.gp.frame.slot(src).unwrap().offset_from_fp, -24);
+    assert_eq!(shared.gp.frame.slot(dst).unwrap().offset_from_fp, -24);
+    assert_eq!(shared.frame_size, 32);
+    assert!(shared.fp.frame.locked.is_empty());
+
+    let spilled_gp = gp(0);
+    let spilled_fp = fp(0);
+    let both = code([block(
+        [
+            op(spilled_gp, Role::Def),
+            op(spilled_gp, Role::Use),
+            op(spilled_fp, Role::Def),
+            op(spilled_fp, Role::Use),
+        ],
+        [],
+    )]);
+    let both_options = AllocateOptions {
+        gp: budget(&[], &[], &[(spilled_gp, 8)]),
+        fp: budget(&[], &[], &[(spilled_fp, 16)]),
+        locked: vec![LockedSlot {
+            byte_size: 16,
+            alignment: 16,
+        }],
+        ..AllocateOptions::default()
+    };
+    let banks = allocate(&both, &both_options).unwrap();
+    verify_allocation(&both, &both_options, &banks).unwrap();
+    assert_eq!(banks.gp.frame.locked[0].offset_from_fp, -16);
+    assert_eq!(banks.gp.frame.slot(spilled_gp).unwrap().offset_from_fp, -24);
+    assert_eq!(banks.fp.frame.slot(spilled_fp).unwrap().offset_from_fp, -48);
+    assert_eq!(banks.frame_size, 48);
+
+    let ordinary = gp(0);
+    let rsp_options = AllocateOptions {
+        gp: budget(&[4], &[], &[]),
+        locked: vec![LockedSlot {
+            byte_size: 8,
+            alignment: 8,
+        }],
+        ..AllocateOptions::default()
+    };
+    let rsp_code = code([block([op(ordinary, Role::Use)], [])]);
+    let colored = allocate(&rsp_code, &rsp_options).unwrap();
+    verify_allocation(&rsp_code, &rsp_options, &colored).unwrap();
+    assert_eq!(colored.gp.coloring.register(ordinary), Some(4));
+    assert!(colored.gp.coloring.spills.is_empty());
+    assert_eq!(colored.gp.frame.locked[0].offset_from_fp, -8);
+
+    let bad = allocate(
+        &code([block([], [])]),
+        &AllocateOptions {
+            locked: vec![LockedSlot {
+                byte_size: 8,
+                alignment: 3,
+            }],
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        bad,
+        AllocateError::Spill(SpillError::LockedAlignment {
+            index: 0,
+            alignment: 3,
+        })
+    );
+    assert!(std::error::Error::source(&bad).is_some());
+
+    let mut overlapped = shared.clone();
+    overlapped
+        .gp
+        .frame
+        .slots
+        .get_mut(&src)
+        .unwrap()
+        .offset_from_fp = -16;
+    assert_eq!(
+        verify_allocation(&moved, &shared_options, &overlapped).unwrap_err(),
+        AllocationFault::Alias {
+            bank: Bank::Gp,
+            tmp: src,
+        }
+    );
+
+    let mut tilted = shared.clone();
+    tilted.gp.frame.locked[0].offset_from_fp = -24;
+    assert_eq!(
+        verify_allocation(&moved, &shared_options, &tilted).unwrap_err(),
+        AllocationFault::Frame { bank: None }
+    );
+
+    let mut stacked = shared.clone();
+    stacked.gp.frame.locked.push(PinnedSlot {
+        byte_size: 8,
+        alignment: 8,
+        offset_from_fp: -16,
+    });
+    assert_eq!(
+        verify_allocation(&moved, &shared_options, &stacked).unwrap_err(),
+        AllocationFault::Frame { bank: None }
+    );
+
+    let wide_options = AllocateOptions {
+        locked: vec![LockedSlot {
+            byte_size: 32,
+            alignment: 16,
+        }],
+        ..AllocateOptions::default()
+    };
+    let wide_code = code([block([], [])]);
+    let mut shortened = allocate(&wide_code, &wide_options).unwrap();
+    assert_eq!(shortened.gp.frame.locked[0].offset_from_fp, -32);
+    assert_eq!(shortened.frame_size, 32);
+    shortened.gp.frame.frame_size = 16;
+    assert_eq!(
+        verify_allocation(&wide_code, &wide_options, &shortened).unwrap_err(),
+        AllocationFault::Frame {
+            bank: Some(Bank::Gp),
+        }
+    );
 }
 
 #[test]
@@ -4843,8 +5285,26 @@ fn frame_obstacles(allocation: &Allocation) -> Vec<(i64, u32)> {
         for pin in &frame.pinned {
             regions.push((pin.offset_from_fp, pin.byte_size));
         }
+        for slot in &frame.locked {
+            regions.push((slot.offset_from_fp, slot.byte_size));
+        }
     }
     regions
+}
+
+fn matching_callee_slot(
+    allocation: &Allocation,
+    byte_size: u32,
+    alignment: u32,
+) -> Option<PinnedSlot> {
+    allocation
+        .gp
+        .frame
+        .locked
+        .iter()
+        .chain(allocation.fp.frame.locked.iter())
+        .rfind(|slot| slot.byte_size == byte_size && slot.alignment == alignment)
+        .copied()
 }
 
 fn occupied(left: i64, left_size: u32, right: i64, right_size: u32) -> bool {
@@ -4918,8 +5378,18 @@ fn assert_callee_plan(
     }
     let byte_size = u32::try_from(expected.len()).unwrap() * 8;
     let alignment = if byte_size <= 8 { 8 } else { 16 };
-    let obstacles = frame_obstacles(allocation);
-    let slot_offset = first_clear_offset(byte_size, alignment, &obstacles);
+    let mut obstacles = frame_obstacles(allocation);
+    let slot_offset = if let Some(slot) = matching_callee_slot(allocation, byte_size, alignment) {
+        if let Some(index) = obstacles
+            .iter()
+            .rposition(|&(offset, size)| offset == slot.offset_from_fp && size == slot.byte_size)
+        {
+            obstacles.remove(index);
+        }
+        slot.offset_from_fp
+    } else {
+        first_clear_offset(byte_size, alignment, &obstacles)
+    };
     let addend = i64::from(byte_size) + slot_offset;
     assert_eq!(plan.slot_byte_size, byte_size);
     assert_eq!(plan.slot_alignment, alignment);
@@ -4977,24 +5447,156 @@ fn callee_saves_are_restored_at_every_return() {
     let options = AllocateOptions {
         gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
         fp: budget(&[0], &[], &[]),
+        locked: vec![LockedSlot {
+            byte_size: 16,
+            alignment: 16,
+        }],
         ..AllocateOptions::default()
     };
     let allocation = allocate(&procedure, &options).unwrap();
+    verify_allocation(&procedure, &options, &allocation).unwrap();
     assert!(allocation.gp.coloring.spilled(spilled));
     assert_eq!(allocation.gp.coloring.register(rbx), Some(3));
     assert_eq!(allocation.gp.coloring.register(r15), Some(15));
     assert_eq!(allocation.fp.coloring.register(xmm), Some(0));
+    assert_eq!(allocation.gp.frame.locked[0].offset_from_fp, -16);
+    assert_eq!(
+        allocation.gp.frame.slot(spilled).unwrap().offset_from_fp,
+        -24
+    );
+    assert_eq!(allocation.frame_size, 32);
     let rewrite = rewrite_spills(&procedure, &options, &allocation).unwrap();
     let cold = site(&rewrite, 2, 0);
     assert_eq!(cold.fills.transfers.len(), 1);
     assert_eq!(cold.fills.transfers[0].scratch, 3);
     let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
-    assert_eq!(plan.saves[0].offset_from_fp, -32);
-    assert_eq!(plan.saves[1].offset_from_fp, -24);
-    assert_eq!(plan.slot_offset_from_fp, -32);
+    assert_eq!(plan.saves[0].offset_from_fp, -16);
+    assert_eq!(plan.saves[1].offset_from_fp, -8);
+    assert_eq!(plan.slot_offset_from_fp, -16);
     assert_eq!(plan.slot_byte_size, 16);
     assert_eq!(plan.frame_size, 32);
     assert_callee_plan(&procedure, &allocation, &plan, &[3, 15]);
+}
+
+#[test]
+fn callee_area_moves_below_a_pin_and_spills_follow() {
+    let rbx = gp(1);
+    let r15 = gp(2);
+    let spilled = gp(3);
+    let procedure = code([
+        block(
+            [
+                op(spilled, Role::Def),
+                op(rbx, Role::Def),
+                op(r15, Role::Def),
+            ],
+            [1],
+        ),
+        block(
+            [Inst::mentions([
+                Mention::new(r15, Role::Use),
+                Mention::new(spilled, Role::Use),
+            ])],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
+        pinned: vec![PinnedSlot {
+            byte_size: 16,
+            alignment: 16,
+            offset_from_fp: -16,
+        }],
+        locked: vec![LockedSlot {
+            byte_size: 16,
+            alignment: 16,
+        }],
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&procedure, &options).unwrap();
+    verify_allocation(&procedure, &options, &allocation).unwrap();
+    assert_eq!(allocation.gp.frame.locked[0].offset_from_fp, -32);
+    assert_eq!(
+        allocation.gp.frame.slot(spilled).unwrap().offset_from_fp,
+        -40
+    );
+    assert_eq!(allocation.frame_size, 48);
+    let rewrite = rewrite_spills(&procedure, &options, &allocation).unwrap();
+    let plan = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(plan.slot_offset_from_fp, -32);
+    assert_eq!(plan.saves[0].offset_from_fp, -32);
+    assert_eq!(plan.saves[1].offset_from_fp, -24);
+    assert_eq!(plan.frame_size, 48);
+    assert_callee_plan(&procedure, &allocation, &plan, &[3, 15]);
+}
+
+#[test]
+fn a_nonmatching_locked_slot_stays_an_obstacle() {
+    let rbx = gp(1);
+    let r15 = gp(2);
+    let spilled = gp(3);
+    let procedure = code([
+        block(
+            [
+                op(spilled, Role::Def),
+                op(rbx, Role::Def),
+                op(r15, Role::Def),
+            ],
+            [1],
+        ),
+        block(
+            [
+                op(rbx, Role::Use),
+                op(r15, Role::Use),
+                op(spilled, Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
+        locked: vec![LockedSlot {
+            byte_size: 8,
+            alignment: 8,
+        }],
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&procedure, &options).unwrap();
+    assert_eq!(allocation.gp.frame.locked[0].offset_from_fp, -8);
+    assert_eq!(
+        allocation.gp.frame.slot(spilled).unwrap().offset_from_fp,
+        -16
+    );
+    assert_eq!(allocation.frame_size, 16);
+    let plan = plan_callee_saves(&procedure, &allocation, &empty_rewrite(&procedure)).unwrap();
+    assert_eq!(plan.slot_offset_from_fp, -32);
+    assert_eq!(plan.saves[0].offset_from_fp, -32);
+    assert_eq!(plan.saves[1].offset_from_fp, -24);
+    assert_eq!(plan.frame_size, 32);
+    assert_callee_plan(&procedure, &allocation, &plan, &[3, 15]);
+
+    let mut chosen = colored_frame(&[(gp(1), 3), (gp(2), 12)], &[], &[], &[], 48);
+    chosen.gp.frame.locked = vec![
+        PinnedSlot {
+            byte_size: 16,
+            alignment: 16,
+            offset_from_fp: -48,
+        },
+        PinnedSlot {
+            byte_size: 16,
+            alignment: 16,
+            offset_from_fp: -16,
+        },
+    ];
+    let picks = code([block([op(gp(1), Role::Use), op(gp(2), Role::Use)], [])]);
+    let plan = plan_callee_saves(&picks, &chosen, &empty_rewrite(&picks)).unwrap();
+    assert_eq!(plan.slot_offset_from_fp, -16);
+    assert_eq!(plan.saves[0].offset_from_fp, -16);
+    assert_eq!(plan.saves[1].offset_from_fp, -8);
+    assert_callee_plan(&picks, &chosen, &plan, &[3, 12]);
+    assert_eq!(callee_save_area(1).unwrap().byte_size, 8);
+    assert_eq!(callee_save_area(5).unwrap().byte_size, 40);
+    assert_eq!(callee_save_area(5).unwrap().alignment, 16);
 }
 
 #[test]
