@@ -65,3 +65,37 @@ fn widened_osr_and_overflow() {
     assert_eq!(count(&stats, "slow_exits"), 1, "{stats}");
     assert_eq!(count(&stats, "returns"), 2, "{stats}");
 }
+
+#[test]
+#[ignore = "requires bounded RUST_SHELL and NATIVE_JSC"]
+fn conversion_retry_preserves_effects() {
+    let stats = differential(
+        "
+        function mask(x){return (x+0.5)|0}
+        for(var i=0;i<40;i++)mask(1.5);
+        print(mask(2.5),mask(-2.75),mask(NaN),mask(Infinity));
+        let trace='';
+        let o={valueOf(){trace=trace+'v';return 7.25}};
+        print(mask(o),trace);
+    ",
+    );
+    assert_eq!(count(&stats, "slow_exits"), 3, "{stats}");
+    assert_eq!(count(&stats, "guards"), 1, "{stats}");
+    assert!(count(&stats, "returns") > 0);
+}
+
+#[test]
+#[ignore = "requires bounded RUST_SHELL and NATIVE_JSC"]
+fn remainder_and_signed_zero() {
+    let stats = differential(
+        "
+        function rem(x,y){return x%y}
+        for(var i=0;i<40;i++)rem(2.25,1.5);
+        print(rem(1.5,0.25),1/rem(-4.5,1.5),rem(1,0.1));
+        print(rem(2.25,0),rem(1.125,Infinity),rem(Infinity,2.5));
+    ",
+    );
+    assert_eq!(count(&stats, "compiled"), 3, "{stats}");
+    assert_eq!(count(&stats, "slow_exits"), 0, "{stats}");
+    assert!(count(&stats, "returns") >= 10);
+}

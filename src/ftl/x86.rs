@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! SysV leaf code. RDI is always the sealed context, RSI points to
 //! compiler-sized scratch, R9 holds remaining bytecodes, R10 the tag.
-//! R11 is the shared backedge countdown. RAX, RCX and RDX are temporaries. There are no calls, stack changes,
+//! R11 is the shared backedge countdown. RAX, RCX, RDX and R8 are temporaries. There are no calls, stack changes,
 //! computed addresses or stores through pointers supplied by JavaScript.
 use super::{
     platform::*,
@@ -174,6 +174,7 @@ fn emit_value(
         O::SShr => a.sarl_cl_r(Rax),
         O::ZShr => a.shrl_cl_r(Rax),
         O::IToD => fp::convert(a),
+        O::Mod if v.ty() == b3::Type::Double => fp::remainder(a)?,
         O::Add | O::Sub | O::Mul | O::Div | O::Neg if v.ty() == b3::Type::Double => {
             fp::arithmetic(a, op)?
         }
@@ -187,7 +188,11 @@ fn emit_value(
                 O::GreaterThan => C::Greater,
                 _ => C::GreaterOrEqual,
             };
-            a.cmpl_rr(Rcx, Rax);
+            if p.value(v.child(0)).ty() == b3::Type::Int64 {
+                a.cmpq_rr(Rcx, Rax);
+            } else {
+                a.cmpl_rr(Rcx, Rax);
+            }
             a.setcc_r(cond, Rax);
             a.movzbl_rr(Rax, Rax);
         }

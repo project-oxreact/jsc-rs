@@ -104,7 +104,7 @@ fn double_truthiness() {
 #[test]
 fn arithmetic_and_ordered_comparisons() {
     for op in [
-        "+", "-", "*", "/", "===", "!==", "==", "!=", "<", ">", "<=", ">=",
+        "+", "-", "*", "/", "%", "===", "!==", "==", "!=", "<", ">", "<=", ">=",
     ] {
         let f = function(&format!("return a{op}b"), &[D, D]);
         for (x, y) in [
@@ -235,4 +235,154 @@ fn exit_after_widening_restores_boxed_loop_state() {
         script(&src).execute_value(16000).unwrap()
     );
     assert_eq!((tier.stats().osr_entries, tier.stats().exits), (1, 1));
+}
+
+#[test]
+fn checked_narrowing_retries_before_mutation() {
+    for body in ["return a|b", "return a<<b", "return ~a", "return a>>>b"] {
+        let f = function(body, &[D, I]);
+        for x in [
+            -0.,
+            0.,
+            -3.,
+            3.5,
+            2147483647.,
+            -2147483648.,
+            2147483648.,
+            -2147483649.,
+            f64::NAN,
+            f64::INFINITY,
+            f64::from_bits(1),
+        ] {
+            let run = verify(&f, [double(x), int(1)]);
+            if jsc_rs::values::try_convert_to_strict_int32(x).is_some() {
+                assert!(
+                    matches!(run.completion, Completion::Return(_)),
+                    "{body} {x}: {run:?}"
+                );
+            } else {
+                let Completion::Exit(s) = run.completion else {
+                    panic!("{body} {x}: {run:?}")
+                };
+                assert_eq!(s.argument(0), Some(Scalar::double(x)));
+                assert_eq!(s.site().reason, ftl::Reason::Inexact);
+            }
+        }
+    }
+    let f = function("return (a+b)&(a-b)", &[D, D]);
+    verify(&f, [double(1.5), double(0.5)]);
+    verify(&f, [double(1.25), double(0.75)]);
+}
+
+#[test]
+fn guarded_conversion_after_osr_restores_current_double() {
+    let source = "function f(n,delta){var s=0;for(var i=0;i<n;i++){s=s+delta;if(i>=505)s=s|0}return s}f(530,0.25)";
+    let s = script(source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(18000).unwrap(),
+        script(source).execute_value(18000).unwrap()
+    );
+    assert_eq!(
+        (tier.stats().osr_entries, tier.stats().exits),
+        (1, 1),
+        "{:?}",
+        tier.refusal(0)
+    );
+    assert_eq!(
+        tier.stats().last_exit.unwrap().1.reason,
+        ftl::Reason::Inexact
+    );
+}
+
+#[test]
+fn retry_charges_exactly_one_bitwise_operation() {
+    use jsc_rs::interpreter::Error;
+    let src = "function f(x){var y=x+0.25;return (y|0)+y}f(3.5)";
+    let s = script(src);
+    let reference = script(src);
+    for _ in 0..36 {
+        s.execute_value(100).unwrap();
+    }
+    let mut tier = ftl::FtlTier::new(&s);
+    for fuel in 1..=40 {
+        match (tier.execute_value(fuel), reference.execute_value(fuel)) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y),
+            (Err(Error::BudgetExceeded(x)), Err(Error::BudgetExceeded(y))) => {
+                assert_eq!(x, y, "fuel {fuel}")
+            }
+            other => panic!("fuel {fuel}: {other:?}"),
+        }
+    }
+    assert!(tier.stats().budget_exits > 0 && tier.stats().exits > 0);
+}
+
+#[test]
+fn remainder_keeps_sign_and_scales_extreme_exponents() {
+    let f = function("return a%b", &[D, D]);
+    for (x, y) in [
+        (-4.5, 1.5),
+        (-0., -3.75),
+        (-9.5, 2.25),
+        (7.75, -1.125),
+        (1., 0.1),
+        (1., f64::INFINITY),
+        (f64::MAX, f64::from_bits(1)),
+        (f64::from_bits(19), f64::from_bits(3)),
+        (f64::MIN_POSITIVE, f64::from_bits(17)),
+        (f64::MAX, 0.75),
+        (f64::NEG_INFINITY, -0.),
+        (f64::NAN, 1.),
+        (5., f64::NAN),
+    ] {
+        let run = verify(&f, [double(x), double(y)]);
+        assert_eq!(
+            run.completion,
+            Completion::Return(Scalar::double(x % y)),
+            "{x} % {y}"
+        );
+        assert_eq!((run.entries, run.backedges), (1, 0));
+    }
+}
+
+#[test]
+fn reject_mixed_boolean_joins_and_preserve_recovered_bits() {
+    use ftl::{Input, Plan, Recipe, Recovered};
+    for src in [
+        "function f(x,y){return x+y}",
+        "function f(x,y){let z=x;if(y)z=y;return z}",
+        "function f(x,y){return x**y}",
+    ] {
+        let s = script(src);
+        assert!(
+            ftl::compile_function(&s, 0, &[D, B], &ACTIVE).is_err(),
+            "{src}"
+        );
+    }
+    let f = function("let t=-a;let n=b+1;return t", &[D, I]);
+    for x in [0., f64::from_bits(0x7ff8_0000_0000_0123), f64::INFINITY] {
+        let Completion::Exit(exit) = verify(&f, [double(x), int(i32::MAX)]).completion else {
+            panic!()
+        };
+        let index = exit
+            .saved()
+            .iter()
+            .position(|slot| slot.is_some_and(|(_, v)| v == Scalar::double(-x)))
+            .unwrap();
+        let plan = Plan {
+            roots: vec![
+                Recipe::Scalar(Input::Argument(0)),
+                Recipe::Scalar(Input::Local(index)),
+            ],
+            ..Plan::default()
+        };
+        let recovered = exit.materialize(&plan).unwrap();
+        assert_eq!(
+            recovered.roots,
+            [
+                Recovered::Scalar(Scalar::double(x)),
+                Recovered::Scalar(Scalar::double(-x))
+            ]
+        );
+    }
 }

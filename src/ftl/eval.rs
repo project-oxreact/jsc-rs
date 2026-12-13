@@ -106,12 +106,26 @@ fn high(kind: K, x: i32, y: i32) -> Result<i32, Reason> {
     };
     Ok(result)
 }
+fn integer_op(s: &Source, n: &Node, values: &[u64]) -> Result<i32, Reason> {
+    let mut inputs = [0; 2];
+    for (input, &child) in inputs.iter_mut().zip(&n.children) {
+        *input = if s.reps[child] == Rep::Double {
+            crate::values::try_convert_to_strict_int32(f64::from_bits(values[child]))
+                .ok_or(Reason::Inexact)?
+        } else {
+            values[child] as i32
+        };
+    }
+    high(n.kind, inputs[0], inputs[1])
+}
+
 fn number_op(kind: K, x: f64, y: f64) -> Result<u64, Fault> {
     Ok(match kind {
         K::ValueAdd => (x + y).to_bits(),
         K::ValueSub => (x - y).to_bits(),
         K::ValueMul => (x * y).to_bits(),
         K::ValueDiv => (x / y).to_bits(),
+        K::ValueMod => (x % y).to_bits(),
         K::ValueNegate => (-x).to_bits(),
         K::StrictEq(StrictEqKind::StrictEq) | K::LooseEqual(LooseEqKind::Eq) => u64::from(x == y),
         K::StrictEq(StrictEqKind::NStrictEq) | K::LooseEqual(LooseEqKind::Neq) => u64::from(x != y),
@@ -141,12 +155,17 @@ fn low(
         let x = f64::from_bits(raw(0));
         let y = || f64::from_bits(raw(1));
         return Ok(Some(match value.opcode() {
-            O::Identity => raw(0),
+            O::Identity | O::BitwiseCast => raw(0),
             O::Neg => (-x).to_bits(),
             O::Add => (x + y()).to_bits(),
             O::Sub => (x - y()).to_bits(),
             O::Mul => (x * y()).to_bits(),
             O::Div => (x / y()).to_bits(),
+            O::Mod => b3::ConstDouble::new(x)
+                .rem(Some(b3::ConstDouble::new(y())))
+                .ok_or(Fault::InvalidCode)?
+                .value()
+                .to_bits(),
             O::FMin => b3::ConstDouble::new(x)
                 .f_min(Some(b3::ConstDouble::new(y())))
                 .ok_or(Fault::InvalidCode)?
@@ -185,6 +204,9 @@ fn low(
         O::SShr => binary(Const32::s_shr),
         O::ZShr => binary(Const32::z_shr),
         O::Equal => compare(Const32::equal),
+        O::NotEqual if p.value(value.child(0)).ty() == b3::Type::Int64 => {
+            Some(i32::from(raw(0) != raw(1)))
+        }
         O::NotEqual => compare(Const32::not_equal),
         O::LessThan => compare(Const32::less_than),
         O::GreaterThan => compare(Const32::greater_than),
@@ -228,7 +250,6 @@ impl Lowered {
                 let n = &s.nodes[i];
                 budget.step()?;
                 let x = n.children.first().map_or(0, |&id| values[id]);
-                let y = n.children.get(1).map_or(0, |&id| values[id]);
                 let truthy = || match s.reps[n.children[0]] {
                     Rep::Double => f64::from_bits(x) != 0. && !f64::from_bits(x).is_nan(),
                     _ => x != 0,
@@ -264,7 +285,11 @@ impl Lowered {
                         break;
                     }
                     (K::GetLocal, _) => x,
-                    _ if n.children.iter().any(|&id| s.reps[id] == Rep::Double) => {
+                    _ if !matches!(
+                        n.kind,
+                        K::ValueBitNot | K::ValueBitwise(_) | K::ValueShift(_)
+                    ) && n.children.iter().any(|&id| s.reps[id] == Rep::Double) =>
+                    {
                         let mut operands = [0.; 2];
                         for (slot, &id) in operands.iter_mut().zip(&n.children) {
                             *slot = match s.reps[id] {
@@ -275,7 +300,7 @@ impl Lowered {
                         }
                         number_op(n.kind, operands[0], operands[1])?
                     }
-                    _ => match high(n.kind, x as i32, y as i32) {
+                    _ => match integer_op(s, n, &values) {
                         Ok(value) => value as u32 as u64,
                         Err(reason) => {
                             return Ok(Outcome::Exit {

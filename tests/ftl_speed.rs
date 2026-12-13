@@ -16,27 +16,50 @@ fn native_loop() {
         "sum",
         "function sum(n){let i=0;let s=0;while(i<n){s=s+i;i=i+1}return s}",
         512,
-        130816,
+        None,
+        Scalar::Int32(130816),
         512,
     );
     measure(
         "nested",
         "function f(n){var s=0;var j=0;for(var i=0;i<n;i++){for(j=0;j<n;j++){if(j<i)s++;else s--}}return s}",
         16,
-        -16,
+        None,
+        Scalar::Int32(-16),
         272,
+    );
+    measure(
+        "double sum",
+        "function f(n,b){var x=0;for(var i=0;i<n;i++)x=x+b;return x}",
+        512,
+        Some(0.25),
+        Scalar::double(128.),
+        512,
+    );
+    measure(
+        "mixed branch",
+        "function f(n,b){var x=0;for(var i=0;i<n;i++){if(i<b)x=x+0.5;else x=x-0.25}return x}",
+        512,
+        Some(255.5),
+        Scalar::double(64.),
+        512,
     );
 }
 
 // Pair timings on the same sealed image. Both modes check the same
 // cancellation flag. Scheduling and frequency vary, so only assert
 // semantic and accounting invariants, never a wall-clock threshold.
-fn measure(label: &str, source: &str, n: i32, expected: i32, edges: usize) {
+fn measure(label: &str, source: &str, n: i32, extra: Option<f64>, expected: Scalar, edges: usize) {
     let units: Vec<_> = source.encode_utf16().collect();
     let script = compiler::compile(&units).unwrap();
     let stop = AtomicBool::new(false);
-    let f = ftl::compile_function(&script, 0, &[Rep::Int32], &stop).unwrap();
-    let args = [RuntimeValue::Scalar(ValueBits::from_i32(n))];
+    let mut args = vec![RuntimeValue::Scalar(ValueBits::from_i32(n))];
+    let mut signature = vec![Rep::Int32];
+    if let Some(x) = extra {
+        args.push(RuntimeValue::Scalar(ValueBits::encode_double(x).unwrap()));
+        signature.push(Rep::Double);
+    }
+    let f = ftl::compile_function(&script, 0, &signature, &stop).unwrap();
     let run = |batched| {
         if batched {
             f.run(&args, 20000, &stop).unwrap()
@@ -49,10 +72,7 @@ fn measure(label: &str, source: &str, n: i32, expected: i32, edges: usize) {
     };
     let first = [run(false), run(true)];
     for (result, interval) in first.iter().zip([1, ftl::POLL_INTERVAL]) {
-        assert_eq!(
-            result.completion,
-            Completion::Return(Scalar::Int32(expected))
-        );
+        assert_eq!(result.completion, Completion::Return(expected));
         assert_eq!(result.backedges, edges);
         assert_eq!(result.entries, 1 + edges / interval);
         assert_eq!(result.steps, first[0].steps);

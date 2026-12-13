@@ -171,7 +171,13 @@ fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
         (K::Return, [I | B | Rep::Double]) => Ok(Void),
         (K::LogicalNot, [I | B | Rep::Double]) => Ok(B),
         (K::ValueNegate, [D]) => Ok(D),
-        (K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv, [D, I | D] | [I, D]) => Ok(D),
+        (K::ValueBitNot, [D]) | (K::ValueBitwise(_) | K::ValueShift(_), [D, I | D] | [I, D]) => {
+            Ok(I)
+        }
+        (
+            K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv | K::ValueMod,
+            [D, I | D] | [I, D],
+        ) => Ok(D),
         (K::Relational(_) | K::StrictEq(_) | K::LooseEqual(_), [D, I | D] | [I, D]) => Ok(B),
         (K::ValueBitNot | K::ValueNegate | K::UInt32ToNumber, [I]) => Ok(I),
         (

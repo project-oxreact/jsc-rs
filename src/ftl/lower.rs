@@ -56,7 +56,20 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                     }
                 }
             }
-            let input = |n: usize| results[node.children[n]];
+            let mut narrowed = [None; 2];
+            if matches!(
+                node.kind,
+                K::ValueBitwise(_) | K::ValueShift(_) | K::ValueBitNot
+            ) {
+                for (slot, &child) in narrowed.iter_mut().zip(&node.children) {
+                    if source.reps[child] == Rep::Double {
+                        let (candidate, check) = checked_int(p, o, results[child])?;
+                        record(check, Reason::Inexact);
+                        *slot = Some(candidate);
+                    }
+                }
+            }
+            let input = |n: usize| narrowed[n].unwrap_or_else(|| results[node.children[n]]);
             let double_pair = |p: &mut Procedure| -> Result<_, Error> {
                 let mut args = [input(0), input(1)];
                 for (value, &child) in args.iter_mut().zip(&node.children) {
@@ -178,13 +191,14 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                     }
                 }
                 K::ValueNegate if source.reps[i] == Rep::Double => p.add_neg(o, input(0))?,
-                K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv
+                K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv | K::ValueMod
                     if source.reps[i] == Rep::Double =>
                 {
                     let op = match node.kind {
                         K::ValueAdd => O::Add,
                         K::ValueSub => O::Sub,
                         K::ValueMul => O::Mul,
+                        K::ValueMod => O::Mod,
                         _ => O::Div,
                     };
                     let [left, right] = double_pair(p)?;
@@ -318,4 +332,21 @@ fn compare_double(
     } else {
         result
     })
+}
+
+// B3 has no double-to-int instruction on this branch. Inside the
+// [2^52,2^53) binade the spacing is one, so adding 1.5*2^52 puts the
+// low 32 bits of any signed Int32 in the significand. The candidate
+// is usable only if converting it back reproduces every original bit.
+// All other inputs (including -0 and NaN) retry in the interpreter.
+fn checked_int(p: &mut Procedure, o: Origin, x: ValueId) -> Result<(ValueId, ValueId), Error> {
+    let bias = p.add_const_double(o, 6_755_399_441_055_744.);
+    let sum = p.add_add(o, x, bias)?;
+    let raw = p.add_bitwise_cast(o, sum)?;
+    let candidate = p.add_trunc(o, raw)?;
+    let widened = p.add_itod(o, candidate)?;
+    let expected = p.add_bitwise_cast(o, x)?;
+    let actual = p.add_bitwise_cast(o, widened)?;
+    let bad = p.add_compare(O::NotEqual, o, expected, actual)?;
+    Ok((candidate, p.add_check(o, bad)?))
 }
