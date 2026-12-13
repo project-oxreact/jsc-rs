@@ -149,8 +149,7 @@
 //! * **Unsupported forms** are reported as [`ErrorKind::Unsupported`], never as
 //!   success: GC types (`rec`, `sub`, `struct`, `array`), GC/exception heap
 //!   types, typed and non-null references in globals, `v128`, 64-bit memories
-//!   and tables, more than one memory, explicitly initialised tables,
-//!   non-defaultable defined table element types, extended constant
+//!   and tables, more than one memory, extended constant
 //!   expressions, `v128`/GC constants. JavaScriptCore accepts these, so an `Unsupported`
 //!   result carries no claim about validity.
 //!
@@ -614,6 +613,8 @@ pub struct Limits {
 /// A table type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableType {
+    /// Explicit fill expression for a defined table, before active segments.
+    pub init: Option<ConstExpr>,
     /// Element type, widened to `funcref`/`externref` for consumers that
     /// predate typed references.
     pub element: RefType,

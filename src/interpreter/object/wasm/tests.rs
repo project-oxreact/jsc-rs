@@ -595,3 +595,42 @@ fn precise_table_contracts() {
 fn native_precise_table_contracts() {
     native_fixture(PRECISE_TABLE_CONTRACTS, PRECISE_TABLE_CONTRACTS_RESULT);
 }
+
+const NONNULLABLE_TABLE_CONTRACTS: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+
+function nonnull(init){return mod(T([neg]),funcs([0]),sec(4,[1,64,0,100,0,0,2].concat(init,[11])),exports([exp('t',1,0),exp('x',0,0)]),code([body([32,0])]))}
+var z=inst(nonnull([210,0])).exports,tb=z.t;
+print(tb.get(1)===z.x,WebAssembly.validate(nonnull([208,0])));
+show(()=>tb.set(0,null));show(()=>tb.set(0));show(()=>tb.grow(1,null));show(()=>tb.grow(1));show(()=>tb.grow(0,null));
+print(tb.get(0)===z.x,tb.length);show(()=>tb.grow(1,f));
+function consume(ty){return inst(mod(T([[[],[]],neg]),sec(2,vec([imp('e','t',[1,ty,1,0,1])])),funcs([1]),exports([exp('x',0,0)]),code([body([32,0,65,0,37,0,20,1])])),{e:{t:tb}}).exports.x(5)}
+show(()=>consume(99));show(()=>consume(100));"#;
+const NONNULLABLE_TABLE_CONTRACTS_RESULT:&str="true false
+TypeError Argument value did not match the reference type
+TypeError WebAssembly.Table.prototype.set requires the second argument for non-defaultable table type
+TypeError Argument value did not match the reference type
+TypeError WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type
+TypeError Argument value did not match the reference type
+true 2
+2
+LinkError Table import e:t provided a 'type' that is wrong
+5";
+
+#[test]
+fn nonnullable_table_contracts() {
+    validated_fixture(
+        NONNULLABLE_TABLE_CONTRACTS,
+        NONNULLABLE_TABLE_CONTRACTS_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_nonnullable_table_contracts() {
+    native_fixture(
+        NONNULLABLE_TABLE_CONTRACTS,
+        NONNULLABLE_TABLE_CONTRACTS_RESULT,
+    );
+}

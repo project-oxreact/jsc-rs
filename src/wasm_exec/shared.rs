@@ -445,6 +445,7 @@ impl TableData {
 #[derive(Clone, Debug)]
 pub struct Table {
     element: RefType,
+    nullable: bool,
     contract: Option<super::Signature>,
     /// Whether the host made the table, so that its entries are the host's
     /// handles whatever the element type.
@@ -470,17 +471,32 @@ impl Table {
         Table::with_fill(element, initial, maximum, limit, init.bits(), true)
     }
 
-    /// A table of `initial` null entries, as a module declares one.
+    /// Validate the fill once, before making the table visible.
     pub(super) fn declared(
-        element: RefType,
+        ty: &crate::wasm_module::TableType,
         contract: Option<super::Signature>,
-        initial: u32,
-        maximum: Option<u32>,
         limit: u32,
-    ) -> Result<Table, TableError> {
-        let mut table = Table::with_fill(element, initial, maximum, limit, NULL_REF, false)?;
+        fill: u64,
+    ) -> Result<Self, TableError> {
+        let nullable = ty.element_type.is_nullable();
+        if !nullable && fill == NULL_REF {
+            return Err(TableError::Type);
+        }
+        let mut table = Table::with_fill(
+            ty.element,
+            ty.limits.initial,
+            ty.limits.maximum,
+            limit,
+            fill,
+            false,
+        )?;
         table.contract = contract;
+        table.nullable = nullable;
         Ok(table)
+    }
+
+    pub(crate) fn nullable(&self) -> bool {
+        self.nullable
     }
 
     pub(crate) fn contract(&self) -> Option<&super::Signature> {
@@ -494,11 +510,18 @@ impl Table {
         types: &super::Signatures,
     ) -> bool {
         use crate::wasm_module::ValType;
+        if ty.is_nullable() != self.nullable {
+            return false;
+        }
         match (&self.contract, ty) {
-            (Some(actual), ValType::NullableFuncRef(i)) => types
+            (Some(actual), ValType::NullableFuncRef(i) | ValType::NonNullFuncRef(i)) => types
                 .get(i)
                 .is_some_and(|expected| expected.matches(actual)),
-            (None, ty) => ty == ValType::from_ref(self.element),
+            (None, ty) => {
+                ty.coarse() == ValueType::Ref(self.element)
+                    && !matches!(ty, ValType::NullableFuncRef(_) | ValType::NonNullFuncRef(_))
+                    && !ty.is_exception()
+            }
             _ => false,
         }
     }
@@ -520,6 +543,7 @@ impl Table {
             .map_err(|_| TableError::Allocation)?;
         entries.resize(initial as usize, fill);
         Ok(Table {
+            nullable: true,
             contract: None,
             element,
             host,

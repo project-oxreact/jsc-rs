@@ -1139,26 +1139,34 @@ impl Instance {
                 )));
             }
             let contract = match table.element_type {
-                wasm_module::ValType::NullableFuncRef(i) => Some(
+                wasm_module::ValType::NullableFuncRef(i)
+                | wasm_module::ValType::NonNullFuncRef(i) => Some(
                     linked
                         .signatures
                         .get(i)
                         .ok_or_else(|| inconsistent("table signature"))?,
                 ),
-                ty if ty == wasm_module::ValType::from_ref(table.element) => None,
+                ty if ty == wasm_module::ValType::from_ref(table.element)
+                    || ty == wasm_module::ValType::NonNullAbstractFuncRef =>
+                {
+                    None
+                }
                 _ => return Err(unsupported("non-defaultable table")),
+            };
+            let fill = match table.init {
+                Some(expr) => evaluate(expr, &state.globals, function_count)?,
+                None => NULL_REF,
             };
             state.tables.push(
                 Table::declared(
-                    table.element,
+                    table,
                     contract,
-                    table.limits.initial,
-                    table.limits.maximum,
                     table_limit(
                         table.limits.initial,
                         table.limits.maximum,
                         limits.max_table_entries,
                     ),
+                    fill,
                 )
                 .map_err(|error| InstantiateError::Limit(error.to_string()))?,
             );

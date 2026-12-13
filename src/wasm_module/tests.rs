@@ -902,7 +902,7 @@ fn function_table_memory_cases(cases: &mut Vec<Case>) {
         "resizable limits has an initial page count of 2 which is greater than its maximum 1",
     ));
     cases.push(unsupported("table64", only(4, &[1, FUNCREF, 4, 1])));
-    cases.push(unsupported(
+    cases.push(ok(
         "table with initializer",
         only(4, &[1, 0x40, 0, FUNCREF, 0, 1, 0xd0, FUNCREF, 0x0b]),
     ));

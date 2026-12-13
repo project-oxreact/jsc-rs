@@ -821,6 +821,9 @@ impl Runtime<'_> {
         let first = args.first().unwrap_or(&UNDEFINED);
         let length = table.len();
         let entry_value = |value: &R| {
+            if !table.nullable() && value.as_scalar().is_some_and(Word::is_null) {
+                return Err(self.throw_type_error(MISMATCH, site));
+            }
             // Check before assigning a foreign index or mutating the table.
             if let Some(expected) = table.contract()
                 && let Some(function) = self.wasm_func_value(value, site, MISMATCH)?
@@ -857,6 +860,7 @@ impl Runtime<'_> {
                 }
                 let value = match args.get(1) {
                     Some(value) => entry_value(value)?,
+                    None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.set requires the second argument for non-defaultable table type",site)),
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 table.set(index, value).map_err(|_| Error::Heap)?;
@@ -866,6 +870,7 @@ impl Runtime<'_> {
                 let delta = self.wasm_u32(first, site)?;
                 let fill = match args.get(1) {
                     Some(value) => entry_value(value)?,
+                    None if !table.nullable()=>return Err(self.throw_type_error("WebAssembly.Table.prototype.grow requires the second argument for non-defaultable table type",site)),
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 // The engine's ceiling is the table's own maximum or its own

@@ -589,14 +589,19 @@ impl<'a> SectionParser<'_, 'a> {
                 self.module.tables.len()
             )));
         }
-        match self.reader.peek_int7() {
+        let explicit = match self.reader.peek_int7() {
             None => return Err(self.malformed("can't parse Table information")),
-            // The `0x40 0x00` prefix of a table with an initialiser.
             Some(-0x40) if !is_import => {
-                return Err(self.unsupported("tables with an initializer are not supported"));
+                let _ = self.reader.parse_uint8();
+                if self.reader.parse_uint8() != Some(0) {
+                    return Err(
+                        self.malformed("can't parse explicitly initialized Table's reserved byte")
+                    );
+                }
+                true
             }
-            Some(_) => {}
-        }
+            Some(_) => false,
+        };
         let element_type = match self.read_type_byte() {
             Some(TypeByte::Value(ty)) if ty.is_exception() => {
                 return Err(self.unsupported("exception tables"));
@@ -618,12 +623,26 @@ impl<'a> SectionParser<'_, 'a> {
                 return Err(self.malformed("can't parse Table type"));
             }
         };
-        if !is_import && !element_type.is_defaultable() {
+        if !explicit && !is_import && !element_type.is_defaultable() {
             return Err(self.malformed("Table's type must be defaultable"));
         }
         let element = coarse_ref(element_type);
         let limits = self.parse_resizable_limits(LimitsKind::Table)?;
+        let init = if explicit {
+            let (expr, actual) = self.parse_init_expr()?;
+            if !actual.is_subtype_of(element_type) {
+                return Err(self.malformed(format!(
+                    "Table init_expr opcode of type {} doesn't match table's type {}",
+                    actual.kind_name(),
+                    element_type.kind()
+                )));
+            }
+            Some(expr)
+        } else {
+            None
+        };
         let table = TableType {
+            init,
             element,
             element_type,
             limits,
