@@ -57,6 +57,10 @@ impl OpaqueJSContextGroup {
         Some((Membership(id), group.values.clone()))
     }
 
+    pub(in crate::embedding) fn is_live(id: usize) -> bool {
+        GROUPS.lock().is_ok_and(|groups| groups.contains_key(&id))
+    }
+
     pub(in crate::embedding) fn retain(id: usize) -> Option<usize> {
         let mut groups = GROUPS.lock().ok()?;
         let group = groups.get_mut(&id)?;

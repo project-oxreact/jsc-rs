@@ -109,6 +109,20 @@
 //! implement custom classes, host functions or debugger metadata. Syntax checking
 //! uses the Rust parser's grammar, which is broader than the compiler's.
 //!
+//! JSScriptRefPrivate.h scripts own their UTF-16 source and parsed program.
+//! The immortal ASCII entry point also copies its input. Keep the buffer
+//! immutable and permanent for compatibility with native JSC. Each creation
+//! or retain owns one script reference. Keep the creating group live through
+//! the final script release. Scripts do not retain the group.
+//!
+//! Creation parses without running or compiling. Parse failures can return an
+//! owned JSStringRef and a line relative to the clamped one-based start line.
+//! Common syntax diagnostics follow the pinned build. Other errors use the
+//! subset parser's messages. Source URLs and runtime locations are unsupported.
+//! Evaluation compiles the stored program on the calling thread in a fresh
+//! realm. It requires the original group and a default receiver (C null,
+//! JS null or undefined). A valid parse can still fail at compilation.
+//!
 //! Contexts in one group exchange value handles, including protected values,
 //! mutable graphs and their prototype identities. Each global context has
 //! distinct default prototypes. Sharing values does not share script bindings.
@@ -153,6 +167,7 @@ use std::sync::Arc;
 
 mod bigint;
 mod context;
+mod script;
 use context::Object;
 
 #[allow(unsafe_code)]
@@ -327,7 +342,14 @@ enum Completion {
 }
 
 fn evaluate(source: &[u16], budget: usize) -> Result<Completion, Failure> {
-    let script = compiler::compile_with_shell(source, false).map_err(|error| match error {
+    execute(compiler::compile_with_shell(source, false), budget)
+}
+
+fn execute(
+    compiled: Result<compiler::Script, compiler::Error>,
+    budget: usize,
+) -> Result<Completion, Failure> {
+    let script = compiled.map_err(|error| match error {
         compiler::Error::Parse(_) => Failure::Syntax,
         compiler::Error::Binding { .. } => Failure::Binding,
         compiler::Error::Unsupported { .. } => Failure::Unsupported,

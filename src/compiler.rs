@@ -274,10 +274,20 @@ pub fn compile(source: &[u16]) -> Result<Script> {
 
 pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> {
     let tree = parser::parse(source).map_err(Error::Parse)?;
+    compile_parsed(&tree, source, shell)
+}
+
+// Reusable embedding scripts share their immutable syntax and source.
+// Each compilation owns its thread-local constants and execution state.
+pub(crate) fn compile_parsed(
+    tree: &Program,
+    source: impl Into<Arc<[u16]>>,
+    shell: bool,
+) -> Result<Script> {
     let mut scopes = Vec::new();
     let mut functions = Vec::new();
-    let uses_arguments = arguments::references(&tree);
-    let block_names = block_functions::block_names(&tree);
+    let uses_arguments = arguments::references(tree);
+    let block_names = block_functions::block_names(tree);
     let mut script = Compiler::new(
         &mut scopes,
         &mut functions,
@@ -287,7 +297,7 @@ pub(crate) fn compile_with_shell(source: &[u16], shell: bool) -> Result<Script> 
     );
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
-    script.body(&tree, &tree.body, None, 0)?;
+    script.body(tree, &tree.body, None, 0)?;
     let main = script.finish(0, FunctionKind::Callable)?;
     Ok(Script {
         main,

@@ -10,10 +10,12 @@ use std::ptr;
 
 mod names;
 mod objects;
+mod scripts;
 mod typed;
 mod values;
 pub use names::*;
 pub use objects::*;
+pub use scripts::*;
 pub use typed::*;
 pub use values::*;
 
@@ -218,6 +220,28 @@ unsafe fn run<T>(
     unsafe { finish(&ctx, exception, result) }
 }
 
+/// # Safety
+/// A non-null exception slot must be exclusively writable for one JSValueRef.
+unsafe fn store_completion(
+    ctx: &OpaqueJSContext,
+    completion: Completion,
+    exception: *mut JSValueRef,
+) -> Result<Option<usize>, Failure> {
+    match completion {
+        Completion::Normal(value) => ctx.store_result(value).map(Some),
+        Completion::Thrown(value) => {
+            // A discarded throw needs no context allocation. JS null
+            // and undefined both have non-null handles when requested.
+            if !exception.is_null() {
+                let id = ctx.store_result(value)?;
+                // SAFETY: The caller grants exclusive access to one aligned slot.
+                unsafe { exception.write(ptr::without_provenance(id)) };
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// Evaluate one independent script. A non-null this object is unsupported.
 /// The URL and starting line have no effect without diagnostic metadata.
 /// On success leave the exception slot untouched. On a throw return a null
@@ -243,19 +267,9 @@ pub unsafe extern "C" fn JSEvaluateScript(
         if !this_object.is_null() {
             return Err(Failure::Unsupported);
         }
-        match evaluate(source, INSTRUCTION_BUDGET)? {
-            Completion::Normal(value) => ctx.store_result(value).map(Some),
-            Completion::Thrown(value) => {
-                // A discarded throw needs no context allocation. JS null
-                // and undefined both have non-null handles when requested.
-                if !exception.is_null() {
-                    let id = ctx.store_result(value)?;
-                    // SAFETY: The caller grants exclusive access to one aligned slot.
-                    unsafe { exception.write(ptr::without_provenance(id)) };
-                }
-                Ok(None)
-            }
-        }
+        let completion = evaluate(source, INSTRUCTION_BUDGET)?;
+        // SAFETY: The caller supplies a writable exception slot or null.
+        unsafe { store_completion(ctx, completion, exception) }
     };
     // SAFETY: The caller guarantees handle lifetimes and optional slot access.
     let result = unsafe { run(ctx, script, exception, evaluate_script) };

@@ -534,6 +534,36 @@ fn concurrent_members_share_mutations_and_protection_counts() {
 #[test]
 #[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc and timeout"]
 fn native_client() {
+    live_clients(
+        "client",
+        &[
+            "src/embedding/client.c",
+            "src/embedding/contexts.c",
+            "src/embedding/keys.c",
+            "src/embedding/compare.c",
+            "src/embedding/values.c",
+            "src/embedding/objects.c",
+            "src/embedding/dates.c",
+            "src/embedding/typed.c",
+        ],
+        compare_client,
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_RELEASE private headers and libJavaScriptCore, cc and timeout"]
+fn native_scripts() {
+    live_clients(
+        "scripts",
+        &["src/embedding/scripts.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 21 + 5);
+            assert_eq!(actual, reference, "script client in {tz}");
+        },
+    );
+}
+
+fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)) {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -560,7 +590,7 @@ fn native_client() {
     // Keep implementations in different processes to prevent accidental
     // symbol interposition or sharing of incompatible context allocations.
     let compile = |dir: &Path, library: &str| {
-        let binary = target.join(format!("client-{library}"));
+        let binary = target.join(format!("{name}-{library}"));
         let mut cc = Command::new("timeout");
         cc.args(["30s", "cc", "-std=c11", "-Wall", "-Wextra", "-Werror"]);
         if icu {
@@ -574,17 +604,8 @@ fn native_client() {
             .arg(native.join("JavaScriptCore/Headers"))
             .arg("-I")
             .arg(native.join("JavaScriptCore/PrivateHeaders"))
-            .args([
-                "src/embedding/client.c",
-                "src/embedding/contexts.c",
-                "src/embedding/keys.c",
-                "src/embedding/compare.c",
-                "src/embedding/values.c",
-                "src/embedding/objects.c",
-                "src/embedding/dates.c",
-                "src/embedding/typed.c",
-                "-L",
-            ])
+            .args(sources)
+            .arg("-L")
             .arg(dir)
             .arg(format!("-l{library}"))
             .arg("-o")
@@ -623,7 +644,7 @@ fn native_client() {
     for tz in zones {
         let reference = run(&native_dir, &native, tz);
         let actual = run(&rust_dir, &rust, tz);
-        compare_client(&reference, &actual, tz);
+        compare(&reference, &actual, tz);
     }
 }
 
