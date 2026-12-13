@@ -31,7 +31,7 @@ use crate::{
         ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
         TypedMethod, TypedStep, WellKnown, reflect_call,
     },
-    number, number_format, numeric, string_replace, strings,
+    number, number_format, numeric, string_normalize, string_replace, strings,
 };
 use std::sync::Arc;
 
@@ -269,6 +269,7 @@ pub(super) enum StringMethod {
     PadEnd,
     ToLowerCase,
     ToUpperCase,
+    Normalize,
     IsWellFormed,
     ToWellFormed,
     Concat,
@@ -615,6 +616,7 @@ impl Compiler<'_> {
             "padEnd" => StringMethod::PadEnd,
             "toLowerCase" => StringMethod::ToLowerCase,
             "toUpperCase" => StringMethod::ToUpperCase,
+            "normalize" => StringMethod::Normalize,
             "isWellFormed" => StringMethod::IsWellFormed,
             "toWellFormed" => StringMethod::ToWellFormed,
             "concat" => StringMethod::Concat,
@@ -1898,8 +1900,9 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
             | StringMethod::Substring
             | StringMethod::Repeat
             | StringMethod::PadStart
-            | StringMethod::PadEnd,
-        ) if text_receiver && symbol(1) => number(),
+            | StringMethod::PadEnd
+            | StringMethod::Normalize,
+        ) if text_receiver && symbol(1) => string(),
         Host::StringMethod(
             StringMethod::IndexOf
             | StringMethod::LastIndexOf
@@ -1943,6 +1946,7 @@ fn converts_to_long_text(host: Host, args: &[RuntimeValue]) -> bool {
                     | StringMethod::PadEnd
                     | StringMethod::ToLowerCase
                     | StringMethod::ToUpperCase
+                    | StringMethod::Normalize
                     | StringMethod::IsWellFormed
                     | StringMethod::ToWellFormed
                     | StringMethod::Concat
@@ -2224,6 +2228,43 @@ impl StringMethod {
                 }
                 let result = strings::to_upper_case(s)
                     .map_err(|error| string_error(runtime, site, error, "Out of memory"))?;
+                if result.len() > MAX_UNITS {
+                    return Err(Error::StringLimit);
+                }
+                string(result)
+            }
+            Self::Normalize => {
+                // `undefined` (or an omitted argument) defaults to NFC, as in
+                // stringProtoFuncNormalize. Any other form argument is read as
+                // a string first; an invalid one is a RangeError.
+                let form = match first.as_scalar() {
+                    Some(Word::UNDEFINED) => string_normalize::NormalizationForm::Nfc,
+                    _ => {
+                        let units = text(first).to_vec();
+                        string_normalize::NormalizationForm::from_form_argument(&units).ok_or_else(
+                            || {
+                                runtime.throw_range_error(
+                                    "argument does not match any normalization form",
+                                    site,
+                                )
+                            },
+                        )?
+                    }
+                };
+                let result = string_normalize::normalize(s, form).map_err(|error| match error {
+                    string_normalize::NormalizeError::Unsupported => Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "op_call",
+                    },
+                    string_normalize::NormalizeError::TooLong
+                    | string_normalize::NormalizeError::OutputTooLarge => {
+                        runtime.throw_range_error("Out of memory", site)
+                    }
+                    string_normalize::NormalizeError::IcuUnavailable(_)
+                    | string_normalize::NormalizeError::Icu(_) => {
+                        runtime.throw_range_error("Out of memory", site)
+                    }
+                })?;
                 if result.len() > MAX_UNITS {
                     return Err(Error::StringLimit);
                 }

@@ -13,3 +13,7 @@ algorithms in src/uri.rs. See COPYING.LIB for the GNU Library General Public
 License version 2. The original license permits later versions as well.
 LICENSE-ICU reproduces the notice from Source/WTF/icu/LICENSE for the UTF-8
 rules in Source/WTF/icu/unicode/utf8.h.
+
+The normalization adapter in src/string_normalize.rs uses the rules from
+Source/JavaScriptCore/runtime/StringPrototype.cpp. Its original notice
+and terms are retained in src/strings.rs.

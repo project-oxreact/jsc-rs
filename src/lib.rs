@@ -41,6 +41,7 @@ pub mod regex_replace;
 pub mod regexp;
 pub mod rope;
 pub mod shapes;
+pub mod string_normalize;
 pub mod string_replace;
 pub mod strings;
 pub mod tiering;
