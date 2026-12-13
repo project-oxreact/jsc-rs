@@ -189,6 +189,11 @@ impl Realm {
                     F::BuiltinFrame(BuiltinFrame::MapGetOrInsertComputed),
                 )?),
                 "getOrInsertComputed" => continue,
+                "isSupersetOf" if !map => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::SetIsSupersetOf),
+                )?),
                 "size" => {
                     let size = self.space.new_function(
                         Rc::new(move |space, call| {

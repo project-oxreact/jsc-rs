@@ -188,6 +188,7 @@ impl Compiler<'_> {
                 self.out.bind(stop)?;
                 return Ok((self.constant(Word::UNDEFINED)?, 2));
             }
+            SetIsSupersetOf => return self.set_is_superset_of(call),
             Collection(kind) => {
                 return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
             }

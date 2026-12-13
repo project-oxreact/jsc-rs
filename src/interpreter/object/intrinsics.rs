@@ -60,6 +60,7 @@ pub(crate) enum BuiltinFrame {
     TypedOf,
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
+    SetIsSupersetOf,
     MapGroupBy,
     MapGetOrInsertComputed,
     Math(&'static str),

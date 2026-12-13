@@ -67,6 +67,76 @@ impl Runtime<'_> {
         Ok(result)
     }
 
+    /// The receiver's internal `[[SetData]]` size for `isSupersetOf`.
+    pub(crate) fn set_internal_size(&self, receiver: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = receiver else {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        };
+        if object.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        Ok(Word::from_number_purified(self.algebra_size(object)? as f64).into())
+    }
+
+    /// The real-Set/Map fast path, or `undefined` when the argument needs the
+    /// generic set-like protocol.
+    pub(crate) fn set_superset_real(
+        &self,
+        receiver: &R,
+        other: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if !matches!(
+            other.collection_kind(),
+            Some(CollectionKind::Set | CollectionKind::Map)
+        ) {
+            return Ok(UNDEFINED);
+        }
+        self.set_algebra(
+            CollectionMethod::IsSupersetOf,
+            &[receiver.clone(), other.clone()],
+            site,
+        )
+    }
+
+    pub(crate) fn set_like_object(&self, other: &R, site: Site<'_>) -> Result<R, Error> {
+        if matches!(other, R::Object(_)) {
+            Ok(UNDEFINED)
+        } else {
+            Err(self.throw_type_error("Set operation expects first argument to be an object", site))
+        }
+    }
+
+    pub(crate) fn set_like_size(&self, size: &R, site: Site<'_>) -> Result<R, Error> {
+        let number = size.try_to_number()?;
+        if number.is_nan() {
+            return Err(self.throw_type_error(
+                "Set operation expects first argument to have non-NaN 'size' property",
+                site,
+            ));
+        }
+        let integer = number.trunc();
+        if integer < 0.0 {
+            return Err(self.throw_range_error(
+                "Set operation expects first argument to have non-negative 'size' property",
+                site,
+            ));
+        }
+        let capped = if integer.is_infinite() {
+            f64::from(u32::MAX)
+        } else {
+            integer.min(f64::from(u32::MAX))
+        };
+        Ok(Word::from_number_purified(capped).into())
+    }
+
+    pub(crate) fn set_has_value(&self, receiver: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = receiver else {
+            return Err(Error::Property);
+        };
+        Ok(Word::from_bool(self.algebra_has(object, key, site)?).into())
+    }
+
     /// A `Set.prototype` algebra call. The caller has already checked that the
     /// receiver is a `Set` and that `method` applies to it.
     pub(super) fn set_algebra(

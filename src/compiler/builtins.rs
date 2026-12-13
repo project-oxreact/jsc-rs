@@ -276,6 +276,12 @@ pub(super) enum Host {
     CollectionSourceLimit,
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
+    /// Steps of `Set.prototype.isSupersetOf`'s set-like path.
+    SetInternalSize,
+    SetSupersetReal,
+    SetLikeObject,
+    SetLikeSize,
+    SetHasValue,
     AllocateError(usize),
     IsError,
     ErrorReceiver,
@@ -2772,6 +2778,15 @@ impl Builtin {
             }
             Host::ObjectCreateTarget => {
                 return runtime.object_create_target(argument(args, 0), argument(args, 1), site);
+            }
+            Host::SetInternalSize => return runtime.set_internal_size(first, site),
+            Host::SetSupersetReal => {
+                return runtime.set_superset_real(first, argument(args, 1), site);
+            }
+            Host::SetLikeObject => return runtime.set_like_object(first, site),
+            Host::SetLikeSize => return runtime.set_like_size(first, site),
+            Host::SetHasValue => {
+                return runtime.set_has_value(first, argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // `get` and `set` of a `WebAssembly.Table`.

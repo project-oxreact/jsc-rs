@@ -125,6 +125,7 @@ mod group_by;
 mod hot_blocks;
 mod intrinsics;
 mod iterator_helpers;
+mod set_superset;
 mod typed;
 pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod json_builtins;
