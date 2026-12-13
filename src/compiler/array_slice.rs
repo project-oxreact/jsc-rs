@@ -27,6 +27,7 @@ pub(super) enum Step {
     PlainSplice,
     PlainConcat,
     PlainPush,
+    PlainPop,
     RealArray,
     ConcatReceiver,
     BoxReceiver,
@@ -230,6 +231,11 @@ impl Step {
                 } else {
                     false
                 };
+                return Ok(Word::from_bool(plain).into());
+            }
+            Self::PlainPop => {
+                let plain = matches!(first, RuntimeValue::Object(array)
+                    if array.is_array()? && array.plain_push_pop(false)?);
                 return Ok(Word::from_bool(plain).into());
             }
             // An array object itself, not a proxy of one.

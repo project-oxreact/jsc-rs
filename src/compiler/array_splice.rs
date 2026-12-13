@@ -195,7 +195,7 @@ impl Compiler<'_> {
         Ok(removed)
     }
 
-    fn delete_array_index(&mut self, source: i32, index: i32) -> Result<()> {
+    pub(super) fn delete_array_index(&mut self, source: i32, index: i32) -> Result<()> {
         let deleted = self.local()?;
         self.emit(
             "op_del_by_val",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `Array.prototype.push` on any receiver. A plain array takes the host method in one step;
-//! anything else runs the generic algorithm in the frame, every read, write and store
-//! observable.
+//! `Array.prototype.push` and `Array.prototype.pop` on any receiver. A plain array takes the host
+//! method in one step; anything else runs the generic algorithm in the frame, every read, write
+//! and deletion observable.
 
 use super::array_slice::Step;
 use super::*;
@@ -87,5 +87,58 @@ impl Compiler<'_> {
         self.out.bind(checked)?;
         self.set_builtin_length(source, new_len, call)?;
         Ok(new_len)
+    }
+
+    /// The frame of `Array.prototype.pop`.
+    pub(super) fn pop_frame(&mut self) -> Result<i32> {
+        let call = (0, 0);
+        let receiver = FIRST_ARGUMENT as i32 - 1;
+        let begin = self.out.position();
+        let plain = self.slice_step(Step::PlainPop, &[receiver], call)?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
+        let result = self.emit_call(
+            Callee::Host(Host::ArrayMethod(builtins::ArrayMethod::Pop)),
+            &[receiver],
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+        let element = self.generic_pop(receiver, call)?;
+        self.mov(result, element)?;
+        self.out.bind(done)?;
+        self.native_frames.push((begin..self.out.position(), "pop"));
+        Ok(result)
+    }
+
+    /// `receiver.pop()` by the algorithm of the specification.
+    fn generic_pop(&mut self, receiver: i32, call: (usize, usize)) -> Result<i32> {
+        let source = self.slice_step(Step::SpliceReceiver, &[receiver], call)?;
+        let length = self.array_like_length(source, call)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let result = self.local()?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.mov(result, undefined)?;
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(length), Register(zero)],
+            done,
+        )?;
+        let one = self.constant(Word::from_i32(1))?;
+        let index = self.binary(BinaryOp::Sub, length, one, call.0)?;
+        let element = self.get_member((source, index))?;
+        self.mov(result, element)?;
+        self.delete_array_index(source, index)?;
+        self.set_builtin_length(source, index, call)?;
+        let end = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], end)?;
+        self.out.bind(done)?;
+        self.set_builtin_length(source, zero, call)?;
+        self.out.bind(end)?;
+        Ok(result)
     }
 }

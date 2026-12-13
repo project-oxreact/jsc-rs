@@ -18,6 +18,7 @@ true
 1
 true,false,true
 length,name,1
+true
 true,1,push
 3,1,2,9
 3,1,2,9
@@ -197,17 +198,17 @@ RangeError: Maximum call stack size exceeded.,true
 2,2,1
 TypeError: Attempted to assign to readonly property.
 4,50,1
-lengthGetter@:206:119 push@native @:206:147 T@:8:32 global code@:206:10
-lengthOf@:207:90 push@native @:207:119 T@:8:32 global code@:207:10
-setter@:208:117 push@native @:208:389 T@:8:32 global code@:208:10
-lengthSetter@:209:130 push@native @:209:189 T@:8:32 global code@:209:10
-push@native @:210:32 T@:8:32 global code@:210:10
-push@native @:211:60 T@:8:32 global code@:211:10
-push@native @:212:65 T@:8:32 global code@:212:10
-trap@:213:87 push@native @:213:182 T@:8:32 global code@:213:10
-lengthGetter@:214:119 push@native outer@:214:167 @:214:187 T@:8:32 global code@:214:10
-lengthGetter@:215:129 push@native outer@:215:176 @:215:193 T@:8:32 global code@:215:10
-lengthGetter@:216:119 push@native outer@:216:168 @:216:190 T@:8:32 global code@:216:10
+lengthGetter@:207:119 push@native @:207:147 T@:8:32 global code@:207:10
+lengthOf@:208:90 push@native @:208:119 T@:8:32 global code@:208:10
+setter@:209:117 push@native @:209:389 T@:8:32 global code@:209:10
+lengthSetter@:210:130 push@native @:210:189 T@:8:32 global code@:210:10
+push@native @:211:32 T@:8:32 global code@:211:10
+push@native @:212:60 T@:8:32 global code@:212:10
+push@native @:213:65 T@:8:32 global code@:213:10
+trap@:214:87 push@native @:214:182 T@:8:32 global code@:214:10
+lengthGetter@:215:119 push@native outer@:215:167 @:215:187 T@:8:32 global code@:215:10
+lengthGetter@:216:129 push@native outer@:216:176 @:216:193 T@:8:32 global code@:216:10
+lengthGetter@:217:119 push@native outer@:217:168 @:217:190 T@:8:32 global code@:217:10
 own,3
 replaced,3
 TypeError: [1].push is not a function. (In '[1].push(9)', '[1].push' is undefined)
@@ -232,4 +233,12 @@ TypeError: undefined is not an object (evaluating 'f(9)')
 1,{"0":9,"length":1}
 3,1,2,9
 3,1,2,9
+5,1,undefined
+44850,0
+50
+3,2,1
 4,1,2,1,2|4
+numbernumber
+2
+2
+xundefined

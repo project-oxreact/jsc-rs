@@ -274,16 +274,17 @@ impl Runtime<'_> {
                 return Ok(true);
             }
         }
-        // `push` of an array stays a host step while the property that the call finds is the
-        // original function and the array is an ordinary one; a function that is anything else is
-        // called. Nothing else has a virtual `push`: a proxy, an object that is not an array and a
-        // primitive read the property like any other, and an absent one is the `TypeError` of the
-        // call.
-        if home == Some(PrototypeKind::Array) && key.key()? == PropertyKey::from("push") {
+        // `push` and `pop` of an array stay a host step while the property that the call finds is
+        // the original function and the array is an ordinary one; a function that is anything
+        // else is called.
+        // Nothing else has a virtual `push` or `pop`: a proxy, an object that is not an array and a
+        // primitive read the property like any other, and an absent one is the `TypeError` of the call.
+        if home == Some(PrototypeKind::Array)
+            && (key.key()? == PropertyKey::from("push") || key.key()? == PropertyKey::from("pop"))
+        {
             return match receiver {
-                R::Object(array) if array.has_array_storage() => {
-                    self.array_push_pop_uses_function(array, true)
-                }
+                R::Object(array) if array.has_array_storage() => self
+                    .array_push_pop_uses_function(array, key.key()? == PropertyKey::from("push")),
                 _ => Ok(true),
             };
         }

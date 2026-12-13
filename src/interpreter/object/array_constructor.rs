@@ -14,6 +14,7 @@ pub(crate) enum ArrayBuiltin {
     Splice,
     Concat,
     Push,
+    Pop,
     At,
     Construct,
     From,
@@ -214,7 +215,7 @@ impl Runtime<'_> {
                         R::Object(function) if matches!(
                             function.host_constructor(),
                             Some(HostConstructor::Builtin(BuiltinFrame::Array(builtin)))
-                                if builtin == ArrayBuiltin::Push
+                                if builtin == if push { ArrayBuiltin::Push } else { ArrayBuiltin::Pop }
                         )
                     ),
                     None => false,
