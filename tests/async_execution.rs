@@ -63,6 +63,31 @@ const AWAIT: &[(&str, &str)] = &[
         "start\n3\n9",
     ),
     (
+        r#"
+        let global=7;
+        async function show(a) {
+            let global=3;
+            let f=eval("var n=1; (v)=>++n+v+global");
+            let g=Function("x","return x+global");
+            let p=new Proxy({v:a},eval("({get(t,k){ return t[k]+n }})"));
+            print("begin",p.v);
+            try {
+                let x=await Promise.resolve(p.v);
+                gc();
+                print(x,f(x),g(x),eval("n"),(0,eval)("global"));
+                await Promise.reject(eval("global"));
+            } catch(e) {
+                print("caught",e);
+            } finally {
+                print("cleanup",await 9);
+            }
+            return f(0);
+        }
+        show(4).then(print); print("end");
+        "#,
+        "begin 5\nend\n5 10 12 2 7\ncaught 3\ncleanup 9\n6",
+    ),
+    (
         "async function f(x){print('begin',x);let y=x+await 2;print('first',y);return await Promise.resolve(y*3)}
          let p=f(4);p.then(print);Promise.resolve('other').then(print);print('sync',Promise.resolve(p)===p)",
         "begin 4\nsync true\nfirst 6\nother\n18",
