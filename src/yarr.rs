@@ -130,6 +130,8 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 
+mod bytecode;
+
 /// The same source-size limit as `YarrParser::maxPatternSize`.
 const MAX_PATTERN_SIZE: usize = 1024 * 1024;
 
@@ -2573,6 +2575,8 @@ fn finalize_named_groups(
 pub struct Regex {
     program: Program,
     limits: Limits,
+    /// Opt-in iterative engine. `None` means disabled or ineligible.
+    bytecode: Option<bytecode::Program>,
 }
 
 impl Regex {
@@ -2605,6 +2609,7 @@ impl Regex {
                 prefilter,
             },
             limits: Limits::default(),
+            bytecode: None,
         })
     }
 
@@ -2623,6 +2628,21 @@ impl Regex {
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// Enable or disable the opt-in iterative bytecode matcher.
+    ///
+    /// Enabling is best-effort: patterns with constructs the bytecode compiler
+    /// does not implement keep using the reference matcher. The setting does
+    /// not change results, only the execution strategy.
+    pub fn set_bytecode_enabled(&mut self, enabled: bool) {
+        self.bytecode = enabled.then(|| bytecode::compile(&self.program)).flatten();
+    }
+
+    /// Return whether the iterative bytecode matcher is active for this
+    /// pattern. It is `false` when disabled or when the pattern is ineligible.
+    pub fn bytecode_ready(&self) -> bool {
+        self.bytecode.is_some()
     }
 
     pub fn group_count(&self) -> usize {
@@ -2788,6 +2808,18 @@ impl Regex {
     }
 
     fn match_at(
+        &self,
+        input: &[u16],
+        start: usize,
+        steps: &mut u64,
+    ) -> Result<Option<Match>, MatchError> {
+        if let Some(bytecode) = &self.bytecode {
+            return bytecode.match_at(input, start, steps, self.limits);
+        }
+        self.match_at_reference(input, start, steps)
+    }
+
+    fn match_at_reference(
         &self,
         input: &[u16],
         start: usize,
