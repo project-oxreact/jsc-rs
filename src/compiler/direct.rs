@@ -410,6 +410,7 @@ impl Compiler<'_> {
                 return Ok(target);
             }
             let list = self.snapshot_arguments(inputs[2], call)?;
+            self.convert_boxing_arguments(target, list, call)?;
             return self.emit_varargs(
                 Callee::Register(target),
                 inputs[1],
@@ -433,6 +434,7 @@ impl Compiler<'_> {
                 ExprKind::Array(items) if items.iter().all(Option::is_some) => inputs[1],
                 _ => self.snapshot_arguments(inputs[1], call)?,
             };
+            self.convert_boxing_arguments(inputs[0], list, call)?;
             return self.emit_varargs(
                 Callee::Register(inputs[0]),
                 new_target,

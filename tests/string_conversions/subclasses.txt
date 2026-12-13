@@ -1,0 +1,20 @@
+sub plain 3 c true
+sub explicit 4
+sub spread 2
+sub order pre,t,post
+sub sym TypeError: Cannot convert a symbol to a string
+sub sym result TypeError: Cannot convert a symbol to a string
+sub toprim h:string
+sub chain 2 true true
+sub valueOf only x
+sub toprim override TPstring
+mixin 2
+sub non-string parent object
+sub Number parent not string 3v
+sub override OVOV
+sub valueOf only 2 x
+sub toprim 2 TPstring
+sub instance own own
+Number sub NT
+Boolean sub false
+arr of subs E,E

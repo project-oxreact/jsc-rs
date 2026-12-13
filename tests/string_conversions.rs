@@ -45,6 +45,16 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
         include_str!("string_conversions/constructors.js"),
         include_str!("string_conversions/constructors.txt"),
     ),
+    (
+        "reflect",
+        include_str!("string_conversions/reflect.js"),
+        include_str!("string_conversions/reflect.txt"),
+    ),
+    (
+        "subclasses",
+        include_str!("string_conversions/subclasses.js"),
+        include_str!("string_conversions/subclasses.txt"),
+    ),
 ];
 
 /// The program for each `show(...)` line of `script`, led by its preamble.

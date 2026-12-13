@@ -291,24 +291,24 @@ impl Compiler<'_> {
 
     // The default derived constructor forwards all actual arguments without
     // invoking user iteration. A base constructor keeps its allocated receiver.
-    /// The built-in Number converts its argument itself, which cannot run a
-    /// script hook. When the parent is that constructor, the first of the
-    /// forwarded arguments is converted here, where the hooks are ordinary calls.
-    fn convert_number_arguments(
+    /// The built-in Number and String convert their argument themselves,
+    /// which cannot run a script hook. When the parent is one of them, the
+    /// first of the forwarded arguments is converted here, where the hooks are
+    /// ordinary calls. `list` holds the arguments.
+    pub(super) fn convert_boxing_arguments(
         &mut self,
         parent: i32,
         list: i32,
         call: (usize, usize),
     ) -> Result<()> {
-        let number = self.emit_call(
-            Callee::Host(Host::IsNumberConstructor),
-            &[parent],
-            call,
-            false,
-        )?;
+        let kind = self.emit_call(Callee::Host(Host::BoxingKind), &[parent], call, false)?;
         let skip = self.out.new_label();
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(number)], skip)?;
+        let none = self.constant(Word::from_i32(0))?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(kind), Register(none)],
+            skip,
+        )?;
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((list, length_key))?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -316,10 +316,47 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(any)], skip)?;
         let first = self.get_member((list, zero))?;
-        let primitive = self.primitive(first, call, conversion::Hint::Number)?;
-        self.set_member((list, zero), primitive, false)?;
+        let converted = self.convert_boxing_argument(kind, first, call)?;
+        self.set_member((list, zero), converted, false)?;
         self.out.bind(skip)?;
         Ok(())
+    }
+
+    /// The argument of a Number or String constructor, converted with the hint
+    /// of the one that `kind` names: 1 for Number, 2 for String, and unchanged
+    /// for any other constructor.
+    fn convert_boxing_argument(
+        &mut self,
+        kind: i32,
+        first: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let converted = self.snapshot(first)?;
+        let number = self.out.new_label();
+        let string = self.out.new_label();
+        let done = self.out.new_label();
+        let one = self.constant(Word::from_i32(1))?;
+        let two = self.constant(Word::from_i32(2))?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(kind), Register(one)],
+            number,
+        )?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(kind), Register(two)],
+            string,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(number)?;
+        let primitive = self.primitive(first, call, conversion::Hint::Number)?;
+        self.mov(converted, primitive)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(string)?;
+        let primitive = self.string_argument(first, call)?;
+        self.mov(converted, primitive)?;
+        self.out.bind(done)?;
+        Ok(converted)
     }
 
     fn default_constructor(&mut self, name: Option<&str>, derived: bool) -> Result<usize> {
@@ -339,7 +376,7 @@ impl Compiler<'_> {
             let parent = child.get_parent(interpreter::CALLEE as i32)?;
             let args = child.local()?;
             child.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
-            child.convert_number_arguments(parent, args, (0, 0))?;
+            child.convert_boxing_arguments(parent, args, (0, 0))?;
             let receiver = child.emit_varargs(
                 Callee::Register(parent),
                 interpreter::NEW_TARGET as i32,
@@ -433,7 +470,7 @@ impl Compiler<'_> {
                 depth,
                 spread::List::Arguments,
             )?;
-            self.convert_number_arguments(parent, args, call)?;
+            self.convert_boxing_arguments(parent, args, call)?;
             self.emit_varargs(
                 Callee::Register(parent),
                 target,
@@ -447,22 +484,12 @@ impl Compiler<'_> {
                 .map(|&id| self.expr(p, id, depth))
                 .collect::<Result<Vec<_>>>()?;
             if let Some(first) = args.first().copied() {
-                // The built-in Number converts its argument itself, which
-                // cannot run a script hook, so the hooks run here first.
-                let number = self.emit_call(
-                    Callee::Host(Host::IsNumberConstructor),
-                    &[parent],
-                    call,
-                    false,
-                )?;
-                let converted = self.snapshot(first)?;
-                let skip = self.out.new_label();
-                self.out
-                    .branch(opcode("op_jfalse"), &[Register(number)], skip)?;
-                let primitive = self.primitive(first, call, conversion::Hint::Number)?;
-                self.mov(converted, primitive)?;
-                self.out.bind(skip)?;
-                args[0] = converted;
+                // The built-in Number and String convert their argument
+                // themselves, which cannot run a script hook, so the hooks
+                // run here first.
+                let kind =
+                    self.emit_call(Callee::Host(Host::BoxingKind), &[parent], call, false)?;
+                args[0] = self.convert_boxing_argument(kind, first, call)?;
             }
             self.emit_call_kind(
                 Callee::Register(parent),

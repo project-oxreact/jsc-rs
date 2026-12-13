@@ -1,0 +1,4 @@
+Reflect.construct 2object
+Reflect.construct nt 3 true
+Reflect.construct class 3 true
+Reflect.apply ra

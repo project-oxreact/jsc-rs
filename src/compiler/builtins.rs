@@ -193,8 +193,9 @@ pub(super) enum Host {
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
-    /// Whether a super constructor is the built-in `Number`.
-    IsNumberConstructor,
+    /// 1 for the built-in `Number`, 2 for `String`, else 0: the super
+    /// constructors whose argument has to be converted before the call.
+    BoxingKind,
     ApplyFirstArgument,
     RegExpMethod(RegExpMethod),
     IsProxy,
@@ -1562,7 +1563,7 @@ impl Builtin {
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
-                    | Host::IsNumberConstructor
+                    | Host::BoxingKind
                     | Host::ApplyFirstArgument
                     | Host::BigInt
                     | Host::BigIntAsIntN
@@ -2195,10 +2196,11 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
-            Host::IsNumberConstructor => Word::from_bool(matches!(
-                first,
-                RuntimeValue::Object(o) if o.is_number_constructor()
-            )),
+            Host::BoxingKind => Word::from_i32(match first {
+                RuntimeValue::Object(o) if o.is_number_constructor() => 1,
+                RuntimeValue::Object(o) if o.is_string_constructor() => 2,
+                _ => 0,
+            }),
             Host::ApplyFirstArgument => {
                 let RuntimeValue::Object(object) = first else {
                     if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
