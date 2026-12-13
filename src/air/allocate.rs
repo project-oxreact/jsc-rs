@@ -13,6 +13,7 @@
 //! does not split a live range to free a register for it. Nothing is
 //! rewritten and no code is emitted.
 
+use super::verify_allocation;
 use super::{
     Bank, Code, ColorError, ColorOptions, Coloring, Frame, PinnedSlot, Role, SpillError,
     SpillOptions, SpillPlan, SpillPlanError, SpillSlot, Storage, Temperature, Tmp, assign_spills,
@@ -82,6 +83,8 @@ pub enum AllocateError {
         bank: Bank,
         tmp: Tmp,
     },
+    /// [`verify_allocation`] rejected the plan it just built.
+    Fault(super::AllocationFault),
 }
 
 impl std::fmt::Display for AllocateError {
@@ -101,6 +104,7 @@ impl std::fmt::Display for AllocateError {
                     "spill slot for {tmp} overlaps another bank or a pinned region"
                 )
             }
+            Self::Fault(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -111,6 +115,7 @@ impl std::error::Error for AllocateError {
             Self::Color(error) => Some(error),
             Self::Spill(error) => Some(error),
             Self::Schedule(error) => Some(error),
+            Self::Fault(fault) => Some(fault),
             _ => None,
         }
     }
@@ -119,13 +124,15 @@ impl std::error::Error for AllocateError {
 /// Allocate both banks of `code`.
 ///
 /// The result matches [`color`], [`assign_spills`], and [`plan_spill_fills`]
-/// run in that order. FP sees the GP slots as extra pins. Calling this twice
-/// on the same input returns the same plan.
+/// run in that order. FP sees the GP slots as extra pins. The plan then has
+/// to pass [`verify_allocation`]. Calling this twice on the same input
+/// returns the same plan.
 ///
 /// ```
 /// use std::collections::BTreeMap;
 /// use jsc_rs::air::{
 ///     AllocateOptions, BankBudget, Block, Code, Inst, Mention, Role, Tmp, allocate,
+///     verify_allocation,
 /// };
 /// let tmp = Tmp::gp(1);
 /// let code = Code::new([Block::new(
@@ -137,17 +144,16 @@ impl std::error::Error for AllocateError {
 /// )]);
 /// let mut widths = BTreeMap::new();
 /// widths.insert(tmp, 8);
-/// let plan = allocate(
-///     &code,
-///     &AllocateOptions {
-///         gp: BankBudget {
-///             palette: vec![3],
-///             widths,
-///             ..BankBudget::default()
-///         },
-///         ..AllocateOptions::default()
+/// let options = AllocateOptions {
+///     gp: BankBudget {
+///         palette: vec![3],
+///         widths,
+///         ..BankBudget::default()
 ///     },
-/// )?;
+///     ..AllocateOptions::default()
+/// };
+/// let plan = allocate(&code, &options)?;
+/// verify_allocation(&code, &options, &plan).expect("allocated plan");
 /// assert_eq!(plan.gp.coloring.register(tmp), Some(3));
 /// assert!(plan.gp.spills.fixups.is_empty());
 /// # Ok::<(), jsc_rs::air::AllocateError>(())
@@ -159,11 +165,13 @@ pub fn allocate(code: &Code, options: &AllocateOptions) -> Result<Allocation, Al
     pinned.extend(gp.frame.slots.values().map(pin_from_slot));
     let fp = allocate_bank(code, Bank::Fp, &options.fp, &pinned, options)?;
     check_disjoint(&gp.frame, &fp.frame, &options.pinned)?;
-    Ok(Allocation {
+    let allocation = Allocation {
         frame_size: gp.frame.frame_size.max(fp.frame.frame_size),
         gp,
         fp,
-    })
+    };
+    verify_allocation(code, options, &allocation).map_err(AllocateError::Fault)?;
+    Ok(allocation)
 }
 
 fn allocate_bank(

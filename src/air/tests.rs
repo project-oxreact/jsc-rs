@@ -3828,3 +3828,291 @@ fn allocation_rejects_a_spilled_scratch_and_a_bad_width() {
     assert!(conflict.to_string().contains("gp1"));
     assert!(std::error::Error::source(&conflict).is_some());
 }
+
+fn vacant(bank: Bank) -> BankAllocation {
+    BankAllocation {
+        coloring: Coloring {
+            bank,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        },
+        frame: Frame {
+            bank,
+            slots: BTreeMap::new(),
+            pinned: Vec::new(),
+            frame_size: 0,
+        },
+        spills: SpillPlan {
+            bank,
+            fixups: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn verifier_accepts_colored_spilled_and_aliased_plans() {
+    let carried = gp(0);
+    let other = gp(1);
+    let copied = gp(2);
+    let alias = gp(3);
+    let scratch = gp(4);
+    let spilled_fp = fp(0);
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0, 2]),
+        block(
+            [
+                op(copied, Role::Def),
+                Inst::coalescable_move(copied, alias),
+                op(alias, Role::Use),
+                op(scratch, Role::Scratch),
+                op(spilled_fp, Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(
+            &[4],
+            &[(carried, 4), (scratch, 7)],
+            &[(carried, 4), (other, 8), (copied, 8)],
+        ),
+        fp: budget(&[], &[], &[(spilled_fp, 16)]),
+        ..AllocateOptions::default()
+    };
+    let plan = allocate(&procedure, &options).unwrap();
+    verify_allocation(&procedure, &options, &plan).unwrap();
+    assert_eq!(verify_allocation(&procedure, &options, &plan), Ok(()));
+    for storage in [Storage::Sparse, Storage::Dense] {
+        let forced = AllocateOptions {
+            storage,
+            ..options.clone()
+        };
+        let forced_plan = allocate(&procedure, &forced).unwrap();
+        assert_eq!(forced_plan, plan);
+        verify_allocation(&procedure, &forced, &plan).unwrap();
+    }
+    assert_eq!(plan.gp.coloring.register(copied), Some(4));
+    assert_eq!(plan.gp.coloring.register(alias), Some(4));
+    assert_eq!(plan.gp.frame.slot(other).unwrap().offset_from_fp, -8);
+    assert_eq!(plan.fp.frame.slot(spilled_fp).unwrap().offset_from_fp, -32);
+
+    let src = gp(8);
+    let dst = gp(9);
+    let moved = code([block(
+        [
+            op(src, Role::Def),
+            Inst::coalescable_move(src, dst),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    let shared_options = AllocateOptions {
+        gp: budget(&[], &[], &[(src, 8), (dst, 8)]),
+        ..AllocateOptions::default()
+    };
+    let shared = allocate(&moved, &shared_options).unwrap();
+    assert_eq!(shared.gp.frame.slot(src).unwrap().offset_from_fp, -8);
+    assert_eq!(shared.gp.frame.slot(dst).unwrap().offset_from_fp, -8);
+    verify_allocation(&moved, &shared_options, &shared).unwrap();
+
+    let clique_options = AllocateOptions {
+        gp: budget(&[1], &[], &[(gp(0), 8), (gp(1), 8), (gp(2), 8)]),
+        ..AllocateOptions::default()
+    };
+    let clique = code([block(
+        [
+            op(gp(0), Role::Use),
+            op(gp(1), Role::Use),
+            op(gp(2), Role::Use),
+        ],
+        [],
+    )]);
+    let pressured = allocate(&clique, &clique_options).unwrap();
+    assert_ne!(
+        pressured.gp.frame.slot(gp(1)).unwrap().offset_from_fp,
+        pressured.gp.frame.slot(gp(2)).unwrap().offset_from_fp
+    );
+    verify_allocation(&clique, &clique_options, &pressured).unwrap();
+}
+
+#[test]
+fn verifier_rejects_corrupted_allocations() {
+    let carried = gp(0);
+    let other = gp(1);
+    let copied = gp(2);
+    let alias = gp(3);
+    let scratch = gp(4);
+    let spilled_fp = fp(0);
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0, 2]),
+        block(
+            [
+                op(copied, Role::Def),
+                Inst::coalescable_move(copied, alias),
+                op(alias, Role::Use),
+                op(scratch, Role::Scratch),
+                op(spilled_fp, Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(
+            &[4],
+            &[(carried, 4), (scratch, 7)],
+            &[(carried, 4), (other, 8), (copied, 8)],
+        ),
+        fp: budget(&[], &[], &[(spilled_fp, 16)]),
+        ..AllocateOptions::default()
+    };
+    let plan = allocate(&procedure, &options).unwrap();
+
+    let mut conflict = plan.clone();
+    conflict.gp.coloring.spills.remove(&other);
+    conflict.gp.coloring.assignment.insert(other, 4);
+    conflict.gp.frame.slots.remove(&other);
+    conflict.gp.spills.fixups.retain(|fixup| fixup.tmp != other);
+    let err = verify_allocation(&procedure, &options, &conflict).unwrap_err();
+    assert_eq!(
+        err,
+        AllocationFault::ColorConflict {
+            left: carried,
+            right: other,
+            register: 4,
+        }
+    );
+    assert!(err.to_string().contains("gp0"));
+    assert!(err.to_string().contains("gp1"));
+    assert!(std::error::Error::source(&err).is_none());
+
+    let mut painted = plan.clone();
+    painted.gp.coloring.assignment.insert(carried, 5);
+    assert_eq!(
+        verify_allocation(&procedure, &options, &painted).unwrap_err(),
+        AllocationFault::Precolored {
+            tmp: carried,
+            register: 4,
+        }
+    );
+
+    let mut crossed = plan.clone();
+    crossed.gp.coloring.bank = Bank::Fp;
+    assert_eq!(
+        verify_allocation(&procedure, &options, &crossed).unwrap_err(),
+        AllocationFault::Class {
+            bank: Bank::Gp,
+            tmp: None,
+        }
+    );
+
+    let mut dropped = plan.clone();
+    dropped.gp.coloring.assignment.remove(&copied);
+    assert_eq!(
+        verify_allocation(&procedure, &options, &dropped).unwrap_err(),
+        AllocationFault::Missing { tmp: copied }
+    );
+
+    let mut shortened = plan.clone();
+    shortened.gp.spills.fixups.pop();
+    assert_eq!(
+        verify_allocation(&procedure, &options, &shortened).unwrap_err(),
+        AllocationFault::Spill { tmp: other }
+    );
+
+    let mut aliased = plan.clone();
+    aliased
+        .fp
+        .frame
+        .slots
+        .get_mut(&spilled_fp)
+        .unwrap()
+        .offset_from_fp = -16;
+    let err = verify_allocation(&procedure, &options, &aliased).unwrap_err();
+    assert_eq!(
+        err,
+        AllocationFault::Alias {
+            bank: Bank::Fp,
+            tmp: spilled_fp,
+        }
+    );
+    assert!(err.to_string().contains("alias"));
+
+    let mut short_frame = plan.clone();
+    short_frame.frame_size = 0;
+    assert_eq!(
+        verify_allocation(&procedure, &options, &short_frame).unwrap_err(),
+        AllocationFault::Frame { bank: None }
+    );
+
+    let scratch_code = code([block([op(gp(1), Role::Scratch)], [])]);
+    let scratch_options = AllocateOptions {
+        gp: budget(&[3], &[], &[]),
+        ..AllocateOptions::default()
+    };
+    let mut spilled_scratch = allocate(&scratch_code, &scratch_options).unwrap();
+    spilled_scratch.gp.coloring.assignment.remove(&gp(1));
+    spilled_scratch.gp.coloring.spills.insert(gp(1));
+    spilled_scratch.gp.frame.slots.insert(
+        gp(1),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -8,
+        },
+    );
+    assert_eq!(
+        verify_allocation(&scratch_code, &scratch_options, &spilled_scratch).unwrap_err(),
+        AllocationFault::Scratch { tmp: gp(1) }
+    );
+
+    let clique = code([block(
+        [
+            op(gp(0), Role::Use),
+            op(gp(1), Role::Use),
+            op(gp(2), Role::Use),
+        ],
+        [],
+    )]);
+    let clique_options = AllocateOptions {
+        gp: budget(&[1], &[], &[(gp(0), 8), (gp(1), 8), (gp(2), 8)]),
+        ..AllocateOptions::default()
+    };
+    let mut stacked = allocate(&clique, &clique_options).unwrap();
+    let shared_offset = stacked.gp.frame.slot(gp(1)).unwrap().offset_from_fp;
+    assert_ne!(
+        shared_offset,
+        stacked.gp.frame.slot(gp(2)).unwrap().offset_from_fp
+    );
+    stacked
+        .gp
+        .frame
+        .slots
+        .get_mut(&gp(2))
+        .unwrap()
+        .offset_from_fp = shared_offset;
+    assert_eq!(
+        verify_allocation(&clique, &clique_options, &stacked).unwrap_err(),
+        AllocationFault::Alias {
+            bank: Bank::Gp,
+            tmp: gp(1),
+        }
+    );
+
+    let mut inst = Inst::coalescable_move(gp(0), gp(1));
+    inst.mentions.pop();
+    let broken = code([block([inst], [])]);
+    let empty = Allocation {
+        gp: vacant(Bank::Gp),
+        fp: vacant(Bank::Fp),
+        frame_size: 0,
+    };
+    let err = verify_allocation(&broken, &AllocateOptions::default(), &empty).unwrap_err();
+    assert!(matches!(
+        err,
+        AllocationFault::Interference(InterferenceError::CoalescableMove { block: 0, inst: 0 })
+    ));
+    assert!(err.to_string().contains("coalescable"));
+    assert!(std::error::Error::source(&err).is_some());
+}

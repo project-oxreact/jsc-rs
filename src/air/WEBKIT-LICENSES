@@ -1,4 +1,4 @@
-WebKit source notices for src/air/role.rs, src/air/liveness.rs, src/air/interference.rs, src/air/color.rs, src/air/spill.rs, src/air/spill_plan.rs, src/air/shuffle.rs and src/air/allocate.rs
+WebKit source notices for src/air/role.rs, src/air/liveness.rs, src/air/interference.rs, src/air/color.rs, src/air/spill.rs, src/air/spill_plan.rs, src/air/shuffle.rs, src/air/allocate.rs and src/air/verify.rs
 Revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b
 
 The following terms apply to the corresponding WebKit adaptations.

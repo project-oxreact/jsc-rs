@@ -28,8 +28,12 @@
 //! and a cycle of those copies keeps a second one. [`allocate`] runs coloring,
 //! spill assignment, and the spill/fill plan for both banks of one procedure.
 //! Precolored registers stay fixed, a scratch mention is not stored, and the
-//! two banks do not share addresses. This does not emit code or allocate
-//! executable memory.
+//! two banks do not share addresses. [`verify_allocation`] checks a finished
+//! plan against interference without rerunning that allocator. Interfering
+//! temporaries in one bank do not share a register, precolored registers stay
+//! fixed, each temporary stays in its bank, spills match their slots and
+//! mentions, interfering spills do not alias, and every live temporary is
+//! colored or spilled. This does not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -60,6 +64,7 @@ mod role;
 mod shuffle;
 mod spill;
 mod spill_plan;
+mod verify;
 
 pub use allocate::{
     AllocateError, AllocateOptions, Allocation, BankAllocation, BankBudget, allocate,
@@ -85,6 +90,7 @@ pub use spill::{
 pub use spill_plan::{
     FixKind, Fixup, SpillPlan, SpillPlanError, interval_for_spill, plan_spill_fills,
 };
+pub use verify::{AllocationFault, verify_allocation};
 
 use std::collections::BTreeSet;
 
