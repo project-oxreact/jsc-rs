@@ -5953,3 +5953,1024 @@ fn callee_save_offsets_match_an_independent_frame_search() {
         }
     }
 }
+
+fn idle_callee(frame_size: u32) -> CalleeSavePlan {
+    CalleeSavePlan {
+        saves: Vec::new(),
+        restores: Vec::new(),
+        slot_offset_from_fp: 0,
+        slot_byte_size: 0,
+        slot_alignment: 0,
+        frame_size,
+    }
+}
+
+fn spill_at(offset: i64, byte_size: u32) -> SpillSlot {
+    SpillSlot {
+        byte_size,
+        alignment: alignment_for_size(byte_size),
+        offset_from_fp: offset,
+    }
+}
+
+fn pin_at(offset: i64, byte_size: u32) -> PinnedSlot {
+    PinnedSlot {
+        byte_size,
+        alignment: alignment_for_size(byte_size),
+        offset_from_fp: offset,
+    }
+}
+
+fn plain_frame(frame_size: u32) -> Allocation {
+    colored_frame(&[], &[], &[], &[], frame_size)
+}
+
+/// x86-64 form: the displacement is from the frame pointer, and the stack
+/// pointer form is the same byte plus the final frame.
+fn frame_address(offset_from_fp: i64, frame_size: u32, extended: bool) -> StackAddress {
+    StackAddress {
+        base: if extended {
+            AddressBase::ExtendedFramePointer
+        } else {
+            AddressBase::FramePointer
+        },
+        offset_from_fp: i32::try_from(offset_from_fp).unwrap(),
+        offset_from_sp: i32::try_from(offset_from_fp + i64::from(frame_size)).unwrap(),
+    }
+}
+
+fn placed(plan: &FramePlan, kind: RegionKind) -> PlacedRegion {
+    plan.regions
+        .iter()
+        .copied()
+        .find(|region| region.kind == kind)
+        .unwrap()
+}
+
+fn assert_frame_error(err: FrameError, expected: FrameError, message: &str) {
+    assert_eq!(err, expected);
+    assert_eq!(err.to_string(), message);
+    assert!(std::error::Error::source(&err).is_none());
+}
+
+/// Each call argument is rounded up on its own, then the largest wins.
+fn reserved_call_area(offsets: &[u32], uses_simd: bool) -> u32 {
+    let conservative = if uses_simd { 16 } else { 8 };
+    let mut area = 0u32;
+    for &offset in offsets {
+        let reach = offset + conservative;
+        let rounded = (u64::from(reach) + 15) & !15;
+        area = area.max(u32::try_from(rounded).unwrap());
+    }
+    area
+}
+
+#[test]
+fn outgoing_arguments_resolve_below_locked_spills_and_callee_saves() {
+    let rbx = gp(1);
+    let r15 = gp(2);
+    let spilled = gp(3);
+    let xmm = fp(0);
+    let procedure = code([
+        block(
+            [
+                op(spilled, Role::Def),
+                op(rbx, Role::Def),
+                op(r15, Role::Def),
+                op(xmm, Role::Def),
+            ],
+            [1, 2],
+        ),
+        block([op(rbx, Role::Use), op(xmm, Role::Use)], []),
+        block(
+            [Inst::mentions([
+                Mention::new(r15, Role::Use),
+                Mention::new(spilled, Role::Use),
+            ])],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
+        fp: budget(&[0], &[], &[]),
+        locked: vec![LockedSlot {
+            byte_size: 16,
+            alignment: 16,
+        }],
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&procedure, &options).unwrap();
+    verify_allocation(&procedure, &options, &allocation).unwrap();
+    let rewrite = rewrite_spills(&procedure, &options, &allocation).unwrap();
+    let callee = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(allocation.frame_size, 32);
+    assert_eq!(callee.frame_size, 32);
+    assert_eq!(allocation.gp.frame.locked[0].offset_from_fp, -16);
+    assert_eq!(
+        allocation.gp.frame.slot(spilled).unwrap().offset_from_fp,
+        -24
+    );
+    assert_eq!(callee.saves[0].register, 3);
+    assert_eq!(callee.saves[0].offset_from_fp, -16);
+    assert_eq!(callee.saves[1].register, 15);
+    assert_eq!(callee.saves[1].offset_from_fp, -8);
+    assert!(allocation.gp.frame.pinned.is_empty());
+    assert_eq!(allocation.fp.frame.pinned.len(), 1);
+    assert_eq!(allocation.fp.frame.pinned[0].offset_from_fp, -24);
+    assert_eq!(allocation.fp.frame.pinned[0].byte_size, 8);
+
+    let accesses = [
+        StackAccess::spill(spilled, 0, 8),
+        StackAccess::spill(spilled, 4, 4),
+        StackAccess::Locked {
+            bank: Bank::Gp,
+            index: 0,
+            displacement: 0,
+            width: 8,
+            extended: false,
+        },
+        StackAccess::Callee {
+            register: 3,
+            displacement: 0,
+            width: 8,
+            extended: false,
+        },
+        StackAccess::Callee {
+            register: 15,
+            displacement: 0,
+            width: 8,
+            extended: false,
+        },
+        StackAccess::call_arg(0, 8),
+        StackAccess::CallArg {
+            offset: 8,
+            width: 8,
+            extended: true,
+        },
+    ];
+    let plan = layout_frame(&allocation, &callee, &accesses, false).unwrap();
+    assert_eq!(
+        layout_frame(&allocation, &callee, &accesses, false).unwrap(),
+        plan
+    );
+    assert_eq!(plan.local_frame_size, 32);
+    assert_eq!(plan.call_arg_area, 16);
+    assert_eq!(plan.frame_size, 48);
+    assert!(!plan.uses_simd);
+    assert_eq!(plan.regions.len(), 5);
+    assert!(
+        plan.regions
+            .iter()
+            .all(|region| region.address.base == AddressBase::FramePointer)
+    );
+    assert_eq!(placed(&plan, RegionKind::Spill(spilled)).byte_size, 8);
+    assert_eq!(
+        placed(&plan, RegionKind::Spill(spilled)).address,
+        frame_address(-24, 48, false)
+    );
+    assert_eq!(
+        placed(
+            &plan,
+            RegionKind::Locked {
+                bank: Bank::Gp,
+                index: 0,
+            }
+        )
+        .address,
+        frame_address(-16, 48, false)
+    );
+    assert_eq!(
+        placed(
+            &plan,
+            RegionKind::Locked {
+                bank: Bank::Gp,
+                index: 0,
+            }
+        )
+        .byte_size,
+        16
+    );
+    assert_eq!(
+        placed(
+            &plan,
+            RegionKind::Pin {
+                bank: Bank::Fp,
+                index: 0,
+            }
+        )
+        .address,
+        frame_address(-24, 48, false)
+    );
+    assert_eq!(
+        placed(&plan, RegionKind::Callee(3)).address,
+        frame_address(-16, 48, false)
+    );
+    assert_eq!(
+        placed(&plan, RegionKind::Callee(15)).address,
+        frame_address(-8, 48, false)
+    );
+    assert_eq!(plan.accesses[0], frame_address(-24, 48, false));
+    assert_eq!(plan.accesses[1], frame_address(-20, 48, false));
+    assert_eq!(plan.accesses[2], frame_address(-16, 48, false));
+    assert_eq!(plan.accesses[3], frame_address(-16, 48, false));
+    assert_eq!(plan.accesses[4], frame_address(-8, 48, false));
+    assert_eq!(plan.accesses[5], frame_address(-48, 48, false));
+    assert_eq!(plan.accesses[5].offset_from_sp, 0);
+    assert_eq!(plan.accesses[6], frame_address(-40, 48, true));
+    assert_eq!(plan.accesses[6].offset_from_sp, 8);
+    assert_eq!(plan.accesses[6].base, AddressBase::ExtendedFramePointer);
+
+    let quiet = layout_frame(&allocation, &callee, &[], false).unwrap();
+    assert_eq!(quiet.call_arg_area, 0);
+    assert_eq!(quiet.frame_size, 32);
+    assert!(quiet.accesses.is_empty());
+    assert_eq!(
+        placed(&quiet, RegionKind::Spill(spilled)).address,
+        frame_address(-24, 32, false)
+    );
+
+    let simd = layout_frame(&allocation, &callee, &[StackAccess::call_arg(8, 8)], true).unwrap();
+    assert!(simd.uses_simd);
+    assert_eq!(simd.local_frame_size, 32);
+    assert_eq!(simd.call_arg_area, 32);
+    assert_eq!(simd.frame_size, 64);
+    assert_eq!(simd.accesses[0], frame_address(-56, 64, false));
+    assert_eq!(simd.accesses[0].offset_from_sp, 8);
+    assert_eq!(
+        placed(&simd, RegionKind::Spill(spilled))
+            .address
+            .offset_from_fp,
+        -24
+    );
+}
+
+#[test]
+fn outgoing_arguments_sit_below_a_grown_callee_frame() {
+    let rbx = gp(1);
+    let r15 = gp(2);
+    let spilled = gp(3);
+    let procedure = code([
+        block(
+            [
+                op(spilled, Role::Def),
+                op(rbx, Role::Def),
+                op(r15, Role::Def),
+            ],
+            [1],
+        ),
+        block(
+            [
+                op(rbx, Role::Use),
+                op(r15, Role::Use),
+                op(spilled, Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(&[3, 15], &[(rbx, 3), (r15, 15)], &[(spilled, 8)]),
+        locked: vec![LockedSlot {
+            byte_size: 8,
+            alignment: 8,
+        }],
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&procedure, &options).unwrap();
+    verify_allocation(&procedure, &options, &allocation).unwrap();
+    let rewrite = rewrite_spills(&procedure, &options, &allocation).unwrap();
+    let callee = plan_callee_saves(&procedure, &allocation, &rewrite).unwrap();
+    assert_eq!(allocation.frame_size, 16);
+    assert_eq!(
+        allocation.gp.frame.slot(spilled).unwrap().offset_from_fp,
+        -16
+    );
+    assert_eq!(allocation.gp.frame.locked[0].offset_from_fp, -8);
+    assert_eq!(callee.frame_size, 32);
+    assert_eq!(callee.slot_offset_from_fp, -32);
+    assert_eq!(callee.saves[0].register, 3);
+    assert_eq!(callee.saves[0].offset_from_fp, -32);
+    assert_eq!(callee.saves[1].register, 15);
+    assert_eq!(callee.saves[1].offset_from_fp, -24);
+
+    let plan = layout_frame(&allocation, &callee, &[StackAccess::call_arg(0, 8)], false).unwrap();
+    assert_eq!(plan.local_frame_size, 32);
+    assert_eq!(plan.call_arg_area, 16);
+    assert_eq!(plan.frame_size, 48);
+    assert_eq!(
+        placed(&plan, RegionKind::Spill(spilled)).address,
+        frame_address(-16, 48, false)
+    );
+    assert_eq!(
+        placed(
+            &plan,
+            RegionKind::Locked {
+                bank: Bank::Gp,
+                index: 0,
+            }
+        )
+        .address,
+        frame_address(-8, 48, false)
+    );
+    assert_eq!(
+        placed(
+            &plan,
+            RegionKind::Pin {
+                bank: Bank::Fp,
+                index: 0,
+            }
+        )
+        .address,
+        frame_address(-16, 48, false)
+    );
+    assert_eq!(
+        placed(&plan, RegionKind::Callee(3)).address,
+        frame_address(-32, 48, false)
+    );
+    assert_eq!(
+        placed(&plan, RegionKind::Callee(15)).address,
+        frame_address(-24, 48, false)
+    );
+    assert_eq!(plan.accesses[0], frame_address(-48, 48, false));
+    assert_eq!(plan.accesses[0].offset_from_sp, 0);
+    assert!(!occupied(-32, 32, -48, 16));
+}
+
+#[test]
+fn call_argument_area_is_the_aligned_max_of_each_request() {
+    assert_eq!(conservative_call_arg_bytes(false), 8);
+    assert_eq!(conservative_call_arg_bytes(true), 16);
+    let allocation = plain_frame(0);
+    let callee = idle_callee(0);
+
+    let one = layout_frame(&allocation, &callee, &[StackAccess::call_arg(0, 8)], false).unwrap();
+    assert_eq!(one.local_frame_size, 0);
+    assert_eq!(one.call_arg_area, 16);
+    assert_eq!(one.frame_size, 16);
+    assert_eq!(one.accesses[0], frame_address(-16, 16, false));
+    assert_eq!(one.accesses[0].offset_from_sp, 0);
+
+    let wide = layout_frame(&allocation, &callee, &[StackAccess::call_arg(0, 16)], false).unwrap();
+    assert_eq!(wide.call_arg_area, 16);
+    assert_eq!(wide.accesses[0], frame_address(-16, 16, false));
+
+    let pair = layout_frame(
+        &allocation,
+        &callee,
+        &[StackAccess::call_arg(0, 8), StackAccess::call_arg(24, 8)],
+        false,
+    )
+    .unwrap();
+    assert_eq!(pair.call_arg_area, 32);
+    assert_eq!(pair.frame_size, 32);
+    assert_eq!(pair.accesses[0], frame_address(-32, 32, false));
+    assert_eq!(pair.accesses[1], frame_address(-8, 32, false));
+    assert_eq!(pair.accesses[1].offset_from_sp, 24);
+
+    let simd = layout_frame(&allocation, &callee, &[StackAccess::call_arg(8, 8)], true).unwrap();
+    assert_eq!(simd.call_arg_area, 32);
+    assert_eq!(simd.accesses[0], frame_address(-24, 32, false));
+    assert_eq!(simd.accesses[0].offset_from_sp, 8);
+
+    let simd_wide =
+        layout_frame(&allocation, &callee, &[StackAccess::call_arg(8, 16)], true).unwrap();
+    assert_eq!(simd_wide.call_arg_area, 32);
+    assert_eq!(simd_wide.accesses[0].offset_from_fp, -24);
+
+    let past =
+        layout_frame(&allocation, &callee, &[StackAccess::call_arg(8, 16)], false).unwrap_err();
+    assert_frame_error(
+        past,
+        FrameError::OutOfSlot,
+        "stack access is outside its slot",
+    );
+
+    let narrow = layout_frame(&allocation, &callee, &[StackAccess::call_arg(4, 8)], false).unwrap();
+    assert_eq!(narrow.call_arg_area, 16);
+    assert_eq!(narrow.accesses[0].offset_from_fp, -12);
+    assert_eq!(narrow.accesses[0].offset_from_sp, 4);
+
+    let kept = layout_frame(&plain_frame(16), &idle_callee(16), &[], false).unwrap();
+    assert_eq!(kept.call_arg_area, 0);
+    assert_eq!(kept.frame_size, kept.local_frame_size);
+}
+
+#[test]
+fn frame_addresses_stay_inside_slots_and_fit_i32() {
+    let tmp = gp(4);
+    let mut allocation = plain_frame(16);
+    allocation.gp.frame.slots.insert(tmp, spill_at(-16, 16));
+    let callee = idle_callee(16);
+    for width in [1, 2, 4, 8, 16] {
+        let plan = layout_frame(
+            &allocation,
+            &callee,
+            &[StackAccess::spill(tmp, 0, width)],
+            false,
+        )
+        .unwrap();
+        assert_eq!(plan.accesses[0], frame_address(-16, 16, false));
+        assert_eq!(plan.call_arg_area, 0);
+    }
+    let extended = StackAccess::Spill {
+        tmp,
+        displacement: 2,
+        width: 2,
+        extended: true,
+        zero_def: false,
+    };
+    let plan = layout_frame(&allocation, &callee, &[extended], false).unwrap();
+    assert_eq!(plan.accesses[0], frame_address(-14, 16, true));
+    let covered = StackAccess::Spill {
+        tmp,
+        displacement: 0,
+        width: 16,
+        extended: false,
+        zero_def: true,
+    };
+    let plan = layout_frame(&allocation, &callee, &[covered], false).unwrap();
+    assert_eq!(plan.accesses[0], frame_address(-16, 16, false));
+    let partial = StackAccess::Spill {
+        tmp,
+        displacement: 0,
+        width: 8,
+        extended: false,
+        zero_def: true,
+    };
+    assert_frame_error(
+        layout_frame(&allocation, &callee, &[partial], false).unwrap_err(),
+        FrameError::PartialZeroDef {
+            tmp,
+            slot_size: 16,
+            width: 8,
+        },
+        "zero-def of gp4 writes 8 bytes of a 16-byte spill",
+    );
+    assert_frame_error(
+        layout_frame(
+            &allocation,
+            &callee,
+            &[StackAccess::spill(tmp, 1, 16)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::OutOfSlot,
+        "stack access is outside its slot",
+    );
+
+    let mut allocation = plain_frame(32);
+    allocation.gp.frame.slots.insert(tmp, spill_at(-24, 8));
+    let callee = idle_callee(32);
+    let plan = layout_frame(
+        &allocation,
+        &callee,
+        &[StackAccess::spill(tmp, 4, 4)],
+        false,
+    )
+    .unwrap();
+    assert_eq!(plan.accesses[0], frame_address(-20, 32, false));
+    assert_eq!(plan.accesses[0].offset_from_sp, 12);
+    assert_frame_error(
+        layout_frame(
+            &allocation,
+            &callee,
+            &[StackAccess::spill(tmp, 8, 1)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::OutOfSlot,
+        "stack access is outside its slot",
+    );
+    assert_frame_error(
+        layout_frame(
+            &allocation,
+            &callee,
+            &[StackAccess::spill(tmp, -1, 1)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::OutOfSlot,
+        "stack access is outside its slot",
+    );
+
+    let spilled = gp(4);
+    let mut allocation = plain_frame(16);
+    allocation.gp.frame.slots.insert(spilled, spill_at(-8, 8));
+    let callee = idle_callee(16);
+    let mut state = 0x1234_5678u32;
+    for _ in 0..8 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let choices = [0u32, 8, 16, 24];
+        let first = choices[(state as usize) % 4];
+        let second = choices[((state >> 3) as usize) % 4];
+        let uses_simd = state & 1 == 1;
+        let mut requested = vec![first];
+        if second != first {
+            requested.push(second);
+        }
+        let mut accesses = vec![StackAccess::spill(spilled, 0, 8)];
+        for &offset in &requested {
+            accesses.push(StackAccess::call_arg(offset, 8));
+        }
+        let area = reserved_call_area(&requested, uses_simd);
+        let frame_size = 16 + area;
+        let plan = layout_frame(&allocation, &callee, &accesses, uses_simd).unwrap();
+        assert_eq!(plan.local_frame_size, 16);
+        assert_eq!(plan.call_arg_area, area);
+        assert_eq!(plan.frame_size, frame_size);
+        assert!(plan.frame_size.is_multiple_of(16));
+        assert_eq!(plan.accesses[0], frame_address(-8, frame_size, false));
+        assert!(!occupied(-8, 8, -i64::from(frame_size), area));
+        for (access, &offset) in plan.accesses[1..].iter().zip(&requested) {
+            let start = i64::from(offset) - i64::from(frame_size);
+            assert_eq!(access.base, AddressBase::FramePointer);
+            assert_eq!(access.offset_from_sp, i32::try_from(offset).unwrap());
+            assert_eq!(
+                i64::from(access.offset_from_fp) + i64::from(frame_size),
+                i64::from(offset)
+            );
+            assert!(!occupied(-8, 8, start, 8));
+            assert!(start >= -i64::from(frame_size));
+            assert!(start + 8 <= -16);
+        }
+    }
+}
+
+#[test]
+fn frame_layout_rejects_a_broken_frame() {
+    let slot_message = "stack slot is not an aligned range inside the frame";
+    let alias_message = "stack regions that must stay apart overlap";
+    let overflow_message = "stack address or frame size overflowed";
+    let callee_message = "callee-save slot does not contain its registers";
+    assert_frame_error(
+        layout_frame(&plain_frame(8), &idle_callee(0), &[], false).unwrap_err(),
+        FrameError::Align { frame_size: 8 },
+        "frame size 8 is not a multiple of the stack alignment",
+    );
+    assert_frame_error(
+        layout_frame(&plain_frame(0), &idle_callee(8), &[], false).unwrap_err(),
+        FrameError::Align { frame_size: 8 },
+        "frame size 8 is not a multiple of the stack alignment",
+    );
+    let mut unaligned_bank = plain_frame(16);
+    unaligned_bank.gp.frame.frame_size = 8;
+    assert_frame_error(
+        layout_frame(&unaligned_bank, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Align { frame_size: 8 },
+        "frame size 8 is not a multiple of the stack alignment",
+    );
+
+    let mut tagged = plain_frame(0);
+    tagged.gp.frame.bank = Bank::Fp;
+    assert_frame_error(
+        layout_frame(&tagged, &idle_callee(0), &[], false).unwrap_err(),
+        FrameError::Bank { bank: Bank::Gp },
+        "gp frame does not match the allocation frame",
+    );
+    let mut oversized = plain_frame(16);
+    oversized.fp.frame.frame_size = 32;
+    assert_frame_error(
+        layout_frame(&oversized, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Bank { bank: Bank::Fp },
+        "fp frame does not match the allocation frame",
+    );
+
+    let mut past = plain_frame(32);
+    past.gp.frame.frame_size = 16;
+    past.gp.frame.slots.insert(gp(1), spill_at(-24, 8));
+    assert_frame_error(
+        layout_frame(&past, &idle_callee(32), &[], false).unwrap_err(),
+        FrameError::Slot,
+        slot_message,
+    );
+    let mut crooked = plain_frame(32);
+    crooked.gp.frame.slots.insert(
+        gp(1),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 16,
+            offset_from_fp: -24,
+        },
+    );
+    assert_frame_error(
+        layout_frame(&crooked, &idle_callee(32), &[], false).unwrap_err(),
+        FrameError::Slot,
+        slot_message,
+    );
+    let mut positive = plain_frame(16);
+    positive.gp.frame.slots.insert(
+        gp(1),
+        SpillSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: 0,
+        },
+    );
+    assert_frame_error(
+        layout_frame(&positive, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Slot,
+        slot_message,
+    );
+    let mut empty_slot = plain_frame(16);
+    empty_slot.gp.frame.slots.insert(
+        gp(1),
+        SpillSlot {
+            byte_size: 0,
+            alignment: 1,
+            offset_from_fp: -8,
+        },
+    );
+    assert_frame_error(
+        layout_frame(&empty_slot, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Slot,
+        slot_message,
+    );
+    let mut crossed_bank = plain_frame(16);
+    crossed_bank.gp.frame.slots.insert(fp(1), spill_at(-8, 8));
+    assert_frame_error(
+        layout_frame(&crossed_bank, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Slot,
+        slot_message,
+    );
+
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::call_arg(0, 3)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Width { width: 3 },
+        "stack access width 3 is not 1, 2, 4, 8, or 16",
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::call_arg(0, 0)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Width { width: 0 },
+        "stack access width 0 is not 1, 2, 4, 8, or 16",
+    );
+    let missing = "stack access names a slot that is not on the frame";
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::spill(gp(9), 0, 8)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Missing,
+        missing,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::Locked {
+                bank: Bank::Gp,
+                index: 1,
+                displacement: 0,
+                width: 8,
+                extended: false,
+            }],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Missing,
+        missing,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::Callee {
+                register: 3,
+                displacement: 0,
+                width: 8,
+                extended: false,
+            }],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Missing,
+        missing,
+    );
+
+    // 2147483664 is 16-aligned and above i32::MAX. A call argument then has
+    // frame-pointer displacement -(2147483664 + 16), and a slot at -8 has
+    // stack-pointer displacement 2147483656. Neither fits in i32.
+    let huge = 2_147_483_664;
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(huge),
+            &idle_callee(huge),
+            &[StackAccess::call_arg(0, 8)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Overflow,
+        overflow_message,
+    );
+    let mut sp_only = plain_frame(huge);
+    sp_only.gp.frame.slots.insert(gp(1), spill_at(-8, 8));
+    assert_frame_error(
+        layout_frame(&sp_only, &idle_callee(huge), &[], false).unwrap_err(),
+        FrameError::Overflow,
+        overflow_message,
+    );
+    let limit = 4_294_967_280;
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(limit),
+            &idle_callee(limit),
+            &[StackAccess::call_arg(0, 8)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Overflow,
+        overflow_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::call_arg(u32::MAX, 8)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Overflow,
+        overflow_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(0),
+            &idle_callee(0),
+            &[StackAccess::call_arg(limit, 8)],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Overflow,
+        overflow_message,
+    );
+
+    let mut cross = plain_frame(16);
+    cross.fp.frame.frame_size = 16;
+    cross.gp.frame.slots.insert(gp(1), spill_at(-8, 8));
+    cross.fp.frame.slots.insert(fp(1), spill_at(-8, 8));
+    assert_frame_error(
+        layout_frame(&cross, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+    let mut locked_spill = plain_frame(16);
+    locked_spill.gp.frame.slots.insert(gp(1), spill_at(-16, 8));
+    locked_spill.gp.frame.locked.push(pin_at(-16, 16));
+    assert_frame_error(
+        layout_frame(&locked_spill, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+    let mut locked_pin = plain_frame(16);
+    locked_pin.gp.frame.locked.push(pin_at(-16, 16));
+    locked_pin.gp.frame.pinned.push(pin_at(-16, 16));
+    assert_frame_error(
+        layout_frame(&locked_pin, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+    let mut two_locks = plain_frame(16);
+    two_locks.gp.frame.locked.push(pin_at(-16, 16));
+    two_locks.gp.frame.locked.push(pin_at(-8, 8));
+    assert_frame_error(
+        layout_frame(&two_locks, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+    let mut partial_pin = plain_frame(16);
+    partial_pin.fp.frame.frame_size = 16;
+    partial_pin.gp.frame.slots.insert(gp(1), spill_at(-16, 8));
+    partial_pin.fp.frame.pinned.push(pin_at(-16, 16));
+    assert_frame_error(
+        layout_frame(&partial_pin, &idle_callee(16), &[], false).unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+
+    let mut echo = plain_frame(16);
+    echo.fp.frame.frame_size = 16;
+    echo.gp.frame.slots.insert(gp(1), spill_at(-8, 8));
+    echo.fp.frame.pinned.push(pin_at(-8, 8));
+    let echoed = layout_frame(&echo, &idle_callee(16), &[], false).unwrap();
+    assert_eq!(echoed.regions.len(), 2);
+    assert_eq!(echoed.regions[0].address, echoed.regions[1].address);
+
+    let mut pins = plain_frame(16);
+    pins.fp.frame.frame_size = 16;
+    let pin = pin_at(-16, 16);
+    pins.gp.frame.pinned.push(pin);
+    pins.gp.frame.pinned.push(pin_at(-8, 8));
+    pins.fp.frame.pinned.push(pin);
+    let shared_pins = layout_frame(&pins, &idle_callee(16), &[], false).unwrap();
+    assert_eq!(shared_pins.regions.len(), 3);
+
+    let mut shared = plain_frame(16);
+    shared.gp.frame.slots.insert(gp(1), spill_at(-8, 8));
+    shared.gp.frame.slots.insert(gp(2), spill_at(-8, 8));
+    let shared = layout_frame(&shared, &idle_callee(16), &[], false).unwrap();
+    assert_eq!(shared.regions.len(), 2);
+    assert_eq!(shared.regions[0].address, shared.regions[1].address);
+
+    let mut saved = idle_callee(0);
+    saved.saves.push(CalleeSave {
+        register: 3,
+        offset_from_fp: -8,
+        byte_size: 8,
+    });
+    assert_frame_error(
+        layout_frame(&plain_frame(0), &saved, &[], false).unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(16),
+            &CalleeSavePlan {
+                saves: Vec::new(),
+                restores: Vec::new(),
+                slot_offset_from_fp: -16,
+                slot_byte_size: 16,
+                slot_alignment: 16,
+                frame_size: 16,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(16),
+            &CalleeSavePlan {
+                saves: vec![CalleeSave {
+                    register: 3,
+                    offset_from_fp: -16,
+                    byte_size: 8,
+                }],
+                restores: Vec::new(),
+                slot_offset_from_fp: -16,
+                slot_byte_size: 16,
+                slot_alignment: 8,
+                frame_size: 16,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(16),
+            &CalleeSavePlan {
+                saves: vec![
+                    CalleeSave {
+                        register: 3,
+                        offset_from_fp: -16,
+                        byte_size: 8,
+                    },
+                    CalleeSave {
+                        register: 3,
+                        offset_from_fp: -8,
+                        byte_size: 8,
+                    },
+                ],
+                restores: Vec::new(),
+                slot_offset_from_fp: -16,
+                slot_byte_size: 16,
+                slot_alignment: 16,
+                frame_size: 16,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(32),
+            &CalleeSavePlan {
+                saves: vec![CalleeSave {
+                    register: 3,
+                    offset_from_fp: -24,
+                    byte_size: 8,
+                }],
+                restores: Vec::new(),
+                slot_offset_from_fp: -16,
+                slot_byte_size: 16,
+                slot_alignment: 16,
+                frame_size: 32,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    assert_frame_error(
+        layout_frame(
+            &plain_frame(16),
+            &CalleeSavePlan {
+                saves: vec![CalleeSave {
+                    register: 3,
+                    offset_from_fp: -8,
+                    byte_size: 4,
+                }],
+                restores: Vec::new(),
+                slot_offset_from_fp: -8,
+                slot_byte_size: 8,
+                slot_alignment: 8,
+                frame_size: 16,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Callee,
+        callee_message,
+    );
+    let mut overlap = plain_frame(16);
+    overlap.gp.frame.slots.insert(gp(1), spill_at(-16, 8));
+    assert_frame_error(
+        layout_frame(
+            &overlap,
+            &CalleeSavePlan {
+                saves: vec![CalleeSave {
+                    register: 3,
+                    offset_from_fp: -16,
+                    byte_size: 8,
+                }],
+                restores: Vec::new(),
+                slot_offset_from_fp: -16,
+                slot_byte_size: 16,
+                slot_alignment: 16,
+                frame_size: 16,
+            },
+            &[],
+            false,
+        )
+        .unwrap_err(),
+        FrameError::Alias,
+        alias_message,
+    );
+
+    let mut matched = plain_frame(16);
+    matched.gp.frame.locked.push(pin_at(-16, 16));
+    let matched_plan = layout_frame(
+        &matched,
+        &CalleeSavePlan {
+            saves: vec![
+                CalleeSave {
+                    register: 3,
+                    offset_from_fp: -16,
+                    byte_size: 8,
+                },
+                CalleeSave {
+                    register: 15,
+                    offset_from_fp: -8,
+                    byte_size: 8,
+                },
+            ],
+            restores: Vec::new(),
+            slot_offset_from_fp: -16,
+            slot_byte_size: 16,
+            slot_alignment: 16,
+            frame_size: 16,
+        },
+        &[StackAccess::call_arg(0, 8)],
+        false,
+    )
+    .unwrap();
+    assert_eq!(matched_plan.frame_size, 32);
+    assert_eq!(
+        placed(&matched_plan, RegionKind::Callee(3)).address,
+        frame_address(-16, 32, false)
+    );
+    assert_eq!(matched_plan.accesses[0], frame_address(-32, 32, false));
+    assert_frame_error(
+        FrameError::ZeroDef,
+        FrameError::ZeroDef,
+        "partial zero-def is only defined for a spill",
+    );
+}

@@ -48,7 +48,13 @@
 //! reused, so the saves sit in the region placed before spills; otherwise
 //! the area is placed below them. The slots are aligned, disjoint from
 //! spills, and rejected when the register or the frame is outside this
-//! subset. This does not emit code or allocate executable memory.
+//! subset. [`layout_frame`] then adds the outgoing call-argument area
+//! below that local frame. Each spill, locked slot, callee save, and call
+//! argument becomes an x86-64 frame-pointer address. The area and the
+//! final frame stay aligned with the caller header. A displacement that
+//! does not fit in 32 bits, a call argument that walks out of the reserved
+//! area, and a partial zero-def of a wider spill are rejected. This does
+//! not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -74,6 +80,7 @@
 mod allocate;
 mod callee;
 mod color;
+mod frame;
 mod interference;
 mod liveness;
 mod rewrite;
@@ -91,6 +98,10 @@ pub use callee::{
     callee_save_area, plan_callee_saves,
 };
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
+pub use frame::{
+    AddressBase, FrameError, FramePlan, PlacedRegion, RegionKind, StackAccess, StackAddress,
+    conservative_call_arg_bytes, layout_frame,
+};
 pub use interference::{
     Graph, Interference, InterferenceError, MAX_GRAPH_EDGES, MAX_GRAPH_VERTICES, build_interference,
 };
