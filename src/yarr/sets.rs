@@ -33,6 +33,7 @@
 
 use super::*;
 use CompileError::{InvalidClassSetCharacter as BadChar, InvalidClassSetOperation as BadOp};
+use std::collections::BTreeSet;
 
 type Range = (u32, u32);
 type Result<T> = std::result::Result<T, CompileError>;
@@ -50,12 +51,28 @@ pub(super) fn fold(ch: u32) -> u32 {
 #[derive(Default)]
 pub(super) struct Set {
     ranges: Vec<Range>,
+    words: BTreeSet<Vec<u32>>,
+    // Static MayContainStrings follows the grammar even when the actual
+    // intersection is empty. One-code-point words live in ranges.
+    may_strings: bool,
+    word_units: usize,
 }
 
 impl Set {
-    pub(super) fn into_node(self) -> Node {
+    fn add_member(&mut self, member: Vec<u32>) {
+        if let [c] = member.as_slice() {
+            self.ranges.push((*c, *c));
+        } else {
+            self.may_strings = true;
+            self.word_units += member.len() + 1;
+            self.words.insert(member);
+        }
+    }
+
+    pub(super) fn into_node(self, ignore_case: bool) -> Node {
         Node::Class(CharacterClass {
             ranges: self.ranges,
+            strings: Strings::new(self.words, ignore_case),
             negated: false,
         })
     }
@@ -67,10 +84,22 @@ impl Set {
     fn merge(&mut self, mut other: Set, op: Operation) {
         if op == Operation::Union {
             self.ranges.append(&mut other.ranges);
+            self.may_strings |= other.may_strings;
+            self.word_units += other.word_units;
+            // Extend the larger tree in place. Rebuilding the union on
+            // every adjacent disjunction would be quadratic.
+            if self.words.len() < other.words.len() {
+                std::mem::swap(&mut self.words, &mut other.words);
+            }
+            self.words.extend(other.words);
             return;
         }
         if op == Operation::Subtract {
             other.negate();
+            self.words.retain(|s| !other.words.contains(s));
+        } else {
+            self.may_strings &= other.may_strings;
+            self.words.retain(|s| other.words.contains(s));
         }
         let mut output = Vec::new();
         let mut right = other.ranges.into_iter().peekable();
@@ -131,7 +160,9 @@ impl Frame {
         if let Some(left) = &mut self.result {
             let op = self.op.ok_or(BadOp)?;
             if op != Operation::Union {
-                parser.charge_set(left.ranges.len() + term.ranges.len())?;
+                parser.charge_set(
+                    left.ranges.len() + term.ranges.len() + left.word_units + term.word_units,
+                )?;
             }
             left.merge(term, op);
         } else {
@@ -150,6 +181,9 @@ impl Frame {
             set.ranges = normalize_ranges(set.ranges, false, true);
         }
         if self.invert {
+            if set.may_strings {
+                return Err(CompileError::NegatedClassSetMayContainStrings);
+            }
             parser.charge_set(set.ranges.len() + 1)?;
             set.negate();
         }
@@ -186,7 +220,10 @@ impl Parser<'_> {
             }
             ranges = normalize_ranges(ranges, false, true);
         }
-        let mut set = Set { ranges };
+        let mut set = Set {
+            ranges,
+            ..Set::default()
+        };
         if invert {
             set.negate();
         }
@@ -263,7 +300,7 @@ impl Parser<'_> {
             if self.eat(b']') {
                 let set = frame.finish(self)?;
                 let Some(parent) = parents.pop() else {
-                    return Ok(set.into_node());
+                    return Ok(set.into_node(self.ignore_case));
                 };
                 frame = parent;
                 frame.push(set, self)?;
@@ -292,6 +329,11 @@ impl Parser<'_> {
             }
             if self.peek() == Some(u16::from(b'\\')) {
                 self.index += 1;
+                if self.eat(b'q') {
+                    let term = self.string_disjunction()?;
+                    frame.push(term, self)?;
+                    continue;
+                }
                 if self.set_escape_start() {
                     let term = self.set_escape()?;
                     if self.peek() == Some(u16::from(b'-')) && !self.doubled(b'-') {
@@ -324,5 +366,140 @@ impl Parser<'_> {
             frame.push(term, self)?;
         }
         Err(CompileError::CharacterClassUnmatched)
+    }
+}
+
+// Keep strings sorted in both reading directions. Each consumed code point
+// narrows a contiguous prefix interval. Only matching endpoints are kept for
+// backtracking, so neither string length nor common prefixes grow the stack.
+#[derive(Clone, Debug)]
+pub(super) struct Strings {
+    forward: Vec<Box<[u32]>>,
+    backward: Vec<Box<[u32]>>,
+    empty: bool,
+}
+
+impl Strings {
+    fn new(mut words: BTreeSet<Vec<u32>>, ignore_case: bool) -> Option<Box<Self>> {
+        if words.is_empty() {
+            return None;
+        }
+        let empty = words.remove(&[][..]);
+        // YarrPattern compares multi-character operands by spelling,
+        // then applies ignoreCase to the surviving alternatives.
+        let mut forward: Vec<_> = words.into_iter().map(Vec::into_boxed_slice).collect();
+        if ignore_case {
+            for word in &mut forward {
+                for c in word.iter_mut() {
+                    *c = fold(*c);
+                }
+            }
+            forward.sort_unstable();
+            forward.dedup();
+        }
+        let mut backward: Vec<Box<[u32]>> = forward
+            .iter()
+            .map(|s| s.iter().rev().copied().collect())
+            .collect();
+        backward.sort_unstable();
+        Some(Box::new(Self {
+            forward,
+            backward,
+            empty,
+        }))
+    }
+
+    pub(super) fn match_class(
+        &self,
+        program: &Program,
+        class: &CharacterClass,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        let mut choices = Vec::new();
+        if self.empty {
+            choices.push(position);
+        }
+        if let Some((c, next)) = program.atom(context.input, position, direction)
+            && class.matches(c, context.ignore_case, program.flags)
+        {
+            choices.push(next);
+        }
+        let mut words = match direction {
+            Direction::Forward => self.forward.as_slice(),
+            Direction::Backward => self.backward.as_slice(),
+        };
+        let mut at = position;
+        let mut depth = 0;
+        while !words.is_empty() {
+            if !context.step() {
+                return false;
+            }
+            let Some((mut c, next)) = program.atom(context.input, at, direction) else {
+                break;
+            };
+            if context.ignore_case {
+                c = fold(c);
+            }
+            let lo = words.partition_point(|word| word[depth] < c);
+            words = &words[lo..];
+            let hi = words.partition_point(|word| word[depth] == c);
+            words = &words[..hi];
+            depth += 1;
+            at = next;
+            if words.first().is_some_and(|word| word.len() == depth) {
+                choices.push(at);
+                words = &words[1..];
+            }
+        }
+        choices
+            .into_iter()
+            .rev()
+            .any(|end| context.step() && continuation(context, end))
+    }
+}
+
+impl Parser<'_> {
+    fn string_disjunction(&mut self) -> Result<Set> {
+        if !self.eat(b'{') {
+            return Err(CompileError::InvalidUnicodeEscape);
+        }
+        let mut set = Set::default();
+        let mut member = Vec::new();
+        while self.peek().is_some() {
+            let end = self.eat(b'}');
+            if end || self.eat(b'|') {
+                self.charge_set(member.len() + 1)?;
+                if self.ignore_case
+                    && let [ch] = member.as_mut_slice()
+                {
+                    *ch = fold(*ch);
+                }
+                set.add_member(std::mem::take(&mut member));
+                if end {
+                    set.ranges = normalize_ranges(set.ranges, false, true);
+                    return Ok(set);
+                }
+            } else {
+                // Pinned Yarr treats class escapes in a class string as
+                // literal letters. Property escapes remain invalid here.
+                let ch = if self.peek() == Some(u16::from(b'\\'))
+                    && self
+                        .pattern
+                        .get(self.index + 1)
+                        .and_then(|&c| u8::try_from(c).ok())
+                        .is_some_and(|c| b"dDwWsS".contains(&c))
+                {
+                    self.index += 1;
+                    u32::from(self.consume())
+                } else {
+                    self.set_char()?
+                };
+                member.push(ch);
+            }
+        }
+        Err(CompileError::ClassStringDisjunctionUnmatched)
     }
 }

@@ -5,8 +5,7 @@
 //! The corpus covers long and short aliases, Common and Inherited characters,
 //! ScriptExtensions overrides, Unknown, complements, negated character classes,
 //! case folding and astral code points. The pinned Script-unknown stress is run
-//! unchanged. The ignore-case stress is bounded to its `u`-mode prefix because
-//! the `v` matcher does not yet accept script property escapes.
+//! unchanged. Ignore-case coverage includes both Unicode modes.
 //!
 //! ```text
 //! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_RELEASE=/path/to/release \
@@ -15,7 +14,6 @@
 //! ```
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -140,30 +138,13 @@ fn pinned_script_unknown_stress_matches_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_ignore_case_u_mode_property_subset_matches_native() {
+fn pinned_ignore_case_properties_match_native() {
     let path = webkit_stress("regexp-unicode-property-escape-ignore-case.js");
-    let source = fs::read_to_string(&path).expect("read pinned ignore-case stress");
-
-    let flags_pinned = r#"for (const flags of ["iu", "iv"])"#;
-    let flags_u = r#"for (const flags of ["iu"])"#;
-    assert!(
-        source.contains(flags_pinned),
-        "pinned stress no longer contains {flags_pinned}"
-    );
-    let source = source.replacen(flags_pinned, flags_u, 1);
-
-    let v_mode = "// In v mode, \\P{...} and [^...] are complemented after case folding";
-    assert!(
-        source.contains(v_mode),
-        "pinned stress no longer contains the v-mode marker"
-    );
-    let source = &source[..source.find(v_mode).expect("v-mode marker")];
-
     let (native, lib) = native_shell();
-    let expected = run_script(&native, Some(&lib), source);
-    let actual = run_script(rust_shell(), None, source);
+    let expected = run_file(&native, Some(&lib), &path);
+    let actual = run_file(rust_shell(), None, &path);
     assert_same_output(
-        "regexp-unicode-property-escape-ignore-case.js u-mode subset",
+        "regexp-unicode-property-escape-ignore-case.js",
         &expected,
         &actual,
     );

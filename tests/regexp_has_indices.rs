@@ -303,21 +303,6 @@ fn pinned_lookbehind_unicode_indices_match_native() {
     let path = webkit_stress("regexp-lookbehind-jit-unicode.js");
     let source = fs::read_to_string(&path).expect("read pinned lookbehind stress");
     let source = assert_bounded(&source, PINNED_SHOULD_BE, ADAPTED_SHOULD_BE);
-    assert!(
-        source.contains("x/v,"),
-        "pinned stress no longer contains v-flag cases"
-    );
-    let before = source.lines().count();
-    let source = source
-        .lines()
-        .filter(|line| !line.contains("x/v,") && !line.contains("x/v)"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(
-        before - source.lines().count(),
-        15,
-        "unexpected v-flag case count"
-    );
     let (native, lib) = native_shell();
     let expected = run_script(&native, Some(&lib), &source);
     let actual = run_script(rust_shell(), None, &source);

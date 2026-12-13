@@ -198,6 +198,8 @@ pub enum CompileError {
     InvalidRange,
     InvalidClassSetCharacter,
     InvalidClassSetOperation,
+    NegatedClassSetMayContainStrings,
+    ClassStringDisjunctionUnmatched,
     InvalidQuantifier,
     InvalidModifier,
     UnrecognizedGroup,
@@ -243,6 +245,12 @@ impl Display for CompileError {
             Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
             Self::InvalidClassSetCharacter => write!(f, "invalid class set character"),
             Self::InvalidClassSetOperation => write!(f, "invalid operation in class set"),
+            Self::NegatedClassSetMayContainStrings => {
+                write!(f, "negated class set may contain strings")
+            }
+            Self::ClassStringDisjunctionUnmatched => {
+                write!(f, "missing terminating }} for class string disjunction")
+            }
             Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
             Self::InvalidQuantifier => write!(f, "invalid quantifier"),
             Self::InvalidModifier => write!(f, "invalid regular expression modifier"),
@@ -341,6 +349,7 @@ impl NamedGroup {
 
 #[derive(Clone, Debug)]
 struct CharacterClass {
+    strings: Option<Box<sets::Strings>>,
     ranges: Vec<(u32, u32)>,
     negated: bool,
 }
@@ -950,6 +959,7 @@ impl ClassBuilder {
             _ => {}
         }
         CharacterClass {
+            strings: None,
             ranges: normalize_ranges(self.ranges, ignore_case, unicode),
             negated,
         }
@@ -1093,7 +1103,7 @@ impl<'a> Parser<'a> {
                     self.index += 1;
                     if self.flags.unicode_sets && self.set_escape_start() {
                         let set = self.set_escape()?;
-                        nodes.push(set.into_node());
+                        nodes.push(set.into_node(self.ignore_case));
                         last_was_atom = true;
                         continue;
                     }
@@ -1102,6 +1112,7 @@ impl<'a> Parser<'a> {
                         Escaped::Literal(character) => (Node::Char(character), true),
                         Escaped::BuiltIn(class) => (
                             Node::Class(CharacterClass {
+                                strings: None,
                                 ranges: normalize_ranges(
                                     class.ranges(),
                                     self.ignore_case,
@@ -1113,6 +1124,7 @@ impl<'a> Parser<'a> {
                         ),
                         Escaped::Property { ranges, negated } => (
                             Node::Class(CharacterClass {
+                                strings: None,
                                 ranges: normalize_ranges(
                                     ranges,
                                     self.ignore_case,
@@ -2514,6 +2526,16 @@ impl Program {
                 false
             }
             Node::Class(class) => {
+                if let Some(strings) = &class.strings {
+                    return strings.match_class(
+                        self,
+                        class,
+                        context,
+                        position,
+                        direction,
+                        continuation,
+                    );
+                }
                 if let Some((actual, next)) = self.atom(context.input, position, direction)
                     && class.matches(actual, context.ignore_case, self.flags)
                 {
@@ -3121,7 +3143,10 @@ impl Program {
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
         repeat: &RepeatSpec,
     ) -> Option<bool> {
-        if !matches!(body, Node::Char(_) | Node::Any | Node::Class(_)) {
+        if !matches!(
+            body,
+            Node::Char(_) | Node::Any | Node::Class(CharacterClass { strings: None, .. })
+        ) {
             return None;
         }
 

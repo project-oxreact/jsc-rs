@@ -334,7 +334,10 @@ impl Realm {
             CompileError::InvalidOctalEscape => {
                 "Invalid regular expression: invalid octal escape for Unicode pattern".to_owned()
             }
-            CompileError::InvalidClassSetCharacter | CompileError::InvalidClassSetOperation => {
+            CompileError::InvalidClassSetCharacter
+            | CompileError::InvalidClassSetOperation
+            | CompileError::ClassStringDisjunctionUnmatched
+            | CompileError::NegatedClassSetMayContainStrings => {
                 format!("Invalid regular expression: {error}")
             }
             CompileError::InvalidRange => {

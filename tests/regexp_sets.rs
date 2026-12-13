@@ -129,3 +129,58 @@ fn native_point_sets() {
         pinned(name);
     }
 }
+
+const STRINGS: &str = r#"
+print(/[\q{a|abc|ab|abc}]/v.exec('abc')[0]);
+print(/([\q{ab|a}])b/dv.exec('ab').indices[1].join(','));
+print(/(?<=([\q{a|😀a|ba}]))x/dv.exec('😀ax').indices[1].join(','));
+print(/^[\q{ab|a|}]{2}b$/v.test("ab"), /[\q{}]+/v.exec("x")[0].length);
+print(/[\q{ABC|xyz}&&\q{abc|def}]/iv.test('abc'), /[\q{ABC}--\q{abc}]/iv.test('abc'), /[\q{A}&&\q{a}]/iv.test('a'));
+print(/[\q{abc|ab|a}--\q{a|abc}]/v.exec('abc')[0]);
+print(/^[\q{ab|cd|a}&&[a-z]]$/v.test("a"),/^[^\q{ab|x}&&[x]]$/v.test("x"));
+print(/^[\q{\u{1F600}x|\x2D|\||\d}]$/v.test("d"), /^[\q{\||\-}]$/v.test("|"));
+print(/^[\q{a}--a]$/v.test("a"), /^[a--\q{ab}]$/v.test("a"));
+print("abc".replace(/[\q{ab|abc}]/gv,(m,i)=>m.length+i));
+"#;
+
+#[test]
+fn string_members() {
+    assert_eq!(
+        run(STRINGS),
+        "abc\n0,1\n0,3\ntrue 0\nfalse true true\nab\ntrue false\ntrue true\nfalse true\n3"
+    );
+    for source in [
+        r"[^\q{ab}]",
+        r"[^\q{a|}]",
+        r"[^\q{ab}--\q{ab}]",
+        r"[\q{a-b}]",
+        r"[\q{abc",
+        r"[\q{a++}]",
+        r"\q{abc}",
+    ] {
+        assert!(Regex::new(source, "v").is_err(), "{source}");
+    }
+    let mut re = Regex::new(r"[\q{abcdefgh|abcdef|ab}]", "v").unwrap();
+    re.set_limits(jsc_rs::yarr::Limits {
+        max_steps: 4,
+        ..Default::default()
+    });
+    assert_eq!(
+        re.find_str("abcdefgh").unwrap_err(),
+        jsc_rs::yarr::MatchError::StepLimit
+    );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_string_members() {
+    compare(STRINGS);
+    for name in [
+        "regexp-v-flag-character-after-set-operand",
+        "regexp-v-flag-escaped-hyphen-after-set-operand",
+        "regexp-v-flag-class-set-op-character-widths",
+        "regexp-v-flag-class-set-op-inverted-property",
+    ] {
+        pinned(name)
+    }
+}
