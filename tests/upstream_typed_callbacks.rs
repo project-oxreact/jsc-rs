@@ -3,11 +3,9 @@
 //! array, compared with the native shell on output and status. The programs stay in the WebKit
 //! checkout; they are neither copied nor adapted.
 //!
-//! Most of them use features this engine does not have yet (`$vm`, `Symbol`, classes, calls
-//! through function values, BigInt typed arrays). The second test therefore runs every stress
-//! program that mentions the methods on a typed array and requires that this engine either
-//! prints what the native shell prints or refuses the program explicitly, never that it answers
-//! differently.
+//! These are shell comparisons. Some stress files need extra harness options,
+//! such as enabling `$vm`. Matching uncaught exceptions are counted separately
+//! from successful runs and explicit refusals.
 //!
 //! ```text
 //! WEBKIT_SOURCE=<WebKit checkout> NATIVE_JSC=<bounded jsc wrapper> WEBKIT_RELEASE=<release dir> \
@@ -49,6 +47,7 @@ const REFUSALS: [&str; 5] = [
     "SyntaxError at",
 ];
 
+#[derive(Debug)]
 struct Run {
     success: bool,
     stdout: Vec<u8>,
@@ -156,7 +155,35 @@ fn other_upstream_programs_match_or_are_refused_explicitly() {
         } else {
             // The program threw: the native shell must have thrown the same way.
             assert!(!expected.success, "{}: {}", path.display(), actual.stderr);
-            assert_eq!(actual.stdout, expected.stdout, "{}", path.display());
+            // Native jsc appends the exception and stack to stdout. The
+            // Rust shell writes the exception to stderr. Compare all script
+            // output and the complete exception line before the native stack.
+            let diagnostic = expected
+                .stdout
+                .strip_prefix(actual.stdout.as_slice())
+                .unwrap_or_else(|| panic!("different script output: {}", path.display()));
+            let headline = diagnostic.split(|&b| b == b'\n').next().unwrap();
+            assert!(
+                headline.starts_with(b"Exception: "),
+                "{}: {expected:?}",
+                path.display()
+            );
+            assert_eq!(
+                actual
+                    .stderr
+                    .strip_suffix('\n')
+                    .unwrap_or(&actual.stderr)
+                    .as_bytes(),
+                headline,
+                "{}",
+                path.display()
+            );
+            assert!(
+                expected.stderr.is_empty(),
+                "{}: {}",
+                path.display(),
+                expected.stderr
+            );
             threw += 1;
         }
     }
