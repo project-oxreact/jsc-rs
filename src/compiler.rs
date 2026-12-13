@@ -19,6 +19,10 @@
 //! aliases are copied at the declaration. Captured loop locals retain earlier
 //! iterations under the stack budget. Direct arguments.callee access and
 //! sloppy boxing of primitive receivers are unsupported.
+//! Direct eval uses the caller's lexical addresses. Indirect eval and
+//! Function use the realm's script scope. Dynamic source is limited to
+//! 16,384 UTF-16 units, including the Function wrapper. Compiled code is
+//! local to one execution and shares its call stack and instruction budget.
 //! Ordinary object literal methods allocate script functions with the
 //! enclosing lexical environment. Member calls retain the receiver and
 //! selected method across argument evaluation. Optional chains branch before
@@ -347,7 +351,8 @@ impl Script {
 
     /// The budget counts instructions across all activations, actuals copied
     /// into arguments objects and rest arrays, and for-in keys copied or
-    /// skipped after deletion. Execution allows 256 nested calls, 2^20 live
+    /// skipped after deletion. Dynamic compilation charges source units,
+    /// scope metadata and emitted bytecode. Execution allows 256 nested calls, 2^20 live
     /// registers and 32 MiB of live key snapshots.
     /// Clone callback values to retain them after the call.
     pub fn execute_value_with_output(

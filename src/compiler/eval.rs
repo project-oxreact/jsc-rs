@@ -128,9 +128,14 @@ impl Context {
             }
         }
         .map_err(|err| {
-            if err.message.contains("limit exceeded")
-                || err.message.contains("unsupported")
-                || err.message.contains("super")
+            let class_scope = self
+                .scopes
+                .iter()
+                .any(|scope| scope.contains_key("class.prototype"));
+            if parser::unsupported_dynamic_syntax(source, &err, self.strict)
+                || (class_scope
+                    && (err.message.starts_with("private name ")
+                        || err.message.starts_with("super ")))
             {
                 return VmError::Unsupported {
                     offset,
@@ -162,7 +167,17 @@ impl Context {
                     .iter()
                     .any(|s| s.get(name).is_some_and(|entry| entry.lexical))
                 {
-                    return Err(runtime.throw_error("SyntaxError",&format!("Cannot declare a var variable that shadows a let/const/class variable: '{name}'."),Site{offset,text:source}));
+                    let message = format!(
+                        "Cannot declare a var variable that shadows a let/const/class variable: '{name}'."
+                    );
+                    return Err(runtime.throw_error(
+                        "SyntaxError",
+                        &message,
+                        Site {
+                            offset,
+                            text: source,
+                        },
+                    ));
                 }
                 if self.scopes[scope + 1..]
                     .iter()

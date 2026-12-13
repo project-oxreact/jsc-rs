@@ -132,6 +132,13 @@ const CASES: &[(&str, &str)] = &[
        print(saved(),b(),a===b,Function('return 1')===Function('return 1'))","2 3 false false"),
     ("let s='let a=1; ()=>++a';let f=eval;let a=f(s),b=f(s);gc();
       print(a(),a(),b());let x=7;let g=Function('return x');x++;gc();print(g())","2 3 2\n8"),
+    ("let k='ev'+'al',x=2;function f(){let x=9;return globalThis[k]('x')}print(f())","2"),
+    ("function f(){eval('var eval = x=>x+1');return eval(2)}
+       print(f(),eval('2+2'))","3 4"),
+    ("function check(s){try{eval(s)}catch(e){print(e.name)}}
+       check('let superman; let superman');check('super.x');
+       check('\"use strict\"; with({}){}');check('\"use strict\"; eval=1')",
+       "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError"),
 ];
 
 fn script(source: &str) -> Script {
@@ -162,7 +169,16 @@ fn eval_cases() {
 }
 
 #[test]
-fn direct_eval_limits() {
+fn only_a_direct_reference_emits_call_direct_eval() {
+    let compiled = script("eval('2');(0,eval)('2');eval?.('2');globalThis.eval('2')");
+    let count = jsc_rs::bytecode::instructions(&compiled.bytecode().bytes)
+        .filter(|instruction| instruction.as_ref().unwrap().opcode().name == "op_call_direct_eval")
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn dynamic_execution_limits() {
     let repeat = script("let n=3;let f=eval('()=>++n');f()");
     for _ in 0..2 {
         assert_eq!(repeat.execute_value(1000).unwrap().to_string(), "4");
@@ -194,6 +210,13 @@ fn direct_eval_limits() {
     for (source, expected) in [
         ("eval(' '.repeat(17000))", "eval source limit"),
         ("Function(' '.repeat(17000))", "eval source limit"),
+        ("eval('with({x:1}){x}')", "eval syntax"),
+        ("eval('function* gen(){}')", "eval syntax"),
+        ("eval('('.repeat(70)+'1'+')'.repeat(70))", "eval syntax"),
+        (
+            "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
+            "eval syntax",
+        ),
         ("eval('var Math=1')", "eval replacing a host global"),
         (
             "Function(['return 2'])",
@@ -232,6 +255,15 @@ fn pinned_eval_stress() {
     ] {
         let source = std::fs::read_to_string(stress.join(file)).unwrap();
         compare(&source);
+    }
+    // Bound the stress harness on both sides. Preserve each script body.
+    for file in [
+        "direct-eval-set-to-42.js",
+        "eval-that-is-not-eval.js",
+        "eval-script-contains-null-character.js",
+    ] {
+        let source = std::fs::read_to_string(stress.join(file)).unwrap();
+        compare(&format!("const testLoopCount=3;\n{source}"));
     }
 }
 

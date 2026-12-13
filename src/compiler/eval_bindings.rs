@@ -85,10 +85,10 @@ impl Compiler<'_> {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
-            if matches!(name, "eval" | "Function") && !self.eval {
+            if matches!(name, "eval" | "Function") && scope == 0 {
                 continue;
             }
-            if self.host_global(name) {
+            if self.host_global(name) && !matches!(name, "eval" | "Function") {
                 return Err(Error::Unsupported {
                     offset: 0,
                     feature: "eval replacing a host global",
@@ -160,7 +160,8 @@ impl Compiler<'_> {
     }
 
     pub(super) fn dynamic_name(&self, name: &str) -> bool {
-        name != "this"
+        (self.functions.base.is_some() || self.argument_references.dynamic)
+            && name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()
             && (matches!(name, "eval" | "Function") || !self.host_global(name))
