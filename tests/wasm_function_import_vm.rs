@@ -186,6 +186,14 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[111,FUN,I32],[111,FUN,I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([32,0,32,1,32,2,18,0])]));var n=0,o={},f=p().neg,z=c(b,function(a,g,x){n++;if(x===1){var y=z.x(a,g,0);print(y[0]===o,y[1]===f,y[2]);gc()}return [a,g,x+8]});var r=c(b,z.x).x(o,f,1);print(r[0]===o,r[1]===f,r[2],n)",
+        &["true true 8", "true true 9 2"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0,0]),exports([exp('x',0,1),exp('y',0,2)]),code([body([6,I32,18,0,25,65,1,11]),body([6,I32,16,1,25,65,2,11])]));var o={},n=0,z=c(b,function(){return {valueOf:function(){n++;gc();throw o}}});try{z.x()}catch(e){print(e===o)}print(z.y(),n)",
+        &["true", "2 2"],
+    ),
+    (
         "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([32,0,18,0,0])]));var n=0,z=c(b,function(v){n++;gc();return {valueOf:function(){n++;return v+3}}});print(z.x(4),n,c(b,p().neg).x(3));var q=p().neg;for(var i=0;i<36;i++)q=c(b,q).x;print(q(6))",
         &["7 2 -3", "-6"],
     ),
@@ -619,11 +627,16 @@ fn native_corpus() {
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn javascript_imports_on_opt_in_baseline() {
-    let source = program(
-        "function next(x){return x+1} var q=c(CNEG,next); var n=0; for(var j=0;j<80;j++)n=q.call(n); n",
-    );
-    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    let actual = jsc_rs::baseline::execute_script_with_baseline(&script, 2_000_000).unwrap();
-    assert_eq!(actual.value.as_scalar().unwrap().as_number(), Some(80.0));
-    assert!(actual.stats.native_entries > 0);
+    for module in [
+        "CNEG",
+        "mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('call',0,1)]),code([body([32,0,18,0])]))",
+    ] {
+        let source = program(&format!(
+            "function next(x){{return x+1}} var q=c({module},next); var n=0; for(var j=0;j<80;j++)n=q.call(n); n",
+        ));
+        let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+        let actual = jsc_rs::baseline::execute_script_with_baseline(&script, 2_000_000).unwrap();
+        assert_eq!(actual.value.as_scalar().unwrap().as_number(), Some(80.0));
+        assert!(actual.stats.native_entries > 0);
+    }
 }
