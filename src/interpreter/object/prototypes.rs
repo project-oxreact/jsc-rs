@@ -144,6 +144,7 @@ impl Realm {
         let roots = self.prototypes()?;
         let id = match kind {
             PrototypeKind::Array => roots.array,
+            PrototypeKind::TypedArray => roots.typed_iterator_prototype,
             PrototypeKind::Object => roots.object,
             PrototypeKind::Number => roots.number,
             PrototypeKind::String => roots.string,
@@ -1037,6 +1038,41 @@ impl Realm {
 }
 
 impl ObjectRef {
+    /// Only the two unmodified aliases of the typed values function can
+    /// be represented by the context's data-only typed array prototype.
+    pub(crate) fn pristine_typed_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
+        if keys.len() != 2 {
+            return Ok(false);
+        }
+        let iterator = self
+            .0
+            .realm
+            .well_known_key(WellKnown::Iterator)
+            .map_err(|_| Error::Heap)?;
+        let mut identity = None;
+        for key in [PropertyKey::from("values"), iterator] {
+            let Ok(DataProperty {
+                value: R::Object(f),
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            }) = self.own_data_property(&key)
+            else {
+                return Ok(false);
+            };
+            if !matches!(
+                f.collection_function(),
+                Some((_, CollectionFunction::TypedValues))
+            ) || identity
+                .replace(f.identity())
+                .is_some_and(|old| old != f.identity())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Array snapshots omit built-in methods, the constructor and symbol members.
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {

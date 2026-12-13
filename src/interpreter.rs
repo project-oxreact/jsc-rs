@@ -84,6 +84,7 @@ pub(crate) const MAX_ARGUMENTS: usize = 1 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrototypeKind {
     Array,
+    TypedArray,
     Object,
     Number,
     String,

@@ -434,6 +434,8 @@ impl ObjectRef {
                 Some(PrototypeKind::Object)
             } else if *id == p.array {
                 Some(PrototypeKind::Array)
+            } else if *id == p.typed_iterator_prototype {
+                Some(PrototypeKind::TypedArray)
             } else if *id == p.regexp {
                 Some(PrototypeKind::RegExp)
             } else {

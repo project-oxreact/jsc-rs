@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub(super) enum Intrinsic {
     Object,
     Array,
+    TypedArray,
     Function,
     Date,
     RegExp,
@@ -26,6 +27,7 @@ pub(super) enum Intrinsic {
 pub(in crate::embedding::context) struct Prototypes {
     pub(super) object: usize,
     array: usize,
+    pub(super) typed_array: usize,
     pub(super) function: usize,
     pub(super) date: usize,
     pub(super) regexp: usize,
@@ -37,6 +39,7 @@ impl Prototypes {
         [
             self.object,
             self.array,
+            self.typed_array,
             self.function,
             self.date,
             self.regexp,
@@ -49,6 +52,7 @@ impl Prototypes {
         let mut roots = Self {
             object: fresh_id()?,
             array: fresh_id()?,
+            typed_array: fresh_id()?,
             function: fresh_id()?,
             date: fresh_id()?,
             regexp: fresh_id()?,
@@ -61,6 +65,8 @@ impl Prototypes {
         };
         let mut array_props = roots.properties(false);
         array_props.intrinsic = Some(Intrinsic::Array);
+        let mut typed_array_props = roots.properties(false);
+        typed_array_props.intrinsic = Some(Intrinsic::TypedArray);
         let mut date_props = roots.properties(false);
         date_props.intrinsic = Some(Intrinsic::Date);
         let mut regexp_props = roots.properties(false);
@@ -74,6 +80,7 @@ impl Prototypes {
         for (id, array, properties) in [
             (roots.object, false, object_props),
             (roots.array, true, array_props),
+            (roots.typed_array, false, typed_array_props),
             (roots.function, false, function_props),
             (roots.date, false, date_props),
             (roots.regexp, false, regexp_props),
@@ -219,6 +226,12 @@ impl Snapshot {
                         p.writable && !p.enumerable && !p.configurable && matches!(p.value, RuntimeValue::Scalar(n) if n.as_number() == Some(0.0))) =>
             {
                 Ok(self.prototypes.array)
+            }
+            PrototypeKind::TypedArray
+                if parent == Some(self.prototypes.object)
+                    && object.pristine_typed_members(&keys).map_err(|_| Failure::Execution)? =>
+            {
+                Ok(self.prototypes.typed_array)
             }
             PrototypeKind::RegExp
                 if parent == Some(self.prototypes.object)

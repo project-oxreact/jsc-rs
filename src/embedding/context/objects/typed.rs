@@ -199,6 +199,9 @@ impl Snapshot {
     fn insert_typed(&mut self, typed: Typed) -> Result<usize, Failure> {
         let id = self.object_id()?;
         let mut properties = self.prototypes.properties(false);
+        if matches!(typed, Typed::View(_)) {
+            properties.prototype = Some(self.prototypes.typed_array);
+        }
         properties.typed = Some(typed);
         let object = Object::Data {
             id,
@@ -647,6 +650,32 @@ mod tests {
         assert_eq!(ctx.get_property(signed, &key("01")), Ok(number));
         assert_eq!(ctx.delete_property(signed, &key("0")), Ok(false));
         assert_eq!(ctx.stringify_json(signed, 0), Err(Failure::Unsupported));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn typed_prototypes_keep_identity_and_reject_replaced_methods() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let store = |source: &str| {
+            let Completion::Normal(value) = evaluate(&key(source), 2000).unwrap() else {
+                panic!("unexpected throw for {source}");
+            };
+            ctx.store_result(value)
+        };
+        let view = store("new Uint8Array(2)").unwrap();
+        let prototype = store("Reflect.getPrototypeOf(new Int32Array(1))").unwrap();
+        assert_eq!(ctx.prototype(view), Some(prototype));
+        assert_ne!(ctx.prototype(backing(&ctx, view)), Some(prototype));
+        let before = ctx.values.lock().unwrap().len();
+        for source in [
+            "let a=new Uint8Array(2); Reflect.getPrototypeOf(a).values=1; a",
+            "let a=new Uint8Array(2); delete Reflect.getPrototypeOf(a)[Symbol.iterator]; a",
+            "let a=new Uint8Array(2); Reflect.getPrototypeOf(a).extra=1; a",
+        ] {
+            assert_eq!(store(source), Err(Failure::Unsupported), "{source}");
+        }
+        assert_eq!(ctx.values.lock().unwrap().len(), before);
         OpaqueJSContext::release(id);
     }
 
