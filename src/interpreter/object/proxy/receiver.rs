@@ -32,7 +32,7 @@ impl ObjectRef {
         self.define_write(name, value, writable, strict)
     }
 
-    fn define_write(
+    pub(super) fn define_write(
         &self,
         name: R,
         value: R,

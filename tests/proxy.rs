@@ -141,7 +141,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
         "new Proxy([], {})",
         "new Proxy(p, {})",
-        "new Proxy({}, {get get(){return null}}).x",
         "JSON.stringify({p})",
         "String(p)",
         "for(let k in p){}",
@@ -589,4 +588,54 @@ fn receiver_traps() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_receiver_traps() {
     differential(RECEIVER_TRAPS);
+}
+
+const TRAP_LOOKUP: &[(&str, &str)] = &[
+    (
+        r#"
+        let n=0;
+        let h=Object.create({get get(){
+            let i=++n;print(this===h,arguments.length);
+            return function(t,k,r){gc();print(this===h,r===p);return t[k]+i}
+        }});
+        let p=new Proxy({x:5},h);
+        print(p.x,Reflect.get(p,'x'));
+        let pair=Proxy.revocable({x:9},{get get(){pair.revoke();return function(t,k){return t[k]}}});
+        print(pair.proxy.x);try{pair.proxy.x}catch(e){print(e.name)}
+"#,
+        "true 0\ntrue true\ntrue 0\ntrue true\n6 7\n9\nTypeError",
+    ),
+    (
+        r#"
+        let t={get x(){return this.y},set x(v){this.y=v}};
+        let p=new Proxy(t,{get get(){return null},get set(){},
+            get has(){return 4},get deleteProperty(){throw 6},get ownKeys(){return undefined}});
+        print(Reflect.set(p,'x',3),p.x,Object.keys(p).join());
+        try{'x' in p}catch(e){print(e.name)}
+        try{delete p.y}catch(e){print(e)}
+"#,
+        "true 3 x,y\nTypeError\n6",
+    ),
+    (
+        r#"
+        function F(x){if(new.target){this.x=x;this.n=new.target}else{return x+2}}
+        let p=new Proxy(F,{get construct(){return null},get apply(){return undefined}});
+        let o = new p(4);
+        print(o.x,o.n===p,p(3));
+        let q=new Proxy(F,{get construct(){return function(t,a,n){return {x:a[0]}}}});
+        print(new q(7).x);
+"#,
+        "4 true 5\n7",
+    ),
+];
+
+#[test]
+fn trap_lookup() {
+    check(TRAP_LOOKUP);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_trap_lookup() {
+    differential(TRAP_LOOKUP);
 }

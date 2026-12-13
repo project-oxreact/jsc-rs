@@ -293,6 +293,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         callee: Code<'a, B>,
         args: &[RuntimeValue],
         parent: Link,
+        pending_call: Option<&super::AccessorCall>,
         realm: &std::rc::Rc<Realm>,
         available: &mut usize,
     ) -> Result<Option<Activation<'a, B>>, Error> {
@@ -301,7 +302,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         } else {
             match Activation::new(callee.clone(), args, *available, Some(parent)) {
                 Err(Error::StackOverflow) if self.retired_words != 0 => {
-                    self.reclaim(realm, available)?;
+                    self.reclaim(realm, available, pending_call)?;
                     Activation::new(callee, args, *available, Some(parent))
                 }
                 result => result,
@@ -336,7 +337,8 @@ impl<'a, B: Copy> Stack<'a, B> {
     ) -> Result<(), Error> {
         let info = call.function.callback_info().ok_or(Error::Heap)?;
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
-        if let FunctionKind::ClassConstructor(name) = &callee.kind {
+        let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+        if !construct && let FunctionKind::ClassConstructor(name) = &callee.kind {
             let message = format!(
                 "Cannot call a class constructor{} without |new|",
                 class_suffix(name.as_deref())
@@ -353,14 +355,60 @@ impl<'a, B: Copy> Stack<'a, B> {
             callee.clone(),
             args.as_deref().unwrap_or(call.argument.as_slice()),
             info.parent,
+            Some(&call),
             realm,
             available,
         )? {
-            child.trap = call.proxy;
             child.registers[callee.locals + CALLEE] = RuntimeValue::Object(call.function);
+            if construct {
+                return self.construct(child, call.receiver, functions, realm, available);
+            }
+            child.trap = call.proxy;
             child.registers[callee.locals + FIRST_ARGUMENT - 1] = call.receiver;
             self.push(child);
         }
+        Ok(())
+    }
+
+    fn construct(
+        &mut self,
+        mut child: Activation<'a, B>,
+        new_target: RuntimeValue,
+        functions: &[Code<'a, B>],
+        realm: &std::rc::Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error> {
+        let callee = &child.block;
+        child.constructing = true;
+        child.registers[callee.locals + NEW_TARGET] = new_target.clone();
+        // Derived constructors forward new.target through super. Only a
+        // base constructor reads the prototype and allocates the receiver.
+        let this = if callee.derived_this.is_some() {
+            Word::UNDEFINED.into()
+        } else {
+            match realm.construct_receiver(&new_target) {
+                Ok(this) => this,
+                Err(Error::Accessor(call)) => {
+                    // Prototype lookup precedes every constructor catch range.
+                    child.call_site = usize::MAX;
+                    child.dst = Destination::ConstructorPrototype;
+                    self.push(child);
+                    return self.accessor(*call, functions, realm, available);
+                }
+                Err(Error::Property) => {
+                    *available += child.registers.len();
+                    let value = realm.property_error()?;
+                    let offset = self.last_mut().unwrap().call_site;
+                    if let Some(value) = unwind(self, available, offset, value)? {
+                        return Err(Error::Thrown { offset, value });
+                    }
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        child.registers[callee.locals + FIRST_ARGUMENT - 1] = this;
+        self.push(child);
         Ok(())
     }
 
@@ -392,12 +440,30 @@ impl<'a, B: Copy> Stack<'a, B> {
     // in an object, a mapped argument, or another closure. Traverse both
     // graphs to a fixed point before recycling any frame indices. The VM
     // heap can then collect the cells whose last register roots went away.
-    fn reclaim(&mut self, realm: &Realm, available: &mut usize) -> Result<(), Error> {
+    fn reclaim(
+        &mut self,
+        realm: &Realm,
+        available: &mut usize,
+        pending_call: Option<&super::AccessorCall>,
+    ) -> Result<(), Error> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
         let mut objects = ClosureTrace::new(realm);
         self.tasks.trace(&mut objects);
         objects.follow(&mut pending)?;
+        // A handler getter may have just returned a closure. The caller
+        // has no register for it while we allocate the next activation.
+        if let Some(call) = pending_call {
+            objects.register(&RuntimeValue::Object(call.function.clone()));
+            objects.register(&call.receiver);
+            if let Some(value) = &call.argument {
+                objects.register(value);
+            }
+            if let Some(trap) = &call.proxy {
+                trap.trace(&mut objects);
+            }
+            objects.follow(&mut pending)?;
+        }
         while let Some(id) = pending.pop() {
             if marked[id] {
                 continue;
@@ -496,7 +562,7 @@ pub(crate) fn execute_script<B: Copy>(
     let mut completion = None;
     loop {
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
-            stack.reclaim(&realm, &mut available)?;
+            stack.reclaim(&realm, &mut available, None)?;
         }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
@@ -623,6 +689,13 @@ pub(crate) fn execute_script<B: Copy>(
                         // to a second trap at the same assignment site.
                         Err(Error::Accessor(call)) => {
                             stack.pop(&mut available);
+                            if call.proxy.is_none()
+                                && call.argument.is_some()
+                                && let Some(caller) = stack.last_mut()
+                                && let Destination::Register(dst) = caller.dst
+                            {
+                                caller.dst = Destination::ReflectSet(dst);
+                            }
                             stack.accessor(*call, &functions, &realm, &mut available)?;
                             continue;
                         }
@@ -726,7 +799,7 @@ pub(crate) fn execute_script<B: Copy>(
                 dst,
                 callee,
                 kind,
-                mut receiver,
+                receiver,
                 args,
             } => {
                 let construct = kind != CallKind::Call;
@@ -807,7 +880,7 @@ pub(crate) fn execute_script<B: Copy>(
                     let hops = if direct.is_some() { 0 } else { block.level };
                     let parent = stack.ancestor(hops).ok_or(Error::Heap)?;
                     if let Some(child) =
-                        stack.activate(code, &[], parent, &realm, &mut available)?
+                        stack.activate(code, &[], parent, None, &realm, &mut available)?
                     {
                         stack.push(child);
                     }
@@ -1101,6 +1174,7 @@ pub(crate) fn execute_script<B: Copy>(
                             callee.clone(),
                             &args,
                             parent,
+                            None,
                             &realm,
                             &mut available,
                         )?
@@ -1123,48 +1197,17 @@ pub(crate) fn execute_script<B: Copy>(
                             });
                         }
                         if let Some(identity) = identity {
-                            if construct {
-                                child.constructing = true;
-                                // A super call carries the original new.target through
-                                // every derived frame. Only the base allocates this.
-                                let this = if callee.derived_this.is_some() {
-                                    Word::UNDEFINED.into()
-                                } else {
-                                    match realm.construct_receiver(&receiver) {
-                                        Ok(this) => this,
-                                        Err(Error::Accessor(call)) => {
-                                            // The newTarget prototype getter runs before
-                                            // any constructor bytecode or catch range.
-                                            child.call_site = usize::MAX;
-                                            child.dst = Destination::ConstructorPrototype;
-                                            child.registers[callee.locals + CALLEE] = identity;
-                                            child.registers[callee.locals + NEW_TARGET] = receiver;
-                                            stack.push(child);
-                                            stack.accessor(
-                                                *call,
-                                                &functions,
-                                                &realm,
-                                                &mut available,
-                                            )?;
-                                            continue;
-                                        }
-                                        Err(Error::Property) => {
-                                            available += child.registers.len();
-                                            let value = realm.property_error()?;
-                                            if let Some(value) =
-                                                unwind(&mut stack, &mut available, offset, value)?
-                                            {
-                                                return Err(Error::Thrown { offset, value });
-                                            }
-                                            continue;
-                                        }
-                                        Err(error) => return Err(error),
-                                    }
-                                };
-                                child.registers[callee.locals + NEW_TARGET] = receiver;
-                                receiver = this;
-                            }
                             child.registers[callee.locals + CALLEE] = identity;
+                            if construct {
+                                stack.construct(
+                                    child,
+                                    receiver,
+                                    &functions,
+                                    &realm,
+                                    &mut available,
+                                )?;
+                                continue;
+                            }
                         }
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);

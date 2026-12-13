@@ -22,13 +22,13 @@ impl ObjectRef {
         keys.filter(&target, target.visible_keys()?)
     }
 
-    fn visible_keys(&self) -> Result<Vec<PropertyKey>, Error> {
+    pub(super) fn visible_keys(&self) -> Result<Vec<PropertyKey>, Error> {
         Ok(self.0.realm.script_keys(self.own_keys()?))
     }
 }
 
 impl Keys {
-    fn filter(self, target: &ObjectRef, keys: Vec<PropertyKey>) -> Result<R, Error> {
+    pub(super) fn filter(self, target: &ObjectRef, keys: Vec<PropertyKey>) -> Result<R, Error> {
         let realm = &target.0.realm;
         let mut values = Vec::new();
         for key in keys {

@@ -10,6 +10,7 @@
 mod call;
 mod descriptor;
 mod keys;
+mod lookup;
 mod meta;
 mod receiver;
 use keys::Keys;
@@ -18,7 +19,6 @@ use super::{
     ClosureTrace, Error, ObjError, ObjectRef, PropertyKey, R, ReflectMethod, Runtime, Site, Value,
     Word, builtins,
 };
-use crate::interpreter::AccessorCall;
 use crate::property::Property;
 
 pub(super) fn unsupported() -> Error {
@@ -197,8 +197,6 @@ impl ObjectRef {
         strict: bool,
         reflect: bool,
     ) -> Result<R, Error> {
-        let realm = &self.0.realm;
-        let space = &realm.space;
         let mut args = vec![self.key_value(key.clone())?];
         args.extend(write.iter().cloned());
         args.push(receiver.clone());
@@ -207,7 +205,21 @@ impl ObjectRef {
         } else {
             Kind::Get
         };
-        let target = self.prepare(kind, args, reflect)?.identity();
+        self.prepare(kind, args, reflect)?
+            .forward_access(key, receiver, write, strict, reflect)
+    }
+
+    fn forward_access(
+        &self,
+        key: PropertyKey,
+        receiver: R,
+        write: Option<R>,
+        strict: bool,
+        reflect: bool,
+    ) -> Result<R, Error> {
+        let target = self.identity();
+        let realm = &self.0.realm;
+        let space = &realm.space;
         let error = |error| match error {
             ObjError::ScriptAccessor { .. } => realm.accessor_call(error, reflect),
             ObjError::TypeError(message) => {
@@ -286,42 +298,24 @@ impl ObjectRef {
     fn prepare(&self, kind: Kind, args: Vec<R>, reflect: bool) -> Result<ObjectRef, Error> {
         let (target, handler) = self.live_slots()?;
         let realm = &self.0.realm;
-        let (name, invalid) = kind.method();
-        // Handler accessors need a separate continuation before the trap.
-        let method = realm
-            .space
-            .get(handler, &name.into(), handler)
-            .map_err(|_| unsupported())?;
-        let target = realm.root(target)?;
-        if method == Value::UNDEFINED || method == Value::NULL {
-            return Ok(target);
-        }
-        let function = match realm.load(method)? {
-            R::Object(object) if object.callback_info().is_some() => object,
-            R::Object(object) if object.is_callback() => return Err(unsupported()),
-            _ => {
-                realm.refuse("TypeError", invalid);
-                return Err(Error::Property);
+        let mut trap = Trap {
+            proxy: self.clone(),
+            target: realm.root(target)?,
+            kind,
+            args,
+            lookup: None,
+        };
+        let (name, _) = trap.kind.method();
+        match realm.space.get(handler, &name.into(), handler) {
+            Ok(Value::UNDEFINED | Value::NULL) => Ok(trap.target),
+            Ok(method) => Err(trap.invoke(realm.load(method)?, realm.root(handler)?, reflect)),
+            Err(ObjError::ScriptAccessor { callee, .. }) => {
+                let handler = realm.root(handler)?;
+                trap.lookup = Some(handler.clone());
+                Err(trap.schedule(realm.root(callee)?, R::Object(handler), reflect))
             }
-        };
-        let argument = match &kind {
-            Kind::Set(_) => Some(args[1].clone()),
-            Kind::Receiver { value, .. } => Some((**value).clone()),
-            Kind::Define(descriptor::Define::Write(_), _) => Some(args[1].clone()),
-            _ => None,
-        };
-        Err(Error::Accessor(Box::new(AccessorCall {
-            function,
-            receiver: realm.load(handler)?,
-            argument,
-            reflect,
-            proxy: Some(Box::new(Trap {
-                proxy: self.clone(),
-                target,
-                kind,
-                args,
-            })),
-        })))
+            _ => Err(unsupported()),
+        }
     }
 }
 
@@ -332,6 +326,7 @@ enum Kind {
     Has,
     Apply,
     Construct,
+    Forward(bool),
     Delete(bool),
     OwnKeys(Keys),
     Descriptor(descriptor::Query),
@@ -363,6 +358,7 @@ impl Kind {
             Self::Get => trap!("get"),
             Self::Set(_) => trap!("set"),
             Self::Apply => trap!("apply"),
+            Self::Forward(_) => unreachable!("a forwarded target has no trap name"),
             Self::Construct => trap!("construct"),
             Self::Has => trap!("has"),
             Self::Delete(_) => trap!("deleteProperty"),
@@ -379,6 +375,7 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::interpreter) struct Trap {
     proxy: ObjectRef,
+    lookup: Option<ObjectRef>,
     target: ObjectRef,
     kind: Kind,
     args: Vec<R>,
@@ -388,6 +385,12 @@ type Completion = Result<Result<R, R>, Error>;
 
 impl Trap {
     pub(in crate::interpreter) fn arguments(&self) -> Vec<R> {
+        if self.lookup.is_some() {
+            return vec![];
+        }
+        if matches!(self.kind, Kind::Forward(_)) {
+            return self.args.clone();
+        }
         std::iter::once(R::Object(self.target.clone()))
             .chain(self.args.iter().cloned())
             .collect()
@@ -399,6 +402,9 @@ impl Trap {
         }
         if let Kind::Receiver { ref value, .. } = self.kind {
             trace.register(value);
+        }
+        if let Some(handler) = &self.lookup {
+            trace.register(&R::Object(handler.clone()));
         }
         trace.register(&R::Object(self.proxy.clone()));
         trace.register(&R::Object(self.target.clone()));
@@ -427,13 +433,19 @@ impl Trap {
     // The inner result is the normal or throwing completion consumed by
     // op_ret. The outer result carries failures of the interpreter itself.
     pub(in crate::interpreter) fn finish(
-        &self,
+        mut self,
         result: R,
         budget: &mut usize,
         offset: usize,
     ) -> Completion {
+        if let Some(handler) = self.lookup.take() {
+            if result.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                return self.forward(budget, offset);
+            }
+            return Err(self.invoke(result, handler, true));
+        }
         match self.kind {
-            Kind::Apply => return Ok(Ok(result)),
+            Kind::Forward(false) | Kind::Apply => return Ok(Ok(result)),
             Kind::Construct => {
                 return if matches!(result, R::Object(_)) {
                     Ok(Ok(result))
