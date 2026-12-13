@@ -180,6 +180,7 @@ pub(super) struct ArrayCursor {
 /// The slots of a cell that is a collection or one of its iterators.
 pub(super) enum Collection {
     Table(Table),
+    Weak(super::weak::WeakTable),
     Iterator(Cursor),
     ArrayIterator(ArrayCursor),
 }
@@ -200,6 +201,10 @@ impl Collection {
                 ..
             }) => "Map",
             Self::Table(_) => "Set",
+            Self::Weak(t) => match t.kind {
+                CollectionKind::Map => "WeakMap",
+                CollectionKind::Set => "WeakSet",
+            },
             Self::Iterator(Cursor {
                 flavor: CollectionKind::Map,
                 ..
@@ -211,6 +216,7 @@ impl Collection {
 
     pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         match self {
+            Self::Weak(_) => {}
             Self::Table(table) => {
                 for entry in table.table.values() {
                     visit(entry.key);
@@ -234,6 +240,7 @@ impl Collection {
     pub(super) fn estimated_size(&self) -> usize {
         const PER_ENTRY: usize = 128;
         match self {
+            Self::Weak(t) => t.entries.capacity() * std::mem::size_of::<(Handle, Value)>(),
             Self::Table(table) => table.table.size() * PER_ENTRY,
             Self::Iterator(_) | Self::ArrayIterator(_) => 0,
         }

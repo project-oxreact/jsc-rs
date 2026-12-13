@@ -153,6 +153,7 @@ pub(in crate::interpreter) struct ClosureTrace<'a> {
     realm: &'a Realm,
     seen: std::collections::HashSet<Value>,
     pending: Vec<Value>,
+    waiting: HashMap<Value, Vec<Value>>,
 }
 
 impl<'a> ClosureTrace<'a> {
@@ -161,10 +162,16 @@ impl<'a> ClosureTrace<'a> {
             realm,
             seen: Default::default(),
             pending: Vec::new(),
+            waiting: HashMap::new(),
         };
         for roots in realm.globals.roots.borrow().iter() {
             for root in roots.roots() {
                 trace.mark(root);
+            }
+        }
+        if let Some(symbols) = realm.well_known.get() {
+            for symbol in symbols {
+                trace.mark(symbol);
             }
         }
         trace
@@ -177,7 +184,7 @@ impl<'a> ClosureTrace<'a> {
     }
 
     pub(in crate::interpreter) fn register(&mut self, value: &R) {
-        if let R::Object(obj) = value {
+        if let R::Object(obj) | R::Symbol(obj) = value {
             self.mark(obj.identity());
         }
     }
@@ -186,6 +193,13 @@ impl<'a> ClosureTrace<'a> {
         let realm = self.realm;
         let functions = realm.callbacks.borrow();
         while let Some(value) = self.pending.pop() {
+            // Keys can be discovered in a later register or lexical frame.
+            // Drain released values iteratively, even across chains of maps.
+            if let Some(dependents) = self.waiting.remove(&value) {
+                for dependent in dependents {
+                    self.mark(dependent);
+                }
+            }
             if let Some(GeneratorState::Suspended(id)) = realm.generators.borrow().get(&value) {
                 frames.push(*id);
             }
@@ -198,6 +212,22 @@ impl<'a> ClosureTrace<'a> {
                 .read(value, |object| {
                     use crate::objects::promise::{Reaction, Slot};
                     object.visit_values(&mut |edge| self.mark(edge));
+                    object.visit_symbol_keys(|symbol| {
+                        if let Some(cell) = realm.symbols.cell(symbol) {
+                            self.mark(cell);
+                        }
+                    });
+                    object.visit_ephemerons(|key, dependent| {
+                        let key = Value::Cell(key);
+                        if self.seen.contains(&key) {
+                            self.mark(Value::Cell(dependent));
+                        } else {
+                            self.waiting
+                                .entry(key)
+                                .or_default()
+                                .push(Value::Cell(dependent));
+                        }
+                    });
                     if let Some(Slot::Promise(state)) = object.promise.as_deref() {
                         for reaction in &state.reactions {
                             if let Reaction::Await(frame) = reaction {

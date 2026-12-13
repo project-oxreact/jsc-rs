@@ -85,6 +85,7 @@ mod private_fields;
 pub(crate) mod promise;
 mod proxy;
 mod storage;
+mod weak;
 
 use crate::array::{ElementAttributes, Error as ArrayError};
 use crate::handles::{Thrown, Vm, VmError};
@@ -294,6 +295,14 @@ impl fmt::Debug for Object {
 }
 
 impl Object {
+    pub(crate) fn visit_symbol_keys(&self, mut visit: impl FnMut(SymbolId)) {
+        for (key, _) in self.props.iter() {
+            if let Some(symbol) = key.as_symbol() {
+                visit(symbol);
+            }
+        }
+    }
+
     fn observe_key(&self, key: &PropertyKey) {
         if self.function_name.get() == FunctionName::Pending
             && key
@@ -358,10 +367,17 @@ impl Trace for Object {
         self.visit_values(&mut |value| value.trace(tracer));
         // A symbol key keeps the symbol's cell, and so its description, alive
         // for as long as the object has the property.
-        for (key, _) in self.props.iter() {
-            if let Some((index, generation)) = key.as_symbol().and_then(SymbolId::cell) {
+        self.visit_symbol_keys(|symbol| {
+            if let Some((index, generation)) = symbol.cell() {
                 tracer.visit_slot(index, generation);
             }
+        });
+        self.visit_ephemerons(|key, value| tracer.ephemeron(key, value));
+    }
+
+    fn prune(&mut self, live: &crate::heap::Liveness<'_>) {
+        if let Some(Collection::Weak(table)) = self.collection.as_deref_mut() {
+            table.entries.retain(|key, _| live.is_live(*key));
         }
     }
 

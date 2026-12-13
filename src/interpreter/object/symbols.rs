@@ -163,6 +163,10 @@ impl SymbolStore {
             .retain(|_, id| entries.contains_key(id));
     }
 
+    pub(super) fn cell(&self, id: SymbolId) -> Option<Value> {
+        self.entries.borrow().get(&id).map(|info| info.cell)
+    }
+
     /// The description of the symbol with identity `id`, or `None` for
     /// `Symbol()` and for a symbol the realm no longer knows.
     pub(super) fn description(&self, id: SymbolId) -> Option<Arc<[u16]>> {
@@ -270,7 +274,7 @@ impl Realm {
 
     /// The symbol with identity `id`, if the realm still has it.
     pub(super) fn symbol_value(self: &Rc<Self>, id: SymbolId) -> Result<Option<R>, Error> {
-        let cell = self.symbols.entries.borrow().get(&id).map(|info| info.cell);
+        let cell = self.symbols.cell(id);
         cell.map(|cell| self.root(cell).map(R::Symbol)).transpose()
     }
 
