@@ -55,6 +55,66 @@ const CASES: &[(&str, &str)] = &[
         "function p(f){try{f()}catch(e){print(e.name,e.stack.split('\\n')[0])}}\np(()=>JSON.parse('{'));p(()=>decodeURIComponent('%'));p(()=>Reflect.construct(Symbol,[]));p(()=>Reflect.construct(BigInt,[]));p(()=>{let x=Object.keys;x(null)})",
         "SyntaxError parse@[native code]\nURIError decodeURIComponent@[native code]\nTypeError Symbol@[native code]\nTypeError BigInt@[native code]\nTypeError keys@[native code]",
     ),
+    (
+        "function* gen(){yield 1;null.a}let it=gen();it.next();gc();try{it.next()}catch(e){print(e.stack)}",
+        "gen@[Command Line]:1:29\nglobal code@[Command Line]:1:71",
+    ),
+    (
+        "async function inner(){await 1;gc();null.foo}\nasync function mid(){return await inner()}\nasync function outer(){await mid()}\nouter().catch(e=>print(e.stack))",
+        "inner@[Command Line]:1:41\nasync mid@[Command Line]:2:40\nasync outer@[Command Line]:3:33",
+    ),
+    (
+        "async function f(){await 1;throw Error()}let w=f();async function a(){await w}async function b(){await w}a().catch(e=>print(e.stack));b().catch(e=>print(e.stack))",
+        "f@[Command Line]:1:39\nasync b@[Command Line]:1:105\nf@[Command Line]:1:39\nasync b@[Command Line]:1:105",
+    ),
+    (
+        "Error.stackTraceLimit=2;async function f(){await 0;throw Error()}\nasync function b(){try{await f()}finally{gc()}}\nasync function c(){await b()}c().catch(e=>print(e.stack))",
+        "f@[Command Line]:1:63\nasync b@[Command Line]:2:31\nasync c@[Command Line]:3:27",
+    ),
+    (
+        "async function* gen(){yield 1;await 1;null.y}let it=gen();it.next();it.next().catch(e=>print(e.stack))",
+        "gen@[Command Line]:1:43",
+    ),
+    (
+        "function* gen(){try{yield 1}finally{let v=0;v()}}let it=gen();it.next();try{it.return()}catch(e){print(e.stack)}",
+        "gen@[Command Line]:1:46\nglobal code@[Command Line]:1:86",
+    ),
+    (
+        "async function f(){await 1;throw Error()}async function r(){return f()}r().catch(e=>print(e.stack))",
+        "f@[Command Line]:1:39",
+    ),
+    (
+        "async function inner(){await 0;null.a}\nasync function outer(){await Promise.all([inner()])}\nouter().catch(e=>print(e.stack))",
+        "inner@[Command Line]:1:36\nasync outer@[Command Line]:2:41",
+    ),
+    (
+        "async function inner(){await 0;null.a}\nasync function outer(){await Promise.race([inner()])}\nouter().catch(e=>print(e.stack))",
+        "inner@[Command Line]:1:36\nasync outer@[Command Line]:2:42",
+    ),
+    (
+        "Error.stackTraceLimit=1;async function inner(){await 0;null.a}\nasync function outer(){await inner()}\nouter().catch(e=>print(e.stack))",
+        "inner@[Command Line]:1:60\nasync outer@[Command Line]:2:35",
+    ),
+    (
+        "async function inner(){await 0;null.a}\nasync function outer(){await inner().then(x=>x)}\nouter().catch(e=>print(e.stack))",
+        "inner@[Command Line]:1:36",
+    ),
+    (
+        "async function inner(){await 0;null.a}\nasync function outer(){let a=await Promise.allSettled([inner()]);print(a[0].reason.stack)}\nouter()",
+        "inner@[Command Line]:1:36\nasync outer@[Command Line]:2:54",
+    ),
+    (
+        "async function inner(){await 0;null.a}\nasync function outer(){await Promise.any([inner()])}\nouter().catch(e=>print(e.errors[0].stack))",
+        "inner@[Command Line]:1:36\nasync outer@[Command Line]:2:41",
+    ),
+    (
+        "async function f(){let t={};await 0;Error.captureStackTrace(t);print(t.stack)}async function g(){await f()}g()",
+        "f@[Command Line]:1:60\nasync g@[Command Line]:1:105",
+    ),
+    (
+        "Error.stackTraceLimit=Infinity;async function leaf(){await 0;gc();print(Error().stack.split('\\n').map(s=>s.split('@')[0]).join())}async function a(){await 0;await Promise.all([leaf(),promise])}let promise=a()",
+        "leaf,async a",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -154,4 +214,41 @@ fn implicit_capture_charges_the_execution_budget() {
         traced.execute_value(high + 8).unwrap().to_string(),
         "TypeError"
     );
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_async_stack_stress() {
+    let root = std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE");
+    let stress = std::path::PathBuf::from(root).join("JSTests/stress");
+    for case in [
+        "basic",
+        "bound-functions-basic",
+        "nested",
+        "nested-deep",
+        "promise-all-basic",
+        "promise-allSettled-basic",
+        "promise-any-basic",
+        "promise-race-basic",
+        "switch",
+    ] {
+        let name = format!("async-stack-trace-{case}.js");
+        let source = std::fs::read_to_string(stress.join(&name)).unwrap();
+        // -e uses the command-line URL in both engines. Keep the fixture's
+        // own assertions and run each scenario once, including the deep
+        // case which divides testLoopCount by ten.
+        assert!(source.contains("testLoopCount") && source.contains(&name));
+        let loops = if case == "nested-deep" { "10" } else { "1" };
+        compare(
+            &source
+                .replace("testLoopCount", loops)
+                .replace(&name, "[Command Line]"),
+        );
+    }
+    for name in [
+        "error-stack-trace-limit-nan.js",
+        "error-stack-trace-limit-own-data-property.js",
+    ] {
+        compare(&std::fs::read_to_string(stress.join(name)).unwrap());
+    }
 }

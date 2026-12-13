@@ -1623,10 +1623,11 @@ fn execute_script_inner<B: ScriptHost>(
                     {
                         realm.enter_global(owner);
                     }
-                    if function
-                        .object()
-                        .is_ok_and(|o| o.promise_function().is_some())
+                    if let Some(method) = function.object().ok().and_then(|o| o.promise_function())
                     {
+                        if matches!(method, crate::objects::promise::Function::Drain) {
+                            active.native_call = Some("drainMicrotasks");
+                        }
                         active.call_site = offset;
                         active.dst = Destination::Register(dst);
                         stack.tasks.start(function, receiver, args, construct);

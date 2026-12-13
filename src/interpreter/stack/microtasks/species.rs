@@ -111,7 +111,17 @@ impl Tasks {
         fulfilled: R,
         rejected: R,
     ) -> Result<(), Error> {
+        let combinator = matches!(
+            self.after.as_slice(),
+            [.., After::Iterate(_, Phase::Chained)]
+                | [
+                    ..,
+                    After::Iterate(_, Phase::Chained),
+                    After::RestoreGlobal(_)
+                ]
+        );
         let reaction = Reaction::Then {
+            combinator,
             target: target.object()?.identity(),
             pair,
             fulfilled: handler_id(&fulfilled),

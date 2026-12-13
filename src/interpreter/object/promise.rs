@@ -297,6 +297,50 @@ impl Realm {
             .map_err(|_| Error::Heap)?
     }
 
+    /// The most recent pending await already roots its suspended frame.
+    /// Reading this edge must not dequeue a reaction or invoke a thenable.
+    pub(in crate::interpreter) fn awaiting_frame(
+        self: &Rc<Self>,
+        promise: &R,
+    ) -> Result<Option<usize>, Error> {
+        let context = |state: &mut State| {
+            if state.status != PromiseStatus::Pending {
+                return (None, None);
+            }
+            match state.reactions.back() {
+                Some(Reaction::Await(frame)) => (Some(*frame), None),
+                Some(Reaction::Then {
+                    combinator: true,
+                    fulfilled,
+                    ..
+                }) => (None, Some(*fulfilled)),
+                _ => (None, None),
+            }
+        };
+        let (parent, handler) = self.with_promise(promise, context)?;
+        let Some(handler) = handler else {
+            return Ok(parent);
+        };
+
+        // One combinator may intervene between a producer and its awaiter.
+        // Only inspect internal slots, never call a custom resolving function.
+        let function = |id| -> Result<Option<Function>, Error> {
+            Ok(self
+                .load(id)?
+                .object()
+                .ok()
+                .and_then(ObjectRef::promise_function))
+        };
+        let resolver = match function(handler)? {
+            Some(Function::Element { group, .. }) => function(group.pair[0])?,
+            resolver => resolver,
+        };
+        let Some(Function::Resolver { promise, .. }) = resolver else {
+            return Ok(None);
+        };
+        Ok(self.with_promise(&self.load(promise)?, context)?.0)
+    }
+
     pub(in crate::interpreter) fn attach(&self, p: &R, reaction: Reaction) -> Result<bool, Error> {
         self.with_promise(p, |state| {
             state.reactions.push_back(reaction);

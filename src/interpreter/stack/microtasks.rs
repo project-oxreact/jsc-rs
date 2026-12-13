@@ -706,6 +706,7 @@ impl Tasks {
                 pair,
                 fulfilled,
                 rejected: on_error,
+                ..
             } => {
                 let callback = if rejected { on_error } else { fulfilled };
                 let after = match pair {

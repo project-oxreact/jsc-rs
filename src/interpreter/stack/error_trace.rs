@@ -131,7 +131,7 @@ impl<'a> Sources<'a> {
         }
         // A VM exception has no constructor activation to skip. The limit was
         // read in its creation global, which can differ from the caller's.
-        let (mut remaining, depth_limit) = match kind {
+        let (limit, depth_limit) = match kind {
             Capture::Implicit { limit } => (limit, stack.live.len()),
             _ => (realm.trace_limit()?, stack.live.len().saturating_sub(1)),
         };
@@ -151,13 +151,30 @@ impl<'a> Sources<'a> {
         }
         let mut trace = String::new();
         let mut top = None;
-        for depth in (0..depth_limit).rev() {
-            let id = stack.live[depth];
-            if remaining == 0 {
-                break;
-            }
+        let mut depth = depth_limit;
+        // The pinned VM applies the same limit separately to the live
+        // frames and to their suspended parents. Both spend VM budget.
+        let mut live_remaining = limit;
+        let mut async_remaining = limit;
+        let mut pending = None;
+        let mut suspended = std::collections::HashSet::new();
+        loop {
+            let asynchronous = pending.is_some();
+            let id = if let Some(id) = pending.take() {
+                id
+            } else {
+                if depth == 0 || live_remaining == 0 {
+                    break;
+                }
+                depth -= 1;
+                stack.live[depth]
+            };
             *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
-            let frame = stack.frames[id].as_ref().ok_or(Error::Heap)?;
+            let frame = stack
+                .frames
+                .get(id)
+                .and_then(Option::as_ref)
+                .ok_or(Error::Heap)?;
             if let Some(caller) = skip {
                 // Direct calls of declarations avoid creating a callee cell.
                 // Match their code index and lexical owner instead of a name.
@@ -186,14 +203,14 @@ impl<'a> Sources<'a> {
                 .get(index)
                 .filter(|(range, _)| range.contains(&frame.call_site))
                 .map(|(_, name)| *name);
-            if let Some(native) = frame.native_call.or(inline) {
+            if !asynchronous && let Some(native) = frame.native_call.or(inline) {
                 if !trace.is_empty() {
                     trace.push('\n');
                 }
                 write!(trace, "{native}@[native code]").map_err(|_| Error::Heap)?;
-                remaining -= 1;
-                if remaining == 0 {
-                    break;
+                live_remaining -= 1;
+                if live_remaining == 0 {
+                    continue;
                 }
                 *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
             }
@@ -218,6 +235,9 @@ impl<'a> Sources<'a> {
             if !trace.is_empty() {
                 trace.push('\n');
             }
+            if asynchronous {
+                trace.push_str("async ");
+            }
             trace.push_str(name);
             trace.push('@');
             if let Some((label, line, column)) = self.location(frame, budget, offset)? {
@@ -228,7 +248,25 @@ impl<'a> Sources<'a> {
                     write!(trace, "{label}:{line}:{column}").map_err(|_| Error::Heap)?;
                 }
             }
-            remaining -= 1;
+            if asynchronous {
+                async_remaining -= 1;
+            } else {
+                live_remaining -= 1;
+            }
+            // A manually drained microtask runs above the drain caller.
+            // Insert the suspended parents before returning to that caller.
+            if async_remaining != 0
+                && let Some(promise) = &frame.async_promise
+                && (asynchronous
+                    || depth == 0
+                    || stack.frames[stack.live[depth - 1]]
+                        .as_ref()
+                        .is_some_and(|f| f.native_call == Some("drainMicrotasks")))
+                && let Some(id) = realm.awaiting_frame(promise)?
+                && suspended.insert(id)
+            {
+                pending = Some(id);
+            }
         }
         let put =
             |key: &str, v: R| realm.define_data(target, R::text(key), v, METHOD_ATTRIBUTES, offset);

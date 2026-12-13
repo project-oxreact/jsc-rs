@@ -104,6 +104,9 @@ pub(crate) enum Reaction {
     // The graph scheduler owns all body handles and the evaluation promise.
     Module(usize),
     Then {
+        // The handler pair belongs to a Promise combinator. Follow its
+        // existing resolver edges on stack walks without retaining a target.
+        combinator: bool,
         target: Value,
         pair: Option<[Value; 2]>,
         fulfilled: Value,
@@ -159,6 +162,7 @@ impl Slot {
                             pair,
                             fulfilled,
                             rejected,
+                            ..
                         } => {
                             visit(target);
                             if let Some(pair) = pair {

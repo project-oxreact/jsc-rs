@@ -128,7 +128,11 @@ impl Parser<'_> {
                 right,
                 ..
             } => self.program.expr(*right).span.start.offset,
-            ExprKind::Assignment { target, .. }
+            ExprKind::Unary {
+                op: UnaryOp::Await,
+                argument: target,
+            }
+            | ExprKind::Assignment { target, .. }
             | ExprKind::Update {
                 argument: target, ..
             } => self.program.expr(*target).divot,
