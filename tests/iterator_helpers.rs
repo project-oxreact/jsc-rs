@@ -150,3 +150,89 @@ fn lazy_helpers() {
 fn live_lazy() {
     check(LAZY, true)
 }
+const FLAT: &[(&str, &str)] = &[
+    (
+        "let h=[2,3,4].values().flatMap((x,i)=>i===1?[]:[x,i]);print(h.next().value);fullGC();print(h.toArray().join(','),h.next().done);print(Array.from(new Map([[1,2],[3,4]]).entries().flatMap(x=>x)).join(':'))",
+        "2\n0,4,2 true\n1:2:3:4",
+    ),
+    (
+        "function* g(n){try{yield n;yield n+1}finally{print('close',n)}}let h=g(1).flatMap((v,i)=>g(v+5));print(h.next().value);gc();print(h.return(7).value,h.next().done)",
+        "6\nclose 6\nclose 1\nundefined true",
+    ),
+    (
+        "function make(n){return {next(){return {value:n}},get return(){gc();print('get',n);return function(){print(n,arguments.length);throw n}}}}let h=Iterator.prototype.flatMap.call(make(1),()=>make(2));print(h.next().value);try{h.return()}catch(e){print('threw',e,h.next().done)}",
+        "2\nget 2\n2 0\nget 1\n1 0\nthrew 2 true",
+    ),
+    (
+        "let a={next(){return {value:1}},return(){print('outer');throw 8}};for(let f of [()=>({next(){return {get value(){throw 2}}},return(){print('inner')}}),()=>({get next(){throw 3}}),()=>({get [Symbol.iterator](){throw 4}}),()=>'abc']){let h=Iterator.prototype.flatMap.call(a,f);try{h.next()}catch(e){print(e instanceof TypeError?5:e,h.next().done)}}",
+        "outer\n2 true\nouter\n3 true\nouter\n4 true\nouter\n5 true",
+    ),
+    (
+        "function make(){let h=[1].values().flatMap(function(x,i){let j=0;return {get next(){print('next');return function(){gc();try{h.next()}catch(e){print(e.message)}return {done:j===2,value:x+i+j++}}}}});return h}let h=make();print(h.next().value);fullGC();print(h.next().value,h.next().done)",
+        "next\nGenerator is executing\n1\nGenerator is executing\nGenerator is executing\n2 true",
+    ),
+];
+#[test]
+fn flattening() {
+    check(FLAT, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_flattening() {
+    check(FLAT, true)
+}
+
+const LIMITS: &[&str] = &[
+    "let a=new Array(12).fill(1);a.values().map(x=>{print(x);return x}).filter(()=>false).next();17",
+    "let a=new Array(12).fill(1);a.values().flatMap(x=>{print(x);return []}).next();17",
+    "let it=new Array(12).fill(1).values();it.forEach(x=>{print(x);for(let j=0;j<4;j++)x+=j});17",
+];
+#[test]
+fn shared_budget() {
+    for source in LIMITS {
+        let code = script(source);
+        let mut seen = 0;
+        let result = code.execute_value_with_output(600, |_| seen += 1);
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::BudgetExceeded(_))),
+            "{source} {result:?}"
+        );
+        assert!((1..12).contains(&seen), "{source} {seen}");
+        let mut count = 0;
+        assert_eq!(
+            code.execute_value_with_output(30000, |_| count += 1)
+                .unwrap()
+                .to_number(),
+            17.
+        );
+        assert_eq!(count, 12);
+    }
+}
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn opt_in_baseline_preserves_suspensions_and_limits() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+    for &(source, expected) in FROM.iter().chain(TERMINAL).chain(LAZY).chain(FLAT) {
+        let mut lines = Vec::new();
+        execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+    for source in LIMITS {
+        let mut observed = 0;
+        let result =
+            execute_script_with_baseline_and_output(&script(source), 600, |_| observed += 1);
+        assert!(matches!(
+            result,
+            Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+        ));
+        assert!((1..12).contains(&observed), "{observed}");
+    }
+}

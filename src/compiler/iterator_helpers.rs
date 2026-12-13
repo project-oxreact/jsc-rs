@@ -23,8 +23,8 @@ impl Compiler<'_> {
         self.set_member((result, key), flag, true)?;
         Ok(result)
     }
-    fn flattenable(&mut self, source: i32) -> Result<(i32, i32)> {
-        self.helper_op(IteratorOp::Flattenable, &[source])?;
+    fn flattenable(&mut self, source: i32, reject_strings: bool) -> Result<(i32, i32)> {
+        self.helper_op(IteratorOp::Flattenable { reject_strings }, &[source])?;
         let method = self.iterator_method(source, (0, 0))?;
         let iter = self.snapshot(source)?;
         let ready = self.out.new_label();
@@ -50,7 +50,7 @@ impl Compiler<'_> {
             ToArray | ForEach | Reduce | SomeMatch | Every | Find => {
                 self.terminal(method, this, first)?
             }
-            Map | Filter | Take | Drop => self.create_helper(method, this, first)?,
+            Map | Filter | FlatMap | Take | Drop => self.create_helper(method, this, first)?,
             HelperNext | HelperReturn => self.resume_helper(this, method == HelperReturn)?,
             Construct => {
                 let ctor = self.helper_op(Constructor, &[])?;
@@ -66,7 +66,7 @@ impl Compiler<'_> {
                 self.helper_op(Instance, &[proto])?
             }
             From => {
-                let (iter, next) = self.flattenable(first)?;
+                let (iter, next) = self.flattenable(first, false)?;
                 let ctor = self.helper_op(Constructor, &[])?;
                 let test = self.local()?;
                 let scratch = self.local()?;
@@ -161,6 +161,7 @@ impl Compiler<'_> {
             Find => "find",
             Map => "map",
             Filter => "filter",
+            FlatMap => "flatMap",
             Take => "take",
             Drop => "drop",
             _ => unreachable!(),
@@ -311,6 +312,16 @@ impl Compiler<'_> {
         let start = self.out.position();
         let finish = self.out.new_label();
         if closing {
+            // Explicit return closes both records, innermost first. A
+            // failure closing the inner wins over a secondary failure.
+            let inner = self.helper_op(Inner, &[owner])?;
+            let outer = self.out.new_label();
+            self.out
+                .branch(opcode("op_jundefined_or_null"), &[Register(inner)], outer)?;
+            let close = self.out.position();
+            self.close_iterator(inner, (0, 0))?;
+            self.close_on_error(close, iter)?;
+            self.out.bind(outer)?;
             self.close_iterator(iter, (0, 0))?;
         } else {
             self.helper_body(owner, iter, finish)?;
@@ -341,6 +352,14 @@ impl Compiler<'_> {
         let step = self.out.new_label();
         let emit_value = self.out.new_label();
         let check_drop = self.out.new_label();
+        let resume = self.out.new_label();
+        let flat = self.helper_op(Is(FlatMap), &[owner])?;
+        let active = self.helper_op(Inner, &[owner])?;
+        self.out.branch(
+            opcode("op_jnundefined_or_null"),
+            &[Register(active)],
+            resume,
+        )?;
         self.out.bind(head)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(take)], check_drop)?;
@@ -372,7 +391,28 @@ impl Compiler<'_> {
             (0, 0),
             false,
         )?;
+        let single = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(flat)], single)?;
+        let (inner, next) = self.flattenable(mapped, true)?;
+        self.helper_op(SetInner, &[owner, inner, next])?;
+        self.out.bind(resume)?;
+        // A failure advancing an inner iterator closes only the outer.
+        // Keep the pair installed while yielding, including across GC.
+        let inner = self.helper_op(Inner, &[owner])?;
+        let next = self.helper_op(InnerNext, &[owner])?;
+        let sub = self.direct_iterator(inner, next)?;
+        self.iterator_next(&sub)?;
         self.close_on_error(start, iter)?;
+        let exhausted = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(sub.done)], exhausted)?;
+        self.mov(regs.item, sub.item)?;
+        self.out.branch(opcode("op_jmp"), &[], emit_value)?;
+        self.out.bind(exhausted)?;
+        self.helper_op(ClearInner, &[owner])?;
+        self.out.branch(opcode("op_jmp"), &[], head)?;
+        self.out.bind(single)?;
         let map = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(filter)], map)?;

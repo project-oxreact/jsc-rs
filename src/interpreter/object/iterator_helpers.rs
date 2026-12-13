@@ -18,6 +18,7 @@ pub(crate) enum IteratorBuiltin {
     Find,
     Map,
     Filter,
+    FlatMap,
     Take,
     Drop,
     HelperNext,
@@ -26,7 +27,8 @@ pub(crate) enum IteratorBuiltin {
 impl IteratorBuiltin {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::Map
+            Self::FlatMap
+            | Self::Map
             | Self::Filter
             | Self::Take
             | Self::Drop
@@ -45,7 +47,11 @@ impl IteratorBuiltin {
 pub(crate) enum IteratorOp {
     Constructor,
     Instance,
-    Flattenable,
+    Flattenable { reject_strings: bool },
+    Inner,
+    InnerNext,
+    SetInner,
+    ClearInner,
     Wrap,
     WrappedIterator,
     WrappedNext,
@@ -90,6 +96,7 @@ pub(super) struct Helper {
     callback: Value,
     // The current callback index or the remaining take/drop count.
     count: f64,
+    inner: Option<(Value, Value)>,
 }
 
 pub(super) enum Slot {
@@ -105,6 +112,10 @@ impl Slot {
                 visit(h.iterator);
                 visit(h.next);
                 visit(h.callback);
+                if let Some((iter, next)) = h.inner {
+                    visit(iter);
+                    visit(next);
+                }
             }
             Self::Wrapper { iterator, next } => {
                 visit(iterator);
@@ -148,6 +159,7 @@ impl Realm {
             (proto, "find", Find),
             (proto, "map", Map),
             (proto, "filter", Filter),
+            (proto, "flatMap", FlatMap),
             (proto, "take", Take),
             (proto, "drop", Drop),
             (helper, "next", HelperNext),
@@ -245,10 +257,29 @@ impl Runtime<'_> {
                     .map_err(|_| Error::Heap)?;
                 realm.load(id)
             }
-            Flattenable => {
-                if !matches!(args[0], R::Object(_)) && !args[0].is_string_like() {
-                    return Err(self.throw_type_error("GetIteratorFlattenable expects its first argument to be an object or a string",site));
+            Flattenable { reject_strings } => {
+                if !matches!(args[0], R::Object(_)) && (reject_strings || !args[0].is_string_like())
+                {
+                    return Err(self.throw_type_error(if reject_strings{
+                        "GetIteratorFlattenable expects its first argument to be an object"
+                    }else{"GetIteratorFlattenable expects its first argument to be an object or a string"},site));
                 }
+                Ok(Word::UNDEFINED.into())
+            }
+            SetInner => {
+                realm.collect()?;
+                let inner = (
+                    realm.store_with(args[1].clone(), false)?,
+                    realm.store_with(args[2].clone(), false)?,
+                );
+                let slots = realm.iterator_slots.borrow();
+                let slot = slots
+                    .get(&args[0].object()?.identity())
+                    .ok_or(Error::Heap)?;
+                let Slot::Lazy(h) = &mut *slot.borrow_mut() else {
+                    return Err(Error::Heap);
+                };
+                h.inner = Some(inner);
                 Ok(Word::UNDEFINED.into())
             }
             Wrap => {
@@ -288,6 +319,7 @@ impl Runtime<'_> {
                 let h = Helper {
                     kind,
                     state: State::Initial,
+                    inner: None,
                     iterator: realm.store_with(args[0].clone(), false)?,
                     next: realm.store_with(args[1].clone(), false)?,
                     callback,
@@ -295,9 +327,17 @@ impl Runtime<'_> {
                 };
                 realm.iterator_object(roots.iterator.helper, Slot::Lazy(h))
             }
-            Enter { .. } | Is(_) | Next | Callback | Index | Consume | Suspend | Complete => {
-                self.helper_state(op, args, site)
-            }
+            Inner
+            | InnerNext
+            | ClearInner
+            | Enter { .. }
+            | Is(_)
+            | Next
+            | Callback
+            | Index
+            | Consume
+            | Suspend
+            | Complete => self.helper_state(op, args, site),
             WrappedIterator | WrappedNext => {
                 let slot = args[0]
                     .object()
@@ -357,6 +397,12 @@ impl Slot {
                     h.state = State::Running;
                 }
                 iterator
+            }
+            Inner => h.inner.map_or(Value::UNDEFINED, |pair| pair.0),
+            InnerNext => h.inner.map_or(Value::UNDEFINED, |pair| pair.1),
+            ClearInner => {
+                h.inner = None;
+                Value::UNDEFINED
             }
             Is(kind) => boolean(h.kind == kind),
             Next => h.next,
