@@ -83,6 +83,10 @@ fn the_prototype_reads_as_it_does_natively() {
 
 /// Programs and what the native shell printed for them.
 const PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"t('spread call', function(){ return M.grow.call(m, ...[1]) });"#,
+        &["spread call => 1"],
+    ),
     // A member read once and called many times answers like the call on the memory.
     (
         "var g = WebAssembly.Memory.prototype.grow, m = new WebAssembly.Memory({ initial: 1, maximum: 40 }), n = 0;\nfor (var i = 0; i < 30; i++) n += g.call(m, 1);\nprint(n, m.buffer.byteLength / 65536, g === m.grow);",
@@ -108,12 +112,10 @@ fn programs_print_what_the_native_shell_printed() {
 }
 
 /// Programs that run natively and require what this engine does not model: a resizable buffer
-/// of a memory, an argument whose conversion would run the script's own method, and a spread
-/// into `call` (which no built-in function takes here).
+/// of a memory and an argument whose conversion would run the script's own method.
 const REFUSED: &[&str] = &[
     r#"t('toResizable', function(){ return M.toResizableBuffer.call(m) });"#,
     r#"t('arg order ok', function(){ var l = []; var x = new WebAssembly.Memory({initial:1,maximum:5}); M.grow.call(x, {valueOf(){ l.push('v'); return 1 }}); return l });"#,
-    r#"t('spread call', function(){ return M.grow.call(m, ...[1]) });"#,
 ];
 
 #[test]
