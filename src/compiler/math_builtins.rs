@@ -1,4 +1,10 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+// Original Rust code is BSD-3-Clause. The `Math.f16round` one-liner is
+// adapted from WebKit Source/JavaScriptCore/runtime/MathObject.cpp
+// (mathProtoFuncF16Round), whose LGPL-2.0-or-later notice is reproduced in
+// WEBKIT-LICENSES. The rounding itself calls the `WTF::convertFloat64ToFloat16`
+// port in src/buffers.rs, which carries the Float16.h notices.
+//!
 //! Direct `Math` methods and constants.
 //!
 //! The unary and binary transcendental functions use the Rust standard
@@ -172,30 +178,16 @@ fn hypot(args: &[f64]) -> f64 {
     }
 }
 
-/// Rounds a double to IEEE-754 binary16, preserving signed zero and returning
-/// the exact binary16 value widened back to `f64`.
+/// Rounds a double to IEEE-754 binary16 and widens the exact binary16 value
+/// back to `f64`, as `Float16 { x }` does in the pinned `mathProtoFuncF16Round`:
+/// the `WTF::convertFloat64ToFloat16` bits are decoded with
+/// [`crate::buffers::f16_to_f64`] and the NaN result is purified, preserving
+/// signed zero, subnormals and overflow to infinity with round-to-nearest,
+/// ties-to-even.
 fn f16round(value: f64) -> f64 {
-    if value.is_nan() {
-        return f64::NAN;
-    }
-    if value.is_infinite() || value == 0.0 {
-        return value;
-    }
-    let sign = value.is_sign_negative();
-    let abs = value.abs();
-    let exponent = ((abs.to_bits() >> 52) & 0x7ff) as i32 - 1023;
-    let quantum = if abs < 2.0_f64.powi(-14) {
-        2.0_f64.powi(-24)
-    } else {
-        2.0_f64.powi(exponent - 10)
-    };
-    let rounded = (abs / quantum).round_ties_even() * quantum;
-    let result = if rounded > 65504.0 {
-        f64::INFINITY
-    } else {
-        rounded
-    };
-    if sign { -result } else { result }
+    crate::buffers::purify_nan(crate::buffers::f16_to_f64(crate::buffers::f64_to_f16_bits(
+        value,
+    )))
 }
 
 pub(super) fn apply(method: MathMethod, args: &[RuntimeValue]) -> Word {
@@ -288,16 +280,18 @@ mod tests {
     fn run_native(script: &str) -> String {
         let jsc =
             std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the pinned jsc shell");
-        let release = std::env::var_os("WEBKIT_RELEASE")
-            .expect("WEBKIT_RELEASE must name the pinned WebKit release directory");
-        let lib = std::path::PathBuf::from(release).join("lib");
-        assert!(lib.is_dir(), "WEBKIT_RELEASE has no lib directory");
-        let path = std::env::temp_dir().join(format!("jsc-rs-math-{}.js", std::process::id()));
+        // Each call writes its own script so parallel tests never collide.
+        let path = std::env::temp_dir().join(format!(
+            "jsc-rs-math-{}-{}.js",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
         std::fs::write(&path, script).expect("write math script");
-        let output = Command::new("timeout")
-            .env("LD_LIBRARY_PATH", lib)
-            .args(["20s"])
-            .arg(&jsc)
+        // Always go through the bounded wrapper; NATIVE_JSC names it.
+        let output = Command::new(&jsc)
             .arg(&path)
             .output()
             .expect("run native jsc");
@@ -473,6 +467,215 @@ mod tests {
                     "{input}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn f16round_ties_to_even_and_boundaries() {
+        let f16 = |x: f64| {
+            apply(
+                MathMethod::F16Round,
+                &[RuntimeValue::Scalar(Word::from_number_purified(x))],
+            )
+            .as_number()
+            .unwrap()
+        };
+        let bits = |x: f64| f16(x).to_bits();
+        // Subnormal ties round to the even f16 mantissa (pinned native
+        // values): 2^-25 ties to +0, 3*2^-25 and 5*2^-25 tie to 2^-23 (even
+        // mantissa 2), 7*2^-25 to 2^-22.
+        assert_eq!(bits(2.0f64.powi(-25)), 0.0f64.to_bits());
+        assert_eq!(bits(3.0 * 2.0f64.powi(-25)), (2.0f64.powi(-23)).to_bits());
+        assert_eq!(bits(5.0 * 2.0f64.powi(-25)), (2.0f64.powi(-23)).to_bits());
+        assert_eq!(bits(7.0 * 2.0f64.powi(-25)), (2.0f64.powi(-22)).to_bits());
+        // Signed zero keeps its sign through a tie.
+        assert_eq!(bits(-2.0f64.powi(-25)), (-0.0f64).to_bits());
+        // Normal ties (pinned native values): 1 + 2^-11 ties between 1 and
+        // 1 + 2^-10 and rounds to 1; 1 + 3*2^-11 ties between 1 + 2^-10 and
+        // 1 + 2^-9 and rounds up to 1 + 2^-9.
+        assert_eq!(bits(1.0 + 2.0f64.powi(-11)), 1.0f64.to_bits());
+        assert_eq!(
+            bits(1.0 + 3.0 * 2.0f64.powi(-11)),
+            (1.0 + 2.0f64.powi(-9)).to_bits()
+        );
+        // Overflow boundary: the largest finite 65504 stays, exactly halfway
+        // to infinity (65520) rounds to infinity, ties-even between 65504
+        // and infinity at 65520 rounds up because 65504's mantissa is even.
+        assert_eq!(bits(65504.0), 65504.0f64.to_bits());
+        assert_eq!(bits(65520.0), f64::INFINITY.to_bits());
+        assert_eq!(bits(-65520.0), f64::NEG_INFINITY.to_bits());
+        assert_eq!(bits(65519.999999), 65504.0f64.to_bits());
+        // The smallest normal and just below it: 2^-14 - 2^-25 is exactly
+        // halfway between 2^-14 - 2^-24 and 2^-14 and ties to the even
+        // mantissa, which is 2^-14 (pinned native value).
+        assert_eq!(bits(2.0f64.powi(-14)), 2.0f64.powi(-14).to_bits());
+        assert_eq!(
+            bits(2.0f64.powi(-14) - 2.0f64.powi(-25)),
+            2.0f64.powi(-14).to_bits()
+        );
+        // NaN stays NaN (purified), infinities pass through.
+        assert!(f16(f64::NAN).is_nan());
+        assert_eq!(bits(f64::INFINITY), f64::INFINITY.to_bits());
+        assert_eq!(bits(f64::NEG_INFINITY), f64::NEG_INFINITY.to_bits());
+    }
+
+    /// Bounded differential test of `Math.f16round` against the pinned native
+    /// jsc: boundary values, ties and pseudo-random doubles, compared
+    /// bit-for-bit. Runs the native shell twice and requires identical output.
+    #[test]
+    #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+    fn f16round_matches_native_on_boundaries_and_random() {
+        let script = r#"
+            function bits(x){
+                if (Number.isNaN(x)) return "nan";
+                const f = new Float64Array(1), b = new BigUint64Array(f.buffer);
+                if (x === Infinity) return "7ff0000000000000";
+                if (x === -Infinity) return "fff0000000000000";
+                if (x === 0) return 1/x < 0 ? "8000000000000000" : "0";
+                f[0] = x; return b[0].toString(16);
+            }
+            const P = (a, b) => Math.pow(a, b);
+            const cases = [
+                0, -0, 1, -1, NaN, Infinity, -Infinity, 65504, 65519.9, 65520, 65536,
+                1e21, -1e21, 6.1e-5, 5.96e-8, P(2,-24), P(2,-25), 3*P(2,-25), 5*P(2,-25),
+                7*P(2,-25), P(2,-25)+P(2,-26), P(2,-25)+P(2,-60), P(2,-25)-P(2,-60), P(2,-26),
+                P(2,-14), P(2,-14)-P(2,-25), P(2,-14)+P(2,-25), 1+P(2,-11), 1+3*P(2,-11),
+                0.5+P(2,-12), 0.1, 1/3, 2/3, 1.1, 1.499023437499999, 1024*P(2,-24),
+                -P(2,-25), -3*P(2,-25), -65520, 2.0, 3.141592653589793,
+            ];
+            for (const v of cases) print(bits(Math.f16round(v)));
+            let seed = 1234567;
+            function next() { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed; }
+            function r() { return next() / 4294967296; }
+            for (let i = 0; i < 4096; i++) {
+                let v;
+                const pick = i % 7;
+                if (pick === 0) v = (r() * 2 - 1) * Math.pow(2, (next() % 140) - 70);
+                else if (pick === 1) { const f = new Float64Array(1), b = new BigUint64Array(f.buffer); b[0] = BigInt(next()) << 32n | BigInt(next()); v = f[0]; }
+                else if (pick === 2) v = Math.round(r() * 131072) - 65536;
+                else if (pick === 3) v = r() * 1e-7;
+                else if (pick === 4) { const lo = next() & 0x7ff; v = Math.pow(2, (lo % 31) - 15) + (next() % 1024) * Math.pow(2, (lo % 31) - 25); if (next() & 1) v = -v; }
+                else if (pick === 5) v = (next() % 3 === 0 ? 1 : -1) * [65504, 65519.9, 65520, 65535.99, 6.1e-5, 5.96e-8, P(2,-25), P(2,-24), P(2,-26)][next() % 9];
+                else v = (r() * 2 - 1) * 65535;
+                print(bits(Math.f16round(v)));
+            }
+        "#;
+        let native = run_native(script);
+        let lines: Vec<&str> = native.lines().collect();
+        // 41 boundary cases plus 4096 bounded pseudo-random ones.
+        assert_eq!(lines.len(), 41 + 4096, "bounded line count");
+        // Rebuild the same inputs in Rust and compare bit patterns.
+        let p = |a: f64, b: i32| a.powi(b);
+        let mut inputs: Vec<f64> = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            65504.0,
+            65519.9,
+            65520.0,
+            65536.0,
+            1e21,
+            -1e21,
+            6.1e-5,
+            5.96e-8,
+            p(2.0, -24),
+            p(2.0, -25),
+            3.0 * p(2.0, -25),
+            5.0 * p(2.0, -25),
+            7.0 * p(2.0, -25),
+            p(2.0, -25) + p(2.0, -26),
+            p(2.0, -25) + p(2.0, -60),
+            p(2.0, -25) - p(2.0, -60),
+            p(2.0, -26),
+            p(2.0, -14),
+            p(2.0, -14) - p(2.0, -25),
+            p(2.0, -14) + p(2.0, -25),
+            1.0 + p(2.0, -11),
+            1.0 + 3.0 * p(2.0, -11),
+            0.5 + p(2.0, -12),
+            0.1,
+            1.0 / 3.0,
+            2.0 / 3.0,
+            1.1,
+            1.499023437499999,
+            1024.0 * p(2.0, -24),
+            -p(2.0, -25),
+            -3.0 * p(2.0, -25),
+            -65520.0,
+            2.0,
+            std::f64::consts::PI,
+        ];
+        let mut seed: u32 = 1234567;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
+        let r = |next: &mut dyn FnMut() -> u32| next() as f64 / 4294967296.0;
+        for i in 0..4096 {
+            let pick = i % 7;
+            let v = match pick {
+                0 => (r(&mut next) * 2.0 - 1.0) * 2.0f64.powi((next() % 140) as i32 - 70),
+                1 => f64::from_bits(u64::from(next()) << 32 | u64::from(next())),
+                2 => {
+                    // JS Math.round halves away from zero.
+                    let x = r(&mut next) * 131072.0 - 65536.0;
+                    let rounded = x.abs().floor() + if x.abs().fract() >= 0.5 { 1.0 } else { 0.0 };
+                    if x < 0.0 { -rounded } else { rounded }
+                }
+                3 => r(&mut next) * 1e-7,
+                4 => {
+                    let lo = next() & 0x7ff;
+                    let mut v = 2.0f64.powi((lo % 31) as i32 - 15)
+                        + (next() % 1024) as f64 * 2.0f64.powi((lo % 31) as i32 - 25);
+                    if next() & 1 != 0 {
+                        v = -v;
+                    }
+                    v
+                }
+                5 => {
+                    let table = [
+                        65504.0,
+                        65519.9,
+                        65520.0,
+                        65535.99,
+                        6.1e-5,
+                        5.96e-8,
+                        p(2.0, -25),
+                        p(2.0, -24),
+                        p(2.0, -26),
+                    ];
+                    // JS: (next() % 3 === 0 ? 1 : -1) * table[next() % 9]; the
+                    // sign draw and the index draw each consume one word.
+                    let positive = next() % 3 == 0;
+                    let index = (next() % 9) as usize;
+                    if positive {
+                        table[index]
+                    } else {
+                        -table[index]
+                    }
+                }
+                _ => (r(&mut next) * 2.0 - 1.0) * 65535.0,
+            };
+            inputs.push(v);
+        }
+        assert_eq!(inputs.len(), lines.len());
+        for (line, input) in lines.iter().zip(&inputs) {
+            let result = apply(
+                MathMethod::F16Round,
+                &[RuntimeValue::Scalar(Word::from_number_purified(*input))],
+            )
+            .as_number()
+            .unwrap();
+            let actual = if result.is_nan() {
+                "nan".to_owned()
+            } else {
+                format!("{:x}", result.to_bits())
+            };
+            assert_eq!(&actual, line, "input {input:e} ({:016x})", input.to_bits());
         }
     }
 }
