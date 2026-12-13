@@ -29,6 +29,14 @@ use std::time::{Duration, Instant};
 /// Each script with the output the native shell gave for it.
 const SCRIPTS: &[(&str, &str, &str)] = &[
     (
+        "tag comparison",
+        r#"let key=Symbol.toStringTag, a={[key]:'T'}, b=Object.create(a);
+           print(a=='[object T]', '[object T]'==b, a===b, b!='[object T]');
+           b[key]='\ud800';print(b=='[object \ud800]',b=='[object \ufffd]');
+           print(a+'!',a===a,b===a);"#,
+        "true true false false\ntrue false\n[object T]! true false\n",
+    ),
+    (
         "identity",
         include_str!("well_known_symbols/identity.js"),
         include_str!("well_known_symbols/identity.txt"),

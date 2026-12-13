@@ -930,33 +930,57 @@ impl ObjectRef {
         }))
     }
 
-    /// The `Symbol.toStringTag` text of this object, the way
-    /// `Object.prototype.toString` reads it: a string found on the object or
-    /// its prototypes. An accessor is not run, so it counts as no tag.
-    fn string_tag(&self) -> Option<String> {
+    // Keep the tag as a JS string. Formatting it as Rust text here would
+    // replace lone surrogates before comparisons or concatenation.
+    fn string_tag(&self) -> Result<Option<R>, Error> {
         let realm = &self.0.realm;
-        let key = realm.well_known_key(WellKnown::ToStringTag).ok()?;
+        let key = realm
+            .well_known_key(WellKnown::ToStringTag)
+            .map_err(|_| Error::Heap)?;
         let mut current = Some(self.0.id);
         while let Some(id) = current {
-            match realm.space.get_own_property(id, &key).ok()? {
+            match realm
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)?
+            {
                 Some(Property::Data { value, .. }) => {
-                    return match realm.load(value).ok()? {
-                        text @ (R::String(_) | R::Rope(_)) => Some(text.to_string()),
-                        _ => None,
-                    };
+                    let value = realm.load(value)?;
+                    return Ok(value.string_len().is_some().then_some(value));
                 }
-                Some(Property::Accessor { .. }) => return None,
-                None => current = realm.space.get_prototype_of(id).ok()?,
+                Some(Property::Accessor { .. }) => {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "Symbol.toStringTag getter",
+                    });
+                }
+                None => current = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?,
             }
         }
-        None
+        Ok(None)
+    }
+
+    /// Called only after ruling out conversion hooks and specialized string methods.
+    pub(super) fn tagged_object_string(&self) -> Result<Option<R>, Error> {
+        if self.is_callback() || self.date_value().is_some() || self.is_array()? {
+            return Ok(None);
+        }
+        let Some(tag) = self.string_tag()? else {
+            return Ok(None);
+        };
+        if !Runtime::new(&self.0.realm).inherits_object_prototype(self)? {
+            return Ok(None);
+        }
+        Ok(Some(
+            R::text("[object ").concat(&tag)?.concat(&R::text("]"))?,
+        ))
     }
 
     pub(super) fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(text) = self.typed_join().or_else(|| self.wasm_display()) {
             return f.write_str(&text);
         }
-        if let Some(tag) = self.string_tag() {
+        if let Ok(Some(tag)) = self.string_tag() {
             return write!(f, "[object {tag}]");
         }
         if self.date_value().is_some() {

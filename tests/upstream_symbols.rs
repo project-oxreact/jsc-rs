@@ -209,7 +209,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-error-messages.js", Passes),
     (
         "symbol-tostringtag.js",
-        Fails("Invalid or unsupported binding foo"),
+        Fails("Object.prototype.toString.call"),
     ),
     // Constructors and prototype lookups in scripts with symbol keys.
     ("get-by-val-with-symbol-constructor.js", Passes),

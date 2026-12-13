@@ -116,7 +116,7 @@ impl Runtime<'_> {
         Err(self.throw_type_error("No default value", site))
     }
 
-    fn inherits_object_prototype(&self, object: &ObjectRef) -> Result<bool, Error> {
+    pub(super) fn inherits_object_prototype(&self, object: &ObjectRef) -> Result<bool, Error> {
         let object_prototype = self.realm().prototypes()?.object;
         let mut current = Some(object.0.id);
         while let Some(id) = current {

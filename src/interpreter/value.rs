@@ -284,7 +284,10 @@ impl RuntimeValue {
                     let flags = object.get(&"flags".encode_utf16().collect::<Vec<_>>())?;
                     return Ok(Some(slash.concat(&source)?.concat(&slash)?.concat(&flags)?));
                 }
-                object.error_string()
+                if let Some(text) = object.error_string()? {
+                    return Ok(Some(text));
+                }
+                object.tagged_object_string()
             }
             Self::RegExp { .. } => Ok(None),
             // Implicit conversion is an error; `String(symbol)` is not one.
