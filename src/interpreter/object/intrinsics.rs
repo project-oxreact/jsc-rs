@@ -204,6 +204,7 @@ pub(crate) enum BuiltinFrame {
     },
     StringAt,
     StringReplace(bool),
+    StringConcat(u8),
     StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
@@ -405,6 +406,14 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::Builtin(Self::TypedPrototype(name, _))) => {
                 return Some(Self::TypedPrototype(name, args.len().min(3) as u8));
+            }
+            Some(HostConstructor::Builtin(Self::StringConcat(_))) => {
+                let arity = if args.len() <= 2 {
+                    args.len() as u8
+                } else {
+                    u8::MAX
+                };
+                return Some(Self::StringConcat(arity));
             }
             Some(HostConstructor::Builtin(frame)) => return Some(frame),
             _ => {}
@@ -763,6 +772,7 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringReplace(false)) => "replace",
             Self::Builtin(BuiltinFrame::StringReplace(true)) => "replaceAll",
             Self::Builtin(BuiltinFrame::StringRaw) => "raw",
+            Self::Builtin(BuiltinFrame::StringConcat(_)) => "concat",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
             Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",

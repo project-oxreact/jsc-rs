@@ -15,6 +15,7 @@
 //     stringProtoFuncTrim
 //     stringProtoFuncTrimStart
 //     stringProtoFuncTrimEnd
+//     stringProtoFuncConcat
 //
 // That file is available under the GNU Lesser General Public License, version
 // 2 or later. See COPYING.LIB in this repository.
@@ -302,6 +303,79 @@ impl Compiler<'_> {
             call,
             false,
         )
+    }
+
+    /// Frame of `String.prototype.concat`, matching `stringProtoFuncConcat`:
+    /// reject nullish receivers with concat's message, convert the receiver
+    /// with observable ToString, then convert and append each argument in
+    /// order. Specialized for 0, 1 and 2 arguments to avoid allocating a rest
+    /// array and to match WebKit's two-argument conversion order.
+    pub(super) fn string_concat_frame(&mut self, arity: u8) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.emit_call(
+            Callee::Host(Host::ConcatReceiver),
+            &[first - 1],
+            call,
+            false,
+        )?;
+        let receiver = self.string_coerce(receiver, call)?;
+        let (result, parameters) = match arity {
+            0 => (receiver, 0),
+            1 => {
+                let arg0 = self.string_coerce(first, call)?;
+                (self.binary(BinaryOp::Add, receiver, arg0, call.0)?, 1)
+            }
+            2 => {
+                let arg0 = self.string_coerce(first, call)?;
+                let arg1 = self.string_coerce(first + 1, call)?;
+                let joined = self.binary(BinaryOp::Add, receiver, arg0, call.0)?;
+                (self.binary(BinaryOp::Add, joined, arg1, call.0)?, 2)
+            }
+            _ => {
+                let acc = self.snapshot(receiver)?;
+                let args = self.local()?;
+                self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
+                let length = self.iterator_member(args, "length")?;
+                let zero = self.constant(Word::from_i32(0))?;
+                let index = self.snapshot(zero)?;
+                let step = self.out.new_label();
+                let done = self.out.new_label();
+                self.out.bind(step)?;
+                self.out.branch(
+                    opcode("op_jstricteq"),
+                    &[Register(index), Register(length)],
+                    done,
+                )?;
+                let item = self.get_member((args, index))?;
+                let converted = self.string_coerce(item, call)?;
+                let joined = self.binary(BinaryOp::Add, acc, converted, call.0)?;
+                self.mov(acc, joined)?;
+                self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+                self.out.branch(opcode("op_jmp"), &[], step)?;
+                self.out.bind(done)?;
+                (acc, 0)
+            }
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), "concat"));
+        Ok((result, parameters))
+    }
+
+    /// Observable `ToString` using the general string-hint conversion
+    /// (`Hint::Join`) so arrays, plain objects, wrappers with overridden
+    /// hooks and `Symbol.toPrimitive` all convert in VM frames while symbols
+    /// throw.
+    pub(super) fn string_coerce(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+        let value = self.primitive(value, call, Hint::Join)?;
+        self.emit_call(
+            Callee::Host(Host::ToStringSymbolCheck),
+            &[value],
+            call,
+            false,
+        )?;
+        self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)
     }
 
     /// `indexOf` and `lastIndexOf` read a search value and a position. The

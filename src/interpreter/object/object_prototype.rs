@@ -325,6 +325,14 @@ impl Runtime<'_> {
             Some(PrototypeKind::Object) => self.realm.prototypes()?.object,
             Some(PrototypeKind::Array) if receiver.is_array() => self.realm.prototypes()?.array,
             _ => {
+                // `String.prototype.concat` is a real property on String.prototype,
+                // never a virtual fallback when deleted on a string receiver.
+                if key == PropertyKey::from("concat")
+                    && (receiver.is_string_like()
+                        || matches!(receiver, R::Object(o) if o.is_string_wrapper()))
+                {
+                    return Ok(true);
+                }
                 let found = space
                     .has_property(start, &key)
                     .map_err(|error| self.fail(error, site))?;

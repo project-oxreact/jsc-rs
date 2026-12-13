@@ -1160,6 +1160,16 @@ impl Realm {
             &"at".into(),
             &Descriptor::data(Some(string_at), Some(true), Some(false), Some(true)),
         )?;
+        let string_concat = self.dynamic_intrinsic(
+            function_prototype,
+            "concat",
+            HostConstructor::Builtin(BuiltinFrame::StringConcat(0)),
+        )?;
+        space.define_own_property(
+            string,
+            &"concat".into(),
+            &Descriptor::data(Some(string_concat), Some(true), Some(false), Some(true)),
+        )?;
         let symbol = self.function_value(
             function_prototype,
             "Symbol",

@@ -242,6 +242,8 @@ pub(super) enum Host {
     SameValueZero,
     /// One element of an explicit `.apply` argument list.
     ApplyArgument,
+    /// Nullish check for the borrowed concat receiver, with concat's message.
+    ConcatReceiver,
     /// Whether an explicit `.apply` argument list has an element.
     ApplyArgumentPresent,
     /// A bounded search exceeded its element visits.
@@ -892,14 +894,13 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
     let present = match host {
         Host::ObjectPrototype(_) | Host::StringMethod(ToString | ValueOf) => true,
         Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
+        Host::StringMethod(StringMethod::Concat) => receiver.is_array(),
         Host::StringMethod(method) => {
             receiver.is_string_like()
                 || object.is_some_and(|o| o.is_string_wrapper())
                 // `slice` and `concat` of an array are functions of `Array.prototype` to find.
-                || (matches!(
-                    method,
-                    At | IndexOf | LastIndexOf | Includes
-                ) && receiver.is_array())
+                || (matches!(method, At | IndexOf | LastIndexOf | Includes)
+                    && receiver.is_array())
                 || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
         }
         Host::ArrayMethod(method) => {
@@ -1335,6 +1336,24 @@ impl Builtin {
             }
             return Ok(first.clone());
         }
+        if let Host::ConcatReceiver = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                return Err(runtime.throw_type_error(
+                    "String.prototype.concat requires that |this| not be null or undefined",
+                    site,
+                ));
+            }
+            if let RuntimeValue::Object(object) = first
+                && object.is_string_wrapper()
+            {
+                match object.boxed_primitive() {
+                    Ok(Some(text)) => return Ok(text),
+                    Ok(None) | Err(Error::Unsupported { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(first.clone());
+        }
         if let Host::PadReceiver(pad_start) = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                 let name = if pad_start { "padStart" } else { "padEnd" };
@@ -1347,9 +1366,12 @@ impl Builtin {
             }
             if let RuntimeValue::Object(object) = first
                 && object.is_string_wrapper()
-                && let Some(text) = object.boxed_primitive()?
             {
-                return Ok(text);
+                match object.boxed_primitive() {
+                    Ok(Some(text)) => return Ok(text),
+                    Ok(None) | Err(Error::Unsupported { .. }) => {}
+                    Err(error) => return Err(error),
+                }
             }
             return Ok(first.clone());
         }
@@ -1496,6 +1518,7 @@ impl Builtin {
                     | Host::DynamicStringMethodCheck
                     | Host::StringMethodReceiver
                     | Host::PadReceiver(_)
+                    | Host::ConcatReceiver
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
                     | Host::WeakMethod(..)
@@ -1987,6 +2010,7 @@ impl Builtin {
             | Host::DynamicStringMethodCheck
             | Host::StringMethodReceiver
             | Host::PadReceiver(_)
+            | Host::ConcatReceiver
             | Host::StringRepeatReceiver
             | Host::ToNumber
             | Host::CheckConstructorMember

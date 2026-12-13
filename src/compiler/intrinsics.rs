@@ -992,6 +992,7 @@ impl Compiler<'_> {
                     self.borrowed_string_at(StringMethod::At, &[first - 1, first], false, call)?;
                 return Ok((value, 1));
             }
+            StringConcat(arity) => return self.string_concat_frame(arity),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")
