@@ -111,6 +111,16 @@ impl ResultType {
     }
 
     #[must_use]
+    pub const fn might_be_string(self) -> bool {
+        self.0 & Self::TYPE_MAYBE_STRING != 0
+    }
+
+    #[must_use]
+    pub const fn might_be_bigint(self) -> bool {
+        self.0 & Self::TYPE_MAYBE_BIGINT != 0
+    }
+
+    #[must_use]
     pub const fn is_not_number(self) -> bool {
         !self.might_be_number()
     }

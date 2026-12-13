@@ -19,6 +19,7 @@ pub mod date_utc;
 #[cfg(feature = "system-icu")]
 pub mod date_zone;
 pub mod decimal;
+pub mod dfg;
 pub mod embedding;
 pub mod emitter;
 pub mod handles;

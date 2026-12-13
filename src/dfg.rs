@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/dfg/{DFGArithMode.h,DFGNodeFlags.h,DFGGraph.h,
+//     DFGPredictionPropagationPhase.cpp,DFGFixupPhase.cpp,DFGByteCodeParser.cpp,
+//     DFGSpeculativeJIT.cpp}
+//   Source/JavaScriptCore/bytecode/{ArithProfile.h,SpeculatedType.h}
+//   Source/JavaScriptCore/parser/ResultType.h
+// See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
+
+//! Data-flow graph arithmetic result prediction for `op_add`.
+//!
+//! This module ports the part of JavaScriptCore's DFG tier that predicts the
+//! *result* of an addition from the interpreter's real [`BinaryArithProfile`]
+//! observations (and, where the original has them, the static operand types):
+//!
+//! - [`ArithMode`] (`dfg/DFGArithMode.h`) classifies the integer mode of an
+//!   arithmetic node: `CheckOverflow` for checked Int32 addition,
+//!   `DoOverflow` when the result must be widened to a double (or Int52),
+//!   `Unchecked` when no hardware check is needed;
+//! - [`NodeFlags`] (`dfg/DFGNodeFlags.h`) are the result-behaviour bits the
+//!   bytecode parser merges from `makeSafe()` — double result, Int32
+//!   overflow in the baseline, negative zero, non-numeric and heap BigInt
+//!   results — plus the bytecode backward-propagation usage bits that decide
+//!   whether Int32 speculation is sound (`nodeCanSpeculateInt32`);
+//! - [`SpeculatedType`] (`bytecode/SpeculatedType.h`) is the result
+//!   prediction of a node, here restricted to the subsets the prediction
+//!   propagation and fixup passes assign to `ValueAdd`/`ArithAdd`;
+//! - [`AddResultPrediction`] is the fixup decision for one `op_add` site:
+//!   Int32 with overflow check, Int52, double, string concatenation, heap
+//!   BigInt addition, or a generic JS value, mirroring
+//!   `DFGFixupPhase.cpp`'s `ValueAdd`/`ArithAdd` cases and
+//!   `DFGGraph::addSpeculationMode`.
+//!
+//! Like the baseline port, this is a pure prediction boundary: it consumes
+//! profile data produced by `compiler::compile` executions and produces an
+//! inspectable plan. It allocates no executable memory, emits no machine
+//! code and never changes interpreter behaviour. When a site has no feedback
+//! at all, the prediction falls back to the generic JS value path, exactly as
+//! the original does when `binaryArithProfileForBytecodeIndex` returns null.
+
+mod arith_mode;
+mod node_flags;
+mod predict;
+mod speculated_type;
+#[cfg(test)]
+mod tests;
+
+pub use arith_mode::{
+    ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
+    should_check_overflow, subsumes as arith_mode_subsumes,
+};
+pub use node_flags::{NodeFlags, RareCaseProfilingSource};
+pub use predict::{
+    AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,
+    add_should_speculate_int52, add_speculation_mode, binary_arith_should_speculate_heap_bigint,
+    double_is_int52, double_to_int52, int52_overflow_of, lower_add_instruction,
+    lower_function_adds, lower_script_adds, lower_stream_adds, make_safe_flags,
+    operand_predictions, pinned_profiles, predict_add,
+};
+pub use speculated_type::SpeculatedType;
