@@ -168,13 +168,9 @@ fn observation_builtins_respect_shadowing() {
 }
 
 fn native_shell() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("NATIVE_JSC") {
-        return std::path::PathBuf::from(path);
-    }
-    if let Some(release) = std::env::var_os("WEBKIT_RELEASE") {
-        return std::path::PathBuf::from(release).join("bin").join("jsc");
-    }
-    panic!("set NATIVE_JSC or WEBKIT_RELEASE to the pinned jsc shell");
+    std::path::PathBuf::from(
+        std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded shell wrapper"),
+    )
 }
 
 // The probe avoids representation choices where the two engines legitimately
@@ -225,7 +221,7 @@ report("seed-wrap", getRandomSeed());
 "#;
 
 #[test]
-#[ignore = "requires NATIVE_JSC or WEBKIT_RELEASE"]
+#[ignore = "requires NATIVE_JSC"]
 fn shell_observation_matches_native() {
     let native = Command::new(native_shell())
         .args(["-e", DIFFERENTIAL])
@@ -245,7 +241,7 @@ fn shell_observation_matches_native() {
 }
 
 #[test]
-#[ignore = "requires WEBKIT_SOURCE and NATIVE_JSC or WEBKIT_RELEASE"]
+#[ignore = "requires WEBKIT_SOURCE and NATIVE_JSC"]
 fn pinned_source_origin_stress_passes() {
     let source =
         std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE to the WebKit checkout");
