@@ -257,9 +257,14 @@ Arrays, numeric typed arrays, Maps and Sets have live
 iterators that work with `for...of` and `Array.from`, including its mapping
 callback. Maps and Sets support `forEach`. A Map can fill a missing entry
 with `getOrInsert` or compute it lazily with a direct call to
-`getOrInsertComputed`. The Set methods [`union`](tests/set_union_setlike.rs),
+`getOrInsertComputed`. [WeakMap and WeakSet](tests/weak_collections.rs)
+accept objects and non-registered symbols. A weak entry keeps a map value
+alive only while its key is reachable through another path.
+
+The Set methods [`union`](tests/set_union_setlike.rs),
 [`intersection`](tests/set_intersection_setlike.rs),
 [`difference`](tests/set_difference_setlike.rs),
+[`symmetricDifference`](tests/set_symmetric_difference_setlike.rs),
 [`isSubsetOf`](tests/set_subset_setlike.rs),
 [`isSupersetOf`](tests/set_superset_setlike.rs) and
 [`isDisjointFrom`](tests/set_disjoint_setlike.rs) accept set-like
@@ -269,7 +274,12 @@ objects. `sort` writes back to the receiver and `toSorted` returns a copy.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. A buffer transfer detaches the
-original buffer and its views. `Uint8Array` supports `fromHex`, `toHex`
+original buffer and its views. [`SharedArrayBuffer`](tests/shared_buffers.rs)
+supports fixed and growable storage in one VM. Length-tracking views see
+growth through the same backing storage. Sharing that storage between
+workers is still planned.
+
+`Uint8Array` supports `fromHex`, `toHex`
 and `setFromHex`. It can encode bytes with [`toBase64`](tests/uint8_base64.rs)
 and decode strings with [`fromBase64`](tests/uint8_from_base64.rs).
 [`setFromBase64`](tests/uint8_set_from_base64.rs) decodes into an existing
@@ -384,8 +394,9 @@ remainder, bitwise operations, shifts, nullish checks and logical negation.
 Comparisons and conditional branches can mix integers and doubles.
 Compiled code can start at function entry or a hot loop. At a supported
 call site, it hands the interpreter the current locals, call position and
-remaining budget. The compiler emits a continuation for the instruction
-after the call.
+remaining budget. On a normal return, an eligible caller can
+[resume compiled code](tests/baseline_tier_e2e.rs) at the next instruction.
+An exception discards the pending continuation.
 If a guard fails, the interpreter resumes at the affected bytecode with
 the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
@@ -416,7 +427,7 @@ the call itself is still pending.
 | Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, import attributes and code caches |
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, iterator protocols and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
-| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
+| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, cross-thread shared memory, Atomics, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
 | Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
