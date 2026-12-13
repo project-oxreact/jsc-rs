@@ -98,6 +98,8 @@ pub(super) enum CandidateSet {
     Latin1([u64; 4]),
     /// Larger set, sorted for binary search.
     Sorted(Vec<u16>),
+    /// Canonical units, including equivalence classes spanning two alphabets.
+    Folded(Vec<u16>),
 }
 
 /// The result of asking a plan for its next candidate.
@@ -234,31 +236,31 @@ impl Plan {
 impl CandidateSet {
     fn build(units: &[u32], ignore_case: bool) -> Option<Self> {
         let mut values = Vec::new();
+        // A Latin-1 pattern can match a non-Latin-1 input (µ and Greek μ,
+        // or ÿ and Ÿ). Fold the subject as well for these sets. For ASCII,
+        // legacy Canonicalize excludes mappings from outside ASCII.
+        let folded = ignore_case && units.iter().any(|&unit| unit >= 128);
         for &unit in units {
-            if unit > u16::MAX as u32 {
-                return None;
-            }
-            if ignore_case {
-                // Non-Unicode canonicalization is only proved complete for
-                // Latin-1 here; other units fall back to the ordinary matcher.
-                if unit > 0xFF {
+            let unit = u16::try_from(unit).ok()?;
+            if folded {
+                if unit > 0xff {
                     return None;
                 }
-                let canonical = canonicalize(unit);
-                for candidate in 0..=0xFFu32 {
-                    if canonicalize(candidate) == canonical {
-                        insert_unique(&mut values, candidate as u16);
-                    }
-                }
+                insert_unique(&mut values, canonicalize(u32::from(unit)) as u16);
+            } else if ignore_case {
+                insert_unique(&mut values, u16::from((unit as u8).to_ascii_uppercase()));
+                insert_unique(&mut values, u16::from((unit as u8).to_ascii_lowercase()));
             } else {
-                insert_unique(&mut values, unit as u16);
+                insert_unique(&mut values, unit);
             }
         }
         if values.is_empty() || values.len() > MAX_SET_UNITS {
             return None;
         }
         values.sort_unstable();
-        if values.iter().all(|&value| value <= 0xFF) {
+        if folded {
+            Some(Self::Folded(values))
+        } else if values.iter().all(|&value| value <= 0xFF) {
             let mut bits = [0u64; 4];
             for &value in &values {
                 bits[value as usize / 64] |= 1 << (value as usize % 64);
@@ -278,6 +280,9 @@ impl CandidateSet {
                 unit <= 0xFF && bits[unit as usize / 64] & (1 << (unit as usize % 64)) != 0
             }
             Self::Sorted(values) => values.binary_search(&unit).is_ok(),
+            Self::Folded(values) => values
+                .binary_search(&(canonicalize(u32::from(unit)) as u16))
+                .is_ok(),
         }
     }
 
@@ -857,6 +862,15 @@ mod tests {
         let plan = make_plan("abc", "i");
         assert_eq!(plan.kind(), PrefilterKind::Literal);
         assert_eq!(next(&plan, "xxABC", 0, 100), Next::candidate(2, 2));
+
+        for (pattern, input) in [("µ", "xμ"), ("µa", "xΜA"), ("ÿ|a", "xŸ")] {
+            let plan = make_plan(pattern, "i");
+            assert_eq!(
+                next(&plan, input, 0, 100),
+                Next::candidate(1, 1),
+                "{pattern}"
+            );
+        }
 
         let plan = make_plan("é", "i");
         assert_eq!(plan.kind(), PrefilterKind::First);
