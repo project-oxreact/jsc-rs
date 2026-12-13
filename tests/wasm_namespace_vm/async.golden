@@ -1,0 +1,28 @@
+compile val => true
+compile call => 1
+compile apply => 1
+compile spread => 1
+compile reflect => 1
+compile bad => 1
+instantiate val => 1
+instantiate module => 1
+instantiate apply => 1
+promise tick => 1
+cross compile async => 1
+cross instantiate async => 1
+cross reject => 1
+cross compile reject => 1
+c6 TypeError first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.compile.call(null, 1)')
+x3 true false
+c1 true
+c2 true
+c3 true
+c4 true
+c5 true
+i1 module,instance true true
+i2 true
+i3 module,instance
+p,a,b
+x1 true false true
+x2 true false true true
+x4 true false true

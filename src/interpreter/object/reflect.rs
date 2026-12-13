@@ -120,6 +120,9 @@ impl Runtime<'_> {
                             | super::HostConstructor::IsView
                             | super::HostConstructor::FunctionPrototype
                     )
+                ) || matches!(
+                    object.host_constructor(),
+                    Some(super::HostConstructor::Wasm(function)) if !function.is_constructor()
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
@@ -143,6 +146,7 @@ impl Runtime<'_> {
                                 | super::HostConstructor::Collection(_)
                                 | super::HostConstructor::Iterator
                                 | super::HostConstructor::TypedArray(_)
+                                | super::HostConstructor::Wasm(_)
                         )
                     )
                     || object.is_promise_constructor()

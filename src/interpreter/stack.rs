@@ -1677,6 +1677,12 @@ fn execute_script_inner<B: ScriptHost>(
                 // fail, so that a failure drops it.
                 let deferred = match target {
                     Callee::Host(_) => realm.wasm_take_deferred(),
+                    // The same call, made through the function object.
+                    Callee::Register(_)
+                        if matches!(host_constructor, Some(HostConstructor::Wasm(_))) =>
+                    {
+                        realm.wasm_take_deferred()
+                    }
                     _ => None,
                 };
                 match (hosted, target) {

@@ -696,7 +696,11 @@ impl Compiler<'_> {
                         _ => return None,
                     });
                 }
-                "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
+                // Other names are read from the namespace object, where
+                // `Object.prototype`'s own methods are found as for any object.
+                "WebAssembly" if let Some(host) = super::wasm_builtins::resolve(key) => {
+                    return Some(Host::WebAssembly(host));
+                }
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
                 // The shell exposes a mutable Math object. Resolve the
                 // actual method before evaluating arguments, even when
@@ -2136,6 +2140,7 @@ impl Builtin {
                 }
                 if let RuntimeValue::Object(object) = first
                     && object.is_callback()
+                    && !object.is_wasm_function()
                 {
                     if let Some(text) = object.function_text() {
                         return Ok(text);

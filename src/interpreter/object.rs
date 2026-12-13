@@ -76,6 +76,7 @@ pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
 pub(crate) use constructors::HostConstructor;
 pub(crate) use group_by::GroupByKind;
+pub(crate) use wasm::WasmFunction;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter) enum CollectionFunction {

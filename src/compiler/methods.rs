@@ -2036,6 +2036,9 @@ impl Compiler<'_> {
             // resolve and run through that property instead of a compiler
             // intrinsic.
             ExprKind::Identifier(name) if self.dynamic_name(name) => false,
+            // The namespace is a real object of the shell's globals, so a
+            // call of a member that no direct path names reads and calls it.
+            ExprKind::Identifier(name) if self.shell && name == "WebAssembly" => false,
             ExprKind::Identifier(name) if self.binding(name).is_none() => !matches!(
                 name.as_str(),
                 "undefined"

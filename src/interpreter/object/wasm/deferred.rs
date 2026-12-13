@@ -63,6 +63,9 @@ const MAX_DEFERRED: usize = 4096;
 /// A call of `compile` or `instantiate` whose task has yet to run.
 pub(in crate::interpreter) struct DeferredWasm {
     realm: Rc<Realm>,
+    /// The global the call was made in, which the task runs in: what it
+    /// makes (modules, instances, errors) belongs to it.
+    global: usize,
     promise: R,
     /// What the request holds of the buffer budget for its bytes.
     reserved: usize,
@@ -128,6 +131,8 @@ impl DeferredWasm {
         };
         let work = std::mem::replace(&mut self.work, Work::Done);
         realm.unreserve(std::mem::take(&mut self.reserved));
+        let previous = realm.current_global();
+        realm.enter_global(self.global);
         let result = match work {
             Work::Compile(bytes) => runtime.wasm_compile_module(bytes, site).map(R::Object),
             Work::Instantiate { bytes, imports } => {
@@ -145,13 +150,17 @@ impl DeferredWasm {
                 realm.extern_unpin(&pins);
                 result
             }
-            Work::Done => return Err(Error::Heap),
+            Work::Done => {
+                realm.enter_global(previous);
+                return Err(Error::Heap);
+            }
         };
         let outcome = match result {
-            Ok(value) => Ok(value),
-            Err(error) => Err(runtime.wasm_reason(error, site)?),
+            Ok(value) => Ok(Ok(value)),
+            Err(error) => runtime.wasm_reason(error, site).map(Err),
         };
-        Ok((self.promise.clone(), outcome))
+        realm.enter_global(previous);
+        Ok((self.promise.clone(), outcome?))
     }
 }
 
@@ -206,6 +215,7 @@ impl Runtime<'_> {
             .set(realm.wasm.deferred_count.get() + 1);
         let request = DeferredWasm {
             realm: Rc::clone(realm),
+            global: realm.current_global(),
             promise: promise.clone(),
             reserved,
             work,

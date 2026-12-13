@@ -184,9 +184,6 @@ const REFUSED: &[&str] = &[
     "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.grow)",
     "var m = new WebAssembly.Memory({ initial: 1 }); var g = m.grow; g(1)",
     "var m = new WebAssembly.Memory({ initial: 1 }); print(typeof m.toFixedLengthBuffer)",
-    "var m = new WebAssembly.Memory({ initial: 1 }); Object.getPrototypeOf(m)",
-    "print(typeof WebAssembly.Memory)",
-    "print(new WebAssembly.Memory({ initial: 1 }) instanceof WebAssembly.Memory)",
     "var m = new WebAssembly.Memory({ initial: 1 }); print(m.buffer.slice(0, 1).byteLength)",
 ];
 

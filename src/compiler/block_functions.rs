@@ -66,6 +66,7 @@ impl Compiler<'_> {
                     | "NaN"
                     | "Date"
                     | "Math"
+                    | "WebAssembly"
                     | "JSON"
                     | "Object"
                     | "Reflect"

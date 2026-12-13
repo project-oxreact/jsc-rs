@@ -452,10 +452,7 @@ const REFUSED: &[&str] = &[
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 1 }); print(typeof tb.get)",
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 1 }); var g = tb.get; print(g.call(tb, 0))",
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 1 }); print(tb.grow === tb.grow)",
-    "print(typeof WebAssembly.Table)",
-    "print(new WebAssembly.Table({ element: 'externref', initial: 1 }) instanceof WebAssembly.Table)",
     "print(WebAssembly.Table.prototype.get.call({}, 0))",
-    "print(Object.getPrototypeOf(new WebAssembly.Table({ element: 'externref', initial: 1 })))",
     // for-in lists the prototype's enumerable members.
     "var n = 0; for (var k in new WebAssembly.Table({ element: 'externref', initial: 1 })) n++; print(n)",
     // Conversions and getters that would run script code.

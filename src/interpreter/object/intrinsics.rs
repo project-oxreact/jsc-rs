@@ -10,19 +10,28 @@ use prototypes::Prototypes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
     ObjectValue,
-    NativeError { kind: usize, construct: bool },
+    NativeError {
+        kind: usize,
+        construct: bool,
+    },
     IsError,
     ErrorToString,
     Bind,
-    ForwardBound { construct: bool },
-    InstanceOf { ordinary: bool },
+    ForwardBound {
+        construct: bool,
+    },
+    InstanceOf {
+        ordinary: bool,
+    },
     DerivedObject,
     Object(ObjectMethod),
     ObjectGroupBy,
     ObjectFromEntries,
     Reflect(ReflectMethod),
     ReflectWithReceiver(ReflectMethod),
-    ReflectConstruct { explicit_target: bool },
+    ReflectConstruct {
+        explicit_target: bool,
+    },
     ReflectApply,
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
@@ -44,14 +53,24 @@ pub(crate) enum BuiltinFrame {
     FromCharCode,
     FromCodePoint,
     RegExpExec,
-    RegExp { pattern: bool, flags: bool },
+    RegExp {
+        pattern: bool,
+        flags: bool,
+    },
     NumberToString,
-    Number { construct: bool },
-    String { construct: bool },
+    Number {
+        construct: bool,
+    },
+    String {
+        construct: bool,
+    },
     StringAt,
     ObjectLookupGetter,
     ObjectLookupSetter,
     BufferLength,
+    /// `WebAssembly.Module.customSections` with a name that is an object,
+    /// whose conversion runs after the module is checked.
+    WasmCustomSections,
 }
 
 impl BuiltinFrame {
@@ -68,6 +87,7 @@ impl BuiltinFrame {
             }
             Self::ErrorToString | Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
+            Self::WasmCustomSections => 2,
             _ => 1,
         }
     }
@@ -111,6 +131,11 @@ impl BuiltinFrame {
                 return ((input_object && pattern)
                     || flags && !args.first().is_some_and(R::is_regexp))
                 .then_some(Self::RegExp { pattern, flags });
+            }
+            Some(HostConstructor::Wasm(WasmFunction::ModuleCustomSections))
+                if !construct && matches!(args.get(1), Some(R::Object(_))) =>
+            {
+                return Some(Self::WasmCustomSections);
             }
             _ if construct => return None,
             // A missing receiver defaults to the target. An explicit
@@ -434,6 +459,15 @@ impl HostConstructor {
             Self::Boolean => runtime.construct_boolean(args, construct, new_target),
             Self::String => runtime.construct_string(args, construct, offset, new_target),
             Self::BigInt if !construct => runtime.construct_bigint(args, site),
+            Self::Wasm(function) => {
+                // A subclass or `Reflect.construct` with another target makes
+                // the cell with the prototype that target names.
+                let target = new_target.filter(|target| {
+                    target.object().ok().map(ObjectRef::identity)
+                        != callee.object().ok().map(ObjectRef::identity)
+                });
+                runtime.wasm_function(function, args, construct, target, site)
+            }
             Self::Function | Self::GeneratorFunction | Self::Error(_) => {
                 Err(runtime.unsupported(site))
             }

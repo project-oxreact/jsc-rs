@@ -185,8 +185,6 @@ const REFUSED: &[&str] = &[
     "inst(REFFN).exports.f({})",
     // The prototype members are not function values here.
     "var g = G('externref', false, 1); print(typeof g.valueOf)",
-    "print(typeof WebAssembly.Global)",
-    "print(G('externref', false) instanceof WebAssembly.Global)",
     "var n = 0; for (var k in G('funcref', false)) n++; print(n)",
 ];
 

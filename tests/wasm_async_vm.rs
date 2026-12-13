@@ -242,12 +242,7 @@ const REFUSED: &[&str] = &[
     // Compile options that name builtins or string constants.
     "WebAssembly.compile(EMPTY, { builtins: ['js-string'] }).then(function () { print(1) })",
     "WebAssembly.instantiate(EMPTY, undefined, { importedStringConstants: 's' }).then(function () { print(1) })",
-    // Functions are called by name only.
-    "print(typeof WebAssembly.compile)",
-    "print(typeof WebAssembly.instantiate)",
     "var c = WebAssembly.compile; c(EMPTY).then(function () { print(1) })",
-    "WebAssembly.compile.call(null, EMPTY).then(function () { print(1) })",
-    "[EMPTY].map(WebAssembly.compile)[0].catch(function (e) { print(e.name) })",
     // A module of a kind the executor does not model is refused as `new WebAssembly.Module` refuses it.
     "WebAssembly.compile(bytes([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11])).then(function () { print(1) })",
 ];

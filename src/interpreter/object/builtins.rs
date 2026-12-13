@@ -520,15 +520,34 @@ impl Runtime<'_> {
         {
             return Err(self.unsupported(site));
         }
-        // The prototype of a WebAssembly module, instance, memory or exported
-        // function is `Object.prototype` here and its own in the engine.
-        if matches!(
-            method,
-            ObjectMethod::GetPrototypeOf | ObjectMethod::SetPrototypeOf
-        ) && args
-            .iter()
-            .any(|value| matches!(value, R::Object(object) if object.has_wasm_prototype()))
-        {
+        // The prototype of a WebAssembly instance, memory, table or global is
+        // its constructor's own, but that one lacks the members the cells
+        // answer for themselves. Without the namespace (a global that is not
+        // the shell's) every WebAssembly cell has `Object.prototype`.
+        let proto_args = args.iter().filter_map(|value| match value {
+            R::Object(object) => Some(object),
+            _ => None,
+        });
+        let wasm_proto = match method {
+            ObjectMethod::GetPrototypeOf => {
+                let bare = self.realm.prototypes()?.wasm.is_none();
+                proto_args
+                    .clone()
+                    .any(|object| bare && object.is_wasm_cell())
+            }
+            ObjectMethod::SetPrototypeOf => {
+                proto_args.clone().any(|object| object.has_wasm_prototype())
+            }
+            // The lists of own properties of the namespace and of the
+            // prototypes are shorter than the engine's.
+            ObjectMethod::GetOwnPropertyNames
+            | ObjectMethod::GetOwnPropertyDescriptors
+            | ObjectMethod::Keys
+            | ObjectMethod::Values
+            | ObjectMethod::Entries => proto_args.clone().any(|object| object.wasm_is_partial()),
+            _ => false,
+        };
+        if wasm_proto {
             return Err(self.unsupported(site));
         }
         match method {

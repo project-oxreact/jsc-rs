@@ -38,6 +38,7 @@ impl Realm {
             self.install_constructors(roots)?;
             self.install_builtin_methods(roots)?;
             roots.buffers = Some(self.install_buffers(roots)?);
+            roots.wasm = Some(self.install_wasm_namespace(roots)?);
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,

@@ -85,6 +85,9 @@ pub(super) struct Prototypes {
     pub(super) array_values: Value,
     pub(super) typed_iterator_prototype: Value,
     pub(super) buffers: Option<typed::BufferPrototypes>,
+    /// The prototypes of the `WebAssembly` constructors, where the global has
+    /// the namespace.
+    pub(super) wasm: Option<wasm::Roots>,
     pub(super) string_iterator: Value,
     pub(super) regexp_string_iterator: Value,
     pub(super) symbol: Value,
@@ -148,6 +151,7 @@ impl Prototypes {
                 .into_iter()
                 .flat_map(typed::BufferPrototypes::roots),
         )
+        .chain(self.wasm.into_iter().flat_map(wasm::Roots::values))
         .chain(self.iterator.values())
         .chain(self.collection_constructors)
         .chain(self.errors)
@@ -239,6 +243,7 @@ impl Realm {
             | HostConstructor::Iterator
             | HostConstructor::Collection(_)
             | HostConstructor::CreateGlobalObject => 0.0,
+            HostConstructor::Wasm(function) => f64::from(function.length()),
             _ => 1.0,
         };
         self.name_intrinsic(function, parent, name, length)?;
@@ -1003,6 +1008,7 @@ impl Realm {
             array_values: array_values.ok_or(ObjError::NotAnObject)?,
             typed_iterator_prototype,
             buffers: None,
+            wasm: None,
             string_iterator: string_iterator_prototype,
             regexp_string_iterator,
             errors,

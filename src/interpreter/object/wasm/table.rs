@@ -707,7 +707,10 @@ impl Runtime<'_> {
         }));
         let roots = realm.prototypes()?;
         let cell = realm
-            .new_wasm_cell(Some(slot), Some(roots.object))
+            .new_wasm_cell(
+                Some(slot),
+                Some(roots.wasm_prototype(super::namespace::CellKind::Table)),
+            )
             .inspect_err(|_| realm.unreserve(reserved))?;
         realm
             .space

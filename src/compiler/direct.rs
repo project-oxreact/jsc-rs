@@ -282,6 +282,11 @@ impl Compiler<'_> {
             } => {
                 let host = self.method(p, *object, property);
                 match host {
+                    // A spread cannot feed a direct host call. The namespace
+                    // is a real object, so its functions are read and called.
+                    Some(Host::WebAssembly(_)) if spread => {
+                        return self.member_call(p, id, member, None, next);
+                    }
                     Some(host) if !host.takes_receiver() => Callee::Host(host),
                     _ => return self.member_call(p, id, member, host, next),
                 }
@@ -391,6 +396,20 @@ impl Compiler<'_> {
             && inputs[2] < FIRST_CONSTANT_REGISTER
         {
             self.prepare_json_gap(&mut inputs, call)?;
+        }
+        if let Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCustomSections)) =
+            callee
+            && !construct
+            && inputs.len() >= 2
+        {
+            // The module is checked before the name's conversion hooks run.
+            let name = self.emit_call(
+                Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCheck)),
+                &inputs,
+                call,
+                false,
+            )?;
+            inputs[1] = self.primitive(name, call, conversion::Hint::Join)?;
         }
         if let Callee::Host(Host::Number) = callee
             && let Some(first) = inputs.first_mut()

@@ -1,0 +1,95 @@
+call Module !! TypeError: calling WebAssembly.Module constructor without new is invalid
+call Instance !! TypeError: calling WebAssembly.Instance constructor without new is invalid
+call Memory !! TypeError: calling WebAssembly.Memory constructor without new is invalid
+call Table !! TypeError: calling WebAssembly.Table constructor without new is invalid
+call Global !! TypeError: calling WebAssembly.Global constructor without new is invalid
+len Module => 1Module
+len Instance => 1Instance
+len Memory => 1Memory
+len Table => 1Table
+len Global => 1Global
+validate() !! TypeError: first argument must be an ArrayBufferView or an ArrayBuffer (evaluating 'WebAssembly.validate()')
+new validate !! TypeError: function is not a constructor (evaluating 'new WebAssembly.validate(B)')
+validate.call => true
+validate spread => true
+validate val => true
+validate false => false
+Reflect.construct => true
+Reflect.construct nt2 => 1:truefalse
+new val => true
+new Instance val => true:objectnull
+new Memory => true:true:65536
+new Table => true:true:1
+new Global => true:true:5
+class => true:true:true
+cross instanceof => true:false
+cross call => true:falsecalling WebAssembly.Module constructor without new is invalid
+cross validate => true:false
+cross compile => true:false
+cross imports => true
+cross imports2 => false:true
+namespace tag => [object WebAssembly][object WebAssembly]
+proto tags => [object WebAssembly.Module],[object WebAssembly.Instance],[object WebAssembly.Memory],[object WebAssembly.Table],[object WebAssembly.Global]
+inst tags => [object WebAssembly.Module],[object WebAssembly.Module],[object WebAssembly.Instance],[object WebAssembly.Memory],[object WebAssembly.Global]
+in => true:false:true
+delete => trueundefinedtrue
+shadow => mine
+cs obj => 0
+cs order => ts
+cs throws !! RangeError: boom
+cs bad first => WebAssembly.Module.customSections called with non WebAssembly.Module argument
+cs call obj => ts
+cs symbol !! TypeError: Cannot convert a symbol to a string
+cs 1 arg !! TypeError: Not enough arguments
+cs 0 arg !! TypeError: Not enough arguments
+cs wasm name => 0
+cs null => 0
+cs spread => 0
+errors => true:true:CompileError:m:[object Error]:true
+error catch => true:true:CompileError
+link error !! CompileError: WebAssembly.Module doesn't parse at byte 0: expected a module of at least 8 bytes (evaluating 'new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,2,7,1,1,97,1,98,0,0,1,4,1,96,0,0].slice(0,0)))')
+proto Module => true
+proto Instance => true
+proto Memory => true
+proto Table => true
+proto Global => true
+proto exports => null
+proto proto => true
+setProto Module => null
+Global.prototype in => true
+Namespace JSTag in => true
+Namespace own => 5
+Namespace extend => 5
+Module.prototype.ctor => true
+static props => 3
+imports on val => 0
+f identity => true
+f name => validate,compile,instantiate,customSections,2
+hasOwn length => true:false:true
+typeof ctor => functionfunctionobject
+isArray => true
+callbacks => 0
+callbacks cs => 0
+typeof Global => function
+typeof Memory => function
+typeof Table => function
+typeof compile => functionfunction
+typeof Module.exports => function
+keys of namespace => function
+Global instanceof => true
+Global proto => true
+Global proto string => [object WebAssembly.Global]
+Global toString own => x
+Memory instanceof => true
+Memory proto => true
+Table instanceof => true
+Table proto => true
+exported proto => true
+exported setProto null => null
+exported setProto array => true
+exported instanceof Function => true,function 0() {
+    [native code]
+},function 0() {
+    [native code]
+}
+table get => true,true,true

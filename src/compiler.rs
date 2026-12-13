@@ -1036,6 +1036,7 @@ impl<'a> Compiler<'a> {
                         name,
                         "createGlobalObject"
                             | "Math"
+                            | "WebAssembly"
                             | "parseInt"
                             | "parseFloat"
                             | "isNaN"
@@ -1438,10 +1439,10 @@ impl<'a> Compiler<'a> {
             ExprKind::Assignment { op, target, value } => {
                 self.assignment(p, *op, *target, *value, next)
             }
-            ExprKind::Construct { callee, .. }
+            ExprKind::Construct { callee, arguments }
                 if matches!(&p.expr(*callee).kind,
                     ExprKind::Member { object, property, .. }
-                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_)))) =>
+                        if matches!(self.method(p, *object, property), Some(Host::WebAssembly(_))) && !spread::contains(p, arguments)) =>
             {
                 self.call(p, id, next)
             }

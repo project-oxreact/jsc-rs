@@ -193,14 +193,9 @@ var h = FT(1, g).get(0); print(h === g, h instanceof Function, h.name);",
 /// Programs that run natively and need what this engine does not model of `Function.prototype` and
 /// `Object`: the refusal is explicit, never a wrong answer.
 const REFUSED: &[&str] = &[
-    "print(Object.getPrototypeOf(E().seven)===Function.prototype)",
     "print(E().seven.toString())",
     "var f=E().seven; print(f.caller)",
     "var f=E().seven; print(f.arguments)",
-    "var f=E().seven; print(Object.getOwnPropertyNames(Object.getPrototypeOf(f)).indexOf(\"call\")>=0)",
-    "var f=E().seven; print(Object.setPrototypeOf(f,null)===f && Object.getPrototypeOf(f))",
-    "var f=E().seven; Object.setPrototypeOf(f,Array.prototype); print(f instanceof Array)",
-    "var e=E(); print([e.tab.get(0)===e.seven,e.tab.get(0) instanceof Function,Object.getPrototypeOf(e.tab.get(0))===Function.prototype])",
     "var e=E(); print(e.seven.valueOf()===e.seven)",
 ];
 

@@ -235,23 +235,8 @@ fn many_sections(size: usize, count: usize) -> String {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    r#"t('cs name obj',()=>WebAssembly.Module.customSections(M,{toString(){return 'a'}}).length);"#,
-    r#"t('obj tostring order',()=>{var l=[];WebAssembly.Module.customSections(S,{toString(){l.push('ts');return 'a'}});return l});"#,
-    r#"t('obj throws',()=>WebAssembly.Module.customSections(S,{toString(){throw new RangeError('boom')}}));"#,
-    r#"t('spread',()=>WebAssembly.Module.imports(...[R]).length);"#,
-    r#"t('optional member',()=>WebAssembly?.Module.imports(R).length);"#,
-    r#"t('call apply',()=>WebAssembly.Module.imports.call(null,R).length);"#,
-    r#"t('typeof',()=>typeof WebAssembly.Module.imports);"#,
-    r#"t('as value',()=>{var f=WebAssembly.Module.imports;return f(R).length});"#,
-    r#"t('name prop',()=>WebAssembly.Module.imports.name);"#,
     r#"t('cs slice',()=>WebAssembly.Module.customSections(Z,'a')[2].slice(1).byteLength);"#,
-    r#"t('obj name',()=>WebAssembly.Module.customSections(Z,{}).length);"#,
     r#"t('date name',()=>WebAssembly.Module.customSections(Z,new Date(0)).length);"#,
-    // A name whose conversion would run the script's own method.
-    "var o = { toString: function () { return 'a' } }; print(WebAssembly.Module.customSections(Z, o).length)",
-    // Namespace values are not available, so the functions cannot be read or called by reference.
-    "var f = WebAssembly.Module.exports; print(f(Z).length)",
-    "print(WebAssembly.Module.exports.call(null, Z).length)",
 ];
 
 #[test]

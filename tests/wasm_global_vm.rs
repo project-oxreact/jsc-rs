@@ -255,9 +255,6 @@ const REFUSED: &[&str] = &[
     // The prototype members are not function values here.
     "var g = new WebAssembly.Global({ value: 'i32' }); print(typeof g.valueOf)",
     "var g = new WebAssembly.Global({ value: 'i32' }, 4); var f = g.valueOf; print(f.call(g))",
-    "print(typeof WebAssembly.Global)",
-    "print(new WebAssembly.Global({ value: 'i32' }) instanceof WebAssembly.Global)",
-    "print(Object.getPrototypeOf(new WebAssembly.Global({ value: 'i32' })))",
     // for-in lists the prototype's enumerable members, `value` and `valueOf`.
     "var n = 0; for (var k in new WebAssembly.Global({ value: 'i32' })) n++; print(n)",
     // A member the script gave the global would run in place of the conversion.

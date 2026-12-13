@@ -1,0 +1,32 @@
+object v:object w:true e:false c:true
+v:string w:false e:false c:true WebAssembly
+true
+CompileError v:function w:true e:false c:true function 1 CompileError
+Global v:function w:true e:false c:true function 1 Global
+Instance v:function w:true e:false c:true function 1 Instance
+LinkError v:function w:true e:false c:true function 1 LinkError
+Memory v:function w:true e:false c:true function 1 Memory
+Module v:function w:true e:false c:true function 1 Module
+RuntimeError v:function w:true e:false c:true function 1 RuntimeError
+Table v:function w:true e:false c:true function 1 Table
+compile v:function w:true e:true c:true function 1 compile
+instantiate v:function w:true e:true c:true function 1 instantiate
+validate v:function w:true e:true c:true function 1 validate
+function 1 imports v:number w:false e:false c:true v:string w:false e:false c:true length,name true
+customSections,imports,exports,length,name,prototype v:object w:false e:false c:false
+imports v:function w:true e:true c:true 1 imports
+exports v:function w:true e:true c:true 1 exports
+customSections v:function w:true e:true c:true 2 customSections
+TypeError function is not a constructor (evaluating 'new f()')
+TypeError WebAssembly.Module.imports called with non WebAssembly.Module argument
+TypeError WebAssembly.Module.imports called with non WebAssembly.Module argument
+TypeError WebAssembly.Module.imports called with non WebAssembly.Module argument
+TypeError WebAssembly.Module.imports called with non WebAssembly.Module argument
+0 0 0 0 0
+true true [object WebAssembly.Module]
+true v:function w:true e:false c:true v:string w:false e:false c:true
+false false false
+true false TypeError
+true false TypeError
+false true
+true

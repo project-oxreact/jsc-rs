@@ -32,6 +32,8 @@ pub(crate) enum HostConstructor {
     Boolean,
     String,
     BigInt,
+    /// A function of the `WebAssembly` namespace.
+    Wasm(super::wasm::WasmFunction),
 }
 
 impl ObjectRef {
@@ -135,6 +137,7 @@ impl Runtime<'_> {
                                 | HostConstructor::TypedArray(_)
                         )
                     )
+                    || matches!(o.host_constructor(), Some(HostConstructor::Wasm(f)) if f.is_constructor())
                     || o.is_promise_constructor()
                     || o.is_boxing_constructor()
                     || o.callback_info().is_some_and(|info| info.constructible)

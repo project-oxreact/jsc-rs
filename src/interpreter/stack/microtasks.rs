@@ -1042,6 +1042,13 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                             opcode: "promise host callback",
                         });
                     };
+                    // A call of `WebAssembly.compile` or `instantiate` leaves its
+                    // task for the event loop.
+                    if let Some(task) = realm.wasm_take_deferred()
+                        && result.is_ok()
+                    {
+                        self.tasks.defer_wasm(task);
+                    }
                     self.tasks.finish(match result {
                         Ok(value) => Ok(value),
                         Err(error) => Err(realm.builtin_exception(error)?),

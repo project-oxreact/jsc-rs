@@ -7,22 +7,10 @@
 //! global. Exported functions participate in ordinary member lookup and
 //! register calls, so they can be borrowed, aliased or used as callbacks.
 
-use crate::interpreter::{Error, Runtime, RuntimeValue, Site};
+use crate::interpreter::{Error, Runtime, RuntimeValue, Site, WasmFunction};
 
-#[derive(Clone, Copy)]
-pub(super) enum WasmHost {
-    Validate,
-    Compile,
-    Instantiate,
-    Module,
-    Instance,
-    Memory,
-    Table,
-    Global,
-    ModuleImports,
-    ModuleExports,
-    ModuleCustomSections,
-}
+/// The function of the namespace a call names.
+pub(super) type WasmHost = WasmFunction;
 
 /// The function of the namespace a call names, if this engine implements it.
 pub(super) fn resolve(key: &str) -> Option<WasmHost> {
@@ -57,19 +45,5 @@ pub(super) fn call(
     runtime: &Runtime<'_>,
     site: Site<'_>,
 ) -> Result<RuntimeValue, Error> {
-    match host {
-        WasmHost::Validate => runtime.wasm_validate(args, construct, site),
-        WasmHost::Compile => runtime.wasm_compile(args, construct, site),
-        WasmHost::Instantiate => runtime.wasm_instantiate_call(args, construct, site),
-        WasmHost::Module => runtime.construct_wasm_module(args, construct, site),
-        WasmHost::Instance => runtime.construct_wasm_instance(args, construct, site),
-        WasmHost::Memory => runtime.construct_wasm_memory(args, construct, site),
-        WasmHost::Table => runtime.construct_wasm_table(args, construct, site),
-        WasmHost::Global => runtime.construct_wasm_global(args, construct, site),
-        WasmHost::ModuleImports => runtime.wasm_module_imports(args, construct, site),
-        WasmHost::ModuleExports => runtime.wasm_module_exports(args, construct, site),
-        WasmHost::ModuleCustomSections => {
-            runtime.wasm_module_custom_sections(args, construct, site)
-        }
-    }
+    runtime.wasm_direct(host, args, construct, site)
 }

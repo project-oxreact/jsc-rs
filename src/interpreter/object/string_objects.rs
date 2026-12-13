@@ -365,7 +365,7 @@ impl Runtime<'_> {
                 // a call the compiler cannot see, such as `[x].map(String)`,
                 // and its script methods cannot run from inside this one.
                 // A function has no source text to give either.
-                if object.is_callback() {
+                if object.is_callback() && !object.is_wasm_function() {
                     return Err(Error::Unsupported {
                         offset,
                         opcode: "Function.prototype.toString",

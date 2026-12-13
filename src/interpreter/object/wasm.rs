@@ -97,7 +97,8 @@
 //!   A memory an instance exports has one cell however many names export it,
 //!   and a memory a script imports keeps its own cell, so `exports.m === m`.
 //!   Its `grow` is a method only when called as one (`m.grow(1)`): this engine
-//!   has no function values for built-ins, so reading `m.grow` is refused.
+//!   has no function values for the members of the prototypes, so reading `m.grow`
+//!   is refused.
 //! * A **global** cell holds a [`wasm_exec::Global`] handle, the same shared cell an
 //!   instance that imports or exports the global runs over, so a mutable global is
 //!   one variable for scripts and instances alike. `value` is an accessor of the
@@ -201,8 +202,8 @@
 //!   importing an immutable one that holds a function that takes or returns
 //!   references, more than a fixed number of distinct values held by globals
 //!   and tables at once, a script getter on a descriptor or on an import
-//!   object, `for-in` over a global, and anything that needs the prototype
-//!   object. A global the script gave a `valueOf`, `toString` or symbol-keyed member of its own is
+//!   object, `for-in` over a global, and the members of the prototype
+//!   (`Global.prototype.value`, `valueOf` read as a value). A global the script gave a `valueOf`, `toString` or symbol-keyed member of its own is
 //!   refused where the conversion would run it, and an `i64` global is refused
 //!   as an argument of builtins that read their numbers without BigInt forms.
 //! * Imports of script functions, since a script function cannot be called
@@ -233,26 +234,33 @@
 //!   this engine has no values for), `address: 'i64'` memories, memories of
 //!   more than [`MAX_PAGES`] pages or that would have to grow past it,
 //!   `transfer`/`slice` of a memory's buffer, `toFixedLengthBuffer` and
-//!   `toResizableBuffer`, reading `grow` as a value, and anything that needs
-//!   the prototype object (`getPrototypeOf`, `instanceof WebAssembly.Memory`,
-//!   since `WebAssembly` is not a value). The errors for the other argument
-//!   checks are the engine's.
+//!   `toResizableBuffer`, and reading `grow` or another member of the
+//!   prototype as a value. The errors for the other argument checks are the
+//!   engine's.
 //! * Compile options that name `builtins` or `importedStringConstants`.
-//! * `WebAssembly.Module.customSections` with a name whose conversion to a string
-//!   would run the script's own `toString`, `valueOf` or `Symbol.toPrimitive`, or
-//!   that is a plain object or a `Date`, which the engine cannot convert on its
-//!   own. The three functions are called by name only (`WebAssembly.Module.imports(m)`
-//!   or the same with string-literal keys), as nothing here is a function value:
-//!   reading, `call`ing or spreading arguments into them is refused.
+//! * `WebAssembly.Module.customSections` with a name that is a `Date`, which the
+//!   engine cannot convert on its own. A name with a script's own `toString` or
+//!   `valueOf` converts as any argument does, in the frame of the function.
+//!   The three functions are values of the namespace (see the `namespace` module), so
+//!   reading, `call`ing, `apply`ing and spreading arguments into them work. A
+//!   script that replaced one of them (`WebAssembly.Module.imports = f`) and
+//!   then calls it by name reaches the compiler's direct path, which cannot
+//!   run `f`: that call is refused. `bind` is not modelled for any built-in
+//!   (it reads as missing, as on `Math.max`).
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
-//! * Anything of the interface not named above: `Tag`, `Exception`, the error
-//!   constructors, `compileStreaming` and `instantiateStreaming`. `compile` and
-//!   `instantiate` are called by name only, like the rest of the namespace
-//!   (`typeof WebAssembly.compile` and `WebAssembly.compile.call` are refused),
-//!   and refuse a buffer that is detached or out of bounds, which the engine
-//!   rejects with a `TypeError`, more than [`MAX_MODULE_BYTES`] of bytes, and
-//!   more requests waiting at once than the realm bounds.
+//! * Anything of the interface not named above: `Tag`, `Exception`, `JSTag`,
+//!   `compileStreaming` and `instantiateStreaming`, and enumeration of the
+//!   namespace or of a prototype (`Object.keys(WebAssembly)`), which would list
+//!   what is missing. Reading one of those names, or a member of a prototype
+//!   that this engine has no value for (`Memory.prototype.grow`,
+//!   `Table.prototype.length`, `Instance.prototype.exports`,
+//!   `Global.prototype.value`), is refused, not answered as missing. `compile`
+//!   and `instantiate` refuse a buffer that is detached or out of bounds, which
+//!   the engine rejects with a `TypeError`, more than [`MAX_MODULE_BYTES`] of
+//!   bytes, and more requests waiting at once than the realm bounds. A realm
+//!   the engine makes without a shell (not `createGlobalObject`) has no
+//!   `WebAssembly`.
 //!
 //! Errors carry the engine's names: `CompileError`, `LinkError` and
 //! `RuntimeError`, with its messages, including the call's source quoted the
@@ -260,11 +268,15 @@
 
 mod deferred;
 mod globals;
+mod namespace;
 mod table;
 #[cfg(test)]
 mod tests;
 
 pub(in crate::interpreter) use deferred::DeferredWasm;
+pub(in crate::interpreter::object) use namespace::Roots;
+pub(crate) use namespace::WasmFunction;
+use namespace::{CellKind, Prototype};
 
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
@@ -296,6 +308,11 @@ const NOT_A_BUFFER: &str = "first argument must be an ArrayBufferView or an Arra
 /// What a cell is. Everything in it is shared, so a clone is cheap.
 #[derive(Clone)]
 pub(super) enum Slot {
+    /// The `WebAssembly` object of a global.
+    Namespace,
+    /// The prototype of the constructor of a kind of cell whose own members
+    /// this engine answers on the cells.
+    Prototype(Prototype),
     /// The `exports` object of an instance.
     Exports,
     Module(Rc<ModuleData>),
@@ -474,7 +491,11 @@ impl WasmStore {
                     }
                     Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Table(table) => freed += table.reserved,
-                    Slot::Exports | Slot::Function(_) | Slot::Global(_) => {}
+                    Slot::Namespace
+                    | Slot::Prototype(_)
+                    | Slot::Exports
+                    | Slot::Function(_)
+                    | Slot::Global(_) => {}
                 }
             }
             live
@@ -685,6 +706,12 @@ const MEMORY_METHODS: [&str; 3] = ["grow", "toFixedLengthBuffer", "toResizableBu
 /// only, besides `length`, which the object answers itself.
 const TABLE_METHODS: [&str; 3] = ["grow", "get", "set"];
 
+/// The members of `Object.prototype` that converting an object to a primitive
+/// looks for.
+fn is_conversion_name(name: &str) -> bool {
+    matches!(name, "toString" | "toLocaleString" | "valueOf")
+}
+
 fn unsupported_read() -> Error {
     Error::Unsupported {
         offset: 0,
@@ -708,6 +735,20 @@ impl ObjectRef {
         self.wasm_slot().is_some()
     }
 
+    /// Whether this is a module, instance, memory, table or global.
+    pub(crate) fn is_wasm_cell(&self) -> bool {
+        matches!(
+            self.wasm_slot(),
+            Some(
+                Slot::Module(_)
+                    | Slot::Instance(_)
+                    | Slot::Memory(_)
+                    | Slot::Table(_)
+                    | Slot::Global(_)
+            )
+        )
+    }
+
     /// Whether this is an exported function of an instance.
     pub(crate) fn is_wasm_function(&self) -> bool {
         matches!(self.wasm_slot(), Some(Slot::Function(_)))
@@ -716,12 +757,28 @@ impl ObjectRef {
     /// Whether this is a WebAssembly object whose prototype in the engine
     /// has members this one lacks: everything but an `exports` object.
     pub(crate) fn has_wasm_prototype(&self) -> bool {
-        matches!(self.wasm_slot(), Some(slot) if !matches!(slot, Slot::Exports))
+        matches!(
+            self.wasm_slot(),
+            Some(Slot::Instance(_) | Slot::Memory(_) | Slot::Table(_) | Slot::Global(_))
+        )
     }
 
     /// Whether this is a `WebAssembly.Memory`.
     pub(crate) fn is_wasm_memory(&self) -> bool {
         matches!(self.wasm_slot(), Some(Slot::Memory(_)))
+    }
+
+    /// Whether `name` is one of the members of `Object.prototype` that this
+    /// engine has no function value for. `constructor` is a plain property
+    /// of the prototypes of the constructors, where the global has them.
+    fn wasm_shared_name(&self, name: &str) -> bool {
+        SHARED_NAMES.contains(&name)
+            && !(name == "constructor"
+                && self
+                    .0
+                    .realm
+                    .prototypes()
+                    .is_ok_and(|roots| roots.wasm.is_some()))
     }
 
     /// Whether the script (or the engine) gave the object a property of its
@@ -745,12 +802,22 @@ impl ObjectRef {
             return Ok(None);
         };
         let name = String::from_utf16(key).ok();
+        if matches!(slot, Slot::Namespace | Slot::Prototype(_)) {
+            let Some(name) = name.as_deref() else {
+                return Ok(None);
+            };
+            return if self.wasm_modelled_read(&slot, name)? {
+                Err(unsupported_read())
+            } else {
+                Ok(None)
+            };
+        }
         if let Slot::Memory(memory) = &slot {
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
             let virtual_name =
-                name == "buffer" || MEMORY_METHODS.contains(&name) || SHARED_NAMES.contains(&name);
+                name == "buffer" || MEMORY_METHODS.contains(&name) || self.wasm_shared_name(name);
             if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
                 return Ok(None);
             }
@@ -764,7 +831,7 @@ impl ObjectRef {
                 return Ok(None);
             };
             let virtual_name =
-                name == "length" || TABLE_METHODS.contains(&name) || SHARED_NAMES.contains(&name);
+                name == "length" || TABLE_METHODS.contains(&name) || self.wasm_shared_name(name);
             if !virtual_name || self.wasm_is_own(&PropertyKey::string(key))? {
                 return Ok(None);
             }
@@ -779,7 +846,7 @@ impl ObjectRef {
             let Some(name) = name.as_deref() else {
                 return Ok(None);
             };
-            if !(name == "value" || SHARED_NAMES.contains(&name))
+            if !(name == "value" || self.wasm_shared_name(name))
                 || self.wasm_is_own(&PropertyKey::string(key))?
             {
                 return Ok(None);
@@ -899,15 +966,20 @@ impl ObjectRef {
         let name = String::from_utf16(key.as_string()?).ok()?;
         let name = name.as_str();
         match slot {
-            Slot::Memory(_) => {
-                (name == "buffer" || MEMORY_METHODS.contains(&name) || SHARED_NAMES.contains(&name))
-                    .then_some(true)
+            // A conversion of the object finds `toString` and `valueOf` where
+            // every object does, in `Object.prototype`, and not on the object.
+            Slot::Memory(_) => (name == "buffer"
+                || MEMORY_METHODS.contains(&name)
+                || (self.wasm_shared_name(name) && !is_conversion_name(name)))
+            .then_some(true),
+            Slot::Global(_) => (name == "value" || self.wasm_shared_name(name)).then_some(true),
+            Slot::Namespace | Slot::Prototype(_) => {
+                Self::wasm_modelled_has(&slot, name).then_some(true)
             }
-            Slot::Global(_) => (name == "value" || SHARED_NAMES.contains(&name)).then_some(true),
-            Slot::Table(_) => {
-                (name == "length" || TABLE_METHODS.contains(&name) || SHARED_NAMES.contains(&name))
-                    .then_some(true)
-            }
+            Slot::Table(_) => (name == "length"
+                || TABLE_METHODS.contains(&name)
+                || (self.wasm_shared_name(name) && !is_conversion_name(name)))
+            .then_some(true),
             _ => None,
         }
     }
@@ -920,7 +992,7 @@ impl ObjectRef {
             Slot::Memory(_) => "[object WebAssembly.Memory]".to_owned(),
             Slot::Global(_) => "[object WebAssembly.Global]".to_owned(),
             Slot::Table(_) => "[object WebAssembly.Table]".to_owned(),
-            Slot::Exports => return None,
+            Slot::Namespace | Slot::Prototype(_) | Slot::Exports => return None,
             Slot::Function(function) => {
                 format!("function {}() {{\n    [native code]\n}}", function.index)
             }
@@ -951,7 +1023,14 @@ impl ObjectRef {
     pub(crate) fn wasm_enumerates_prototype(&self) -> bool {
         matches!(
             self.wasm_slot(),
-            Some(Slot::Memory(_) | Slot::Global(_) | Slot::Table(_) | Slot::Instance(_))
+            Some(
+                Slot::Memory(_)
+                    | Slot::Global(_)
+                    | Slot::Table(_)
+                    | Slot::Instance(_)
+                    | Slot::Namespace
+                    | Slot::Prototype(_)
+            )
         )
     }
 
@@ -1228,7 +1307,7 @@ impl Runtime<'_> {
         let slot = Slot::Module(Rc::new(ModuleData { bytes, reserved }));
         let roots = realm.prototypes()?;
         realm
-            .new_wasm_cell(Some(slot), Some(roots.object))
+            .new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Module)))
             .inspect_err(|_| realm.unreserve(reserved))
     }
 
@@ -1254,6 +1333,19 @@ impl Runtime<'_> {
         what: &str,
         site: Site<'_>,
     ) -> Result<Rc<ModuleData>, Error> {
+        let found = self.wasm_module_argument(argument, what, site)?;
+        self.wasm_charge(1024 + found.bytes.len() as u64 / 8, site)?;
+        Ok(found)
+    }
+
+    /// The module that is the argument of `WebAssembly.Module.<what>`, or the
+    /// engine's `TypeError`.
+    fn wasm_module_argument(
+        &self,
+        argument: Option<&R>,
+        what: &str,
+        site: Site<'_>,
+    ) -> Result<Rc<ModuleData>, Error> {
         let found = match argument {
             Some(R::Object(object)) => match object.wasm_slot() {
                 Some(Slot::Module(found)) => Some(found),
@@ -1267,8 +1359,38 @@ impl Runtime<'_> {
                 site,
             ));
         };
-        self.wasm_charge(1024 + found.bytes.len() as u64 / 8, site)?;
         Ok(found)
+    }
+
+    /// The checks of `WebAssembly.Module.customSections` that come before the
+    /// name is converted, so that the conversion (which may run script)
+    /// follows them as it does in the engine. The result is the name to
+    /// convert: a WebAssembly object names itself by its tag, which no
+    /// script code is needed for, unless the script gave it a conversion of
+    /// its own (which is refused).
+    pub(crate) fn wasm_module_check(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.wasm_not_constructor(construct, site)?;
+        self.wasm_module_argument(args.first(), "customSections", site)?;
+        let name = args.get(1).cloned().unwrap_or(UNDEFINED);
+        match &name {
+            R::Object(object) if object.wasm_display().is_some() && !object.is_wasm_function() => {
+                let given = object.own_keys()?.iter().any(|key| {
+                    key.as_string().is_some_and(|name| {
+                        name == units("valueOf").as_slice() || name == units("toString").as_slice()
+                    })
+                });
+                if given || object.has_to_primitive()? {
+                    return Err(self.wasm_refuse(site));
+                }
+                Ok(R::text(&object.wasm_display().unwrap_or_default()))
+            }
+            _ => Ok(name),
+        }
     }
 
     /// The parse of a module's bytes, which validated when it was made.
@@ -1549,7 +1671,7 @@ impl Runtime<'_> {
         }));
         let roots = realm.prototypes()?;
         let cell = realm
-            .new_wasm_cell(Some(slot), Some(roots.object))
+            .new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Memory)))
             .inspect_err(|_| realm.unreserve(reserved))?;
         Ok(R::Object(cell))
     }
@@ -1657,7 +1779,7 @@ impl Runtime<'_> {
             global,
             owner: None,
         }));
-        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+        let cell = realm.new_wasm_cell(Some(slot), Some(roots.wasm_prototype(CellKind::Global)))?;
         if is_reference {
             realm
                 .space
@@ -2172,8 +2294,10 @@ impl Runtime<'_> {
             instance: RefCell::new(instance),
             reserved,
         });
-        let instance_cell =
-            realm.new_wasm_cell(Some(Slot::Instance(Rc::clone(&data))), Some(roots.object))?;
+        let instance_cell = realm.new_wasm_cell(
+            Some(Slot::Instance(Rc::clone(&data))),
+            Some(roots.wasm_prototype(CellKind::Instance)),
+        )?;
         // What its tables and globals hold lives as long as it does.
         realm
             .space
@@ -2236,7 +2360,10 @@ impl Runtime<'_> {
                             // instance's.
                             owner: (handle.element() == RefType::FuncRef).then(|| Rc::clone(&data)),
                         }));
-                        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                        let cell = realm.new_wasm_cell(
+                            Some(slot),
+                            Some(roots.wasm_prototype(CellKind::Table)),
+                        )?;
                         realm
                             .space
                             .set_edge_source(
@@ -2286,7 +2413,10 @@ impl Runtime<'_> {
                                 global: handle.clone(),
                                 owner: funcref.then(|| Rc::clone(&data)),
                             }));
-                            let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                            let cell = realm.new_wasm_cell(
+                                Some(slot),
+                                Some(roots.wasm_prototype(CellKind::Global)),
+                            )?;
                             if matches!(handle.ty(), ValueType::Ref(_)) {
                                 realm
                                     .space
@@ -2328,7 +2458,10 @@ impl Runtime<'_> {
                             reserved: 0,
                             buffer_generation: Cell::new(None),
                         }));
-                        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                        let cell = realm.new_wasm_cell(
+                            Some(slot),
+                            Some(roots.wasm_prototype(CellKind::Memory)),
+                        )?;
                         // The instance owns the reservation; this keeps it.
                         realm.hold(&cell, &instance_cell)?;
                         memory_cell = Some(cell.clone());

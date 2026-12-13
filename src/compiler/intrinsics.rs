@@ -231,6 +231,20 @@ impl Compiler<'_> {
                 )?;
                 return Ok((value, 1));
             }
+            WasmCustomSections => {
+                // The module is checked before the name's hooks can run.
+                let name = self.emit_call(
+                    Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCheck)),
+                    &[first, first + 1],
+                    call,
+                    false,
+                )?;
+                let name = self.primitive(name, call, Hint::Join)?;
+                (
+                    Host::WebAssembly(interpreter::WasmFunction::ModuleCustomSections),
+                    vec![first, name],
+                )
+            }
             BufferLength => {
                 let length = self.numeric_input(first)?;
                 (Host::ArrayBuffer, vec![length, first + 1])

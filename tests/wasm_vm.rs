@@ -284,9 +284,6 @@ const REFUSED: &[&str] = &[
     "var i = inst(MATH); print(i.exports.f64({ toString: function () { return '3' } }))",
     "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",
     "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
-    "print(typeof WebAssembly.Memory)",
-    "print(typeof WebAssembly.compile)",
-    "print(typeof WebAssembly.Module.exports)",
     "print(Object.keys(WebAssembly))",
     "var i = inst(MEMEXPORT); print(typeof i.exports.mem.grow)",
 ];
@@ -305,19 +302,6 @@ fn unsupported_paths_fail_explicitly() {
             ),
         };
         assert!(refused, "{source}");
-    }
-    for source in [
-        "new WebAssembly.Module(...[new Uint8Array(8)])",
-        "WebAssembly.validate",
-        "WebAssembly.compile",
-        "var f = WebAssembly.instantiate",
-        "var f = WebAssembly",
-    ] {
-        match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => {}
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(_) => panic!("{source} compiled"),
-        }
     }
 }
 
