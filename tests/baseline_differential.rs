@@ -1758,6 +1758,319 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: false,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "construct_ic_new_target_prototype_watch_returns_and_osr",
+        source: "
+            'use strict';
+            let constructed = 0;
+            let protoGetters = 0;
+            let proxyConstructs = 0;
+            let finHits = 0;
+
+            function Point(x, y, mode) {
+                constructed++;
+                this.x = x;
+                this.y = y;
+                this.nt = new.target;
+                if (mode === 1) return { x: x * 10, y: y * 10, custom: 1 };
+                if (mode === 2) return 42;
+                if (mode === 3) return 'ignored';
+                if (mode === 4) return null;
+                if (mode === 5) throw 73;
+            }
+            Point.prototype.tag = 100;
+
+            function Vec(x, y) { constructed++; this.x = x + 1; this.y = y + 2; }
+            Vec.prototype.tag = 200;
+            function Pair(x, y) { constructed++; this.x = x * 2; this.y = y * 3; }
+            Pair.prototype.tag = 300;
+            function Box(x, y) { constructed++; this.x = x + 5; this.y = y + 6; }
+            Box.prototype.tag = 400;
+            function OsrBox(x, n) {
+                constructed++;
+                let acc = x;
+                for (let i = 0; i < n; i++) acc += i;
+                this.x = acc;
+            }
+            OsrBox.prototype.tag = 450;
+            function SubTarget() {}
+            SubTarget.prototype.tag = 555;
+
+            function monoMake(C, x, y, mode) {
+                let out = 0;
+                try {
+                    let obj = new C(x, y, mode);
+                    out = mode === 1 ? (obj.x + obj.y + obj.custom) : (obj.x + obj.y + (obj.tag | 0));
+                } catch (e) {
+                    out = typeof e === 'number' ? e : 999;
+                } finally {
+                    finHits++;
+                }
+                return out;
+            }
+            function polyMake(C, x, y) {
+                let obj = new C(x, y, 0);
+                return obj.x + obj.y + obj.tag;
+            }
+            function reflectMake(C, x, y, NT) {
+                let obj = Reflect.construct(C, [x, y, 0], NT);
+                return obj.x + obj.y + obj.tag + (obj.nt === NT ? 1 : 0);
+            }
+
+            let ctors = [Point, Vec, Pair, Box];
+            let total = 0;
+            for (let i = 0; i < 120; i++) {
+                total += monoMake(Point, i % 7, i % 5, 0);
+                total += polyMake(ctors[i % 4], i % 6, i % 4);
+            }
+            let osrInst = new OsrBox(3, 620);
+            total += osrInst.x + osrInst.tag;
+
+            let rObj = monoMake(Point, 4, 5, 1);
+            let rNum = monoMake(Point, 4, 5, 2);
+            let rStr = monoMake(Point, 4, 5, 3);
+            let rNull = monoMake(Point, 4, 5, 4);
+            let rThrow = monoMake(Point, 4, 5, 5);
+
+            let rReflect = reflectMake(Point, 3, 2, SubTarget) + reflectMake(Point, 4, 5, SubTarget);
+            class SubPoint extends Point { constructor(x, y) { super(x, y, 0); } }
+            SubPoint.prototype.tag = 777;
+            let subInst = new SubPoint(3, 4);
+            let rSub = subInst.x + subInst.y + subInst.tag + (subInst.nt === SubPoint ? 1 : 0);
+
+            let protoV2 = { tag: 888 };
+            Point.prototype = protoV2;
+            let rProtoV2 = 0;
+            for (let i = 0; i < 10; i++) rProtoV2 += monoMake(Point, i, 1, 0);
+
+            Point.prototype = 123;
+            let rProtoPrim = 0;
+            for (let i = 0; i < 8; i++) {
+                let inst = new Point(i, 2, 0);
+                rProtoPrim += inst.x + (Object.getPrototypeOf(inst) === Object.prototype ? 10 : 0);
+                total += monoMake(Point, i, 3, 0);
+            }
+
+            let getterNT = Point.bind();
+            Object.defineProperty(getterNT, 'prototype', {
+                configurable: true,
+                get() { protoGetters++; return protoV2; }
+            });
+            let rGetterNT = reflectMake(Point, 4, 5, getterNT);
+            let proxyProtoCtor = new Proxy(Vec, {
+                get(t, k, r) {
+                    if (k === 'prototype') { protoGetters++; return protoV2; }
+                    return Reflect.get(t, k, r);
+                }
+            });
+            let rProxyProto = monoMake(proxyProtoCtor, 4, 5, 0);
+            let proxyCtor = new Proxy(Vec, {
+                construct(t, args, nt) { proxyConstructs++; return Reflect.construct(t, args, nt); }
+            });
+            let rProxy = monoMake(proxyCtor, 6, 7, 0);
+            let rArrow = monoMake((x) => x + 1, 6, 7, 0);
+
+            __emit('ctor_ic', total, rObj, rNum, rStr, rNull, rThrow, rReflect, rSub, rProtoV2, rProtoPrim, rGetterNT, rProxyProto, rProxy, rArrow, constructed, protoGetters, proxyConstructs, finHits);
+            total + rObj + rReflect + rSub + rProtoV2 + rProtoPrim + rGetterNT + rProxyProto + rProxy + rArrow;
+        ",
+        budget: 8_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "varargs_spread_apply_construct_no_replay_and_osr",
+        source: "
+            'use strict';
+            let evalLog = 0;
+            let iterOpens = 0;
+            let iterSteps = 0;
+            let elemGetters = 0;
+            let finHits = 0;
+
+            function sumArgs(a, b, c, ...rest) {
+                let s = (a | 0) + (b | 0) + (c | 0);
+                for (let i = 0; i < rest.length; i++) s += rest[i];
+                return s;
+            }
+            function methodSum(a, b, c) {
+                return this.base + (a | 0) + (b | 0) + (c | 0);
+            }
+            function SpreadPoint(x, y, z) {
+                this.total = (x | 0) + (y | 0) + (z | 0);
+                if (x === -1) return { total: 999, tag: 0 };
+                if (x === -2) throw 61;
+            }
+            SpreadPoint.prototype.tag = 50;
+
+            function head(x) { evalLog++; return x + 1; }
+            function tail(x) { evalLog += 10; return x + 2; }
+            function spreadCall(fn, x, arr) {
+                let out = 0;
+                try {
+                    out = fn(head(x), ...arr, tail(x));
+                } catch (e) {
+                    out = typeof e === 'number' ? e : 888;
+                } finally {
+                    finHits++;
+                }
+                return out;
+            }
+            function spreadMethod(obj, arr) { return obj.m(...arr); }
+            function applyCall(fn, recv, list) { return fn.apply(recv, list); }
+            function spreadConstruct(C, arr) {
+                let out = 0;
+                try {
+                    let o = new C(...arr);
+                    out = o.total + o.tag;
+                } catch (e) {
+                    out = typeof e === 'number' ? e : 777;
+                } finally {
+                    finHits++;
+                }
+                return out;
+            }
+            function osrSpreadLoop(fn, arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += fn(...arr);
+                return s;
+            }
+
+            let holder = { base: 100, m: methodSum };
+            let dense = [2, 3, 4];
+            let total = 0;
+            for (let i = 0; i < 70; i++) {
+                let ephem = [i % 5, (i + 1) % 5, (i + 2) % 5];
+                total += spreadCall(sumArgs, i % 4, ephem);
+                total += spreadMethod(holder, dense);
+                total += applyCall(methodSum, holder, dense);
+                total += spreadConstruct(SpreadPoint, ephem);
+            }
+            total += osrSpreadLoop(sumArgs, [1, 2, 3], 540);
+
+            let rNullApply = applyCall(sumArgs, null, null) + applyCall(sumArgs, undefined, undefined);
+            let rHoley = applyCall(sumArgs, null, [10, , 30]);
+            let rArrayLike = applyCall(sumArgs, null, { length: 3, 0: 5, 1: 6, 2: 7 });
+            let getterArr = [1, 2];
+            Object.defineProperty(getterArr, 1, {
+                configurable: true,
+                get() { elemGetters++; return 25; }
+            });
+            let rGetterApply = applyCall(sumArgs, null, getterArr);
+
+            let customIter = {
+                [Symbol.iterator]() {
+                    iterOpens++;
+                    let k = 0;
+                    return {
+                        next() {
+                            iterSteps++;
+                            if (k < 2) { k++; return { value: k * 10, done: false }; }
+                            return { value: undefined, done: true };
+                        }
+                    };
+                }
+            };
+            let rCustomHit = spreadCall(sumArgs, 3, customIter);
+            let proxyFn = new Proxy(sumArgs, {
+                apply(t, thisArg, args) { return t.apply(thisArg, args) + 5; }
+            });
+            let rCustomProxy = spreadCall(proxyFn, 3, customIter);
+            let rCustomThrow = spreadCall(123, 3, customIter);
+
+            let rCtorObj = spreadConstruct(SpreadPoint, [-1, 2, 3]);
+            let rCtorThrow = spreadConstruct(SpreadPoint, [-2, 2, 3]);
+            SpreadPoint.prototype = { tag: 500 };
+            let rCtorProto = spreadConstruct(SpreadPoint, [4, 5, 6]) + spreadConstruct(SpreadPoint, [1, 2, 3]);
+
+            __emit('varargs_ic', total, rNullApply, rHoley, rArrayLike, rGetterApply, rCustomHit, rCustomProxy, rCustomThrow, rCtorObj, rCtorThrow, rCtorProto, evalLog, iterOpens, iterSteps, elemGetters, finHits);
+            total + rHoley + rArrayLike + rGetterApply + rCustomHit + rCustomProxy + rCustomThrow + rCtorObj + rCtorThrow + rCtorProto;
+        ",
+        budget: 12_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "bound_call_and_construct_chains_varargs_proxy_and_limits",
+        source: "
+            'use strict';
+            let proxyApplies = 0;
+            let finHits = 0;
+
+            function compute(a, b, c, d) {
+                return this.bias + a * 1000 + b * 100 + c * 10 + d;
+            }
+            function BoundPoint(a, b, c) {
+                this.sum = a * 100 + b * 10 + c;
+                this.nt = new.target;
+                if (c === -1) return { sum: 777, tag: 0 };
+                if (c === -2) throw 53;
+            }
+            BoundPoint.prototype.tag = 40;
+            function recOverflow(n) { return recBound(n + 1) + 1; }
+            let recBound = recOverflow.bind(null);
+
+            function callBound(fn, x, y) {
+                let out = 0;
+                try { out = fn(x, y); } catch (e) { out = typeof e === 'number' ? e : 900; } finally { finHits++; }
+                return out;
+            }
+            function callBoundSpread(fn, arr) { return fn(...arr); }
+            function newBound(C, x) {
+                let out = 0;
+                try { let o = new C(x); out = o.sum + o.tag; } catch (e) { out = typeof e === 'number' ? e : 950; } finally { finHits++; }
+                return out;
+            }
+            function newBoundSpread(C, arr) { let o = new C(...arr); return o.sum + o.tag; }
+
+            let rA = { bias: 7 };
+            let rB = { bias: 999 };
+            let bSingle = compute.bind(rA, 1, 2);
+            let bChain = compute.bind(rA, 1).bind(rB, 2);
+            let cSingle = BoundPoint.bind({ ignored: 1 }, 3, 4);
+            let cChain = BoundPoint.bind({ ignored: 1 }, 3).bind({ ignored: 2 }, 4);
+
+            let total = 0;
+            for (let i = 0; i < 70; i++) {
+                let ephem = compute.bind({ bias: i % 5 }, 1, 2);
+                total += callBound(bSingle, i % 6, 3);
+                total += callBound(bChain, i % 6, 4);
+                total += callBound(ephem, 2, 5);
+                total += callBoundSpread(bChain, [i % 5, 6]);
+                total += newBound(cSingle, i % 5);
+                total += newBound(cChain, i % 5);
+                total += newBoundSpread(cChain, [i % 5]);
+            }
+
+            function CustomNT() {}
+            CustomNT.prototype.tag = 600;
+            let rcInst = Reflect.construct(cChain, [5], CustomNT);
+            let rReflectBound = rcInst.sum + rcInst.tag + (rcInst.nt === CustomNT ? 1 : 0);
+
+            let rCtorObj = newBound(cChain, -1);
+            let rCtorThrow = newBound(cChain, -2);
+            BoundPoint.prototype = { tag: 800 };
+            let rProtoMut = newBound(cChain, 2) + newBound(cChain, 3);
+
+            let pFn = new Proxy(compute, {
+                apply(t, thisArg, args) { proxyApplies++; return t.apply(thisArg, args) + 1; }
+            });
+            let rExcluded = callBound(pFn.bind(rA, 1, 2), 4, 5)
+                + callBound(Math.max.bind(null, 50), 10, 70)
+                + newBound(((a, b) => a + b).bind(null, 3), 4);
+
+            let rOv = 'none';
+            try { recBound(0); } catch (e) { rOv = e.name; }
+
+            __emit('bound_ic', total, rReflectBound, rCtorObj, rCtorThrow, rProtoMut, rExcluded, rOv, proxyApplies, finHits);
+            total + rReflectBound + rCtorObj + rCtorThrow + rProtoMut + rExcluded;
+        ",
+        budget: 12_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -1976,6 +2289,38 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
                     && stats.call_ic_invalidations >= 2
                     && stats.call_ic_misses >= 10,
                 "expected polymorphic call IC hits and invalidations in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "construct_ic_new_target_prototype_watch_returns_and_osr" {
+            assert!(
+                stats.construct_ic_hits >= 100
+                    && stats.construct_ic_invalidations >= 2
+                    && stats.native_osr_entries >= 1,
+                "expected construct IC hits, prototype invalidations, and OSR in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "varargs_spread_apply_construct_no_replay_and_osr" {
+            assert!(
+                stats.varargs_call_hits >= 100
+                    && stats.construct_ic_hits >= 30
+                    && stats.varargs_call_misses >= 4
+                    && stats.native_osr_entries >= 1,
+                "expected varargs/spread IC hits, misses, and OSR in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "bound_call_and_construct_chains_varargs_proxy_and_limits" {
+            assert!(
+                stats.bound_call_hits >= 150
+                    && stats.construct_ic_hits >= 60
+                    && stats.varargs_call_hits >= 60
+                    && stats.bound_call_misses >= 4,
+                "expected bound call/construct/varargs hits and misses in case {}: {:?}",
                 case.name,
                 stats
             );
@@ -2665,4 +3010,192 @@ fn differential_exact_budget_sweeps_across_monomorphic_and_polymorphic_call_ic()
             }
         }
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_construct_varargs_and_bound_calls() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "construct_prototype_watch_and_object_returns",
+            "
+            function C(x) {
+                this.v = x + 1;
+                if (x === 3) throw 19;
+                if (x === 4) return { v: 50 };
+                return 7;
+            }
+            C.prototype.k = 10;
+            function build(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    if (i === 15) C.prototype = { k: 20 };
+                    try {
+                        let o = new C(i % 5);
+                        s += o.v + (o.k === undefined ? 0 : o.k);
+                    } catch (e) {
+                        s += e;
+                    }
+                }
+                return s;
+            }
+            let acc = 0;
+            for (let r = 0; r < 20; r++) acc += build(25);
+            acc;
+            ",
+            true,
+            false,
+            false,
+        ),
+        (
+            "varargs_spread_and_bound_chain_calls",
+            "
+            function f(a, b, c) { return this.k + (a | 0) + (b | 0) + (c | 0); }
+            function C(a, b) { this.s = (a | 0) + (b | 0); }
+            let fb = f.bind({ k: 5 }, 1).bind({ k: 99 }, 2);
+            let cb = C.bind(null, 10);
+            function run(arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += fb(...arr);
+                    s += (new cb(...arr)).s;
+                }
+                return s;
+            }
+            let arr = [3];
+            let acc = 0;
+            for (let r = 0; r < 25; r++) acc += run(arr, 12);
+            acc;
+            ",
+            true,
+            true,
+            true,
+        ),
+    ];
+
+    for (name, source, expect_ctor, expect_varargs, expect_bound) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 12] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    let stats = tier.stats();
+                    if expect_ctor {
+                        assert!(
+                            stats.construct_ic_hits >= 20,
+                            "{name}: expected construct IC hits: {stats:?}"
+                        );
+                    }
+                    if expect_varargs {
+                        assert!(
+                            stats.varargs_call_hits >= 20,
+                            "{name}: expected varargs call hits: {stats:?}"
+                        );
+                    }
+                    if expect_bound {
+                        assert!(
+                            stats.bound_call_hits >= 20,
+                            "{name}: expected bound call hits: {stats:?}"
+                        );
+                    }
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn differential_construct_varargs_and_bound_match_interpreter() {
+    let mut ran = 0usize;
+    for case in CASES {
+        if matches!(
+            case.name,
+            "construct_ic_new_target_prototype_watch_returns_and_osr"
+                | "varargs_spread_apply_construct_no_replay_and_osr"
+                | "bound_call_and_construct_chains_varargs_proxy_and_limits"
+        ) {
+            let _ = run_interpreter_and_baseline(case);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, 3);
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+fn differential_construct_varargs_and_bound_match_pinned_native_jsc() {
+    let native_jsc = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let mut ran = 0usize;
+    for case in CASES {
+        if matches!(
+            case.name,
+            "construct_ic_new_target_prototype_watch_returns_and_osr"
+                | "varargs_spread_apply_construct_no_replay_and_osr"
+                | "bound_call_and_construct_chains_varargs_proxy_and_limits"
+        ) {
+            let source = full_source(case);
+            let output = Command::new(&native_jsc)
+                .args(["-e", &source])
+                .output()
+                .expect("launch native JSC");
+            assert!(
+                output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+                "native JSC failed on case {}: {output:?}",
+                case.name
+            );
+            let native_out = String::from_utf8(output.stdout).expect("utf-8 native JSC output");
+            let (interp_out, jit_out, _stats) = run_interpreter_and_baseline(case);
+            assert_eq!(
+                interp_out, native_out,
+                "interpreter vs native: {}",
+                case.name
+            );
+            assert_eq!(jit_out, native_out, "baseline vs native: {}", case.name);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, 3);
 }

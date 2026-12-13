@@ -724,6 +724,76 @@ mod linux_x86_64 {
                 print('call_ic', total, calls, fin);
                 ",
             ),
+            (
+                "construct_ic_new_target_prototype_watch_and_returns",
+                "
+                'use strict';
+                let gets = 0;
+                function Point(x, y, mode) {
+                    this.x = x;
+                    this.y = y;
+                    this.nt = new.target;
+                    if (mode === 1) return { x: x * 10, y: y * 10, tag: 0 };
+                    if (mode === 2) return 42;
+                }
+                Point.prototype.tag = 100;
+                function Sub() {}
+                Sub.prototype.tag = 500;
+                function make(C, x, y, mode) {
+                    let o = new C(x, y, mode);
+                    return o.x + o.y + (o.tag | 0);
+                }
+                let s = 0;
+                for (let i = 0; i < 70; i++) s += make(Point, i % 5, 2, 0);
+                let rObj = make(Point, 3, 4, 1);
+                let rPrim = make(Point, 3, 4, 2);
+                let rc = Reflect.construct(Point, [3, 4, 0], Sub);
+                let rNT = rc.x + rc.y + rc.tag + (rc.nt === Sub ? 1 : 0);
+                Point.prototype = { tag: 800 };
+                let rMut = make(Point, 2, 3, 0) + make(Point, 4, 5, 0);
+                let getterNT = Point.bind();
+                Object.defineProperty(getterNT, 'prototype', {
+                    configurable: true,
+                    get() { gets++; return { tag: 900 }; }
+                });
+                let rg = Reflect.construct(Point, [1, 2, 0], getterNT);
+                print('ctor_cli', s, rObj, rPrim, rNT, rMut, rg.x + rg.y + rg.tag, gets);
+                ",
+            ),
+            (
+                "varargs_spread_and_bound_call_construct_chains",
+                "
+                'use strict';
+                let evals = 0;
+                let iterCalls = 0;
+                function f(a, b, c) { return this.bias + (a | 0) + (b | 0) + (c | 0); }
+                function C(a, b) { this.s = (a | 0) + (b | 0); }
+                C.prototype.tag = 30;
+                function arg1(x) { evals++; return x + 1; }
+                let fb = f.bind({ bias: 10 }, 1).bind({ bias: 99 }, 2);
+                let cb = C.bind(null, 5);
+                function run(fn, ctor, arr) {
+                    return fn(...arr) + (new ctor(...arr)).s;
+                }
+                function spreadHead(fn, x, arr) {
+                    return fn(arg1(x), ...arr);
+                }
+                let sum = 0;
+                for (let i = 0; i < 70; i++) {
+                    sum += run(fb, cb, [i % 5]);
+                    sum += spreadHead(fb, i % 4, []);
+                }
+                let custom = {
+                    [Symbol.iterator]() {
+                        iterCalls++;
+                        let done = false;
+                        return { next() { if (!done) { done = true; return { value: 9, done: false }; } return { value: undefined, done: true }; } };
+                    }
+                };
+                let rIter = spreadHead(fb, 2, custom);
+                print('vb_cli', sum, rIter, evals, iterCalls);
+                ",
+            ),
         ];
 
         for (name, source) in cases {
@@ -1162,6 +1232,120 @@ mod linux_x86_64 {
             let acc = 0;
             for (let r = 0; r < 30; r++) acc += run(fns, 10);
             print(acc + fib(8));
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    budget_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 300_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(5)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_construct_varargs_bound_stats_and_exact_budget_parity() {
+        let script = "
+            'use strict';
+            function compute(a, b, c) { return this.bias + (a | 0) + (b | 0) + (c | 0); }
+            function Point(a, b) {
+                this.s = (a | 0) + (b | 0);
+                if (b === -1) return { s: 777, tag: 0 };
+            }
+            Point.prototype.tag = 40;
+            let fb = compute.bind({ bias: 10 }, 1).bind({ bias: 99 }, 2);
+            let cb = Point.bind(null, 5);
+            function drive(fn, ctor, arr) {
+                let r = fn(...arr);
+                let o = new ctor(...arr);
+                return r + o.s + o.tag;
+            }
+            let total = 0;
+            for (let i = 0; i < 80; i++) {
+                total += drive(fb, cb, [i % 6]);
+            }
+            Point.prototype = { tag: 800 };
+            total += drive(fb, cb, [3]);
+            total += drive(fb, cb, [4]);
+            total += drive(fb, cb, [-1]);
+            total += compute.apply({ bias: 10 }, [1, , 3]);
+            print('cli_cvb', total);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "construct_ic_hits") >= 40, "{stats:?}");
+        assert!(stat(&stats, "construct_ic_invalidations") >= 1, "{stats:?}");
+        assert!(stat(&stats, "varargs_hits") >= 80, "{stats:?}");
+        assert!(stat(&stats, "bound_hits") >= 80, "{stats:?}");
+
+        // Exact CLI `--max-instructions` sweep on construct + spread + chained bound calls.
+        let budget_script = "
+            function f(a, b, c) { return this.k + (a | 0) + (b | 0) + (c | 0); }
+            function C(a, b) { this.v = (a | 0) + (b | 0); if (b === 3) throw 17; }
+            let fb = f.bind({ k: 5 }, 1).bind({ k: 99 }, 2);
+            let cb = C.bind(null, 10);
+            function step(arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        s += fb(...arr);
+                        s += (new cb(i % 4)).v;
+                    } catch (e) {
+                        s += e;
+                    }
+                }
+                return s;
+            }
+            let arr = [3];
+            let acc = 0;
+            for (let r = 0; r < 14; r++) acc += step(arr, 10);
+            print(acc);
         ";
         let run_budget = |jit: bool, budget: usize| -> Output {
             let b = budget.to_string();
