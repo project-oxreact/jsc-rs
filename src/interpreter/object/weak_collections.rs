@@ -176,3 +176,85 @@ impl Runtime<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::CollectionScope;
+
+    // The VM walks closure environments separately from the heap. A
+    // protected register in a retired frame isn't necessarily a live key.
+    #[test]
+    fn weak_keys_release_suspended_frames_only_after_discovery() {
+        let realm = Rc::new(Realm::default());
+        let proto = realm.prototypes().unwrap().weak_map;
+        let table = realm
+            .space
+            .new_weak_collection(Some(proto), CollectionKind::Map)
+            .unwrap();
+        let map = realm.load(table).unwrap();
+        let key = realm.new_symbol(None, None).unwrap();
+        let R::Symbol(ref symbol) = key else {
+            unreachable!()
+        };
+        let middle = realm.create(None).unwrap();
+        let mid = middle.object().unwrap().identity();
+        let generator = realm.create(None).unwrap();
+        let id = generator.object().unwrap().identity();
+        realm
+            .generators
+            .borrow_mut()
+            .insert(id, GeneratorState::Suspended(42));
+        let owner = realm.create(None).unwrap();
+        realm
+            .space
+            .create_data_property(
+                owner.object().unwrap().identity(),
+                &PropertyKey::symbol(symbol.symbol_id().unwrap()),
+                Value::TRUE,
+            )
+            .unwrap();
+        realm
+            .space
+            .create_data_property(id, &"cycle".into(), owner.object().unwrap().identity())
+            .unwrap();
+        for (k, v) in [(symbol.identity(), mid), (mid, id)] {
+            assert!(
+                realm
+                    .space
+                    .weak_collection_set(table, k.handle().unwrap(), v)
+                    .unwrap()
+            );
+        }
+        drop(middle);
+        drop(generator);
+
+        let mut frames = Vec::new();
+        let mut trace = ClosureTrace::new(&realm);
+        trace.register(&map);
+        trace.follow(&mut frames).unwrap();
+        assert!(frames.is_empty());
+        // A symbol used only as a property name is a strong edge too.
+        trace.register(&owner);
+        trace.follow(&mut frames).unwrap();
+        assert_eq!(frames, [42]);
+        // A key in a live register may precede its table.
+        let mut reverse = ClosureTrace::new(&realm);
+        frames.clear();
+        reverse.register(&key);
+        reverse.follow(&mut frames).unwrap();
+        reverse.register(&map);
+        reverse.follow(&mut frames).unwrap();
+        assert_eq!(frames, [42]);
+
+        let runtime = Runtime::new(&realm);
+        drop(key);
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert!(realm.space.vm().is_live(id).unwrap());
+        drop(owner);
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert!(realm.space.vm().is_live(table).unwrap());
+        assert!(!realm.space.vm().is_live(id).unwrap());
+        assert!(!realm.space.vm().is_live(mid).unwrap());
+    }
+}

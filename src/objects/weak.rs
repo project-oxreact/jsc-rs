@@ -187,6 +187,31 @@ mod tests {
     }
 
     #[test]
+    fn tenured_key_protects_a_young_value_through_eden_only() {
+        let space = ObjectSpace::new();
+        let scope = space.vm().scope().unwrap();
+        let map = space
+            .new_weak_collection(None, CollectionKind::Map)
+            .unwrap();
+        scope.root(map).unwrap();
+        let key = space.new_object(None).unwrap();
+        {
+            let keys = space.vm().scope().unwrap();
+            keys.root(key).unwrap();
+            collect(&space);
+        }
+        let value = space.new_object(None).unwrap();
+        insert(&space, map, key, value);
+        let report = space.vm().collect_scope(CollectionScope::Eden).unwrap();
+        assert_eq!(report.ephemeron_marks, 1);
+        assert!(alive(&space, key) && alive(&space, value));
+        assert_eq!(len(&space, map), 1);
+        collect(&space);
+        assert!(!alive(&space, key) && !alive(&space, value));
+        assert_eq!(len(&space, map), 0);
+    }
+
+    #[test]
     fn replacement_deletion_and_table_death_release_values() {
         let space = ObjectSpace::new();
         let scope = space.vm().scope().unwrap();

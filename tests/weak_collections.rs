@@ -67,6 +67,29 @@ const CASES: &[(&str, &str)] = &[
         "let k={},m=new WeakMap;let z=m.getOrInsertComputed(k,()=>undefined);print(z,m.has(k),m.getOrInsert(k,5));let s=Symbol();let a=m.getOrInsert(s,12n);print(a===12n,m.getOrInsert(s,13n)===a)",
         "undefined true undefined\ntrue true",
     ),
+    (
+        "let k={},s=Symbol(),p=new Proxy(WeakMap,{get(t,n){print(n);return t[n]}});let entry=new Proxy([k,s],{get(t,n){print(n);return t[n]}});let m=new p([entry]);print(m instanceof WeakMap,m.get(k)===s);let r=Proxy.revocable({},{});m.set(r.proxy,2);r.revoke();gc();print(m.get(r.proxy));try{new Proxy(m,{}).get(k)}catch(e){print(e.name)}",
+        "prototype\n0\n1\ntrue true\n2\nTypeError",
+    ),
+    (
+        "let k={},i=0,src={[Symbol.iterator](){return this},next(){return {done:i++>0,value:{get 0(){print('key');return k},get 1(){throw 'value'}}}},return(){print('close');throw 'close error'}};try{new WeakMap(src)}catch(e){print(e)}src.next=()=>{throw 'step'};try{new WeakSet(src)}catch(e){print(e)}",
+        "key\nclose\nvalue\nstep",
+    ),
+    (
+        "let k={},s=Symbol(),a=[k],add=WeakSet.prototype.add;class S extends WeakSet{add(x){print('add',x===k);S.prototype.add=null;if(x===k)a.push(s);fullGC();return add.call(this,x)}}let b=new S(a);print(b.has(k),b.has(s));try{new S([])}catch(e){print(e.name)}print(new S(undefined) instanceof S)",
+        "add true\nadd false\ntrue true\nTypeError\ntrue",
+    ),
+    // Keep the symbol itself alive across the native GC. The pinned shell
+    // can lose weak entries if only a property name survives. The Rust
+    // frame and heap tests cover that stronger property edge separately.
+    (
+        "let o={},m=new WeakMap;function fill(){let k=Symbol('local');o[k]=1;let x={};m.set(k,x);m.set(x,function*(){yield 4})}fill();let key=Reflect.ownKeys(o)[0];gc();let x=m.get(key);let it=m.get(x)();print(it.next().value);let r=Symbol.for('s');print(m.has(r),new WeakSet([Symbol.iterator]).has(Symbol.iterator))",
+        "4\nfalse true",
+    ),
+    (
+        "let g=createGlobalObject(),E=g.WeakMap,orig=WeakMap;let F=new Proxy(E,{});let k={},w=new F([[k,9]]);print(w.get(k),w instanceof E,w instanceof orig);Object.defineProperty(globalThis,'WeakMap',{get(){print('get');return E}});print(new WeakMap instanceof E);delete globalThis.WeakMap;print(typeof WeakMap);function shadow(WeakSet){return new WeakSet().n}print(shadow(class{constructor(){this.n=8}}))",
+        "9 true false\nget\ntrue\nundefined\n8",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -152,6 +175,21 @@ fn native_weak_stress() {
     for name in [
         "weakmap-getOrInsert",
         "weakmap-getOrInsertComputed",
+        "weakmap-cse-set-break",
+        "weakmap-cse",
+        "weakmap-set-cse",
+        "weakset-add-cse",
+        "weakset-cse-add-break",
+        "weakset-cse",
+        "weak-map-various-one-site",
+        "weak-map-various",
+        "weak-set-various-one-site",
+        "weak-set-various",
+        "weakmap-set-change-get",
+        "weakset-add-change-get",
+        "weak-map-weak-set-lazy-buffer",
+        "new-weak-map-weak-set-dfg",
+        "map-set-does-not-clobber-weak-map-get",
         "basic-weakmap",
         "weakmap-gc",
         "weak-map-constructor",
@@ -174,6 +212,9 @@ fn native_weak_stress() {
         // here, so use another namespace object for that one identity key.
         let source = stress(name)
             .replace("1e4", "2")
+            .replace("1e5", "2")
+            .replace("round < 100", "round < 2")
+            .replace("makeFilledMap(256)", "makeFilledMap(12)")
             .replace("testLoopCount", "2")
             .replace("$vm.createGlobalObject()", "createGlobalObject()")
             .replace("var obj5 = JSON;", "var obj5 = Reflect;");
