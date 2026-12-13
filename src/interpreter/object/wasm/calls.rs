@@ -401,6 +401,11 @@ impl Invocation {
         let owner = Rc::clone(&self.realm);
         let realm = &owner;
         let runtime = Runtime::new(realm);
+        if matches!(self.phase, Phase::Enter | Phase::Forward)
+            && !self.function.signature.allows_js()
+        {
+            return Err(runtime.throw_type_error(wasm_exec::INVALID_JS_SIGNATURE, site));
+        }
         match self.phase {
             Phase::Caught | Phase::CaughtRef => {}
             Phase::Forward => {
@@ -455,7 +460,7 @@ impl Invocation {
                 if input.as_scalar().is_some_and(Word::is_null) {
                     if !expected.is_nullable() {
                         let message = if self.returning.is_some() {
-                            "Host function incorrectly returned null for a nonnullable reference type"
+                            wasm_exec::NULL_HOST_RESULT
                         } else if expected.is_func() {
                             MISMATCH
                         } else {
@@ -655,6 +660,13 @@ impl Invocation {
                         });
                         depth.set(depth.get() + 1);
                         continue;
+                    }
+                    if !function.signature.allows_js() {
+                        // This is a catchable JS boundary error. Keep the
+                        // suspended call site without decoding any handles.
+                        self.pin_call(&call)?;
+                        self.call = Some(call);
+                        return Err(runtime.throw_type_error(wasm_exec::INVALID_JS_SIGNATURE, site));
                     }
                     let args = call
                         .request

@@ -446,6 +446,11 @@ pub fn table_limit(initial: u32, maximum: Option<u32>, cap: u32) -> u32 {
 /// slot of a fresh local is a null one.
 pub(crate) const NULL_REF: u64 = 0;
 
+pub(crate) const INVALID_JS_SIGNATURE: &str =
+    "an exported wasm function cannot contain an invalid parameter or return value";
+pub(crate) const NULL_HOST_RESULT: &str =
+    "Host function incorrectly returned null for a nonnullable reference type";
+
 /// The slot of a reference to function `index`.
 pub(crate) fn function_reference(index: u32) -> u64 {
     u64::from(index) + 1
@@ -748,7 +753,11 @@ pub(crate) fn check_boundary(
     if module.type_signatures.iter().enumerate().any(|(i, sig)| {
         sig.params.iter().chain(&sig.results).any(|&v| {
             if v.is_exception() {
-                exposed.contains(&(i as u32))
+                if vm {
+                    tags.contains(&(i as u32))
+                } else {
+                    exposed.contains(&(i as u32))
+                }
             } else {
                 (!vm || tags.contains(&(i as u32))) && ValType::from_value(v.coarse()) != v
             }
@@ -1590,6 +1599,7 @@ impl Instance {
             .get(*self.function_types.get(index as usize)?)
     }
 
+    /// The coarse slot types for a function in the module index space.
     pub fn function_type_at(&self, index: u32) -> Option<&FuncType> {
         let type_index = *self.function_types.get(index as usize)?;
         self.types.get(type_index as usize)

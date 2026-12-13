@@ -106,6 +106,14 @@ impl Signatures {
 }
 
 impl Signature {
+    pub(crate) fn allows_js(&self) -> bool {
+        let ty = &self.types.0.types[self.index as usize];
+        !ty.params
+            .iter()
+            .chain(&ty.results)
+            .any(|v| v.is_exception())
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.types.resolve(other) == Some(self.index)
     }

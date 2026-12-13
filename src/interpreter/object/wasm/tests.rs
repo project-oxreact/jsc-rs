@@ -634,3 +634,42 @@ fn native_nonnullable_table_contracts() {
         NONNULLABLE_TABLE_CONTRACTS_RESULT,
     );
 }
+
+const INTERNAL_EXCEPTION_SIGNATURES: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+
+var extype=[[[105]],[[105]]],ex=mod(T([extype]),funcs([0]),exports([exp('x',0,0)]),code([body([32,0])]));
+var provider=inst(ex).exports.x;show(()=>provider(null));show(()=>provider({}));
+var guarded=mod(T([extype,[[],[[I32]]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),exports([exp('x',0,1)]),code([body([6,I32,208,105,16,0,209,25,65,2,11])]));
+var calls=0;function forbidden(x){calls++;return x}
+show(()=>c(guarded,forbidden).x());show(()=>c(guarded,provider).x());print(calls);
+var tunnel=mod(T([extype,[[],[]]]),sec(2,vec([imp('e','f',[0,0]),imp('e','raise',[0,1]),imp('e','gc',[0,1])])),funcs([1]),exports([exp('x',0,3)]),code([body([2,105,31,64,1,3,0,16,1,11,15,11,16,0,16,2,10])]));
+var token={};try{inst(tunnel,{e:{f:provider,raise:function(){throw token},gc:function(){gc()}}}).exports.x()}catch(e){print(e===token)}
+var re=mod(T([extype]),sec(2,vec([imp('env','f',[0,0])])),exports([exp('re',0,0)]));show(()=>c(re,forbidden).re(null));print(calls);"#;
+const INTERNAL_EXCEPTION_SIGNATURES_RESULT: &str =
+    "TypeError an exported wasm function cannot contain an invalid parameter or return value
+TypeError an exported wasm function cannot contain an invalid parameter or return value
+2
+1
+0
+true
+TypeError an exported wasm function cannot contain an invalid parameter or return value
+0";
+
+#[test]
+fn internal_exception_signatures() {
+    validated_fixture(
+        INTERNAL_EXCEPTION_SIGNATURES,
+        INTERNAL_EXCEPTION_SIGNATURES_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_internal_exception_signatures() {
+    native_fixture(
+        INTERNAL_EXCEPTION_SIGNATURES,
+        INTERNAL_EXCEPTION_SIGNATURES_RESULT,
+    );
+}
