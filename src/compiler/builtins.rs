@@ -389,7 +389,7 @@ impl StringMethod {
         // compiler lowering before this default path is reached.
         if matches!(
             self,
-            Self::Search | Self::Split | Self::Replace | Self::ReplaceAll
+            Self::Search | Self::Split | Self::Replace | Self::ReplaceAll | Self::MatchAll
         ) {
             return Ok(());
         }

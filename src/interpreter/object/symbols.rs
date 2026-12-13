@@ -32,9 +32,9 @@
 //! consumers that exist: `iterator` (the iteration paths in `iteration.rs`),
 //! `toStringTag` (`String(object)`), `toPrimitive` and `hasInstance`
 //! (refused as unsupported when an object has one), `isConcatSpreadable`,
-//! `match`, `replace`, `search` and `split` (refused when an argument has
-//! one). `species`, `unscopables`, `asyncIterator`, `dispose`,
-//! `asyncDispose` and `matchAll` have no consumer here: there are no
+//! `match`, `matchAll`, `replace`, `search` and `split` (dispatched when an
+//! argument has one). `species`, `unscopables`, `asyncIterator`, `dispose`
+//! and `asyncDispose` have no consumer here: there are no
 //! subclassed built-ins, `with`, async iteration or `using`, so they are only
 //! symbols.
 //!
