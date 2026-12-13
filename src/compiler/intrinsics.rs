@@ -245,6 +245,50 @@ impl Compiler<'_> {
         Ok((result, 1))
     }
 
+    /// `TypedArray.prototype.includes` with an observable fromIndex. The
+    /// initial length is captured before conversion; an empty view returns
+    /// false without converting it. The live element reads handle shrink and
+    /// detach, and SameValueZero finds NaN and either zero.
+    fn typed_includes_observable_frame(&mut self) -> Result<(i32, usize)> {
+        use super::array_slice::Step;
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let search = FIRST_ARGUMENT as i32;
+        let raw_from = FIRST_ARGUMENT as i32 + 1;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let result = self.local()?;
+        let false_value = self.constant(Word::from_bool(false))?;
+        self.mov(result, false_value)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let done = self.out.new_label();
+        let empty = self.binary(BinaryOp::StrictEq, length, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(empty)], done)?;
+        let from = self.primitive(raw_from, (0, 0), Hint::Number)?;
+        let index = self.slice_step(Step::Start, &[from, length], (0, 0))?;
+        let next = self.out.new_label();
+        let found = self.out.new_label();
+        self.out.bind(next)?;
+        let more = self.binary(BinaryOp::Lt, index, length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let value = self.get_member((target, index))?;
+        let same = self.emit_call(
+            Callee::Host(Host::SameValueZero),
+            &[search, value],
+            (0, 0),
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(same)], found)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(found)?;
+        let true_value = self.constant(Word::from_bool(true))?;
+        self.mov(result, true_value)?;
+        self.out.bind(done)?;
+        Ok((result, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -482,6 +526,7 @@ impl Compiler<'_> {
             TypedFillObservable => return self.typed_fill_observable_frame(),
             TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
             TypedAtObservable => return self.typed_at_observable_frame(),
+            TypedIncludesObservable => return self.typed_includes_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

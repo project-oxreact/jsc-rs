@@ -134,6 +134,26 @@ fn typed_at_observable(
         && matches!(args.first(), Some(RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `includes` with an object fromIndex,
+/// whose conversion must run in the VM. Primitive offsets keep the native path.
+fn typed_includes_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::Includes)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && matches!(args.get(1), Some(RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -728,6 +748,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     .is_some_and(|method| typed_at_observable(method, &call.receiver, args))
                 {
                     Some(BuiltinFrame::TypedAtObservable)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_includes_observable(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedIncludesObservable)
                 } else {
                     match call.function.host_constructor() {
                         Some(HostConstructor::Collection(kind)) if construct => {
@@ -2211,6 +2237,10 @@ fn execute_script_inner<B: ScriptHost>(
                                             Some(BuiltinFrame::TypedCopyWithinObservable)
                                         } else if typed_at_observable(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedAtObservable)
+                                        } else if typed_includes_observable(
+                                            method, &receiver, &args,
+                                        ) {
+                                            Some(BuiltinFrame::TypedIncludesObservable)
                                         } else {
                                             None
                                         };
