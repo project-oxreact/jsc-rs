@@ -104,6 +104,12 @@ impl Runtime<'_> {
         if object.is_promise() {
             return Ok("Promise".into());
         }
+        if let Ok(Some(kind)) = self.realm.space.weak_collection_kind(object.identity()) {
+            return Ok(match kind {
+                crate::objects::CollectionKind::Map => "WeakMap".into(),
+                crate::objects::CollectionKind::Set => "WeakSet".into(),
+            });
+        }
         if let Some(kind) = object.collection_kind() {
             return Ok(match kind {
                 crate::objects::CollectionKind::Map => "Map".into(),

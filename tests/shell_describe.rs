@@ -56,6 +56,8 @@ show('function',()=>describe(function f(){}));
 show('wrapper',()=>describe(new String('x')));
 show('typed',()=>describe(new Uint8Array([1,2])));
 show('map',()=>describe(new Map()));
+show('weakmap',()=>describe(new WeakMap()));
+show('weakset',()=>describe(new WeakSet()));
 show('error',()=>describe(new TypeError('x')).startsWith('Object: Error'));
 show('coercion',()=>{var log=[];var o={toString(){log.push('t')},valueOf(){log.push('v')},[Symbol.toPrimitive](){log.push('p')}};var d=describe(o);return [log.length,d.startsWith('Object:')].join('|')});
 show('tag',()=>{var log=[];var o={};Object.defineProperty(o,Symbol.toStringTag,{get(){log.push('tag');return 'X'}});var d=describe(o);return [log.length,d.startsWith('Object:')].join('|')});
@@ -77,6 +79,8 @@ const EXPECTED: &[&str] = &[
     "wrapper:Object: String",
     "typed:Object: Uint8Array, length: 2",
     "map:Object: Map",
+    "weakmap:Object: WeakMap",
+    "weakset:Object: WeakSet",
     "error:true",
     "coercion:0|true",
     "tag:0|true",
