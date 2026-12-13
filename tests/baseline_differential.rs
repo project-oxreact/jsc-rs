@@ -1060,10 +1060,10 @@ const CASES: &[DifferentialCase] = &[
         name: "property_getters_setters_throws_proxies_and_gc_churn",
         source: "
             function bump(v) { return v * 3 + 1; }
-            function readWrite(o, delta) {
+            function readWrite(o, delta, transform) {
                 'use strict';
                 var a = o.x;
-                var b = bump(a);
+                var b = transform(a);
                 o.x = b + delta;
                 return o.x;
             }
@@ -1073,7 +1073,7 @@ const CASES: &[DifferentialCase] = &[
 
             var plain = { x: 1 };
             for (var i = 0; i < 60; i++) {
-                readWrite(plain, 1);
+                readWrite(plain, 1, bump);
                 readKey(plain, 'x');
             }
 
@@ -1092,11 +1092,11 @@ const CASES: &[DifferentialCase] = &[
                 }
             };
 
-            var r1 = readWrite(obs, 2);
-            var r2 = readWrite(obs, 1);
+            var r1 = readWrite(obs, 2, bump);
+            var r2 = readWrite(obs, 1, bump);
             var setErr = 'none';
             try {
-                readWrite(obs, 10);
+                readWrite(obs, 10, bump);
             } catch (e) {
                 setErr = e.name + ':' + e.message;
             }
@@ -1106,12 +1106,12 @@ const CASES: &[DifferentialCase] = &[
                 get(t, k) { proxyLog = proxyLog + 1; return t[k] + 2; },
                 set(t, k, v) { proxyLog = proxyLog + 10; t[k] = v - 1; return true; }
             });
-            var pr = readWrite(px, 3);
+            var pr = readWrite(px, 3, bump);
 
             var nullErr = 'none';
-            try { readWrite(null, 1); } catch (e) { nullErr = e.name; }
+            try { readWrite(null, 1, bump); } catch (e) { nullErr = e.name; }
             var undefErr = 'none';
-            try { readWrite(undefined, 1); } catch (e) { undefErr = e.name; }
+            try { readWrite(undefined, 1, bump); } catch (e) { undefErr = e.name; }
 
             var sw = new String('xyz');
             var arr = [10, 20, 30];
