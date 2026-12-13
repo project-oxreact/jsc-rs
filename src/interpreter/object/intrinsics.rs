@@ -113,6 +113,9 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.includes` with an object fromIndex, converted
     /// against the length captured before the conversion.
     TypedIncludesObservable,
+    /// `TypedArray.prototype.indexOf` with an object fromIndex, converted
+    /// against the original length; live length trimming and strict equality.
+    TypedIndexOfObservable,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -198,7 +201,7 @@ impl BuiltinFrame {
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedAtObservable => 1,
-            Self::TypedIncludesObservable => 2,
+            Self::TypedIncludesObservable | Self::TypedIndexOfObservable => 2,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _)
             | Self::Array(ArrayBuiltin::CopyWithin) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {

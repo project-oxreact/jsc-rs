@@ -289,6 +289,56 @@ impl Compiler<'_> {
         Ok((result, 2))
     }
 
+    /// `TypedArray.prototype.indexOf` with an observable fromIndex. An empty
+    /// view returns -1 before conversion; the initial length clamps the index,
+    /// and the live length trims the search. Elements compare with strict
+    /// equality, so NaN never matches.
+    fn typed_index_of_observable_frame(&mut self) -> Result<(i32, usize)> {
+        use super::array_slice::Step;
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let search = FIRST_ARGUMENT as i32;
+        let raw_from = FIRST_ARGUMENT as i32 + 1;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let result = self.local()?;
+        let not_found = self.constant(Word::from_i32(-1))?;
+        self.mov(result, not_found)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let done = self.out.new_label();
+        let empty = self.binary(BinaryOp::StrictEq, length, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(empty)], done)?;
+        let from = self.primitive(raw_from, (0, 0), Hint::Number)?;
+        let index = self.slice_step(Step::Start, &[from, length], (0, 0))?;
+        let live = self.typed_step(TypedOp::Length { validate: false }, &[target])?;
+        let search_length = self.local()?;
+        let keep = self.out.new_label();
+        let shorter = self.binary(BinaryOp::Lt, live, length, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(shorter)], keep)?;
+        self.mov(search_length, length)?;
+        let bounded = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], bounded)?;
+        self.out.bind(keep)?;
+        self.mov(search_length, live)?;
+        self.out.bind(bounded)?;
+        let next = self.out.new_label();
+        let found = self.out.new_label();
+        self.out.bind(next)?;
+        let more = self.binary(BinaryOp::Lt, index, search_length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let value = self.get_member((target, index))?;
+        let equal = self.binary(BinaryOp::StrictEq, search, value, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(equal)], found)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(found)?;
+        self.mov(result, index)?;
+        self.out.bind(done)?;
+        Ok((result, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -527,6 +577,7 @@ impl Compiler<'_> {
             TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
             TypedAtObservable => return self.typed_at_observable_frame(),
             TypedIncludesObservable => return self.typed_includes_observable_frame(),
+            TypedIndexOfObservable => return self.typed_index_of_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),
