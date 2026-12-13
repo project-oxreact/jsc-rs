@@ -3469,10 +3469,14 @@ fn depend_effects_and_never_folds_to_zero() {
     let p = proc.add_const32(Origin::NONE, 0);
     let id = proc.add_depend(Origin::NONE, p).unwrap();
     let v = proc.value(id);
+    // Depend has a DATA edge via its operand, not a controlDependent effect
+    // (pinned constantEffectsForOpcode sets controlDependent only for
+    // Div/UDiv/Mod/UMod in this scalar subset).
     assert!(
-        v.control_dependent(),
-        "Depend blocks motion across control flow"
+        !v.control_dependent(),
+        "Depend is data-dependent, not control-dependent"
     );
+    assert_eq!(v.child(0), p, "the phantom operand edge is intact");
     assert!(!v.exits_sideways());
     assert!(!v.is_free(), "pinned isFree() does not list Depend");
     // Conservative non-folding: even a constant-zero phantom must NOT fold
@@ -3489,4 +3493,40 @@ fn depend_effects_and_never_folds_to_zero() {
     assert_eq!(proc.fold_binary(id), None);
     // ...but the phantom itself still folds independently.
     assert_eq!(proc.fold_binary(p), Some(Folded::I32(0)));
+}
+
+#[test]
+fn control_dependent_flags_match_pinned_scalar_subset() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::NONE, 6);
+    let b = proc.add_const32(Origin::NONE, 3);
+    // controlDependent: exactly Div/UDiv/Mod/UMod in this scalar subset.
+    for op in [Opcode::Div, Opcode::Mod, Opcode::UDiv, Opcode::UMod] {
+        let id = match op {
+            Opcode::UDiv => proc.add_udiv(Origin::NONE, a, b).unwrap(),
+            Opcode::UMod => proc.add_umod(Origin::NONE, a, b).unwrap(),
+            _ => proc.add_binary(op, true, Origin::NONE, a, b).unwrap(),
+        };
+        assert!(
+            proc.value(id).control_dependent(),
+            "{op:?} must be controlDependent"
+        );
+    }
+    // Everything else supported here is NOT controlDependent — including
+    // Depend (data edge only) and Check (exitsSideways, not controlDependent
+    // in constantEffectsForOpcode; forCheck sets exitsSideways + reads).
+    for (id, name) in [
+        (proc.add_depend(Origin::NONE, a).unwrap(), "Depend"),
+        (proc.add_add(Origin::NONE, a, b).unwrap(), "Add"),
+        (proc.add_mul(Origin::NONE, a, b).unwrap(), "Mul"),
+        (proc.add_clz(Origin::NONE, a).unwrap(), "Clz"),
+        (proc.add_check(Origin::NONE, a).unwrap(), "Check"),
+        (proc.add_frame_pointer(Origin::NONE), "FramePointer"),
+        (proc.add_nop(Origin::NONE), "Nop"),
+    ] {
+        assert!(
+            !proc.value(id).control_dependent(),
+            "{name} must not be controlDependent"
+        );
+    }
 }

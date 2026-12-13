@@ -19,7 +19,12 @@ fn depend_shape_constraints_and_effects() {
     assert_eq!(v.num_children(), 1);
     assert_eq!(v.ty(), Type::Int32);
     assert_eq!(v.origin().bytecode_index(), Some(2301));
-    assert!(v.control_dependent());
+    // Depend constrains ordering through its DATA edge (the phantom
+    // operand), not through a controlDependent effect: pinned
+    // constantEffectsForOpcode sets controlDependent only for
+    // Div/UDiv/Mod/UMod in this scalar subset.
+    assert!(!v.control_dependent());
+    assert_eq!(v.child(0), p, "phantom operand edge is intact");
     assert!(!v.exits_sideways());
     assert!(!v.is_free());
     assert!(!v.is_pure());

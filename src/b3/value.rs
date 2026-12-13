@@ -344,13 +344,16 @@ impl Value {
         self.exits_sideways()
     }
 
-    /// Whether this value is control-dependent: it must not be moved across
-    /// control flow. `Depend` is the canonical marker (pinned comment: users
-    /// of its result cannot execute until the phantom is computed), so this
-    /// port reports `control_dependent() == true` for Depend nodes;
-    /// Div/Mod-style controlDependent effects are out of scope here.
+    /// Whether this value carries the `controlDependent` effect: it must not
+    /// be moved across control flow. In the pinned `constantEffectsForOpcode`
+    /// only Div/UDiv/Mod/UMod set `controlDependent` in this scalar subset;
+    /// `Depend` does NOT — it constrains ordering through its data edge (its
+    /// operand) instead.
     pub const fn control_dependent(&self) -> bool {
-        matches!(self.kind.opcode(), Opcode::Depend)
+        matches!(
+            self.kind.opcode(),
+            Opcode::Div | Opcode::UDiv | Opcode::Mod | Opcode::UMod
+        )
     }
 
     /// `Value::returnsBool()`: comparison opcodes always return bool
