@@ -333,3 +333,150 @@ fn linked_validation_rejects_corruption() {
     bad_literal.literal_refs[0].instruction_offset = bad_literal.code_size;
     assert!(bad_literal.validate().is_err());
 }
+
+use jsc_rs::baseline::aarch64::frame::{ldp_gpr_post_word, stp_gpr_pre_word};
+use jsc_rs::baseline::aarch64::{mov_reg_word, ret_word};
+use std::collections::BTreeMap;
+
+struct Machine {
+    x: [u64; 32],
+    sp: u64,
+    z: bool,
+    steps: usize,
+}
+
+fn word_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ])
+}
+
+fn sign_extend_19(value: u32) -> i64 {
+    (((value & 0x7ffff) << 13) as i32 >> 13) as i64
+}
+
+/// Bounded software model of the exact instruction subset emitted by the
+/// mixed-control-flow fixture. Executes no host machine code.
+fn run_model(bytes: &[u8], code_size: usize, mut sp: u64) -> Machine {
+    let mut x = [0u64; 32];
+    let mut z = false;
+    let mut stack: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut pc = 0usize;
+    let mut steps = 0usize;
+    while pc < code_size {
+        steps += 1;
+        assert!(steps < 256, "bounded model exceeded its step limit");
+        let word = word_at(bytes, pc);
+        if word == stp_gpr_pre_word(Gpr::FP, Gpr::LR, Gpr::SP, -16).unwrap() {
+            sp -= 16;
+            stack.insert(sp, x[29]);
+            stack.insert(sp + 8, x[30]);
+            pc += 4;
+        } else if word == mov_reg_word(DataSize::X, Gpr::FP, Gpr::SP) {
+            x[29] = sp;
+            pc += 4;
+        } else if word
+            == add_sub_imm_word(DataSize::X, AddOp::Sub, Gpr::SP, Gpr::SP, 16, 0).unwrap()
+        {
+            sp -= 16;
+            pc += 4;
+        } else if word
+            == add_sub_imm_word(DataSize::X, AddOp::Add, Gpr::SP, Gpr::SP, 16, 0).unwrap()
+        {
+            sp += 16;
+            pc += 4;
+        } else if word == mov_reg_word(DataSize::X, Gpr::SP, Gpr::FP) {
+            sp = x[29];
+            pc += 4;
+        } else if word == ldp_gpr_post_word(Gpr::FP, Gpr::LR, Gpr::SP, 16).unwrap() {
+            x[29] = *stack.get(&sp).unwrap_or(&0);
+            x[30] = *stack.get(&(sp + 8)).unwrap_or(&0);
+            sp += 16;
+            pc += 4;
+        } else if word & 0xff00_0000 == 0x5800_0000 {
+            let imm19 = sign_extend_19(word >> 5);
+            let target = (pc as i64 + imm19 * 4) as usize;
+            x[(word & 0x1f) as usize] = u64_at(bytes, target);
+            pc += 4;
+        } else if word == add_sub_imm_word(DataSize::X, AddOp::Sub, Gpr::X0, Gpr::X0, 1, 0).unwrap()
+        {
+            x[0] = x[0].wrapping_sub(1);
+            pc += 4;
+        } else if word == compare_imm_word(DataSize::X, AddOp::Sub, Gpr::X0, 0, 0).unwrap() {
+            z = x[0] == 0;
+            pc += 4;
+        } else if word == ret_word(Gpr::LR) {
+            break;
+        } else if word == NOP {
+            pc += 4;
+        } else if word & 0xff00_0000 == 0x5400_0000 {
+            let cond = word & 0xf;
+            let imm19 = sign_extend_19(word >> 5);
+            // Only B.NE appears in this block.
+            assert_eq!(cond, 1, "unexpected conditional code {cond}");
+            if !z {
+                pc = (pc as i64 + imm19 * 4) as usize;
+            } else {
+                pc += 4;
+            }
+        } else {
+            panic!("unexpected instruction word {word:#010x}");
+        }
+    }
+    Machine { x, sp, z, steps }
+}
+
+#[test]
+fn linked_block_bounded_model_equivalence() {
+    let layout = FrameLayout::new(FrameKind::NonLeaf, &[], &[], 0, 8).unwrap();
+    let mut builder = BlockBuilder::new(layout);
+    builder.emit_prologue().unwrap();
+    let site0 = SiteId(0);
+    builder.begin_site(site0).unwrap();
+    builder.load_gpr_literal(site0, Gpr::X0, 3).unwrap();
+    builder.end_site(site0).unwrap();
+    let lloop = builder.new_label().unwrap();
+    builder.bind(lloop).unwrap();
+    {
+        let enc = builder.encoder_mut();
+        enc.emit_instruction_word(
+            add_sub_imm_word(DataSize::X, AddOp::Sub, Gpr::X0, Gpr::X0, 1, 0).unwrap(),
+        );
+        enc.emit_instruction_word(
+            compare_imm_word(DataSize::X, AddOp::Sub, Gpr::X0, 0, 0).unwrap(),
+        );
+    }
+    let site1 = SiteId(1);
+    builder.begin_site(site1).unwrap();
+    builder.cond_branch(site1, Condition::Ne, lloop).unwrap();
+    builder.end_site(site1).unwrap();
+    builder.emit_epilogue().unwrap();
+    builder.emit_return();
+    builder.set_resume_offset(site0, 100);
+    builder.set_resume_offset(site1, 104);
+    let block = builder.finish().unwrap();
+
+    let machine = run_model(block.bytes(), block.code_size, 0x1000);
+    // 3 - 1 - 1 - 1 == 0; the frame is balanced and fp/lr are restored.
+    assert_eq!(machine.x[0], 0);
+    assert_eq!(machine.sp, 0x1000);
+    assert_eq!(machine.x[29], 0);
+    assert_eq!(machine.x[30], 0);
+    assert!(machine.steps > 10);
+}

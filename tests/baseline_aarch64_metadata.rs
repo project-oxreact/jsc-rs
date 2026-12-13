@@ -245,3 +245,68 @@ fn metadata_block_cross_validation() {
         Err(MetadataError::UncoveredStackMap(0))
     );
 }
+
+#[test]
+fn metadata_covers_existing_integer_and_double_lowering() {
+    use jsc_rs::baseline::aarch64::double::{
+        DoubleInstr, DoubleOp, DoubleOperand, Fpr, lower_double_ops,
+    };
+    use jsc_rs::baseline::aarch64::integer::{BinOp, Instr, Operand, lower_integer_ops};
+
+    // Integer lowering: every emitted word belongs to a recorded site.
+    let int_instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(1),
+        },
+        Instr::Binary {
+            site: SiteId(1),
+            op: BinOp::Add,
+            dst: Gpr::X0,
+            lhs: Operand::reg(Gpr::X0),
+            rhs: Operand::imm(2),
+            checked: false,
+        },
+    ];
+    let int_block = lower_integer_ops(
+        &int_instrs,
+        jsc_rs::baseline::aarch64::integer::BudgetLimit::per_words(16),
+    )
+    .unwrap();
+    let int_resumes = BTreeMap::from([(0u32, 0usize), (1u32, 4usize)]);
+    let int_origins = PcOriginMap::from_sites(int_block.sites(), &int_resumes).unwrap();
+    assert_eq!(int_origins.code_size, int_block.bytes().len());
+    let int_meta = BlockMetadata::new(
+        int_origins,
+        ResumeEdgeTable::new(vec![], int_block.bytes().len()).unwrap(),
+        StackMapTable::new(vec![], int_block.bytes().len()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(int_meta.code_size(), int_block.bytes().len());
+
+    // Double lowering: same site records and origin construction.
+    let dbl_instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(1.0),
+        },
+        DoubleInstr::Binary {
+            site: SiteId(1),
+            op: DoubleOp::Add,
+            dst: Fpr::D0,
+            lhs: DoubleOperand::reg(Fpr::D0),
+            rhs: DoubleOperand::reg(Fpr::D0),
+        },
+    ];
+    let dbl_block = lower_double_ops(
+        &dbl_instrs,
+        jsc_rs::baseline::aarch64::integer::BudgetLimit::per_words(16),
+    )
+    .unwrap();
+    let dbl_resumes = BTreeMap::from([(0u32, 0usize), (1u32, 8usize)]);
+    let dbl_origins = PcOriginMap::from_sites(dbl_block.sites(), &dbl_resumes).unwrap();
+    assert_eq!(dbl_origins.code_size, dbl_block.bytes().len());
+    assert!(dbl_origins.contains_site(SiteId(1)));
+}
