@@ -1,0 +1,1090 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/assembler/{X86Assembler.h,MacroAssemblerX86_64.h,X86_64Registers.h}
+//   Source/JavaScriptCore/jit/{GPRInfo.h,AssemblyHelpers.h,JITArithmetic.cpp,
+//     JITAddGenerator.cpp,JITSubGenerator.cpp}
+// See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
+
+//! Safe Rust Linux x86-64 machine-code encoder for Baseline `JSVALUE64` guarded
+//! Int32 `op_add` and `op_sub` fast paths.
+//!
+//! This module translates an existing [`BinaryArithPlan`] into raw x86-64 bytes
+//! plus explicit slow-exit labels and `rel32` branch fixups. It emits pure data
+//! buffers (`Vec<u8>`) with zero `unsafe` code, zero executable/RWX mappings,
+//! and no runtime dependency on an external assembler.
+//!
+//! # Linux x86-64 System V / JSC `JSVALUE64` Register Contract
+//!
+//! Default register assignments ([`RegisterContract::SYSTEM_V_JSC`]) match
+//! pinned `jit/GPRInfo.h`, `assembler/X86_64Registers.h`, and
+//! `jit/JITArithmetic.cpp` (`JIT::emitMathICFast`):
+//!
+//! | Register | System V Role | JSC Role | Fast-Path Contract |
+//! | --- | --- | --- | --- |
+//! | `rdi` | Arg 0 (caller-saved) | `argumentGPR0` / `globalObjectGPR` | Preserved untouched for slow-path C calls |
+//! | `rsi` | Arg 1 (caller-saved) | `argumentGPR1` / `leftGPR` | Boxed `JSVALUE64` `lhs` on entry (unless `FastOperandLoads::OnlyRhs`); preserved on every slow exit |
+//! | `rdx` | Arg 2 (caller-saved) | `argumentGPR2` / `rightGPR` | Boxed `JSVALUE64` `rhs` on entry (unless `FastOperandLoads::OnlyLhs`); preserved on every slow exit |
+//! | `rax` | Return (caller-saved) | `returnValueGPR` / `resultGPR` | Receives boxed `JSVALUE64` Int32 result on fallthrough |
+//! | `r10` | Scratch (caller-saved) | `regT5` / `scratchGPR` | Scratch register for `op_sub` and aliasing `op_add` (`noOverlap(left, right, result, scratch)`) |
+//! | `r14` | Callee-saved | `numberTagRegister` | Must hold `JSValue::NumberTag` (`0xfffe_0000_0000_0000`) on entry; preserved read-only |
+//! | `rbx`, `rbp`, `r12`, `r13`, `r15`, `rsp` | Callee-saved / SP | JSC frame & tag state | Strictly preserved (never written) |
+//!
+//! # Tag Check & Boxing Semantics (`JSVALUE64`)
+//!
+//! Under `JSVALUE64`, boxed Int32 values occupy `0xfffe_0000_0000_0000..=0xfffe_0000_ffff_ffff`
+//! while all other well-formed JSValues (doubles including `-0.0`, cells/strings/objects,
+//! booleans, `null`, `undefined`) are strictly less than `NUMBER_TAG` (`0xfffe_0000_0000_0000`)
+//! under unsigned 64-bit comparison (`jit/AssemblyHelpers.h`, `branchIfNotInt32`):
+//!
+//! - Int32 guard: `cmp reg, r14` (`4c 39 ...`) followed by `jb rel32` (`0f 82 <rel32>`).
+//! - Checked 32-bit arithmetic: `addl` / `subl` writes the 32-bit target register, which
+//!   architecturally zero-extends bits 32..63 on x86-64, followed by `jo rel32` (`0f 80 <rel32>`).
+//! - Boxing (`AssemblyHelpers::boxInt32`): `orq r14, result` (`4c 09 ...`), with a preceding
+//!   `movq scratch, result` when `scratch != result`.
+//! - Direct slow plans (`plan.fast_path.is_none()`): unconditional `jmp rel32` (`e9 <rel32>`).
+
+use super::{
+    AddInput, BinaryArithOp, BinaryArithPlan, BytecodeIndex, DirectSlowReason, FastOperandLoads,
+    FastPathStep, OperandSide, SlowCaseKind, SlowCaseSite, SlowPathEntry, SlowPathPlan,
+};
+use crate::values::ValueBits;
+use std::fmt;
+
+/// `JSValue::NumberTag` on `JSVALUE64` (`0xfffe_0000_0000_0000`).
+pub const NUMBER_TAG: u64 = 0xfffe_0000_0000_0000;
+
+const _: () = {
+    assert!(ValueBits::from_i32(0).raw() == NUMBER_TAG);
+    assert!(ValueBits::from_i32(-1).raw() == (NUMBER_TAG | 0xffff_ffff));
+};
+
+// Opcode constants matching `assembler/X86Assembler.h`.
+const OP_ADD_EV_GV: u8 = 0x01;
+const OP_ADD_EAX_IV: u8 = 0x05;
+const OP_OR_EV_GV: u8 = 0x09;
+const OP_2BYTE_ESCAPE: u8 = 0x0f;
+const OP_SUB_EV_GV: u8 = 0x29;
+const OP_CMP_EV_GV: u8 = 0x39;
+const PRE_REX: u8 = 0x40;
+const OP_GROUP1_EV_IZ: u8 = 0x81;
+const OP_GROUP1_EV_IB: u8 = 0x83;
+const OP_MOV_EV_GV: u8 = 0x89;
+const OP_JMP_REL32: u8 = 0xe9;
+
+const OP2_JCC_REL32: u8 = 0x80;
+const GROUP1_OP_ADD: u8 = 0;
+const MOD_RM_REGISTER: u8 = 0b11 << 6;
+
+const CONDITION_OVERFLOW: u8 = 0x0; // X86Assembler::ConditionO
+const CONDITION_BELOW: u8 = 0x2; // X86Assembler::ConditionB
+
+/// x86-64 general-purpose register identifier (`assembler/X86_64Registers.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Gpr {
+    Rax = 0,
+    Rcx = 1,
+    Rdx = 2,
+    Rbx = 3,
+    Rsp = 4,
+    Rbp = 5,
+    Rsi = 6,
+    Rdi = 7,
+    R8 = 8,
+    R9 = 9,
+    R10 = 10,
+    R11 = 11,
+    R12 = 12,
+    R13 = 13,
+    R14 = 14,
+    R15 = 15,
+}
+
+impl Gpr {
+    /// All 16 architectural x86-64 general-purpose registers in hardware encoding order.
+    pub const ALL: [Self; 16] = [
+        Self::Rax,
+        Self::Rcx,
+        Self::Rdx,
+        Self::Rbx,
+        Self::Rsp,
+        Self::Rbp,
+        Self::Rsi,
+        Self::Rdi,
+        Self::R8,
+        Self::R9,
+        Self::R10,
+        Self::R11,
+        Self::R12,
+        Self::R13,
+        Self::R14,
+        Self::R15,
+    ];
+
+    /// Hardware register encoding (`0..=15`).
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// Low 3 bits encoded into ModR/M `reg` or `r/m`.
+    #[must_use]
+    pub const fn low3(self) -> u8 {
+        self.code() & 0b111
+    }
+
+    /// High bit (`r8..=r15`) encoded into `REX.R` or `REX.B`.
+    #[must_use]
+    pub const fn rex_bit(self) -> u8 {
+        self.code() >> 3
+    }
+
+    /// Whether referencing this register in a 32-bit instruction requires a `REX` prefix.
+    #[must_use]
+    pub const fn requires_rex(self) -> bool {
+        self.code() >= 8
+    }
+
+    /// Whether this register is callee-saved under the Linux x86-64 System V AMD64 ABI.
+    #[must_use]
+    pub const fn is_callee_saved_sysv(self) -> bool {
+        matches!(
+            self,
+            Self::Rbx | Self::Rbp | Self::R12 | Self::R13 | Self::R14 | Self::R15
+        )
+    }
+
+    /// Intel/AT&T 64-bit register name without prefix.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rax => "rax",
+            Self::Rcx => "rcx",
+            Self::Rdx => "rdx",
+            Self::Rbx => "rbx",
+            Self::Rsp => "rsp",
+            Self::Rbp => "rbp",
+            Self::Rsi => "rsi",
+            Self::Rdi => "rdi",
+            Self::R8 => "r8",
+            Self::R9 => "r9",
+            Self::R10 => "r10",
+            Self::R11 => "r11",
+            Self::R12 => "r12",
+            Self::R13 => "r13",
+            Self::R14 => "r14",
+            Self::R15 => "r15",
+        }
+    }
+}
+
+impl fmt::Display for Gpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Register assignment contract for emitted Linux x86-64 Baseline arithmetic snippets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisterContract {
+    /// System V argument 0 (`globalObjectGPR`), preserved untouched for slow-path C calls.
+    pub global_object: Gpr,
+    /// Boxed `JSVALUE64` `lhs` input register (`argumentGPR1`).
+    pub left: Gpr,
+    /// Boxed `JSVALUE64` `rhs` input register (`argumentGPR2`).
+    pub right: Gpr,
+    /// Boxed `JSVALUE64` output register (`returnValueGPR`).
+    pub result: Gpr,
+    /// Caller-saved scratch register (`regT5`); never overlaps `left`, `right`, or `result`.
+    pub scratch: Gpr,
+    /// Callee-saved register pinned to `NUMBER_TAG` (`0xfffe_0000_0000_0000`).
+    pub number_tag: Gpr,
+}
+
+impl RegisterContract {
+    /// Pinned JSC Linux x86-64 System V contract (`jit/GPRInfo.h`, `jit/JITArithmetic.cpp:996-1003`).
+    pub const SYSTEM_V_JSC: Self = Self {
+        global_object: Gpr::Rdi,
+        left: Gpr::Rsi,
+        right: Gpr::Rdx,
+        result: Gpr::Rax,
+        scratch: Gpr::R10,
+        number_tag: Gpr::R14,
+    };
+
+    /// Validate all non-aliasing and ABI safety invariants required by code emission.
+    ///
+    /// Note that `result` may alias `left` or `right` (supported by `JITAddGenerator`
+    /// and `JITSubGenerator` via `scratch`), whereas `left` and `right` must be distinct,
+    /// `scratch` must be disjoint from all other roles, `number_tag` must remain read-only,
+    /// and `rsp` may never be used as an operand or output register.
+    pub const fn validate(&self) -> Result<(), EncodeError> {
+        if matches!(self.global_object, Gpr::Rsp)
+            || matches!(self.left, Gpr::Rsp)
+            || matches!(self.right, Gpr::Rsp)
+            || matches!(self.result, Gpr::Rsp)
+            || matches!(self.scratch, Gpr::Rsp)
+            || matches!(self.number_tag, Gpr::Rsp)
+        {
+            return Err(EncodeError::InvalidContract(
+                "stack pointer rsp cannot be used in arithmetic register contract",
+            ));
+        }
+        if self.left as u8 == self.right as u8 {
+            return Err(EncodeError::InvalidContract(
+                "left and right operand registers must be distinct",
+            ));
+        }
+        if self.scratch as u8 == self.left as u8
+            || self.scratch as u8 == self.right as u8
+            || self.scratch as u8 == self.result as u8
+            || self.scratch as u8 == self.number_tag as u8
+            || self.scratch as u8 == self.global_object as u8
+        {
+            return Err(EncodeError::InvalidContract(
+                "scratch register must not alias left, right, result, number_tag, or global_object",
+            ));
+        }
+        if self.number_tag as u8 == self.left as u8
+            || self.number_tag as u8 == self.right as u8
+            || self.number_tag as u8 == self.result as u8
+            || self.number_tag as u8 == self.global_object as u8
+        {
+            return Err(EncodeError::InvalidContract(
+                "number_tag register must not alias left, right, result, or global_object",
+            ));
+        }
+        if self.global_object as u8 == self.left as u8
+            || self.global_object as u8 == self.right as u8
+            || self.global_object as u8 == self.result as u8
+        {
+            return Err(EncodeError::InvalidContract(
+                "global_object register must not alias left, right, or result",
+            ));
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    const fn operand_gpr(&self, side: OperandSide) -> Gpr {
+        match side {
+            OperandSide::Lhs => self.left,
+            OperandSide::Rhs => self.right,
+        }
+    }
+}
+
+impl Default for RegisterContract {
+    fn default() -> Self {
+        Self::SYSTEM_V_JSC
+    }
+}
+
+/// Branch instruction form emitted for a slow-path exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchKind {
+    /// `0F 82 <rel32>` (`jb rel32`): unsigned `< NumberTag` tag-check failure.
+    JbRel32,
+    /// `0F 80 <rel32>` (`jo rel32`): signed 32-bit arithmetic overflow.
+    JoRel32,
+    /// `E9 <rel32>` (`jmp rel32`): unconditional direct slow-path jump.
+    JmpRel32,
+}
+
+impl BranchKind {
+    /// Byte length of the encoded branch instruction.
+    #[must_use]
+    pub const fn instruction_len(self) -> usize {
+        match self {
+            Self::JbRel32 | Self::JoRel32 => 6,
+            Self::JmpRel32 => 5,
+        }
+    }
+
+    /// Offset of the 4-byte little-endian `rel32` field relative to the branch start.
+    #[must_use]
+    pub const fn disp32_relative_offset(self) -> usize {
+        match self {
+            Self::JbRel32 | Self::JoRel32 => 2,
+            Self::JmpRel32 => 1,
+        }
+    }
+}
+
+/// Explicit logical slow-exit label attached to a branch fixup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlowExitLabel {
+    /// Left operand failed `JSVALUE64` Int32 tag check (`lhs < NUMBER_TAG`).
+    LhsNotInt32,
+    /// Right operand failed `JSVALUE64` Int32 tag check (`rhs < NUMBER_TAG`).
+    RhsNotInt32,
+    /// Checked 32-bit add or sub overflowed signed `i32` range (`OF = 1`).
+    Int32Overflow,
+    /// Plan bypassed the Int32 fast path and jumps directly to the slow path.
+    DirectSlowCall(DirectSlowReason),
+}
+
+/// Recorded `rel32` branch site targeting a slow-path exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlowExitFixup {
+    /// Zero-based index into [`EncodedFastPath::slow_exits`].
+    pub index: usize,
+    /// Explicit slow-exit label describing why control leaves the fast path.
+    pub label: SlowExitLabel,
+    /// Corresponding plan [`SlowCaseSite`] (`None` for [`SlowExitLabel::DirectSlowCall`]).
+    pub slow_case: Option<SlowCaseSite>,
+    /// Encoded x86-64 branch instruction form.
+    pub branch: BranchKind,
+    /// Byte offset of the first opcode byte of this branch in [`EncodedFastPath::bytes`].
+    pub branch_offset: usize,
+    /// Byte offset of the 4-byte little-endian `rel32` displacement in [`EncodedFastPath::bytes`].
+    pub disp32_offset: usize,
+    /// Byte offset immediately following this branch (`RIP` base for `rel32 = target - next_ip`).
+    pub next_ip_offset: usize,
+    /// Linked byte target offset, or `None` while still carrying the placeholder `0` displacement.
+    pub target_offset: Option<usize>,
+}
+
+/// Errors returned while validating a [`BinaryArithPlan`] or [`RegisterContract`] for x86-64 emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodeError {
+    InvalidContract(&'static str),
+    MalformedPlan(&'static str),
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidContract(reason) => {
+                write!(f, "invalid x86-64 register contract: {reason}")
+            }
+            Self::MalformedPlan(reason) => {
+                write!(f, "malformed baseline arithmetic plan for x86-64: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// Errors returned while patching a `rel32` slow-exit displacement in an [`EncodedFastPath`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkError {
+    InvalidFixupIndex {
+        index: usize,
+        len: usize,
+    },
+    CorruptFixupOffset {
+        disp32_offset: usize,
+        code_len: usize,
+    },
+    DisplacementOutOfRange {
+        next_ip_offset: usize,
+        target_offset: usize,
+    },
+    LabelNotFound(SlowExitLabel),
+}
+
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidFixupIndex { index, len } => {
+                write!(
+                    f,
+                    "slow-exit fixup index {index} out of bounds for {len} fixups"
+                )
+            }
+            Self::CorruptFixupOffset {
+                disp32_offset,
+                code_len,
+            } => write!(
+                f,
+                "rel32 fixup at offset {disp32_offset} exceeds code buffer length {code_len}"
+            ),
+            Self::DisplacementOutOfRange {
+                next_ip_offset,
+                target_offset,
+            } => write!(
+                f,
+                "branch displacement from {next_ip_offset:#x} to {target_offset:#x} exceeds signed 32-bit range"
+            ),
+            Self::LabelNotFound(label) => {
+                write!(f, "no slow-exit fixup with label {label:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LinkError {}
+
+/// Encoded x86-64 machine code plus register contract and slow-exit fixups for one
+/// [`BinaryArithPlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedFastPath {
+    pub op: BinaryArithOp,
+    pub bytecode_index: BytecodeIndex,
+    pub resume_offset: usize,
+    pub contract: RegisterContract,
+    pub fast_loads: FastOperandLoads,
+    pub bytes: Vec<u8>,
+    /// Fallthrough offset on fast-path completion (`Some(bytes.len())`), or `None` when
+    /// control unconditionally branches via [`SlowExitLabel::DirectSlowCall`].
+    pub fast_path_end: Option<usize>,
+    pub slow_exits: Vec<SlowExitFixup>,
+    pub slow_path: SlowPathPlan,
+}
+
+impl EncodedFastPath {
+    /// Raw encoded x86-64 instruction bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Recorded slow-exit branch fixups in emission order.
+    #[must_use]
+    pub fn slow_exits(&self) -> &[SlowExitFixup] {
+        &self.slow_exits
+    }
+
+    /// Whether this encoding bypasses the Int32 fast path via an unconditional direct slow jump.
+    #[must_use]
+    pub const fn is_direct_slow(&self) -> bool {
+        self.fast_path_end.is_none()
+    }
+
+    /// Whether every recorded slow-exit branch has been linked to a target offset.
+    #[must_use]
+    pub fn is_fully_linked(&self) -> bool {
+        self.slow_exits
+            .iter()
+            .all(|fixup| fixup.target_offset.is_some())
+    }
+
+    /// Patch one `rel32` slow-exit branch to jump to `target_offset` (byte offset relative to
+    /// byte `0` of `self.bytes`), returning the signed 32-bit displacement written.
+    pub fn link_slow_exit(
+        &mut self,
+        fixup_index: usize,
+        target_offset: usize,
+    ) -> Result<i32, LinkError> {
+        let len = self.slow_exits.len();
+        let fixup = self
+            .slow_exits
+            .get_mut(fixup_index)
+            .ok_or(LinkError::InvalidFixupIndex {
+                index: fixup_index,
+                len,
+            })?;
+        let rel32 = patch_rel32(
+            &mut self.bytes,
+            fixup.disp32_offset,
+            fixup.next_ip_offset,
+            target_offset,
+        )?;
+        fixup.target_offset = Some(target_offset);
+        Ok(rel32)
+    }
+
+    /// Patch every slow-exit branch in this snippet to jump to a single unified slow-path
+    /// entry at `target_offset` (mirroring `JIT::linkAllSlowCases`).
+    pub fn link_all_slow_exits(&mut self, target_offset: usize) -> Result<(), LinkError> {
+        for index in 0..self.slow_exits.len() {
+            self.link_slow_exit(index, target_offset)?;
+        }
+        Ok(())
+    }
+
+    /// Patch every slow-exit branch matching `label` to jump to `target_offset`,
+    /// returning the number of branches patched.
+    pub fn link_slow_exit_label(
+        &mut self,
+        label: SlowExitLabel,
+        target_offset: usize,
+    ) -> Result<usize, LinkError> {
+        let mut linked = 0usize;
+        for index in 0..self.slow_exits.len() {
+            if self.slow_exits[index].label == label {
+                self.link_slow_exit(index, target_offset)?;
+                linked += 1;
+            }
+        }
+        if linked == 0 {
+            return Err(LinkError::LabelNotFound(label));
+        }
+        Ok(linked)
+    }
+}
+
+/// Branch site offsets returned by low-level [`X86_64Encoder`] branch emitters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BranchSite {
+    pub branch: BranchKind,
+    pub branch_offset: usize,
+    pub disp32_offset: usize,
+    pub next_ip_offset: usize,
+}
+
+/// Minimal safe x86-64 instruction encoder following pinned `assembler/X86Assembler.h`
+/// and `assembler/MacroAssemblerX86_64.h`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct X86_64Encoder {
+    bytes: Vec<u8>,
+}
+
+impl X86_64Encoder {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Emit `cmpq src, dst` (`OP_CMP_EvGv = 0x39`), computing `dst - src` (`X86Assembler::cmpq_rr`).
+    pub fn cmpq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_CMP_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `movl src, dst` (`OP_MOV_EvGv = 0x89`), zero-extending bits 32..63 (`X86Assembler::movl_rr`).
+    pub fn movl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_MOV_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `movq src, dst` (`OP_MOV_EvGv = 0x89`, 64-bit) (`X86Assembler::movq_rr`).
+    pub fn movq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_MOV_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `addl src, dst` (`OP_ADD_EvGv = 0x01`), zero-extending bits 32..63 (`X86Assembler::addl_rr`).
+    pub fn addl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_ADD_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `addl imm32, dst` (`X86Assembler::addl_ir`).
+    ///
+    /// Uses sign-extended `imm8` (`0x83 /0 ib`) when `imm` fits in `i8`, the short `eax`
+    /// form (`0x05 id`) when `dst == Rax`, and `0x81 /0 id` otherwise.
+    pub fn addl_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op32_rr(OP_GROUP1_EV_IB, GROUP1_OP_ADD, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.bytes.push(OP_ADD_EAX_IV);
+            } else {
+                self.one_byte_op32_rr(OP_GROUP1_EV_IZ, GROUP1_OP_ADD, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `subl src, dst` (`OP_SUB_EvGv = 0x29`), computing `dst = dst - src` and
+    /// zero-extending bits 32..63 (`X86Assembler::subl_rr`).
+    pub fn subl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_SUB_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `orq src, dst` (`OP_OR_EvGv = 0x09`, 64-bit) (`X86Assembler::orq_rr`).
+    pub fn orq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_OR_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `jb rel32` (`0F 82 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jb`).
+    pub fn jb_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32(CONDITION_BELOW, BranchKind::JbRel32)
+    }
+
+    /// Emit `jo rel32` (`0F 80 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jo`).
+    pub fn jo_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32(CONDITION_OVERFLOW, BranchKind::JoRel32)
+    }
+
+    /// Emit `jmp rel32` (`E9 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jmp`).
+    pub fn jmp_rel32(&mut self) -> BranchSite {
+        let branch_offset = self.bytes.len();
+        self.bytes.push(OP_JMP_REL32);
+        let disp32_offset = self.bytes.len();
+        self.bytes.extend_from_slice(&0i32.to_le_bytes());
+        let next_ip_offset = self.bytes.len();
+        BranchSite {
+            branch: BranchKind::JmpRel32,
+            branch_offset,
+            disp32_offset,
+            next_ip_offset,
+        }
+    }
+
+    /// Macro-assembler helper: `move32IfNeeded(src, dst)` (`MacroAssemblerX86_64.h:4922`).
+    pub fn move32_if_needed(&mut self, src: Gpr, dst: Gpr) {
+        if src != dst {
+            self.movl_rr(src, dst);
+        }
+    }
+
+    /// Macro-assembler helper: `move(src, dst)` (`MacroAssemblerX86_64.h:2709`).
+    pub fn move64_if_needed(&mut self, src: Gpr, dst: Gpr) {
+        if src != dst {
+            self.movq_rr(src, dst);
+        }
+    }
+
+    /// Macro-assembler helper: `AssemblyHelpers::branchIfNotInt32(gpr)` using `number_tag`
+    /// (`jit/AssemblyHelpers.h:533-538`, `MacroAssemblerX86_64.h:6729-6733`).
+    pub fn branch_if_not_int32(&mut self, gpr: Gpr, number_tag: Gpr) -> BranchSite {
+        self.cmpq_rr(number_tag, gpr);
+        self.jb_rel32()
+    }
+
+    /// Macro-assembler helper: `AssemblyHelpers::boxInt32(int_gpr, boxed_gpr)` using `number_tag`
+    /// (`jit/AssemblyHelpers.h:1174-1180`, `MacroAssemblerX86_64.h:5820-5830`).
+    ///
+    /// Precondition: the upper 32 bits of `int_gpr` are already zeroed by a preceding 32-bit
+    /// ALU instruction (`addl` / `subl`).
+    pub fn box_int32(&mut self, int_gpr: Gpr, boxed_gpr: Gpr, number_tag: Gpr) {
+        debug_assert!(number_tag != int_gpr && number_tag != boxed_gpr);
+        self.move64_if_needed(int_gpr, boxed_gpr);
+        self.orq_rr(number_tag, boxed_gpr);
+    }
+
+    fn jcc_rel32(&mut self, condition: u8, branch: BranchKind) -> BranchSite {
+        let branch_offset = self.bytes.len();
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_JCC_REL32 | condition);
+        let disp32_offset = self.bytes.len();
+        self.bytes.extend_from_slice(&0i32.to_le_bytes());
+        let next_ip_offset = self.bytes.len();
+        BranchSite {
+            branch,
+            branch_offset,
+            disp32_offset,
+            next_ip_offset,
+        }
+    }
+
+    fn emit_rex(&mut self, w: bool, reg_field: u8, rm: Gpr) {
+        let rex = PRE_REX | (u8::from(w) << 3) | ((reg_field >> 3) << 2) | rm.rex_bit();
+        self.bytes.push(rex);
+    }
+
+    fn one_byte_op32_rr(&mut self, opcode: u8, reg_field: u8, rm: Gpr) {
+        if reg_field >= 8 || rm.requires_rex() {
+            self.emit_rex(false, reg_field, rm);
+        }
+        self.bytes.push(opcode);
+        self.bytes
+            .push(MOD_RM_REGISTER | ((reg_field & 0b111) << 3) | rm.low3());
+    }
+
+    fn one_byte_op64_rr(&mut self, opcode: u8, reg_field: u8, rm: Gpr) {
+        self.emit_rex(true, reg_field, rm);
+        self.bytes.push(opcode);
+        self.bytes
+            .push(MOD_RM_REGISTER | ((reg_field & 0b111) << 3) | rm.low3());
+    }
+}
+
+/// Safely compute and write a little-endian `rel32` displacement (`target_offset - next_ip_offset`)
+/// at `bytes[disp32_offset..disp32_offset + 4]` (`X86Assembler::setRel32`).
+pub fn patch_rel32(
+    bytes: &mut [u8],
+    disp32_offset: usize,
+    next_ip_offset: usize,
+    target_offset: usize,
+) -> Result<i32, LinkError> {
+    let end = disp32_offset
+        .checked_add(4)
+        .filter(|&end| end <= bytes.len())
+        .ok_or(LinkError::CorruptFixupOffset {
+            disp32_offset,
+            code_len: bytes.len(),
+        })?;
+    let target = i128::try_from(target_offset).map_err(|_| LinkError::DisplacementOutOfRange {
+        next_ip_offset,
+        target_offset,
+    })?;
+    let next_ip =
+        i128::try_from(next_ip_offset).map_err(|_| LinkError::DisplacementOutOfRange {
+            next_ip_offset,
+            target_offset,
+        })?;
+    let rel32 = i32::try_from(target - next_ip).map_err(|_| LinkError::DisplacementOutOfRange {
+        next_ip_offset,
+        target_offset,
+    })?;
+    bytes[disp32_offset..end].copy_from_slice(&rel32.to_le_bytes());
+    Ok(rel32)
+}
+
+/// Encode a lowered [`BinaryArithPlan`] (`op_add` or `op_sub`) into Linux x86-64 machine code
+/// using the pinned System V / JSC register contract ([`RegisterContract::SYSTEM_V_JSC`]).
+///
+/// ```
+/// use jsc_rs::baseline::lower_script_adds;
+/// use jsc_rs::baseline::x86_64::{SlowExitLabel, encode_arith};
+/// use jsc_rs::compiler::compile;
+///
+/// let source: Vec<u16> = "let a = 19; a + 23;".encode_utf16().collect();
+/// let script = compile(&source).unwrap();
+/// let plans = lower_script_adds(&script).unwrap();
+/// let mut encoded = encode_arith(&plans[0]).unwrap();
+/// assert_eq!(encoded.slow_exits().len(), 2);
+/// assert_eq!(encoded.slow_exits()[0].label, SlowExitLabel::LhsNotInt32);
+/// assert_eq!(encoded.slow_exits()[1].label, SlowExitLabel::Int32Overflow);
+/// let slow_start = encoded.fast_path_end.unwrap();
+/// encoded.link_all_slow_exits(slow_start).unwrap();
+/// assert!(encoded.is_fully_linked());
+/// ```
+pub fn encode_arith(plan: &BinaryArithPlan) -> Result<EncodedFastPath, EncodeError> {
+    encode_arith_with_contract(plan, RegisterContract::SYSTEM_V_JSC)
+}
+
+/// Encode a lowered [`BinaryArithPlan`] (`op_add` or `op_sub`) into Linux x86-64 machine code
+/// using an explicit [`RegisterContract`].
+pub fn encode_arith_with_contract(
+    plan: &BinaryArithPlan,
+    contract: RegisterContract,
+) -> Result<EncodedFastPath, EncodeError> {
+    contract.validate()?;
+
+    match (&plan.fast_path, plan.slow_path.entry) {
+        (None, SlowPathEntry::DirectSlowCall(reason)) => {
+            let mut enc = X86_64Encoder::with_capacity(5);
+            let site = enc.jmp_rel32();
+            let fixup = SlowExitFixup {
+                index: 0,
+                label: SlowExitLabel::DirectSlowCall(reason),
+                slow_case: None,
+                branch: site.branch,
+                branch_offset: site.branch_offset,
+                disp32_offset: site.disp32_offset,
+                next_ip_offset: site.next_ip_offset,
+                target_offset: None,
+            };
+            Ok(EncodedFastPath {
+                op: plan.op,
+                bytecode_index: plan.bytecode_index,
+                resume_offset: plan.resume_offset,
+                contract,
+                fast_loads: plan.fast_loads,
+                bytes: enc.into_bytes(),
+                fast_path_end: None,
+                slow_exits: vec![fixup],
+                slow_path: plan.slow_path.clone(),
+            })
+        }
+        (None, SlowPathEntry::FromSlowCases) | (Some(_), SlowPathEntry::DirectSlowCall(_)) => Err(
+            EncodeError::MalformedPlan("fast_path presence disagrees with slow_path.entry"),
+        ),
+        (Some(fast), SlowPathEntry::FromSlowCases) => {
+            let mut enc = X86_64Encoder::with_capacity(40);
+            let mut slow_exits = Vec::with_capacity(fast.slow_cases.len());
+
+            let mut guarded_lhs = false;
+            let mut guarded_rhs = false;
+            let mut arith_result_gpr: Option<Gpr> = None;
+            let mut boxed = false;
+
+            for &step in &fast.steps {
+                match step {
+                    FastPathStep::LoadOperand { .. } => {
+                        if guarded_lhs || guarded_rhs || arith_result_gpr.is_some() || boxed {
+                            return Err(EncodeError::MalformedPlan(
+                                "LoadOperand appeared after guards or arithmetic",
+                            ));
+                        }
+                    }
+                    FastPathStep::GuardInt32 {
+                        side,
+                        slow_case_index,
+                        ..
+                    } => {
+                        if arith_result_gpr.is_some() || boxed {
+                            return Err(EncodeError::MalformedPlan(
+                                "GuardInt32 appeared after arithmetic step",
+                            ));
+                        }
+                        let (expected_kind, label) = match side {
+                            OperandSide::Lhs => {
+                                if guarded_lhs {
+                                    return Err(EncodeError::MalformedPlan(
+                                        "duplicate Lhs Int32 guard",
+                                    ));
+                                }
+                                guarded_lhs = true;
+                                (SlowCaseKind::LhsNotInt32, SlowExitLabel::LhsNotInt32)
+                            }
+                            OperandSide::Rhs => {
+                                if guarded_rhs {
+                                    return Err(EncodeError::MalformedPlan(
+                                        "duplicate Rhs Int32 guard",
+                                    ));
+                                }
+                                guarded_rhs = true;
+                                (SlowCaseKind::RhsNotInt32, SlowExitLabel::RhsNotInt32)
+                            }
+                        };
+                        let slow_case =
+                            expect_slow_case(&fast.slow_cases, slow_case_index, expected_kind)?;
+                        let site = enc
+                            .branch_if_not_int32(contract.operand_gpr(side), contract.number_tag);
+                        slow_exits.push(SlowExitFixup {
+                            index: slow_exits.len(),
+                            label,
+                            slow_case: Some(slow_case),
+                            branch: site.branch,
+                            branch_offset: site.branch_offset,
+                            disp32_offset: site.disp32_offset,
+                            next_ip_offset: site.next_ip_offset,
+                            target_offset: None,
+                        });
+                    }
+                    FastPathStep::CheckedAddInt32 {
+                        lhs,
+                        rhs,
+                        slow_case_index,
+                        ..
+                    } => {
+                        if plan.op != BinaryArithOp::Add {
+                            return Err(EncodeError::MalformedPlan(
+                                "CheckedAddInt32 appeared in non-op_add plan",
+                            ));
+                        }
+                        if arith_result_gpr.is_some() || boxed {
+                            return Err(EncodeError::MalformedPlan(
+                                "duplicate or misordered CheckedAddInt32 step",
+                            ));
+                        }
+                        let slow_case = expect_slow_case(
+                            &fast.slow_cases,
+                            slow_case_index,
+                            SlowCaseKind::Int32Overflow,
+                        )?;
+
+                        // Mirror `JITAddGenerator::generateInline` (`jit/JITAddGenerator.cpp:66-78`)
+                        // and `MacroAssemblerX86_64::branchAdd32` (`MacroAssemblerX86_64.h:3430-3489`).
+                        let (dest_gpr, site) = match (lhs, rhs) {
+                            (AddInput::Operand(side), AddInput::ConstInt32(imm))
+                            | (AddInput::ConstInt32(imm), AddInput::Operand(side)) => {
+                                if !operand_was_guarded(side, guarded_lhs, guarded_rhs) {
+                                    return Err(EncodeError::MalformedPlan(
+                                        "variable operand in CheckedAddInt32 was not Int32-guarded",
+                                    ));
+                                }
+                                let var = contract.operand_gpr(side);
+                                // Avoid clobbering any operand register that remains live on slow
+                                // exit (when `fast_loads == Both`, the non-positive constant input
+                                // is not reloaded on slow entry and must survive overflow).
+                                let aliases_live_input = match plan.fast_loads {
+                                    FastOperandLoads::OnlyLhs { .. } => {
+                                        contract.result == contract.left
+                                    }
+                                    FastOperandLoads::OnlyRhs { .. } => {
+                                        contract.result == contract.right
+                                    }
+                                    FastOperandLoads::Both => {
+                                        contract.result == contract.left
+                                            || contract.result == contract.right
+                                    }
+                                };
+                                let scratch = if !aliases_live_input && var != contract.result {
+                                    contract.result
+                                } else {
+                                    contract.scratch
+                                };
+                                enc.move32_if_needed(var, scratch);
+                                enc.addl_ir(imm, scratch);
+                                (scratch, enc.jo_rel32())
+                            }
+                            (
+                                AddInput::Operand(OperandSide::Lhs),
+                                AddInput::Operand(OperandSide::Rhs),
+                            ) => {
+                                if !guarded_lhs || !guarded_rhs {
+                                    return Err(EncodeError::MalformedPlan(
+                                        "both variable operands in CheckedAddInt32 must be Int32-guarded",
+                                    ));
+                                }
+                                let scratch = if contract.left != contract.result
+                                    && contract.right != contract.result
+                                {
+                                    contract.result
+                                } else {
+                                    contract.scratch
+                                };
+                                // `branchAdd32(Overflow, m_right, m_left, scratch)`:
+                                // `move32IfNeeded(m_left, scratch); addl(m_right, scratch); jo`
+                                enc.move32_if_needed(contract.left, scratch);
+                                enc.addl_rr(contract.right, scratch);
+                                (scratch, enc.jo_rel32())
+                            }
+                            (AddInput::ConstInt32(_), AddInput::ConstInt32(_)) => {
+                                return Err(EncodeError::MalformedPlan(
+                                    "CheckedAddInt32 cannot specialize both operands as ConstInt32",
+                                ));
+                            }
+                            (AddInput::Operand(_), AddInput::Operand(_)) => {
+                                return Err(EncodeError::MalformedPlan(
+                                    "CheckedAddInt32 operands must be ordered (Lhs, Rhs)",
+                                ));
+                            }
+                        };
+
+                        slow_exits.push(SlowExitFixup {
+                            index: slow_exits.len(),
+                            label: SlowExitLabel::Int32Overflow,
+                            slow_case: Some(slow_case),
+                            branch: site.branch,
+                            branch_offset: site.branch_offset,
+                            disp32_offset: site.disp32_offset,
+                            next_ip_offset: site.next_ip_offset,
+                            target_offset: None,
+                        });
+                        arith_result_gpr = Some(dest_gpr);
+                    }
+                    FastPathStep::CheckedSubInt32 {
+                        lhs,
+                        rhs,
+                        slow_case_index,
+                        ..
+                    } => {
+                        if plan.op != BinaryArithOp::Sub {
+                            return Err(EncodeError::MalformedPlan(
+                                "CheckedSubInt32 appeared in non-op_sub plan",
+                            ));
+                        }
+                        if arith_result_gpr.is_some() || boxed {
+                            return Err(EncodeError::MalformedPlan(
+                                "duplicate or misordered CheckedSubInt32 step",
+                            ));
+                        }
+                        if lhs != AddInput::Operand(OperandSide::Lhs)
+                            || rhs != AddInput::Operand(OperandSide::Rhs)
+                        {
+                            return Err(EncodeError::MalformedPlan(
+                                "CheckedSubInt32 requires register operands (Lhs, Rhs)",
+                            ));
+                        }
+                        if !guarded_lhs || !guarded_rhs {
+                            return Err(EncodeError::MalformedPlan(
+                                "both operands in CheckedSubInt32 must be Int32-guarded",
+                            ));
+                        }
+                        let slow_case = expect_slow_case(
+                            &fast.slow_cases,
+                            slow_case_index,
+                            SlowCaseKind::Int32Overflow,
+                        )?;
+
+                        // Mirror `JITSubGenerator::generateInline` on x86-64
+                        // (`jit/JITSubGenerator.cpp:64-67`):
+                        // `jit.move(m_left, m_scratchGPR);`
+                        // `branchSub32(Overflow, m_right, m_scratchGPR);`
+                        enc.move64_if_needed(contract.left, contract.scratch);
+                        enc.subl_rr(contract.right, contract.scratch);
+                        let site = enc.jo_rel32();
+
+                        slow_exits.push(SlowExitFixup {
+                            index: slow_exits.len(),
+                            label: SlowExitLabel::Int32Overflow,
+                            slow_case: Some(slow_case),
+                            branch: site.branch,
+                            branch_offset: site.branch_offset,
+                            disp32_offset: site.disp32_offset,
+                            next_ip_offset: site.next_ip_offset,
+                            target_offset: None,
+                        });
+                        arith_result_gpr = Some(contract.scratch);
+                    }
+                    FastPathStep::BoxAndStoreInt32 { .. } => {
+                        let Some(unboxed_gpr) = arith_result_gpr else {
+                            return Err(EncodeError::MalformedPlan(
+                                "BoxAndStoreInt32 appeared without preceding arithmetic step",
+                            ));
+                        };
+                        if boxed {
+                            return Err(EncodeError::MalformedPlan(
+                                "duplicate BoxAndStoreInt32 step",
+                            ));
+                        }
+                        enc.box_int32(unboxed_gpr, contract.result, contract.number_tag);
+                        boxed = true;
+                    }
+                }
+            }
+
+            if !boxed {
+                return Err(EncodeError::MalformedPlan(
+                    "fast path missing BoxAndStoreInt32 terminator",
+                ));
+            }
+            if slow_exits.len() != fast.slow_cases.len() {
+                return Err(EncodeError::MalformedPlan(
+                    "emitted slow-exit count does not match plan slow_cases",
+                ));
+            }
+
+            let bytes = enc.into_bytes();
+            let fast_path_end = Some(bytes.len());
+            Ok(EncodedFastPath {
+                op: plan.op,
+                bytecode_index: plan.bytecode_index,
+                resume_offset: plan.resume_offset,
+                contract,
+                fast_loads: plan.fast_loads,
+                bytes,
+                fast_path_end,
+                slow_exits,
+                slow_path: plan.slow_path.clone(),
+            })
+        }
+    }
+}
+
+fn operand_was_guarded(side: OperandSide, guarded_lhs: bool, guarded_rhs: bool) -> bool {
+    match side {
+        OperandSide::Lhs => guarded_lhs,
+        OperandSide::Rhs => guarded_rhs,
+    }
+}
+
+fn expect_slow_case(
+    slow_cases: &[SlowCaseSite],
+    index: usize,
+    expected_kind: SlowCaseKind,
+) -> Result<SlowCaseSite, EncodeError> {
+    let site = *slow_cases
+        .get(index)
+        .ok_or(EncodeError::MalformedPlan("slow_case_index out of bounds"))?;
+    if site.index != index || site.kind != expected_kind {
+        return Err(EncodeError::MalformedPlan(
+            "slow_case_index or kind does not match fast-path step",
+        ));
+    }
+    Ok(site)
+}

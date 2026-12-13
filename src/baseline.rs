@@ -25,12 +25,13 @@
 //!   requirements and post-instruction continuation offsets (`fastPathResumePoint`).
 //!
 //! This is a pure compilation and fast-path decision boundary. It allocates no
-//! executable memory, emits no machine code and does not alter default
-//! interpreter execution. Evaluating a lowered plan executes only the guarded
-//! Int32 fast path and returns complete [`FallbackMetadata`] whenever an
-//! operand is not a boxed Int32 (including `-0.0`, other doubles, strings,
-//! booleans, `null`, `undefined`, objects, symbols and `BigInt`) or when signed
-//! 32-bit addition overflows.
+//! executable memory and does not alter default interpreter execution. Evaluating
+//! a lowered plan executes only the guarded Int32 fast path and returns complete
+//! [`FallbackMetadata`] whenever an operand is not a boxed Int32 (including
+//! `-0.0`, other doubles, strings, booleans, `null`, `undefined`, objects,
+//! symbols and `BigInt`) or when signed 32-bit addition or subtraction overflows.
+//! The [`x86_64`] submodule lowers these plans into safe Linux x86-64 byte
+//! buffers and slow-exit branch fixups without allocating executable memory.
 //!
 //! ```
 //! use jsc_rs::baseline::{AddStepOutcome, lower_script};
@@ -61,6 +62,7 @@ use crate::values::ValueBits;
 
 mod add;
 mod profile;
+pub mod x86_64;
 
 pub use add::{
     AddInput, AddPlan, AddStepOutcome, BinaryArithOp, BinaryArithPlan, BinaryStepOutcome,
