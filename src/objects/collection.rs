@@ -299,9 +299,28 @@ impl ObjectSpace {
             })?)
     }
 
+    // OrderedHashMap uses interior mutability for live cursors. All calls
+    // to set/delete/clear MUST remain in with_collection (Vm::write).
+    // Read-only operations must not dirty a tenured table.
+    fn inspect_collection<R>(
+        &self,
+        cell: Value,
+        f: impl FnOnce(&Table) -> R,
+    ) -> Result<R, ObjError> {
+        if !cell.is_cell() {
+            return Err(ObjError::NotAnObject);
+        }
+        self.vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::Table(table)) => Some(f(table)),
+                _ => None,
+            })?
+            .ok_or(ObjError::NotAnObject)
+    }
+
     /// The number of entries (`size`).
     pub fn collection_size(&self, cell: Value) -> Result<usize, ObjError> {
-        self.with_collection(cell, |collection| collection.table.size())
+        self.inspect_collection(cell, |collection| collection.table.size())
     }
 
     /// `Map.prototype.get`: the mapped value, or `None` when the key is absent.
@@ -310,14 +329,14 @@ impl ObjectSpace {
         cell: Value,
         key: &CollectionKey,
     ) -> Result<Option<Value>, ObjError> {
-        self.with_collection(cell, |collection| {
+        self.inspect_collection(cell, |collection| {
             collection.table.get(key).map(|entry| entry.value)
         })
     }
 
     /// `has`.
     pub fn collection_has(&self, cell: Value, key: &CollectionKey) -> Result<bool, ObjError> {
-        self.with_collection(cell, |collection| collection.table.has(key))
+        self.inspect_collection(cell, |collection| collection.table.has(key))
     }
 
     /// `Map.prototype.set` and `Set.prototype.add`: stores `value` under
@@ -331,6 +350,11 @@ impl ObjectSpace {
         key_value: Value,
         value: Value,
     ) -> Result<bool, ObjError> {
+        self.require_live(key_value)?;
+        self.require_live(value)?;
+        if let CollectionKey::Cell(handle) = &key {
+            self.require_live(Value::Cell(*handle))?;
+        }
         self.with_collection(cell, |collection| {
             if let Some(entry) = collection.table.get(&key) {
                 collection.table.set(
@@ -369,7 +393,7 @@ impl ObjectSpace {
     /// The entries as `(key, value)` pairs in insertion order. The values are
     /// unrooted, as everything this module returns.
     pub fn collection_entries(&self, cell: Value) -> Result<Vec<(Value, Value)>, ObjError> {
-        self.with_collection(cell, |collection| {
+        self.inspect_collection(cell, |collection| {
             collection
                 .table
                 .values()
@@ -389,7 +413,7 @@ impl ObjectSpace {
         mode: IterationKind,
     ) -> Result<Value, ObjError> {
         let (flavor, entries) =
-            self.with_collection(target, |table| (table.kind, table.table.entries()))?;
+            self.inspect_collection(target, |table| (table.kind, table.table.entries()))?;
         let cell = self.alloc(proto, None, None)?;
         self.vm.write(cell, |object| {
             object.collection = Some(Box::new(Collection::Iterator(Cursor {

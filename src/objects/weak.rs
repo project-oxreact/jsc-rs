@@ -119,7 +119,15 @@ impl ObjectSpace {
 
     /// A present WeakSet entry returns Some(undefined), distinct from a miss.
     pub fn weak_collection_get(&self, cell: Value, key: Handle) -> Result<Option<Value>, ObjError> {
-        self.with_weak_table(cell, |table| table.entries.get(&key).copied())
+        if !cell.is_cell() {
+            return Err(ObjError::NotAnObject);
+        }
+        self.vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::Weak(table)) => Some(table.entries.get(&key).copied()),
+                _ => None,
+            })?
+            .ok_or(ObjError::NotAnObject)
     }
 
     /// Remove an entry, returning whether it existed.

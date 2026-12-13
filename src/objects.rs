@@ -398,6 +398,26 @@ impl Trace for Object {
     // storage charged below. All capacity changes pass through Vm::write.
     const TRACKED_COST: bool = true;
 
+    // Prototype and shape transitions, property/accessor and symbol keys,
+    // indexed/bulk writes, baseline cache hits, private slots, proxy slots,
+    // promise queues, iterator cursors and weak registrations all mutate
+    // through Vm::write. Captures are fixed at allocation. Reifying a name
+    // through Cell only changes a flag. Map storage is shared with readers
+    // but only the collection owner writes it (see collection.rs).
+    //
+    // Capability executors can publish resolver values through a shared
+    // Cell. EdgeSource may read external mutable slots (Wasm, disposables,
+    // iterator helpers). Those owners need a fresh scan on *every* Eden.
+    fn can_skip_eden(&self) -> bool {
+        self.edge_source.is_none()
+            && !matches!(
+                self.promise.as_deref(),
+                Some(promise::Slot::Function(
+                    promise::Function::CapabilityExecutor(_)
+                ))
+            )
+    }
+
     fn trace(&self, tracer: &mut Tracer<'_, Self>) {
         self.visit_values(&mut |value| value.trace(tracer));
         // A symbol key keeps the symbol's cell, and so its description, alive
@@ -1538,6 +1558,8 @@ mod array_differential;
 mod array_tests;
 #[cfg(test)]
 mod collection_tests;
+#[cfg(test)]
+mod eden;
 #[cfg(test)]
 mod integrity_differential;
 #[cfg(test)]
