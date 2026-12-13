@@ -49,13 +49,22 @@
 //! Each exit records its site and [`DoubleExitKind`] and links to the shared
 //! slow-path offset. Unchecked conversion emits `fcvtzs` alone.
 //!
+//! # Edges, spills and zero compares
+//!
+//! `Compare`/`BranchIf` against a `0.0` constant use `fcmp dN, #0.0` directly;
+//! `-0.0` compares equal to `+0.0` so the flags are unchanged. `Spill`/`Reload`
+//! use the integer lowerer's [`SpillSlot`]/[`SpillFrame`] contract to emit
+//! checked 64-bit `str d`/`ldr d` against `sp`, recording [`FpSpillRecord`]
+//! metadata, and reject unaligned or out-of-frame slots before charging budget.
+//!
 //! Nothing here allocates executable memory, publishes code, or runs native code.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use super::integer::{
-    LabelId, RelocError, RelocKind, Relocation, SiteId, SiteRecord, checked_relocation,
+    LabelId, RelocError, RelocKind, Relocation, SiteId, SiteRecord, SpillFrame, SpillKind,
+    SpillSlot, checked_relocation,
 };
 use super::{
     AArch64Encoder, Condition, EncodeError, Gpr, IMM12_MAX, Label, LabelError, MemOp, MoveWideOp,
@@ -235,6 +244,12 @@ pub fn fcmp_zero_word(lhs: Fpr) -> u32 {
 #[must_use]
 pub fn fcmpe_word(lhs: Fpr, rhs: Fpr) -> u32 {
     fcmp_word_with(0x10, lhs, rhs)
+}
+
+/// `fcmpe dN, #0.0`.
+#[must_use]
+pub fn fcmpe_zero_word(lhs: Fpr) -> u32 {
+    fcmp_word_with(0x18, lhs, Fpr::D0)
 }
 
 fn fp_int_conv_word(sf64: bool, opcode: u32, rn: u32, rd: u32) -> u32 {
@@ -480,6 +495,18 @@ pub enum DoubleInstr {
         dst: Fpr,
         src: Gpr,
     },
+    /// Store a double to a spill slot (`str d, [sp, #slot]`).
+    Spill {
+        site: SiteId,
+        reg: Fpr,
+        slot: SpillSlot,
+    },
+    /// Load a double from a spill slot (`ldr d, [sp, #slot]`).
+    Reload {
+        site: SiteId,
+        reg: Fpr,
+        slot: SpillSlot,
+    },
 }
 
 impl DoubleInstr {
@@ -496,7 +523,9 @@ impl DoubleInstr {
             | Self::CondBranch { site, .. }
             | Self::Bind { site, .. }
             | Self::ToInt32 { site, .. }
-            | Self::FromInt32 { site, .. } => site,
+            | Self::FromInt32 { site, .. }
+            | Self::Spill { site, .. }
+            | Self::Reload { site, .. } => site,
         }
     }
 }
@@ -530,6 +559,16 @@ pub struct DoubleSlowExit {
     pub site_offset: usize,
     pub target_offset: usize,
     pub form: super::BranchForm,
+}
+
+/// Metadata for an emitted FP spill or reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FpSpillRecord {
+    pub site: SiteId,
+    pub reg: Fpr,
+    pub slot: SpillSlot,
+    pub kind: SpillKind,
+    pub byte_offset: usize,
 }
 
 /// Consumed-word/byte accounting for one lowered double block.
@@ -593,6 +632,7 @@ pub struct LoweredDoubleBlock {
     pub sites: Vec<SiteRecord>,
     pub slow_exits: Vec<DoubleSlowExit>,
     pub relocations: Vec<Relocation>,
+    pub spills: Vec<FpSpillRecord>,
     pub slow_path_offset: usize,
     pub budget: DoubleBudget,
 }
@@ -616,6 +656,12 @@ impl LoweredDoubleBlock {
     #[must_use]
     pub fn slow_exits(&self) -> &[DoubleSlowExit] {
         &self.slow_exits
+    }
+
+    /// Emitted FP spill/reload metadata in emission order.
+    #[must_use]
+    pub fn spills(&self) -> &[FpSpillRecord] {
+        &self.spills
     }
 
     /// Whether every slow exit targets the shared slow-path entry.
@@ -643,6 +689,10 @@ pub enum DoubleError {
     UnboundLabel(LabelId),
     DuplicateLabel(LabelId),
     Relocation(RelocError),
+    SpillSlotOutOfFrame {
+        offset: u32,
+        frame_bytes: u32,
+    },
     ReferenceStepLimit {
         steps: usize,
     },
@@ -673,6 +723,13 @@ impl fmt::Display for DoubleError {
                 write!(f, "ARM64 double label {} was bound twice", label.0)
             }
             Self::Relocation(error) => write!(f, "AArch64 relocation error: {error}"),
+            Self::SpillSlotOutOfFrame {
+                offset,
+                frame_bytes,
+            } => write!(
+                f,
+                "ARM64 double spill slot at {offset} is unaligned or beyond the {frame_bytes}-byte frame"
+            ),
             Self::ReferenceStepLimit { steps } => {
                 write!(f, "ARM64 double reference model exceeded {steps} steps")
             }
@@ -853,6 +910,20 @@ fn resolve_operand(
     }
 }
 
+fn is_zero_constant(operand: DoubleOperand) -> bool {
+    matches!(operand, DoubleOperand::Const(value) if value == 0.0)
+}
+
+fn check_spill_slot(frame: SpillFrame, slot: SpillSlot) -> Result<(), DoubleError> {
+    if !slot.offset().is_multiple_of(8) || slot.offset().saturating_add(8) > frame.bytes {
+        return Err(DoubleError::SpillSlotOutOfFrame {
+            offset: slot.offset(),
+            frame_bytes: frame.bytes,
+        });
+    }
+    Ok(())
+}
+
 fn validate_instr(instr: &DoubleInstr) -> Result<(), DoubleError> {
     let check = |operand: DoubleOperand| match operand {
         DoubleOperand::Const(value) if value.is_nan() => Err(DoubleError::Unsupported(
@@ -874,23 +945,38 @@ fn validate_instr(instr: &DoubleInstr) -> Result<(), DoubleError> {
         | DoubleInstr::CondBranch { .. }
         | DoubleInstr::Bind { .. }
         | DoubleInstr::ToInt32 { .. }
-        | DoubleInstr::FromInt32 { .. } => Ok(()),
+        | DoubleInstr::FromInt32 { .. }
+        | DoubleInstr::Spill { .. }
+        | DoubleInstr::Reload { .. } => Ok(()),
     }
 }
 
-/// Lower a bounded double block with the pinned [`DoubleContract::BASELINE`].
+/// Lower a bounded double block with the pinned [`DoubleContract::BASELINE`] and
+/// no spill frame (FP spill/reload is rejected).
 pub fn lower_double_ops(
     instrs: &[DoubleInstr],
     limit: super::integer::BudgetLimit,
 ) -> Result<LoweredDoubleBlock, DoubleError> {
-    lower_double_ops_with_contract(instrs, DoubleContract::BASELINE, limit)
+    lower_double_ops_with_frame(instrs, DoubleContract::BASELINE, limit, SpillFrame::none())
 }
 
-/// Lower a bounded double block with an explicit scratch contract.
+/// Lower a bounded double block with an explicit scratch contract and no spill
+/// frame.
 pub fn lower_double_ops_with_contract(
     instrs: &[DoubleInstr],
     contract: DoubleContract,
     limit: super::integer::BudgetLimit,
+) -> Result<LoweredDoubleBlock, DoubleError> {
+    lower_double_ops_with_frame(instrs, contract, limit, SpillFrame::none())
+}
+
+/// Lower a bounded double block with an explicit scratch contract and spill
+/// frame; FP spill/reload outside the frame is rejected before charging budget.
+pub fn lower_double_ops_with_frame(
+    instrs: &[DoubleInstr],
+    contract: DoubleContract,
+    limit: super::integer::BudgetLimit,
+    frame: SpillFrame,
 ) -> Result<LoweredDoubleBlock, DoubleError> {
     contract.validate()?;
     for instr in instrs {
@@ -902,6 +988,7 @@ pub fn lower_double_ops_with_contract(
     let mut label_map: BTreeMap<u32, Label> = BTreeMap::new();
     let mut pending_relocs: Vec<PendingReloc> = Vec::new();
     let mut pending_slow: Vec<PendingDoubleSlow> = Vec::new();
+    let mut spills: Vec<FpSpillRecord> = Vec::new();
 
     for instr in instrs {
         let site = instr.site();
@@ -946,15 +1033,25 @@ pub fn lower_double_ops_with_contract(
                 signaling,
                 ..
             } => {
-                let mut forbidden = Vec::new();
-                let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
-                let right = resolve_operand(&mut em, contract, rhs, &mut forbidden)?;
-                let word = if signaling {
-                    fcmpe_word(left, right)
+                if is_zero_constant(rhs) {
+                    let mut forbidden = Vec::new();
+                    let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
+                    em.emit(if signaling {
+                        fcmpe_zero_word(left)
+                    } else {
+                        fcmp_zero_word(left)
+                    })?;
                 } else {
-                    fcmp_word(left, right)
-                };
-                em.emit(word)?;
+                    let mut forbidden = Vec::new();
+                    let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
+                    let right = resolve_operand(&mut em, contract, rhs, &mut forbidden)?;
+                    let word = if signaling {
+                        fcmpe_word(left, right)
+                    } else {
+                        fcmp_word(left, right)
+                    };
+                    em.emit(word)?;
+                }
             }
             DoubleInstr::BranchIf {
                 predicate,
@@ -963,10 +1060,16 @@ pub fn lower_double_ops_with_contract(
                 target,
                 ..
             } => {
-                let mut forbidden = Vec::new();
-                let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
-                let right = resolve_operand(&mut em, contract, rhs, &mut forbidden)?;
-                em.emit(fcmp_word(left, right))?;
+                if is_zero_constant(rhs) {
+                    let mut forbidden = Vec::new();
+                    let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
+                    em.emit(fcmp_zero_word(left))?;
+                } else {
+                    let mut forbidden = Vec::new();
+                    let left = resolve_operand(&mut em, contract, lhs, &mut forbidden)?;
+                    let right = resolve_operand(&mut em, contract, rhs, &mut forbidden)?;
+                    em.emit(fcmp_word(left, right))?;
+                }
                 let label = label_for(&mut em, &mut label_map, target);
                 let site_offset = em.b_cond_label(predicate.condition(), label)?;
                 pending_relocs.push(PendingReloc {
@@ -1019,6 +1122,40 @@ pub fn lower_double_ops_with_contract(
             }
             DoubleInstr::FromInt32 { dst, src, .. } => {
                 em.emit(scvtf_w_word(dst, src))?;
+            }
+            DoubleInstr::Spill { reg, slot, .. } => {
+                check_spill_slot(frame, slot)?;
+                let word = fp_load_store_unsigned_word(
+                    MemOp::Store,
+                    reg,
+                    Gpr::SP,
+                    i64::from(slot.offset()),
+                )?;
+                let byte_offset = em.emit(word)?;
+                spills.push(FpSpillRecord {
+                    site,
+                    reg,
+                    slot,
+                    kind: SpillKind::Spill,
+                    byte_offset,
+                });
+            }
+            DoubleInstr::Reload { reg, slot, .. } => {
+                check_spill_slot(frame, slot)?;
+                let word = fp_load_store_unsigned_word(
+                    MemOp::Load,
+                    reg,
+                    Gpr::SP,
+                    i64::from(slot.offset()),
+                )?;
+                let byte_offset = em.emit(word)?;
+                spills.push(FpSpillRecord {
+                    site,
+                    reg,
+                    slot,
+                    kind: SpillKind::Reload,
+                    byte_offset,
+                });
             }
         }
         let end = em.len();
@@ -1085,6 +1222,7 @@ pub fn lower_double_ops_with_contract(
         sites: site_map.into_values().collect(),
         slow_exits,
         relocations,
+        spills,
         slow_path_offset,
         budget,
     })
@@ -1285,6 +1423,7 @@ pub fn reference_eval(
         }
     }
 
+    let mut spill_memory: BTreeMap<u32, u64> = BTreeMap::new();
     let mut flags = Flags::default();
     let mut pc = 0usize;
     let mut steps = 0usize;
@@ -1407,6 +1546,16 @@ pub fn reference_eval(
             DoubleInstr::FromInt32 { dst, src, .. } => {
                 let value = *ints.get(&src.code()).unwrap_or(&0) as i32;
                 doubles.insert(dst.code(), value as f64);
+                pc += 1;
+            }
+            DoubleInstr::Spill { reg, slot, .. } => {
+                let value = *doubles.get(&reg.code()).unwrap_or(&0.0);
+                spill_memory.insert(slot.offset(), value.to_bits());
+                pc += 1;
+            }
+            DoubleInstr::Reload { reg, slot, .. } => {
+                let bits = *spill_memory.get(&slot.offset()).unwrap_or(&0);
+                doubles.insert(reg.code(), f64::from_bits(bits));
                 pc += 1;
             }
         }

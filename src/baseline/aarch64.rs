@@ -56,7 +56,10 @@
 //!
 //! The [`integer`] submodule generalizes on that boundary: an explicit integer
 //! IR with checked add/sub/mul, bitwise/shift, compare/test, branches and loops,
-//! spill/reload discipline, parallel moves and AAPCS64 boundary checks.
+//! spill/reload discipline, parallel moves and AAPCS64 boundary checks. The
+//! [`double`] submodule adds a bounded scalar-double subset (moves, exact
+//! constants, arithmetic, ordered/unordered compares, edges, checked int32
+//! conversions and FP spill/reload).
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.

@@ -760,3 +760,200 @@ fn double_conversion_budget_is_checked_before_partial_emit() {
         Err(DoubleError::BudgetExceeded { .. })
     ));
 }
+
+use jsc_rs::baseline::aarch64::double::lower_double_ops_with_frame;
+use jsc_rs::baseline::aarch64::integer::{SpillFrame, SpillKind, SpillSlot};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn double_spill_and_reload_match_clang() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(1.0),
+        },
+        DoubleInstr::Spill {
+            site: SiteId(1),
+            reg: Fpr::D0,
+            slot: SpillSlot::new(0),
+        },
+        DoubleInstr::Reload {
+            site: SiteId(2),
+            reg: Fpr::D1,
+            slot: SpillSlot::new(0),
+        },
+    ];
+    let frame = SpillFrame::new(16).unwrap();
+    let block = lower_double_ops_with_frame(
+        &instrs,
+        DoubleContract::BASELINE,
+        BudgetLimit::per_words(16),
+        frame,
+    )
+    .unwrap();
+    assert_eq!(block.spills().len(), 2);
+    assert_eq!(block.spills()[0].kind, SpillKind::Spill);
+    assert_eq!(block.spills()[0].byte_offset, 8);
+    assert_eq!(block.spills()[1].kind, SpillKind::Reload);
+    assert_eq!(block.spills()[1].byte_offset, 12);
+
+    let f = Fixture::new("spill");
+    let expected = f.assemble(
+        "movz x16, #0x3ff0, lsl #48\n\
+         fmov d0, x16\n\
+         str d0, [sp, #0]\n\
+         ldr d1, [sp, #0]\n",
+    );
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn double_spill_frame_is_checked() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let frame = SpillFrame::new(16).unwrap();
+    let out_of_frame = [DoubleInstr::Spill {
+        site: SiteId(0),
+        reg: Fpr::D0,
+        slot: SpillSlot::new(16),
+    }];
+    assert_eq!(
+        lower_double_ops_with_frame(
+            &out_of_frame,
+            DoubleContract::BASELINE,
+            BudgetLimit::per_words(16),
+            frame
+        ),
+        Err(DoubleError::SpillSlotOutOfFrame {
+            offset: 16,
+            frame_bytes: 16
+        })
+    );
+    let unaligned = [DoubleInstr::Reload {
+        site: SiteId(0),
+        reg: Fpr::D0,
+        slot: SpillSlot::new(4),
+    }];
+    assert_eq!(
+        lower_double_ops_with_frame(
+            &unaligned,
+            DoubleContract::BASELINE,
+            BudgetLimit::per_words(16),
+            frame
+        ),
+        Err(DoubleError::SpillSlotOutOfFrame {
+            offset: 4,
+            frame_bytes: 16
+        })
+    );
+    // Without a frame, FP spills are rejected.
+    assert!(matches!(
+        lower_double_ops(&out_of_frame, BudgetLimit::per_words(16)),
+        Err(DoubleError::SpillSlotOutOfFrame { .. })
+    ));
+    assert!(SpillFrame::new(12).is_err());
+}
+
+#[test]
+fn double_reference_model_models_spill_memory() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(7.5),
+        },
+        DoubleInstr::Spill {
+            site: SiteId(1),
+            reg: Fpr::D0,
+            slot: SpillSlot::new(0),
+        },
+        DoubleInstr::Move {
+            site: SiteId(2),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(9.5),
+        },
+        DoubleInstr::Reload {
+            site: SiteId(3),
+            reg: Fpr::D0,
+            slot: SpillSlot::new(0),
+        },
+    ];
+    let outcome = reference_eval(&instrs, &[]).unwrap();
+    let d0 = outcome
+        .doubles
+        .iter()
+        .find(|(code, _)| *code == Fpr::D0.code())
+        .map(|(_, bits)| *bits)
+        .unwrap();
+    assert_eq!(d0, 7.5f64.to_bits());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn double_compare_zero_loop_matches_clang() {
+    use jsc_rs::baseline::aarch64::integer::{RelocKind, SiteId};
+
+    let lloop = LabelId(0);
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(3.0),
+        },
+        DoubleInstr::Bind {
+            site: SiteId(1),
+            label: lloop,
+        },
+        DoubleInstr::Binary {
+            site: SiteId(2),
+            op: DoubleOp::Sub,
+            dst: Fpr::D0,
+            lhs: DoubleOperand::reg(Fpr::D0),
+            rhs: DoubleOperand::constant(1.0),
+        },
+        DoubleInstr::Compare {
+            site: SiteId(3),
+            lhs: DoubleOperand::reg(Fpr::D0),
+            rhs: DoubleOperand::constant(0.0),
+            signaling: false,
+        },
+        DoubleInstr::CondBranch {
+            site: SiteId(4),
+            condition: Condition::Gt,
+            target: lloop,
+        },
+    ];
+    let block = lower_double_ops(&instrs, BudgetLimit::per_words(32)).unwrap();
+    assert_eq!(block.relocations().len(), 1);
+    assert_eq!(block.relocations()[0].kind, RelocKind::Branch19);
+    assert_eq!(block.relocations()[0].target_offset, 8);
+
+    let f = Fixture::new("loop");
+    let expected = f.assemble(
+        "movz x16, #0x4008, lsl #48\n\
+         fmov d0, x16\n\
+         Lloop:\n\
+         movz x16, #0x3ff0, lsl #48\n\
+         fmov d30, x16\n\
+         fsub d0, d0, d30\n\
+         fcmp d0, #0.0\n\
+         b.gt Lloop\n",
+    );
+    assert_eq!(block.bytes(), expected);
+
+    // Reference model reaches +0.0 after three decrements.
+    let outcome = reference_eval(&instrs, &[]).unwrap();
+    let d0 = outcome
+        .doubles
+        .iter()
+        .find(|(code, _)| *code == Fpr::D0.code())
+        .map(|(_, bits)| f64::from_bits(*bits))
+        .unwrap();
+    assert_eq!(d0, 0.0);
+    assert!(d0.is_sign_positive());
+}
