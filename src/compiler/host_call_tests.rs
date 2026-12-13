@@ -380,6 +380,7 @@ mod typed {
             .unwrap(),
             fast,
             slow: None,
+            scalar: None,
             revocation: None,
         }
     }

@@ -7,6 +7,7 @@
 use super::{Effect, spec};
 use crate::dfg::SpeculatedType;
 use crate::interpreter::RuntimeValue;
+use crate::values::ValueBits;
 use std::fmt;
 
 /// Arguments a signature can describe, not counting the receiver
@@ -141,6 +142,49 @@ impl Signature {
         !self.effect.is_unknown()
     }
 
+    /// Whether the call involves only scalars (numbers, booleans, null and
+    /// undefined) and no class receiver, so that it can pass as bare words
+    /// to a [`ScalarFunction`](super::ScalarFunction).
+    #[must_use]
+    pub fn is_scalar(&self) -> bool {
+        let scalar = |ty: SpeculatedType| ty.bits() & !SCALAR == 0;
+        self.receiver == Receiver::Any
+            && scalar(self.result)
+            && self.arguments().iter().all(|argument| scalar(*argument))
+    }
+
+    /// The guard of a scalar call. The arguments are words, so no value is
+    /// cloned or classified beyond a mask test.
+    ///
+    /// # Errors
+    /// The first failing check, as [`Self::check`] reports it.
+    pub fn check_scalars(&self, arguments: &[ValueBits]) -> Result<(), GuardFailure> {
+        if arguments.len() != self.argument_count {
+            return Err(GuardFailure::Arity {
+                expected: self.argument_count,
+                actual: arguments.len(),
+            });
+        }
+        for (index, (word, allowed)) in arguments.iter().zip(&self.arguments).enumerate() {
+            if !allowed.contains(scalar_bits(*word)) {
+                return Err(GuardFailure::Argument(index));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a scalar result stays inside the declared type.
+    ///
+    /// # Errors
+    /// [`GuardFailure::Result`] when it does not.
+    pub fn check_scalar_result(&self, word: ValueBits) -> Result<(), GuardFailure> {
+        if self.result.contains(scalar_bits(word)) {
+            Ok(())
+        } else {
+            Err(GuardFailure::Result)
+        }
+    }
+
     /// The guard before a direct call. `class` is the embedder's tag on the
     /// receiver, if it is an object that has one.
     ///
@@ -200,7 +244,11 @@ pub fn admits(allowed: SpeculatedType, value: &RuntimeValue) -> bool {
     }
 }
 
-fn scalar_bits(word: crate::values::ValueBits) -> u64 {
+/// What a scalar value can be: a number, a boolean, null or undefined.
+const SCALAR: u64 =
+    SpeculatedType::BYTECODE_NUMBER | SpeculatedType::BOOLEAN | SpeculatedType::OTHER;
+
+fn scalar_bits(word: ValueBits) -> u64 {
     if let Some(int) = word.as_i32() {
         if int == 0 || int == 1 {
             spec::BOOL_INT32

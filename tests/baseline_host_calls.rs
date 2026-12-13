@@ -72,6 +72,7 @@ fn function(
         signature: Signature::new(Receiver::Any, args, result, effect).unwrap(),
         fast,
         slow,
+        scalar: None,
         revocation: None,
     }
 }

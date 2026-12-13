@@ -9,13 +9,14 @@
 //! callee's identity, one realm and one realm epoch together, and a different
 //! realm or epoch never matches, so an entry cannot outlive a replaced
 //! function, a collection that could have freed its cell, or the realm it was
-//! made in. It stores a copy of the realm's [`ResolvedHost`] (no cell, no
-//! realm), and a callee that is not a host function is remembered as a
+//! made in. It shares the realm's [`ResolvedHost`] (no cell, no
+//! realm), so a hit clones nothing, and a callee that is not a host function is remembered as a
 //! negative entry so that the site skips the lookup that proved it.
 //!
 //! The cache is a plain value. Its counters are what a release build keeps.
 
 use super::ResolvedHost;
+use std::rc::Rc;
 
 /// Callees a site remembers. A fifth callee replaces the oldest entry.
 pub const WAYS: usize = 4;
@@ -55,7 +56,7 @@ struct Entry<K> {
     epoch: u64,
     key: K,
     /// `None` remembers a callee that is not a host function.
-    host: Option<ResolvedHost>,
+    host: Option<Rc<ResolvedHost>>,
 }
 
 /// The ways of one call site. `K` is the callee's identity.
@@ -85,7 +86,7 @@ impl<K: Copy + Eq> DispatchCache<K> {
     /// The entry for `key` made in this realm and epoch. The outer `Option`
     /// is whether the cache knows the callee; the inner is whether it is a host
     /// function.
-    pub fn lookup(&mut self, realm: u64, epoch: u64, key: &K) -> Option<Option<&ResolvedHost>> {
+    pub fn lookup(&mut self, realm: u64, epoch: u64, key: &K) -> Option<Option<&Rc<ResolvedHost>>> {
         let found = self
             .ways
             .iter()
@@ -105,7 +106,7 @@ impl<K: Copy + Eq> DispatchCache<K> {
 
     /// Remember what `key` resolved to. Entries of another realm or epoch go
     /// first; with none to drop, the oldest way is replaced.
-    pub fn fill(&mut self, realm: u64, epoch: u64, key: K, host: Option<ResolvedHost>) {
+    pub fn fill(&mut self, realm: u64, epoch: u64, key: K, host: Option<Rc<ResolvedHost>>) {
         for way in &mut self.ways {
             if way
                 .as_ref()

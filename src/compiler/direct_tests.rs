@@ -72,6 +72,34 @@ fn lies(_: &Call<'_>) -> std::result::Result<RuntimeValue, RuntimeValue> {
     Ok(RuntimeValue::text("not a number"))
 }
 
+fn scalar_sum(
+    words: &[crate::values::ValueBits],
+) -> std::result::Result<crate::values::ValueBits, RuntimeValue> {
+    let n = |word: &crate::values::ValueBits| {
+        word.as_i32()
+            .ok_or_else(|| RuntimeValue::text("scalar arity"))
+    };
+    let [a, b] = words else {
+        return Err(RuntimeValue::text("scalar arity"));
+    };
+    Ok(crate::values::ValueBits::from_number_purified(
+        f64::from(n(a)?) + f64::from(n(b)?),
+    ))
+}
+
+fn scalar_fraction(
+    _: &[crate::values::ValueBits],
+) -> std::result::Result<crate::values::ValueBits, RuntimeValue> {
+    // Declared to return an int32: a fraction is outside the signature.
+    Ok(crate::values::ValueBits::from_number_purified(0.5))
+}
+
+fn scalar_boom(
+    _: &[crate::values::ValueBits],
+) -> std::result::Result<crate::values::ValueBits, RuntimeValue> {
+    Err(RuntimeValue::text("scalar boom"))
+}
+
 fn pure() -> Effect {
     Effect::for_pure()
 }
@@ -89,6 +117,7 @@ fn function(
         signature: Signature::new(Receiver::Any, args, result, effect).unwrap(),
         fast,
         slow: None,
+        scalar: None,
         revocation: None,
     }
 }
@@ -96,8 +125,28 @@ fn function(
 fn host_functions() -> Vec<HostFunction> {
     let mut add = function("add", &[int32(), int32()], number(), pure(), sum);
     add.slow = Some(checked_sum);
+    let mut sadd = function("sadd", &[int32(), int32()], number(), pure(), sum);
+    sadd.scalar = Some(scalar_sum);
+    sadd.slow = Some(checked_sum);
+    let mut sfraction = function("sfraction", &[], int32(), pure(), lies);
+    sfraction.scalar = Some(scalar_fraction);
+    let mut sboom = function("sboom", &[], int32(), pure(), explode);
+    sboom.scalar = Some(scalar_boom);
+    // A string result is not scalar, so the scalar entry point is ignored.
+    let mut slabel = function(
+        "slabel",
+        &[int32()],
+        spec::of(SpeculatedType::STRING),
+        pure(),
+        label,
+    );
+    slabel.scalar = Some(scalar_fraction);
     vec![
         add,
+        sadd,
+        sfraction,
+        sboom,
+        slabel,
         function("strictAdd", &[int32(), int32()], number(), pure(), sum),
         function("explode", &[], int32(), pure(), explode),
         function(
@@ -276,4 +325,54 @@ fn a_script_cannot_reach_the_entry_point_around_its_guard() {
     let (value, stats) = answer("let f = add; globalThis.add = 0; f(1, 2) + f(1.5, 1.5)");
     assert_eq!(value, "6");
     assert_eq!((stats.direct, stats.slow), (1, 1));
+}
+
+#[test]
+fn a_scalar_entry_point_answers_exactly_as_the_value_entry_point_does() {
+    let (value, stats) = answer("sadd(2, 3)");
+    assert_eq!(value, "5");
+    assert_eq!((stats.direct, stats.slow, stats.generic), (1, 0, 0));
+    let (scalar, _) = answer("let s = 0; for (let i = 0; i < 200; i++) s = sadd(s, i); s");
+    let (general, _) = answer("let s = 0; for (let i = 0; i < 200; i++) s = add(s, i); s");
+    assert_eq!(scalar, general);
+    assert_eq!(scalar, "19900");
+}
+
+#[test]
+fn a_scalar_call_that_fails_the_guard_takes_the_checked_entry_point() {
+    // A string is no scalar, a fraction is no int32 and a missing argument is
+    // an arity failure: each leaves for the checked entry point.
+    let (value, stats) = answer("sadd(1.5, 2)");
+    assert_eq!(value, "3.5");
+    assert_eq!((stats.direct, stats.argument_exits, stats.slow), (0, 1, 1));
+    let (value, stats) = answer("sadd(1, 2) + sadd(7, 8)");
+    assert_eq!(value, "18");
+    assert_eq!(stats.direct, 2);
+    let (value, stats) = answer("try { sadd(1) } catch (e) { e }");
+    assert_eq!(value, "arity");
+    assert_eq!(stats.arity_exits, 1);
+    let (value, stats) = answer("try { sadd('1', 2) } catch (e) { e }");
+    assert_eq!(value, "not numbers");
+    assert_eq!((stats.argument_exits, stats.slow), (1, 1));
+}
+
+#[test]
+fn a_scalar_result_outside_the_signature_cannot_reach_a_register() {
+    let (value, stats) = answer("try { sfraction(); 'no' } catch (e) { e instanceof TypeError }");
+    assert_eq!(value, "true");
+    assert_eq!((stats.result_exits, stats.direct), (1, 0));
+}
+
+#[test]
+fn a_scalar_function_throws_its_value_at_the_call_site() {
+    let (value, stats) = answer("try { sboom(); 'no' } catch (e) { 'caught ' + e }");
+    assert_eq!(value, "caught scalar boom");
+    assert_eq!((stats.direct, stats.thrown), (1, 1));
+}
+
+#[test]
+fn a_signature_with_a_string_result_ignores_the_scalar_entry_point() {
+    let (value, stats) = answer("slabel(4)");
+    assert_eq!(value, "n4");
+    assert_eq!(stats.direct, 1);
 }

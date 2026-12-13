@@ -66,7 +66,7 @@ pub use cache::{DispatchCache, DispatchStats, WAYS};
 pub use dispatch::{ResolvedHost, Revocation, SlowPath};
 pub use effect::Effect;
 pub use heap::{AbstractHeapTree, HeapId, HeapRange, HeapTreeError, RangeError};
-pub use host::{Call, DirectFunction, DirectStats, HostFunction};
+pub use host::{Call, DirectFunction, DirectStats, HostFunction, ScalarFunction};
 pub use scratch::Scratch;
 pub use signature::{
     ClassId, GuardFailure, MAX_ARGUMENTS, Receiver, Signature, SignatureError, admits, speculate,

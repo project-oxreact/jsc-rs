@@ -5,6 +5,7 @@
 
 use super::Signature;
 use crate::interpreter::RuntimeValue;
+use crate::values::ValueBits;
 
 /// A call as a direct entry point sees it: values only. The entry point has
 /// no handle to the realm, so it cannot run script, allocate cells or call
@@ -18,6 +19,11 @@ pub struct Call<'a> {
 /// An entry point. `Err` is a thrown value, raised at the call site.
 pub type DirectFunction = fn(&Call<'_>) -> Result<RuntimeValue, RuntimeValue>;
 
+/// An entry point for a scalar signature ([`Signature::is_scalar`]): the
+/// arguments arrive as bare words and the result leaves as one, so a call
+/// clones and classifies no value. `Err` is a thrown value.
+pub type ScalarFunction = fn(&[ValueBits]) -> Result<ValueBits, RuntimeValue>;
+
 /// A host function the interpreter may call in place.
 #[derive(Clone)]
 pub struct HostFunction {
@@ -28,6 +34,9 @@ pub struct HostFunction {
     pub signature: Signature,
     /// `functionWithoutTypeCheck`: runs only after the signature's guard held.
     pub fast: DirectFunction,
+    /// The same function for a scalar signature. It is used instead of `fast`
+    /// when the signature is scalar, and ignored when it is not.
+    pub scalar: Option<ScalarFunction>,
     /// The checked entry point, for a call that fails the guard. It decides
     /// what an unsupported receiver or argument means, usually by throwing.
     /// Without one, the call goes to the embedder's generic function.

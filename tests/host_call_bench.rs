@@ -29,6 +29,13 @@ fn add(call: &Call<'_>) -> Result<RuntimeValue, RuntimeValue> {
     )))
 }
 
+fn scalar_add(words: &[ValueBits]) -> Result<ValueBits, RuntimeValue> {
+    let n = |word: &ValueBits| word.as_i32().unwrap_or(0);
+    Ok(ValueBits::from_number_purified(
+        f64::from(n(&words[0])) + f64::from(n(&words[1])),
+    ))
+}
+
 fn host(name: &str, effect: Effect) -> HostFunction {
     HostFunction {
         name: name.to_owned(),
@@ -42,6 +49,7 @@ fn host(name: &str, effect: Effect) -> HostFunction {
         .unwrap(),
         fast: add,
         slow: Some(add),
+        scalar: None,
         revocation: None,
     }
 }
@@ -49,8 +57,11 @@ fn host(name: &str, effect: Effect) -> HostFunction {
 fn functions() -> Vec<HostFunction> {
     // `typed` runs in place. `opaque` has unknown effects, so every call
     // takes the checked entry point through the generic path.
+    let mut scalar = host("scalar", Effect::for_pure());
+    scalar.scalar = Some(scalar_add);
     vec![
         host("typed", Effect::for_pure()),
+        scalar,
         host("opaque", Effect::default()),
     ]
 }
@@ -85,7 +96,11 @@ fn best_of(runs: u32, mut once: impl FnMut() -> String) -> (f64, String) {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn matched_host_call_scripts() {
-    for callee in ["plain", "typed", "opaque"] {
+    let only = std::env::var("BENCH_CASE").ok();
+    for callee in ["plain", "typed", "scalar", "opaque"] {
+        if only.as_deref().is_some_and(|name| name != callee) {
+            continue;
+        }
         let (seconds, report) = best_of(5, || {
             let compiled = script(callee);
             let mut tier = BaselineTier::new(&compiled);

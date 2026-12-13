@@ -232,12 +232,12 @@ pub(crate) struct Realm {
     host_constructors: RefCell<HashMap<Value, constructors::HostConstructor>>,
     // Typed host functions the interpreter calls in place, by embedder id,
     // and the embedder's class tag of each object that has one.
-    direct_hosts: RefCell<HashMap<u32, crate::domjit::ResolvedHost>>,
+    direct_hosts: RefCell<HashMap<u32, Rc<crate::domjit::ResolvedHost>>>,
     #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
     direct_serial: Cell<u64>,
     direct_epoch: Cell<u64>,
     host_classes: RefCell<HashMap<Value, crate::domjit::ClassId>>,
-    direct_stats: Cell<crate::domjit::DirectStats>,
+    direct_stats: RefCell<crate::domjit::DirectStats>,
     collection_functions: RefCell<HashMap<Value, (CollectionKind, CollectionFunction)>>,
     generators: RefCell<HashMap<Value, GeneratorState>>,
     generator_methods: RefCell<HashMap<Value, super::ResumeMode>>,

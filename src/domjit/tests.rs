@@ -3,6 +3,7 @@ use super::*;
 use crate::dfg::SpeculatedType;
 use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
+use std::rc::Rc;
 
 fn int(value: i32) -> RuntimeValue {
     RuntimeValue::Scalar(ValueBits::from_i32(value))
@@ -309,6 +310,7 @@ fn resolved(tag: i32) -> ResolvedHost {
     ResolvedHost {
         signature: adder(),
         fast,
+        scalar: None,
         slow: SlowPath::Reject,
         revocation: (tag > 0).then(Revocation::new),
     }
@@ -318,7 +320,7 @@ fn resolved(tag: i32) -> ResolvedHost {
 fn the_cache_matches_callee_realm_and_epoch_together() {
     let mut cache = DispatchCache::<u32>::new();
     assert!(cache.lookup(1, 1, &7).is_none());
-    cache.fill(1, 1, 7, Some(resolved(0)));
+    cache.fill(1, 1, 7, Some(Rc::new(resolved(0))));
     assert!(matches!(cache.lookup(1, 1, &7), Some(Some(_))));
     for (realm, epoch, key) in [(2, 1, 7), (1, 2, 7), (1, 1, 8)] {
         assert!(
@@ -337,11 +339,11 @@ fn the_cache_matches_callee_realm_and_epoch_together() {
 fn the_cache_is_bounded_and_replaces_the_oldest_way() {
     let mut cache = DispatchCache::<u32>::new();
     for key in 0..WAYS as u32 {
-        cache.fill(1, 1, key, Some(resolved(0)));
+        cache.fill(1, 1, key, Some(Rc::new(resolved(0))));
     }
     assert_eq!(cache.len(), WAYS);
     assert_eq!(cache.stats().evictions, 0);
-    cache.fill(1, 1, 100, Some(resolved(0)));
+    cache.fill(1, 1, 100, Some(Rc::new(resolved(0))));
     assert_eq!(cache.len(), WAYS, "polymorphism is bounded");
     assert_eq!(cache.stats().evictions, 1);
     assert!(
@@ -358,9 +360,9 @@ fn the_cache_is_bounded_and_replaces_the_oldest_way() {
 #[test]
 fn a_new_epoch_flushes_what_an_old_one_made() {
     let mut cache = DispatchCache::<u32>::new();
-    cache.fill(1, 1, 1, Some(resolved(0)));
-    cache.fill(1, 1, 2, Some(resolved(0)));
-    cache.fill(1, 2, 3, Some(resolved(0)));
+    cache.fill(1, 1, 1, Some(Rc::new(resolved(0))));
+    cache.fill(1, 1, 2, Some(Rc::new(resolved(0))));
+    cache.fill(1, 2, 3, Some(Rc::new(resolved(0))));
     assert_eq!(cache.len(), 1);
     assert_eq!(cache.stats().flushes, 2);
     assert_eq!(cache.stats().evictions, 0);
@@ -444,4 +446,43 @@ fn admission_agrees_with_the_full_classification() {
             );
         }
     }
+}
+
+#[test]
+fn only_receiverless_scalar_signatures_are_scalar() {
+    let scalar = |args: &[SpeculatedType], result| {
+        Signature::new(Receiver::Any, args, result, Effect::for_pure()).unwrap()
+    };
+    let int = spec::of(SpeculatedType::INT32_ONLY);
+    let number = spec::of(SpeculatedType::BYTECODE_NUMBER);
+    assert!(scalar(&[int, int], number).is_scalar());
+    assert!(scalar(&[], spec::of(SpeculatedType::BOOLEAN)).is_scalar());
+    assert!(!scalar(&[spec::of(SpeculatedType::STRING)], int).is_scalar());
+    assert!(!scalar(&[int], spec::of(spec::OBJECT)).is_scalar());
+    let getter = Signature::getter(ClassId(1), int, Effect::for_pure()).unwrap();
+    assert!(!getter.is_scalar(), "a class receiver is an object");
+}
+
+#[test]
+fn scalar_checks_agree_with_value_checks() {
+    let sig = adder();
+    let words = [ValueBits::from_i32(1), ValueBits::from_number_purified(1.5)];
+    let values = [int(1), number(1.5)];
+    assert_eq!(
+        sig.check_scalars(&words).is_ok(),
+        sig.check(None, &RuntimeValue::Scalar(ValueBits::UNDEFINED), &values)
+            .is_ok()
+    );
+    assert_eq!(
+        sig.check_scalars(&words[..1]),
+        Err(GuardFailure::Arity {
+            expected: 2,
+            actual: 1
+        })
+    );
+    assert_eq!(
+        sig.check_scalar_result(ValueBits::from_number_purified(2.5))
+            .is_ok(),
+        sig.check_result(&number(2.5)).is_ok()
+    );
 }

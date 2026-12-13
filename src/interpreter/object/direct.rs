@@ -78,7 +78,7 @@ impl Realm {
         let function = self.embedded_function(id, &name, f64::from(host.length), false)?;
         self.direct_hosts
             .borrow_mut()
-            .insert(id, ResolvedHost::new(host, embedder_answers));
+            .insert(id, Rc::new(ResolvedHost::new(host, embedder_answers)));
         self.bump_epoch();
         Ok(function)
     }
@@ -99,13 +99,11 @@ impl Realm {
 
     /// Counters of the calls this realm has settled.
     pub(crate) fn direct_stats(&self) -> DirectStats {
-        self.direct_stats.get()
+        *self.direct_stats.borrow()
     }
 
     fn count(&self, update: impl FnOnce(&mut DirectStats)) {
-        let mut stats = self.direct_stats.get();
-        update(&mut stats);
-        self.direct_stats.set(stats);
+        update(&mut self.direct_stats.borrow_mut());
     }
 
     /// This realm's number, unique in the process.
@@ -149,7 +147,7 @@ impl Realm {
     }
 
     /// The resolution of embedder function `id`, if it is a typed host function.
-    pub(crate) fn resolve_host(&self, id: u32) -> Option<ResolvedHost> {
+    pub(crate) fn resolve_host(&self, id: u32) -> Option<Rc<ResolvedHost>> {
         self.direct_hosts.borrow().get(&id).cloned()
     }
 
@@ -206,6 +204,52 @@ impl Realm {
         })
     }
 
+    /// The scalar form of a call: the arguments become words and nothing is
+    /// cloned. An argument that is not a scalar fails its guard as it would
+    /// on the general path.
+    fn attempt_scalar(
+        self: &Rc<Self>,
+        host: &ResolvedHost,
+        scalar: crate::domjit::ScalarFunction,
+        call: &Call<'_>,
+    ) -> Result<Attempt, Error> {
+        let mut words = [crate::values::ValueBits::UNDEFINED; crate::domjit::MAX_ARGUMENTS];
+        if call.arguments.len() > words.len() {
+            return Ok(Attempt::Refused(Some(GuardFailure::Arity {
+                expected: host.signature.arguments().len(),
+                actual: call.arguments.len(),
+            })));
+        }
+        for (index, (slot, argument)) in words.iter_mut().zip(call.arguments).enumerate() {
+            let R::Scalar(word) = argument else {
+                return Ok(Attempt::Refused(Some(GuardFailure::Argument(index))));
+            };
+            *slot = *word;
+        }
+        let words = &words[..call.arguments.len()];
+        if let Err(failure) = host.signature.check_scalars(words) {
+            return Ok(Attempt::Refused(Some(failure)));
+        }
+        Ok(Attempt::Ran(match scalar(words) {
+            Ok(word) if host.signature.check_scalar_result(word).is_ok() => {
+                self.count(|s| s.direct += 1);
+                Direct::Value(R::Scalar(word))
+            }
+            Ok(_) => {
+                self.count(|s| s.result_exits += 1);
+                let message = "A host function returned a value outside its signature";
+                Direct::Thrown(self.exception("TypeError", R::text(message))?)
+            }
+            Err(thrown) => {
+                self.count(|s| {
+                    s.direct += 1;
+                    s.thrown += 1;
+                });
+                Direct::Thrown(thrown)
+            }
+        }))
+    }
+
     /// Run the entry point if the function is not revoked, its effects are
     /// known and the guard holds.
     fn attempt(self: &Rc<Self>, host: &ResolvedHost, call: &Call<'_>) -> Result<Attempt, Error> {
@@ -216,7 +260,14 @@ impl Realm {
         if !host.signature.is_direct_eligible() {
             return Ok(Attempt::Refused(None));
         }
-        let class = self.host_class_of(call.receiver);
+        if let Some(scalar) = host.scalar {
+            return self.attempt_scalar(host, scalar, call);
+        }
+        // Only a class receiver needs the embedder's tag looked up.
+        let class = match host.signature.receiver() {
+            crate::domjit::Receiver::Class(_) => self.host_class_of(call.receiver),
+            crate::domjit::Receiver::Any => None,
+        };
         if let Err(failure) = host.signature.check(class, call.receiver, call.arguments) {
             return Ok(Attempt::Refused(Some(failure)));
         }
@@ -264,6 +315,113 @@ impl Realm {
                     self.exception("TypeError", R::text(message))?,
                 ))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dfg::SpeculatedType;
+    use crate::domjit::{Effect, Receiver, Signature, spec};
+    use crate::values::ValueBits;
+    use std::time::Instant;
+
+    fn int(n: i32) -> R {
+        R::Scalar(ValueBits::from_i32(n))
+    }
+
+    fn add(call: &Call<'_>) -> Result<R, R> {
+        let n = |v: &R| v.as_scalar().and_then(|w| w.as_i32()).unwrap_or(0);
+        Ok(R::Scalar(ValueBits::from_number_purified(
+            f64::from(n(&call.arguments[0])) + f64::from(n(&call.arguments[1])),
+        )))
+    }
+
+    fn scalar_add(words: &[ValueBits]) -> Result<ValueBits, R> {
+        let n = |w: &ValueBits| w.as_i32().unwrap_or(0);
+        Ok(ValueBits::from_number_purified(
+            f64::from(n(&words[0])) + f64::from(n(&words[1])),
+        ))
+    }
+
+    fn function(name: &str, scalar: bool) -> HostFunction {
+        let int32 = spec::of(SpeculatedType::INT32_ONLY);
+        HostFunction {
+            name: name.to_owned(),
+            length: 2,
+            signature: Signature::new(
+                Receiver::Any,
+                &[int32, int32],
+                spec::of(SpeculatedType::BYTECODE_NUMBER),
+                Effect::for_pure(),
+            )
+            .unwrap(),
+            fast: add,
+            scalar: scalar.then_some(scalar_add as crate::domjit::ScalarFunction),
+            slow: None,
+            revocation: None,
+        }
+    }
+
+    fn settle(realm: &Rc<Realm>, id: u32, a: i32, b: i32) -> R {
+        match realm
+            .direct_call(id, &int(0), &[int(a), int(b)])
+            .unwrap_or(Direct::Generic)
+        {
+            Direct::Value(value) => value,
+            Direct::Thrown(_) => panic!("thrown"),
+            Direct::Generic => panic!("generic"),
+        }
+    }
+
+    #[test]
+    fn a_scalar_entry_and_a_value_entry_settle_the_same_answer() {
+        let realm = Rc::new(Realm::with_agent(crate::interpreter::Agent::default()));
+        realm
+            .typed_function(1, &function("value", false), false)
+            .unwrap();
+        realm
+            .typed_function(2, &function("scalar", true), false)
+            .unwrap();
+        for (a, b) in [(0, 0), (-5, 7), (i32::MAX, 1), (i32::MIN, -1)] {
+            assert_eq!(settle(&realm, 1, a, b), settle(&realm, 2, a, b), "{a} {b}");
+        }
+        assert_eq!(realm.direct_stats().direct, 8);
+    }
+
+    /// Cost of the realm's direct path alone, without the interpreter around
+    /// it. Run with `--release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn direct_layer_cost() {
+        const CALLS: u32 = 2_000_000;
+        let realm = Rc::new(Realm::with_agent(crate::interpreter::Agent::default()));
+        realm
+            .typed_function(1, &function("value", false), false)
+            .unwrap();
+        realm
+            .typed_function(2, &function("scalar", true), false)
+            .unwrap();
+        for (name, id) in [("value", 1), ("scalar", 2)] {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut sum = 0.0;
+                for i in 0..CALLS {
+                    let result = settle(&realm, id, (i & 1023) as i32, (i & 7) as i32);
+                    sum += result
+                        .as_scalar()
+                        .and_then(|w| w.as_number())
+                        .unwrap_or(0.0);
+                }
+                assert!(sum > 0.0);
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            println!(
+                "direct {name:6} {:6.1} ns/call",
+                best * 1e9 / f64::from(CALLS)
+            );
         }
     }
 }

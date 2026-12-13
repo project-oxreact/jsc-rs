@@ -6,7 +6,7 @@
 //! A host function as the interpreter resolves it, and the switch that
 //! revokes it.
 
-use super::{DirectFunction, HostFunction, Signature};
+use super::{DirectFunction, HostFunction, ScalarFunction, Signature};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +58,8 @@ impl Revocation {
 pub struct ResolvedHost {
     pub signature: Signature,
     pub fast: DirectFunction,
+    /// Set only for a scalar signature.
+    pub scalar: Option<ScalarFunction>,
     pub slow: SlowPath,
     pub revocation: Option<Revocation>,
 }
@@ -75,6 +77,7 @@ impl ResolvedHost {
         Self {
             signature: host.signature,
             fast: host.fast,
+            scalar: host.scalar.filter(|_| host.signature.is_scalar()),
             slow,
             revocation: host.revocation.clone(),
         }
