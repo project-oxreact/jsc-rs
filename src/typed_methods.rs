@@ -593,6 +593,34 @@ impl TypedArray {
         Ok(result)
     }
 
+    /// Copies the original `initial_length` elements for
+    /// `TypedArray.prototype.with` after its index and replacement have been
+    /// converted. The live view supplies whatever remains after a shrink; the
+    /// missing integer tail stays zero and a floating tail becomes NaN, while
+    /// BigInt views reject the missing elements before this copy.
+    pub fn with_copy(&self, initial_length: usize) -> Result<TypedArray, Error> {
+        let size = self.element_type().size();
+        let byte_count = initial_length
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let buffer = ArrayBuffer::new(byte_count);
+        let result = TypedArray::new(&buffer, self.element_type(), 0, Some(initial_length))?;
+        let copy = initial_length.min(self.length());
+        if copy > 0 {
+            let copy_bytes = copy
+                .checked_mul(size)
+                .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+            let bytes = self.raw_bytes(0, copy_bytes).ok_or(TypeError::Detached)?;
+            result.write_raw_bytes(0, &bytes)?;
+        }
+        if self.element_type().is_float() {
+            for index in copy..initial_length {
+                result.set(index as u64, Value::Number(f64::NAN))?;
+            }
+        }
+        Ok(result)
+    }
+
     /// Implements `TypedArray.prototype.subarray`.
     ///
     /// The result shares the backing buffer. If the source and the omitted end

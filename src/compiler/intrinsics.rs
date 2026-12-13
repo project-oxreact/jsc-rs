@@ -400,6 +400,31 @@ impl Compiler<'_> {
         Ok((result, 2))
     }
 
+    /// `TypedArray.prototype.with` with an observable index or replacement.
+    /// The original length is captured before either conversion; the index is
+    /// resolved against it, the replacement is converted, and only then is the
+    /// index validated against the live view.
+    fn typed_with_observable_frame(&mut self) -> Result<(i32, usize)> {
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let raw_index = FIRST_ARGUMENT as i32;
+        let raw_value = raw_index + 1;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let number = self.primitive(raw_index, (0, 0), Hint::Number)?;
+        let index = self.typed_step(TypedOp::AtIndex, &[number])?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let positive = self.out.new_label();
+        let negative = self.binary(BinaryOp::Lt, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(negative)], positive)?;
+        let adjusted = self.binary(BinaryOp::Add, index, length, 0)?;
+        self.mov(index, adjusted)?;
+        self.out.bind(positive)?;
+        let value = self.primitive(raw_value, (0, 0), Hint::Element)?;
+        self.typed_step(TypedOp::FillValue, &[target, value])?;
+        let result = self.typed_step(TypedOp::WithCommit, &[target, index, value, length])?;
+        Ok((result, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -643,6 +668,7 @@ impl Compiler<'_> {
             TypedLastIndexOfObservable => {
                 return self.typed_last_index_of_observable_frame();
             }
+            TypedWithObservable => return self.typed_with_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

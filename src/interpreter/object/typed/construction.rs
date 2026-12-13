@@ -21,6 +21,7 @@ pub(crate) enum TypedOp {
     FillValue,
     CopyWithinTyped,
     AtIndex,
+    WithCommit,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -234,6 +235,13 @@ impl Runtime<'_> {
                 let number = args[0].try_to_number()?;
                 let integer = if number.is_nan() { 0.0 } else { number.trunc() };
                 Ok(Word::from_number_purified(integer).into())
+            }
+            TypedOp::WithCommit => {
+                let view = view_at(0)?;
+                let index = args[1].try_to_number()?;
+                let initial_length =
+                    usize::try_from(args[3].try_to_number()? as u64).unwrap_or(usize::MAX);
+                self.typed_with_commit(&view, index, &args[2], initial_length, site)
             }
             TypedOp::CopyWithinTyped => {
                 let view = view_at(0)?;

@@ -195,6 +195,28 @@ fn typed_last_index_of_observable(
         && matches!(args.get(1), Some(RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `with` with an object index or
+/// replacement, whose conversion must run in the VM. A primitive-only call
+/// keeps the native path.
+fn typed_with_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::With)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && (matches!(args.first(), Some(RuntimeValue::Object(_)))
+            || matches!(args.get(1), Some(RuntimeValue::Object(_))))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -812,6 +834,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     typed_last_index_of_observable(method, &call.receiver, args)
                 }) {
                     Some(BuiltinFrame::TypedLastIndexOfObservable)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_with_observable(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedWithObservable)
                 } else {
                     match call.function.host_constructor() {
                         Some(HostConstructor::Collection(kind)) if construct => {
@@ -2333,6 +2361,8 @@ fn execute_script_inner<B: ScriptHost>(
                                             method, &receiver, &args,
                                         ) {
                                             Some(BuiltinFrame::TypedLastIndexOfObservable)
+                                        } else if typed_with_observable(method, &receiver, &args) {
+                                            Some(BuiltinFrame::TypedWithObservable)
                                         } else {
                                             None
                                         };

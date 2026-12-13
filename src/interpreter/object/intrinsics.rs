@@ -120,6 +120,10 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.lastIndexOf` with an object fromIndex, searching
     /// backwards against the live length with strict equality.
     TypedLastIndexOfObservable,
+    /// `TypedArray.prototype.with` with an object index or replacement. The
+    /// original length is captured before conversion; the replacement copies
+    /// that many elements, with defaults for a shrunk tail.
+    TypedWithObservable,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -212,7 +216,8 @@ impl BuiltinFrame {
             Self::TypedAtObservable => 1,
             Self::TypedIncludesObservable
             | Self::TypedIndexOfObservable
-            | Self::TypedLastIndexOfObservable => 2,
+            | Self::TypedLastIndexOfObservable
+            | Self::TypedWithObservable => 2,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _)
             | Self::Array(ArrayBuiltin::CopyWithin) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {

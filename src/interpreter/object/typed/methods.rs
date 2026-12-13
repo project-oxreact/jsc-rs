@@ -431,6 +431,48 @@ impl Runtime<'_> {
         Ok(result)
     }
 
+    /// The commit half of `with` once its index and replacement have been
+    /// converted. `validateIntegerIndex` runs against the live length, then the
+    /// result copies the original length and fills any shrunk tail as the
+    /// native method does.
+    pub(super) fn typed_with_commit(
+        &self,
+        view: &TypedArray,
+        index: f64,
+        value: &R,
+        initial_length: usize,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if !index.is_finite() {
+            return Err(self.throw_range_error("index should be integer", site));
+        }
+        let live = view.length();
+        if live == 0 || index < 0.0 || index >= live as f64 {
+            return Err(self.throw_range_error("index is out of range", site));
+        }
+        if initial_length > live && view.element_type().is_bigint() {
+            return Err(self.throw_type_error("Cannot convert undefined to BigInt", site));
+        }
+        let byte_count = initial_length
+            .checked_mul(view.element_type().size())
+            .ok_or_else(|| self.throw_range_error("Length out of range of buffer", site))?;
+        let reserved = self.allocate(byte_count as u64, site)?;
+        let copy = view.with_copy(initial_length).map_err(|error| {
+            self.realm().unreserve(reserved);
+            self.buffer_error(error, site)
+        })?;
+        let element = element_value_of(&copy, value).inspect_err(|_| {
+            self.realm().unreserve(reserved);
+        })?;
+        let replace = index as usize;
+        copy.set(replace as u64, element).map_err(|error| {
+            self.realm().unreserve(reserved);
+            self.buffer_error(error, site)
+        })?;
+        let buffer = self.realm().new_buffer_object(copy.buffer(), reserved)?;
+        self.realm().new_view_object(&buffer, copy)
+    }
+
     /// `slice` of the whole view: a copy over a buffer of its own, reserved like any other buffer.
     pub(super) fn typed_copy(
         &self,
