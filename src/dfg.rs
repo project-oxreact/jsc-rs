@@ -82,7 +82,13 @@ pub use bitnot::{
     lower_function_bitnots, lower_script_bitnots, lower_stream_bitnots,
     lower_stream_bitnots_with_budget, predict_bitnot,
 };
-pub use bitwise::{BitOp, bitwise_speculates_int32, predict_bitwise};
+pub use bitwise::{
+    BitOp, DEFAULT_BITWISE_INSTRUCTION_BUDGET, DEFAULT_BITWISE_SITE_BUDGET, DfgBitwisePlan,
+    DfgBitwiseSite, OP_BITAND, OP_BITOR, OP_BITXOR, bitwise_backward_flags,
+    bitwise_speculates_int32, lower_bitwise_instruction, lower_block_bitwises,
+    lower_function_bitwises, lower_script_bitwises, lower_stream_bitwises,
+    lower_stream_bitwises_with_budget, predict_bitwise,
+};
 pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
 pub use div::{div_should_speculate_int32, predict_div};
 pub use dominators::{
@@ -90,8 +96,8 @@ pub use dominators::{
 };
 pub use frontiers::DominanceFrontiers;
 pub use graph::{
-    CodeOrigin, ConvKind, DfgGraph, GraphError, IsPred, LooseEqKind, Node, NodeKind, NullishKind,
-    Prediction, RelOp, StrictEqKind, TypeTestKind, build_function_graph, build_graph,
+    CodeOrigin, ConstantValue, ConvKind, DfgGraph, GraphError, IsPred, LooseEqKind, Node, NodeKind,
+    NullishKind, Prediction, RelOp, StrictEqKind, TypeTestKind, build_function_graph, build_graph,
     build_script_graph,
 };
 pub use incdec::{
@@ -128,7 +134,15 @@ pub use predict::{
     unary_arith_should_speculate_heap_bigint,
 };
 pub use rem::{mod_should_speculate_int52, predict_mod};
-pub use shifts::{ShiftOp, is_unsigned as shift_is_unsigned, predict_shift};
+pub use shifts::{
+    DEFAULT_SHIFT_INSTRUCTION_BUDGET, DEFAULT_SHIFT_SITE_BUDGET, DfgShiftPlan, DfgShiftSite,
+    DfgUnsignedPlan, DfgUnsignedSite, OP_LSHIFT, OP_RSHIFT, OP_UNSIGNED, OP_URSHIFT, ShiftOp,
+    is_unsigned as shift_is_unsigned, lower_block_shifts, lower_block_unsigneds,
+    lower_function_shifts, lower_function_unsigneds, lower_script_shifts, lower_script_unsigneds,
+    lower_shift_instruction, lower_stream_shifts, lower_stream_shifts_with_budget,
+    lower_stream_unsigneds, lower_stream_unsigneds_with_budget, lower_unsigned_instruction,
+    predict_shift, predict_uint32_to_number, shift_backward_flags, uint32_to_number_backward_flags,
+};
 pub use speculated_type::SpeculatedType;
 pub use sub::{
     DfgSubPlan, DfgSubSite, OP_SUB, lower_block_subs, lower_function_subs, lower_script_subs,

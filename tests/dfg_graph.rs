@@ -723,16 +723,22 @@ fn graph_shifts_int32_unchecked_signed_vs_unsigned() {
             "{expression}"
         );
     }
-    // >>> : op_urshift + op_unsigned both appear as ValueShift(URShift).
+    // >>> : op_urshift lowers to ValueShift(URShift) and feeds op_unsigned
+    // which lowers to UInt32ToNumber.
     let program = script("let x = -8 >>> 1; x");
     program.execute(100).unwrap();
     let graph = build_script_graph(&program).unwrap();
-    let urs = graph
+    let urs_idx = graph
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::ValueShift(jsc_rs::dfg::ShiftOp::URShift)))
-        .count();
-    assert_eq!(urs, 2, "op_urshift and its op_unsigned both lower");
+        .position(|n| matches!(n.kind, NodeKind::ValueShift(jsc_rs::dfg::ShiftOp::URShift)))
+        .expect("ValueShift(URShift) present");
+    let u32_idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::UInt32ToNumber)
+        .expect("UInt32ToNumber present");
+    assert_eq!(graph.nodes[u32_idx].children, vec![urs_idx]);
 }
 
 #[test]

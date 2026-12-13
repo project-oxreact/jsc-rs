@@ -39,7 +39,7 @@
 use super::predict::{AddOperandSpeculation, AddResultPrediction, ResultKind, SubResultPrediction};
 use super::{ArithMode, SpeculatedType};
 use crate::baseline::{BinaryArithProfile, VirtualRegister};
-use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value, instructions};
+use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value, Width, instructions};
 use crate::compiler::BlockView;
 use crate::interpreter::RuntimeValue;
 
@@ -220,6 +220,9 @@ pub enum NodeKind {
     /// `ValueBitLShift`/`ValueBitRShift`/`ValueBitURShift` before fixup;
     /// carries the shift prediction.
     ValueShift(super::shifts::ShiftOp),
+    /// `UInt32ToNumber` (`op_unsigned`); reinterprets a 32-bit unsigned int as
+    /// Int32 (`CheckOverflow`) or Int52 (`DoOverflow`).
+    UInt32ToNumber,
     /// `ValueBitNot` before fixup; carries the bitnot prediction.
     ValueBitNot,
     /// `LogicalNot` (op_not); result is always boolean.
@@ -304,6 +307,7 @@ pub enum Prediction {
     Dec(AddResultPrediction),
     Bitwise(AddResultPrediction),
     Shift(AddResultPrediction),
+    UInt32ToNumber(AddResultPrediction),
     BitNot(AddResultPrediction),
     LogicalNot(AddResultPrediction),
     StrictEq(AddResultPrediction),
@@ -320,6 +324,128 @@ pub enum Prediction {
     ToPropKeyOrNumber(AddResultPrediction),
 }
 
+/// Frozen constant-pool value summary captured for a `NodeKind::Constant` node.
+///
+/// Mirrors `speculationFromValue` (`bytecode/SpeculatedType.h`) without holding
+/// any GC-managed cell pointers or extending heap object lifetimes. Doubles
+/// store exact IEEE-754 bit patterns so `+0.0`, `-0.0`, NaN, and infinities
+/// stay distinguishable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstantValue {
+    /// Exact 32-bit signed integer (`JSValue::isInt32`).
+    Int32(i32),
+    /// IEEE-754 double stored as raw `f64::to_bits()`.
+    Double(u64),
+    /// JavaScript boolean (`true`/`false`).
+    Boolean(bool),
+    /// JavaScript `null`.
+    Null,
+    /// JavaScript `undefined`.
+    Undefined,
+    /// String or rope constant.
+    String,
+    /// Heap BigInt constant (value omitted for non-i64 magnitudes; i64 stored when fitting).
+    BigInt(Option<i64>),
+    /// Symbol constant.
+    Symbol,
+    /// Any other non-primitive / internal constant (object, regexp, sentinel).
+    Other,
+}
+
+impl ConstantValue {
+    /// Classify a compiled constant-pool [`RuntimeValue`] without rooting any cell.
+    #[must_use]
+    pub fn from_runtime(value: &RuntimeValue) -> Self {
+        match value {
+            RuntimeValue::Scalar(word) => {
+                if let Some(i) = word.as_i32() {
+                    Self::Int32(i)
+                } else if let Some(d) = word.as_double() {
+                    Self::Double(d.to_bits())
+                } else if let Some(b) = word.as_bool() {
+                    Self::Boolean(b)
+                } else if word.is_null() {
+                    Self::Null
+                } else if word.is_undefined() {
+                    Self::Undefined
+                } else {
+                    Self::Other
+                }
+            }
+            RuntimeValue::String(_) | RuntimeValue::Rope(_) => Self::String,
+            RuntimeValue::BigInt(bi) => Self::BigInt(bi.to_i64()),
+            RuntimeValue::Symbol(_) => Self::Symbol,
+            RuntimeValue::Object(_) | RuntimeValue::RegExp { .. } => Self::Other,
+        }
+    }
+
+    /// Construct a `Double` constant from an `f64`, preserving exact sign and NaN bits.
+    #[must_use]
+    pub const fn from_f64(value: f64) -> Self {
+        Self::Double(value.to_bits())
+    }
+
+    /// Numeric value as `f64` when this constant is `Int32` or `Double`.
+    #[must_use]
+    pub const fn as_f64(self) -> Option<f64> {
+        match self {
+            Self::Int32(i) => Some(i as f64),
+            Self::Double(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
+    /// Exact `i32` value when this constant is `Int32`.
+    #[must_use]
+    pub const fn as_i32(self) -> Option<i32> {
+        match self {
+            Self::Int32(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// Whether this constant is `-0.0`.
+    #[must_use]
+    pub const fn is_neg_zero(self) -> bool {
+        matches!(self, Self::Double(bits) if bits == (-0.0_f64).to_bits())
+    }
+
+    /// Whether this constant is `+0.0` or Int32 `0`.
+    #[must_use]
+    pub const fn is_pos_zero(self) -> bool {
+        matches!(self, Self::Int32(0))
+            || matches!(self, Self::Double(bits) if bits == (0.0_f64).to_bits())
+    }
+
+    /// `speculationFromValue` (`bytecode/SpeculatedType.h`) for this constant.
+    #[must_use]
+    pub fn speculated_type(self) -> SpeculatedType {
+        match self {
+            Self::Int32(_) => SpeculatedType::from_bits(SpeculatedType::INT32_ONLY),
+            Self::Double(bits) => {
+                let d = f64::from_bits(bits);
+                if d.is_nan() {
+                    if crate::values::is_impure_nan(d) {
+                        SpeculatedType::from_bits(SpeculatedType::DOUBLE_IMPURE_NAN)
+                    } else {
+                        SpeculatedType::from_bits(SpeculatedType::DOUBLE_PURE_NAN)
+                    }
+                } else if crate::values::is_int52(d) && !self.is_neg_zero() {
+                    SpeculatedType::from_bits(SpeculatedType::ANY_INT_AS_DOUBLE)
+                } else {
+                    SpeculatedType::from_bits(SpeculatedType::NON_INT_AS_DOUBLE)
+                }
+            }
+            Self::Boolean(_) => SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+            Self::Null | Self::Undefined => SpeculatedType::from_bits(SpeculatedType::OTHER),
+            Self::String => SpeculatedType::from_bits(SpeculatedType::STRING),
+            Self::BigInt(_) => SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT),
+            Self::Symbol => SpeculatedType::from_bits(SpeculatedType::SYMBOL),
+            Self::Other => SpeculatedType::from_bits(SpeculatedType::OTHER),
+        }
+    }
+}
+
 /// The built graph: nodes in creation order plus the definition map
 /// (`VariableAccessData` analogue) from virtual register to node index.
 #[derive(Debug, Clone)]
@@ -328,6 +454,8 @@ pub struct DfgGraph {
     /// `register -> defining node index`, parallel to the original's
     /// inline stack top value map.
     pub definitions: Vec<(VirtualRegister, usize)>,
+    /// `(node_index, ConstantValue)` for each `NodeKind::Constant` node.
+    pub constants: Vec<(usize, ConstantValue)>,
     /// Index of the terminal `Return` node.
     pub return_node: usize,
     /// Number of local registers in the frame (`numCalleeLocals`).
@@ -344,6 +472,15 @@ impl DfgGraph {
             .iter()
             .find(|(r, _)| *r == register)
             .map(|(_, idx)| *idx)
+    }
+
+    /// Frozen constant value attached to `node`, when `node` is a `Constant`.
+    #[must_use]
+    pub fn constant_of(&self, node: usize) -> Option<ConstantValue> {
+        self.constants
+            .iter()
+            .find(|(idx, _)| *idx == node)
+            .map(|(_, val)| *val)
     }
 
     /// Nodes reading `node` as an operand (the use list of a definition).
@@ -426,6 +563,8 @@ struct Builder<'a> {
     nodes: Vec<Node>,
     /// Current definition of each virtual register (the value map).
     values: Vec<(VirtualRegister, usize)>,
+    /// Frozen constant values captured for `NodeKind::Constant` nodes.
+    constant_nodes: Vec<(usize, ConstantValue)>,
     num_locals: usize,
     num_parameters: usize,
     /// Whether `op_enter` initialized the frame's locals to undefined.
@@ -454,6 +593,7 @@ impl<'a> Builder<'a> {
         {
             return Ok(idx);
         }
+        let mut const_val = None;
         let kind = match register {
             VirtualRegister::Argument(_) => NodeKind::GetArgument,
             VirtualRegister::Local(_) => {
@@ -463,12 +603,13 @@ impl<'a> Builder<'a> {
                 // Load the frozen constant-pool value like the parser's
                 // `addToGraph(JSConstant, ...)`; a missing slot is a schema
                 // error at this site.
-                if index as usize >= self.constants.len() {
+                let Some(val) = self.constants.get(index as usize) else {
                     return Err(GraphError::SchemaMismatch {
                         offset,
                         opcode: &crate::bytecode::OPCODES[0],
                     });
-                }
+                };
+                const_val = Some(ConstantValue::from_runtime(val));
                 NodeKind::Constant
             }
         };
@@ -479,6 +620,9 @@ impl<'a> Builder<'a> {
             def: Some(register),
             prediction: None,
         });
+        if let Some(cv) = const_val {
+            self.constant_nodes.push((idx, cv));
+        }
         Ok(idx)
     }
 }
@@ -500,6 +644,7 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
         profiles: &profiles,
         nodes: Vec::new(),
         values: Vec::new(),
+        constant_nodes: Vec::new(),
         num_locals: block.locals(),
         num_parameters: block.parameters(),
         entered: false,
@@ -697,9 +842,9 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: Some(prediction),
                 });
             }
-            OP_URSHIFT | OP_UNSIGNED => {
-                // op_urshift/op_unsigned schema: dst, lhs, rhs (urshift) /
-                // dst, operand (unsigned) — no profileIndex/operandTypes.
+            OP_URSHIFT => {
+                // op_urshift schema: dst, lhs, rhs — unprofiled BinaryOp,
+                // never accepts BigInt, always predicts SpecInt32Only.
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
                     offset,
@@ -711,22 +856,9 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 let Value::Register(lhs) = operands.next().ok_or_else(mismatch)?.value else {
                     return Err(mismatch());
                 };
-                let is_urshift = id == OP_URSHIFT;
-                let rhs = if is_urshift {
-                    let Value::Register(r) = operands.next().ok_or_else(mismatch)?.value else {
-                        return Err(mismatch());
-                    };
-                    r
-                } else {
-                    // op_unsigned: dst, operand, profileIndex (its own
-                    // placeholder slot).
-                    lhs
+                let Value::Register(rhs) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
                 };
-                if !is_urshift {
-                    let Value::Unsigned(_) = operands.next().ok_or_else(mismatch)?.value else {
-                        return Err(mismatch());
-                    };
-                }
                 if operands.next().is_some() {
                     return Err(mismatch());
                 }
@@ -742,46 +874,66 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     })?;
                 let lhs_node = builder.get(offset, lhs_reg)?;
                 let rhs_node = builder.get(offset, rhs_reg)?;
-                let children = if is_urshift {
-                    vec![lhs_node, rhs_node]
-                } else {
-                    vec![lhs_node]
+                let prediction = Prediction::Shift(super::shifts::predict_shift(
+                    super::shifts::ShiftOp::URShift,
+                    crate::baseline::OperandTypes::new(
+                        crate::baseline::ResultType::unknown(),
+                        crate::baseline::ResultType::unknown(),
+                    ),
+                    None,
+                    super::NodeFlags::empty(),
+                ));
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
                 };
-                let (kind, prediction) = if is_urshift {
-                    (
-                        NodeKind::ValueShift(super::shifts::ShiftOp::URShift),
-                        Prediction::Shift(super::shifts::predict_shift(
-                            super::shifts::ShiftOp::URShift,
-                            crate::baseline::OperandTypes::new(
-                                crate::baseline::ResultType::unknown(),
-                                crate::baseline::ResultType::unknown(),
-                            ),
-                            None,
-                            super::NodeFlags::empty(),
-                        )),
-                    )
-                } else {
-                    // op_unsigned (UInt32ToNumber): result is a non-negative
-                    // number, CheckOverflow/Int52 per the pinned fixup; with no
-                    // profile the conservative value path.
-                    (
-                        NodeKind::ValueShift(super::shifts::ShiftOp::URShift),
-                        Prediction::Shift(super::shifts::predict_shift(
-                            super::shifts::ShiftOp::URShift,
-                            crate::baseline::OperandTypes::new(
-                                crate::baseline::ResultType::unknown(),
-                                crate::baseline::ResultType::unknown(),
-                            ),
-                            None,
-                            super::NodeFlags::empty(),
-                        )),
-                    )
-                };
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
                 builder.push(Node {
-                    kind,
+                    kind: NodeKind::ValueShift(super::shifts::ShiftOp::URShift),
                     origin: CodeOrigin::new(offset),
-                    children,
+                    children: vec![lhs_node, rhs_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_UNSIGNED => {
+                // op_unsigned schema: dst, operand, profileIndex — lowers to
+                // UInt32ToNumber (DFGByteCodeParser.cpp:8983-8987). BlockView
+                // has no UnaryArithProfile table, so never alias binary slot 0.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(operand) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let operand_reg =
+                    VirtualRegister::from_offset(operand).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let operand_node = builder.get(offset, operand_reg)?;
+                let prediction = Prediction::UInt32ToNumber(
+                    super::shifts::predict_uint32_to_number(None, super::NodeFlags::empty()),
+                );
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
+                builder.push(Node {
+                    kind: NodeKind::UInt32ToNumber,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });
@@ -929,6 +1081,9 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     if operands.next().is_some() {
                         return Err(mismatch());
                     }
+                    if inst.width() == Width::Wide32 && (types_op.raw >> 16) != 0 {
+                        return Err(mismatch());
+                    }
                     crate::baseline::OperandTypes::from_raw_pair(first, second)
                         .ok_or_else(mismatch)?
                 };
@@ -999,7 +1154,10 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     },
                 };
                 let _ = profile_index;
-                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                let dst_reg = match VirtualRegister::from_offset(dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
                 let kind = match id {
                     OP_ADD => NodeKind::ValueAdd,
                     OP_SUB => NodeKind::ValueSub,
@@ -1711,6 +1869,7 @@ fn finish(builder: Builder<'_>, return_node: usize) -> DfgGraph {
     DfgGraph {
         nodes: builder.nodes,
         definitions: builder.values,
+        constants: builder.constant_nodes,
         return_node,
         num_locals: builder.num_locals,
         num_parameters: builder.num_parameters,
