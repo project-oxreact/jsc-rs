@@ -146,7 +146,7 @@ mod intrinsics;
 mod iterator_helpers;
 mod set_superset;
 mod typed;
-pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
+pub use hot_blocks::{BaselineCandidate, DfgCandidate, LoopLivenessError};
 mod atomics;
 mod import_options;
 mod json_builtins;
@@ -590,6 +590,32 @@ impl Script {
         }
     }
 
+    #[cfg(feature = "dfg-tier")]
+    pub(crate) fn run_with_dfg(
+        &self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        dfg: &mut dyn interpreter::DfgHook,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        let mut zone = date::Zone::default();
+        interpreter::execute_script_with_dfg(
+            &self.main,
+            &self.functions,
+            budget,
+            (&self.source, &self.source_url, self.loader.as_deref()),
+            Builtin {
+                host: Host::Print,
+                offset: 0,
+                call: (0, 0),
+                construct: false,
+            },
+            |builtin, args, runtime, source| {
+                builtin.call(args, &mut print, runtime, source, &mut zone)
+            },
+            Some(dfg),
+        )
+    }
+
     #[cfg(feature = "baseline-jit")]
     pub(crate) fn run_with_baseline(
         &self,
@@ -614,6 +640,21 @@ impl Script {
             },
             Some(baseline),
         )
+    }
+}
+
+/// Function kinds the optimizing tier cannot enter from its own SSA graph.
+pub(crate) fn dfg_unsupported_kind(kind: &interpreter::FunctionKind) -> Option<&'static str> {
+    match kind {
+        interpreter::FunctionKind::Async { .. } => Some("async"),
+        interpreter::FunctionKind::Generator { is_async: true, .. } => Some("async generator"),
+        interpreter::FunctionKind::Generator { .. } => Some("generator"),
+        interpreter::FunctionKind::ClassConstructor(_) => Some("class constructor"),
+        interpreter::FunctionKind::FieldInitializer(_) => Some("field initializer"),
+        interpreter::FunctionKind::Callable
+        | interpreter::FunctionKind::Ordinary
+        | interpreter::FunctionKind::Accessor { .. }
+        | interpreter::FunctionKind::ClassMethod => None,
     }
 }
 

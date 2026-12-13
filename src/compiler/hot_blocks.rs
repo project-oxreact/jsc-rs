@@ -18,6 +18,15 @@ pub struct BaselineCandidate<'a> {
     unsupported_kind: Option<&'static str>,
 }
 
+/// A compiled block whose optimizing-tier counter selected a function entry
+/// or a loop OSR site. Arithmetic profiles remain shared with the VM.
+#[derive(Debug, Clone, Copy)]
+pub struct DfgCandidate<'a> {
+    function_index: Option<usize>,
+    block: BlockView<'a>,
+    opportunity: Opportunity,
+}
+
 /// A loop entry must never use a partial live set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopLivenessError {
@@ -53,6 +62,51 @@ impl Script {
         };
         block.warm_up.request();
         Some(BaselineCandidate::forced(function_index, block))
+    }
+
+    /// Visit blocks selected by the optimizing-tier counter. Blocks with
+    /// exception handlers or eval sites are excluded before graph construction
+    /// because their control flow cannot be resumed precisely.
+    pub fn dfg_candidates(&self) -> impl Iterator<Item = DfgCandidate<'_>> {
+        std::iter::once((None, &self.main))
+            .chain(
+                self.functions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, block)| (Some(i), block)),
+            )
+            .filter_map(|(index, block)| DfgCandidate::new(index, block))
+    }
+}
+
+impl<'a> DfgCandidate<'a> {
+    fn new(function_index: Option<usize>, block: &'a Block<Builtin>) -> Option<Self> {
+        let opportunity = block.warm_up.upper_opportunity()?;
+        if !block.handlers.is_empty()
+            || !block.eval_sites.is_empty()
+            || block.module_plan.is_some()
+            || super::dfg_unsupported_kind(&block.kind).is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            function_index,
+            block: BlockView::from_block(block),
+            opportunity,
+        })
+    }
+
+    /// None identifies the script entry block.
+    pub fn function_index(self) -> Option<usize> {
+        self.function_index
+    }
+
+    pub fn block(self) -> BlockView<'a> {
+        self.block
+    }
+
+    pub fn opportunity(self) -> Opportunity {
+        self.opportunity
     }
 }
 

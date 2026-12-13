@@ -628,6 +628,19 @@ impl Default for GraphBudget {
     }
 }
 
+/// A bytecode copy whose destination is not a separate SSA value.
+///
+/// `DFGByteCodeParser` resolves reads through the copy, so the destination may
+/// have no node or definition. OSR recovery still has to reconstruct it when an
+/// exit resumes after the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovAlias {
+    pub block: BlockId,
+    pub offset: ByteOffset,
+    pub dst: VReg,
+    pub src: VReg,
+}
+
 /// Multi-block SSA DFG graph with CFG, dominators, natural loops, and explicit
 /// skipped-site reporting.
 #[derive(Debug, Clone)]
@@ -643,6 +656,8 @@ pub struct SsaGraph {
     pub skipped_sites: Vec<SkippedSite>,
     /// Interned property names indexed by [`PropertyId`].
     pub property_names: Vec<String>,
+    /// `op_mov` aliases needed to reconstruct optimized-away copy registers.
+    pub mov_aliases: Vec<MovAlias>,
     /// Active budgets for construction and passes.
     pub budget: GraphBudget,
     /// Number of pass/rewrite generations applied to this graph.
@@ -1432,6 +1447,7 @@ pub fn build_ssa_graph_with_budget(
         loops,
         skipped_sites: Vec::new(),
         property_names: Vec::new(),
+        mov_aliases: Vec::new(),
         budget,
         phase_generation: 0,
     };
@@ -1834,6 +1850,16 @@ fn parse_instruction(
             }
             let dst_reg = writable_vreg(dst, offset, opcode)?;
             let src_id = resolve_read(graph, block, offset, src, constants, env, undef_id)?;
+            if let Some(src_reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) =
+                VirtualRegister::from_offset(src)
+            {
+                graph.mov_aliases.push(MovAlias {
+                    block,
+                    offset: ByteOffset(offset),
+                    dst: dst_reg,
+                    src: src_reg,
+                });
+            }
             env.insert(dst_reg.offset(), src_id);
             Ok(false)
         }

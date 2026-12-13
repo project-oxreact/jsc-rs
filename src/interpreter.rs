@@ -65,6 +65,8 @@ pub(crate) use stack::{
     FunctionInfo, FunctionKind, Handler, MAX_DYNAMIC_SOURCE, ModuleSource, NEW_TARGET, ScriptHost,
     Session, execute_script_with_property_cache,
 };
+#[cfg(feature = "dfg-tier")]
+pub(crate) use stack::{DfgHook, execute_script_with_dfg};
 pub(crate) use stack::{Persistent, PersistentOutcome, Step as PersistentStep};
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
@@ -304,7 +306,7 @@ enum Exit {
         receiver: RuntimeValue,
         args: Vec<RuntimeValue>,
     },
-    #[cfg(feature = "baseline-jit")]
+    #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
     LoopOsr {
         offset: usize,
         resume: usize,
@@ -501,8 +503,10 @@ struct SourceText<'a> {
     block_id: Option<Option<usize>>,
     #[cfg(feature = "baseline-jit")]
     enable_loop_osr: bool,
-    #[cfg(feature = "baseline-jit")]
+    #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
     osr_attempted: &'a [usize],
+    #[cfg(feature = "dfg-tier")]
+    enable_dfg_loop_osr: bool,
     #[cfg(feature = "baseline-jit")]
     stop_at: Option<usize>,
     #[cfg(feature = "baseline-jit")]
@@ -531,8 +535,10 @@ impl Frame<'_> {
                 block_id: None,
                 #[cfg(feature = "baseline-jit")]
                 enable_loop_osr: false,
-                #[cfg(feature = "baseline-jit")]
+                #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
                 osr_attempted: &[],
+                #[cfg(feature = "dfg-tier")]
+                enable_dfg_loop_osr: false,
                 #[cfg(feature = "baseline-jit")]
                 stop_at: None,
                 #[cfg(feature = "baseline-jit")]
@@ -606,7 +612,7 @@ impl Frame<'_> {
                 offset,
                 opcode: kind.opcode(),
             }),
-            #[cfg(feature = "baseline-jit")]
+            #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
             Exit::LoopOsr { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_loop_hint",
@@ -1435,10 +1441,19 @@ where
                         // loop consumes budget. Raw streams pay for every opcode.
                         *budget += 1;
                         #[cfg(feature = "baseline-jit")]
-                        if source.enable_loop_osr
+                        let baseline_osr_ready = source.enable_loop_osr
                             && counter.opportunity().is_some()
-                            && !source.osr_attempted.contains(&inst.offset())
-                        {
+                            && !source.osr_attempted.contains(&inst.offset());
+                        #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
+                        let baseline_osr_ready = false;
+                        #[cfg(feature = "dfg-tier")]
+                        let dfg_osr_ready = source.enable_dfg_loop_osr
+                            && counter.upper_opportunity().is_some()
+                            && !source.osr_attempted.contains(&inst.offset());
+                        #[cfg(all(feature = "baseline-jit", not(feature = "dfg-tier")))]
+                        let dfg_osr_ready = false;
+                        #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
+                        if baseline_osr_ready || dfg_osr_ready {
                             return Ok(Exit::LoopOsr {
                                 offset: inst.offset(),
                                 resume: pc,

@@ -76,6 +76,8 @@ mod speculated_type;
 mod sub;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "dfg-tier")]
+mod tier;
 mod tonumber;
 mod tonumeric;
 mod validate;
@@ -190,6 +192,11 @@ pub use speculated_type::SpeculatedType;
 pub use sub::{
     DfgSubPlan, DfgSubSite, OP_SUB, lower_block_subs, lower_function_subs, lower_script_subs,
     lower_stream_subs, lower_sub_instruction, predict_sub,
+};
+#[cfg(feature = "dfg-tier")]
+pub use tier::{
+    DEFAULT_MAX_EXIT_RETRIES, DfgBackend, DfgCompiledCode, DfgEntry, DfgExecution, DfgFrame,
+    DfgRefusal, DfgStats, DfgTier, ReferenceBackend, ReferenceCode, supports_runtime_execution,
 };
 pub use tonumber::predict_to_number;
 pub use tonumeric::predict_to_numeric;

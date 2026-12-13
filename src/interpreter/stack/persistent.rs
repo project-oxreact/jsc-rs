@@ -221,6 +221,8 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
             None,
             #[cfg(feature = "baseline-jit")]
             None,
+            #[cfg(feature = "dfg-tier")]
+            None,
         );
         if let Err(error) = result {
             return Err(self.fail(error));

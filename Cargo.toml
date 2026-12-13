@@ -24,6 +24,9 @@ baseline-jit = []
 # Opt the JS WebAssembly embedding into B3. Combined with baseline-jit,
 # eligible Linux x86-64 blocks run through the sealed native backend.
 wasm-b3 = []
+# Opt-in optimizing tier execution over selected DFG SSA graphs. Off by default: without it
+# the DFG module stays analysis-only and script execution remains purely interpreted.
+dfg-tier = []
 
 [[test]]
 name = "baseline_native_exec"
@@ -36,6 +39,10 @@ required-features = ["baseline-jit"]
 [[test]]
 name = "baseline_differential"
 required-features = ["baseline-jit"]
+
+[[test]]
+name = "dfg_tier"
+required-features = ["dfg-tier"]
 
 [lints]
 workspace = true

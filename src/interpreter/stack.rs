@@ -524,10 +524,12 @@ struct Activation<'a, B> {
     activation_id: u64,
     #[cfg(feature = "baseline-jit")]
     native_entry_attempted: bool,
-    #[cfg(feature = "baseline-jit")]
+    #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
     osr_attempted: Vec<usize>,
     #[cfg(feature = "baseline-jit")]
     baseline_resume: Option<BaselinePendingResume>,
+    #[cfg(feature = "dfg-tier")]
+    dfg_entry_attempted: bool,
     global: usize,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
@@ -616,10 +618,12 @@ impl<'a, B> Activation<'a, B> {
             activation_id: 0,
             #[cfg(feature = "baseline-jit")]
             native_entry_attempted: false,
-            #[cfg(feature = "baseline-jit")]
+            #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
             osr_attempted: Vec::new(),
             #[cfg(feature = "baseline-jit")]
             baseline_resume: None,
+            #[cfg(feature = "dfg-tier")]
+            dfg_entry_attempted: false,
             global: 0,
             builtin_origin: None,
             parent,
@@ -759,7 +763,7 @@ impl<'a, B> Activation<'a, B> {
         )
     }
 
-    #[cfg(feature = "baseline-jit")]
+    #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
     fn frame_with_osr(&mut self) -> (Frame<'_, RuntimeValue>, &mut CallArguments, &[usize]) {
         let (locals, arguments) = self.registers.split_at_mut(self.block.locals);
         (
@@ -795,6 +799,37 @@ impl<'a, B> Activation<'a, B> {
             || !self.saved.is_empty()
             || !self.declarations.is_empty()
             || (self.constructing && self.block.derived_this.is_some())
+            || self.trap.is_some()
+            || self.async_promise.is_some()
+            || self.field_site.is_some()
+        {
+            return None;
+        }
+        self.block_id
+    }
+
+    #[cfg(feature = "dfg-tier")]
+    fn dfg_eligible(&self) -> Option<Option<usize>> {
+        if !matches!(self.block, Code::Script(_)) {
+            return None;
+        }
+        if !self.block.handlers.is_empty()
+            || !self.block.eval_sites.is_empty()
+            || self.block.module_plan.is_some()
+            || matches!(
+                self.block.kind,
+                FunctionKind::Async { .. }
+                    | FunctionKind::Generator { .. }
+                    | FunctionKind::ClassConstructor(_)
+                    | FunctionKind::FieldInitializer(_)
+            )
+        {
+            return None;
+        }
+        if self.last_capture.is_some()
+            || !self.saved.is_empty()
+            || !self.declarations.is_empty()
+            || self.constructing
             || self.trap.is_some()
             || self.async_promise.is_some()
             || self.field_site.is_some()
@@ -1859,6 +1894,8 @@ pub(crate) fn execute_script_with_property_cache<B: ScriptHost>(
         property_cache,
         #[cfg(feature = "baseline-jit")]
         None,
+        #[cfg(feature = "dfg-tier")]
+        None,
     )
 }
 
@@ -2258,6 +2295,44 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     Ok(true)
 }
 
+#[cfg(feature = "dfg-tier")]
+pub(crate) trait DfgHook {
+    fn try_execute(
+        &mut self,
+        function_index: Option<usize>,
+        entry: crate::dfg::DfgEntry,
+        locals: &mut [RuntimeValue],
+        arguments: &mut [RuntimeValue],
+        budget: usize,
+    ) -> Option<crate::dfg::DfgExecution>;
+}
+
+#[cfg(feature = "dfg-tier")]
+pub(crate) fn execute_script_with_dfg<B: ScriptHost>(
+    main: &Block<B>,
+    functions: &[Block<B>],
+    budget: usize,
+    script_source: (&[u16], &str, Option<&dyn crate::compiler::ScriptLoader>),
+    print: B,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    dfg: Option<&mut dyn DfgHook>,
+) -> Result<RuntimeValue, Error> {
+    let mut property_cache = super::PropertyCacheSession::new(true, false);
+    execute_script_inner(
+        main,
+        functions,
+        budget,
+        script_source,
+        print,
+        host,
+        super::Agent::default(),
+        &mut property_cache,
+        #[cfg(feature = "baseline-jit")]
+        None,
+        dfg,
+    )
+}
+
 #[cfg(feature = "baseline-jit")]
 pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
     main: &Block<B>,
@@ -2279,6 +2354,8 @@ pub(crate) fn execute_script_with_baseline<B: ScriptHost>(
         super::Agent::default(),
         &mut property_cache,
         baseline,
+        #[cfg(feature = "dfg-tier")]
+        None,
     )
 }
 
@@ -2293,6 +2370,7 @@ fn execute_script_inner<B: ScriptHost>(
     agent: super::Agent,
     property_cache: &mut super::PropertyCacheSession,
     #[cfg(feature = "baseline-jit")] baseline: Option<&mut dyn BaselineHook>,
+    #[cfg(feature = "dfg-tier")] dfg: Option<&mut dyn DfgHook>,
 ) -> Result<RuntimeValue, Error> {
     let (script_source, source_url, loader) = script_source;
     let realm = std::rc::Rc::new(Realm::with_agent(agent));
@@ -2326,6 +2404,8 @@ fn execute_script_inner<B: ScriptHost>(
         None,
         #[cfg(feature = "baseline-jit")]
         baseline,
+        #[cfg(feature = "dfg-tier")]
+        dfg,
     );
     std::mem::swap(property_cache, &mut machine.stack.property_cache);
     outcome?;
@@ -2420,6 +2500,8 @@ fn drive<'a, B: ScriptHost>(
         quota,
         #[cfg(feature = "baseline-jit")]
         baseline,
+        #[cfg(feature = "dfg-tier")]
+        None,
     )?;
     Ok((machine, idle))
 }
@@ -2430,7 +2512,10 @@ fn drive<'a, B: ScriptHost>(
 // The loop body keeps the `&mut x` spelling it had when these were owned
 // locals, so a change to one of its statements merges as it always did.
 #[allow(clippy::needless_borrow)]
-#[cfg_attr(feature = "baseline-jit", allow(clippy::too_many_arguments))]
+#[cfg_attr(
+    any(feature = "baseline-jit", feature = "dfg-tier"),
+    allow(clippy::too_many_arguments)
+)]
 fn drive_in_place<B: ScriptHost>(
     machine: &mut Machine<'_, B>,
     main: &Block<B>,
@@ -2440,6 +2525,7 @@ fn drive_in_place<B: ScriptHost>(
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
     mut quota: Option<&mut usize>,
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
+    #[cfg(feature = "dfg-tier")] mut dfg: Option<&mut dyn DfgHook>,
 ) -> Result<bool, Error> {
     let (script_source, source_url, loader) = script_source;
     let Machine {
@@ -2745,17 +2831,81 @@ fn drive_in_place<B: ScriptHost>(
         };
 
         let active = stack.frames[id].as_mut().expect("script frame");
+        #[cfg(all(not(feature = "baseline-jit"), feature = "dfg-tier"))]
+        let native_result: Option<Result<Exit, Error>> = None;
+        #[cfg(feature = "dfg-tier")]
+        let native_result = if native_result.is_some() {
+            native_result
+        } else if active.pc == 0
+            && !active.dfg_entry_attempted
+            && block
+                .warm_up
+                .upper_opportunity()
+                .is_some_and(|opportunity| opportunity.event != crate::tiering::Event::Loop)
+            && let Some(block_id) = active.dfg_eligible()
+            && let Some(hook) = dfg.as_deref_mut()
+        {
+            active.dfg_entry_attempted = true;
+            let (locals, arguments) = active.registers.split_at_mut(block.locals);
+            match hook.try_execute(
+                block_id,
+                crate::dfg::DfgEntry::FunctionEntry,
+                locals,
+                arguments,
+                stack.budget,
+            ) {
+                Some(crate::dfg::DfgExecution::Return {
+                    value,
+                    remaining_budget,
+                }) => {
+                    stack.budget = remaining_budget;
+                    Some(Ok(Exit::Return(value)))
+                }
+                Some(crate::dfg::DfgExecution::Exit {
+                    pc,
+                    remaining_budget,
+                    ..
+                }) => {
+                    stack.budget = remaining_budget;
+                    active.pc = pc;
+                    None
+                }
+                Some(crate::dfg::DfgExecution::Threw {
+                    pc,
+                    value,
+                    remaining_budget,
+                }) => {
+                    stack.budget = remaining_budget;
+                    active.pc = pc;
+                    Some(Err(Error::Thrown { offset: pc, value }))
+                }
+                Some(crate::dfg::DfgExecution::BudgetExceeded { pc }) => {
+                    Some(Err(Error::BudgetExceeded(pc)))
+                }
+                Some(crate::dfg::DfgExecution::Unsupported) | None => None,
+            }
+        } else {
+            None
+        };
+
         let pc = active.pc;
-        #[cfg(feature = "baseline-jit")]
+        #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
         let result = if let Some(native) = native_result {
             native
         } else {
+            #[cfg(feature = "baseline-jit")]
             let stop_at = active.baseline_resume.and_then(|pending| {
                 (pending.kind != BaselineResumeKind::Call && pending.handoff_pc == pc)
                     .then_some(pending.resume_pc)
             });
+            #[cfg(feature = "baseline-jit")]
             let enable_loop_osr =
                 stop_at.is_none() && baseline.is_some() && active.baseline_eligible().is_some();
+            #[cfg(all(feature = "dfg-tier", feature = "baseline-jit"))]
+            let enable_dfg_loop_osr =
+                stop_at.is_none() && dfg.is_some() && active.dfg_eligible().is_some();
+            #[cfg(all(feature = "dfg-tier", not(feature = "baseline-jit")))]
+            let enable_dfg_loop_osr = dfg.is_some() && active.dfg_eligible().is_some();
             let (mut frame, arguments, osr_attempted) = active.frame_with_osr();
             frame.resume(
                 &block.code.bytes,
@@ -2777,16 +2927,21 @@ fn drive_in_place<B: ScriptHost>(
                     warm_up: Some(&block.warm_up),
                     arithmetic_profiles: &block.arithmetic_profiles,
                     block_id,
+                    #[cfg(feature = "baseline-jit")]
                     enable_loop_osr,
                     osr_attempted,
+                    #[cfg(feature = "dfg-tier")]
+                    enable_dfg_loop_osr,
+                    #[cfg(feature = "baseline-jit")]
                     stop_at,
+                    #[cfg(feature = "baseline-jit")]
                     profile: tier_profile.as_deref(),
                 },
                 Some(&mut stack.property_cache),
             )
         };
 
-        #[cfg(not(feature = "baseline-jit"))]
+        #[cfg(not(any(feature = "baseline-jit", feature = "dfg-tier")))]
         let result = {
             let (mut frame, arguments) = active.frame();
             frame.resume(
@@ -2945,6 +3100,80 @@ fn drive_in_place<B: ScriptHost>(
                             return Err(Error::BudgetExceeded(pc));
                         }
                         None | Some(Err(_)) => {
+                            #[cfg(feature = "dfg-tier")]
+                            {
+                                Exit::LoopOsr { offset, resume }
+                            }
+                            #[cfg(not(feature = "dfg-tier"))]
+                            {
+                                active.pc = resume;
+                                continue;
+                            }
+                        }
+                    }
+                } else {
+                    #[cfg(feature = "dfg-tier")]
+                    {
+                        Exit::LoopOsr { offset, resume }
+                    }
+                    #[cfg(not(feature = "dfg-tier"))]
+                    {
+                        active.pc = resume;
+                        continue;
+                    }
+                }
+            }
+            other => other,
+        };
+        #[cfg(feature = "dfg-tier")]
+        let exit = match exit {
+            Exit::LoopOsr { offset, resume } => {
+                if !active.osr_attempted.contains(&offset)
+                    && block.warm_up.upper_opportunity().is_some()
+                    && let Some(block_id) = active.dfg_eligible()
+                    && let Some(hook) = dfg.as_deref_mut()
+                {
+                    active.osr_attempted.push(offset);
+                    let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                    match hook.try_execute(
+                        block_id,
+                        crate::dfg::DfgEntry::OsrLoop {
+                            bytecode_offset: offset,
+                        },
+                        locals,
+                        arguments,
+                        stack.budget,
+                    ) {
+                        Some(crate::dfg::DfgExecution::Return {
+                            value,
+                            remaining_budget,
+                        }) => {
+                            stack.budget = remaining_budget;
+                            Exit::Return(value)
+                        }
+                        Some(crate::dfg::DfgExecution::Exit {
+                            pc,
+                            remaining_budget,
+                            ..
+                        }) => {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            continue;
+                        }
+                        Some(crate::dfg::DfgExecution::Threw {
+                            pc,
+                            value,
+                            remaining_budget,
+                        }) => {
+                            stack.budget = remaining_budget;
+                            active.pc = pc;
+                            stack.raise(&mut available, pc, value)?;
+                            continue;
+                        }
+                        Some(crate::dfg::DfgExecution::BudgetExceeded { pc }) => {
+                            return Err(Error::BudgetExceeded(pc));
+                        }
+                        Some(crate::dfg::DfgExecution::Unsupported) | None => {
                             active.pc = resume;
                             continue;
                         }
@@ -4241,7 +4470,7 @@ fn drive_in_place<B: ScriptHost>(
                 active.pc = resume;
                 continue;
             }
-            #[cfg(feature = "baseline-jit")]
+            #[cfg(any(feature = "baseline-jit", feature = "dfg-tier"))]
             Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
         }
     };

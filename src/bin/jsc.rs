@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str =
-    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
+    "Usage: jsc [-d] [-m] [--print-result] [--max-instructions N] [--baseline-jit] [--baseline-jit-stats] [--baseline-report] [--baseline-profile] [--baseline-request=entry|fnN] [--dfg-tier [--dfg-tier-stats]] [--ftl-jit [--ftl-jit-stats]] [-e SCRIPT | FILE | -]
   -e SCRIPT       Execute JavaScript source
   -m              Execute the input as an ECMAScript module
   --module-file=FILE  Execute FILE as the entry module
@@ -23,25 +23,31 @@ const HELP: &str =
   --baseline-report  Print bounded per-function tier diagnostics on stderr (requires --baseline-jit)
   --baseline-profile  Record optional per-function interpreted/native counters for the report
   --baseline-request=entry|fnN  Request Baseline compilation before execution (repeatable)
+  --dfg-tier      Evaluate optimized DFG graphs in Rust for eligible script functions
+  --dfg-tier-stats  Print DFG tier execution stats on stderr (requires --dfg-tier)
   --ftl-jit       Execute eligible hot scalar functions and loops with the Linux x86-64 FTL JIT
   --ftl-jit-stats  Print FTL execution stats on stderr (requires --ftl-jit)
   -               Read UTF-8 source from stdin";
 
 fn validate_tier_options(
     ftl: &ftl::Options,
+    dfg: (bool, bool),
     baseline_jit: bool,
     baseline_stats: bool,
     baseline_report: bool,
     baseline_profile: bool,
     requests: &[String],
 ) -> Result<(), String> {
-    ftl.validate(
-        baseline_jit
-            || baseline_stats
-            || baseline_report
-            || baseline_profile
-            || !requests.is_empty(),
-    )?;
+    let baseline_selected = baseline_jit
+        || baseline_stats
+        || baseline_report
+        || baseline_profile
+        || !requests.is_empty();
+    if (dfg.0 || dfg.1) && (ftl.enabled || ftl.stats || baseline_selected) {
+        return Err("--dfg-tier cannot be combined with --baseline-jit or --ftl-jit".into());
+    }
+    ftl.validate(baseline_selected)?;
+    validate_dfg_options(dfg.0, dfg.1)?;
     if baseline_stats && !baseline_jit {
         return Err("--baseline-jit-stats requires --baseline-jit".into());
     }
@@ -113,6 +119,69 @@ fn ensure_baseline_supported() -> Result<(), String> {
 ))]
 fn ensure_baseline_supported() -> Result<(), String> {
     Err("--baseline-jit is only supported on Linux x86-64".into())
+}
+
+fn validate_dfg_options(dfg_tier: bool, dfg_stats: bool) -> Result<(), String> {
+    if dfg_stats && !dfg_tier {
+        return Err("--dfg-tier-stats requires --dfg-tier".into());
+    }
+    if dfg_tier {
+        return ensure_dfg_supported();
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dfg-tier")]
+fn ensure_dfg_supported() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "dfg-tier"))]
+fn ensure_dfg_supported() -> Result<(), String> {
+    Err("--dfg-tier requires building with --features dfg-tier".into())
+}
+
+#[cfg(feature = "dfg-tier")]
+fn write_dfg_stats(stats: &jsc_rs::dfg::DfgStats) {
+    eprintln!(
+        "dfg-tier: compiled={} refused={} graph_entries={} graph_osr={} graph_returns={} guard_exits={} invalidations={} recompiles={} retry_exhausted={} fallback={} budget_exits={}",
+        stats.compiled_blocks,
+        stats.refused_blocks,
+        stats.graph_entries,
+        stats.graph_osr_entries,
+        stats.graph_returns,
+        stats.osr_exits,
+        stats.invalidations,
+        stats.recompiles,
+        stats.retry_exhausted,
+        stats.fallback_entries,
+        stats.budget_exits,
+    );
+}
+
+#[cfg(feature = "dfg-tier")]
+fn execute_script_dfg(
+    script: &compiler::Script,
+    budget: usize,
+    print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
+    dfg_stats: bool,
+) -> Result<compiler::RuntimeValue, interpreter::Error> {
+    let mut tier = jsc_rs::dfg::DfgTier::new(script);
+    let outcome = tier.execute_value_with_output_result(budget, print);
+    if dfg_stats {
+        write_dfg_stats(tier.stats());
+    }
+    outcome
+}
+
+#[cfg(not(feature = "dfg-tier"))]
+fn execute_script_dfg(
+    _script: &compiler::Script,
+    _budget: usize,
+    _print: impl FnMut(&[compiler::RuntimeValue]) -> Result<(), interpreter::Error>,
+    _dfg_stats: bool,
+) -> Result<compiler::RuntimeValue, interpreter::Error> {
+    unreachable!("dfg-tier is gated off for this build")
 }
 
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
@@ -335,6 +404,8 @@ fn run() -> Result<(), String> {
     let mut baseline_report = false;
     let mut baseline_profile = false;
     let mut baseline_requests = Vec::new();
+    let mut dfg_tier = false;
+    let mut dfg_stats = false;
     let mut budget = 10_000_000usize;
     let mut args = std::env::args().skip(1);
     let source = loop {
@@ -346,6 +417,8 @@ fn run() -> Result<(), String> {
             Some("--baseline-jit") => baseline_jit = true,
             Some("--baseline-jit-stats") => baseline_stats = true,
             Some("--baseline-report") => baseline_report = true,
+            Some("--dfg-tier") => dfg_tier = true,
+            Some("--dfg-tier-stats") => dfg_stats = true,
             Some("--baseline-profile") => baseline_profile = true,
             Some(arg) if arg.starts_with("--baseline-request=") => {
                 baseline_requests.push(arg["--baseline-request=".len()..].to_owned());
@@ -373,6 +446,7 @@ fn run() -> Result<(), String> {
             Some(arg) if arg.starts_with("--module-file=") => {
                 validate_tier_options(
                     &ftl,
+                    (dfg_tier, dfg_stats),
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -400,6 +474,7 @@ fn run() -> Result<(), String> {
             Some("-e") => {
                 validate_tier_options(
                     &ftl,
+                    (dfg_tier, dfg_stats),
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -411,6 +486,7 @@ fn run() -> Result<(), String> {
             Some("-") | None => {
                 validate_tier_options(
                     &ftl,
+                    (dfg_tier, dfg_stats),
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -426,6 +502,7 @@ fn run() -> Result<(), String> {
             Some(file) if !file.starts_with('-') => {
                 validate_tier_options(
                     &ftl,
+                    (dfg_tier, dfg_stats),
                     baseline_jit,
                     baseline_stats,
                     baseline_report,
@@ -433,6 +510,9 @@ fn run() -> Result<(), String> {
                     &baseline_requests,
                 )?;
                 if module {
+                    if dfg_tier {
+                        return Err("--dfg-tier does not support module execution".into());
+                    }
                     entry = entry_name(file)?.to_owned();
                     source_url = Some(file.to_owned());
                 } else {
@@ -449,6 +529,7 @@ fn run() -> Result<(), String> {
     };
     validate_tier_options(
         &ftl,
+        (dfg_tier, dfg_stats),
         baseline_jit,
         baseline_stats,
         baseline_report,
@@ -470,6 +551,9 @@ fn run() -> Result<(), String> {
         Ok(())
     };
     if module {
+        if dfg_tier {
+            return Err("--dfg-tier does not support module execution".into());
+        }
         if sources.contains_key(&entry) {
             return Err(format!("duplicate entry module {entry:?}"));
         }
@@ -541,7 +625,9 @@ fn run() -> Result<(), String> {
         dump_code(&script.bytecode().bytes)?;
     }
     let requests = resolve_baseline_requests(script.function_count(), &baseline_requests)?;
-    let outcome = if baseline_jit {
+    let outcome = if dfg_tier {
+        execute_script_dfg(&script, budget, print, dfg_stats)
+    } else if baseline_jit {
         execute_script_baseline(
             &script,
             budget,

@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/dfg/{DFGPlan.cpp,DFGOSRExit.cpp,DFGOSRExitCompiler.cpp,
+//     DFGSpeculativeJIT.cpp}
+//   Source/JavaScriptCore/jit/JITWorklist.cpp
+// See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
+
+//! Optimizing-tier execution over selected DFG SSA graphs.
+//!
+//! This is the narrow Rust execution boundary that sits between the validated
+//! [`CompiledDfgPlan`] and the bytecode VM. It consumes the same per-block
+//! [`crate::tiering::WarmUp`] events the interpreter records, compiles blocks
+//! whose optimizing-tier counter fired, executes supported arithmetic and loop
+//! graphs, and resumes the interpreter from a precise OSR exit frame.
+//!
+//! # Backend boundary
+//!
+//! [`DfgCompiledCode`] is the seam a future native code generator or FTL
+//! pipeline implements. A backend receives a validated plan (SSA graph plus
+//! [`super::osr::OsrExitTable`]) and returns code that accepts a
+//! [`DfgEntry`], a mutable register frame and a budget. On a guard failure it
+//! reports [`DfgExecution::Exit`] with the interpreter resume PC and exact
+//! register values. The tier never asks a backend to allocate executable
+//! memory or to know about the VM's frame layout.
+//!
+//! The reference backend below interprets the SSA graph in Rust. It is the
+//! correctness oracle for the same contract and keeps new `unsafe` out of the
+//! port. It executes only graphs whose values the tier can represent exactly
+//! and whose nodes have no observable heap or call effects.
+
+use super::eval::{EvalOutcome, EvalValue, evaluate_ssa_graph_from_block_with_registers};
+use super::eval_heap::EvalHeap;
+use super::graph::ConstantValue;
+use super::heap::DfgProfileData;
+use super::ir::{BlockId, GraphBudget, IrOp, NodeId, VReg};
+use super::osr::{CompileOutcome, CompiledDfgPlan, InvalidationReason, PlanCompileError};
+use super::plan::{ExitKind, ExitProfile};
+use crate::baseline::VirtualRegister;
+use crate::compiler::{BlockView, DfgCandidate, Script};
+use crate::interpreter::{DfgHook, RuntimeValue};
+use std::collections::{BTreeMap, HashMap};
+
+/// How many speculative exits the tier tolerates before it stops entering a
+/// block. The next entry falls back to the interpreter for the rest of the run.
+pub const DEFAULT_MAX_EXIT_RETRIES: u32 = 2;
+
+/// Entry point selected from the optimizing-tier counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DfgEntry {
+    /// Whole-function entry at bytecode offset zero.
+    FunctionEntry,
+    /// Loop OSR at the `op_loop_hint` bytecode offset.
+    OsrLoop { bytecode_offset: usize },
+}
+
+/// Result of executing one graph entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DfgExecution {
+    /// The graph returned a completion; `remaining_budget` is what the VM may
+    /// still spend after this tier's work.
+    Return {
+        value: RuntimeValue,
+        remaining_budget: usize,
+    },
+    /// A speculative guard failed. The backend reconstructed `recovered` from
+    /// the plan's OSR descriptors and the VM resumes at `pc`.
+    Exit {
+        pc: usize,
+        kind: ExitKind,
+        node: NodeId,
+        recovered: Vec<(VReg, RuntimeValue)>,
+        remaining_budget: usize,
+    },
+    /// The graph threw a JavaScript value.
+    Threw {
+        pc: usize,
+        value: RuntimeValue,
+        remaining_budget: usize,
+    },
+    /// The shared execution budget ran out before the graph finished.
+    BudgetExceeded { pc: usize },
+    /// The backend cannot execute this graph. The tier falls back without
+    /// charging the interpreter and without writing any register.
+    Unsupported,
+}
+
+/// A backend's compiled representation of one validated plan.
+///
+/// Native code and FTL implementations plug in here. `frame` is the live
+/// bytecode register window; a backend must not retain it after `execute`
+/// returns.
+pub trait DfgCompiledCode {
+    /// Execute `entry` against `frame`, charging at most `budget` work units.
+    fn execute(
+        &mut self,
+        entry: DfgEntry,
+        plan: &CompiledDfgPlan,
+        frame: &mut DfgFrame<'_>,
+        budget: usize,
+    ) -> DfgExecution;
+}
+
+/// Compilation seam for a native code emitter or an FTL pipeline.
+///
+/// A backend receives the validated SSA graph, profile snapshot and OSR exit
+/// table in [`CompiledDfgPlan`] and returns code that implements
+/// [`DfgCompiledCode`]. It may support more graphs than the reference
+/// interpreter; it must reject a plan it cannot execute rather than return
+/// code that changes observable behavior.
+pub trait DfgBackend {
+    fn compile(&mut self, plan: &CompiledDfgPlan) -> Result<Box<dyn DfgCompiledCode>, DfgRefusal>;
+}
+
+/// The reference backend: no executable memory, SSA interpreted in Rust.
+#[derive(Debug, Default)]
+pub struct ReferenceBackend;
+
+impl DfgBackend for ReferenceBackend {
+    fn compile(&mut self, plan: &CompiledDfgPlan) -> Result<Box<dyn DfgCompiledCode>, DfgRefusal> {
+        if !supports_runtime_execution(plan) {
+            return Err(DfgRefusal::UnsupportedGraph);
+        }
+        Ok(Box::new(ReferenceCode))
+    }
+}
+
+/// Mutable interpreter register window exposed to a DFG backend.
+pub struct DfgFrame<'a> {
+    pub locals: &'a mut [RuntimeValue],
+    pub arguments: &'a mut [RuntimeValue],
+}
+
+/// Compilation and execution counters for one [`DfgTier`] session.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DfgStats {
+    /// Calls into the tier from the interpreter.
+    pub hook_calls: usize,
+    /// Function index of the most recent call (`None` is the script entry).
+    pub last_hook_function: Option<Option<usize>>,
+    /// Blocks that produced an accepted graph.
+    pub compiled_blocks: usize,
+    /// Blocks rejected during graph construction or by the backend.
+    pub refused_blocks: usize,
+    /// Whole-function graph entries executed by the reference evaluator.
+    pub graph_entries: usize,
+    /// Loop OSR graph entries executed by the reference evaluator.
+    pub graph_osr_entries: usize,
+    /// Graph executions that returned a completion to the interpreter.
+    pub graph_returns: usize,
+    /// Speculative guard exits that recovered a bytecode frame.
+    pub osr_exits: usize,
+    /// Graph invalidations, from exits or live profile drift.
+    pub invalidations: usize,
+    /// Successful recompilations after an invalidating event.
+    pub recompiles: usize,
+    /// Blocks disabled after repeated exits, drift or a failed recompile.
+    pub retry_exhausted: usize,
+    /// Graph executions the backend declined. The interpreter continued with
+    /// the register window unchanged and the tier charged no work.
+    pub fallback_entries: usize,
+    /// Graph executions stopped by the shared instruction budget.
+    pub budget_exits: usize,
+    /// `(function index, exit kind, semantic bytecode offset)` of the last
+    /// guard exit.
+    pub last_exit: Option<(Option<usize>, ExitKind, usize)>,
+}
+
+/// Why a selected block did not produce an executable plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DfgRefusal {
+    /// Graph construction, optimization or OSR validation rejected the block.
+    Compile(String),
+    /// The graph is valid, but contains an operation the execution backend
+    /// cannot run without VM effects.
+    UnsupportedGraph,
+    /// Recompilation after an exit failed.
+    Recompile(String),
+}
+
+/// One cached compiled block and its retry state.
+struct DfgCompiledBlock {
+    plan: CompiledDfgPlan,
+    code: Box<dyn DfgCompiledCode>,
+    exits: u32,
+    drift_recompiles: u32,
+    disabled: bool,
+}
+
+/// Reference backend: executes the transformed SSA graph directly.
+#[derive(Debug, Default)]
+pub struct ReferenceCode;
+
+impl DfgCompiledCode for ReferenceCode {
+    fn execute(
+        &mut self,
+        entry: DfgEntry,
+        plan: &CompiledDfgPlan,
+        frame: &mut DfgFrame<'_>,
+        budget: usize,
+    ) -> DfgExecution {
+        let (start, entry_pc) = match entry {
+            DfgEntry::FunctionEntry => (BlockId(0), 0),
+            DfgEntry::OsrLoop { bytecode_offset } => {
+                match loop_header(&plan.transformed_graph, bytecode_offset) {
+                    Some(block) => (block, bytecode_offset),
+                    None => return DfgExecution::Unsupported,
+                }
+            }
+        };
+        let receiver = match frame.arguments.get(5) {
+            Some(value) => match EvalValue::for_tier(value) {
+                Some(value) => value,
+                None => return DfgExecution::Unsupported,
+            },
+            None => EvalValue::Undefined,
+        };
+        let formal = frame.arguments.get(6..).unwrap_or(&[]);
+        let mut args = Vec::with_capacity(formal.len());
+        for value in formal {
+            match EvalValue::for_tier(value) {
+                Some(value) => args.push(value),
+                None => return DfgExecution::Unsupported,
+            }
+        }
+        let seeds = match entry {
+            DfgEntry::FunctionEntry => Vec::new(),
+            DfgEntry::OsrLoop { .. } => {
+                let mut seeds = Vec::with_capacity(frame.locals.len() + frame.arguments.len());
+                for (index, value) in frame.locals.iter().enumerate() {
+                    let Some(value) = EvalValue::for_tier(value) else {
+                        return DfgExecution::Unsupported;
+                    };
+                    seeds.push((VirtualRegister::Local(index as u32), value));
+                }
+                for (index, value) in frame.arguments.iter().enumerate() {
+                    let Some(value) = EvalValue::for_tier(value) else {
+                        return DfgExecution::Unsupported;
+                    };
+                    seeds.push((VirtualRegister::Argument(index as u32), value));
+                }
+                seeds
+            }
+        };
+        let mut heap = EvalHeap::new();
+        let trace = evaluate_ssa_graph_from_block_with_registers(
+            &plan.transformed_graph,
+            Some(&plan.osr_table),
+            start,
+            &receiver,
+            &args,
+            &seeds,
+            &mut heap,
+            budget,
+        );
+        let remaining_budget = budget.saturating_sub(trace.steps);
+        match trace.outcome {
+            EvalOutcome::Returned(value) => match value.to_runtime() {
+                Some(value) => DfgExecution::Return {
+                    value,
+                    remaining_budget,
+                },
+                None => DfgExecution::Unsupported,
+            },
+            EvalOutcome::OsrExit(event) => {
+                let mut recovered = Vec::with_capacity(event.recovered_frame.len());
+                for (vreg, value) in &event.recovered_frame {
+                    let Some(value) = value.to_runtime() else {
+                        return DfgExecution::Unsupported;
+                    };
+                    recovered.push((*vreg, value));
+                }
+                DfgExecution::Exit {
+                    pc: event.origin.for_exit.0,
+                    kind: event.exit_kind,
+                    node: event.node,
+                    recovered,
+                    remaining_budget,
+                }
+            }
+            EvalOutcome::Thrown(value) => match value.to_runtime() {
+                Some(value) => DfgExecution::Threw {
+                    pc: entry_pc,
+                    value,
+                    remaining_budget,
+                },
+                None => DfgExecution::Unsupported,
+            },
+            EvalOutcome::BudgetExceeded { .. } => DfgExecution::BudgetExceeded { pc: entry_pc },
+            EvalOutcome::RuntimeError(_) | EvalOutcome::UnsupportedOp { .. } => {
+                DfgExecution::Unsupported
+            }
+        }
+    }
+}
+
+/// Optimizing-tier compiler and executor bound to one validated [`Script`].
+pub struct DfgTier<'a> {
+    script: &'a Script,
+    backend: Box<dyn DfgBackend>,
+    cache: HashMap<Option<usize>, Result<DfgCompiledBlock, DfgRefusal>>,
+    stats: DfgStats,
+    max_exit_retries: u32,
+}
+
+impl<'a> DfgTier<'a> {
+    /// Create a tier session with an empty code cache.
+    #[must_use]
+    pub fn new(script: &'a Script) -> Self {
+        Self {
+            script,
+            backend: Box::new(ReferenceBackend),
+            cache: HashMap::new(),
+            stats: DfgStats::default(),
+            max_exit_retries: DEFAULT_MAX_EXIT_RETRIES,
+        }
+    }
+
+    /// Use an alternate compilation backend, such as a native emitter or an
+    /// FTL pipeline. The backend owns any executable memory it allocates.
+    #[must_use]
+    pub fn with_backend(mut self, backend: Box<dyn DfgBackend>) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    /// Set how many speculative exits a block may take before it is disabled.
+    #[must_use]
+    pub fn with_max_exit_retries(mut self, retries: u32) -> Self {
+        self.max_exit_retries = retries;
+        self
+    }
+
+    /// Accumulated compilation, execution and invalidation counters.
+    #[must_use]
+    pub const fn stats(&self) -> &DfgStats {
+        &self.stats
+    }
+
+    /// Execute the script with optimizing-tier promotion and interpreter
+    /// fallback.
+    pub fn execute_value(
+        &mut self,
+        budget: usize,
+    ) -> Result<RuntimeValue, crate::interpreter::Error> {
+        self.execute_value_with_output(budget, |_| {})
+    }
+
+    /// Execute the script with optimizing-tier promotion, capturing `print`.
+    pub fn execute_value_with_output(
+        &mut self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]),
+    ) -> Result<RuntimeValue, crate::interpreter::Error> {
+        self.execute_value_with_output_result(budget, |args| {
+            print(args);
+            Ok(())
+        })
+    }
+
+    /// Execute the script with optimizing-tier promotion and a fallible
+    /// `print(...)` sink.
+    pub fn execute_value_with_output_result(
+        &mut self,
+        budget: usize,
+        print: impl FnMut(&[RuntimeValue]) -> Result<(), crate::interpreter::Error>,
+    ) -> Result<RuntimeValue, crate::interpreter::Error> {
+        self.script.run_with_dfg(budget, print, self)
+    }
+
+    /// Compile every block whose optimizing-tier counter fired, returning the
+    /// number of newly compiled plans. Refusals are cached and never retried.
+    pub fn compile_hot_candidates(&mut self) -> usize {
+        let candidates: Vec<DfgCandidate<'a>> = self.script.dfg_candidates().collect();
+        let mut newly_compiled = 0;
+        for candidate in candidates {
+            let id = candidate.function_index();
+            if self.cache.contains_key(&id) {
+                continue;
+            }
+            match self.compile_candidate(candidate) {
+                Ok(block) => {
+                    self.stats.compiled_blocks += 1;
+                    newly_compiled += 1;
+                    self.cache.insert(id, Ok(block));
+                }
+                Err(refusal) => {
+                    self.stats.refused_blocks += 1;
+                    self.cache.insert(id, Err(refusal));
+                }
+            }
+        }
+        newly_compiled
+    }
+
+    /// The compiled plan for `function_index`, when the block was selected and
+    /// accepted.
+    #[must_use]
+    pub fn compiled_plan(&self, function_index: Option<usize>) -> Option<&CompiledDfgPlan> {
+        self.cache
+            .get(&function_index)
+            .and_then(|entry| entry.as_ref().ok())
+            .map(|block| &block.plan)
+    }
+
+    /// Why `function_index` was refused, when it was selected and rejected.
+    #[must_use]
+    pub fn refusal(&self, function_index: Option<usize>) -> Option<&DfgRefusal> {
+        self.cache
+            .get(&function_index)
+            .and_then(|entry| entry.as_ref().err())
+    }
+
+    fn refresh_profile_drift(&mut self) {
+        let ids: Vec<Option<usize>> = self.cache.keys().copied().collect();
+        for id in ids {
+            let Some(block) = self.block(id) else {
+                continue;
+            };
+            let (drifted, exceeded) = {
+                let Some(compiled) = self.cache.get_mut(&id).and_then(|e| e.as_mut().ok()) else {
+                    continue;
+                };
+                if compiled.disabled || !compiled.plan.is_valid() {
+                    continue;
+                }
+                let drifted = compiled.plan.check_profile_drift(&block);
+                if drifted {
+                    compiled.drift_recompiles += 1;
+                }
+                (
+                    drifted,
+                    drifted && compiled.drift_recompiles > self.max_exit_retries,
+                )
+            };
+            if !drifted {
+                continue;
+            }
+            self.stats.invalidations += 1;
+            if exceeded {
+                if let Some(compiled) = self.cache.get_mut(&id).and_then(|e| e.as_mut().ok()) {
+                    compiled.disabled = true;
+                }
+                self.stats.retry_exhausted += 1;
+            } else {
+                self.recompile_after_exit(id);
+            }
+        }
+    }
+
+    fn compile_candidate(
+        &mut self,
+        candidate: DfgCandidate<'a>,
+    ) -> Result<DfgCompiledBlock, DfgRefusal> {
+        let block = candidate.block();
+        let outcome = CompiledDfgPlan::compile_or_skip_with_profiles(
+            &block,
+            DfgProfileData::empty(),
+            ExitProfile::empty(),
+            BTreeMap::new(),
+            GraphBudget::default(),
+        );
+        let plan = match outcome {
+            CompileOutcome::Skipped { error, .. } => {
+                let detail = match error {
+                    PlanCompileError::Build(error) => error.to_string(),
+                    PlanCompileError::Plan(error) => error.to_string(),
+                    PlanCompileError::Osr(error) => error.to_string(),
+                };
+                return Err(DfgRefusal::Compile(detail));
+            }
+            CompileOutcome::Compiled(plan) => *plan,
+        };
+        let code = self.backend.compile(&plan)?;
+        Ok(DfgCompiledBlock {
+            plan,
+            code,
+            exits: 0,
+            drift_recompiles: 0,
+            disabled: false,
+        })
+    }
+
+    fn block(&self, function_index: Option<usize>) -> Option<BlockView<'a>> {
+        match function_index {
+            None => Some(self.script.entry_block()),
+            Some(index) => self.script.function_block(index),
+        }
+    }
+
+    fn recompile_after_exit(&mut self, function_index: Option<usize>) {
+        let Some(block) = self.block(function_index) else {
+            if let Some(compiled) = self
+                .cache
+                .get_mut(&function_index)
+                .and_then(|entry| entry.as_mut().ok())
+            {
+                compiled.disabled = true;
+            }
+            return;
+        };
+        let (exceeded, recompiled) = {
+            let Some(compiled) = self
+                .cache
+                .get(&function_index)
+                .and_then(|entry| entry.as_ref().ok())
+            else {
+                return;
+            };
+            if compiled.exits > self.max_exit_retries {
+                (true, None)
+            } else {
+                (
+                    false,
+                    Some(compiled.plan.recompile(&block, BTreeMap::new())),
+                )
+            }
+        };
+        if exceeded {
+            if let Some(compiled) = self
+                .cache
+                .get_mut(&function_index)
+                .and_then(|entry| entry.as_mut().ok())
+            {
+                compiled.disabled = true;
+            }
+            self.stats.retry_exhausted += 1;
+            return;
+        }
+        let Some(Ok(plan)) = recompiled else {
+            if let Some(compiled) = self
+                .cache
+                .get_mut(&function_index)
+                .and_then(|entry| entry.as_mut().ok())
+            {
+                compiled.disabled = true;
+            }
+            self.stats.refused_blocks += 1;
+            return;
+        };
+        match self.backend.compile(&plan) {
+            Ok(code) => {
+                if let Some(compiled) = self
+                    .cache
+                    .get_mut(&function_index)
+                    .and_then(|entry| entry.as_mut().ok())
+                {
+                    compiled.plan = plan;
+                    compiled.code = code;
+                }
+                self.stats.recompiles += 1;
+            }
+            Err(_) => {
+                if let Some(compiled) = self
+                    .cache
+                    .get_mut(&function_index)
+                    .and_then(|entry| entry.as_mut().ok())
+                {
+                    compiled.disabled = true;
+                }
+                self.stats.retry_exhausted += 1;
+            }
+        }
+    }
+}
+
+impl DfgHook for DfgTier<'_> {
+    fn try_execute(
+        &mut self,
+        function_index: Option<usize>,
+        entry: DfgEntry,
+        locals: &mut [RuntimeValue],
+        arguments: &mut [RuntimeValue],
+        budget: usize,
+    ) -> Option<DfgExecution> {
+        self.stats.hook_calls += 1;
+        self.stats.last_hook_function = Some(function_index);
+        self.compile_hot_candidates();
+        self.refresh_profile_drift();
+        let (result, exit) = {
+            let compiled = self.cache.get_mut(&function_index)?.as_mut().ok()?;
+            if compiled.disabled || !compiled.plan.is_valid() {
+                return None;
+            }
+            let mut frame = DfgFrame { locals, arguments };
+            let result = compiled
+                .code
+                .execute(entry, &compiled.plan, &mut frame, budget);
+            let exit = match &result {
+                DfgExecution::Exit {
+                    pc,
+                    kind,
+                    node,
+                    recovered,
+                    ..
+                } => {
+                    for (vreg, value) in recovered {
+                        match vreg {
+                            VirtualRegister::Local(index) => {
+                                if let Some(slot) = frame.locals.get_mut(*index as usize) {
+                                    *slot = value.clone();
+                                }
+                            }
+                            VirtualRegister::Argument(index) => {
+                                if let Some(slot) = frame.arguments.get_mut(*index as usize) {
+                                    *slot = value.clone();
+                                }
+                            }
+                            VirtualRegister::Constant(_) => {}
+                        }
+                    }
+                    let origin = compiled
+                        .plan
+                        .osr_table
+                        .descriptors
+                        .iter()
+                        .find(|descriptor| descriptor.node == *node)
+                        .map(|descriptor| descriptor.origin.semantic)
+                        .unwrap_or(super::ir::ByteOffset(*pc));
+                    compiled
+                        .plan
+                        .invalidate(InvalidationReason::OsrExitObserved {
+                            origin,
+                            kind: *kind,
+                        });
+                    compiled.exits += 1;
+                    Some((origin, *kind))
+                }
+                _ => None,
+            };
+            (result, exit)
+        };
+        if let Some((origin, kind)) = exit {
+            self.stats.osr_exits += 1;
+            self.stats.invalidations += 1;
+            self.stats.last_exit = Some((function_index, kind, origin.0));
+            self.recompile_after_exit(function_index);
+        }
+        if !matches!(result, DfgExecution::Unsupported) {
+            if matches!(entry, DfgEntry::FunctionEntry) {
+                self.stats.graph_entries += 1;
+            } else {
+                self.stats.graph_osr_entries += 1;
+            }
+        }
+        match result {
+            DfgExecution::Return { .. } => {
+                self.stats.graph_returns += 1;
+                Some(result)
+            }
+            DfgExecution::Exit { .. } => Some(result),
+            DfgExecution::Threw { .. } => Some(result),
+            DfgExecution::BudgetExceeded { .. } => {
+                self.stats.budget_exits += 1;
+                Some(result)
+            }
+            DfgExecution::Unsupported => {
+                self.stats.fallback_entries += 1;
+                None
+            }
+        }
+    }
+}
+
+/// Whether the reference backend can execute every live node in `plan`.
+///
+/// Supported values are exactly representable primitives and every operation
+/// is free of calls, property effects and exceptions. Loops, branches, phi
+/// joins and checked arithmetic stay in the selected graph; anything that
+/// needs a VM object falls back to the interpreter.
+#[must_use]
+pub fn supports_runtime_execution(plan: &CompiledDfgPlan) -> bool {
+    let graph = &plan.transformed_graph;
+    let mut has_return = false;
+    for block in &graph.blocks {
+        if !block.reachable {
+            continue;
+        }
+        for &nid in &block.nodes {
+            let node = graph.node(nid);
+            if !node.alive {
+                continue;
+            }
+            if matches!(node.op, IrOp::Return(_)) {
+                has_return = true;
+            }
+            let supported = match &node.op {
+                IrOp::GetArgument { .. }
+                | IrOp::Phi { .. }
+                | IrOp::Upsilon { .. }
+                | IrOp::Identity(_)
+                | IrOp::Check(_)
+                | IrOp::LoopHint
+                | IrOp::ValueAdd(_, _)
+                | IrOp::ArithAdd(_, _)
+                | IrOp::ValueSub(_, _)
+                | IrOp::ArithSub(_, _)
+                | IrOp::ValueMul(_, _)
+                | IrOp::ArithMul(_, _)
+                | IrOp::ValueDiv(_, _)
+                | IrOp::ArithDiv(_, _)
+                | IrOp::ValueMod(_, _)
+                | IrOp::ArithMod(_, _)
+                | IrOp::ValuePow(_, _)
+                | IrOp::ArithPow(_, _)
+                | IrOp::ValueNegate(_)
+                | IrOp::ArithNegate(_)
+                | IrOp::Inc(_)
+                | IrOp::Dec(_)
+                | IrOp::ValueBitwise(_, _, _)
+                | IrOp::ArithBitwise(_, _, _)
+                | IrOp::ValueShift(_, _, _)
+                | IrOp::ArithShift(_, _, _)
+                | IrOp::ValueBitNot(_)
+                | IrOp::ArithBitNot(_)
+                | IrOp::UInt32ToNumber(_)
+                | IrOp::LogicalNot(_)
+                | IrOp::CompareStrictEq(_, _)
+                | IrOp::CompareEq(_, _)
+                | IrOp::CompareEqNull(_)
+                | IrOp::CompareRel(_, _, _)
+                | IrOp::CompareBelow(_, _)
+                | IrOp::CompareBelowEq(_, _)
+                | IrOp::TypeTest(_, _)
+                | IrOp::Pred(_, _)
+                | IrOp::ToNumber(_)
+                | IrOp::ToNumeric(_)
+                | IrOp::ToString(_)
+                | IrOp::TypeOf(_)
+                | IrOp::ToPrimitive(_, _)
+                | IrOp::ToPropKeyOrNumber(_)
+                | IrOp::Jump { .. }
+                | IrOp::Branch { .. }
+                | IrOp::Return(_)
+                | IrOp::Unreachable => true,
+                IrOp::JSConstant(constant) => supported_constant(*constant),
+                _ => false,
+            };
+            if !supported {
+                return false;
+            }
+        }
+    }
+    has_return
+}
+
+fn supported_constant(constant: ConstantValue) -> bool {
+    !matches!(
+        constant,
+        ConstantValue::String
+            | ConstantValue::Symbol
+            | ConstantValue::Other
+            | ConstantValue::BigInt(None)
+    )
+}
+
+fn loop_header(graph: &super::ir::SsaGraph, bytecode_offset: usize) -> Option<BlockId> {
+    graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.alive
+                && matches!(node.op, IrOp::LoopHint)
+                && node.origin.semantic.0 == bytecode_offset
+        })
+        .map(|node| node.block)
+}

@@ -263,8 +263,24 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
             tail_avail[idom].clone().unwrap_or_default()
         };
 
+        let mut aliases: Vec<&super::ir::MovAlias> = graph
+            .mov_aliases
+            .iter()
+            .filter(|alias| alias.block == bid)
+            .collect();
+        aliases.sort_by_key(|alias| alias.offset.0);
+        let mut alias_index = 0;
         for &nid in &graph.blocks[b_idx].nodes {
             let node = graph.node(nid);
+            while alias_index < aliases.len()
+                && aliases[alias_index].offset.0 < node.origin.semantic.0
+            {
+                let alias = aliases[alias_index];
+                if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
+                    avail.insert(alias.dst.offset(), (alias.dst, recovery));
+                }
+                alias_index += 1;
+            }
             if !node.alive {
                 continue;
             }
@@ -393,6 +409,13 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
                 };
                 avail.insert(vreg.offset(), (vreg, rec));
             }
+        }
+        while alias_index < aliases.len() {
+            let alias = aliases[alias_index];
+            if let Some(&(_, recovery)) = avail.get(&alias.src.offset()) {
+                avail.insert(alias.dst.offset(), (alias.dst, recovery));
+            }
+            alias_index += 1;
         }
         tail_avail[b_idx] = Some(avail);
     }
