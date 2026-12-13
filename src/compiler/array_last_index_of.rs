@@ -64,7 +64,7 @@ impl Compiler<'_> {
         depth: u16,
         call: (usize, usize),
     ) -> Result<Option<(i32, Label)>> {
-        self.array_search_shadow(p, object, depth, call, "lastIndexOf")
+        self.array_method_shadow(p, object, depth, call, "lastIndexOf")
     }
 
     /// The intrinsic `lastIndexOf` algorithm for

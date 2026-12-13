@@ -161,6 +161,9 @@ pub(super) enum Host {
     ApplyArgumentPresent,
     /// A bounded search exceeded its element visits.
     ArraySearchLimit,
+    /// Receiver and callback checks for generic `Array.prototype.some`.
+    ArraySomeReceiver,
+    SomeCallbackCheck,
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
@@ -1326,6 +1329,8 @@ impl Builtin {
                     | Host::ApplyArgument
                     | Host::ApplyArgumentPresent
                     | Host::ArraySearchLimit
+                    | Host::ArraySomeReceiver
+                    | Host::SomeCallbackCheck
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1872,6 +1877,27 @@ impl Builtin {
                 Word::from_bool(index >= 0.0 && index < f64::from(length))
             }
             Host::ArraySearchLimit => return Err(Error::StringLimit),
+            Host::ArraySomeReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.some requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                if matches!(first, RuntimeValue::BigInt(_)) {
+                    return runtime.prototype_object(PrototypeKind::BigInt);
+                }
+                return runtime.construct_object(Some(first), self.offset);
+            }
+            Host::SomeCallbackCheck => {
+                if !matches!(first, RuntimeValue::Object(object) if object.is_callback()) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.some callback must be a function",
+                        site,
+                    ));
+                }
+                Word::UNDEFINED
+            }
             Host::ToStringSymbolCheck => {
                 if matches!(first, RuntimeValue::Symbol(_)) {
                     return Err(crate::interpreter::symbol_string_error());

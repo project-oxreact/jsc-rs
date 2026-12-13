@@ -71,8 +71,6 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let zero = self.constant(Word::from_i32(0))?;
-        let mut output_index = None;
         let result = self.local()?;
         let stop = self.out.new_label();
         // Where the typed loop ends: past the seed check of the array loop, which only
@@ -116,6 +114,29 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], stop)?;
             self.out.bind(array_path)?;
         }
+        self.indexed_iteration(method, inputs, call, length, result, stop)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// The indexed loop shared by array and array-like receivers. `length` is
+    /// already converted; every present index is read immediately before its
+    /// callback so holes, inherited values and side effects stay observable.
+    pub(super) fn indexed_iteration(
+        &mut self,
+        method: Iteration,
+        inputs: &[i32],
+        call: (usize, usize),
+        length: i32,
+        result: i32,
+        stop: Label,
+    ) -> Result<()> {
+        use Iteration::*;
+        let array = inputs[0];
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let callback = inputs.get(1).copied().unwrap_or(undefined);
+        let mut output_index = None;
         let reverse = matches!(method, FindLast | FindLastIndex | ReduceRight);
         let reducing = matches!(method, Reduce | ReduceRight);
         let index = self.snapshot(if reverse { length } else { zero })?;
@@ -242,8 +263,7 @@ impl Compiler<'_> {
             )?;
             self.out.bind(ready)?;
         }
-        self.out.bind(done)?;
-        Ok(result)
+        Ok(())
     }
 
     /// `forEach`, `map`, `filter`, a predicate search or a fold of a typed array: the length is

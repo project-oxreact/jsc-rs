@@ -52,11 +52,11 @@ use super::*;
 use crate::interpreter::PrototypeKind;
 
 impl Compiler<'_> {
-    /// Recognize the explicit search forms of `Array.prototype.indexOf` or
-    /// `Array.prototype.lastIndexOf` before their arguments run. The virtual
-    /// builtin has no value to look up, so a concrete shadow falls back to
-    /// ordinary dispatch.
-    pub(super) fn array_search_shadow(
+    /// Recognize an explicit `.call`/`.apply` form of one of the array
+    /// prototype methods lowered on this path before its arguments run. The
+    /// virtual builtin has no value to look up, so a concrete shadow falls back
+    /// to ordinary dispatch.
+    pub(super) fn array_method_shadow(
         &mut self,
         p: &Program,
         object: ExprId,
@@ -108,7 +108,7 @@ impl Compiler<'_> {
         depth: u16,
         call: (usize, usize),
     ) -> Result<Option<(i32, Label)>> {
-        self.array_search_shadow(p, object, depth, call, "indexOf")
+        self.array_method_shadow(p, object, depth, call, "indexOf")
     }
 
     /// The intrinsic `indexOf` algorithm for

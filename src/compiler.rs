@@ -82,6 +82,7 @@ mod array_join;
 mod array_last_index_of;
 mod array_locale;
 mod array_slice;
+mod array_some;
 mod bindings;
 mod block_functions;
 mod builtins;
