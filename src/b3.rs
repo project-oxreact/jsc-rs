@@ -27,6 +27,8 @@
 //   Source/JavaScriptCore/b3/B3FixSSA.cpp         (Copyright (C) 2016-2019 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BreakCriticalEdges.cpp (Copyright (C) 2016-2018 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3SSACalculator.h    (Copyright (C) 2016-2026 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3PureCSE.cpp / B3ValueKey.h / B3EliminateCommonSubexpressions.cpp
+//       (Copyright (C) 2016-2017 / 2015-2019 / 2016-2026 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
@@ -62,6 +64,7 @@ mod const32;
 mod const64;
 mod const_double;
 mod const_float;
+pub mod cse;
 pub mod dominators;
 pub mod eval;
 mod float_common;
@@ -82,6 +85,7 @@ pub use const_double::ConstDouble;
 pub use const_float::ConstFloat;
 pub use const32::Const32;
 pub use const64::Const64;
+pub use cse::{eliminate_common_subexpressions, eliminate_common_subexpressions_with_budget};
 pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
 pub use eval::{
     EvalOutcome, EvalTermination, EvalValue, MAX_EVAL_MEMORY_BYTES, PatchpointEvent, TrapKind,

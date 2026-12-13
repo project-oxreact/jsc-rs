@@ -26,6 +26,7 @@
 //!   opt level (`0..=2`), before/after full validation, and explicit
 //!   [`PipelineReport`].
 
+use super::cse::eliminate_common_subexpressions_with_budget;
 use super::procedure::{CheckFold, CheckedFold, Folded, Procedure};
 use super::ssa::fix_ssa;
 use super::validate::validate_procedure;
@@ -1012,6 +1013,13 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
+            let c_cse = eliminate_common_subexpressions_with_budget(proc, config.work_budget)?;
+            passes.push(PassRecord {
+                name: "eliminate_common_subexpressions",
+                changed: c_cse,
+                cfg_epoch_after: proc.cfg_epoch(),
+            });
+
             let c3 = eliminate_dead_code_with_budget(proc, config.work_budget)?;
             passes.push(PassRecord {
                 name: "eliminate_dead_code",
@@ -1019,7 +1027,7 @@ pub fn optimize_procedure(
                 cfg_epoch_after: proc.cfg_epoch(),
             });
 
-            if !(c1 || c2 || c3) {
+            if !(c1 || c2 || c_cse || c3) {
                 break;
             }
         }
