@@ -8,6 +8,12 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let o={[Symbol.iterator](){return this},[Symbol.toStringTag]:'M',n:1};
+         print(o[Symbol.iterator]()===o,Object.keys(o).join(),Object.getOwnPropertySymbols(o).length,
+           Object.getOwnPropertyDescriptor(o,Symbol.iterator).enumerable,String(o))",
+        "true n 2 true [object M]",
+    ),
+    (
         "let o={x:1,inc(a){return this.x+=a},me(){return this}};
          print(o.inc(4),o.x,o.me()===o,typeof o.inc);
          let d=Object.getOwnPropertyDescriptor(o,'inc');
@@ -169,7 +175,6 @@ fn unsupported_method_forms() {
         "({get x(){return 1}})",
         "({set x(v){}})",
         "({m(){return super.x}}).m()",
-        "({[Symbol.iterator](){}})",
     ] {
         assert!(
             matches!(

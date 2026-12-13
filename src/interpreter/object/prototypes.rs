@@ -1,9 +1,21 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. The names in Array.prototype's
+// Symbol.unscopables are those of WebKit Source/JavaScriptCore/runtime/
+// ArrayPrototype.cpp. See ../WEBKIT-LICENSES.
 //! Per-realm roots for shared prototype identities. The heap traces ordinary
 //! prototype links and accessor functions. No callback owns a strong realm.
+//!
+//! The prototypes carry the symbol-keyed members the standard gives them, as
+//! real properties with the standard's attributes: `Symbol.toStringTag` on the
+//! Map, Set and iterator prototypes, `Symbol.iterator` on the Map, Set, Array,
+//! String and `%IteratorPrototype%` prototypes (the same function object as
+//! `entries` or `values` where the standard says so), and
+//! `Array.prototype[Symbol.unscopables]`. Iteration reads them back, so a
+//! script that replaces one is seen (`iteration.rs`).
 use super::regex_legacy::LegacyField;
 use super::*;
 use crate::interpreter::PrototypeKind;
+use crate::interpreter::WellKnown;
 use crate::objects::CollectionKind;
 use crate::property::Descriptor;
 
@@ -12,7 +24,7 @@ pub(super) struct Prototypes {
     pub(super) object: Value,
     global: Value,
     pub(super) array: Value,
-    string: Value,
+    pub(super) string: Value,
     number: Value,
     boolean: Value,
     bigint: Value,
@@ -23,6 +35,7 @@ pub(super) struct Prototypes {
     pub(super) map_iterator: Value,
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
+    pub(super) symbol: Value,
     pub(super) errors: [Value; super::ERROR_KIND_COUNT],
     pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
 }
@@ -44,6 +57,7 @@ impl Prototypes {
             self.map_iterator,
             self.set_iterator,
             self.array_iterator,
+            self.symbol,
         ]
         .into_iter()
         .chain(self.errors)
@@ -84,12 +98,18 @@ impl Realm {
         self.load(self.prototypes()?.regexp_constructor)
     }
 
+    /// The `Symbol` function object.
+    pub(super) fn symbol_object(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.symbol)
+    }
+
     pub(in crate::interpreter) fn global_this(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.global)
     }
 
     fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
         let space = &self.space;
+        self.well_known_cells()?;
         let object = space.new_object(None)?;
         let global = space.new_object(Some(object))?;
         space.define_own_property(
@@ -146,6 +166,7 @@ impl Realm {
             errors[kind] = prototype;
             error_constructors[kind] = constructor;
         }
+        self.define_tag(bigint, "BigInt")?;
         let getter = space.new_function(
             Rc::new(|space, call| Ok(space.get_prototype_of(call.this)?.unwrap_or(Value::NULL))),
             vec![],
@@ -208,8 +229,20 @@ impl Realm {
                 &Descriptor::accessor(Some(size), None, Some(false), Some(true)),
             )?;
         }
-        let map_iterator = space.new_object(Some(object))?;
-        let set_iterator = space.new_object(Some(object))?;
+        // %IteratorPrototype%, which the three kinds of iterator inherit.
+        let iterator_prototype = space.new_object(Some(object))?;
+        let identity = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            identity,
+            (CollectionKind::Map, CollectionFunction::Identity),
+        );
+        space.define_own_property(
+            iterator_prototype,
+            &self.well_known_key(WellKnown::Iterator)?,
+            &Descriptor::data(Some(identity), Some(true), Some(false), Some(true)),
+        )?;
+        let map_iterator = space.new_object(Some(iterator_prototype))?;
+        let set_iterator = space.new_object(Some(iterator_prototype))?;
         for (kind, collection, iterator) in [
             (CollectionKind::Map, map, map_iterator),
             (CollectionKind::Set, set, set_iterator),
@@ -270,9 +303,114 @@ impl Realm {
                     &name.into(),
                     &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
                 )?;
+                // A Map iterates as its entries and a Set as its values.
+                let iterates = match (kind, method) {
+                    (CollectionKind::Map, IteratorMethod::Entries)
+                    | (CollectionKind::Set, IteratorMethod::Values) => Some(function),
+                    _ => None,
+                };
+                if let Some(function) = iterates {
+                    space.define_own_property(
+                        target,
+                        &self.well_known_key(WellKnown::Iterator)?,
+                        &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+                    )?;
+                }
+            }
+            self.define_tag(
+                collection,
+                match kind {
+                    CollectionKind::Map => "Map",
+                    CollectionKind::Set => "Set",
+                },
+            )?;
+            self.define_tag(
+                iterator,
+                match kind {
+                    CollectionKind::Map => "Map Iterator",
+                    CollectionKind::Set => "Set Iterator",
+                },
+            )?;
+        }
+        let array_iterator = space.new_object(Some(iterator_prototype))?;
+        self.define_tag(array_iterator, "Array Iterator")?;
+        let array_next = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            array_next,
+            (CollectionKind::Map, CollectionFunction::ArrayNext),
+        );
+        space.define_own_property(
+            array_iterator,
+            &"next".into(),
+            &Descriptor::data(Some(array_next), Some(true), Some(false), Some(true)),
+        )?;
+        // The names a `with` statement must not capture from an array.
+        let unscopables = space.new_object(None)?;
+        for name in [
+            "at",
+            "copyWithin",
+            "entries",
+            "fill",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flat",
+            "flatMap",
+            "includes",
+            "keys",
+            "toReversed",
+            "toSorted",
+            "toSpliced",
+            "values",
+        ] {
+            space.define_own_property(
+                unscopables,
+                &name.into(),
+                &Descriptor::data(
+                    Some(Value::Scalar(Word::TRUE)),
+                    Some(true),
+                    Some(true),
+                    Some(true),
+                ),
+            )?;
+        }
+        space.define_own_property(
+            array,
+            &self.well_known_key(WellKnown::Unscopables)?,
+            &Descriptor::data(Some(unscopables), Some(false), Some(false), Some(true)),
+        )?;
+        let string_iterator = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            string_iterator,
+            (CollectionKind::Map, CollectionFunction::StringIterator),
+        );
+        space.define_own_property(
+            string,
+            &self.well_known_key(WellKnown::Iterator)?,
+            &Descriptor::data(Some(string_iterator), Some(true), Some(false), Some(true)),
+        )?;
+        // `Array.prototype.values` is also its `Symbol.iterator`.
+        let mut array_values = None;
+        for (name, method) in [
+            ("values", IteratorMethod::Values),
+            ("keys", IteratorMethod::Keys),
+            ("entries", IteratorMethod::Entries),
+        ] {
+            let function = space.new_object(Some(object))?;
+            self.collection_functions.borrow_mut().insert(
+                function,
+                (CollectionKind::Map, CollectionFunction::Array(method)),
+            );
+            space.define_own_property(
+                array,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+            if method == IteratorMethod::Values {
+                array_values = array_values.or(Some(function));
             }
         }
-        let array_iterator = space.new_object(Some(object))?;
         let regexp = space.new_object(Some(object))?;
         let regexp_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
@@ -363,6 +501,41 @@ impl Realm {
                 &Descriptor::accessor(Some(getter), setter, Some(false), Some(true)),
             )?;
         }
+        space.define_own_property(
+            array,
+            &self.well_known_key(WellKnown::Iterator)?,
+            &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
+        )?;
+        // `Symbol` as a value: a function with the well-known symbols as
+        // read-only, non-configurable properties, `for` and `keyFor`.
+        let symbol = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            symbol,
+            (
+                CollectionKind::Map,
+                CollectionFunction::Symbol(SymbolMethod::Create),
+            ),
+        );
+        for kind in WellKnown::ALL {
+            let cell = self.well_known_cells()?[kind as usize];
+            space.define_own_property(
+                symbol,
+                &kind.name().into(),
+                &Descriptor::data(Some(cell), Some(false), Some(false), Some(false)),
+            )?;
+        }
+        for (name, method) in [("for", SymbolMethod::For), ("keyFor", SymbolMethod::KeyFor)] {
+            let function = space.new_object(Some(object))?;
+            self.collection_functions.borrow_mut().insert(
+                function,
+                (CollectionKind::Map, CollectionFunction::Symbol(method)),
+            );
+            space.define_own_property(
+                symbol,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+        }
         let roots = Prototypes {
             object,
             global,
@@ -380,11 +553,27 @@ impl Realm {
             array_iterator,
             errors,
             error_constructors,
+            symbol,
         };
         for id in roots.roots() {
             space.vm().protect(id)?;
         }
         Ok(roots)
+    }
+
+    /// `holder[Symbol.toStringTag] = text`, as the standard defines it for the
+    /// built-in prototypes: not writable, not enumerable, configurable.
+    fn define_tag(&self, holder: Value, text: &str) -> Result<(), ObjError> {
+        let cell = self.space.new_object(None)?;
+        self.strings
+            .borrow_mut()
+            .insert(cell, StoredString::Flat(text.encode_utf16().collect()));
+        self.space.define_own_property(
+            holder,
+            &self.well_known_key(WellKnown::ToStringTag)?,
+            &Descriptor::data(Some(cell), Some(false), Some(false), Some(true)),
+        )?;
+        Ok(())
     }
 
     pub(super) fn change_prototype(
@@ -456,5 +645,51 @@ impl Realm {
                 .get(prototype, &key, prototype)
                 .map_err(|_| Error::Heap)?,
         )
+    }
+}
+
+impl ObjectRef {
+    /// The own keys of this object, less the members the engine installs on
+    /// `Array.prototype` while they are still as it made them: `values`,
+    /// `keys`, `entries`, `Symbol.iterator` and `Symbol.unscopables`. A
+    /// snapshot of a pristine `Array.prototype` is one `length` key, however
+    /// many built-ins the realm gave it. Anything a script changed stays in.
+    pub(crate) fn own_keys_beyond_builtins(&self) -> Result<Vec<PropertyKey>, Error> {
+        let keys = self.own_keys()?;
+        let realm = &self.0.realm;
+        if realm.prototypes.get().is_none_or(|p| p.array != self.0.id) {
+            return Ok(keys);
+        }
+        let function = |key: &PropertyKey, expected: CollectionFunction| {
+            matches!(self.own_data(key), Ok(R::Object(f))
+                if matches!(f.collection_function(), Some((_, found)) if found == expected))
+        };
+        let iterator = realm
+            .well_known_key(WellKnown::Iterator)
+            .map_err(|_| Error::Heap)?;
+        let unscopables = realm
+            .well_known_key(WellKnown::Unscopables)
+            .map_err(|_| Error::Heap)?;
+        let untouched = |key: &PropertyKey| -> bool {
+            if key == &iterator {
+                return function(key, CollectionFunction::Array(IteratorMethod::Values));
+            }
+            if key == &unscopables {
+                return matches!(self.own_data(key), Ok(R::Object(list))
+                    if list.own_keys().is_ok_and(|names| names.len() == 16
+                        && names.iter().all(|name| list.own_data(name)
+                            .is_ok_and(|value| matches!(value, R::Scalar(w) if w == Word::TRUE)))));
+            }
+            [
+                ("values", IteratorMethod::Values),
+                ("keys", IteratorMethod::Keys),
+                ("entries", IteratorMethod::Entries),
+            ]
+            .into_iter()
+            .any(|(name, method)| {
+                key == &PropertyKey::from(name) && function(key, CollectionFunction::Array(method))
+            })
+        };
+        Ok(keys.into_iter().filter(|key| !untouched(key)).collect())
     }
 }

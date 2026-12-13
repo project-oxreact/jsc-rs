@@ -226,15 +226,29 @@ fn bounded_rest_and_sparse_sources() {
 #[test]
 fn unsupported_protocols_do_not_fall_back_to_plain_data() {
     for source in [
-        "function f([a]){return a} f({[Symbol.iterator](){return {}}})",
         "let {x}={get x(){return 1}}",
-        "let [a]={[Symbol.iterator](){return {}}}",
         "let {...r}={get x(){return 1}}",
     ] {
         assert!(
             matches!(
                 compile(&source.encode_utf16().collect::<Vec<_>>()),
                 Err(compiler::Error::Unsupported { .. })
+            ),
+            "{source}"
+        );
+    }
+    // A script `Symbol.iterator` compiles, and running it is refused.
+    for source in [
+        "function f([a]){return a} f({[Symbol.iterator](){return {}}})",
+        "let [a]={[Symbol.iterator](){return {}}}",
+    ] {
+        assert!(
+            matches!(
+                script(source).execute_value(1000),
+                Err(Error::Unsupported {
+                    opcode: "op_iterator_open",
+                    ..
+                })
             ),
             "{source}"
         );

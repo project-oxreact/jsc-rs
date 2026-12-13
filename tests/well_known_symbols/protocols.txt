@@ -1,0 +1,29 @@
+map plain 2
+set plain 3
+array plain 2 3
+string plain 3 5
+map own noncallable TypeError
+map own noncallable spread TypeError
+map own null TypeError
+set own undefined TypeError
+array own noncallable TypeError
+array own undefined array.from 2
+array own spread TypeError
+typed noncallable TypeError
+typed plain 3 2
+iterator noncallable TypeError
+array iter plain 2 2
+proto delete TypeError
+proto restored 2
+array proto delete TypeError
+array proto restored 3
+destructure 11
+destructure bad TypeError
+array from bad TypeError
+new set bad TypeError
+arguments 3
+arguments bad TypeError
+set array bad TypeError
+array from nullish 2
+set from nullish array TypeError
+tostringtag in true false true false

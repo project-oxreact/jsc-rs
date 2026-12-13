@@ -1,4 +1,7 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. The Array.from error message for a
+// non-function Symbol.iterator is adapted from WebKit
+// Source/JavaScriptCore/builtins/ArrayConstructor.js. See ../WEBKIT-LICENSES.
 //! `Map`, `Set`, `Array` and numeric typed-array iterators: `keys`, `values`,
 //! `entries` and the iterator's `next`, plus what `for-of`, array destructuring,
 //! `Array.from` and the `Map` and `Set` constructors do with a collection, an
@@ -30,16 +33,24 @@
 //!
 //! # Limits
 //!
-//! `Symbol.iterator`, `return` and iterator helpers remain unsupported.
+//! A script `Symbol.iterator` function, `return` and iterator helpers remain
+//! unsupported. The built-in `Symbol.iterator` members are real properties
+//! (Map and Set prototypes, array and iterator prototypes) and a source is
+//! iterated intrinsically only while it still resolves to them.
 //! The non-mapping form of `Array.from` drains its input, at
 //! most [`MAX_DRAIN_ITEMS`] items, so a collection (itself bounded) always fits.
 //! BigInt typed-array constructors are not exposed.
 
+use super::iteration::{ARRAY_VALUES, IDENTITY};
 use super::typed::OUT_OF_BOUNDS_VIEW;
 use super::*;
 use crate::bigint::BigInt;
 use crate::buffers;
 use crate::objects::{CollectionKind, IterationKind, IterationStep};
+
+/// The message of the `TypeError` when `Array.from` finds a `Symbol.iterator`
+/// that is not a function.
+pub(super) const ARRAY_FROM_ITERATOR: &str = "Array.from requires that the property of the first argument, items[Symbol.iterator], when exists, be a function";
 
 /// The most items `Array.from` takes from a collection or an iterator.
 pub(super) const MAX_DRAIN_ITEMS: usize = 1 << 20;
@@ -284,24 +295,58 @@ impl Realm {
     /// The iterator `for-of` and destructuring use: a new one over a `Map`
     /// (entries), a `Set` (values) or a typed array (values), an array
     /// iterator itself, an iterator itself, and `None` for anything else.
+    ///
+    /// The source is iterated only while its `Symbol.iterator` is the built-in
+    /// one. A function in its place is unsupported. A replacement that is not
+    /// a function makes `not_callable` the message of a `TypeError`, or no
+    /// iterator when that is `None`.
     pub(super) fn open_collection_iteration(
         self: &Rc<Self>,
         source: &R,
+        not_callable: Option<&'static str>,
     ) -> Result<Option<R>, Error> {
         let R::Object(object) = source else {
             return Ok(None);
         };
+        // The source is iterated intrinsically only while its
+        // `Symbol.iterator` is still the built-in one.
+        let gate = |expected, absent_ok| -> Result<bool, Error> {
+            self.iterates_intrinsically(object.identity(), expected, absent_ok, not_callable)
+        };
         if object.is_collection_iterator() || object.is_array_iterator() {
-            return Ok(Some(source.clone()));
+            return Ok(gate(IDENTITY, false)?.then(|| source.clone()));
         }
         match object.collection_kind() {
-            Some(CollectionKind::Map) => self
-                .collection_iterator(object, IterationKind::Entries)
-                .map(Some),
-            Some(CollectionKind::Set) => self
-                .collection_iterator(object, IterationKind::Values)
-                .map(Some),
+            Some(CollectionKind::Map) => {
+                if !gate(
+                    (
+                        CollectionKind::Map,
+                        CollectionFunction::Iterator(IteratorMethod::Entries),
+                    ),
+                    false,
+                )? {
+                    return Ok(None);
+                }
+                self.collection_iterator(object, IterationKind::Entries)
+                    .map(Some)
+            }
+            Some(CollectionKind::Set) => {
+                if !gate(
+                    (
+                        CollectionKind::Set,
+                        CollectionFunction::Iterator(IteratorMethod::Values),
+                    ),
+                    false,
+                )? {
+                    return Ok(None);
+                }
+                self.collection_iterator(object, IterationKind::Values)
+                    .map(Some)
+            }
             None if object.is_typed_array() => {
+                if !gate(ARRAY_VALUES, true)? {
+                    return Ok(None);
+                }
                 self.array_iterator(object, IterationKind::Values).map(Some)
             }
             None => Ok(None),
@@ -316,7 +361,7 @@ impl Realm {
         source: &ObjectRef,
     ) -> Result<Option<Vec<R>>, Error> {
         let Some(R::Object(iterator)) =
-            self.open_collection_iteration(&R::Object(source.clone()))?
+            self.open_collection_iteration(&R::Object(source.clone()), Some(ARRAY_FROM_ITERATOR))?
         else {
             return Ok(None);
         };
@@ -336,11 +381,65 @@ impl Runtime<'_> {
     /// borrowed from another prototype or invoked through call or apply.
     pub(in crate::interpreter) fn call_collection_function(
         &self,
+        function: (CollectionKind, CollectionFunction),
+        receiver: &R,
+        args: &[R],
+        offset: usize,
+    ) -> Result<R, Error> {
+        // A refused operation, such as stepping an out-of-bounds typed array
+        // iterator, is the exception it recorded.
+        match self.run_collection_function(function, receiver, args, offset) {
+            Err(Error::Property) => Err(Error::Thrown {
+                offset,
+                value: self.realm().property_error()?,
+            }),
+            other => other,
+        }
+    }
+
+    fn run_collection_function(
+        &self,
         (kind, method): (CollectionKind, CollectionFunction),
         receiver: &R,
         args: &[R],
         offset: usize,
     ) -> Result<R, Error> {
+        match method {
+            CollectionFunction::Identity => return Ok(receiver.clone()),
+            CollectionFunction::Symbol(method) => {
+                return self.symbol_method(method, args, Site { offset, text: &[] });
+            }
+            CollectionFunction::StringIterator => {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "string iterator object",
+                });
+            }
+            CollectionFunction::ArrayNext => {
+                return match receiver {
+                    R::Object(object) if object.is_array_iterator() => {
+                        self.iterator_method(IteratorMethod::Next, std::slice::from_ref(receiver))
+                    }
+                    _ => Err(self.throw_type_error(
+                        "%ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance",
+                        Site { offset, text: &[] },
+                    )),
+                };
+            }
+            // Array iterators over other array-likes would be generic reads.
+            CollectionFunction::Array(op) => {
+                let iterable = matches!(receiver, R::Object(object)
+                    if object.is_array().unwrap_or(false) || object.is_typed_array());
+                if !iterable {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "op_call",
+                    });
+                }
+                return self.iterator_method(op, std::slice::from_ref(receiver));
+            }
+            CollectionFunction::Iterator(_) | CollectionFunction::Method(_) => {}
+        }
         let next = method == CollectionFunction::Iterator(IteratorMethod::Next);
         let actual = match receiver {
             R::Object(obj) if next => {
@@ -367,6 +466,11 @@ impl Runtime<'_> {
             return Err(self.throw_type_error(message, Site { offset, text: &[] }));
         }
         match method {
+            CollectionFunction::Array(_)
+            | CollectionFunction::Identity
+            | CollectionFunction::ArrayNext
+            | CollectionFunction::Symbol(_)
+            | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))
             }
@@ -492,7 +596,7 @@ mod tests {
         assert!(realm.drain_collection(plain).unwrap().is_none());
         assert!(
             realm
-                .open_collection_iteration(&R::text("text"))
+                .open_collection_iteration(&R::text("text"), None)
                 .unwrap()
                 .is_none()
         );
@@ -500,12 +604,12 @@ mod tests {
         let R::Object(target) = &set else { panic!() };
         // An iterator is its own iterable, so loops share its place.
         let iterator = realm
-            .open_collection_iteration(&set)
+            .open_collection_iteration(&set, None)
             .unwrap()
             .expect("a set opens an iterator");
         assert_ne!(iterator, set);
         assert_eq!(
-            realm.open_collection_iteration(&iterator).unwrap(),
+            realm.open_collection_iteration(&iterator, None).unwrap(),
             Some(iterator.clone())
         );
         assert_eq!(realm.drain_collection(target).unwrap(), Some(vec![]));

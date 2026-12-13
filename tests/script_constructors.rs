@@ -206,10 +206,19 @@ fn unsupported_constructor_protocols() {
         );
     }
 
+    // A `Symbol.hasInstance` method takes over `instanceof`, which would need
+    // a script call: it compiles and running it is refused.
+    assert!(matches!(
+        script("function C(){}C[Symbol.hasInstance]=()=>true;1 instanceof C").execute_value(1000),
+        Err(Error::Unsupported {
+            opcode: "Symbol.hasInstance",
+            ..
+        })
+    ));
+
     for source in [
         "class C extends Object{}new C()",
         "function C(){}Reflect.construct(C,[])",
-        "function C(){}C[Symbol.hasInstance]=()=>true;1 instanceof C",
         "function C(){}new Proxy(C,{})",
     ] {
         assert!(

@@ -129,6 +129,11 @@ impl Runtime<'_> {
         self.realm.prototype_value(kind)
     }
 
+    /// The `Symbol` function as a value.
+    pub(crate) fn symbol_object(&self) -> Result<R, Error> {
+        self.realm.symbol_object()
+    }
+
     /// `Array.from` without a map function; the algorithm lives in
     /// `object/array/from.rs`.
     pub(crate) fn array_from(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {

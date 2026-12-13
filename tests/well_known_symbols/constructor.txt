@@ -1,0 +1,26 @@
+typeof function symbol function function
+desc iterator symbol/false/false/false symbol/false/false/false symbol/false/false/false
+desc for function/true/false/true function/true/false/true
+alias true
+alias for true
+alias call symbol Symbol(x)
+alias keyFor q
+alias for fn true
+dynamic key true
+assign sloppy symbol
+assign strict TypeError: Attempted to assign to readonly property.
+delete sloppy false
+delete strict TypeError: Unable to delete property.
+define TypeError: Attempting to change value of a readonly property.
+define new 7
+expando 3 number/true/true/true
+in true false
+frozen false true
+symbols of 0
+shadow param mine
+shadow var vv
+shadow let block 2
+shadow func undefined 1
+shadow obj key k
+new Symbol TypeError: function is not a constructor (evaluating 'new Symbol()')
+instanceof false

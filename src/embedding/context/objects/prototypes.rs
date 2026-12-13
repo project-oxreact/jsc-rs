@@ -175,7 +175,9 @@ impl Snapshot {
         if frozen {
             return Err(Failure::Unsupported);
         }
-        let keys = object.own_keys().map_err(|_| Failure::Execution)?;
+        let keys = object
+            .own_keys_beyond_builtins()
+            .map_err(|_| Failure::Execution)?;
         let parent = parent.map(|p| self.object(p)).transpose()?;
         match kind {
             PrototypeKind::Object

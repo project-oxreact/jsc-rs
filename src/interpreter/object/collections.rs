@@ -24,6 +24,7 @@
 //! `RangeError`. Custom iterator protocols, extracting `getOrInsertComputed`,
 //! WeakMap and species are unsupported.
 
+use super::iteration::{ARRAY_VALUES, at_site};
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
 use crate::objects::{CollectionKey, CollectionKind};
@@ -340,6 +341,12 @@ impl Runtime<'_> {
             R::Object(object) => {
                 let id = object.0.id;
                 if let Some(length) = realm.space.array_length(id).map_err(|_| Error::Heap)? {
+                    if !realm
+                        .iterates_intrinsically(id, ARRAY_VALUES, false, Some("Type error"))
+                        .map_err(|error| at_site(error, site))?
+                    {
+                        return Err(self.not_iterable(site));
+                    }
                     if length > MAX_SOURCE_ITEMS {
                         return Err(self.full(site));
                     }
@@ -352,7 +359,10 @@ impl Runtime<'_> {
                 }
                 // A `Map`, a `Set` or one of their iterators, read as `for-of`
                 // reads it. The iterator is the source's own or a fresh one.
-                let Some(R::Object(iterator)) = realm.open_collection_iteration(source)? else {
+                let Some(R::Object(iterator)) = realm
+                    .open_collection_iteration(source, Some("Type error"))
+                    .map_err(|error| at_site(error, site))?
+                else {
                     return Err(self.not_iterable(site));
                 };
                 while let Some(item) = iterator.iterator_step()? {

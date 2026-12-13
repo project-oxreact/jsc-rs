@@ -1,0 +1,5 @@
+true true true true Symbol.iterator Symbol(Symbol.asyncDispose)
+iter prim true
+[object Map] [object Set] Map function 2 2
+90300
+true undefined 2 2

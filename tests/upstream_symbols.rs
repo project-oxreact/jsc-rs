@@ -59,91 +59,79 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-should-not-break-for-in.js", Passes),
     ("symbol-with-json.js", Passes),
     ("typeof-symbol.js", Passes),
-    // `Symbol` as a value: well-known symbols such as `Symbol.iterator`, `Symbol.prototype` and `Object(symbol)`.
+    // Well-known symbols that are read, keyed and defined now run. These stop at
+    // what stays unsupported: an iterator replaced by a script function,
+    // `Symbol.prototype`, `Object(symbol)`, and the bindings and calls the
+    // script needs besides.
     (
         "array-from-map-iterator-symbol-iterator-override.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "array-from-set-iterator-symbol-iterator-override.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "array-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "array-iterator-fast-own-symbol-iterator-on-instance.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "array-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "map-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "object-constructor-symbol-edge.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_call\""),
     ),
     (
         "set-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "string-symbol-customization.js",
-        Fails("Unsupported symbol property key"),
+        Fails("Invalid or unsupported binding RegExp"),
     ),
-    (
-        "symbol-and-string-constructor.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("symbol-and-string-constructor.js", Passes),
     (
         "symbol-array-from.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
-    (
-        "symbol-define-property.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("symbol-define-property.js", Passes),
     (
         "symbol-description.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
     (
         "symbol-get-own-property.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
     (
         "symbol-hasinstance-error.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Invalid or unsupported binding Atomics"),
     ),
     (
         "symbol-object-ordinary-toprimitive.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
-    (
-        "symbol-registry.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
-    (
-        "symbol-seal-and-freeze.js",
-        Fails("Unsupported symbol property key"),
-    ),
+    ("symbol-registry.js", Fails("Unsupported call target")),
+    ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Invalid or unsupported binding RegExp"),
     ),
     (
         "symbol-toprimitive.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Invalid or unsupported binding i"),
     ),
-    (
-        "to-this-symbol.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("to-this-symbol.js", Fails("Unsupported Symbol.prototype")),
     // Subclasses and private elements.
     (
         "array-symbol-species-lazy-watchpoints.js",
@@ -169,10 +157,12 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "put-private-name-with-constant-symbol.js",
         Fails("Unsupported class field"),
     ),
-    // Well-known symbols and constructor values.
+    // Further well-known symbol scripts, with the same reasons.
     (
         "big-int-prototype-symbol-to-string-tag.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails(
+            "Exception: TypeError: undefined is not an object (evaluating 'Object.prototype.toString.call')",
+        ),
     ),
     (
         "date-symbol-toprimitive.js",
@@ -180,7 +170,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "map-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "megamorphic-get-private-field-different-symbols.js",
@@ -188,7 +178,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "set-iterator-fast-watchpoint-invalidate-symbol-iterator.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
     (
         "validate-assert-uid-is-not-index-or-it-is-symbol.js",
@@ -211,10 +201,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "get-private-name-with-constant-symbol.js",
         Fails("Unsupported class field"),
     ),
-    (
-        "proxy-get-symbol.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("proxy-get-symbol.js", Fails("Unsupported constructor")),
     (
         "symbol-with-description-throw-error.js",
         Fails("opcode: \"op_call\""),
@@ -242,7 +229,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-error-messages.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
     (
         "symbol-tostringtag.js",
@@ -277,10 +264,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-hasInstance.js",
         Fails("Invalid or unsupported binding foo"),
     ),
-    (
-        "symbol-tostringtag-watchpoints.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("symbol-tostringtag-watchpoints.js", Passes),
     // Generator functions.
     (
         "dfg-get-by-val-constant-symbol-key.js",
@@ -304,17 +288,14 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "private-method-polymorphic-with-constant-symbol.js",
         Fails("Unsupported private class method"),
     ),
-    (
-        "symbol-instanceof.js",
-        Fails("Invalid or unsupported binding Symbol"),
-    ),
+    ("symbol-instanceof.js", Passes),
     (
         "symbol-prototype-to-string-intrinsic.js",
-        Fails("Invalid or unsupported binding Symbol"),
+        Fails("Unsupported Symbol.prototype"),
     ),
     (
         "symbol-toprimitive-errors.js",
-        Fails("Unsupported symbol property key"),
+        Fails("Invalid or unsupported binding TypeError"),
     ),
     // Math.random is unavailable.
     (

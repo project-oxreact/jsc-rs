@@ -3,10 +3,60 @@
 // Source/JavaScriptCore/builtins/IteratorHelpers.js (performIteration).
 // See ../WEBKIT-LICENSES.
 //! Intrinsic iteration over the VM's own heap and immutable UTF-16 strings.
-//! No user callbacks, Symbol.iterator lookup or iterator close hooks.
+//! No user callbacks or iterator close hooks. A source is iterated
+//! intrinsically only while its `Symbol.iterator` still resolves to the
+//! built-in function for its kind. A replacement that is a function would need
+//! a script call and is refused as unsupported. A replacement that is not
+//! callable, or a deleted method, makes the source not iterable, as it does
+//! natively.
 
-use super::{CollectionKind, Error, ObjectRef, PropertyKey, R, Realm, Word};
+use super::{
+    CollectionFunction, CollectionKind, Error, IteratorMethod, ObjectRef, PropertyKey, R, Realm,
+    WellKnown, Word,
+};
+use crate::handles::Value;
+use crate::property::Property;
 use std::rc::Rc;
+
+/// What `Symbol.iterator` resolves to for one source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IteratorMethodState {
+    /// The built-in function for the source's kind.
+    Intrinsic,
+    /// No property: a typed array or arguments object has no stored one.
+    Absent,
+    /// `undefined` or `null`: the source has no iterator method.
+    Nullish,
+    /// Something else that is not a function.
+    NotCallable,
+    /// A function, or an accessor, that the intrinsic loop cannot run.
+    Custom,
+}
+
+/// Gives an unsupported-iterator error from a helper the offset of the
+/// instruction that opened the iteration.
+pub(super) fn at_site(error: Error, site: super::Site<'_>) -> Error {
+    match error {
+        Error::Unsupported {
+            opcode: "op_iterator_open",
+            ..
+        } => Error::Unsupported {
+            offset: site.offset,
+            opcode: "op_iterator_open",
+        },
+        other => other,
+    }
+}
+
+/// The built-in `Symbol.iterator` functions a source may resolve to.
+pub(super) type Expected = (CollectionKind, CollectionFunction);
+pub(super) const ARRAY_VALUES: Expected = (
+    CollectionKind::Map,
+    CollectionFunction::Array(IteratorMethod::Values),
+);
+pub(super) const IDENTITY: Expected = (CollectionKind::Map, CollectionFunction::Identity);
+pub(super) const STRING_ITERATOR: Expected =
+    (CollectionKind::Map, CollectionFunction::StringIterator);
 
 // Limit retained keys across nested loops and recursive activations.
 const MAX_SNAPSHOT_BYTES: usize = 32 << 20;
@@ -14,6 +64,77 @@ const MAX_SNAPSHOT_BYTES: usize = 32 << 20;
 pub(super) struct Snapshot {
     keys: Vec<PropertyKey>,
     pub(super) bytes: usize,
+}
+
+impl Realm {
+    /// Whether `start` may be iterated by the intrinsic loop for `expected`.
+    /// `absent_ok` admits a source that has no stored iterator method at all.
+    /// A method that is not a function is `false` (not iterable) unless
+    /// `not_callable` names the message of the `TypeError` to throw instead.
+    /// A function the loop cannot run is unsupported.
+    pub(super) fn iterates_intrinsically(
+        self: &Rc<Self>,
+        start: Value,
+        expected: Expected,
+        absent_ok: bool,
+        not_callable: Option<&'static str>,
+    ) -> Result<bool, Error> {
+        match self.resolve_iterator(start, expected)? {
+            IteratorMethodState::Intrinsic => Ok(true),
+            IteratorMethodState::Absent => Ok(absent_ok),
+            IteratorMethodState::Nullish => Ok(false),
+            IteratorMethodState::NotCallable => match not_callable {
+                None => Ok(false),
+                Some(message) => {
+                    self.refuse("TypeError", message);
+                    Err(Error::Property)
+                }
+            },
+            IteratorMethodState::Custom => Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_iterator_open",
+            }),
+        }
+    }
+
+    /// Resolves `start[Symbol.iterator]` through the prototype chain without
+    /// running an accessor, and compares it with `expected`.
+    pub(super) fn resolve_iterator(
+        self: &Rc<Self>,
+        start: Value,
+        expected: Expected,
+    ) -> Result<IteratorMethodState, Error> {
+        let key = self
+            .well_known_key(WellKnown::Iterator)
+            .map_err(|_| Error::Heap)?;
+        let mut current = Some(start);
+        while let Some(id) = current {
+            match self
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => {
+                    let found = self.collection_functions.borrow().get(&value).copied();
+                    if found == Some(expected) {
+                        return Ok(IteratorMethodState::Intrinsic);
+                    }
+                    return Ok(match self.load(value)? {
+                        R::Object(o) if o.is_callback() => IteratorMethodState::Custom,
+                        R::Scalar(word) if word.is_undefined_or_null() => {
+                            IteratorMethodState::Nullish
+                        }
+                        _ => IteratorMethodState::NotCallable,
+                    });
+                }
+                Some(Property::Accessor { .. }) => return Ok(IteratorMethodState::Custom),
+                None => {
+                    current = self.space.get_prototype_of(id).map_err(|_| Error::Heap)?;
+                }
+            }
+        }
+        Ok(IteratorMethodState::Absent)
+    }
 }
 
 impl ObjectRef {
@@ -125,18 +246,52 @@ impl Realm {
             offset,
             opcode: "op_iterator_open",
         };
+        // What the source's `Symbol.iterator` resolves to decides the outcome:
+        // `Ok(true)` runs the intrinsic loop, `Ok(false)` is not iterable.
+        let gate = |start: Value, expected: Expected, absent_ok: bool| -> Result<bool, Error> {
+            match self.iterates_intrinsically(start, expected, absent_ok, None) {
+                Err(Error::Unsupported {
+                    opcode: "op_iterator_open",
+                    ..
+                }) => Err(unsupported()),
+                other => other,
+            }
+        };
         match source {
-            R::String(_) | R::Rope(_) => return Ok(source.clone()),
+            R::String(_) | R::Rope(_) => {
+                let string = self.prototypes()?.string;
+                if gate(string, STRING_ITERATOR, false)? {
+                    return Ok(source.clone());
+                }
+            }
             // Arguments has its own iterator even when the prototype is null.
-            R::Object(object) if object.is_arguments() => return Ok(source.clone()),
+            R::Object(object) if object.is_arguments() => {
+                if gate(object.identity(), ARRAY_VALUES, true)? {
+                    return Ok(source.clone());
+                }
+            }
             R::Object(object) if object.is_typed_array() => {
-                return match self.open_collection_iteration(source) {
+                return match self.open_collection_iteration(source, None) {
                     Ok(Some(iterator)) => Ok(iterator),
-                    Ok(None) => Err(unsupported()),
+                    Ok(None) => Err(Error::Thrown {
+                        offset,
+                        value: self.exception(
+                            "TypeError",
+                            R::text(if spread {
+                                "Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+                            } else {
+                                "{} is not iterable"
+                            }),
+                        )?,
+                    }),
                     Err(Error::Property) => Err(Error::Thrown {
                         offset,
                         value: self.property_error()?,
                     }),
+                    Err(Error::Unsupported {
+                        opcode: "op_iterator_open",
+                        ..
+                    }) => Err(unsupported()),
                     Err(error) => Err(error),
                 };
             }
@@ -151,7 +306,10 @@ impl Realm {
                         if object.is_collection_iterator() || object.is_array_iterator() {
                             return Err(unsupported());
                         }
-                        return Ok(source.clone());
+                        if gate(object.identity(), ARRAY_VALUES, false)? {
+                            return Ok(source.clone());
+                        }
+                        break;
                     }
                     if id == roots.map || id == roots.set {
                         let kind = if id == roots.map {
@@ -162,14 +320,28 @@ impl Realm {
                         if object.collection_kind() != Some(kind) {
                             break;
                         }
-                        return self.open_collection_iteration(source)?.ok_or(Error::Heap);
+                        return match self.open_collection_iteration(source, None) {
+                            Ok(Some(iterator)) => Ok(iterator),
+                            Ok(None) => break,
+                            Err(Error::Unsupported {
+                                opcode: "op_iterator_open",
+                                ..
+                            }) => Err(unsupported()),
+                            Err(error) => Err(error),
+                        };
                     }
                     if id == roots.array_iterator {
                         if !object.is_array_iterator() {
                             break;
                         }
-                        if object.has("next".into())? {
+                        let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
+                        if !matches!(next, R::Object(ref function) if function.collection_function()
+                            == Some((CollectionKind::Map, CollectionFunction::ArrayNext)))
+                        {
                             return Err(unsupported());
+                        }
+                        if !gate(object.identity(), IDENTITY, false)? {
+                            break;
                         }
                         return Ok(source.clone());
                     }
@@ -190,9 +362,12 @@ impl Realm {
                         // Only a replacement would need a separate script call.
                         let next = object.get(&"next".encode_utf16().collect::<Vec<_>>())?;
                         if !matches!(next, R::Object(ref function) if function.collection_function()
-                            == Some((kind, super::CollectionFunction::Iterator(super::IteratorMethod::Next))))
+                            == Some((kind, CollectionFunction::Iterator(IteratorMethod::Next))))
                         {
                             return Err(unsupported());
+                        }
+                        if !gate(object.identity(), IDENTITY, false)? {
+                            break;
                         }
                         return Ok(source.clone());
                     }
@@ -200,6 +375,13 @@ impl Realm {
                 }
             }
             _ => {}
+        }
+        // A plain object with an iterator method of its own needs a script call.
+        if let R::Object(object) = source
+            && !object.is_typed()
+            && self.resolve_iterator(object.identity(), IDENTITY)? == IteratorMethodState::Custom
+        {
+            return Err(unsupported());
         }
         let message = if !spread && matches!(source, R::Object(obj) if obj.is_typed()) {
             "{} is not iterable"
@@ -316,6 +498,55 @@ impl R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What `Symbol.iterator` resolves to decides whether the intrinsic loop may
+    // run: the built-in function does, a replacement that is not a function or
+    // a missing one does not, and a script function is refused.
+    #[test]
+    fn resolving_the_iterator_method_tells_intrinsic_from_replaced() {
+        let realm = Rc::new(Realm::default());
+        let roots = realm.prototypes().unwrap();
+        let key = realm.well_known_key(WellKnown::Iterator).unwrap();
+        let entries: Expected = (
+            CollectionKind::Map,
+            CollectionFunction::Iterator(IteratorMethod::Entries),
+        );
+        let state = |start: Value, expected: Expected| realm.resolve_iterator(start, expected);
+        assert_eq!(
+            state(roots.map, entries).unwrap(),
+            IteratorMethodState::Intrinsic
+        );
+        // Another built-in function is not this kind's iterator.
+        assert_eq!(
+            state(roots.set, entries).unwrap(),
+            IteratorMethodState::Custom
+        );
+        assert_eq!(
+            state(roots.object, entries).unwrap(),
+            IteratorMethodState::Absent
+        );
+
+        let object = realm.create(None).unwrap();
+        let holder = object.object().unwrap();
+        let inherit = |value: R| {
+            holder
+                .put(key.clone(), value, true, true)
+                .map(|()| holder.identity())
+        };
+        assert_eq!(
+            state(inherit(Word::from_i32(5).into()).unwrap(), entries).unwrap(),
+            IteratorMethodState::NotCallable
+        );
+        assert_eq!(
+            state(inherit(Word::UNDEFINED.into()).unwrap(), entries).unwrap(),
+            IteratorMethodState::Nullish
+        );
+        let function = realm.symbol_object().unwrap();
+        assert_eq!(
+            state(inherit(function).unwrap(), entries).unwrap(),
+            IteratorMethodState::Custom
+        );
+    }
 
     #[test]
     fn snapshots_charge_the_realm_until_the_last_register_releases_them() {

@@ -16,11 +16,42 @@
 //! `Symbol.for` registers weakly: a registered symbol that nothing holds is
 //! collected like any other, which a script cannot observe because asking for
 //! the key again makes an identical symbol.
+//!
+//! The well-known symbols (`Symbol.iterator` and the rest) are made with the
+//! realm's prototypes and are protected for the realm's life. They have a
+//! description and no registry key, like the engine's own.
+//!
+//! # Well-known symbols in scripts
+//!
+//! `Symbol.<name>` of the unshadowed global compiles to a read of the realm's
+//! symbol, so a script, a property key and the engine's own prototypes
+//! (`prototypes.rs`) share one identity. `Symbol` itself is a function value
+//! with those symbols as read-only, non-configurable properties.
+//!
+//! Reading a well-known symbol is all that most of them can do. These are the
+//! consumers that exist: `iterator` (the iteration paths in `iteration.rs`),
+//! `toStringTag` (`String(object)`), `toPrimitive` and `hasInstance`
+//! (refused as unsupported when an object has one), `isConcatSpreadable`,
+//! `match`, `replace`, `search` and `split` (refused when an argument has
+//! one). `species`, `unscopables`, `asyncIterator`, `dispose`,
+//! `asyncDispose` and `matchAll` have no consumer here: there are no
+//! subclassed built-ins, `with`, async iteration or `using`, so they are only
+//! symbols.
+//!
+//! # Limits
+//!
+//! `Symbol.prototype` is not an object: naming it is unsupported, and a
+//! symbol's own members read as `undefined`. A string conversion that is
+//! not routed through the intrinsic string form (a property key, `join`,
+//! `concat`) ignores a `Symbol.toPrimitive` method, as it ignores a script
+//! `toString`. The iterator helper members of `%IteratorPrototype%` and its
+//! `Symbol.toStringTag` accessor are absent. A typed array's `Symbol.iterator`
+//! reads as `undefined`, like its other methods.
 
 use super::{Error, ObjectRef, Realm, Root, Runtime, Site};
 use crate::handles::Value;
 use crate::interpreter::{RuntimeValue as R, Word};
-use crate::objects::ObjectSpace;
+use crate::objects::{ObjError, ObjectSpace};
 use crate::property::{PropertyKey, SymbolId};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +65,79 @@ struct Info {
     /// The key it is registered under, for `Symbol.keyFor`.
     registered: Option<Arc<[u16]>>,
 }
+
+/// The symbols that are properties of the `Symbol` constructor, in the order
+/// the pinned engine lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WellKnown {
+    HasInstance,
+    IsConcatSpreadable,
+    AsyncIterator,
+    Iterator,
+    Match,
+    MatchAll,
+    Replace,
+    Search,
+    Species,
+    Split,
+    ToPrimitive,
+    ToStringTag,
+    Unscopables,
+    Dispose,
+    AsyncDispose,
+}
+
+impl WellKnown {
+    pub(crate) const ALL: [Self; 15] = [
+        Self::HasInstance,
+        Self::IsConcatSpreadable,
+        Self::AsyncIterator,
+        Self::Iterator,
+        Self::Match,
+        Self::MatchAll,
+        Self::Replace,
+        Self::Search,
+        Self::Species,
+        Self::Split,
+        Self::ToPrimitive,
+        Self::ToStringTag,
+        Self::Unscopables,
+        Self::Dispose,
+        Self::AsyncDispose,
+    ];
+
+    /// The property name on `Symbol`.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::HasInstance => "hasInstance",
+            Self::IsConcatSpreadable => "isConcatSpreadable",
+            Self::AsyncIterator => "asyncIterator",
+            Self::Iterator => "iterator",
+            Self::Match => "match",
+            Self::MatchAll => "matchAll",
+            Self::Replace => "replace",
+            Self::Search => "search",
+            Self::Species => "species",
+            Self::Split => "split",
+            Self::ToPrimitive => "toPrimitive",
+            Self::ToStringTag => "toStringTag",
+            Self::Unscopables => "unscopables",
+            Self::Dispose => "dispose",
+            Self::AsyncDispose => "asyncDispose",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The cells of the well-known symbols, indexed by [`WellKnown::index`].
+pub(super) type WellKnownCells = [Value; WellKnown::ALL.len()];
 
 /// The symbols of a realm and the `Symbol.for` registry.
 #[derive(Default)]
@@ -93,6 +197,52 @@ impl Realm {
             },
         );
         Ok(value)
+    }
+
+    /// The cells of the well-known symbols, made on first use. They are
+    /// protected, so no collection frees them while the realm lives.
+    pub(super) fn well_known_cells(&self) -> Result<WellKnownCells, ObjError> {
+        if let Some(cells) = self.well_known.get() {
+            return Ok(cells);
+        }
+        let cells = self.init_well_known()?;
+        self.well_known.set(Some(cells));
+        Ok(cells)
+    }
+
+    fn init_well_known(&self) -> Result<WellKnownCells, ObjError> {
+        let mut cells = [Value::UNDEFINED; WellKnown::ALL.len()];
+        for kind in WellKnown::ALL {
+            let cell = self.space.new_object(None)?;
+            self.space.vm().protect(cell)?;
+            let id = id_of(cell).ok_or(ObjError::NotAnObject)?;
+            let description: Arc<[u16]> =
+                format!("Symbol.{}", kind.name()).encode_utf16().collect();
+            self.symbols.entries.borrow_mut().insert(
+                id,
+                Info {
+                    cell,
+                    description: Some(description),
+                    registered: None,
+                },
+            );
+            cells[kind.index()] = cell;
+        }
+        Ok(cells)
+    }
+
+    /// `Symbol.<kind>`.
+    pub(super) fn well_known(self: &Rc<Self>, kind: WellKnown) -> Result<R, Error> {
+        let cell = self.well_known_cells().map_err(|_| Error::Heap)?[kind.index()];
+        self.root(cell).map(R::Symbol)
+    }
+
+    /// The property key of `Symbol.<kind>`.
+    pub(super) fn well_known_key(&self, kind: WellKnown) -> Result<PropertyKey, ObjError> {
+        let cell = self.well_known_cells()?[kind.index()];
+        id_of(cell)
+            .map(PropertyKey::symbol)
+            .ok_or(ObjError::NotAnObject)
     }
 
     /// `Symbol.for(key)`: the symbol registered under `key`, made on first use.
@@ -204,6 +354,11 @@ impl SymbolMethod {
 }
 
 impl Runtime<'_> {
+    /// `Symbol.<kind>`.
+    pub(crate) fn well_known_symbol(&self, kind: WellKnown) -> Result<R, Error> {
+        self.realm().well_known(kind)
+    }
+
     /// The text of an argument, converted as `ToString`, which throws for a
     /// symbol.
     fn symbol_text_argument(&self, value: &R) -> Result<Arc<[u16]>, Error> {
@@ -297,6 +452,42 @@ mod tests {
         assert_ne!(r1, a);
         assert_eq!(symbol(&r1).symbol_key().as_deref(), Some(&*text("k")));
         assert!(symbol(&a).symbol_key().is_none());
+    }
+
+    // Each well-known symbol is one symbol for the realm's life: churn does not
+    // free it, it is not in the registry, and its description names it.
+    #[test]
+    fn well_known_symbols_are_stable_protected_and_unregistered() {
+        let realm = Rc::new(Realm::default());
+        let first: Vec<R> = WellKnown::ALL
+            .iter()
+            .map(|kind| realm.well_known(*kind).unwrap())
+            .collect();
+        for _ in 0..40_000 {
+            realm.new_symbol(Some(text("junk")), None).unwrap();
+        }
+        let mut keys = std::collections::HashSet::new();
+        for (kind, before) in WellKnown::ALL.iter().zip(&first) {
+            let again = realm.well_known(*kind).unwrap();
+            assert_eq!(&again, before, "{}", kind.name());
+            assert_eq!(
+                symbol(&again).symbol_description().as_deref(),
+                Some(&*text(&format!("Symbol.{}", kind.name())))
+            );
+            assert!(symbol(&again).symbol_key().is_none());
+            let key = realm.well_known_key(*kind).unwrap();
+            assert_eq!(
+                key,
+                PropertyKey::symbol(symbol(&again).symbol_id().unwrap())
+            );
+            keys.insert(key);
+            assert_eq!(WellKnown::from_name(kind.name()), Some(*kind));
+        }
+        assert_eq!(keys.len(), WellKnown::ALL.len());
+        assert_eq!(WellKnown::from_name("Iterator"), None);
+        assert_eq!(WellKnown::from_name("prototype"), None);
+        let registered = realm.registered_symbol(text("Symbol.iterator")).unwrap();
+        assert_ne!(registered, first[WellKnown::Iterator as usize]);
     }
 
     // Keys made by the engine for its own hidden properties are not symbols a

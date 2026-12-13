@@ -183,12 +183,7 @@ fn spread_preserves_symbol_identity_and_computed_keys() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Well-known symbols need the protocols behind them.
-        "Symbol.iterator",
-        "Symbol.toPrimitive",
-        "({[Symbol.iterator]: 1})",
-        // `Symbol` and its prototype are not values.
-        "var S = Symbol",
+        // `Symbol` is a value, but its prototype is not.
         "Symbol.prototype",
         "typeof Symbol.keyFor.name",
         // A wrapper object around a symbol, and user conversions of a description.

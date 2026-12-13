@@ -203,6 +203,12 @@ impl RuntimeValue {
             // converts through its string form.
             Self::Object(o) => match o.typed_text()? {
                 Some(text) => Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>())),
+                // A `Symbol.toPrimitive` method takes over the conversion, and
+                // calling it needs a script call.
+                None if o.has_to_primitive()? => Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "Symbol.toPrimitive",
+                }),
                 None => Ok(o.date_value().unwrap_or(f64::NAN)),
             },
             Self::RegExp { .. } => Ok(f64::NAN),
@@ -259,7 +265,13 @@ impl RuntimeValue {
                 if let Some(text) = object.typed_text()? {
                     return Ok(Some(Self::text(&text)));
                 }
-                if object.has("toString".into())? || object.has("valueOf".into())? {
+                if object.has_to_primitive()? {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "Symbol.toPrimitive",
+                    });
+                }
+                if object.has_conversion_hook()? {
                     return Ok(None);
                 }
                 if self.is_array() && !object.has("join".into())? {

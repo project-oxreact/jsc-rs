@@ -315,7 +315,7 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
         let text = value.intrinsic_string()?.ok_or_else(unsupported)?;
         return text.try_to_number();
     }
-    if object.has("toString".into())? || object.has("valueOf".into())? {
+    if object.has_conversion_hook()? {
         return Err(unsupported());
     }
     Ok(f64::NAN)

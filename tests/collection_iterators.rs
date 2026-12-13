@@ -174,9 +174,9 @@ fn shadowed_names_are_not_the_builtins() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Overridden next, the iterator protocol and iterator helpers.
+        // Overridden next, a replaced iterator method and iterator helpers.
         "let it=new Set([1]).values();it.next=()=>({done:true});[...it]",
-        "new Set([1])[Symbol.iterator]()",
+        "let s=new Set([1]);s[Symbol.iterator]=()=>[][Symbol.iterator]();[...s]",
         "new Set([1]).values().map(1)",
         "new Set([1]).values().toArray()",
         // A map function needs a function value.

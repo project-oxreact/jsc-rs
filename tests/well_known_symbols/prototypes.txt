@@ -1,0 +1,28 @@
+map syms 2
+map symbols 2 Symbol(Symbol.iterator) Symbol(Symbol.toStringTag)
+set symbols 2 Symbol(Symbol.iterator) Symbol(Symbol.toStringTag)
+map iter id true
+set iter id true
+set keys id true
+map tag Map Set
+map desc iter function/true/false/true
+map desc tag string/false/false/true Map
+set desc iter function/true/false/true
+set desc tag string/false/false/true
+inst tag Map Set
+inst in true true false false
+inst iter fn function true
+inst call iter 1,2 false
+string(m) [object Map] [object Set] [object Map]
+string(m.keys()) [object Map Iterator] [object Set Iterator]
+miter syms 1 Symbol(Symbol.toStringTag) string/false/false/true Map Iterator
+siter tag Set Iterator string/false/false/true false
+iterproto true Symbol(Symbol.iterator) function/true/false/true false
+iterproto call true
+iterproto fn id true
+array iterator Array Iterator string/false/false/true true next
+array proto true function function/true/false/true true true
+arr unscopables object object/false/false/true
+tag literal [object Lit]
+tag nonstring [object Object]
+shadow map tag [object Map] Map false

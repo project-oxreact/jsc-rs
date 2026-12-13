@@ -47,6 +47,8 @@
 //! typed arrays and plain array-like objects. The compiler emits the mapping
 //! loop. Species constructors and custom iterators are outside this path.
 
+use super::collection_iterators::ARRAY_FROM_ITERATOR;
+use super::iteration::{ARRAY_VALUES, at_site};
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
 use std::rc::Rc;
@@ -83,8 +85,22 @@ impl Realm {
         match items {
             R::String(_) | R::Rope(_) => self.array_from_string(items),
             R::Object(object) => {
-                if let Some(items) = self.drain_collection(object)? {
+                if let Some(items) = self
+                    .drain_collection(object)
+                    .map_err(|error| at_site(error, site))?
+                {
                     return self.array_from_items(items);
+                }
+                if object.is_array()? {
+                    // A missing method reads the array as an array-like by
+                    // index. A replacement function is unsupported.
+                    self.iterates_intrinsically(
+                        object.identity(),
+                        ARRAY_VALUES,
+                        false,
+                        Some(ARRAY_FROM_ITERATOR),
+                    )
+                    .map_err(|error| at_site(error, site))?;
                 }
                 let length = if object.is_array()? {
                     object.array_length()?

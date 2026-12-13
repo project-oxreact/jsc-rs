@@ -29,7 +29,7 @@ use crate::{
     interpreter::{
         CollectionMethod, Error, GroupByKind, IteratorMethod, JsonMethod, ObjectMethod,
         ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
-        TypedMethod, TypedStep, reflect_call,
+        TypedMethod, TypedStep, WellKnown, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -138,6 +138,10 @@ pub(super) enum Host {
     CollectionIterator(IteratorMethod),
     /// `Symbol(...)`, `Symbol.for` and `Symbol.keyFor`.
     Symbol(SymbolMethod),
+    /// `Symbol.iterator` and the other well-known symbols.
+    WellKnownSymbol(WellKnown),
+    /// `Symbol` read as a value.
+    SymbolObject,
 }
 
 impl Host {
@@ -247,6 +251,46 @@ pub(super) enum StringMethod {
     Split,
 }
 
+impl StringMethod {
+    /// The well-known symbol whose method a string method looks up on its
+    /// first argument before it converts that argument to a string.
+    const fn protocol(self) -> Option<WellKnown> {
+        match self {
+            Self::Match => Some(WellKnown::Match),
+            Self::Search => Some(WellKnown::Search),
+            Self::Replace | Self::ReplaceAll => Some(WellKnown::Replace),
+            Self::Split => Some(WellKnown::Split),
+            Self::Includes | Self::StartsWith | Self::EndsWith => Some(WellKnown::Match),
+            _ => None,
+        }
+    }
+
+    /// An argument object with the method of the protocol (`Symbol.replace`
+    /// and the others) would be called in place of the string algorithm, which
+    /// needs a script call, so it is unsupported rather than ignored.
+    fn refuse_protocol_argument(
+        self,
+        argument: Option<&RuntimeValue>,
+        offset: usize,
+    ) -> Result<(), Error> {
+        let (Some(kind), Some(RuntimeValue::Object(object))) = (self.protocol(), argument) else {
+            return Ok(());
+        };
+        if object.has_well_known(kind)? {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: match kind {
+                    WellKnown::Match => "Symbol.match",
+                    WellKnown::Search => "Symbol.search",
+                    WellKnown::Replace => "Symbol.replace",
+                    _ => "Symbol.split",
+                },
+            });
+        }
+        Ok(())
+    }
+}
+
 impl Compiler<'_> {
     pub(super) fn builtin(&self, name: &str) -> Option<Host> {
         Some(match name {
@@ -283,6 +327,32 @@ impl Compiler<'_> {
             "URIError" => Host::ErrorConstructor(6),
             _ => return None,
         })
+    }
+
+    /// `Symbol.iterator` and the other well-known symbols, when `Symbol` is
+    /// the unshadowed global.
+    pub(super) fn well_known_symbol(
+        &self,
+        p: &Program,
+        object: ExprId,
+        property: &Property,
+    ) -> Option<WellKnown> {
+        let ExprKind::Identifier(name) = &p.expr(object).kind else {
+            return None;
+        };
+        if name != "Symbol" || self.binding(name).is_some() {
+            return None;
+        }
+        match property {
+            Property::Named(key) => WellKnown::from_name(key),
+            Property::Computed(id) => {
+                let ExprKind::String(units) = &p.expr(*id).kind else {
+                    return None;
+                };
+                WellKnown::from_name(&String::from_utf16(units).ok()?)
+            }
+            Property::Private(_) => None,
+        }
     }
 
     /// The real prototype object behind `X.prototype` when `X` is an
@@ -1309,6 +1379,8 @@ impl Builtin {
                 }
                 return runtime.wasm_memory_grow(memory, &args[1..], site);
             }
+            Host::WellKnownSymbol(kind) => return runtime.well_known_symbol(kind),
+            Host::SymbolObject => return runtime.symbol_object(),
             Host::Symbol(method) => {
                 if self.construct {
                     return Err(runtime.throw_type_error(
@@ -1336,6 +1408,9 @@ impl Builtin {
                         _ => Err(number_receiver_error(first, &runtime, site)),
                     };
                 }
+                if first.is_string_like() {
+                    method.refuse_protocol_argument(args.get(1), self.offset)?;
+                }
                 if let (Some(time), StringMethod::ToString | StringMethod::ValueOf) =
                     (first.date_value(), method)
                 {
@@ -1348,9 +1423,28 @@ impl Builtin {
                 }
                 if matches!(method, StringMethod::ToString)
                     && matches!(first, RuntimeValue::Object(_))
-                    && let Some(text) = first.intrinsic_string()?
                 {
-                    return Ok(text);
+                    // `toString` itself never runs `Symbol.toPrimitive`.
+                    let text = match first.intrinsic_string() {
+                        Err(Error::Unsupported {
+                            opcode: "Symbol.toPrimitive",
+                            ..
+                        }) => None,
+                        other => other?,
+                    };
+                    if let Some(text) = text {
+                        return Ok(text);
+                    }
+                }
+                // `Object.prototype.toString` of a plain object: `[object Tag]`,
+                // the tag being its `Symbol.toStringTag` string.
+                if matches!(method, StringMethod::ToString)
+                    && let RuntimeValue::Object(object) = first
+                    && !object.is_callback()
+                    && !object.is_array()?
+                    && !object.is_typed()
+                {
+                    return Ok(first.to_js_string());
                 }
                 if let RuntimeValue::BigInt(value) = first {
                     return match method {

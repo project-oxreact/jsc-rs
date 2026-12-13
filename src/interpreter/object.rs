@@ -28,7 +28,7 @@ use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, da
 use crate::{
     handles::Value,
     objects::{CollectionKind, ObjError, ObjectSpace},
-    property::PropertyKey,
+    property::{Property, PropertyKey},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -52,12 +52,25 @@ pub(crate) use group_by::GroupByKind;
 pub(in crate::interpreter) enum CollectionFunction {
     Method(CollectionMethod),
     Iterator(IteratorMethod),
+    /// `Array.prototype.values`, `keys` and `entries`: they make an array
+    /// iterator and belong to no collection, whatever kind they are filed under.
+    Array(IteratorMethod),
+    /// `%IteratorPrototype%[Symbol.iterator]`, which returns its receiver.
+    Identity,
+    /// `%ArrayIteratorPrototype%.next`.
+    ArrayNext,
+    /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.
+    Symbol(SymbolMethod),
+    /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
+    /// but there are no string iterator objects, so calling it is unsupported.
+    StringIterator,
 }
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
 pub(crate) use symbols::{
-    SymbolMethod, to_number_error as symbol_number_error, to_string_error as symbol_string_error,
+    SymbolMethod, WellKnown, to_number_error as symbol_number_error,
+    to_string_error as symbol_string_error,
 };
 pub(crate) use typed::{TypedMethod, TypedStep};
 
@@ -77,6 +90,7 @@ pub(super) struct Realm {
     // Symbols are heap cells that carry a description, and the registry
     // behind `Symbol.for`.
     symbols: symbols::SymbolStore,
+    well_known: Cell<Option<symbols::WellKnownCells>>,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
@@ -504,6 +518,26 @@ impl ObjectRef {
         }
     }
 
+    /// Whether this object, or a prototype, has a `toString`, `valueOf` or
+    /// `Symbol.toPrimitive` member. Converting such an object to a primitive
+    /// would run script, which the intrinsic conversions cannot do.
+    pub(crate) fn has_conversion_hook(&self) -> Result<bool, Error> {
+        Ok(self.has("toString".into())?
+            || self.has("valueOf".into())?
+            || self.has_to_primitive()?)
+    }
+
+    /// Whether this object, or a prototype, has a `Symbol.toPrimitive` member.
+    pub(crate) fn has_to_primitive(&self) -> Result<bool, Error> {
+        self.has_well_known(WellKnown::ToPrimitive)
+    }
+
+    /// Whether this object, or a prototype, has a member keyed by the
+    /// well-known symbol `kind`.
+    pub(crate) fn has_well_known(&self, kind: WellKnown) -> Result<bool, Error> {
+        self.has(self.0.realm.well_known_key(kind).map_err(|_| Error::Heap)?)
+    }
+
     pub(crate) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
         if let Some(found) = self.typed_has(&key).or_else(|| self.wasm_has(&key)) {
             return Ok(found);
@@ -579,10 +613,7 @@ impl R {
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::Object(object) => {
-                if object.date_value().is_some()
-                    || object.has("toString".into())?
-                    || object.has("valueOf".into())?
-                {
+                if object.date_value().is_some() || object.has_conversion_hook()? {
                     return Err(Error::Unsupported {
                         offset: 0,
                         opcode: "op_in_by_val",
@@ -611,6 +642,21 @@ impl R {
 
     pub(super) fn get(&self, property: &R) -> Result<R, Error> {
         let key = property.key()?;
+        // A primitive reads a symbol-keyed member from its prototype, which
+        // only the symbol itself can name the realm of.
+        if let (R::Symbol(symbol), PropertyKey::Symbol(_)) = (property, &key)
+            && !matches!(self, R::Object(_))
+            && !self.as_scalar().is_some_and(Word::is_undefined_or_null)
+            && !matches!(self, R::RegExp { .. })
+        {
+            let realm = &symbol.0.realm;
+            let prototype = realm.primitive_prototype(self)?;
+            let value = realm
+                .space
+                .get(prototype, &key, prototype)
+                .map_err(|_| Error::Heap)?;
+            return realm.load(value);
+        }
         match self {
             R::Object(o) => match key.as_string() {
                 Some(name) => o.get(name),
@@ -756,29 +802,41 @@ impl ObjectRef {
         }))
     }
 
+    /// The `Symbol.toStringTag` text of this object, the way
+    /// `Object.prototype.toString` reads it: a string found on the object or
+    /// its prototypes. An accessor is not run, so it counts as no tag.
+    fn string_tag(&self) -> Option<String> {
+        let realm = &self.0.realm;
+        let key = realm.well_known_key(WellKnown::ToStringTag).ok()?;
+        let mut current = Some(self.0.id);
+        while let Some(id) = current {
+            match realm.space.get_own_property(id, &key).ok()? {
+                Some(Property::Data { value, .. }) => {
+                    return match realm.load(value).ok()? {
+                        text @ (R::String(_) | R::Rope(_)) => Some(text.to_string()),
+                        _ => None,
+                    };
+                }
+                Some(Property::Accessor { .. }) => return None,
+                None => current = realm.space.get_prototype_of(id).ok()?,
+            }
+        }
+        None
+    }
+
     pub(super) fn display(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(text) = self.typed_join().or_else(|| self.wasm_display()) {
+            return f.write_str(&text);
+        }
+        if let Some(tag) = self.string_tag() {
+            return write!(f, "[object {tag}]");
+        }
         if self.date_value().is_some() {
             // Local time needs a zone, which formatting has no access to.
             return f.write_str("[object Date]");
         }
         if self.is_arguments() {
             return f.write_str("[object Arguments]");
-        }
-        if let Some(text) = self.typed_join().or_else(|| self.wasm_display()) {
-            return f.write_str(&text);
-        }
-        match self.0.realm.space.collection_kind(self.0.id) {
-            Ok(Some(CollectionKind::Map)) => return f.write_str("[object Map]"),
-            Ok(Some(CollectionKind::Set)) => return f.write_str("[object Set]"),
-            _ => {}
-        }
-        match self.0.realm.space.collection_iterator(self.0.id) {
-            Ok(Some((CollectionKind::Map, _))) => return f.write_str("[object Map Iterator]"),
-            Ok(Some((CollectionKind::Set, _))) => return f.write_str("[object Set Iterator]"),
-            _ => {}
-        }
-        if self.is_array_iterator() {
-            return f.write_str("[object Array Iterator]");
         }
         if !self.0.realm.errors.borrow().contains(&self.0.id) {
             return f.write_str("[object Object]");

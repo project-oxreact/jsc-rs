@@ -1,0 +1,14 @@
+symbol Symbol(Symbol.iterator) Symbol.iterator undefined true true
+false false true true
+Symbol(Symbol.toStringTag) Symbol.toStringTag Symbol(Symbol.hasInstance) Symbol.dispose Symbol(Symbol.asyncDispose)
+15 15 Symbol.iterator Symbol.asyncDispose
+1 T 2 3 true false true
+2 true true Symbol(Symbol.iterator) 2
+2 true 0 {}
+iter false 1
+mine
+shadow shadow
+Cannot convert a symbol to a string
+Cannot convert a symbol to a string
+Cannot convert a symbol to a number
+Symbol.iterator Symbol.iterator

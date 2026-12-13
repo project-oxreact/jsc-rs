@@ -250,6 +250,16 @@ impl Realm {
         let R::Object(function) = constructor else {
             return fail("Right hand side of instanceof is not an object");
         };
+        // A `Symbol.hasInstance` method would take over the whole test.
+        let has_instance = self
+            .well_known_key(WellKnown::HasInstance)
+            .map_err(|_| Error::Heap)?;
+        if function.has(has_instance)? {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "Symbol.hasInstance",
+            });
+        }
         if !function.is_callback() {
             let text = String::from_utf16_lossy(source);
             let rhs = text
