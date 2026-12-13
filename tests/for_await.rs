@@ -289,3 +289,178 @@ fn for_await_sync_fallback() {
 fn native_sync_fallback() {
     check(SYNC_FALLBACK, true)
 }
+
+const LIFETIME: &[(&str, &str)] = &[
+    (
+        "async function run(){let release;let gate=new Promise(ok=>release=ok);
+         let it={n:0,[Symbol.asyncIterator](){return this},next(){return ++this.n===1?gate:{done:true}}};
+         let captures=[];let loop=async o=>{for await(const {n} of o){await 0;captures.push(()=>n+o.n)}};
+         let p=loop(it);it=null;fullGC();release({value:{n:5}});await p;gc();print(captures[0]())}run()",
+        "7",
+    ),
+    (
+        "let release;let gate=new Promise(ok=>release=ok);let marker={};
+         function* source(){yield gate;try{yield 3}finally{print('cleanup')}}
+         async function run(){let found=[];for await(const x of source()){let get=()=>x;found.push(get);gc();if(x===3)break}
+         return found}run().then(a=>print(a[0]()===marker,a[1]()));gc();release(marker);fullGC()",
+        "cleanup\ntrue 3",
+    ),
+    (
+        "let close;let gate=new Promise(ok=>close=ok);
+         async function run(){let token={n:23};token.self=token;
+         let it={[Symbol.asyncIterator](){return this},next(){return {value:token}},
+         return(){print('closing');return gate}};
+         try{for await(let x of it)return ()=>x.self.n}finally{await 0;gc();print('finally')}}
+         run().then(f=>print('returned',f()));drainMicrotasks();fullGC();print('release');close({});gc()",
+        "closing\nrelease\nfinally\nreturned 23",
+    ),
+    (
+        "let close;let gate=new Promise((ok,fail)=>close=fail);
+         async function run(){let err={name:'body'};let it={[Symbol.asyncIterator](){return this},next(){return {}},return(){return gate}};
+         try{for await(let x of it)throw err}finally{print('finally')}}
+         run().catch(e=>print(e.name));drainMicrotasks();gc();close({name:'close'});fullGC()",
+        "finally\nbody",
+    ),
+    (
+        "async function run(){let fs=[];for await(let i of [2,3]){
+         for await(const j of [5,6]){let local=await i;fs.push(()=>local+i+j)}
+         i+=1;gc()}print(fs[0](),fs[1](),fs[2](),fs[3]())}run()",
+        "10 11 12 13",
+    ),
+    (
+        "async function f(){let x=[1];try{for await(const x of x)break}catch(e){print(e.name)}
+         for await(let [a=a] of [[1],[]])print(a);
+         let async=0;for await(async of [2])await 0;print(async)}f()",
+        "ReferenceError\n1\n1\n2",
+    ),
+    (
+        "let n=0;let it={[Symbol.asyncIterator](){return this},next(){return {value:++n,done:n>2}},
+         return(){print('close');return {}}};
+         async function f(){for await(const x of it){try{if(x===1)continue;break}finally{await 0;print('inner',x)}}}
+         f().then(()=>print('end'))",
+        "inner 1\ninner 2\nclose\nend",
+    ),
+    (
+        "let it={[Symbol.asyncIterator](){return this},next(){return {}},get return(){throw 5}};
+         async function f(){try{for await(const x of it)throw 6}catch(e){print(e)}
+         try{for await(const x of it)break}catch(e){print(e)}}f()",
+        "6\n5",
+    ),
+    (
+        "async function f(){let n=0;let proto={get [Symbol.asyncIterator](){return function(){return this}}};
+         let it=Object.create(proto);it.next=function(){this.next=null;return {value:++n,done:n>1}};
+         for await(let x of it){print(x);gc()}print(n)}f()",
+        "1\n2",
+    ),
+    (
+        "async function f(){let xs=[1,2];let out=[];for await(let v of xs){out.push(v);if(v===1)xs[1]=4}
+         print(out.join(','));let ys=new Set([1,2]);for await(let x of ys){print(x);if(x===1)ys.delete(2)}}f()",
+        "1,4\n1",
+    ),
+    (
+        "async function run(){let saved=0;let loop=eval('(async xs=>{for await(let x of xs){await 0;saved+=x}})');
+         await loop([3,4]);print(saved)}run()",
+        "7",
+    ),
+    (
+        "let s=Symbol.asyncIterator;let base={i:0,[s](){return this},next(){return {done:this.i>0,value:++this.i}}};
+         let p=new Proxy(base,{get(t,k,r){if(k===s)print('async');return Reflect.get(t,k,r)}});
+         async function f(){for await(let x of p)print(x)}f()",
+        "async\n1",
+    ),
+];
+
+#[test]
+fn for_await_lifetime() {
+    check(LIFETIME, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_lifetime() {
+    check(LIFETIME, true)
+}
+
+#[test]
+fn pending_iterator_and_generator_cycle_survive_frame_reclamation() {
+    // Cross the retirement threshold (2^16 register words) while the
+    // source generator and its adapter wait on a promise. The resolver
+    // in the script is the only live link to that reaction chain.
+    let source = "let release;
+        async function run(){
+            let gate=new Promise(ok=>release=ok);
+            let cycle={n:19};
+            function* g(){yield gate;yield cycle.it===it}
+            let it=g();cycle.it=it;
+            for await (const x of it){gc();print(x)}
+        }
+        async function churn(){
+            for(let i=0;i<32;i++){
+                await 0;await 0;await 0;await 0;
+                await 0;await 0;await 0;await 0
+            }
+        }
+        run();churn(...new Array(256)).then(()=>{fullGC();release(9)})";
+    assert_eq!(output(source), "9\ntrue");
+}
+
+const BUDGET_CASES: &[&str] = &[
+    "async function f(){
+        let it={n:0,[Symbol.asyncIterator](){return this},
+            next(){return {value:++this.n,done:this.n>12}}};
+        for await (let x of it)print(x)
+    }f();17",
+    "function* g(){for(let i=1;i<=12;i++)yield Promise.resolve(i)}
+     async function f(){for await(let x of g())print(x)}f();17",
+];
+
+#[test]
+fn next_and_await_share_instruction_limits() {
+    for source in BUDGET_CASES {
+        let code = script(source);
+        let mut observed = 0;
+        let result = code.execute_value_with_output(400, |_| observed += 1);
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::BudgetExceeded(_))),
+            "{source} {result:?}"
+        );
+        assert!((1..12).contains(&observed), "{observed}");
+        let mut full = 0;
+        assert_eq!(
+            code.execute_value_with_output(10000, |_| full += 1)
+                .unwrap()
+                .to_number(),
+            17.
+        );
+        assert_eq!(full, 12);
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn opt_in_baseline_preserves_suspensions_and_limits() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+    for &(source, expected) in ASYNC_PROTOCOL.iter().chain(SYNC_FALLBACK).chain(LIFETIME) {
+        let mut lines = Vec::new();
+        execute_script_with_baseline_and_output(&script(source), 200_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+    for source in BUDGET_CASES {
+        let mut observed = 0;
+        let result =
+            execute_script_with_baseline_and_output(&script(source), 400, |_| observed += 1);
+        assert!(matches!(
+            result,
+            Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+        ));
+        assert!((1..12).contains(&observed), "{observed}");
+    }
+}
