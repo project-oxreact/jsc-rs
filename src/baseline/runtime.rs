@@ -156,6 +156,9 @@ pub struct BaselineStats {
     pub typed_invalidations: usize,
     /// Sites that met more view kinds than they hold and stopped specializing.
     pub typed_megamorphic_sites: usize,
+    /// What typed array windows did in generated code: the loads, stores and member reads it
+    /// answered without leaving, and the windows built, withheld and judged not worth it.
+    pub typed_native: crate::baseline::NativeTypedStats,
     pub native_scope_handoffs: usize,
     pub native_scope_resumes: usize,
     pub scope_cache_hits: usize,
@@ -750,6 +753,7 @@ impl BaselineHook for BaselineTier<'_> {
             budget,
             &mut self.scratch,
         );
+        self.stats.typed_native.absorb(compiled.take_typed_stats());
         if let Ok(exit) = &result {
             self.roots.exit(block_id, exit, &mut frame);
         }

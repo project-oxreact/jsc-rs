@@ -24,6 +24,7 @@
 //! observable is skipped. Anything that would convert in script — an object, a string, a
 //! boolean, `undefined` — is a miss.
 
+pub(crate) use super::window::{BufferImage, WindowView, window_view};
 use super::{Slot, element_value};
 use crate::buffers::ElementType;
 use crate::interpreter::RuntimeValue as R;

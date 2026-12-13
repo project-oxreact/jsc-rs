@@ -51,6 +51,8 @@ pub(super) struct NativeFrameContext {
     pub exit_kind: u64,
     pub exit_pc: u64,
     pub exit_reason: u64,
+    /// The table of typed array windows for this entry, or null when it has none.
+    pub typed_ptr: *mut u64,
 }
 
 pub(super) const CTX_LOCALS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, locals_ptr) as i32;
@@ -61,6 +63,7 @@ pub(super) const CTX_BUDGET_OFFSET: i32 = offset_of!(NativeFrameContext, remaini
 pub(super) const CTX_EXIT_KIND_OFFSET: i32 = offset_of!(NativeFrameContext, exit_kind) as i32;
 pub(super) const CTX_EXIT_PC_OFFSET: i32 = offset_of!(NativeFrameContext, exit_pc) as i32;
 pub(super) const CTX_EXIT_REASON_OFFSET: i32 = offset_of!(NativeFrameContext, exit_reason) as i32;
+pub(super) const CTX_TYPED_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, typed_ptr) as i32;
 
 /// Sealed machine-code package constructible only inside `src/baseline`.
 pub(super) struct VerifiedCode {

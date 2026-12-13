@@ -20,6 +20,7 @@ use super::platform::{
     VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
+use super::typed_window::{NativeTypedStats, TypedPlan};
 use super::x86_64::{
     BranchSite, Condition, EncodeError, Gpr, LinkError, NUMBER_TAG, X86_64Encoder, Xmm,
     encode_arith,
@@ -303,6 +304,8 @@ pub enum NativeExecution {
 /// Errors returned while marshaling or invoking a compiled Baseline block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecError {
+    /// A fixed backing store changed while running a sealed native block.
+    TypedWriteBack,
     Platform(PlatformError),
     FrameSizeMismatch {
         expected_locals: usize,
@@ -329,6 +332,7 @@ impl fmt::Display for ExecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Platform(err) => err.fmt(f),
+            Self::TypedWriteBack => f.write_str("typed array write-back failed"),
             Self::FrameSizeMismatch {
                 expected_locals,
                 actual_locals,
@@ -422,6 +426,8 @@ pub struct CompiledBaselineBlock {
     slow_resume_entries: BTreeMap<usize, usize>,
     code_bytes: Vec<u8>,
     buffer: ExecutableBuffer,
+    /// The arrays the typed sites of this block index, and how well their windows pay.
+    typed: TypedPlan,
 }
 
 impl fmt::Debug for CompiledBaselineBlock {
@@ -729,6 +735,11 @@ impl CompiledBaselineBlock {
         self.execute_activation_frame(EntryKind::SlowResume(resume_pc), locals, &arg_slots, budget)
     }
 
+    /// What typed array windows did in this block since the last call.
+    pub(crate) fn take_typed_stats(&self) -> NativeTypedStats {
+        self.typed.take_stats()
+    }
+
     pub(crate) fn execute_activation_frame(
         &self,
         entry: EntryKind,
@@ -817,12 +828,20 @@ impl CompiledBaselineBlock {
             exit_kind: u64::MAX,
             exit_pc: 0,
             exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
         };
+        // Typed array windows live exactly as long as the native run and are given back to
+        // their buffers before anything else can look at them, on every exit.
+        let mut windows = self.typed.enter(locals, local_words, arguments, arg_words);
+        if let Some(windows) = windows.as_mut() {
+            ctx.typed_ptr = windows.table();
+        }
 
-        let raw_return = self
-            .buffer
-            .call(native_entry, &mut ctx)
-            .map_err(ExecError::Platform)?;
+        let called = self.buffer.call(native_entry, &mut ctx);
+        if let Some(windows) = windows {
+            windows.leave(&self.typed)?;
+        }
+        let raw_return = called.map_err(ExecError::Platform)?;
 
         for (slot, &word) in locals.iter_mut().zip(local_words.iter()) {
             *slot = unmarshal_value(word, non_scalars)?;
@@ -1269,6 +1288,7 @@ fn compile_validated_block(
     let mut scope_sites: BTreeMap<usize, ScopeSite> = BTreeMap::new();
     let mut pending_budgets: Vec<PendingBudget> = Vec::new();
     let mut pending_returns: Vec<BranchSite> = Vec::new();
+    let mut typed_plan = TypedPlan::default();
 
     // Entry 0: standard System V AMD64 prologue.
     emit_prologue(&mut enc);
@@ -3466,7 +3486,25 @@ fn compile_validated_block(
                 let key = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                let site = enc.jmp_rel32();
+                // The typed array fast path, if the instruction has one: each of its guards
+                // leaves for the host at this instruction, and passing them all falls through
+                // to the next instruction having charged this one.
+                // The membership operation shares this handler but must return a Boolean.
+                let mut sites = if opcode.name == "op_in_by_val" {
+                    Vec::new()
+                } else {
+                    super::typed_code::emit_get_site(
+                        &mut enc,
+                        &mut typed_plan,
+                        block.constants(),
+                        base,
+                        key,
+                        dst,
+                    )?
+                };
+                if sites.is_empty() {
+                    sites.push(enc.jmp_rel32());
+                }
                 property_sites.insert(
                     pc,
                     PropertySite {
@@ -3485,11 +3523,13 @@ fn compile_validated_block(
                         resume_pc,
                     },
                 );
-                pending_properties.push(PendingProperty {
-                    site,
-                    pc,
-                    resume_pc,
-                });
+                for site in sites {
+                    pending_properties.push(PendingProperty {
+                        site,
+                        pc,
+                        resume_pc,
+                    });
+                }
             }
             "op_put_by_val" | "op_put_by_val_direct" => {
                 let base = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
@@ -3505,7 +3545,22 @@ fn compile_validated_block(
                 let strict = ecma_raw == 0;
                 let resume_pc = pc + inst.size();
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                let site = enc.jmp_rel32();
+                // Only the ordinary store has a typed fast path; a direct store defines.
+                let mut sites = if direct {
+                    Vec::new()
+                } else {
+                    super::typed_code::emit_put_site(
+                        &mut enc,
+                        &mut typed_plan,
+                        block.constants(),
+                        base,
+                        key,
+                        value,
+                    )?
+                };
+                if sites.is_empty() {
+                    sites.push(enc.jmp_rel32());
+                }
                 property_sites.insert(
                     pc,
                     PropertySite {
@@ -3524,11 +3579,13 @@ fn compile_validated_block(
                         resume_pc,
                     },
                 );
-                pending_properties.push(PendingProperty {
-                    site,
-                    pc,
-                    resume_pc,
-                });
+                for site in sites {
+                    pending_properties.push(PendingProperty {
+                        site,
+                        pc,
+                        resume_pc,
+                    });
+                }
             }
             "op_get_from_scope" => {
                 let dst = expect_local(inst, 0, locals)?;
@@ -4280,6 +4337,7 @@ fn compile_validated_block(
         slow_resume_entries,
         code_bytes: snapshot,
         buffer,
+        typed: typed_plan,
     })
 }
 

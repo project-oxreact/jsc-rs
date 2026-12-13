@@ -333,6 +333,7 @@ impl Image {
             exit_kind: u64::MAX,
             exit_pc: 0,
             exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
         };
         let mut entries = 0usize;
         let mut backedges = 0usize;

@@ -323,7 +323,7 @@ fn measure(case: &'static Case) -> Evidence {
     }
     let report = TierReport::from_tier(&script, &tier);
     match case.measured {
-        "sumTyped" => assert!(report.stats.typed_load_hits > 0),
+        "sumTyped" => assert!(report.stats.typed_native.loads > 0),
         "sumPlain" => assert!(report.stats.array_index_hits > 0),
         _ => {}
     }

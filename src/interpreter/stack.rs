@@ -2781,6 +2781,10 @@ fn drive_in_place<B: ScriptHost>(
                     Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
                         Some(Err(Error::BudgetExceeded(pc)))
                     }
+                    // Replaying an entry after committing stores would duplicate effects.
+                    Some(Err(crate::baseline::ExecError::TypedWriteBack)) => {
+                        return Err(Error::Heap);
+                    }
                     None | Some(Err(_)) => None,
                 }
             } else {
@@ -3098,6 +3102,9 @@ fn drive_in_place<B: ScriptHost>(
                         }
                         Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
                             return Err(Error::BudgetExceeded(pc));
+                        }
+                        Some(Err(crate::baseline::ExecError::TypedWriteBack)) => {
+                            return Err(Error::Heap);
                         }
                         None | Some(Err(_)) => {
                             #[cfg(feature = "dfg-tier")]

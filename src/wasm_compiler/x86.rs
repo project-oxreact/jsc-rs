@@ -277,6 +277,7 @@ impl Leaf {
             exit_kind: 0,
             exit_pc: 0,
             exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
         };
         let status = self
             .buffer
@@ -382,6 +383,7 @@ impl Leaf {
             exit_kind: 0,
             exit_pc: 0,
             exit_reason: 0,
+            typed_ptr: std::ptr::null_mut(),
         };
         let bits = self
             .buffer

@@ -76,7 +76,11 @@ mod profile;
 mod runtime;
 pub mod safepoint;
 #[cfg(feature = "baseline-jit")]
+mod typed_code;
+#[cfg(feature = "baseline-jit")]
 mod typed_memory;
+#[cfg(feature = "baseline-jit")]
+mod typed_window;
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[path = "wasm_compiler/x86.rs"]
 pub(crate) mod wasm_native;
@@ -115,6 +119,8 @@ pub use runtime::{
     CallSiteState, JettisonReason, RootStats, execute_script_with_baseline,
     execute_script_with_baseline_and_output,
 };
+#[cfg(feature = "baseline-jit")]
+pub use typed_window::NativeTypedStats;
 
 /// Pinned JS opcode ID for `op_add` (`Bytecodes.h` / `src/bytecode/schema.rs`).
 pub const OP_ADD: u8 = 161;

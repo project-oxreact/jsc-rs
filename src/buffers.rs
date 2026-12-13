@@ -1108,6 +1108,13 @@ impl ArrayBuffer {
         }
     }
 
+    /// Whether `other` is this very buffer, not an equal one.
+    #[cfg(feature = "baseline-jit")]
+    #[must_use]
+    pub(crate) fn is_same_buffer(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Whether the buffer is the view of a WebAssembly memory, which the
     /// engine does not let a script resize, transfer or copy by reference.
     #[must_use]

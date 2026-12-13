@@ -99,6 +99,8 @@ use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 mod atomics;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod baseline;
+#[cfg(feature = "baseline-jit")]
+pub(crate) mod window;
 pub(crate) use atomics::{AtomicMethod, AtomicOp};
 mod base64;
 mod callbacks;
