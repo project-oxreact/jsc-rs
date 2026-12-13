@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/b3/B3Value.h        (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Kind.h         (Copyright (C) 2016-2019 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Opcode.h       (Copyright (C) 2015-2017 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Type.h         (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Origin.h        (Copyright (C) 2015 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/jit/Reg.h            (Copyright (C) 2014-2019 Apple Inc.)
+// See src/b3/WEBKIT-LICENSES for the complete original notices.
+
+//! Core B3 scalar SSA value representation: types, kinds, origins, registers
+//! and the value payload, mirroring the pinned `b3/B3Value.h`, `B3Kind.h`,
+//! `B3Opcode.h`, `B3Type.h`, `B3Origin.h`, `B3ArgumentRegValue.h` and
+//! `jit/Reg.h`.
+//!
+//! Scope is deliberately minimal and straight-line: scalar constants,
+//! argument-register values, binary integer arithmetic, `Identity` and
+//! `Return`. No blocks, no control flow, no machine code. Values live in a
+//! [`Procedure`](super::procedure::Procedure) arena and carry a stable
+//! [`ValueId`] (the pinned `Value::m_index`) for their whole lifetime.
+
+/// B3 scalar type, from `b3/B3Type.h` (`TypeKind` without tuples/V128).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    Void,
+    Int32,
+    Int64,
+    Float,
+    Double,
+}
+
+impl Type {
+    /// `Type::isInt()`.
+    pub const fn is_int(self) -> bool {
+        matches!(self, Type::Int32 | Type::Int64)
+    }
+
+    /// `pointerType()` in `B3Type.h`: pointers are Int64.
+    pub const fn pointer_type() -> Type {
+        Type::Int64
+    }
+}
+
+/// A bytecode origin, the DFG-origin shape used by bytecode-generated B3
+/// (`DFG::Node::bytecodeIndex` packed into `B3::Origin`). `None` is the
+/// pinned invalid/empty origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Origin {
+    bytecode_index: Option<u32>,
+}
+
+impl Origin {
+    /// The pinned default (invalid) origin.
+    pub const NONE: Origin = Origin {
+        bytecode_index: None,
+    };
+
+    /// An origin pointing at a bytecode instruction index.
+    pub const fn bytecode(bytecode_index: u32) -> Origin {
+        Origin {
+            bytecode_index: Some(bytecode_index),
+        }
+    }
+
+    /// `Some(index)` for a bytecode origin, `None` for the invalid origin.
+    pub const fn bytecode_index(self) -> Option<u32> {
+        self.bytecode_index
+    }
+}
+
+/// The scalar opcodes in scope, from `b3/B3Opcode.h`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Opcode {
+    Const32,
+    Const64,
+    ConstDouble,
+    ConstFloat,
+    ArgumentReg,
+    Identity,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Return,
+}
+
+impl Opcode {
+    /// `isConstant(opcode)` for the opcodes in scope.
+    pub const fn is_constant(self) -> bool {
+        matches!(
+            self,
+            Opcode::Const32 | Opcode::Const64 | Opcode::ConstDouble | Opcode::ConstFloat
+        )
+    }
+
+    /// `opcodeForConstant(type)`.
+    pub fn for_constant_type(ty: Type) -> Option<Opcode> {
+        match ty {
+            Type::Int32 => Some(Opcode::Const32),
+            Type::Int64 => Some(Opcode::Const64),
+            Type::Float => Some(Opcode::ConstFloat),
+            Type::Double => Some(Opcode::ConstDouble),
+            Type::Void => None,
+        }
+    }
+}
+
+/// `B3::Kind`: an opcode plus the chill bit. Per `B3Kind.h`, only `Div` and
+/// `Mod` carry the chill bit (`Kind::hasIsChill`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kind {
+    opcode: Opcode,
+    chill: bool,
+}
+
+impl Kind {
+    pub const fn new(opcode: Opcode) -> Kind {
+        Kind {
+            opcode,
+            chill: false,
+        }
+    }
+
+    /// `chill(kind)`: the chill variant of Div/Mod. Panics for opcodes that
+    /// cannot be chilled, mirroring `Kind::setIsChill`'s assert.
+    pub fn chill(opcode: Opcode) -> Kind {
+        match opcode {
+            Opcode::Div | Opcode::Mod => Kind {
+                opcode,
+                chill: true,
+            },
+            _ => panic!("opcode {opcode:?} cannot be chilled"),
+        }
+    }
+
+    pub const fn opcode(&self) -> Opcode {
+        self.opcode
+    }
+
+    /// `Kind::hasIsChill()`.
+    pub const fn has_is_chill(self) -> bool {
+        matches!(self.opcode, Opcode::Div | Opcode::Mod)
+    }
+
+    /// `Kind::isChill()`.
+    pub const fn is_chill(self) -> bool {
+        self.chill
+    }
+}
+
+/// A register, from `jit/Reg.h`. Only GPRs are in scope for scalar
+/// `ArgumentReg` values (the pinned `ArgumentRegValue` types a GPR argument
+/// as `pointerType()` = Int64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reg {
+    index: u8,
+}
+
+/// Number of general-purpose registers addressable by a `Reg`.
+pub const GPR_COUNT: u8 = 16;
+
+impl Reg {
+    /// `Reg::fromIndex` restricted to the GPR bank.
+    pub const fn gpr(index: u8) -> Option<Reg> {
+        if index < GPR_COUNT {
+            Some(Reg { index })
+        } else {
+            None
+        }
+    }
+
+    /// `Reg::isGPR()`: always true in this scalar-only port.
+    pub const fn is_gpr(self) -> bool {
+        true
+    }
+
+    /// The raw register index.
+    pub const fn index(self) -> u8 {
+        self.index
+    }
+}
+
+/// The per-value payload, the data behind `Value::dumpMeta` and the
+/// `Const*Value`/`ArgumentRegValue` members (`m_value`, `m_reg`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Payload {
+    None,
+    Const32(i32),
+    Const64(i64),
+    ConstDouble(f64),
+    ConstFloat(f32),
+    ArgumentReg(Reg),
+}
+
+/// One SSA value in the procedure arena. Mirrors the accessors of
+/// `B3::Value`: `index()`, `kind()`, `origin()`, `type()`, `numChildren()`,
+/// `child(i)`.
+#[derive(Clone, Debug)]
+pub struct Value {
+    index: u32,
+    kind: Kind,
+    ty: Type,
+    origin: Origin,
+    children: Vec<ValueId>,
+    payload: Payload,
+}
+
+impl Value {
+    pub(crate) const fn new(
+        index: u32,
+        kind: Kind,
+        ty: Type,
+        origin: Origin,
+        children: Vec<ValueId>,
+        payload: Payload,
+    ) -> Value {
+        Value {
+            index,
+            kind,
+            ty,
+            origin,
+            children,
+            payload,
+        }
+    }
+
+    /// `Value::index()`: the stable arena index, assigned once at insertion.
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// `Value::kind()`.
+    pub const fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// `Value::opcode()`.
+    pub const fn opcode(&self) -> Opcode {
+        self.kind.opcode()
+    }
+
+    /// `Value::type()`.
+    pub const fn ty(&self) -> Type {
+        self.ty
+    }
+
+    /// `Value::origin()`.
+    pub const fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// `Value::numChildren()`.
+    pub const fn num_children(&self) -> usize {
+        self.children.len()
+    }
+
+    /// `Value::child(i)`.
+    pub fn child(&self, i: usize) -> ValueId {
+        self.children[i]
+    }
+
+    /// All children, in order.
+    pub fn children(&self) -> &[ValueId] {
+        &self.children
+    }
+
+    /// The payload (`m_value` / `m_reg`), or `None` for child-only values.
+    pub const fn payload(&self) -> Payload {
+        self.payload
+    }
+
+    pub fn as_const32(&self) -> Option<i32> {
+        match self.payload {
+            Payload::Const32(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_const64(&self) -> Option<i64> {
+        match self.payload {
+            Payload::Const64(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_const_double(&self) -> Option<f64> {
+        match self.payload {
+            Payload::ConstDouble(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_const_float(&self) -> Option<f32> {
+        match self.payload {
+            Payload::ConstFloat(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_argument_reg(&self) -> Option<Reg> {
+        match self.payload {
+            Payload::ArgumentReg(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// A stable handle to a value in a [`Procedure`](super::procedure::Procedure),
+/// the pinned `Value::m_index` surfaced as a pointer in C++.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ValueId {
+    index: u32,
+}
+
+impl ValueId {
+    pub(crate) const fn new(index: u32) -> ValueId {
+        ValueId { index }
+    }
+
+    /// The arena index of the value.
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+}
+
+/// Validation failure when constructing a value, the pinned
+/// `Value::badKind` / constructor `RELEASE_ASSERT`s made explicit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueError {
+    /// `numChildrenForKind` mismatch (`badKind`).
+    BadChildCount { opcode: Opcode, num_args: usize },
+    /// Type rule from `Value::typeFor` violated (e.g. mismatched binary
+    /// operand types, chill on a non-Div/Mod opcode).
+    BadType {
+        opcode: Opcode,
+        detail: &'static str,
+    },
+    /// Payload does not match the opcode (e.g. `Const32` value carrying a
+    /// Const64 payload).
+    BadPayload { opcode: Opcode },
+}
+
+impl core::fmt::Display for ValueError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ValueError::BadChildCount { opcode, num_args } => {
+                write!(f, "bad kind {opcode:?} with {num_args} args")
+            }
+            ValueError::BadType { opcode, detail } => {
+                write!(f, "bad type for {opcode:?}: {detail}")
+            }
+            ValueError::BadPayload { opcode } => {
+                write!(f, "payload does not match opcode {opcode:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ValueError {}
+
+/// `Value::numChildrenForKind` for the opcodes in scope.
+pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize, ValueError> {
+    let opcode = kind.opcode();
+    // Return accepts zero or one child (pinned `case Return: return numArgs ?
+    // One : Zero`); everything else in scope has a fixed count.
+    let ok = match opcode {
+        Opcode::Const32
+        | Opcode::Const64
+        | Opcode::ConstDouble
+        | Opcode::ConstFloat
+        | Opcode::ArgumentReg => num_args == 0,
+        Opcode::Identity => num_args == 1,
+        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => num_args == 2,
+        Opcode::Return => num_args <= 1,
+    };
+    if ok {
+        Ok(num_args)
+    } else {
+        Err(ValueError::BadChildCount { opcode, num_args })
+    }
+}
+
+/// `Value::typeFor` for the opcodes in scope, given the already-built
+/// children. Arithmetic requires both operands to have the same non-Void
+/// type, which is the pinned type rule (`Add` et al. return
+/// `firstChild->type()`).
+pub(crate) fn type_for(
+    kind: Kind,
+    children: &[Value],
+    payload: Payload,
+) -> Result<Type, ValueError> {
+    let opcode = kind.opcode();
+    if kind.is_chill() && !kind.has_is_chill() {
+        return Err(ValueError::BadType {
+            opcode,
+            detail: "chill bit on a non-Div/Mod opcode",
+        });
+    }
+    let ty = match opcode {
+        Opcode::Const32 => {
+            if !matches!(payload, Payload::Const32(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            Type::Int32
+        }
+        Opcode::Const64 => {
+            if !matches!(payload, Payload::Const64(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            Type::Int64
+        }
+        Opcode::ConstDouble => {
+            if !matches!(payload, Payload::ConstDouble(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            Type::Double
+        }
+        Opcode::ConstFloat => {
+            if !matches!(payload, Payload::ConstFloat(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            Type::Float
+        }
+        Opcode::ArgumentReg => {
+            match payload {
+                Payload::ArgumentReg(reg) if reg.is_gpr() => {}
+                _ => return Err(ValueError::BadPayload { opcode }),
+            }
+            // ArgumentRegValue(Origin, Reg) types a GPR as pointerType().
+            Type::pointer_type()
+        }
+        Opcode::Identity => children[0].ty,
+        Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => {
+            let first = children[0].ty;
+            let second = children[1].ty;
+            if first == Type::Void || first != second {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "binary arithmetic requires two operands of the same non-Void type",
+                });
+            }
+            first
+        }
+        Opcode::Return => Type::Void,
+    };
+    Ok(ty)
+}

@@ -775,3 +775,175 @@ fn non_double_operand_declines_float_folds() {
     assert!(y.div(None).is_none());
     assert!(y.equal(None).is_none());
 }
+
+// ---- SSA value representation (value.rs / procedure.rs) ----
+
+use super::procedure::{Folded, Procedure};
+use super::value::{Opcode, Origin, Reg, Type, ValueError};
+
+#[test]
+fn constants_get_stable_ids_types_and_origins() {
+    let mut proc = Procedure::new();
+    let c0 = proc.add_const32(Origin::NONE, -7);
+    let c1 = proc.add_const64(Origin::bytecode(42), 1 << 40);
+    let c2 = proc.add_const_double(Origin::bytecode(43), 2.5);
+    let c3 = proc.add_const_float(Origin::NONE, -1.5);
+    // Ids are assigned in insertion order and stay stable.
+    assert_eq!(
+        (c0.index(), c1.index(), c2.index(), c3.index()),
+        (0, 1, 2, 3)
+    );
+    assert_eq!(proc.len(), 4);
+    // Types come from the opcode, like Value::typeFor.
+    assert_eq!(proc.value(c0).ty(), Type::Int32);
+    assert_eq!(proc.value(c1).ty(), Type::Int64);
+    assert_eq!(proc.value(c2).ty(), Type::Double);
+    assert_eq!(proc.value(c3).ty(), Type::Float);
+    // Origins round-trip.
+    assert_eq!(proc.value(c0).origin().bytecode_index(), None);
+    assert_eq!(proc.value(c1).origin().bytecode_index(), Some(42));
+    // Payloads.
+    assert_eq!(proc.value(c0).as_const32(), Some(-7));
+    assert_eq!(proc.value(c1).as_const64(), Some(1 << 40));
+    assert_eq!(proc.value(c2).as_const_double(), Some(2.5));
+    assert_eq!(proc.value(c3).as_const_float(), Some(-1.5));
+    // Zero children for constants.
+    assert_eq!(proc.value(c0).num_children(), 0);
+    assert!(proc.value(c0).kind().opcode().is_constant());
+}
+
+#[test]
+fn argument_reg_is_int64_gpr() {
+    let mut proc = Procedure::new();
+    let arg = proc.add_argument_reg(Origin::bytecode(7), Reg::gpr(3).unwrap());
+    let v = proc.value(arg);
+    assert_eq!(v.opcode(), Opcode::ArgumentReg);
+    // ArgumentRegValue types a GPR as pointerType() == Int64.
+    assert_eq!(v.ty(), Type::Int64);
+    assert_eq!(v.as_argument_reg().unwrap().index(), 3);
+    assert!(Reg::gpr(3).unwrap().is_gpr());
+    assert!(Reg::gpr(super::value::GPR_COUNT).is_none());
+}
+
+#[test]
+fn type_validation_rejects_mismatched_and_void_operands() {
+    let mut proc = Procedure::new();
+    let a32 = proc.add_const32(Origin::NONE, 1);
+    let a64 = proc.add_const64(Origin::NONE, 2);
+    // Int32 vs Int64 mismatch is rejected by the typeFor rule.
+    assert!(matches!(
+        proc.add_add(Origin::NONE, a32, a64),
+        Err(ValueError::BadType {
+            opcode: Opcode::Add,
+            ..
+        })
+    ));
+    // A Return value is Void and cannot be an arithmetic operand.
+    let ret = proc.add_return(Origin::NONE, None).unwrap();
+    assert!(matches!(
+        proc.add_mul(Origin::NONE, a32, ret),
+        Err(ValueError::BadType {
+            opcode: Opcode::Mul,
+            ..
+        })
+    ));
+    // Same-type operands are accepted and typed from the first child.
+    let sum = proc.add_add(Origin::bytecode(9), a32, a32).unwrap();
+    assert_eq!(proc.value(sum).ty(), Type::Int32);
+    assert_eq!(proc.value(sum).num_children(), 2);
+    assert_eq!(proc.value(sum).child(0), a32);
+    assert_eq!(proc.value(sum).child(1), a32);
+    // The arena did not grow on the rejected constructions.
+    assert_eq!(proc.len(), 4);
+}
+
+#[test]
+fn identity_and_return_shapes() {
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::NONE, 5);
+    let id = proc.add_identity(Origin::bytecode(1), c);
+    assert_eq!(proc.value(id).ty(), Type::Int32);
+    assert_eq!(proc.value(id).num_children(), 1);
+    let ret = proc.add_return(Origin::bytecode(2), Some(id)).unwrap();
+    let ret_void = proc.add_return(Origin::NONE, None).unwrap();
+    assert_eq!(proc.value(ret).ty(), Type::Void);
+    assert_eq!(proc.value(ret).num_children(), 1);
+    assert_eq!(proc.value(ret_void).num_children(), 0);
+}
+
+#[test]
+fn chill_kind_only_on_div_mod() {
+    assert!(super::value::Kind::chill(Opcode::Div).is_chill());
+    assert!(super::value::Kind::chill(Opcode::Mod).is_chill());
+    assert!(!super::value::Kind::new(Opcode::Div).is_chill());
+    assert!(!super::value::Kind::new(Opcode::Add).has_is_chill());
+    let result = std::panic::catch_unwind(|| super::value::Kind::chill(Opcode::Add));
+    assert!(result.is_err());
+}
+
+#[test]
+fn folds_through_the_representation_match_the_fold_types() {
+    let mut proc = Procedure::new();
+    // Int32: 40 + 2 folds to 42 through Const32::add.
+    let a = proc.add_const32(Origin::NONE, 40);
+    let b = proc.add_const32(Origin::NONE, 2);
+    let sum = proc.add_add(Origin::bytecode(3), a, b).unwrap();
+    assert_eq!(proc.fold_binary(sum), Some(Folded::I32(42)));
+    assert_eq!(proc.fold_binary(sum).unwrap().ty(), Type::Int32);
+    // Chilled div corner: MIN / -1 folds to MIN, x / 0 folds to 0.
+    let min = proc.add_const32(Origin::NONE, i32::MIN);
+    let minus_one = proc.add_const32(Origin::NONE, -1);
+    let d = proc.add_chill_div(Origin::NONE, min, minus_one).unwrap();
+    assert_eq!(proc.fold_binary(d), Some(Folded::I32(i32::MIN)));
+    let zero = proc.add_const32(Origin::NONE, 0);
+    let dz = proc.add_chill_div(Origin::NONE, min, zero).unwrap();
+    assert_eq!(proc.fold_binary(dz), Some(Folded::I32(0)));
+    let m = proc.add_chill_mod(Origin::NONE, min, minus_one).unwrap();
+    assert_eq!(proc.fold_binary(m), Some(Folded::I32(0)));
+    // Int64 wrapping mul.
+    let x = proc.add_const64(Origin::NONE, i64::MAX);
+    let y = proc.add_const64(Origin::NONE, 2);
+    let prod = proc.add_mul(Origin::NONE, x, y).unwrap();
+    assert_eq!(proc.fold_binary(prod), Some(Folded::I64(-2)));
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let mixed = proc.add_add(Origin::NONE, a, arg).unwrap_err(); // type mismatch Int32 vs Int64
+    assert!(matches!(mixed, ValueError::BadType { .. }));
+    let arg64 = proc.add_argument_reg(Origin::NONE, Reg::gpr(1).unwrap());
+    let x2 = proc.add_const64(Origin::NONE, 3);
+    let nf = proc.add_add(Origin::NONE, x2, arg64).unwrap();
+    assert_eq!(proc.fold_binary(nf), None);
+    // Double: 1.5 + 2.25, and 1.0 / 0.0 is +Inf (unchilled IEEE).
+    let d1 = proc.add_const_double(Origin::NONE, 1.5);
+    let d2 = proc.add_const_double(Origin::NONE, 2.25);
+    let dsum = proc
+        .add_binary(Opcode::Add, false, Origin::NONE, d1, d2)
+        .unwrap();
+    assert_eq!(proc.fold_binary(dsum), Some(Folded::F64(3.75)));
+    let zero_d = proc.add_const_double(Origin::NONE, 0.0);
+    let dinf = proc
+        .add_binary(Opcode::Div, false, Origin::NONE, d1, zero_d)
+        .unwrap();
+    match proc.fold_binary(dinf) {
+        Some(Folded::F64(v)) => assert_eq!(v, f64::INFINITY),
+        other => panic!("expected F64(+Inf), got {other:?}"),
+    }
+    // Float mul.
+    let f1 = proc.add_const_float(Origin::NONE, 1.5f32);
+    let f2 = proc.add_const_float(Origin::NONE, 4.0f32);
+    let fprod = proc
+        .add_binary(Opcode::Mul, false, Origin::NONE, f1, f2)
+        .unwrap();
+    assert_eq!(proc.fold_binary(fprod), Some(Folded::F32(6.0)));
+}
+
+#[test]
+fn return_value_follows_identity_chains() {
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::NONE, 11);
+    let id = proc.add_identity(Origin::NONE, c);
+    let ret = proc.add_return(Origin::bytecode(5), Some(id)).unwrap();
+    assert_eq!(proc.return_value(ret), Some(Folded::I32(11)));
+    let ret_void = proc.add_return(Origin::NONE, None).unwrap();
+    assert_eq!(proc.return_value(ret_void), None);
+}

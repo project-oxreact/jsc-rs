@@ -6,28 +6,36 @@
 //   Source/JavaScriptCore/b3/B3ConstDoubleValue.cpp (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ConstFloatValue.cpp  (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Common.h           (Copyright (C) 2015-2020 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Value.h / B3Kind.h / B3Opcode.h / B3Type.h / B3Origin.h
+//       (Copyright (C) 2015-2023 / 2016-2019 / 2015-2017 / 2015-2016 / 2015 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Procedure.h / B3ProcedureInlines.h / B3SparseCollection.h
+//       (Copyright (C) 2015-2023 / 2015 / 2016-2021 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/JavaScriptCore/runtime/PureNaN.h         (Copyright (C) 2014 Apple Inc.)
 //   Source/JavaScriptCore/runtime/MathCommon.{h,cpp} (Copyright (C) 2015-2023 / 2015-2016 Apple Inc.)
 // The pinned revision renamed B3Int32Value/B3Int64Value to B3Const32Value/B3Const64Value;
 // the same constant-folding operations are ported below. See src/b3/WEBKIT-LICENSES
 // for the complete original notices and terms.
 
-//! B3 scalar constant-folding foundation.
+//! B3 scalar SSA representation and constant folding.
 //!
-//! This ports the `*Constant` family of folding operations from the pinned
-//! `b3/B3Const32Value.cpp`, `b3/B3Const64Value.cpp`, `b3/B3ConstDoubleValue.cpp`
-//! and `b3/B3ConstFloatValue.cpp` (the integer pair historically named
-//! `B3Int32Value.cpp`/`B3Int64Value.cpp`), plus the `chillDiv`/`chillMod`/
-//! `chillUDiv`/`chillUMod`/`rotateRight`/`rotateLeft` helpers from
-//! `b3/B3Common.h` and the `purifyNaN`/`Math::fMin`/`Math::fMax`/`trunc`
-//! helpers from `runtime/PureNaN.h` and `runtime/MathCommon.{h,cpp}`.
+//! Two layers:
 //!
-//! Everything here is pure, typed scalar folding: no graph, no procedure, no
-//! machine code and no change to execution. Each operation takes plain
-//! `i32`, `i64`, `f32` or `f64` operands and returns either a value or
-//! `None` when the upstream fold declines (operand of the wrong type, or a
-//! checked integer operation that overflowed). Operations the pinned
-//! source does not define (for example a float `mod` fold) are refused
+//! - [`value`] / [`procedure`]: the core straight-line scalar value
+//!   representation — `Const32/64/Double/Float`, `ArgumentReg`, `Identity`,
+//!   binary integer arithmetic (`Add`/`Sub`/`Mul`, chilled `Div`/`Mod`)
+//!   and `Return` — with type validation (`Value::typeFor` rules), stable
+//!   value ids (`Value::m_index`) and bytecode origins (`B3::Origin`).
+//! - The `Const32`/`Const64`/`ConstDouble`/`ConstFloat` fold types: the
+//!   `*Constant` operations from the pinned `b3/B3Const*Value.cpp` files,
+//!   plus the `chillDiv`/`chillMod`/`rotate*` helpers from `b3/B3Common.h`
+//!   and `purifyNaN`/`Math::fMin`/`fMax`/`trunc` from `runtime/`.
+//!
+//! `Procedure::fold_binary` exercises the folds through the SSA
+//! representation. Everything here is pure: no graph beyond one
+//! straight-line arena, no procedure blocks, no machine code and no change
+//! to execution. Operations the pinned source does not define are refused
 //! rather than invented.
 
 mod common;
@@ -36,6 +44,8 @@ mod const64;
 mod const_double;
 mod const_float;
 mod float_common;
+pub mod procedure;
+pub mod value;
 
 pub use common::{chill_div, chill_mod, chill_udiv, chill_umod, rotate_left, rotate_right};
 pub use const_double::ConstDouble;
@@ -43,6 +53,8 @@ pub use const_float::ConstFloat;
 pub use const32::Const32;
 pub use const64::Const64;
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
+pub use procedure::{Folded, Procedure};
+pub use value::{GPR_COUNT, Kind, Opcode, Origin, Reg, Type, Value, ValueError, ValueId};
 
 #[cfg(test)]
 mod tests;

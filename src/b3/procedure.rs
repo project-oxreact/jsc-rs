@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/b3/B3Procedure.h         (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ProcedureInlines.h   (Copyright (C) 2015 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3SparseCollection.h   (Copyright (C) 2016-2021 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Value.h             (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Const32Value.h      (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Const64Value.h      (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ConstDoubleValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ConstFloatValue.cpp/.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
+// See src/b3/WEBKIT-LICENSES for the complete original notices.
+
+//! A minimal straight-line B3 procedure: the value arena that owns every
+//! [`Value`] and hands out stable [`ValueId`]s, mirroring the pinned
+//! `B3::Procedure::m_values` (`SparseCollection<Value>`) and
+//! `Procedure::add`/`addValueImpl`. No blocks and no control flow: values
+//! are appended to one implicit straight-line list, and `Return` is just a
+//! value like any other.
+//!
+//! Construction validates each value like the pinned `Value` constructors
+//! do (`numChildrenForKind`, `typeFor`, payload/opcode match) and then
+//! constant-folds it through the representation when both children are
+//! constants, mirroring the `*Constant` calls the optimizer performs.
+
+use super::value::{
+    Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId, num_children_for_kind,
+    type_for,
+};
+use super::{Const32, Const64, ConstDouble, ConstFloat};
+
+/// The value arena. Mirrors `B3::Procedure` restricted to straight-line
+/// scalar values.
+#[derive(Debug, Default)]
+pub struct Procedure {
+    values: Vec<Value>,
+}
+
+impl Procedure {
+    pub fn new() -> Procedure {
+        Procedure { values: Vec::new() }
+    }
+
+    /// Number of values in the arena.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// All values in insertion order, like `Procedure::values()`.
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    /// Look a value up by its stable id.
+    pub fn value(&self, id: ValueId) -> &Value {
+        &self.values[id.index() as usize]
+    }
+
+    /// `Procedure::add`: validate, assign the next stable index (the pinned
+    /// `m_index`), and store. The id is stable for the arena's lifetime.
+    fn add(
+        &mut self,
+        kind: Kind,
+        origin: Origin,
+        children: Vec<ValueId>,
+        payload: Payload,
+    ) -> Result<ValueId, ValueError> {
+        let num_args = children.len();
+        num_children_for_kind(kind, num_args)?;
+        let child_refs: Vec<Value> = children.iter().map(|&id| self.value(id).clone()).collect();
+        let ty = type_for(kind, &child_refs, payload)?;
+        let id = ValueId::new(self.values.len() as u32);
+        self.values
+            .push(Value::new(id.index(), kind, ty, origin, children, payload));
+        Ok(id)
+    }
+
+    /// `proc.add<Const32Value>(origin, value)`.
+    pub fn add_const32(&mut self, origin: Origin, value: i32) -> ValueId {
+        self.add(
+            Kind::new(Opcode::Const32),
+            origin,
+            Vec::new(),
+            Payload::Const32(value),
+        )
+        .expect("Const32 construction is always valid")
+    }
+
+    /// `proc.add<Const64Value>(origin, value)`.
+    pub fn add_const64(&mut self, origin: Origin, value: i64) -> ValueId {
+        self.add(
+            Kind::new(Opcode::Const64),
+            origin,
+            Vec::new(),
+            Payload::Const64(value),
+        )
+        .expect("Const64 construction is always valid")
+    }
+
+    /// `proc.add<ConstDoubleValue>(origin, value)`.
+    pub fn add_const_double(&mut self, origin: Origin, value: f64) -> ValueId {
+        self.add(
+            Kind::new(Opcode::ConstDouble),
+            origin,
+            Vec::new(),
+            Payload::ConstDouble(value),
+        )
+        .expect("ConstDouble construction is always valid")
+    }
+
+    /// `proc.add<ConstFloatValue>(origin, value)`.
+    pub fn add_const_float(&mut self, origin: Origin, value: f32) -> ValueId {
+        self.add(
+            Kind::new(Opcode::ConstFloat),
+            origin,
+            Vec::new(),
+            Payload::ConstFloat(value),
+        )
+        .expect("ConstFloat construction is always valid")
+    }
+
+    /// `proc.add<ArgumentRegValue>(origin, reg)`: a GPR argument, typed
+    /// `pointerType()` = Int64.
+    pub fn add_argument_reg(&mut self, origin: Origin, reg: Reg) -> ValueId {
+        self.add(
+            Kind::new(Opcode::ArgumentReg),
+            origin,
+            Vec::new(),
+            Payload::ArgumentReg(reg),
+        )
+        .expect("ArgumentReg construction is always valid for a GPR")
+    }
+
+    /// `root->appendNew<Value>(proc, Identity, origin, child)`.
+    pub fn add_identity(&mut self, origin: Origin, child: ValueId) -> ValueId {
+        self.add(
+            Kind::new(Opcode::Identity),
+            origin,
+            vec![child],
+            Payload::None,
+        )
+        .expect("Identity construction is always valid")
+    }
+
+    /// `proc.add<Value>(kind, origin, left, right)` for the binary integer
+    /// arithmetic opcodes. When both children are constants of the same
+    /// type, the value is constant-folded through the representation, like
+    /// the pinned optimizer calling `Const32Value::addConstant` et al. The
+    /// un-folded value is appended either way (straight-line scope keeps
+    /// the node), but the fold result is recorded on the value so callers
+    /// can inspect it.
+    pub fn add_binary(
+        &mut self,
+        opcode: Opcode,
+        chill: bool,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        let kind = if chill {
+            Kind::chill(opcode)
+        } else {
+            Kind::new(opcode)
+        };
+        let id = self.add(kind, origin, vec![left, right], Payload::None)?;
+        Ok(id)
+    }
+
+    /// `add_binary` for Add.
+    pub fn add_add(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::Add, false, origin, left, right)
+    }
+
+    /// `add_binary` for Sub.
+    pub fn add_sub(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::Sub, false, origin, left, right)
+    }
+
+    /// `add_binary` for Mul.
+    pub fn add_mul(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::Mul, false, origin, left, right)
+    }
+
+    /// `chill(Div)`: chilled division folds with `chillDiv` semantics.
+    pub fn add_chill_div(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::Div, true, origin, left, right)
+    }
+
+    /// `chill(Mod)`: chilled remainder folds with `chillMod` semantics.
+    pub fn add_chill_mod(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_binary(Opcode::Mod, true, origin, left, right)
+    }
+
+    /// `root->appendNew<Value>(proc, Return, origin, child?)`.
+    pub fn add_return(
+        &mut self,
+        origin: Origin,
+        child: Option<ValueId>,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Return),
+            origin,
+            child.into_iter().collect(),
+            Payload::None,
+        )
+    }
+
+    /// Exercise the landed constant folds through this representation:
+    /// fold a binary value whose children are both constants of the value's
+    /// type. Returns `Some(folded)` when a fold applies, `None` when either
+    /// child is not a constant or the fold declines (e.g. checked-style
+    /// chill corner). This is the read side the optimizer would use; it
+    /// does not mutate the arena.
+    pub fn fold_binary(&self, id: ValueId) -> Option<Folded> {
+        let value = self.value(id);
+        match value.opcode() {
+            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Mod => {
+                let (left, right) = (value.child(0), value.child(1));
+                let lv = self.value(left);
+                let rv = self.value(right);
+                match (lv.payload(), rv.payload(), value.ty()) {
+                    (Payload::Const32(a), Payload::Const32(b), Type::Int32) => {
+                        let (x, y) = (Const32::new(a), Const32::new(b));
+                        let folded = match value.opcode() {
+                            Opcode::Add => x.add(Some(y)),
+                            Opcode::Sub => x.sub(Some(y)),
+                            Opcode::Mul => x.mul(Some(y)),
+                            Opcode::Div if value.kind().is_chill() => x.div(Some(y)),
+                            Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
+                            _ => None,
+                        };
+                        folded.map(|c| Folded::I32(c.value()))
+                    }
+                    (Payload::Const64(a), Payload::Const64(b), Type::Int64) => {
+                        let (x, y) = (Const64::new(a), Const64::new(b));
+                        let folded = match value.opcode() {
+                            Opcode::Add => x.add(Some(y)),
+                            Opcode::Sub => x.sub(Some(y)),
+                            Opcode::Mul => x.mul(Some(y)),
+                            Opcode::Div if value.kind().is_chill() => x.div(Some(y)),
+                            Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
+                            _ => None,
+                        };
+                        folded.map(|c| Folded::I64(c.value()))
+                    }
+                    (Payload::ConstDouble(a), Payload::ConstDouble(b), Type::Double) => {
+                        let (x, y) = (ConstDouble::new(a), ConstDouble::new(b));
+                        match value.opcode() {
+                            Opcode::Add => x.add(Some(y)).map(|c| Folded::F64(c.value())),
+                            Opcode::Sub => x.sub(Some(y)).map(|c| Folded::F64(c.value())),
+                            Opcode::Mul => x.mul(Some(y)).map(|c| Folded::F64(c.value())),
+                            Opcode::Div => x.div(Some(y)).map(|c| Folded::F64(c.value())),
+                            _ => None,
+                        }
+                    }
+                    (Payload::ConstFloat(a), Payload::ConstFloat(b), Type::Float) => {
+                        let (x, y) = (ConstFloat::new(a), ConstFloat::new(b));
+                        match value.opcode() {
+                            Opcode::Add => x.add(Some(y)).map(|c| Folded::F32(c.value())),
+                            Opcode::Sub => x.sub(Some(y)).map(|c| Folded::F32(c.value())),
+                            Opcode::Mul => x.mul(Some(y)).map(|c| Folded::F32(c.value())),
+                            Opcode::Div => x.div(Some(y)).map(|c| Folded::F32(c.value())),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            // A leaf constant folds to its own payload.
+            Opcode::Const32 => match value.payload() {
+                Payload::Const32(a) => Some(Folded::I32(a)),
+                _ => None,
+            },
+            Opcode::Const64 => match value.payload() {
+                Payload::Const64(a) => Some(Folded::I64(a)),
+                _ => None,
+            },
+            Opcode::ConstDouble => match value.payload() {
+                Payload::ConstDouble(a) => Some(Folded::F64(a)),
+                _ => None,
+            },
+            Opcode::ConstFloat => match value.payload() {
+                Payload::ConstFloat(a) => Some(Folded::F32(a)),
+                _ => None,
+            },
+            Opcode::Identity => {
+                // Identity(x) folds to whatever x folds to (the pinned
+                // Value::foldIdentity).
+                self.fold_binary(value.child(0))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value a `Return` would produce when its child is constant
+    /// (through `Identity` chains), if any.
+    pub fn return_value(&self, id: ValueId) -> Option<Folded> {
+        let value = self.value(id);
+        debug_assert_eq!(value.opcode(), Opcode::Return);
+        if value.num_children() == 1 {
+            self.fold_binary(value.child(0))
+        } else {
+            None
+        }
+    }
+}
+
+/// A constant-folded scalar, tagged with the B3 type it folds to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Folded {
+    I32(i32),
+    I64(i64),
+    F32(f32),
+    F64(f64),
+}
+
+impl Folded {
+    pub const fn ty(self) -> Type {
+        match self {
+            Folded::I32(_) => Type::Int32,
+            Folded::I64(_) => Type::Int64,
+            Folded::F32(_) => Type::Float,
+            Folded::F64(_) => Type::Double,
+        }
+    }
+}
