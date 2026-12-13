@@ -42,21 +42,19 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
-        self.enter()?;
-        if matches!(self.token.kind, TokenKind::Identifier(_))
+    fn starts_label(&self) -> bool {
+        matches!(self.token.kind, TokenKind::Identifier(_))
             && self.lexer.clone().next_token().kind == TokenKind::Punctuator(":")
-        {
+    }
+
+    // All consecutive labels share a target. In particular, continue may
+    // name any label immediately enclosing the same iteration statement.
+    fn labelled_statement(&mut self) -> Parsed<StmtId> {
+        let base = self.labels.len();
+        let depth = self.depth - 1;
+        loop {
             let name = self.identifier()?;
             self.expect(":")?;
-            let block = self.at("{");
-            let target = if block {
-                LabelTarget::Block(self.token.span.start.offset)
-            } else if self.word("for") || self.word("while") || self.word("do") {
-                LabelTarget::Loop(self.loops)
-            } else {
-                return Err(self.error("only loop and block labels are supported"));
-            };
             if self
                 .labels
                 .iter()
@@ -64,14 +62,36 @@ impl Parser<'_> {
             {
                 return Err(self.error("duplicate label"));
             }
-            self.labels.push((name, self.function_scope, target));
-            let body = self.statement(false)?;
-            if block {
-                self.program.labelled_blocks.insert(body);
+            self.labels
+                .push((name, self.function_scope, LabelTarget::Loop(self.loops)));
+            if !self.starts_label() {
+                break;
             }
-            self.labels.pop();
-            self.depth -= 1;
-            return Ok(body);
+            self.enter()?;
+        }
+        let iteration = self.word("for") || self.word("while") || self.word("do");
+        if !iteration {
+            if !self.strict() && self.word("function") {
+                return Err(self.error("labelled function declarations are unsupported"));
+            }
+            let target = LabelTarget::Statement(self.token.span.start.offset);
+            for (_, _, label) in &mut self.labels[base..] {
+                *label = target;
+            }
+        }
+        let body = self.statement(false)?;
+        if !iteration {
+            self.program.labelled_statements.insert(body);
+        }
+        self.labels.truncate(base);
+        self.depth = depth;
+        Ok(body)
+    }
+
+    pub(super) fn statement(&mut self, list_item: bool) -> Parsed<StmtId> {
+        self.enter()?;
+        if self.starts_label() {
+            return self.labelled_statement();
         }
         if self.at("{") {
             let block = self.required_block(None)?;
@@ -173,7 +193,7 @@ impl Parser<'_> {
                         is_break,
                         skip: self.loops - depth - 1,
                     },
-                    LabelTarget::Block(offset) if is_break => StmtKind::BlockBreak(*offset),
+                    LabelTarget::Statement(offset) if is_break => StmtKind::LabelledBreak(*offset),
                     _ => return Err(self.error("continue requires a loop label")),
                 })
             } else {

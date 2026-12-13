@@ -14,7 +14,7 @@ pub struct FunctionId(pub usize);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Program {
     pub body: Vec<StmtId>,
-    pub labelled_blocks: std::collections::HashSet<StmtId>,
+    pub labelled_statements: std::collections::HashSet<StmtId>,
     pub expressions: Vec<Expr>,
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
@@ -393,7 +393,7 @@ pub enum StmtKind {
     },
     Break,
     Continue,
-    BlockBreak(usize),
+    LabelledBreak(usize),
     LoopJump {
         is_break: bool,
         skip: usize,

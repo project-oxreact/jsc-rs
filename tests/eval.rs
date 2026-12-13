@@ -7,6 +7,10 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("print(eval('tag: 42'), eval('a: b: if (true) { 7; break a; 8 }'))", "42 7"),
+    ("let n=0; a: b: for(let i=0;i<4;i++){for(let j=0;j<2;j++){if(i==1) continue a; if(i==3) break b; n++}} print(n)", "4"),
+    ("let s=''; out: try { switch(1){case 1:s+='x';break out} s+='y' } finally { s+='z' } print(s)", "xz"),
+    ("try{eval('a: b: if (true) continue a')}catch(e){print(e.name)}", "SyntaxError"),
     ("function f(x=eval('var y=2'),g=()=>y){var y=4;return [y,g(),eval('y')].join()}print(f(),typeof y)", "4,2,4 number"),
     ("function f(x=eval('var y=2'),z=eval('++y')){return z+y}print(f())","6"),
     ("function f(x=eval('var y=2'),y){}try{f()}catch(e){print(e.name)}", "SyntaxError"),

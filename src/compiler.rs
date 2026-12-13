@@ -501,7 +501,7 @@ pub(crate) fn unsupported_baseline_kind(kind: &interpreter::FunctionKind) -> Opt
 }
 
 enum Control {
-    Block { stop: Label, offset: usize },
+    Labelled { stop: Label, offset: usize },
     Loop { stop: Label, step: Label },
     Switch { stop: Label, scope: usize },
 }
@@ -1738,6 +1738,11 @@ impl<'a> Compiler<'a> {
         let stmt = p.stmt(id);
         let offset = stmt.span.start.offset;
         self.mark_location(offset);
+        let exit = p.labelled_statements.contains(&id).then(|| {
+            let stop = self.out.new_label();
+            self.controls.push(Control::Labelled { stop, offset });
+            stop
+        });
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
@@ -1770,26 +1775,21 @@ impl<'a> Compiler<'a> {
                 }
             }
             StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
-            StmtKind::Block(_) if p.labelled_blocks.contains(&id) => {
-                let stop = self.out.new_label();
-                self.controls.push(Control::Block { stop, offset });
-                self.block(p, id, next)?;
-                self.controls.pop();
-                self.out.bind(stop)?;
-            }
-            StmtKind::BlockBreak(label) => {
+            StmtKind::LabelledBreak(label) => {
                 let (index, target) = self
                     .controls
                     .iter()
                     .enumerate()
                     .rev()
                     .find_map(|(index, control)| match control {
-                        Control::Block { stop, offset } if label == offset => Some((index, *stop)),
+                        Control::Labelled { stop, offset } if label == offset => {
+                            Some((index, *stop))
+                        }
                         _ => None,
                     })
                     .ok_or(Error::Unsupported {
                         offset,
-                        feature: "unbound block label",
+                        feature: "unbound statement label",
                     })?;
                 self.transfer(finally::Transfer::Jump { index, target })?;
             }
@@ -1851,7 +1851,7 @@ impl<'a> Compiler<'a> {
                                 if is_break { *stop } else { *step }
                             }
                             Control::Switch { stop, .. } if is_break && skip.is_none() => *stop,
-                            Control::Switch { .. } | Control::Block { .. } => return None,
+                            Control::Switch { .. } | Control::Labelled { .. } => return None,
                         };
                         Some((index, label))
                     })
@@ -1955,6 +1955,10 @@ impl<'a> Compiler<'a> {
                 self.transfer(finally::Transfer::Return(reg))?;
             }
             StmtKind::Function(id) => self.publish_function(p, *id)?,
+        }
+        if let Some(stop) = exit {
+            self.controls.pop();
+            self.out.bind(stop)?;
         }
         Ok(())
     }

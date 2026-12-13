@@ -9,7 +9,8 @@
 //! in async bodies and module code, nested array and object bindings and assignments,
 //! defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, for-await-of, while and do-while loops, lexical
-//! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
+//! and var declarations, using and await using, if/else, switch, sloppy with,
+//! labelled statements, jumps, returns, throw, try, new,
 //! optional chains, templates, regexp literals, arrays, object literals and spread elements.
 //! Classes support heritage, methods and accessors,
 //! fields, static blocks, private names and private brand checks.
@@ -20,7 +21,7 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes dynamic import options, import attributes, decorators,
-//! catch patterns and labels.
+//! catch patterns and labelled function declarations.
 //! Simple assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global
@@ -238,9 +239,10 @@ enum KeywordMode {
     Operator,
 }
 
+#[derive(Clone, Copy)]
 enum LabelTarget {
     Loop(usize),
-    Block(usize),
+    Statement(usize),
 }
 
 struct Parser<'a> {
