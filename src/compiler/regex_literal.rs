@@ -601,7 +601,7 @@ mod tests {
     fn unicode_property_escapes_and_unicode_sets_stay_catchable_errors() {
         let lines = run(r#"
             let property="";
-            try { new RegExp("\\p{Script=Greek}","u"); } catch(e) { property=e.name }
+            try { new RegExp("\\p{Script=Bogus}","u"); } catch(e) { property=e.name }
             print(property);
             let sets="";
             try { new RegExp("a","v"); } catch(e) { sets=e.name }

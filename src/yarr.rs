@@ -1552,9 +1552,6 @@ impl<'a> Parser<'a> {
                 }
                 let ranges = match self.parse_unicode_property_expression()? {
                     Resolution::Ranges(ranges) => ranges,
-                    Resolution::Unsupported => {
-                        return Err(CompileError::Unsupported("Unicode property escape"));
-                    }
                     Resolution::Invalid => {
                         return Err(CompileError::InvalidUnicodePropertyExpression);
                     }
@@ -3253,10 +3250,11 @@ mod tests {
         assert!(Regex::new(r"[\d-]", "u").is_ok());
         assert!(Regex::new(r"[-\d]", "u").is_ok());
         assert!(Regex::new(r"\p{Letter}", "u").is_ok());
-        assert!(matches!(
-            Regex::new(r"\p{Script=Greek}", "u"),
-            Err(CompileError::Unsupported(_))
-        ));
+        assert!(Regex::new(r"\p{Script=Greek}", "u").is_ok());
+        assert_eq!(
+            Regex::new(r"\p{Script=Bogus}", "u").unwrap_err(),
+            CompileError::InvalidUnicodePropertyExpression
+        );
         assert_eq!(
             Regex::new("a{", "u").unwrap_err(),
             CompileError::IncompleteQuantifier
@@ -3416,25 +3414,12 @@ mod tests {
             r"\p{=ASCII}",
             r"\p{ASCII=}",
             r"\p{gc}",
-            r"\p{Greek}",
-            r"\p{Script=Bogus}",
             r"\p{ASCII-}",
             r"\p{ASCII }",
         ] {
             assert_eq!(
                 Regex::new(pattern, "u").unwrap_err(),
                 CompileError::InvalidUnicodePropertyExpression,
-                "{pattern:?}"
-            );
-        }
-        for pattern in [
-            r"\p{Script=Greek}",
-            r"\p{scx=Grek}",
-            r"\p{Script=Latin}",
-            r"\p{scx=Latn}",
-        ] {
-            assert!(
-                matches!(Regex::new(pattern, "u"), Err(CompileError::Unsupported(_))),
                 "{pattern:?}"
             );
         }
@@ -3449,6 +3434,12 @@ mod tests {
             r"\p{cntrl}",
             r"\p{digit}",
             r"\p{punct}",
+            r"\p{Script=Greek}",
+            r"\p{sc=Grek}",
+            r"\p{Script=Latin}",
+            r"\p{scx=Latn}",
+            r"\p{Script=Unknown}",
+            r"\p{scx=Zzzz}",
         ] {
             assert!(Regex::new(pattern, "u").is_ok(), "{pattern:?}");
         }
@@ -3458,6 +3449,10 @@ mod tests {
             r"\p{gc=Bogus}",
             r"\p{Greek}",
             r"\p{Latn}",
+            r"\p{Script=Bogus}",
+            r"\p{scx=Bogus}",
+            r"\p{Script=Hrkt}",
+            r"\p{sc=Katakana_Or_Hiragana}",
         ] {
             assert_eq!(
                 Regex::new(pattern, "u").unwrap_err(),
@@ -3467,6 +3462,69 @@ mod tests {
         }
         assert!(Regex::new(r"\p", "").is_ok());
         assert!(Regex::new(r"[\p{ASCII}]", "").is_ok());
+    }
+
+    #[test]
+    fn unicode_script_properties_match_aliases_extensions_unknown_and_astral() {
+        for (pattern, input) in [
+            (r"\p{Script=Latin}", "A"),
+            (r"\p{Script=Latin}", "é"),
+            (r"\p{Script=Latin}", "\u{212a}"),
+            (r"\p{Script=Latin}", "\u{17f}"),
+            (r"\p{Script=Deseret}", "\u{10400}"),
+            (r"\p{sc=Dsrt}", "\u{10428}"),
+            (r"\p{Script=Greek}", "μ"),
+            (r"\p{sc=Grek}", "\u{03bc}"),
+            (r"\p{Script=Common}", "0"),
+            (r"\p{Script=Common}", "-"),
+            (r"\p{Script=Common}", "😀"),
+            (r"\p{Script=Common}", "\u{3000}"),
+            (r"\p{Script=Inherited}", "\u{301}"),
+            (r"\p{Script=Inherited}", "\u{200d}"),
+            (r"\p{Script=Han}", "\u{3005}"),
+            (r"\p{Script=Han}", "\u{20000}"),
+            (r"\p{Script=Unknown}", "\u{0378}"),
+            (r"\p{Script=Unknown}", "\u{e0000}"),
+            (r"\p{Script=Zzzz}", "\u{e0000}"),
+            (r"\p{Script_Extensions=Latin}", "\u{301}"),
+            (r"\p{Script_Extensions=Greek}", "\u{301}"),
+            (r"\p{Script_Extensions=Han}", "\u{3005}"),
+            (r"\p{Script_Extensions=Arabic}", "\u{640}"),
+            (r"\p{Script_Extensions=Syriac}", "\u{640}"),
+            (r"\p{Script_Extensions=Common}", "0"),
+            (r"\p{Script_Extensions=Unknown}", "\u{e0000}"),
+        ] {
+            assert!(matches(pattern, "u", input), "{pattern:?} {input:?}");
+        }
+        for (pattern, input) in [
+            (r"\p{Script=Latin}", "μ"),
+            (r"\p{Script=Greek}", "\u{212a}"),
+            (r"\p{Script=Greek}", "\u{b5}"),
+            (r"\p{Script=Inherited}", "x"),
+            (r"\p{Script_Extensions=Inherited}", "\u{301}"),
+            (r"\p{Script_Extensions=Katakana}", "\u{3005}"),
+            (r"\p{Script=Unknown}", "A"),
+        ] {
+            assert!(!matches(pattern, "u", input), "{pattern:?} {input:?}");
+        }
+
+        assert!(matches(r"\P{Script=Latin}", "u", "μ"));
+        assert!(!matches(r"\P{Script=Latin}", "u", "A"));
+        assert!(matches(r"\P{Script=Latin}", "u", "\u{10428}"));
+        assert!(matches(r"\P{Script=Unknown}", "u", "A"));
+        assert!(!matches(r"\P{Script=Unknown}", "u", "\u{e0000}"));
+        assert!(matches(r"[\p{Script=Latin}]", "u", "A"));
+        assert!(!matches(r"[^\p{Script=Latin}]", "u", "A"));
+        assert!(matches(r"[^\p{Script=Latin}]", "u", "μ"));
+        assert!(matches(r"[\P{Script=Unknown}]", "u", "A"));
+
+        assert!(matches(r"\p{Script=Latin}", "iu", "\u{212a}"));
+        assert!(matches(r"\p{Script=Greek}", "iu", "\u{b5}"));
+        assert!(matches(r"\p{Script=Deseret}", "iu", "\u{10428}"));
+        assert!(matches(r"\p{Script=Deseret}", "iu", "\u{10400}"));
+        assert!(!matches(r"\p{Script=Latin}", "iu", "\u{10428}"));
+        assert!(matches(r"\P{Script=Latin}", "iu", "\u{10400}"));
+        assert!(matches(r"\P{Script=Greek}", "iu", "\u{b5}"));
     }
 
     #[test]

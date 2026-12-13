@@ -86,18 +86,23 @@ for (const pattern of ["\\p", "\\p{ASCII}", "\\P", "\\P{ASCII}", "[\\p{ASCII}]"]
 }
 "#;
 
-const UNIMPLEMENTED_PROPERTIES: &str = r#"
+const SCRIPT_PROPERTY_VALUES: &str = r#"
 function classify(pattern) {
     try {
         new RegExp(pattern, "u");
         print(pattern + ":ok");
     } catch (error) {
-        print(pattern + ":" + (error.message.includes("Unsupported regular expression feature") ? "unsupported" : error.name + ":" + error.message));
+        print(pattern + ":" + error.name + ":" + error.message);
     }
 }
 for (const pattern of [
-    "\\p{Script=Greek}", "\\p{sc=Grek}", "\\p{Script_Extensions=Greek}",
-    "\\p{scx=Grek}", "\\p{Script=Unknown}", "\\p{sc=Zzzz}"
+    "\\p{Script=Greek}", "\\p{sc=Grek}", "\\p{Script=Latin}", "\\p{sc=Latn}",
+    "\\p{Script=Common}", "\\p{sc=Zyyy}", "\\p{Script=Inherited}", "\\p{sc=Zinh}",
+    "\\p{Script=Unknown}", "\\p{sc=Zzzz}",
+    "\\p{Script_Extensions=Greek}", "\\p{scx=Grek}",
+    "\\p{Script_Extensions=Common}", "\\p{scx=Zyyy}",
+    "\\p{Script=Hrkt}", "\\p{Script=Katakana_Or_Hiragana}",
+    "\\p{Script=Bogus}", "\\p{scx=Bogus}"
 ]) classify(pattern);
 "#;
 
@@ -146,27 +151,15 @@ fn unicode_property_escapes_match_native() {
 
 #[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
-fn valid_unimplemented_properties_are_explicit() {
+fn script_property_values_match_native() {
     let (native, lib) = native_shell();
-    let expected = run_script(&native, Some(&lib), UNIMPLEMENTED_PROPERTIES);
+    let expected = run_script(&native, Some(&lib), SCRIPT_PROPERTY_VALUES);
     let actual = run_script(
         env!("CARGO_BIN_EXE_jsc").as_ref(),
         None,
-        UNIMPLEMENTED_PROPERTIES,
+        SCRIPT_PROPERTY_VALUES,
     );
-    assert_success("native unimplemented properties", &expected);
-    assert_success("rust unimplemented properties", &actual);
-
-    let expected = String::from_utf8(expected.stdout).expect("native stdout is UTF-8");
-    let actual = String::from_utf8(actual.stdout).expect("rust stdout is UTF-8");
-    for (native_line, rust_line) in expected.lines().zip(actual.lines()) {
-        assert!(native_line.ends_with(":ok"), "{native_line}");
-        assert!(rust_line.ends_with(":unsupported"), "{rust_line}");
-        assert_eq!(
-            native_line.strip_suffix(":ok"),
-            rust_line.strip_suffix(":unsupported"),
-            "{native_line} / {rust_line}"
-        );
-    }
-    assert_eq!(expected.lines().count(), actual.lines().count());
+    assert_success("native script property values", &expected);
+    assert_success("rust script property values", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }

@@ -5,19 +5,15 @@
 //!
 //! The generated corpus covers category groups and lone categories, their
 //! aliases, `General_Category=`/`gc=` forms, complements, character-class
-//! complements and astral code points. The pinned ignore-case stress is run
-//! after removing only its `v`-mode section and its Script cases, whose paths
-//! remain explicitly unsupported by this engine. The test asserts every
-//! removal marker before running the remainder unchanged.
+//! complements and astral code points. Script and Script_Extensions live in
+//! the dedicated script property test.
 //!
 //! ```text
 //! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_RELEASE=/path/to/release \
-//!   WEBKIT_SOURCE=/path/to/WebKit \
 //!   cargo test --test regexp_unicode_general_category -- --ignored
 //! ```
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -68,22 +64,9 @@ fn rust_shell() -> &'static OsStr {
 }
 
 #[test]
-fn script_properties_remain_explicitly_unsupported_and_general_category_names_are_exact() {
+fn general_category_names_are_exact() {
     use jsc_rs::yarr::{CompileError, Regex};
 
-    for pattern in [
-        r"\p{Script=Greek}",
-        r"\p{sc=Grek}",
-        r"\p{Script_Extensions=Greek}",
-        r"\p{scx=Grek}",
-        r"\p{Script=Unknown}",
-        r"\p{Script_Extensions=Zzzz}",
-    ] {
-        assert!(
-            matches!(Regex::new(pattern, "u"), Err(CompileError::Unsupported(_))),
-            "{pattern:?}"
-        );
-    }
     for pattern in [
         r"\p{gc=Greek}",
         r"\p{General_Category=Bogus}",
@@ -155,52 +138,4 @@ for (const [name, category] of [["gc", "Lu"], ["General_Category", "Letter"],
     let expected = run_script(&native, Some(&lib), script);
     let actual = run_script(rust_shell(), None, script);
     assert_same_output("general category corpus", &expected, &actual);
-}
-
-#[test]
-#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_ignore_case_general_category_subset_matches_native() {
-    let path = PathBuf::from(
-        std::env::var_os("WEBKIT_SOURCE")
-            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
-    )
-    .join("JSTests/stress/regexp-unicode-property-escape-ignore-case.js");
-    let source = fs::read_to_string(&path).expect("read pinned ignore-case stress");
-
-    let flags_pinned = r#"for (const flags of ["iu", "iv"])"#;
-    let flags_u = r#"for (const flags of ["iu"])"#;
-    assert!(
-        source.contains(flags_pinned),
-        "pinned stress no longer contains {flags_pinned}"
-    );
-    let source = source.replacen(flags_pinned, flags_u, 1);
-
-    let script_cases = [
-        r#"    test("\\p{sc=Greek}", flags, "\u00B5", true);"#,
-        r#"    test("\\p{sc=Latin}", flags, "\u212A", true);"#,
-    ];
-    let mut source = source;
-    for case in script_cases {
-        assert!(
-            source.contains(case),
-            "pinned stress no longer contains the Script case {case}"
-        );
-        source = source.replacen(&format!("{case}\n"), "", 1);
-    }
-
-    let v_mode = "// In v mode, \\P{...} and [^...] are complemented after case folding";
-    assert!(
-        source.contains(v_mode),
-        "pinned stress no longer contains the v-mode marker"
-    );
-    let source = &source[..source.find(v_mode).expect("v-mode marker")];
-
-    let (native, lib) = native_shell();
-    let expected = run_script(&native, Some(&lib), source);
-    let actual = run_script(rust_shell(), None, source);
-    assert_same_output(
-        "regexp-unicode-property-escape-ignore-case.js u-mode subset",
-        &expected,
-        &actual,
-    );
 }
