@@ -42,6 +42,7 @@ impl Program {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
+    pub is_async: bool,
     pub name: Option<String>,
     /// Empty for non-simple lists. See Program::parameter_patterns.
     pub params: Vec<String>,
@@ -239,6 +240,7 @@ pub enum ClassElementKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
+    Await,
     Plus,
     Minus,
     Not,

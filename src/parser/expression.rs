@@ -205,10 +205,24 @@ impl Parser<'_> {
     fn assignment_or_higher(&mut self, min: u8, allow_in: bool) -> Parsed<ExprId> {
         let start = self.token.span.start;
         if min == ASSIGN && self.arrow_head() {
-            let kind = self.arrow(allow_in)?;
+            let kind = self.arrow(allow_in, false)?;
             return Ok(self.add_expr(start, kind));
         }
-        let prefix = unary(&self.token);
+        if min == ASSIGN && self.contextual("async") {
+            let mut probe = self.head_probe();
+            probe.bump();
+            let arrow = !probe.token.line_break_before && probe.arrow_head();
+            self.arrow_heads = probe.arrow_heads;
+            if arrow {
+                let kind = self.arrow(allow_in, true)?;
+                return Ok(self.add_expr(start, kind));
+            }
+        }
+        let prefix = if self.await_mode == AwaitMode::Operator && self.word("await") {
+            Some(UnaryOp::Await)
+        } else {
+            unary(&self.token)
+        };
         let mut left = if matches!(self.token.kind, TokenKind::PrivateName(_)) {
             if !allow_in || min > RELATIONAL {
                 return Err(self.error("unexpected private name"));
@@ -467,7 +481,7 @@ impl Parser<'_> {
             self.expect(")")?;
             self.program.expressions[id.0].span = self.span_since(start);
             return Ok(id);
-        } else if self.word("function") {
+        } else if self.word("function") || self.async_function() {
             ExprKind::Function(self.function(false)?)
         } else if self.word("class") {
             ExprKind::Class(self.class(false)?)
@@ -636,6 +650,7 @@ impl Parser<'_> {
         }
         // get and set can themselves be names, including method names.
         let mut kind = MethodKind::Ordinary;
+        let mut is_async = false;
         // JSC's parseProperty also treats ESCAPED_KEYWORD as a name here.
         // Keep that exception local to shorthand, outside binding syntax.
         let escaped_keyword =
@@ -660,6 +675,12 @@ impl Parser<'_> {
                     return Ok(ObjectProperty::Shorthand(reference));
                 }
                 TokenKind::Punctuator(":" | "(") => {}
+                _ if self.contextual("async")
+                    && !self.lexer.clone().next_token().line_break_before =>
+                {
+                    self.bump();
+                    is_async = true;
+                }
                 _ if self.contextual("get") || self.contextual("set") => {
                     kind = if self.contextual("get") {
                         MethodKind::Getter
@@ -672,8 +693,8 @@ impl Parser<'_> {
             }
         }
         let key = self.object_key()?;
-        if kind != MethodKind::Ordinary || self.at("(") {
-            let function = self.method(start, kind, false)?;
+        if is_async || kind != MethodKind::Ordinary || self.at("(") {
+            let function = self.method(start, kind, false, is_async)?;
             return Ok(ObjectProperty::Method {
                 key,
                 kind,

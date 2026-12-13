@@ -570,9 +570,9 @@ where
                         table: table as usize,
                     });
                 }
-                "new_func_exp" | "new_func" => {
+                "new_func_exp" | "new_func" | "new_async_func" | "new_async_func_exp" => {
                     return Ok(Exit::NewCallback {
-                        declaration: op == "new_func",
+                        declaration: matches!(op, "new_func" | "new_async_func"),
                         offset: inst.offset(),
                         resume: pc,
                         dst: reg(0)?,

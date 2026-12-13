@@ -24,6 +24,20 @@ impl Realm {
         } else {
             self.create(None)?
         };
+        if let FunctionKind::Async { name, length, .. } = kind {
+            for (key, property) in [
+                ("length", Word::from_u32(*length).into()),
+                ("name", R::text(name.as_deref().unwrap_or_default())),
+            ] {
+                self.define_data(
+                    &value,
+                    R::text(key),
+                    property,
+                    crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                    0,
+                )?;
+            }
+        }
         let id = value.object()?.identity();
         // Class declarations define their own read-only prototype in bytecode.
         if matches!(kind, FunctionKind::Ordinary) {

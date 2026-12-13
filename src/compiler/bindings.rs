@@ -157,8 +157,10 @@ impl Compiler<'_> {
                     match p.expr(id).kind {
                         // A named expression needs the actual callee as its
                         // private binding, including on ordinary calls.
-                        ExprKind::Function(id) => p.function(id).name.is_none(),
-                        ExprKind::Arrow { .. } => true,
+                        ExprKind::Function(id) => {
+                            !p.function(id).is_async && p.function(id).name.is_none()
+                        }
+                        ExprKind::Arrow { function, .. } => !p.function(function).is_async,
                         _ => false,
                     }
                 }) {

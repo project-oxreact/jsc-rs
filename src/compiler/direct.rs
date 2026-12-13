@@ -138,6 +138,24 @@ impl Compiler<'_> {
         if params.is_some() {
             child.leave_scope();
         }
+        let kind = if function.is_async {
+            let length = params.map_or_else(
+                || function.params.len(),
+                |params| {
+                    params
+                        .iter()
+                        .take_while(|p| !p.rest && p.init.is_none())
+                        .count()
+                },
+            );
+            FunctionKind::Async {
+                name: function.name.clone(),
+                length: length.try_into().map_err(|_| Error::Limit)?,
+                class_member: kind.is_class_member(),
+            }
+        } else {
+            kind
+        };
         self.functions[slot] = Some(child.finish(parameters, kind)?);
         Ok(())
     }
@@ -574,11 +592,15 @@ impl Compiler<'_> {
         let dst = self.local()?;
         // Declarations materialize once in the lexical parent's frame.
         // Each evaluation of a literal instead produces a fresh object.
+        let is_async = self.functions[index]
+            .as_ref()
+            .is_some_and(|b| matches!(b.kind, FunctionKind::Async { .. }));
         self.emit(
-            if declaration {
-                "op_new_func"
-            } else {
-                "op_new_func_exp"
+            match (declaration, is_async) {
+                (true, true) => "op_new_async_func",
+                (false, true) => "op_new_async_func_exp",
+                (true, false) => "op_new_func",
+                (false, false) => "op_new_func_exp",
             },
             &[
                 Register(dst),

@@ -71,6 +71,11 @@ pub(crate) enum FunctionKind {
         class_member: bool,
     },
     Ordinary,
+    Async {
+        name: Option<String>,
+        length: u32,
+        class_member: bool,
+    },
     ClassConstructor(Option<String>),
     ClassMethod,
     FieldInitializer(FieldSite),
@@ -88,6 +93,10 @@ impl FunctionKind {
             self,
             Self::ClassConstructor(_)
                 | Self::ClassMethod
+                | Self::Async {
+                    class_member: true,
+                    ..
+                }
                 | Self::Accessor {
                     class_member: true,
                     ..
@@ -155,6 +164,7 @@ struct Activation<'a, B> {
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
+    async_promise: Option<RuntimeValue>,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
 }
@@ -192,6 +202,7 @@ impl<'a, B> Activation<'a, B> {
             constructing: false,
             trap: None,
             job_callback: false,
+            async_promise: None,
             dst: Destination::Discard,
         })
     }
@@ -397,6 +408,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             if let Some(trap) = &frame.trap {
                 trap.trace(&mut objects);
             }
+            if let Some(promise) = &frame.async_promise {
+                objects.register(promise);
+            }
             for value in frame.saved.values() {
                 objects.register(value);
             }
@@ -595,8 +609,9 @@ pub(crate) fn execute_script<B: Copy>(
             }
             Exit::Return(value) => {
                 if active.job_callback {
+                    let promise = active.async_promise.take();
                     stack.pop(&mut available);
-                    stack.tasks.finish(Ok(value));
+                    stack.tasks.finish_callback(promise, Ok(value));
                     continue;
                 }
                 // Validate a derived return after all finally clauses. Errors
@@ -608,7 +623,7 @@ pub(crate) fn execute_script<B: Copy>(
                         // to a second trap at the same assignment site.
                         Err(Error::Accessor(call)) => {
                             stack.pop(&mut available);
-                            stack.accessor(*call, functions, &realm, &mut available)?;
+                            stack.accessor(*call, &functions, &realm, &mut available)?;
                             continue;
                         }
                         Err(Error::Property) => Err(realm.property_error()?),
@@ -1082,6 +1097,11 @@ pub(crate) fn execute_script<B: Copy>(
                         else {
                             continue;
                         };
+                        if matches!(callee.kind, FunctionKind::Async { .. }) {
+                            child.async_promise = Some(realm.new_promise()?);
+                            child.job_callback = true;
+                            stack.tasks.script_result(dst);
+                        }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
                             child.field_site = Some(match site {
                                 FieldSite::Derived(..) => {
@@ -1174,8 +1194,9 @@ fn unwind<B: Copy>(
             return Ok(None);
         }
         if frame.job_callback {
+            let promise = frame.async_promise.take();
             stack.pop(available);
-            stack.tasks.finish(Err(value));
+            stack.tasks.finish_callback(promise, Err(value));
             return Ok(None);
         }
         stack.pop(available);

@@ -1336,7 +1336,7 @@ fn unsupported_class_features() {
         "class C{constructor(eval){}}",
         "class C{} let C",
         "class C{*g(){}}",
-        "class C{async f(){}}",
+        "class C{async constructor(){}}",
         "class C{static prototype=1}",
         "class C{get constructor(){}}",
         "class C{static set prototype(v){}}",

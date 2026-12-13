@@ -1079,6 +1079,12 @@ impl<'a> Compiler<'a> {
                 let dst = self.local()?;
                 let args = [Register(dst), Register(src), Unsigned(0), Unsigned(0x7e)];
                 match op {
+                    UnaryOp::Await => {
+                        return Err(Error::Unsupported {
+                            offset,
+                            feature: "await suspension",
+                        });
+                    }
                     UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
                     UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,
                     UnaryOp::Minus => self.emit("op_negate", &args)?,
@@ -1247,7 +1253,16 @@ impl<'a> Compiler<'a> {
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
-                self.function_value(index, false)
+                let value = self.function_value(index, false)?;
+                if p.function(*id).is_async && p.function(*id).name.is_none() {
+                    let key = match inferred_name {
+                        InferredName::None => return Ok(value),
+                        InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,
+                        InferredName::Property(key) | InferredName::Computed(key) => key,
+                    };
+                    self.emit("op_set_function_name", &[Register(value), Register(key)])?;
+                }
+                Ok(value)
             }
         }
     }

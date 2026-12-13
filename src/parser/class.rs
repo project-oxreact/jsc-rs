@@ -179,12 +179,14 @@ impl Parser<'_> {
             return Err(self.error("generator methods are unsupported"));
         }
         let mut kind = MethodKind::Ordinary;
+        let mut is_async = false;
         if self.contextual("get") || self.contextual("set") || self.contextual("async") {
             let next = self.lexer.clone().next_token();
             if !matches!(next.kind, TokenKind::Punctuator("(" | "=" | ";" | "}")) {
                 if self.contextual("async") {
                     if !next.line_break_before {
-                        return Err(self.error("async methods are unsupported"));
+                        is_async = true;
+                        self.bump();
                     }
                 } else {
                     kind = if self.contextual("get") {
@@ -212,15 +214,15 @@ impl Parser<'_> {
         if is_static && key.named("prototype") {
             return Err(self.error("static element cannot be named 'prototype'"));
         }
-        if self.at("(") || kind != MethodKind::Ordinary {
+        if is_async || self.at("(") || kind != MethodKind::Ordinary {
             let constructor = !is_static && key.named("constructor");
             if constructor {
-                if kind != MethodKind::Ordinary || *has_constructor {
+                if is_async || kind != MethodKind::Ordinary || *has_constructor {
                     return Err(self.error("invalid or duplicate class constructor"));
                 }
                 *has_constructor = true;
             }
-            let function = self.method(start, kind, derived && constructor)?;
+            let function = self.method(start, kind, derived && constructor, is_async)?;
             return Ok(if constructor {
                 ClassElementKind::Constructor(function)
             } else {
@@ -235,11 +237,12 @@ impl Parser<'_> {
             return Err(self.error("class field cannot be named 'constructor'"));
         }
         let initializer = if self.eat("=") {
-            let outer = (self.context, self.in_field_initializer);
+            let outer = (self.context, self.in_field_initializer, self.await_mode);
+            self.await_mode = AwaitMode::Identifier;
             self.context = Context::Method;
             self.in_field_initializer = true;
             let value = self.expression(ASSIGN, true)?;
-            (self.context, self.in_field_initializer) = outer;
+            (self.context, self.in_field_initializer, self.await_mode) = outer;
             Some(value)
         } else {
             None
@@ -249,7 +252,13 @@ impl Parser<'_> {
     }
 
     fn static_block(&mut self) -> Parsed<Vec<StmtId>> {
-        let outer = (self.context, self.function_scope, self.loops);
+        let outer = (
+            self.context,
+            self.function_scope,
+            self.loops,
+            self.await_mode,
+        );
+        self.await_mode = AwaitMode::Identifier;
         self.context = Context::StaticBlock;
         self.function_scope = self.scopes.len();
         self.scopes.push(Scope::default());
@@ -258,7 +267,12 @@ impl Parser<'_> {
         let body = self.statement_list()?;
         self.expect("}")?;
         self.scopes.pop();
-        (self.context, self.function_scope, self.loops) = outer;
+        (
+            self.context,
+            self.function_scope,
+            self.loops,
+            self.await_mode,
+        ) = outer;
         Ok(body)
     }
 }

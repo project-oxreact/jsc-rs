@@ -18,7 +18,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes modules, decorators, async/generator functions,
+//! Excludes modules, decorators, generators,
 //! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -96,6 +96,7 @@ pub(crate) fn parse_script(
         } else {
             Context::Script
         },
+        await_mode: AwaitMode::Identifier,
         in_field_initializer: false,
         function_scope: 0,
         loops: 0,
@@ -155,6 +156,15 @@ enum Context {
     StaticBlock,
 }
 
+// Await is reserved throughout async parameter lists, but only becomes
+// an operator in the body. This boundary differs from lexical this/super.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum AwaitMode {
+    Identifier,
+    Reserved,
+    Operator,
+}
+
 struct Parser<'a> {
     lexer: Lexer<'a>,
     // Includes leading trivia, so changing lexical goals preserves ASI and spans.
@@ -165,6 +175,7 @@ struct Parser<'a> {
     scopes: Vec<Scope>,
     private_scopes: Vec<class::PrivateScope>,
     context: Context,
+    await_mode: AwaitMode,
     // Field restrictions cover nested parameter lists but end at an
     // ordinary function body. Arrows inherit them throughout.
     in_field_initializer: bool,
@@ -172,7 +183,7 @@ struct Parser<'a> {
     function_scope: usize,
     loops: usize,
     depth: usize,
-    arrow_heads: HashMap<(usize, bool), bool>,
+    arrow_heads: HashMap<(usize, bool, AwaitMode), bool>,
 }
 
 impl Parser<'_> {
@@ -229,6 +240,14 @@ impl Parser<'_> {
         !self.token.escaped && matches!(&self.token.kind, TokenKind::Identifier(s) if s == name)
     }
 
+    fn async_function(&self) -> bool {
+        if !self.contextual("async") {
+            return false;
+        }
+        let next = self.lexer.clone().next_token();
+        !next.line_break_before && !next.escaped && next.kind == TokenKind::Keyword("function")
+    }
+
     fn eat(&mut self, punct: &str) -> bool {
         if !self.at(punct) {
             return false;
@@ -247,6 +266,9 @@ impl Parser<'_> {
 
     fn identifier(&mut self) -> Parsed<String> {
         match self.token.kind {
+            TokenKind::Keyword("await") if self.await_mode != AwaitMode::Identifier => {
+                Err(self.error("cannot use await as an identifier in an async function"))
+            }
             TokenKind::Keyword("await") if self.context == Context::StaticBlock => {
                 Err(self.error("cannot use await in a static block"))
             }

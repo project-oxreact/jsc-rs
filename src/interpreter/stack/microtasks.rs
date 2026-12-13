@@ -160,7 +160,21 @@ impl Tasks {
         });
     }
 
-    pub(super) fn finish(&mut self, result: Outcome) {
+    pub(super) fn script_result(&mut self, dst: i32) {
+        self.after.push(After::Script(dst));
+    }
+
+    // An async function's caller receives the outer promise, even when
+    // parameter initialization or the synchronous part of the body throws.
+    pub(super) fn finish_callback(&mut self, promise: Option<R>, result: Outcome) {
+        if let Some(target) = promise {
+            self.after.push(After::Return(target.clone()));
+            self.after.push(After::Handler(target));
+        }
+        self.finish(result);
+    }
+
+    fn finish(&mut self, result: Outcome) {
         self.next = Some(Step::Complete(result));
     }
 
@@ -658,6 +672,9 @@ impl<'a, B: Copy> Stack<'a, B> {
                 };
                 *available -= child.registers.len();
                 child.job_callback = true;
+                if matches!(block.kind, FunctionKind::Async { .. }) {
+                    child.async_promise = Some(realm.new_promise()?);
+                }
                 child.registers[block.locals + CALLEE] = function;
                 child.registers[block.locals + FIRST_ARGUMENT - 1] = receiver;
                 self.push(child);

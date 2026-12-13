@@ -339,6 +339,11 @@ fn switch_clause_spans_and_tests() {
 }
 
 const VALID: &[&str] = &[
+    "({async m(){}})",
+    "class C{async f(){}}",
+    "async function f(){}",
+    "async (x)=>x",
+    "async x=>x",
     "a?.b.c?.[k](x)?.(y); (a?.b)(); (a?.b).c = x",
     "delete a?.b; new (a?.C)(); new A()?.default; false?.4:5",
     "a\n?.b; (a?.tag)`template`",
@@ -924,11 +929,7 @@ const INVALID: &[&str] = &[
 ];
 
 const UNSUPPORTED: &[&str] = &[
-    "async x=>x",
-    "async (x)=>x",
     "function* f(){}",
-    "async function f(){}",
-    "class C{async f(){}}",
     "class C{*f(){}}",
     "@dec class C{}",
     "({a}=b)",
@@ -936,7 +937,6 @@ const UNSUPPORTED: &[&str] = &[
     "for ([a] of xs) {}",
     "for ({x} in obj) {}",
     "({*g(){yield 1}})",
-    "({async m(){}})",
     "label: while (true) break label;",
     "with(x){}",
     "import x from 'm'",

@@ -53,7 +53,7 @@ impl BindingElement {
 }
 
 impl<'a> Parser<'a> {
-    fn head_probe(&mut self) -> Parser<'a> {
+    pub(super) fn head_probe(&mut self) -> Parser<'a> {
         let scope = Scope {
             enclosing_classes: self.scopes[self.function_scope].enclosing_classes,
             ..Scope::default()
@@ -71,6 +71,7 @@ impl<'a> Parser<'a> {
                 .map(|_| class::PrivateScope::default())
                 .collect(),
             context: self.context,
+            await_mode: self.await_mode,
             in_field_initializer: self.in_field_initializer,
             function_scope: 0,
             loops: 0,
@@ -85,7 +86,7 @@ impl<'a> Parser<'a> {
     // each level. The ordinary parse still validates all names and scopes.
     pub(super) fn pattern_arrow_head(&mut self) -> bool {
         let in_static = self.context == Context::StaticBlock;
-        let key = (self.token.span.start.offset, in_static);
+        let key = (self.token.span.start.offset, in_static, self.await_mode);
         if let Some(&result) = self.arrow_heads.get(&key) {
             return result;
         }

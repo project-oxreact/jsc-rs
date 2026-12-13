@@ -57,7 +57,7 @@ impl Parser<'_> {
                 return Err(self.error("class declarations require a statement list"));
             }
             StmtKind::Class(self.class(true)?)
-        } else if self.word("function") {
+        } else if self.word("function") || self.async_function() {
             if !list_item {
                 return Err(self.error("function declaration requires a statement list"));
             }
@@ -465,13 +465,21 @@ impl Parser<'_> {
 
     pub(super) fn function(&mut self, declaration: bool) -> Parsed<FunctionId> {
         let start = self.token.span.start;
+        let is_async = self.contextual("async");
+        if is_async {
+            self.bump();
+        }
         self.bump();
+        if is_async && !declaration && self.word("await") {
+            return Err(self.error("invalid async function name"));
+        }
         let name_span = self.token.span;
         let block = declaration && self.scopes.len() > self.function_scope + 1;
         let name = if declaration || !self.at("(") {
             let name = self.identifier()?;
             if block {
-                if self.strict()
+                if is_async
+                    || self.strict()
                     || self
                         .scopes
                         .last_mut()
@@ -488,8 +496,13 @@ impl Parser<'_> {
         } else {
             None
         };
-        let (id, _) = self.function_body(start, name.map(|n| (n, name_span)), Body::Ordinary)?;
-        if block && !self.strict() {
+        let (id, _) = self.function_body(
+            start,
+            name.map(|n| (n, name_span)),
+            Body::Ordinary,
+            is_async,
+        )?;
+        if block && !self.strict() && !is_async {
             // Skip the declaring block's own lexical binding.
             let parent = self.scopes.len() - 2;
             self.scopes[parent].candidates.push(id);
@@ -502,6 +515,7 @@ impl Parser<'_> {
         start: Position,
         kind: MethodKind,
         derived_constructor: bool,
+        is_async: bool,
     ) -> Parsed<FunctionId> {
         self.function_body(
             start,
@@ -510,14 +524,18 @@ impl Parser<'_> {
                 kind,
                 derived_constructor,
             },
+            is_async,
         )
         .map(|(id, _)| id)
     }
 
-    pub(super) fn arrow(&mut self, allow_in: bool) -> Parsed<ExprKind> {
+    pub(super) fn arrow(&mut self, allow_in: bool, is_async: bool) -> Parsed<ExprKind> {
         let start = self.token.span.start;
+        if is_async {
+            self.bump();
+        }
         let (function, expression_body) =
-            self.function_body(start, None, Body::Arrow { allow_in })?;
+            self.function_body(start, None, Body::Arrow { allow_in }, is_async)?;
         Ok(ExprKind::Arrow {
             function,
             expression_body,
@@ -529,9 +547,18 @@ impl Parser<'_> {
         start: Position,
         name: Option<(String, Span)>,
         kind: Body,
+        is_async: bool,
     ) -> Parsed<(FunctionId, bool)> {
         // Defaults and computed keys already run in the function's context.
         let outer_context = self.context;
+        let outer_await = self.await_mode;
+        self.await_mode = if is_async
+            || (matches!(kind, Body::Arrow { .. }) && outer_await != AwaitMode::Identifier)
+        {
+            AwaitMode::Reserved
+        } else {
+            AwaitMode::Identifier
+        };
         self.context = match kind {
             Body::Ordinary => Context::Function,
             Body::Method {
@@ -570,6 +597,9 @@ impl Parser<'_> {
             _ => self.parameters(MethodKind::Ordinary)?,
         };
         if matches!(kind, Body::Arrow { .. }) {
+            if self.token.line_break_before {
+                return Err(self.error("line break before arrow"));
+            }
             self.expect("=>")?;
         }
         let block = self.at("{");
@@ -606,6 +636,11 @@ impl Parser<'_> {
                 });
             }
         }
+        self.await_mode = if is_async {
+            AwaitMode::Operator
+        } else {
+            AwaitMode::Identifier
+        };
         let outer_field = self.in_field_initializer;
         self.in_field_initializer &= matches!(kind, Body::Arrow { .. });
         let body = if let Body::Arrow { allow_in } = kind
@@ -628,6 +663,7 @@ impl Parser<'_> {
         self.function_scope = outer_scope;
         self.loops = outer_loops;
         self.context = outer_context;
+        self.await_mode = outer_await;
         self.in_field_initializer = outer_field;
         self.lexer.mode = outer_mode;
         if block {
@@ -640,6 +676,7 @@ impl Parser<'_> {
             Vec::new()
         };
         self.program.functions.push(Function {
+            is_async,
             name: name.map(|(n, _)| n),
             params,
             body,
