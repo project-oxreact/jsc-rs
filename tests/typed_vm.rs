@@ -849,7 +849,12 @@ fn storage_is_bounded_and_reclaimed() {
 /// Every one of these must fail loudly, never read as `undefined` or act on a stand-in.
 #[test]
 fn unsupported_paths_fail_explicitly() {
-    for source in ["new SharedArrayBuffer(1)", "ArrayBuffer.unknown(1)"] {
+    assert_eq!(
+        lines("print(new SharedArrayBuffer(1).byteLength,typeof new ArrayBuffer(2).slice)"),
+        ["1 function"]
+    );
+    {
+        let source = "ArrayBuffer.unknown(1)";
         match compile_error(source) {
             CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
             other => panic!("{source}: {other:?}"),
@@ -858,7 +863,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).hasOwnProperty",
-        "new ArrayBuffer(2).slice",
         "Object.freeze(new Uint8Array(2))",
         "new ArrayBuffer({valueOf: 1})",
         "new ArrayBuffer(1, {maxByteLength: {valueOf: 1}})",
@@ -976,34 +980,11 @@ fn native_limits() {
     assert_eq!(expected.lines().count(), 7);
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let native = required("NATIVE_JSC", std::env::var_os("NATIVE_JSC"));
-    let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
-    let library = std::path::Path::new(&release).join("lib");
-    for (index, source) in ["print(new ArrayBuffer(4).slice(1).byteLength)"]
-        .into_iter()
-        .enumerate()
-    {
-        let file = std::env::temp_dir().join(format!(
-            "jsc_rs_typed_vm_{}_refused{index}.js",
-            std::process::id()
-        ));
-        std::fs::write(&file, source).expect("write the program");
-        let output = run_program(&native, Some(&library), &file);
-        assert!(!output.is_empty(), "{source}");
-        // Either the compiler or the run refuses it, never a wrong answer.
-        let refused = match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-            Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-            Err(other) => panic!("{source}: {other:?}"),
-            Ok(script) => matches!(
-                script.execute_value(100_000),
-                Err(Error::Unsupported { .. })
-            ),
-        };
-        assert!(refused, "{source}");
-        std::fs::remove_file(&file).expect("remove the program");
-    }
+fn native_buffer_slice() {
+    assert_eq!(
+        compare_with_native("slice", "print(new ArrayBuffer(4).slice(1).byteLength)"),
+        "3\n"
+    );
 }

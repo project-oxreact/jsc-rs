@@ -68,7 +68,7 @@ impl Compiler<'_> {
                     self.buffer_step(BufferOp::Construct, &[length, max, receiver, proto])?;
                 return Ok((object, 2));
             }
-            ByteLength | MaxByteLength | Growable => {
+            ByteLength { .. } | MaxByteLength { .. } | Growable | Resizable | Detached => {
                 self.buffer_step(BufferOp::Get(method), &[receiver])?
             }
             Grow => {
@@ -76,22 +76,47 @@ impl Compiler<'_> {
                 let n = self.primitive(first, (0, 0), Hint::Number)?;
                 self.buffer_step(BufferOp::Grow, &[receiver, n])?
             }
-            Slice => self.shared_slice(receiver, first)?,
+            Resize | Transfer { .. } => {
+                self.buffer_step(BufferOp::CheckOrdinary(method), &[receiver])?;
+                let n = self.primitive(first, (0, 0), Hint::Number)?;
+                let op = match method {
+                    Transfer { fixed } => Host::BufferTransfer { fixed },
+                    _ => Host::BufferResize,
+                };
+                // The absence of an argument and an object converting to
+                // undefined have different transfer lengths.
+                if matches!(method, Transfer { .. }) {
+                    let undefined = self.constant(Word::UNDEFINED)?;
+                    let ready = self.out.new_label();
+                    self.out.branch(
+                        opcode("op_jstricteq"),
+                        &[Register(first), Register(undefined)],
+                        ready,
+                    )?;
+                    let number =
+                        self.emit_call(Callee::Host(Host::ToNumber), &[n], (0, 0), false)?;
+                    self.mov(n, number)?;
+                    self.out.bind(ready)?;
+                }
+                let output = self.emit_call(Callee::Host(op), &[receiver, n], (0, 0), false)?;
+                return Ok((output, 1));
+            }
+            Slice { shared } => self.buffer_slice(receiver, first, shared)?,
         };
         Ok((result, method.length() as usize))
     }
 
-    fn shared_slice(&mut self, receiver: i32, first: i32) -> Result<i32> {
+    fn buffer_slice(&mut self, receiver: i32, first: i32, shared: bool) -> Result<i32> {
         use array_slice::Step;
         // Snapshot the extent before either coercion, but read the bytes
         // only after all species hooks have finished.
-        let length = self.buffer_step(BufferOp::Get(BufferMethod::ByteLength), &[receiver])?;
+        let length = self.buffer_step(BufferOp::SliceLength(shared), &[receiver])?;
         let start = self.primitive(first, (0, 0), Hint::Number)?;
         let start = self.slice_step(Step::Start, &[start, length], (0, 0))?;
         let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
         let end = self.slice_step(Step::End, &[end, length, first + 1], (0, 0))?;
         let count = self.slice_step(Step::Count, &[start, end], (0, 0))?;
-        let target = self.buffer_step(BufferOp::DefaultConstructor, &[])?;
+        let target = self.buffer_step(BufferOp::DefaultConstructor(shared), &[])?;
         let ctor = self.iterator_member(receiver, "constructor")?;
         let done = self.out.new_label();
         let lookup = self.out.new_label();
@@ -125,6 +150,6 @@ impl Compiler<'_> {
             true,
             Some(target),
         )?;
-        self.buffer_step(BufferOp::Copy, &[receiver, output, start, count])
+        self.buffer_step(BufferOp::Copy(shared), &[receiver, output, start, count])
     }
 }

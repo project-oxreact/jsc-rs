@@ -396,10 +396,12 @@ fn unsupported_paths_fail_explicitly() {
         };
         assert!(refused, "{source}");
     }
-    for source in [
-        "new DataView(...[new ArrayBuffer(1)])",
-        "new SharedArrayBuffer(8)",
-    ] {
+    assert_eq!(
+        lines("print(new DataView(new SharedArrayBuffer(8)).byteLength)"),
+        ["8"]
+    );
+    {
+        let source = "new DataView(...[new ArrayBuffer(1)])";
         match compile_error(source) {
             CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
             other => panic!("{source}: {other:?}"),

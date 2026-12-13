@@ -142,3 +142,47 @@ fn bounded_allocation_and_reentry() {
         Err(Error::BudgetExceeded(_))
     ));
 }
+
+const VIEWS: &[Case] = &[
+    (
+        r#"let S=SharedArrayBuffer,A=ArrayBuffer,b=new S(3,{maxByteLength:6}),a=new A(3,{maxByteLength:6});let log='';
+let n={valueOf(){log+='n';return 4}};
+for(let k of ['resize','transfer','transferToFixedLength','slice'])try{A.prototype[k].call(b,n)}catch(e){print(k,e.message)}
+for(let k of ['byteLength','maxByteLength','resizable','detached'])try{Object.getOwnPropertyDescriptor(A.prototype,k).get.call(b)}catch(e){print(k,e.message)}
+try{S.prototype.grow.call(a,n)}catch(e){print(e.message)}
+print(log.length,b.byteLength,a.byteLength);a.resize(n);print(log,a.byteLength,a.transfer(n).byteLength,a.detached,b.byteLength)"#,
+        "resize Receiver must be ArrayBuffer\ntransfer Receiver must be ArrayBuffer\ntransferToFixedLength Receiver must be ArrayBuffer\nslice Receiver must be ArrayBuffer\nbyteLength Receiver must be ArrayBuffer\nmaxByteLength Receiver must be ArrayBuffer\nresizable Receiver must be ArrayBuffer\ndetached Receiver must be ArrayBuffer\nReceiver must be SharedArrayBuffer\n0 3 3\nn 4 4 true 3",
+    ),
+    (
+        r#"let a=new ArrayBuffer(4,{maxByteLength:8}),v=new Uint8Array(a);v.set([1,2,3,4]);let b=a.slice(1,-1);print(b.byteLength,b.resizable,new Uint8Array(b).join());
+a.constructor={[Symbol.species]:SharedArrayBuffer};try{a.slice()}catch(e){print(e.message)}
+a.constructor={[Symbol.species]:function(n){a.resize(2);return new ArrayBuffer(n)}};print(new Uint8Array(a.slice(1)).join());
+a.transfer();try{a.slice()}catch(e){print(e.message)}"#,
+        "2 false 2,3\nArrayBuffer.prototype.slice creates SharedArrayBuffer\n2,0,0\nReceiver is detached",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(4,{maxByteLength:10});let a=new Uint8Array(b),fixed=new Uint8Array(b,1,2);a.set([1,2,3,4]);let t=a.subarray(2),s=a.slice(1),c=new Uint8Array(a);b.grow(8);a.set(fixed,2);print([...a].join(),[...fixed].join(),t.join(),s.join(),c.join(),t.buffer===b,s.buffer instanceof ArrayBuffer);
+let i=new BigInt64Array(b);i[0]=-1n;gc();print(a[7],new DataView(b).getUint16(2),i[0]);"#,
+        "1,2,2,3,0,0,0,0 2,2 2,3,0,0,0,0 2,3,4 1,2,3,4 true true\n255 65535 -1",
+    ),
+    (
+        r#"let b=new SharedArrayBuffer(1,{maxByteLength:5});let a=new Uint8Array(b);a[0]=23;let v=new DataView(b);
+try{b.grow({valueOf(){b.grow(4);gc();return 3}})}catch(e){print(e.message)}print(b.byteLength,a.length,v.byteLength,a[0],a[3]);let C=SharedArrayBuffer;SharedArrayBuffer=null;b.constructor=undefined;let c=b.slice();print(c instanceof C,c.byteLength,c.growable)"#,
+        "grow failed with new byte length 3\n4 4 4 23 0\ntrue 4 false",
+    ),
+];
+#[test]
+fn views_and_brand_checks() {
+    check(VIEWS)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_views_and_brand_checks() {
+    live(VIEWS)
+}
+
+#[test]
+fn views_keep_the_buffer_alive_and_dead_reservations_are_reclaimed() {
+    let source = "function make(){let b=new SharedArrayBuffer(1,{maxByteLength:16777216});return new Uint8Array(b)}let v=make();v[0]=17;for(let i=0;i<10;i++){make();gc()}v.buffer.grow(2);print(v[0],v.length,v[1])";
+    assert_eq!(output(source, BUDGET), "17 2 0");
+}

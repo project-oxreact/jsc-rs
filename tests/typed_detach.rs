@@ -17,8 +17,7 @@
 //! Not covered: a buffer of `WebAssembly.Memory`, which cannot be detached and is refused with
 //! its own message but needs a module to make.
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::{Script, compile};
 use std::process::Command;
 
 /// The programs both shells run, one independent statement per line, and what the pinned native
@@ -253,18 +252,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 /// Every element type, the error order of every argument, what each type stores for a grid of
 /// values, ranges, overlapping copies, aliasing views and resizable buffers, as the native
 /// shell answered them.
@@ -322,17 +309,10 @@ fn detached_element_validates_during_conversion() {
     assert_eq!(lines(DETACHED_ELEMENT), DETACHED_ELEMENT_OUT);
 }
 
-const REFUSED: [&str; 2] = [
-    // The methods are no values, so they cannot be read or applied to another receiver.
-    "var f = new ArrayBuffer(8).transfer; print(typeof f)",
-    "print(ArrayBuffer.prototype.transfer.call(new ArrayBuffer(8)).byteLength)",
-];
-
+const BORROWED: &str = "var f = new ArrayBuffer(8).transfer; print(typeof f);print(ArrayBuffer.prototype.transfer.call(new ArrayBuffer(8)).byteLength)";
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
-    }
+fn borrowed_transfer() {
+    assert_eq!(lines(BORROWED), ["function", "8"]);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -427,15 +407,8 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
-    }
+fn native_borrowed_transfer() {
+    assert_eq!(compare_with_native(BORROWED), "function\n8\n");
 }

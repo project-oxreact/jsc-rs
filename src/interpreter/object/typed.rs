@@ -415,6 +415,7 @@ fn copy_bytes(from: &ArrayBuffer, to: &ArrayBuffer, count: usize) -> Result<(), 
 #[derive(Clone, Copy)]
 pub(super) struct BufferPrototypes {
     buffer: Value,
+    buffer_constructor: Value,
     shared_buffer: Value,
     shared_constructor: Value,
     data_view: Value,
@@ -426,6 +427,7 @@ impl BufferPrototypes {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
         [
             self.buffer,
+            self.buffer_constructor,
             self.shared_buffer,
             self.shared_constructor,
             self.data_view,
@@ -466,6 +468,9 @@ impl Realm {
             HostConstructor::ArrayBuffer,
             buffer,
         )?;
+        let buffer_constructor = constructor;
+        self.install_species(constructor, function)?;
+        self.install_buffer_methods(buffer, function, false)?;
         let is_view = self.dynamic_intrinsic(function, "isView", HostConstructor::IsView)?;
         define(constructor, "isView", is_view, true)?;
         let constructor = install(function, "DataView", HostConstructor::DataView, data_view)?;
@@ -549,6 +554,7 @@ impl Realm {
         }
         Ok(BufferPrototypes {
             buffer,
+            buffer_constructor,
             shared_buffer,
             shared_constructor,
             data_view,
@@ -978,6 +984,7 @@ impl ObjectRef {
                 id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name)
             };
             if reserved
+                && id != p.buffer
                 && !realm
                     .space
                     .has_property(id, &PropertyKey::string(key))
@@ -1033,7 +1040,7 @@ impl ObjectRef {
                     _ => return self.typed_reserved(key, name, &[]),
                 }
             }
-            Slot::Buffer { buffer, .. } if buffer.is_shared() => return Ok(None),
+            Slot::Buffer { .. } if self.0.realm.prototypes()?.buffers.is_some() => return Ok(None),
             Slot::Buffer { buffer, .. } => match name {
                 Some("byteLength") => number(buffer.byte_length()),
                 Some("maxByteLength") => {
@@ -1054,6 +1061,12 @@ impl ObjectRef {
     // When the prototype chain has been replaced or a method deleted,
     // a missing real method must not fall through to a virtual builtin.
     pub(crate) fn concrete_view_method(&self, key: &R) -> bool {
+        if self.is_array_buffer() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some()) {
+            return key
+                .as_utf16()
+                .and_then(name_of)
+                .is_some_and(|name| BUFFER_METHODS.contains(&name.as_str()));
+        }
         self.has_view_intrinsics()
             && key.as_utf16().is_some_and(|units| {
                 units.len() <= 16
@@ -1167,7 +1180,9 @@ impl ObjectRef {
             Slot::View(_) if self.0.realm.prototypes()?.buffers.is_some() => return Ok(false),
             Slot::View(_) => &VIEW_READ_ONLY,
             Slot::DataView(_) => &DATA_VIEW_READ_ONLY,
-            Slot::Buffer { buffer, .. } if buffer.is_shared() => return Ok(false),
+            Slot::Buffer { .. } if self.0.realm.prototypes()?.buffers.is_some() => {
+                return Ok(false);
+            }
             Slot::Buffer { .. } => &BUFFER_READ_ONLY,
             Slot::Sort { .. } => &[],
         };
@@ -1217,7 +1232,9 @@ impl ObjectRef {
                         || SHARED_NAMES.contains(n)
                 })
                 .map(|_| true),
-            Slot::Buffer { buffer, .. } if buffer.is_shared() => None,
+            Slot::Buffer { .. } if self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some()) => {
+                None
+            }
             Slot::Buffer { .. } => name
                 .filter(|n| {
                     BUFFER_READ_ONLY.contains(n)
