@@ -241,6 +241,18 @@ const EXPORTED_CALLS: &[(&str, &str)] = &[
         "true 0 2",
     ),
     (
+        "try { var i = inst(IMPFUNC, { env: { cb: inst(MATH).exports.nothing } }); print(typeof i) } catch(e) { print(e.name, e.message.split(' (evaluating')[0]) }",
+        "LinkError imported function env:cb signature doesn't match the provided WebAssembly function's signature",
+    ),
+    (
+        "var m = inst(MEMORY).exports; var i = inst(IMPFUNC, { env: { cb: m.size } }); print(i.exports.call(), i.exports.call.length, i.exports.call.name, typeof i.exports.call)",
+        "1 0 1 function",
+    ),
+    (
+        "var m = inst(MEMORY).exports; var a = inst(IMPFUNC, { env: { cb: m.size } }), b = inst(IMPFUNC, { env: { cb: m.size } }); m.grow(1); print(a.exports.call() + b.exports.call(), a.exports.call === b.exports.call)",
+        "4 false",
+    ),
+    (
         "var f = inst(INT64).exports.id; print(f(0xffffffffffffffffn), typeof f(4n), f(-9223372036854775808n))",
         "-1 bigint -9223372036854775808",
     ),
@@ -256,7 +268,6 @@ fn exported_functions_work_with_member_calls_callbacks_and_bigints() {
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
     "function cb() { return 7 } var i = inst(IMPFUNC, { env: { cb: cb } }); print(i.exports.call())",
-    "try { var i = inst(IMPFUNC, { env: { cb: inst(MATH).exports.nothing } }); print(typeof i) } catch(e) { print(e.name) }",
     "var i = inst(MATH); print(i.exports.add({ valueOf: function () { return 3 } }, 1))",
     "var i = inst(MATH); print(i.exports.f64({ toString: function () { return '3' } }))",
     "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",

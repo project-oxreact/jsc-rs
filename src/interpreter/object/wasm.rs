@@ -172,9 +172,18 @@
 //!   script gave a `valueOf`, `toString` or symbol-keyed member of its own is
 //!   refused where the conversion would run it, and an `i64` global is refused
 //!   as an argument of builtins that read their numbers without BigInt forms.
-//! * Imports of functions, since a script function cannot be called from
-//!   inside a running wasm call. Non-callable values link as the engine links
-//!   them (a `LinkError`), and so do mutable globals given anything but a
+//! * Imports of script functions, since a script function cannot be called
+//!   from inside a running wasm call. A function that another instance
+//!   exports (or a table holds) links, when its parameters and results are
+//!   numbers: it runs in its own instance on the fuel of the call that
+//!   reached it, a trap of it is the importer's trap, and a signature other
+//!   than the one imported is the engine's `LinkError`. The importer keeps
+//!   the function, and so its instance and what that reserved, and hands out
+//!   the same object when it exports or tabulates the import again. An
+//!   instance that is already running is not entered again (that cannot
+//!   happen without script functions), and a function of another instance
+//!   cannot be put into a table with `set`. Non-callable values link as the
+//!   engine links them (a `LinkError`), and so do mutable globals given anything but a
 //!   `WebAssembly.Global`. A memory import takes a `WebAssembly.Memory` and shares
 //!   it; a table import takes a `WebAssembly.Table` of the module's element type
 //!   and shares it; a global import takes a
@@ -216,7 +225,10 @@ use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
-use crate::wasm_exec::{self, CallError, Imports, InstantiateError, Limits, LinkErrorKind, Trap};
+use crate::wasm_exec::{
+    self, CallError, HostError, HostFunction, Imports, InstantiateError, Limits, LinkErrorKind,
+    Trap,
+};
 use crate::wasm_module::{self, ExternalKind, ImportDesc, RefType, ValueType};
 use crate::wasm_validate::{self, ValidateError};
 use std::cell::{Cell, RefCell};
@@ -275,6 +287,43 @@ pub(super) struct ModuleData {
 pub(super) struct InstanceData {
     instance: RefCell<wasm_exec::Instance>,
     reserved: usize,
+}
+
+impl FunctionData {
+    /// Whether every parameter and result is a number, which is all that a
+    /// function can be imported with.
+    fn is_numeric(&self) -> bool {
+        self.params.iter().chain(&self.results).all(|ty| {
+            matches!(
+                ty,
+                ValueType::I32 | ValueType::I64 | ValueType::F32 | ValueType::F64
+            )
+        })
+    }
+
+    /// This function as a host function of another instance: it runs here, on
+    /// the fuel its caller has left, and a trap of it is the caller's trap.
+    /// It holds its instance, so the code lives as long as the import does.
+    fn host_function(&self) -> HostFunction {
+        let callee = Rc::clone(&self.instance);
+        let index = self.index;
+        HostFunction::new(&self.params, &self.results, move |caller, args| {
+            // A function that is running cannot be entered again. Only a
+            // script's own callbacks could do that, and they are not imports.
+            let mut instance = callee
+                .instance
+                .try_borrow_mut()
+                .map_err(|_| HostError::new("the function's instance is already running"))?;
+            instance.set_fuel(caller.fuel());
+            let outcome = instance.call_index(index, args);
+            caller.set_fuel(instance.fuel_left());
+            drop(instance);
+            outcome.map_err(|error| match error {
+                CallError::Trap(trap) => HostError::from_trap(trap),
+                other => HostError::new(other.to_string()),
+            })
+        })
+    }
 }
 
 pub(crate) struct FunctionData {
@@ -839,11 +888,28 @@ impl ObjectRef {
     }
 }
 
+/// An import that is a function exported by a WebAssembly instance.
+struct ImportedFunction {
+    /// The import's place in the module's imports.
+    position: usize,
+    /// Its place in the importing instance's function index space.
+    index: u32,
+    module: String,
+    name: String,
+    /// The function object: the importing instance keeps it, and finds it
+    /// again where it exports or tabulates the import, so the function is the
+    /// same object on both sides.
+    cell: ObjectRef,
+}
+
 /// What the call of an import is told, one import at a time.
 struct Offered {
     /// Function imports whose value is a function the script could call:
     /// they cannot be linked, so a link failure at one is `Unsupported`.
     callable: Vec<(String, String)>,
+    /// The exported WebAssembly functions the import object gave the module's
+    /// function imports, which run in their own instances.
+    functions: Vec<ImportedFunction>,
     /// The `WebAssembly.Memory` the import object gave the module's memory
     /// import: the instance keeps it alive and exports it under its own
     /// identity.
@@ -1479,6 +1545,7 @@ impl Runtime<'_> {
         let mut imports = Imports::new();
         let mut offered = Offered {
             callable: Vec::new(),
+            functions: Vec::new(),
             memory: None,
             globals: Vec::new(),
             tables: Vec::new(),
@@ -1486,7 +1553,8 @@ impl Runtime<'_> {
         let Some(object) = object else {
             return Ok((imports, offered));
         };
-        for import in &module.imports {
+        let mut function_index = 0u32;
+        for (position, import) in module.imports.iter().enumerate() {
             let R::Object(provided) = object.get(&units(import.module))? else {
                 continue;
             };
@@ -1494,7 +1562,23 @@ impl Runtime<'_> {
             let value = provided.get(&units(import.name))?;
             match import.desc {
                 ImportDesc::Func(_) => {
+                    let index = function_index;
+                    function_index += 1;
                     if let R::Object(function) = &value
+                        && let Some(data) = function.wasm_function()
+                        && data.is_numeric()
+                    {
+                        // It runs in its own instance, on the fuel of this
+                        // one, and is the same object when exported again.
+                        imports.function(import.module, import.name, data.host_function());
+                        offered.functions.push(ImportedFunction {
+                            position,
+                            index,
+                            module: import.module.to_owned(),
+                            name: import.name.to_owned(),
+                            cell: function.clone(),
+                        });
+                    } else if let R::Object(function) = &value
                         && function.is_callback()
                     {
                         offered
@@ -1680,6 +1764,24 @@ impl Runtime<'_> {
                 if callable {
                     return self.wasm_refuse(site);
                 }
+                // A function of another signature, as the engine words it.
+                if error.kind == LinkErrorKind::Signature
+                    && let Some(function) = offered.functions.iter().find(|function| {
+                        error.message.starts_with(&format!(
+                            "import #{} {}:{}: ",
+                            function.position, function.module, function.name
+                        ))
+                    })
+                {
+                    return self.wasm_error(
+                        "LinkError",
+                        &format!(
+                            "imported function {}:{} signature doesn't match the provided WebAssembly function's signature",
+                            function.module, function.name
+                        ),
+                        site,
+                    );
+                }
                 let name = match error.kind {
                     LinkErrorKind::MissingModule => "TypeError",
                     _ => "LinkError",
@@ -1742,6 +1844,13 @@ impl Runtime<'_> {
             realm.hold_at(&instance_cell, table, EDGE_TABLES + position)?;
         }
         let mut by_index: Vec<(u32, ObjectRef)> = Vec::new();
+        // The functions it imports from instances: it keeps them alive with
+        // their instances, and they are what its exports and tables hand out
+        // for them.
+        for function in &offered.functions {
+            realm.wasm_register_function(&instance_cell, function.index, &function.cell)?;
+            by_index.push((function.index, function.cell.clone()));
+        }
         let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
         let mut table_cells: Vec<ObjectRef> = Vec::new();
