@@ -867,7 +867,6 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
         script_source: &[u16],
         realm: &Rc<Realm>,
         available: &mut usize,
-        builtin_frames: &mut HashMap<BuiltinFrame, Code<'a, B>>,
         print: impl FnOnce(&[R]) -> Result<R, Error>,
     ) -> Result<(), Error> {
         let Some(step) = self.tasks.next.take() else {
@@ -1006,7 +1005,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 {
                     // A job can run after the outermost script returned.
                     // Builtin frames capture no script lexical environment.
-                    (builtin_code(builtin_frames, method)?, None)
+                    (builtin_code(&mut self.builtins, method)?, None)
                 } else {
                     let runtime = Runtime::new(realm);
                     let site = Site {

@@ -93,7 +93,16 @@ impl Runtime<'_> {
                 || object.has_array_storage()
                 || object.callback_info().is_some()
         };
-        if !supported(target) || !supported(handler) {
+        let collection_target = target.collection_kind().is_some()
+            || matches!(
+                target.host_constructor(),
+                Some(HostConstructor::Collection(_))
+            )
+            || matches!(
+                target.collection_function(),
+                Some((_, crate::interpreter::object::CollectionFunction::Method(_)))
+            );
+        if !(supported(target) || collection_target) || !supported(handler) {
             return Err(self.unsupported(site));
         }
         let realm = self.realm();

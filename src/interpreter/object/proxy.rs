@@ -3,7 +3,8 @@
 // Source/JavaScriptCore/runtime/{ProxyObject,ProxyConstructor}.cpp.
 // See ../WEBKIT-LICENSES.
 
-//! Proxy operations on ordinary objects, arrays and script functions. A trap
+//! Proxy operations on ordinary objects, arrays, collections, collection
+//! constructors and methods, and script functions. A trap
 //! suspends the property instruction just like a script accessor. Its return
 //! is checked against the *current* target descriptor on the VM stack.
 

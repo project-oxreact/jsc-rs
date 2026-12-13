@@ -103,6 +103,11 @@ impl Runtime<'_> {
         let parent = if base.as_scalar().is_some_and(Word::is_null) {
             None
         } else {
+            // A proxy superclass would itself be the constructor's prototype.
+            // ObjectSpace cannot yet perform inherited proxy traps.
+            if matches!(base, R::Object(o) if o.proxy_callable(true)) {
+                return Err(super::proxy::unsupported());
+            }
             // Derived host constructors allocate their instance using new.target.
             let Some(function) = base.object().ok().filter(|o| {
                 o.is_array_constructor()

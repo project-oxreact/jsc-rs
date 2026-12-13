@@ -146,6 +146,7 @@ mod tests {
             .unwrap();
         let words = child.words();
         let mut stack = Stack {
+            builtins: HashMap::new(),
             frames: vec![Some(caller), Some(child)],
             live: vec![0, 1],
             free: vec![],

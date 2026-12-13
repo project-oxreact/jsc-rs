@@ -3,7 +3,8 @@
 // Reflect.apply follows WebKit Source/JavaScriptCore/builtins/ReflectObject.js.
 // See ../../WEBKIT-LICENSES.
 
-use super::{Error, Kind, ObjectRef, R, Runtime, Site};
+use super::{Error, Kind, ObjectRef, R, Runtime, Site, Trap};
+use crate::interpreter::object::{CollectionFunction, HostConstructor};
 
 impl ObjectRef {
     /// Only use the target for intrinsic lookup when no script can
@@ -36,6 +37,15 @@ impl ObjectRef {
             .borrow()
             .get(&slots.target)
             .is_some_and(|info| !construct || info.constructible)
+            || matches!(
+                realm.host_constructors.borrow().get(&slots.target),
+                Some(HostConstructor::Collection(_))
+            )
+            || (!construct
+                && matches!(
+                    realm.collection_functions.borrow().get(&slots.target),
+                    Some((_, CollectionFunction::Method(_)))
+                ))
     }
 
     pub(in crate::interpreter) fn proxy_call(
@@ -52,11 +62,27 @@ impl ObjectRef {
             .ok_or(Error::BudgetExceeded(offset))?;
         let list = Runtime::new(&self.0.realm).array(args.to_vec())?;
         // A construct instruction carries newTarget in its receiver word.
-        if construct {
-            self.prepare(Kind::Construct, vec![list, receiver.clone()], false)
+        let target = if construct {
+            self.prepare(Kind::Construct, vec![list, receiver.clone()], false)?
         } else {
-            self.prepare(Kind::Apply, vec![receiver.clone(), list], false)
+            self.prepare(Kind::Apply, vec![receiver.clone(), list], false)?
+        };
+        if matches!(
+            target.host_constructor(),
+            Some(HostConstructor::Collection(_))
+        ) || target.collection_function().is_some()
+        {
+            // Use the same continuation as a trap getter returning undefined.
+            let forward = Trap {
+                proxy: self.clone(),
+                target: target.clone(),
+                kind: Kind::Forward(construct),
+                args: args.to_vec(),
+                lookup: None,
+            };
+            return Err(forward.schedule(target, receiver.clone(), true));
         }
+        Ok(target)
     }
 }
 

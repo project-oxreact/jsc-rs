@@ -371,6 +371,7 @@ impl<'a, B> Activation<'a, B> {
 // Retained frames are charged to the same register budget as active ones.
 // Owning them here keeps cycles through the function object out of Rc.
 struct Stack<'a, B> {
+    builtins: HashMap<BuiltinFrame, Code<'a, B>>,
     frames: Vec<Option<Activation<'a, B>>>,
     live: Vec<usize>,
     free: Vec<usize>,
@@ -430,13 +431,73 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
     }
 
+    fn builtin(
+        &mut self,
+        method: BuiltinFrame,
+        receiver: RuntimeValue,
+        args: &[RuntimeValue],
+        pending: Option<&super::AccessorCall>,
+        realm: &Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        let code = builtin_code(&mut self.builtins, method)?;
+        let parent = self.ancestor(0).ok_or(Error::Heap)?;
+        if let Some(mut child) = self.activate(code, args, parent, pending, realm, available)? {
+            child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
+            self.push(child);
+        }
+        Ok(())
+    }
+
     fn accessor(
         &mut self,
         call: super::AccessorCall,
         functions: &[Code<'a, B>],
         realm: &std::rc::Rc<Realm>,
         available: &mut usize,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        // A proxy may forward a native call immediately or after a script
+        // getter. The caller's destination and new.target survive both paths.
+        if let Some(trap) = &call.proxy
+            && let Some(owner) = realm.intrinsic_global(&call.function)
+        {
+            realm.enter_global(owner);
+            let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
+            let site = Site { offset, text: &[] };
+            let runtime = Runtime::new(realm);
+            let result = match call.function.host_constructor() {
+                Some(HostConstructor::Collection(kind)) if trap.forwards_construct() => {
+                    return self.builtin(
+                        BuiltinFrame::Collection(kind),
+                        call.receiver.clone(),
+                        &trap.arguments(),
+                        Some(&call),
+                        realm,
+                        available,
+                    );
+                }
+                Some(HostConstructor::Collection(kind)) => {
+                    Err(runtime.collection_call_error(kind, site))
+                }
+                _ => runtime.call_collection_function(
+                    call.function.collection_function().ok_or(Error::Heap)?,
+                    &call.receiver,
+                    &trap.arguments(),
+                    site,
+                ),
+            };
+            return match result {
+                Ok(value) => self.last_mut().ok_or(Error::Heap)?.receive(value, realm),
+                Err(Error::Thrown { value, .. }) => self.raise(available, offset, value),
+                Err(error) => Err(error),
+            };
+        }
         let info = call.function.callback_info().ok_or(Error::Heap)?;
         realm.enter_global(self.frame(info.parent.frame).global);
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
@@ -483,7 +544,10 @@ impl<'a, B: Copy> Stack<'a, B> {
         functions: &[Code<'a, B>],
         realm: &std::rc::Rc<Realm>,
         available: &mut usize,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
         let callee = &child.block;
         child.constructing = true;
         child.registers[callee.locals + NEW_TARGET] = new_target.clone();
@@ -785,7 +849,6 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
-    let mut builtin_frames = HashMap::new();
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -796,6 +859,7 @@ fn execute_script_inner<B: ScriptHost>(
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
+        builtins: HashMap::new(),
         frames: vec![Some(entry)],
         live: vec![0],
         free: Vec::new(),
@@ -836,7 +900,6 @@ fn execute_script_inner<B: ScriptHost>(
                 script_source,
                 &realm,
                 &mut available,
-                &mut builtin_frames,
                 |args| host(print, args, Runtime::new(&realm), script_source),
             )?;
             continue;
@@ -1298,9 +1361,9 @@ fn execute_script_inner<B: ScriptHost>(
                     object.and_then(|o| BuiltinFrame::for_call(o, &args, construct))
                 };
                 if let Some(method) = builtin {
-                    let code = builtin_code(&mut builtin_frames, method)?;
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
+                    let code = builtin_code(&mut stack.builtins, method)?;
                     let parent = stack.ancestor(0).ok_or(Error::Heap)?;
                     if let Some(mut child) =
                         stack.activate(code, &args, parent, None, &realm, &mut available)?
