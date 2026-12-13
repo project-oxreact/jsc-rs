@@ -44,6 +44,9 @@
 //! direct eval resolves dot-relative paths from the defining module. Other
 //! names address virtual keys directly. There is no file, package, network
 //! or native loader. A script without a module loader rejects with TypeError.
+//! Ordinary scripts can opt in with [crate::compiler::compile_with_modules]
+//! or [crate::embedding::compile_with_modules]. Their virtual caller ID
+//! anchors relative imports without registering the script as a module.
 //! Import arguments are evaluated synchronously. Conversion exceptions reject
 //! the promise, as do invalid IDs (TypeError), missing sources (Error), and
 //! parse or binding failures (SyntaxError). Engine limits and unsupported

@@ -46,8 +46,16 @@ impl Graph {
         globals: Option<Scope>,
         shell: bool,
     ) -> Loader<Builtin> {
+        // Each uncached compilation copies the script's lexical addresses.
+        // Account for the names as well as the incoming source and code.
+        let scope_cost = globals.as_ref().map_or(0, |scope| {
+            scope.keys().map(|name| name.len() + 1).sum::<usize>()
+        });
         std::rc::Rc::new(move |entry, registry, base, budget| {
             let graph = crate::modules::link_static(entry, &sources, registry, budget)?;
+            *budget = budget
+                .checked_sub(scope_cost)
+                .ok_or(crate::modules::LoadError::Budget)?;
             let script =
                 graph.compile_graph(true, Some(base), registry, globals.as_ref(), shell)?;
             Ok(LoadedCode {
