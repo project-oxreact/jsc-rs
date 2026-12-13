@@ -95,6 +95,7 @@ fn polymorphic_learning_is_bounded_and_degrades_to_megamorphic() {
     let stats = &run.stats;
     assert!(stats.hits >= 12, "{stats:?}");
     assert!(stats.slow(SlowReason::Megamorphic) >= 1, "{stats:?}");
+    assert!(stats.invalidations >= 1, "{stats:?}");
     assert!(
         run.events
             .iter()
@@ -195,6 +196,7 @@ fn prototype_mutation_delete_redefine_and_attributes_refresh_guards() {
     let run = assert_same_as_uncached(source);
     assert!(run.stats.hits >= 8, "{:?}", run.stats);
     assert!(run.stats.misses >= 2, "{:?}", run.stats);
+    assert!(run.stats.invalidations >= 1, "{:?}", run.stats);
 }
 
 #[test]

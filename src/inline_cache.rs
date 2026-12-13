@@ -354,6 +354,7 @@ pub struct PropertyInlineCache {
     capacity: usize,
     cases: Vec<AccessCase>,
     megamorphic: bool,
+    invalidated: bool,
 }
 
 impl PropertyInlineCache {
@@ -371,6 +372,7 @@ impl PropertyInlineCache {
             capacity: capacity.max(1),
             cases: Vec::new(),
             megamorphic: false,
+            invalidated: false,
         }
     }
 
@@ -404,8 +406,16 @@ impl PropertyInlineCache {
     /// This models a watchpoint firing: stale guards must not be reused, but
     /// a later decision may record fresh cases from current snapshots.
     pub fn invalidate(&mut self) {
+        self.invalidated |= !self.cases.is_empty() || self.megamorphic;
         self.cases.clear();
         self.megamorphic = false;
+    }
+
+    /// Returns and clears whether this cache dropped a stale case, overflowed
+    /// into megamorphic mode or was explicitly invalidated since the last
+    /// check.
+    pub fn take_invalidated(&mut self) -> bool {
+        std::mem::take(&mut self.invalidated)
     }
 
     /// Decides the access described by `chain`.
@@ -426,7 +436,11 @@ impl PropertyInlineCache {
             return Decision::Slow(SlowReason::Megamorphic);
         }
 
+        let before = self.cases.len();
         self.cases.retain(|case| case.is_fresh(graph));
+        if self.cases.len() != before {
+            self.invalidated = true;
+        }
 
         match classify(self.kind, lookup(graph, &self.key, chain)) {
             Classified::Cacheable(outcome) => self.install(chain, outcome),
@@ -463,6 +477,7 @@ impl PropertyInlineCache {
         if self.cases.len() >= self.capacity {
             self.cases.clear();
             self.megamorphic = true;
+            self.invalidated = true;
             return Decision::Slow(SlowReason::Megamorphic);
         }
 
@@ -798,6 +813,67 @@ mod tests {
             GuardResult::Megamorphic
         );
         assert_eq!(mega.case_count(), 0);
+    }
+
+    #[test]
+    fn stale_cases_and_megamorphic_overflow_report_invalidations() {
+        let mut fixture = Fixture::new();
+        let mut cache = PropertyInlineCache::new(AccessKind::Get, "own");
+        assert!(matches!(
+            fixture.probe(&mut cache),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                ..
+            }
+        ));
+        assert!(!cache.take_invalidated());
+
+        let added = fixture
+            .graph
+            .add_property(fixture.receiver_shape, key("extra"), writable())
+            .unwrap();
+        fixture.receiver_shape = added.shape;
+        assert!(matches!(
+            fixture.probe(&mut cache),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                ..
+            }
+        ));
+        assert!(
+            cache.take_invalidated(),
+            "dropping a stale case must be observable"
+        );
+        assert!(!cache.take_invalidated());
+
+        let mut graph = ShapeGraph::new();
+        let x = key("own");
+        let root = graph.root(None);
+        let a = graph
+            .add_property(root, x.clone(), writable())
+            .unwrap()
+            .shape;
+        let b_root = graph
+            .add_property(root, key("y"), writable())
+            .unwrap()
+            .shape;
+        let b = graph.add_property(b_root, x, writable()).unwrap().shape;
+        let a_chain = ChainSnapshot::new(ShapeGuard::snapshot(&graph, a).unwrap(), &[]);
+        let b_chain = ChainSnapshot::new(ShapeGuard::snapshot(&graph, b).unwrap(), &[]);
+        let mut mega = PropertyInlineCache::with_capacity(AccessKind::Get, "own", 1);
+        assert!(matches!(
+            mega.decide(&graph, &a_chain),
+            Decision::Hit { .. }
+        ));
+        assert!(!mega.take_invalidated());
+        assert_eq!(
+            mega.decide(&graph, &b_chain),
+            Decision::Slow(SlowReason::Megamorphic)
+        );
+        assert!(mega.take_invalidated());
+        mega.invalidate();
+        assert!(mega.take_invalidated());
+        assert!(!mega.take_invalidated());
     }
 
     #[test]

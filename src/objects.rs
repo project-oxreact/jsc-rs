@@ -1229,12 +1229,9 @@ impl ObjectSpace {
         }
 
         let chain = ChainSnapshot::new(receiver_guard, &proto_guards);
-        let prev_cases = cache.case_count();
-        let prev_mega = cache.is_megamorphic();
         let decision = cache.decide(&shapes, &chain);
-        let invalidated = matches!(decision, Decision::Slow(SlowReason::StaleSnapshot))
-            || (!prev_mega && cache.is_megamorphic())
-            || cache.case_count() < prev_cases;
+        let invalidated = cache.take_invalidated()
+            || matches!(decision, Decision::Slow(SlowReason::StaleSnapshot));
         let holder = match decision {
             Decision::Hit {
                 holder: Holder::Receiver,
