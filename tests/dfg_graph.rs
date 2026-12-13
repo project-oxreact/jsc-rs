@@ -1573,3 +1573,218 @@ fn graph_typeof_in_compiler_bytecode_and_rejection() {
         "{err:?}"
     );
 }
+
+#[test]
+fn graph_to_numeric_def_use_and_prediction() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-2), Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let tn_start = enter.len() + mov.len();
+    let tn = encode(
+        opcode_id("op_to_numeric").unwrap(),
+        &[Value::Register(-3), Value::Register(-2), Value::Unsigned(0)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, mov, tn, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ToNumeric)
+        .expect("ToNumeric node");
+    let node = &graph.nodes[idx];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    let inst = decode_at(&code.bytes, tn_start).unwrap();
+    assert_eq!(inst.opcode().name, "op_to_numeric");
+    assert_eq!(node.origin.offset, tn_start);
+    let Prediction::ToNumeric(pred) = node.prediction.unwrap() else {
+        panic!("to_numeric prediction")
+    };
+    // No profile slot: conservative value path.
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert!(!pred.speculates_int32());
+}
+
+#[test]
+fn graph_to_numeric_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let tn = encode(
+        opcode_id("op_to_numeric").unwrap(),
+        &[Value::Register(-3), Value::Register(-9), Value::Unsigned(0)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [tn, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn predict_to_numeric_profiled_cases() {
+    use jsc_rs::baseline::{BinaryArithProfile, ObservedResults, ObservedType};
+    use jsc_rs::dfg::predict_to_numeric;
+    // Int32-only operand, no double result -> Int32 (CheckOverflow).
+    let p = BinaryArithProfile::with_observed_types(ObservedType::INT32, ObservedType::EMPTY);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Int32Checked);
+    assert!(r.speculates_int32());
+    // Double result observed -> double.
+    let bits = p.bits()
+        | u16::from(ObservedResults::NON_NEG_ZERO_DOUBLE | ObservedResults::INT32_OVERFLOW);
+    let p2 = BinaryArithProfile::from_bits(bits).unwrap();
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::number(),
+        Some(p2),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Double);
+    // BigInt result observed -> heap BigInt.
+    let bits = p.bits() | u16::from(ObservedResults::HEAP_BIGINT);
+    let p3 = BinaryArithProfile::from_bits(bits).unwrap();
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::unknown(),
+        Some(p3),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::HeapBigInt);
+    // No feedback -> conservative value.
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::unknown(),
+        None,
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+}
+
+#[test]
+fn predict_to_numeric_mixed_and_constant_cases() {
+    use jsc_rs::baseline::{BinaryArithProfile, ObservedResults, ObservedType};
+    use jsc_rs::dfg::predict_to_numeric;
+    let mk = |lhs: ObservedType, results: u8| {
+        BinaryArithProfile::from_bits(
+            BinaryArithProfile::with_observed_types(lhs, ObservedType::EMPTY).bits()
+                | u16::from(results),
+        )
+        .unwrap()
+    };
+    let none = ObservedResults::from_bits(0).unwrap().bits();
+    let dbl = ObservedResults::NON_NEG_ZERO_DOUBLE;
+    let big = ObservedResults::HEAP_BIGINT;
+
+    // Mixed number + non-number operand: NOT Int32, NOT heap BigInt — the
+    // pinned catch-all keeps Int32|double (conservative divergence: no SpecBigInt
+    // unless a BigInt result was observed).
+    let mixed = mk(ObservedType::INT32.with_non_number(), none);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::unknown(),
+        Some(mixed),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+    assert!(!r.speculates_int32());
+    assert_eq!(
+        r.result.bits(),
+        SpeculatedType::INT32_ONLY | SpeculatedType::BYTECODE_DOUBLE
+    );
+
+    // Mixed WITH a double result observed: still generic value, and the
+    // result bits stay Int32|double (may_have_double_result only affects the
+    // number branch, which mixed skips).
+    let mixed2 = mk(ObservedType::INT32.with_non_number(), dbl);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::number(),
+        Some(mixed2),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+
+    // Mixed WITH BigInt result observed: result bits include heap BigInt
+    // (pinned catch-all adds SpecBigInt when mayHaveBigIntResult), still not
+    // HeapBigInt kind.
+    let mixed3 = mk(ObservedType::INT32.with_non_number(), big);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::unknown(),
+        Some(mixed3),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+    assert_eq!(
+        r.result.bits(),
+        SpeculatedType::INT32_ONLY | SpeculatedType::BYTECODE_DOUBLE | SpeculatedType::HEAP_BIGINT
+    );
+
+    // Pure non-number operand with BigInt result (a BigInt constant fed in):
+    // heap BigInt prediction.
+    let bn = mk(ObservedType::NON_NUMBER, big);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::bigint(),
+        Some(bn),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::HeapBigInt);
+
+    // Missing profile entirely: conservative value, number-or-bigint bits.
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::unknown(),
+        None,
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Value);
+    assert_eq!(
+        r.result.bits(),
+        SpeculatedType::INT32_ONLY | SpeculatedType::BYTECODE_DOUBLE
+    );
+
+    // Number operand with double result (a fraction constant): double.
+    let dn = mk(ObservedType::INT32.with_number(), dbl);
+    let r = predict_to_numeric(
+        jsc_rs::baseline::ResultType::number(),
+        Some(dn),
+        jsc_rs::dfg::NodeFlags::empty(),
+    );
+    assert_eq!(r.kind, ResultKind::Double);
+    assert!(!r.speculates_int32());
+}

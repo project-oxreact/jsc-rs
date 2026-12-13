@@ -68,6 +68,7 @@ mod sub;
 #[cfg(test)]
 mod tests;
 mod tonumber;
+mod tonumeric;
 
 pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
@@ -109,3 +110,4 @@ pub use sub::{
     lower_stream_subs, lower_sub_instruction, predict_sub,
 };
 pub use tonumber::predict_to_number;
+pub use tonumeric::predict_to_numeric;
