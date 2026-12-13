@@ -111,6 +111,7 @@ pub(super) enum Host {
     ArrayFromPrepare,
     ArrayFromLimit,
     Prototype(PrototypeKind),
+    ObjectValue,
     DerivedObject,
     LiteralPrototype,
     FinishNamespace,
@@ -1727,6 +1728,7 @@ impl Builtin {
             Host::ObjectPrototype(method) => {
                 return runtime.object_prototype_method(method, args, site);
             }
+            Host::ObjectValue => return runtime.construct_object(args.first(), self.offset),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::FinishNamespace => return runtime.finish_namespace(first),
             Host::LiteralPrototype => {

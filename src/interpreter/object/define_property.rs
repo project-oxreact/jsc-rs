@@ -836,6 +836,11 @@ fn own_descriptor(
                     if [get, set].iter().any(|id| {
                         *id != Value::UNDEFINED
                             && !callbacks.contains_key(id)
+                            && !realm
+                                .host_constructors
+                                .borrow()
+                                .get(id)
+                                .is_some_and(|kind| kind.is_object_intrinsic())
                             && !realm.collection_functions.borrow().contains_key(id)
                             && !realm.is_iterator_accessor(*id)
                     }) {

@@ -91,6 +91,7 @@ impl Compiler<'_> {
                 ));
             }
             ObjectFromEntries => return Ok((self.object_from_entries(&[first], call)?, 1)),
+            ObjectValue => (Host::ObjectValue, vec![first]),
             DerivedObject => {
                 let target = first - 1;
                 let prototype = self.iterator_member(target, "prototype")?;

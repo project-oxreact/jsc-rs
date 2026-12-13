@@ -9,6 +9,7 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    ObjectValue,
     DerivedObject,
     Object(ObjectMethod),
     ObjectGroupBy,
@@ -74,7 +75,7 @@ impl BuiltinFrame {
             }
             // Ordinary Object calls and new Object(value) perform ToObject.
             // With a distinct new.target, even an object argument is ignored.
-            Some(HostConstructor::Object) if matches!(new_target,Some(R::Object(target)) if target.identity()!=object.identity()) =>
+            Some(HostConstructor::Object) if matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity()) =>
             {
                 return Some(Self::DerivedObject);
             }
@@ -150,7 +151,7 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
             )
         };
-        let function = self.space.new_object(Some(function_prototype))?;
+        let function = self.vm_function(function_prototype)?;
         self.host_constructors
             .borrow_mut()
             .insert(function, HostConstructor::Object);
@@ -353,6 +354,23 @@ impl Realm {
 }
 
 impl HostConstructor {
+    // These functions can also be entered as property hooks or proxy traps.
+    pub(super) fn is_object_intrinsic(self) -> bool {
+        use BuiltinFrame::*;
+        matches!(
+            self,
+            Self::Object
+                | Self::Builtin(
+                    Object(_)
+                        | ObjectFromEntries
+                        | ObjectGroupBy
+                        | Reflect(_)
+                        | ReflectApply
+                        | ReflectConstruct { .. }
+                )
+        )
+    }
+
     // Both bytecode calls and job callbacks arrive here after entering the
     // function's global and running any necessary conversion frame.
     pub(in crate::interpreter) fn invoke(

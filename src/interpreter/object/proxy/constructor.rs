@@ -102,7 +102,13 @@ impl Runtime<'_> {
                 target.collection_function(),
                 Some((_, crate::interpreter::object::CollectionFunction::Method(_)))
             );
-        if !(supported(target) || collection_target) || !supported(handler) {
+        if !(supported(target)
+            || collection_target
+            || target
+                .host_constructor()
+                .is_some_and(HostConstructor::is_object_intrinsic))
+            || !supported(handler)
+        {
             return Err(self.unsupported(site));
         }
         let realm = self.realm();

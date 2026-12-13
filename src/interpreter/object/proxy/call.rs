@@ -37,10 +37,16 @@ impl ObjectRef {
             .borrow()
             .get(&slots.target)
             .is_some_and(|info| !construct || info.constructible)
-            || matches!(
-                realm.host_constructors.borrow().get(&slots.target),
-                Some(HostConstructor::Collection(_))
-            )
+            || realm
+                .host_constructors
+                .borrow()
+                .get(&slots.target)
+                .is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        HostConstructor::Collection(_) | HostConstructor::Object
+                    ) || !construct && kind.is_object_intrinsic()
+                })
             || (!construct
                 && matches!(
                     realm.collection_functions.borrow().get(&slots.target),
@@ -67,11 +73,7 @@ impl ObjectRef {
         } else {
             self.prepare(Kind::Apply, vec![receiver.clone(), list], false)?
         };
-        if matches!(
-            target.host_constructor(),
-            Some(HostConstructor::Collection(_))
-        ) || target.collection_function().is_some()
-        {
+        if target.host_constructor().is_some() || target.collection_function().is_some() {
             // Use the same continuation as a trap getter returning undefined.
             let forward = Trap {
                 proxy: self.clone(),

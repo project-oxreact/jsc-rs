@@ -4,6 +4,47 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let g=createGlobalObject(),keys=g.Object.keys,own=g.Reflect.ownKeys;
+         Promise.resolve({foo:1}).then(keys).then(v=>print(v.join(),v instanceof g.Array));
+         Promise.resolve({b:1}).then(own).then(v=>print(v.join(),v instanceof g.Array));
+         Promise.resolve(null).then(keys).catch(e=>print(e instanceof g.TypeError));
+         delete g.Object.keys;delete g.Reflect.ownKeys;gc();print([{},{}].map(keys)[0] instanceof g.Array)",
+        "true\nfoo true\nb true\ntrue",
+    ),
+    (
+        "let t={};Object.defineProperty(t,'k',{value:2});let bad=new Proxy(t,{get:Object});
+         try{bad.k}catch(e){print(e.name)}
+         let p=new Proxy({get x(){gc();throw 'getter'}},Reflect);try{Reflect.get(p,'x')}catch(e){print(e)}
+         let n=new Proxy(function(){},{get(t,k){print(k);return 1}});
+         let q=new Proxy(Object,{get construct(){gc();return undefined}});print(Reflect.construct(q,[t],n)!==t)",
+        "TypeError\ngetter\nprototype\ntrue",
+    ),
+    (
+        "let t={a:3,get b(){return this.a+1}},p=new Proxy(t,Reflect);
+         print(p.b,Reflect.get(p,'b',{a:7}),Object.keys(p).join(),Reflect.has(p,'a'));
+         print(Reflect.set(p,'a',6),t.a,p.b);gc();print(Reflect.deleteProperty(p,'a'),'a' in p);
+         let q=new Proxy({x:4},{get get(){print('lookup');return Reflect.get}});
+         print(q.x);let k=new Proxy(Object.keys,{get apply(){print('apply');return undefined}});print(k({v:1}).join())",
+        "4 8 a,b true\ntrue 6 7\ntrue false\nlookup\n4\napply\nv",
+    ),
+    (
+        "let arg={z:7};let P=new Proxy(Object,{get(t,k,r){print(k);return Reflect.get(t,k,r)}});
+         print(P(arg)===arg);let x=new P(arg);print(x!==arg,x.z,x instanceof Object);
+         let A=new Proxy(Object,Reflect);print(A(arg)===arg,new A(arg)===arg,Reflect.construct(A,[arg],Object)===arg);
+         let get=new Proxy(Reflect.get,{apply(t,r,args){print('apply');gc();return Reflect.apply(t,r,args)}});print(get(arg,'z'));
+         let g=createGlobalObject();let keys=new Proxy(g.Object.keys,{});print(keys(arg) instanceof g.Array)",
+        "true\nprototype\ntrue undefined true\ntrue false true\napply\n7\ntrue",
+    ),
+    (
+        "let g=createGlobalObject(),x={};
+         Object.defineProperty(x,'a',{get:g.Object,set:Object.freeze});
+         let v={n:7};x.a=v;print(Object.isFrozen(v),x.a instanceof g.Object,x.a===x.a);
+         let d=Object.getOwnPropertyDescriptor(x,'a');print(d.get===g.Object,d.set===Object.freeze);
+         Object.defineProperty(x,'b',{get:g.Reflect.ownKeys});try{x.b}catch(e){print(e instanceof g.TypeError,e.name)}
+         let p=new Proxy({},{ownKeys:Object.keys});print(Object.keys(p).length)",
+        "true true false\ntrue true\ntrue TypeError\n0",
+    ),
+    (
         "let list={get length(){print('length');return {valueOf(){print('convert');return 2}}},get 0(){print(0);gc();return {x:9}},get 1(){print(1);return 'x'}};
          print(Reflect.get.apply(null,list));let get=Reflect.get;
          try{get.apply(null,{length:2,get 0(){throw 'first'},get 1(){throw 'second'}})}catch(e){print(e)}
@@ -126,7 +167,8 @@ const CASES: &[(&str, &str)] = &[
          Object=O;let x={};let v=new Object((Object=function(){},x));print(v===x,Object!==O);globalThis.Object=O;
          function f(Object){return new Object(2)}print(f(O) instanceof Number)",
         "true 3 true\ntrue true\ntrue",
-    ),];
+    ),
+];
 
 fn script(source: &str) -> compiler::Script {
     compiler::compile(&source.encode_utf16().collect::<Vec<_>>())

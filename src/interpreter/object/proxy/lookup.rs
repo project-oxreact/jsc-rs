@@ -11,7 +11,11 @@ use crate::interpreter::object::{ReflectMethod as Reflect, reflect_call};
 impl Trap {
     pub(super) fn invoke(self, method: R, handler: ObjectRef, reflect: bool) -> Error {
         match method {
-            R::Object(f) if f.callback_info().is_some() => {
+            R::Object(f)
+                if f.callback_info().is_some()
+                    || f.host_constructor()
+                        .is_some_and(|kind| kind.is_object_intrinsic()) =>
+            {
                 self.schedule(f, R::Object(handler), reflect)
             }
             R::Object(f) if f.is_callback() => unsupported(),

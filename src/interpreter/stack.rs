@@ -444,27 +444,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         }
     }
 
-    fn builtin(
-        &mut self,
-        method: BuiltinFrame,
-        receiver: RuntimeValue,
-        args: &[RuntimeValue],
-        pending: Option<&super::AccessorCall>,
-        realm: &Rc<Realm>,
-        available: &mut usize,
-    ) -> Result<(), Error>
-    where
-        B: ScriptHost,
-    {
-        let code = builtin_code(&mut self.builtins, method)?;
-        let parent = self.ancestor(0).ok_or(Error::Heap)?;
-        if let Some(mut child) = self.activate(code, args, parent, pending, realm, available)? {
-            child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
-            self.push(child);
-        }
-        Ok(())
-    }
-
     fn accessor(
         &mut self,
         call: super::AccessorCall,
@@ -475,33 +454,60 @@ impl<'a, B: Copy> Stack<'a, B> {
     where
         B: ScriptHost,
     {
-        // A proxy may forward a native call immediately or after a script
-        // getter. The caller's destination and new.target survive both paths.
-        if let Some(trap) = &call.proxy
-            && let Some(owner) = realm.intrinsic_global(&call.function)
-        {
+        // Proxy lookup may run script before selecting a native trap or
+        // forwarding to the original target. Keep that continuation rooted
+        // through activation, then validate trap results on normal return.
+        if let Some(owner) = realm.intrinsic_global(&call.function) {
             realm.enter_global(owner);
+            let args = call.proxy.as_ref().map(|trap| trap.arguments());
+            let args = args.as_deref().unwrap_or(call.argument.as_slice());
+            let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
+            let frame = match call.function.host_constructor() {
+                Some(HostConstructor::Collection(kind)) if construct => {
+                    Some(BuiltinFrame::Collection(kind))
+                }
+                Some(HostConstructor::Object) => Some(
+                    BuiltinFrame::for_call(
+                        &call.function,
+                        args,
+                        construct.then_some(&call.receiver),
+                    )
+                    .unwrap_or(BuiltinFrame::ObjectValue),
+                ),
+                Some(HostConstructor::Builtin(_)) => {
+                    BuiltinFrame::for_call(&call.function, args, None)
+                }
+                _ => None,
+            };
+            if let Some(method) = frame {
+                let code = builtin_code(&mut self.builtins, method)?;
+                let parent = self.ancestor(0).ok_or(Error::Heap)?;
+                if let Some(mut child) =
+                    self.activate(code, args, parent, Some(&call), realm, available)?
+                {
+                    let caller = self.last_mut().ok_or(Error::Heap)?;
+                    child.builtin_origin = Some((caller.block.clone(), caller.call_site));
+                    child.registers[child.block.locals + FIRST_ARGUMENT - 1] = call.receiver;
+                    child.registers[child.block.locals + CALLEE] =
+                        RuntimeValue::Object(call.function);
+                    if !construct {
+                        child.trap = call.proxy;
+                    }
+                    self.push(child);
+                }
+                return Ok(());
+            }
             let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
             let site = Site { offset, text: &[] };
             let runtime = Runtime::new(realm);
             let result = match call.function.host_constructor() {
-                Some(HostConstructor::Collection(kind)) if trap.forwards_construct() => {
-                    return self.builtin(
-                        BuiltinFrame::Collection(kind),
-                        call.receiver.clone(),
-                        &trap.arguments(),
-                        Some(&call),
-                        realm,
-                        available,
-                    );
-                }
                 Some(HostConstructor::Collection(kind)) => {
                     Err(runtime.collection_call_error(kind, site))
                 }
                 _ => runtime.call_collection_function(
                     call.function.collection_function().ok_or(Error::Heap)?,
                     &call.receiver,
-                    &trap.arguments(),
+                    args,
                     site,
                 ),
             };

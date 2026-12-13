@@ -6,27 +6,27 @@ use super::*;
 use crate::property::Descriptor;
 
 impl Realm {
+    // Both script accessors and VM builtins resume in the interpreter
+    // after ObjectSpace has released all its heap borrows.
+    pub(super) fn vm_function(&self, proto: Value) -> Result<Value, ObjError> {
+        let id = self.space.new_function(
+            Rc::new(|_, call| {
+                Err(ObjError::ScriptAccessor {
+                    callee: call.callee,
+                    receiver: call.this,
+                    argument: call.args.first().copied(),
+                })
+            }),
+            vec![],
+        )?;
+        self.space.set_prototype_of(id, Some(proto))?;
+        Ok(id)
+    }
+
     pub(super) fn accessor_function(self: &Rc<Self>, length: u32) -> Result<R, Error> {
         self.collect()?;
         let proto = self.prototypes()?.object;
-        // ObjectSpace resolves descriptors and the actual receiver. Hand
-        // the call back to the bytecode loop after all heap borrows end.
-        let id = self
-            .space
-            .new_function(
-                Rc::new(|_, call| {
-                    Err(ObjError::ScriptAccessor {
-                        callee: call.callee,
-                        receiver: call.this,
-                        argument: call.args.first().copied(),
-                    })
-                }),
-                vec![],
-            )
-            .map_err(|_| Error::Heap)?;
-        self.space
-            .set_prototype_of(id, Some(proto))
-            .map_err(|_| Error::Heap)?;
+        let id = self.vm_function(proto).map_err(|_| Error::Heap)?;
         let function = self.load(id)?;
         self.define_data(
             &function,
