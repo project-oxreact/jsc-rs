@@ -1173,22 +1173,22 @@ pub fn resolve_options_with_data(
         None
     };
 
-    if let Some(text) = &options.unit {
-        if !valid_unit_option(text) {
-            return Err(NumberFormatError::Range(
-                "unit is not a well-formed unit identifier",
-            ));
-        }
+    if let Some(text) = &options.unit
+        && !valid_unit_option(text)
+    {
+        return Err(NumberFormatError::Range(
+            "unit is not a well-formed unit identifier",
+        ));
     }
     let resolved_unit = if style == Style::Unit {
         let unit = unit.expect("unit style was checked above");
         let identifier = unit_identifier(unit);
-        if let Some(text) = &options.unit {
-            if text != &identifier {
-                return Err(NumberFormatError::Unsupported(
-                    "unit data for the requested identifier is not supplied",
-                ));
-            }
+        if let Some(text) = &options.unit
+            && text != &identifier
+        {
+            return Err(NumberFormatError::Unsupported(
+                "unit data for the requested identifier is not supplied",
+            ));
         }
         Some(identifier)
     } else {
@@ -2487,13 +2487,13 @@ impl NumberFormat {
                 .ok_or(NumberFormatError::Unsupported(
                     "currency style requires explicit currency data",
                 ))?;
-            if let Some(text) = currency_text(currency, self.resolved.currency_display) {
-                if currency.position == CurrencyPosition::Prefix {
-                    parts.push(Part {
-                        kind: PartType::Currency,
-                        value: text.to_owned(),
-                    });
-                }
+            if let Some(text) = currency_text(currency, self.resolved.currency_display)
+                && currency.position == CurrencyPosition::Prefix
+            {
+                parts.push(Part {
+                    kind: PartType::Currency,
+                    value: text.to_owned(),
+                });
             }
         }
         if self.resolved.style == Style::Unit {
@@ -2522,13 +2522,13 @@ impl NumberFormat {
                 .ok_or(NumberFormatError::Unsupported(
                     "currency style requires explicit currency data",
                 ))?;
-            if let Some(text) = currency_text(currency, self.resolved.currency_display) {
-                if currency.position == CurrencyPosition::Suffix {
-                    parts.push(Part {
-                        kind: PartType::Currency,
-                        value: text.to_owned(),
-                    });
-                }
+            if let Some(text) = currency_text(currency, self.resolved.currency_display)
+                && currency.position == CurrencyPosition::Suffix
+            {
+                parts.push(Part {
+                    kind: PartType::Currency,
+                    value: text.to_owned(),
+                });
             }
         }
         if self.resolved.style == Style::Unit {
