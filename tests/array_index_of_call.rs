@@ -8,7 +8,8 @@
 //! is converted, and each index is checked with `HasProperty` before an
 //! ordinary get. Holes are skipped; inherited indexed values, accessors and
 //! proxies stay visible. Values compare with strict equality, so `NaN` never
-//! matches. Direct string and typed array methods keep their existing paths.
+//! matches. Direct string methods keep their existing path; a typed array
+//! whose object `fromIndex` needs script conversion uses the generic loop.
 //! Ignored tests compare a bounded generated corpus and bounded forms of the
 //! pinned indexOf tests with the native shell.
 //!
@@ -111,6 +112,57 @@ from-mutate-delete:-1
 override:["custom:1:0","custom:a:0"]
 "#;
 
+const RESIZE_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('borrowed-generic', function () { var o={0:'a',1:'b',length:2}; return [Array.prototype.indexOf.call(o,'b'),Array.prototype.indexOf.call(o,'z')].join(','); });
+show('borrowed-sparse', function () { var a=[1,,3,,5]; return [Array.prototype.indexOf.call(a,undefined),Array.prototype.indexOf.call(a,3),Array.prototype.indexOf.call(a,5,3)].join(','); });
+show('borrowed-length-captured', function () { var o={0:'a',1:'b',length:2}; return Array.prototype.indexOf.call(o,'b',{valueOf:function(){o.length=0;return 0;}}); });
+show('borrowed-from-adds', function () { var o={0:'a',length:1}; return Array.prototype.indexOf.call(o,'b',{valueOf:function(){o[1]='b';o.length=2;return 0;}}); });
+show('borrowed-shrink', function () { var b=new ArrayBuffer(24,{maxByteLength:32}); var a=new BigInt64Array(b); a[0]=1n;a[1]=2n;a[2]=3n; var f={valueOf:function(){b.resize(8);return 0;}}; return [Array.prototype.indexOf.call(a,2n,f),Array.prototype.indexOf.call(a,1n,f),Array.prototype.indexOf.call(a,undefined,f)].join(','); });
+show('borrowed-shrink-zero', function () { var b=new ArrayBuffer(4,{maxByteLength:20}); var a=new Int8Array(b); var f={valueOf:function(){b.resize(0);return 10;}}; return [Array.prototype.indexOf.call(a,undefined,f),a.length].join(','); });
+show('borrowed-shrink-oob', function () { var b=new ArrayBuffer(4,{maxByteLength:20}); var a=new Int8Array(b,1); var f={valueOf:function(){b.resize(0);return 10;}}; return [Array.prototype.indexOf.call(a,undefined,f),a.length].join(','); });
+show('borrowed-grow', function () { var b=new ArrayBuffer(8,{maxByteLength:32}); var a=new Int8Array(b); a[0]=1; var f={valueOf:function(){b.resize(16);return 0;}}; return [Array.prototype.indexOf.call(a,1,f),Array.prototype.indexOf.call(a,undefined,f)].join(','); });
+show('borrowed-detach-undefined', function () { var b=new ArrayBuffer(8); var a=new Int8Array(b); var f={valueOf:function(){b.transfer();return 0;}}; return Array.prototype.indexOf.call(a,undefined,f); });
+show('borrowed-detach-value', function () { var b=new ArrayBuffer(8); var a=new Int8Array(b); a[0]=1; var f={valueOf:function(){b.transfer();return 0;}}; return Array.prototype.indexOf.call(a,1,f); });
+show('borrowed-nan', function () { var a=new Float32Array([NaN,-0,1.5]); return [Array.prototype.indexOf.call(a,NaN),Array.prototype.indexOf.call(a,0),Array.prototype.indexOf.call(a,1.5)].join(','); });
+show('borrowed-bigint', function () { var a=new BigInt64Array([1n,2n]); return [Array.prototype.indexOf.call(a,2n),Array.prototype.indexOf.call(a,2)].join(','); });
+show('direct-object-from', function () { var a=new Int32Array([1,2,3]); return [a.indexOf(3,{valueOf:function(){return -1;}}),a.indexOf(2,{toString:function(){return '1';}})].join(','); });
+show('direct-object-from-bigint', function () { var a=new BigInt64Array([1n,2n,3n]); return a.indexOf(2n,{valueOf:function(){return 1;}}); });
+show('direct-shrink', function () { var b=new ArrayBuffer(24,{maxByteLength:32}); var a=new BigInt64Array(b); a[0]=1n;a[1]=2n;a[2]=3n; var f={valueOf:function(){b.resize(8);return 0;}}; return [a.indexOf(2n,f),a.indexOf(1n,f),a.indexOf(undefined,f)].join(','); });
+show('direct-shrink-zero', function () { var b=new ArrayBuffer(4,{maxByteLength:20}); var a=new Int8Array(b); var f={valueOf:function(){b.resize(0);return 10;}}; return [a.indexOf(undefined,f),a.length].join(','); });
+show('direct-shrink-oob', function () { var b=new ArrayBuffer(4,{maxByteLength:20}); var a=new Int8Array(b,1); var f={valueOf:function(){b.resize(0);return 10;}}; return [a.indexOf(undefined,f),a.length].join(','); });
+show('direct-grow', function () { var b=new ArrayBuffer(8,{maxByteLength:32}); var a=new Int8Array(b); a[0]=1; var f={valueOf:function(){b.resize(16);return 0;}}; return [a.indexOf(1,f),a.indexOf(undefined,f)].join(','); });
+show('direct-detach', function () { var b=new ArrayBuffer(8); var a=new Int8Array(b); a[0]=1; var f={valueOf:function(){b.transfer();return 0;}}; return a.indexOf(1,f); });
+show('direct-detached-start', function () { var b=new ArrayBuffer(8); var a=new Int8Array(b); b.transfer(); return a.indexOf(1,{valueOf:function(){return 0;}}); });
+show('direct-nan', function () { var a=new Float32Array([NaN,-0,1.5]); return [a.indexOf(NaN),a.indexOf(0),a.indexOf(1.5)].join(','); });
+show('generic-hole-throw', function () { var o={length:3}; Object.defineProperty(o,'1',{get:function(){throw new RangeError('g');}}); return Array.prototype.indexOf.call(o,'x',0); });
+"#;
+
+const RESIZE_EXPECTED: &[&str] = &[
+    "borrowed-generic:1,-1",
+    "borrowed-sparse:-1,2,4",
+    "borrowed-length-captured:1",
+    "borrowed-from-adds:-1",
+    "borrowed-shrink:-1,0,-1",
+    "borrowed-shrink-zero:-1,0",
+    "borrowed-shrink-oob:-1,0",
+    "borrowed-grow:0,-1",
+    "borrowed-detach-undefined:-1",
+    "borrowed-detach-value:-1",
+    "borrowed-nan:-1,1,2",
+    "borrowed-bigint:1,-1",
+    "direct-object-from:2,1",
+    "direct-object-from-bigint:1",
+    "direct-shrink:-1,0,-1",
+    "direct-shrink-zero:-1,0",
+    "direct-shrink-oob:-1,0",
+    "direct-grow:0,-1",
+    "direct-detach:-1",
+    "direct-detached-start:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "direct-nan:-1,1,2",
+    "generic-hole-throw:RangeError|g",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -160,6 +212,23 @@ fn index_of_call_prints_what_the_native_shell_printed() {
     let output = run_script(rust_shell(), None, SCRIPT);
     assert_success("fixed indexOf", &output);
     assert_eq!(String::from_utf8(output.stdout).unwrap(), EXPECTED);
+}
+
+#[test]
+fn borrowed_index_of_covers_sparse_and_resizable_receivers() {
+    let output = run_script(rust_shell(), None, RESIZE_SCRIPT);
+    assert_success("resizable indexOf", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), RESIZE_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn resizable_typed_index_of_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), RESIZE_SCRIPT);
+    let actual = run_script(rust_shell(), None, RESIZE_SCRIPT);
+    assert_same_output("resizable typed indexOf", &expected, &actual);
 }
 
 #[test]
@@ -277,6 +346,7 @@ fn pinned_index_of_programs_match_native() {
             "array-indexof-have-a-bad-time-getter.js",
             Some(("testLoopCount", "20")),
         ),
+        ("typedarray-indexOf-out-of-range-double.js", None),
     ];
     let (native, lib) = native_shell();
     for (name, replacement) in programs {

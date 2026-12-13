@@ -44,8 +44,9 @@
 //! then read with an ordinary property get, so holes are skipped while
 //! inherited values, accessors and proxies stay visible. Values compare with
 //! strict equality, so `NaN` never matches and either zero matches the other.
-//! Direct array calls use the same generic loop; strings and typed arrays keep
-//! their existing paths.
+//! Direct array calls use the same generic loop; strings keep their existing
+//! path, and typed arrays use the generic loop when an object `fromIndex` needs
+//! script conversion.
 
 use super::conversion::Hint;
 use super::*;

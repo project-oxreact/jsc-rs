@@ -867,7 +867,6 @@ fn unsupported_paths_fail_explicitly() {
         "Object.keys(new Uint8Array(2))",
         "Object.freeze(new Uint8Array(2))",
         // Converting an object needs user code.
-        "new Uint8Array(2).indexOf(0, {valueOf: 1})",
         "new Uint8Array(1)[0] = {valueOf: 1}",
         // The value converts before the index is checked, so an invalid index does not excuse it.
         "new Uint8Array(1)[5] = {valueOf: 1}",

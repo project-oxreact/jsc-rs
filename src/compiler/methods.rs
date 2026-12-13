@@ -592,13 +592,18 @@ impl Compiler<'_> {
                 let generic = self.out.new_label();
                 let done = self.out.new_label();
                 let value = self.local()?;
-                if matches!(method, StringMethod::Includes) {
+                let typed_host = match method {
+                    StringMethod::Includes => Some(Host::TypedIncludesNeedsScript),
+                    StringMethod::IndexOf => Some(Host::TypedIndexOfNeedsScript),
+                    _ => None,
+                };
+                if let Some(typed_host) = typed_host {
                     // A typed view's host method cannot convert an object
                     // fromIndex, which may resize or detach the buffer. Use
                     // the generic loop when the view is valid and the
                     // argument needs script conversion.
                     let typed = self.emit_call(
-                        Callee::Host(Host::TypedIncludesNeedsScript),
+                        Callee::Host(typed_host),
                         &inputs[..inputs.len().min(3)],
                         call,
                         false,
