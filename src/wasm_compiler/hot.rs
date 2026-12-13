@@ -6,6 +6,9 @@
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
 #[path = "direct.rs"]
 pub(super) mod direct;
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "indirect.rs"]
+pub(super) mod indirect;
 use super::*;
 use std::rc::Rc;
 
@@ -45,6 +48,8 @@ pub struct TrapPoint {
 }
 
 struct Pool {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    turn: Cell<u64>,
     threshold: u32,
     types: Signatures,
     functions: Vec<u32>,
@@ -54,6 +59,8 @@ struct Pool {
     native: Cell<usize>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     memory: crate::wasm_exec::Memory,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    tables: Vec<Option<crate::wasm_exec::Table>>,
 }
 
 pub(crate) struct Hot {
@@ -74,8 +81,11 @@ pub(crate) fn configure(
     imports: &[u32],
     threshold: u32,
     _memory: &crate::wasm_exec::Memory,
+    _tables: (&[crate::wasm_exec::Table], usize),
 ) {
     let pool = Rc::new(Pool {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        turn: Cell::new(0),
         threshold: threshold.max(1),
         types: types.clone(),
         functions: imports
@@ -89,6 +99,14 @@ pub(crate) fn configure(
         native: Cell::new(128),
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         memory: _memory.clone(),
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        tables: _tables
+            .0
+            .iter()
+            .take(64)
+            .enumerate()
+            .map(|(i, t)| (i >= _tables.1).then(|| t.clone()))
+            .collect(),
     });
     for f in funcs {
         f.invalidate();
@@ -113,6 +131,8 @@ impl Hot {
     }
 
     pub(crate) fn handoff(&self, vm: bool) {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        self.pool.turn.set(self.pool.turn.get().wrapping_add(1));
         self.update(|p| {
             p.host_exits = p.host_exits.saturating_add(1);
             if vm {

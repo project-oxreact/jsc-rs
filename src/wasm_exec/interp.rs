@@ -659,12 +659,12 @@ impl State {
     fn table_set(&mut self, table: u32) -> Result<(), Trap> {
         let value = self.pop()?;
         let index = self.pop()? as u32;
-        *self
-            .table(table)?
-            .lock()?
+        let mut data = self.table(table)?.lock()?;
+        *data
             .entries
             .get_mut(index as usize)
             .ok_or(Trap::OutOfBoundsTable)? = value;
+        data.changed(1);
         Ok(())
     }
 
@@ -694,6 +694,7 @@ impl State {
         let range = Self::table_range(data.entries.len(), start, count)?;
         if let Some(slots) = data.entries.get_mut(range) {
             slots.fill(value);
+            data.changed(count as usize);
         }
         Ok(())
     }
@@ -748,6 +749,7 @@ impl State {
             let from = Self::table_range(data.entries.len(), from, count)?;
             let to = Self::table_range(data.entries.len(), to, count)?;
             data.entries.copy_within(from, to.start);
+            data.changed(count as usize);
             return Ok(());
         }
         let source = source.lock()?;
@@ -759,6 +761,7 @@ impl State {
             .get_mut(to)
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(source.entries.get(from).ok_or(Trap::Inconsistent)?);
+        destination.changed(count as usize);
         Ok(())
     }
 
@@ -775,6 +778,7 @@ impl State {
             .get_mut(to)
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(segment.get(from).ok_or(Trap::Inconsistent)?);
+        data.changed(count as usize);
         Ok(())
     }
 

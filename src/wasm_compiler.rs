@@ -61,6 +61,12 @@ pub struct Report {
     pub direct_sites: usize,
     pub direct_calls: u64,
     pub direct_misses: u64,
+    pub indirect_sites: usize,
+    pub indirect_guards: u64,
+    pub indirect_misses: u64,
+    pub indirect_invalidations: u64,
+    pub indirect_calls: u64,
+    pub indirect_regions: u64,
     /// Separate sealed word-access stubs, in addition to native SSA blocks.
     pub native_memory_entries: u64,
     pub native_narrow_entries: u64,
@@ -107,6 +113,10 @@ pub(crate) fn report(funcs: &[Func]) -> Report {
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             if let Some(region) = &plan.region {
                 region.report(&mut out);
+            }
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            for site in plan.indirect.values() {
+                site.report(&mut out);
             }
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             for site in plan.direct.values() {
@@ -246,6 +256,8 @@ pub(crate) struct Plan {
     region: Option<crate::baseline::wasm_native::Region>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     direct: BTreeMap<usize, hot::direct::Site>,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    indirect: BTreeMap<usize, hot::indirect::Site>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     native: BTreeMap<usize, crate::baseline::wasm_native::Leaf>,
     proc: Procedure,

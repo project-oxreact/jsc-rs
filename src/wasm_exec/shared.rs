@@ -409,6 +409,7 @@ impl std::error::Error for TableError {}
 
 #[derive(Debug)]
 pub(super) struct TableData {
+    pub(super) version: u64,
     pub entries: Vec<u64>,
     /// The most entries this table itself allows, if it declares a maximum.
     pub maximum: Option<u32>,
@@ -418,6 +419,13 @@ pub(super) struct TableData {
 }
 
 impl TableData {
+    // Version the storage, not individual wrappers. A saturated version
+    // permanently disables caching instead of reviving an old stamp.
+    pub(super) fn changed(&mut self, count: usize) {
+        if count != 0 {
+            self.version = self.version.saturating_add(1);
+        }
+    }
     /// The most entries `table.grow` can reach: the declared maximum, the
     /// `2^31 - 1` that a table operand allows and the limit.
     fn ceiling(&self) -> usize {
@@ -438,6 +446,7 @@ impl TableData {
         }
         self.entries.try_reserve_exact(new - old).ok()?;
         self.entries.resize(new, fill);
+        self.changed(new - old);
         u32::try_from(old).ok()
     }
 }
@@ -564,6 +573,7 @@ impl Table {
             element,
             host,
             cell: Rc::new(RefCell::new(TableData {
+                version: 0,
                 entries,
                 maximum,
                 limit: limit as usize,
@@ -573,6 +583,25 @@ impl Table {
 
     pub(super) fn lock(&self) -> Result<RefMut<'_, TableData>, Trap> {
         self.cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)
+    }
+
+    // The index is meaningful only in this instance's own function
+    // space. VM-backed tables and unsupported versions always dispatch.
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn observe_call(&self, index: u32) -> Option<(u64, Option<usize>)> {
+        if self.host || self.element != RefType::FuncRef {
+            return None;
+        }
+        let data = self.lock().ok()?;
+        if data.version == u64::MAX {
+            return None;
+        }
+        let target = data
+            .entries
+            .get(index as usize)
+            .and_then(|bits| bits.checked_sub(1))
+            .and_then(|v| usize::try_from(v).ok());
+        Some((data.version, target))
     }
 
     /// The type of the entries.
@@ -631,6 +660,7 @@ impl Table {
             .get_mut(index as usize)
             .ok_or(TableError::OutOfBounds)?;
         *entry = value.bits();
+        data.changed(1);
         Ok(())
     }
 

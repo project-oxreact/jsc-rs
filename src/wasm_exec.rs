@@ -948,6 +948,7 @@ impl Instance {
             &self.linked.type_ids,
             threshold,
             &self.state.memory,
+            (&self.state.tables, self.linked.tables.len()),
         );
     }
 
@@ -1269,6 +1270,7 @@ impl Prepared {
             &self.linked.type_ids,
             threshold,
             &self.state.memory,
+            (&self.state.tables, self.linked.tables.len()),
         );
     }
 
@@ -1438,6 +1440,7 @@ impl Segments {
                         .get_mut(offset as usize..end as usize)
                         .ok_or_else(|| fail(inconsistent("element segment bounds")))?
                         .copy_from_slice(&items);
+                    entries.changed(items.len());
                     state.elems.borrow_mut().push(Vec::new());
                 }
             }
@@ -1499,12 +1502,12 @@ impl Suspension {
             .ok_or(Trap::Inconsistent)?;
         let begin = start as usize;
         let end = begin.checked_add(items.len()).ok_or(Trap::Inconsistent)?;
-        table
-            .lock()?
-            .entries
+        let mut data = table.lock()?;
+        data.entries
             .get_mut(begin..end)
             .ok_or(Trap::Inconsistent)?
             .copy_from_slice(items);
+        data.changed(items.len());
         Ok(())
     }
 

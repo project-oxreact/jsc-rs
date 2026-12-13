@@ -2989,3 +2989,369 @@ fn native_remainders_and_high_word_divisors_preserve_store_and_trap_order() {
         );
     }
 }
+
+fn indirect_kernel() -> Vec<u8> {
+    let mut m = Module::new();
+    let sig = m.ty(&[I32], &[I32]);
+    let step = m.func(sig, &[], Code::new().get(0).i32(3).op(0x6a));
+    let choose = m.func(
+        sig,
+        &[(1, I32)],
+        Code::new()
+            .get(0)
+            .i32(1)
+            .op(0x71)
+            .if_(&[I32], Code::new().i32(3), Some(Code::new().i32(1)))
+            .tee(1)
+            .get(0)
+            .op(0x6a),
+    );
+    let nullary = m.ty(&[], &[I32]);
+    let wrong = m.func(nullary, &[], Code::new().i32(7));
+    m.table(4, Some(6));
+    m.export("t", 1, 0);
+    m.elements(0, 0, &[step, choose, wrong]);
+    for (name, selector) in [
+        ("constant", Code::new().i32(0)),
+        ("local", Code::new().get(1)),
+        ("alternate", Code::new().get(0).i32(1).op(0x71)),
+    ] {
+        m.export_func(
+            name,
+            &[I32, I32],
+            &[I32],
+            &[(1, I32)],
+            Code::new()
+                .loop_(
+                    &[0x40],
+                    Code::new()
+                        .get(2)
+                        .then(selector)
+                        .call_indirect(sig, 0)
+                        .set(2)
+                        .get(0)
+                        .i32(1)
+                        .op(0x6b)
+                        .tee(0)
+                        .br_if(0),
+                )
+                .get(2),
+        );
+    }
+    m.build()
+}
+
+#[test]
+fn indirect_loops_preserve_every_short_admission_and_taken_edge() {
+    let bytes = indirect_kernel();
+    let mut cold = Instance::new(&bytes).unwrap();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(2);
+    for (name, selector, sum) in [("constant", 0, 96), ("local", 1, 64), ("alternate", 0, 96)] {
+        let args = [Value::I32(32), Value::I32(selector)];
+        for fuel in [64, 0, 1, 2, 3, 4, 5, 62, 63, 65] {
+            hot.set_fuel(fuel);
+            cold.set_fuel(fuel);
+            let result = cold.call(name, &args);
+            if fuel < 64 {
+                assert_eq!(result, Err(CallError::Trap(Trap::OutOfFuel)));
+            } else {
+                assert_eq!(result, Ok(vec![Value::I32(sum)]));
+            }
+            assert_eq!(hot.call(name, &args), result);
+            assert_eq!(hot.fuel_left(), cold.fuel_left());
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "bounded release comparison of native table transitions"]
+fn bounded_indirect_timing() {
+    use std::{hint::black_box, time::Instant};
+    for (name, selector, sum) in [("constant", 0, 96), ("local", 1, 64), ("alternate", 0, 96)] {
+        let mut i = Instance::new(&indirect_kernel()).unwrap();
+        i.enable_hot_b3(2);
+        i.set_fuel(64);
+        let run = |i: &mut Instance| {
+            assert_eq!(
+                i.call(name, black_box(&[Value::I32(32), Value::I32(selector)]))
+                    .unwrap(),
+                [Value::I32(sum)]
+            );
+            assert_eq!(i.fuel_left(), 0);
+        };
+        for _ in 0..3 {
+            run(&mut i);
+        }
+        let before = i.b3_report();
+        let mut samples = [0u128; 7];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..32 {
+                run(&mut i);
+            }
+            *sample = start.elapsed().as_nanos() / 32;
+        }
+        samples.sort_unstable();
+        let r = i.b3_report();
+        eprintln!(
+            "{name} median={} ns/export native={} regions={} ir={}",
+            samples[3],
+            r.native_entries - before.native_entries,
+            r.region_entries - before.region_entries,
+            r.ir_entries - before.ir_entries
+        );
+    }
+}
+
+#[test]
+fn table_epochs_follow_successful_publication_across_wasm_and_host_aliases() {
+    let mut m = Module::new();
+    let sig = m.ty(&[], &[I32]);
+    let f = m.func(sig, &[], Code::new().i32(9));
+    m.table(3, Some(4));
+    m.export("t", 1, 0);
+    m.elements(0, 0, &[f]);
+    m.passive_elements(&[f]);
+    for (name, body) in [
+        ("set", Code::new().i32(1).i32(0).table_get(0).table_set(0)),
+        (
+            "fill",
+            Code::new().i32(0).i32(0).table_get(0).i32(2).table_fill(0),
+        ),
+        ("copy", Code::new().i32(1).i32(0).i32(2).table_copy(0, 0)),
+        ("init", Code::new().i32(2).i32(0).i32(1).table_init(1, 0)),
+        (
+            "grow",
+            Code::new()
+                .i32(1)
+                .table_get(0)
+                .i32(1)
+                .table_grow(0)
+                .op(0x1a),
+        ),
+        ("empty", Code::new().i32(3).i32(0).i32(0).table_copy(0, 0)),
+        ("bad", Code::new().i32(3).i32(0).i32(2).table_copy(0, 0)),
+    ] {
+        m.export_func(name, &[], &[], &[], body);
+    }
+    let mut i = Instance::new(&m.build()).unwrap();
+    i.enable_hot_b3(1);
+    let t = i.exported_table("t").unwrap();
+    let version = || t.lock().unwrap().version;
+    assert_eq!(version(), 1);
+    for name in ["set", "fill", "copy", "init", "grow"] {
+        let before = version();
+        i.call(name, &[]).unwrap();
+        assert_eq!(version(), before + 1, "{name}");
+    }
+    let before = version();
+    i.call("empty", &[]).unwrap();
+    i.call("grow", &[]).unwrap();
+    assert_eq!(
+        i.call("bad", &[]),
+        Err(CallError::Trap(Trap::OutOfBoundsTable))
+    );
+    assert!(t.set(4, Value::FuncRef(None)).is_err());
+    assert_eq!(version(), before);
+    let alias = t.clone();
+    alias.set(3, Value::FuncRef(None)).unwrap();
+    alias.set(3, Value::FuncRef(Some(f))).unwrap();
+    assert_eq!(version(), before + 2);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_table_calls_invalidate_on_alias_writes_growth_and_bad_targets() {
+    let bytes = indirect_kernel();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let t = hot.exported_table("t").unwrap();
+    let call = |hot: &mut Instance, slot| hot.call("local", &[Value::I32(1), Value::I32(slot)]);
+    hot.set_fuel(2);
+    for _ in 0..4 {
+        assert_eq!(call(&mut hot, 0).unwrap(), [Value::I32(3)]);
+    }
+    let before = hot.b3_report();
+    assert_eq!(
+        (
+            before.indirect_guards,
+            before.indirect_calls,
+            before.indirect_misses
+        ),
+        (4, 2, 2)
+    );
+    t.set(0, Value::FuncRef(None)).unwrap();
+    t.set(0, Value::FuncRef(Some(0))).unwrap();
+    call(&mut hot, 0).unwrap();
+    assert_eq!(hot.b3_report().indirect_calls, before.indirect_calls);
+    call(&mut hot, 0).unwrap();
+    assert_eq!(hot.b3_report().indirect_calls, before.indirect_calls + 1);
+    t.grow(1, Value::FuncRef(Some(0))).unwrap();
+    call(&mut hot, 0).unwrap();
+    let r = hot.b3_report();
+    assert_eq!((r.indirect_invalidations, r.indirect_calls), (2, 3));
+    for fuel in [1, 2] {
+        hot.set_fuel(fuel);
+        for (slot, trap) in [
+            (2, Trap::BadSignature),
+            (3, Trap::BadSignature),
+            (-1, Trap::OutOfBoundsCallIndirect),
+            (5, Trap::OutOfBoundsCallIndirect),
+        ] {
+            assert_eq!(call(&mut hot, slot), Err(CallError::Trap(trap)));
+            assert_eq!(hot.fuel_left(), fuel - 1);
+        }
+    }
+    t.set(0, Value::FuncRef(Some(2))).unwrap();
+    assert_eq!(call(&mut hot, 0), Err(CallError::Trap(Trap::BadSignature)));
+    assert_eq!(hot.b3_report().indirect_calls, 3);
+    hot.invalidate_b3();
+    assert_eq!(hot.b3_report().indirect_sites, 0);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn warm_table_call_never_skips_stack_depth_or_selector_checks() {
+    let mut m = Module::new();
+    let sig = m.ty(&[I32], &[I32]);
+    let f = m.func(sig, &[(2, I32)], Code::new().get(0).get(1).op(0x6a));
+    m.table(2, Some(2));
+    m.elements(0, 0, &[f]);
+    let entry = m.export_func(
+        "run",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().i32(3).get(0).call_indirect(sig, 0),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::with_limits(
+        &bytes,
+        Limits {
+            max_stack_slots: 6,
+            max_call_depth: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    hot.enable_hot_b3(1);
+    for _ in 0..4 {
+        assert_eq!(hot.call("run", &[Value::I32(0)]).unwrap(), [Value::I32(3)]);
+    }
+    let before = hot.b3_report();
+    assert_eq!(before.indirect_calls, 2);
+    for occupied in [(1, 0), (0, 1)] {
+        for (selector, trap) in [
+            (0, Trap::StackOverflow),
+            (1, Trap::BadSignature),
+            (2, Trap::OutOfBoundsCallIndirect),
+        ] {
+            for fuel in [1, 2] {
+                assert!(
+                    matches!(hot.begin_bounded(entry,&[Value::I32(selector)],fuel,occupied),Err(CallError::Trap(t)) if t==trap)
+                );
+                assert_eq!(hot.fuel_left(), fuel - 1);
+            }
+        }
+    }
+    assert_eq!(hot.b3_report().indirect_calls, before.indirect_calls);
+}
+
+#[test]
+fn linked_table_callees_move_mixed_locals_and_results_above_a_live_reference() {
+    use super::builder::EXTERNREF;
+    let mut m = Module::new();
+    let sig = m.ty(&[I32, I64, F64], &[I64, F64]);
+    let pair = m.ty(&[], &[I64, F64]);
+    let yes = Code::new()
+        .get(1)
+        .i64(2)
+        .op(0x7e)
+        .tee(3)
+        .get(2)
+        .op(0x9a)
+        .tee(4);
+    let no = Code::new().get(3).get(1).op(0x7d).get(4).get(2).op(0xa0);
+    let target = m.func(
+        sig,
+        &[(1, I64), (1, F64)],
+        Code::new().get(0).if_(&[pair as u8], yes, Some(no)),
+    );
+    m.table(1, Some(1));
+    m.elements(0, 0, &[target]);
+    m.export_func(
+        "mixed",
+        &[EXTERNREF, I32, I64, F64, I32],
+        &[EXTERNREF, I64, F64],
+        &[],
+        Code::new()
+            .get(0)
+            .ref_null_extern()
+            .set(0)
+            .get(1)
+            .get(2)
+            .get(3)
+            .get(4)
+            .call_indirect(sig, 0),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    let mut cold = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    for n in 0..8 {
+        let args = [
+            Value::ExternRef(Some(21)),
+            Value::I32(n % 2),
+            Value::I64(3),
+            Value::F64(2.5),
+            Value::I32(0),
+        ];
+        let result = hot.call("mixed", &args).unwrap();
+        assert_eq!(result, cold.call("mixed", &args).unwrap());
+        assert_eq!(
+            result,
+            [
+                args[0],
+                Value::I64(if n % 2 == 1 { 6 } else { -3 }),
+                Value::F64(if n % 2 == 1 { -2.5 } else { 2.5 })
+            ]
+        );
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!(
+            (
+                r.indirect_guards,
+                r.indirect_regions,
+                r.indirect_calls,
+                r.ir_entries
+            ),
+            (8, 6, 6, 0),
+            "{r:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn polymorphic_table_cache_links_the_observed_callees_only() {
+    let mut i = Instance::new(&indirect_kernel()).unwrap();
+    i.enable_hot_b3(1);
+    i.set_fuel(64);
+    let args = [Value::I32(32), Value::I32(0)];
+    let initial = i.call("alternate", &args).unwrap();
+    let before = i.b3_report();
+    assert_eq!(i.call("alternate", &args).unwrap(), initial);
+    let after = i.b3_report();
+    assert_eq!(after.indirect_guards - before.indirect_guards, 32);
+    assert_eq!(after.indirect_calls - before.indirect_calls, 32);
+    assert_eq!(after.indirect_regions - before.indirect_regions, 16);
+    assert_eq!(after.indirect_misses, before.indirect_misses);
+    assert_eq!(i.fuel_left(), 0);
+}

@@ -198,7 +198,12 @@ impl Region {
             }
             bodies.insert(pc, body);
         }
-        if bodies.values().filter(|body| body.branch).count() + accesses.len() < 2 {
+        // One if/else diamond is already worth linking when the entire
+        // callee can return without a runtime transition.
+        let diamond = bodies.len() == blocks.len()
+            && accesses.is_empty()
+            && blocks.values().any(|b| matches!(b.exit, Op::IfFalse(_)));
+        if !diamond && bodies.values().filter(|body| body.branch).count() + accesses.len() < 2 {
             return None;
         }
         let mut linker = Linker {
@@ -295,6 +300,17 @@ impl Region {
         })
     }
 
+    // A paid edge, unsupported body, effect or non-returning terminal
+    // leaves an exit other than Return. Such a callee needs real frames.
+    pub(crate) fn returns_only(&self) -> bool {
+        self.window.is_none()
+            && self.covers(0)
+            && !self.exits.is_empty()
+            && self
+                .exits
+                .iter()
+                .all(|exit| matches!(exit.action, Op::Return))
+    }
     pub(crate) fn block_count(&self) -> usize {
         self.entries.len()
     }

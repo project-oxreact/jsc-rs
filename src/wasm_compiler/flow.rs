@@ -316,6 +316,8 @@ pub(super) fn graph(
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         direct: hot::direct::Site::find(&blocks),
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        indirect: hot::indirect::Site::find(&blocks),
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         native: BTreeMap::new(),
         proc,
         blocks,

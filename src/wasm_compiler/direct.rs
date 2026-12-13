@@ -79,7 +79,7 @@ impl Site {
     }
 }
 
-fn infallible(op: Op) -> bool {
+pub(super) fn infallible(op: Op) -> bool {
     matches!(op,Op::LocalGet(_)|Op::LocalSet(_)|Op::LocalTee(_)|Op::Number(..)|Op::Select|Op::Drop|
         Op::Numeric(0x45..=0x6c|0x71..=0x7e|0x83..=0xa7|0xac|0xad|0xb2..=0xc4))
 }
@@ -283,7 +283,12 @@ impl Hot {
     }
 }
 
-pub(crate) struct Guard<'a> {
+pub(crate) enum Guard<'a> {
+    Direct(Direct<'a>),
+    Indirect(indirect::Dispatch<'a>),
+}
+
+pub(crate) struct Direct<'a> {
     original: &'a Plan,
     code: &'a Specialization,
     callee: &'a Hot,
@@ -294,10 +299,17 @@ impl Plan {
         &'a self,
         pc: usize,
         funcs: &'a [Func],
-        caller: &Func,
+        caller: &'a Func,
         imported: usize,
         capacity: usize,
     ) -> Option<Guard<'a>> {
+        if let Some(site) = self.indirect.get(&pc)
+            && self.native.contains_key(&pc)
+        {
+            return Some(Guard::Indirect(indirect::Dispatch::new(
+                self, site, funcs, caller, imported, capacity,
+            )?));
+        }
         let site = self.direct.get(&pc)?;
         let callee = funcs.get(site.function.checked_sub(imported)?)?;
         if std::ptr::eq(caller, callee) || callee.plan.borrow().is_none() {
@@ -319,15 +331,31 @@ impl Plan {
             code.misses.set(code.misses.get().saturating_add(1));
             return None;
         }
-        Some(Guard {
+        Some(Guard::Direct(Direct {
             original: self,
             code,
             callee: callee.hot.as_ref()?,
-        })
+        }))
     }
 }
 
 impl Guard<'_> {
+    pub(crate) fn run(
+        &self,
+        pc: usize,
+        base: usize,
+        stack: &mut Vec<u64>,
+        scratch: &mut Scratch,
+        site: &mut usize,
+        fuel: &mut u64,
+    ) -> Result<(usize, Op, u64), crate::wasm_exec::Trap> {
+        match self {
+            Self::Direct(g) => g.run(pc, base, stack, scratch, site, fuel),
+            Self::Indirect(g) => g.run(pc, base, stack, scratch, site, fuel),
+        }
+    }
+}
+impl Direct<'_> {
     pub(crate) fn run(
         &self,
         pc: usize,
