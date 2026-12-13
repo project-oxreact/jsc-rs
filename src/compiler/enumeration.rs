@@ -190,6 +190,12 @@ impl Compiler<'_> {
     }
 
     pub(super) fn iterator_next(&mut self, regs: &IteratorRegs) -> Result<()> {
+        self.iterator_step(regs, None)
+    }
+
+    // A skipped result still observes done. Intrinsic cursors obtain
+    // their value during next itself, before this decision is made.
+    pub(super) fn iterator_step(&mut self, regs: &IteratorRegs, skip: Option<i32>) -> Result<()> {
         let intrinsic = self.out.new_label();
         let ready = self.out.new_label();
         self.out.branch(
@@ -202,6 +208,10 @@ impl Compiler<'_> {
         self.mov(regs.done, done)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(done)], ready)?;
+        if let Some(skip) = skip {
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(skip)], ready)?;
+        }
         let item = self.iterator_member(result, "value")?;
         self.mov(regs.item, item)?;
         self.out.branch(opcode("op_jmp"), &[], ready)?;

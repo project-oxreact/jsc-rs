@@ -50,6 +50,8 @@ impl Compiler<'_> {
             ToArray | ForEach | Reduce | SomeMatch | Every | Find => {
                 self.terminal(method, this, first)?
             }
+            Map | Filter | Take | Drop => self.create_helper(method, this, first)?,
+            HelperNext | HelperReturn => self.resume_helper(this, method == HelperReturn)?,
             Construct => {
                 let ctor = self.helper_op(Constructor, &[])?;
                 let derived = self.out.new_label();
@@ -157,6 +159,10 @@ impl Compiler<'_> {
             SomeMatch => "some",
             Every => "every",
             Find => "find",
+            Map => "map",
+            Filter => "filter",
+            Take => "take",
+            Drop => "drop",
             _ => unreachable!(),
         };
         let object = self.conversion_test("op_is_object", iter)?;
@@ -168,7 +174,7 @@ impl Compiler<'_> {
             &format!("Iterator.prototype.{name} requires that |this| be an Object."),
         )?;
         self.out.bind(valid)?;
-        if method != ToArray {
+        if !matches!(method, ToArray | Take | Drop) {
             let callable = self.conversion_test("op_is_callable", callback)?;
             let ok = self.out.new_label();
             self.out
@@ -276,5 +282,108 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], loop_head)?;
         self.out.bind(done)?;
         Ok(result)
+    }
+}
+impl Compiler<'_> {
+    fn create_helper(&mut self, kind: IteratorBuiltin, iter: i32, arg: i32) -> Result<i32> {
+        self.check_helper_args(iter, arg, kind)?;
+        let input = if matches!(kind, IteratorBuiltin::Take | IteratorBuiltin::Drop) {
+            let start = self.out.position();
+            let number = self.numeric_input(arg)?;
+            let limit = self.helper_op(IteratorOp::CheckLimit(kind), &[number])?;
+            self.close_on_error(start, iter)?;
+            limit
+        } else {
+            arg
+        };
+        let next = self.iterator_member(iter, "next")?;
+        self.helper_op(IteratorOp::Lazy(kind), &[iter, next, input])
+    }
+
+    // No VM stack survives suspension. Keep the iterator record and
+    // counters in traced slots, and re-enter with a fresh frame per call.
+    fn resume_helper(&mut self, owner: i32, closing: bool) -> Result<i32> {
+        use IteratorOp::*;
+        let iter = self.helper_op(Enter { closing }, &[owner])?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(iter)], done)?;
+        let start = self.out.position();
+        let finish = self.out.new_label();
+        if closing {
+            self.close_iterator(iter, (0, 0))?;
+        } else {
+            self.helper_body(owner, iter, finish)?;
+        }
+        self.helper_catch(start, |c, error| {
+            c.helper_op(Complete, &[owner])?;
+            c.emit("op_throw", &[Register(error)])
+        })?;
+        self.out.bind(finish)?;
+        self.helper_op(Complete, &[owner])?;
+        self.out.bind(done)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.helper_result(undefined, true)
+    }
+
+    fn helper_body(&mut self, owner: i32, iter: i32, finish: Label) -> Result<()> {
+        use IteratorBuiltin::*;
+        use IteratorOp::*;
+        let next = self.helper_op(Next, &[owner])?;
+        let regs = self.direct_iterator(iter, next)?;
+        let take = self.helper_op(Is(Take), &[owner])?;
+        let drop = self.helper_op(Is(Drop), &[owner])?;
+        let filter = self.helper_op(Is(Filter), &[owner])?;
+        let callback = self.helper_op(Callback, &[owner])?;
+        let no = self.constant(Word::FALSE)?;
+        let skip = self.snapshot(no)?;
+        let head = self.out.new_label();
+        let step = self.out.new_label();
+        let emit_value = self.out.new_label();
+        let check_drop = self.out.new_label();
+        self.out.bind(head)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(take)], check_drop)?;
+        let more = self.helper_op(Consume, &[owner])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(more)], step)?;
+        self.close_iterator(iter, (0, 0))?;
+        self.out.branch(opcode("op_jmp"), &[], finish)?;
+        self.out.bind(check_drop)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(drop)], step)?;
+        let dropping = self.helper_op(Consume, &[owner])?;
+        self.mov(skip, dropping)?;
+        self.out.bind(step)?;
+        self.iterator_step(&regs, Some(skip))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(regs.done)], finish)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(skip)], head)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(drop)], emit_value)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(take)], emit_value)?;
+        let index = self.helper_op(Index, &[owner])?;
+        let start = self.out.position();
+        let mapped = self.emit_call(
+            Callee::Register(callback),
+            &[regs.item, index],
+            (0, 0),
+            false,
+        )?;
+        self.close_on_error(start, iter)?;
+        let map = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(filter)], map)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(mapped)], head)?;
+        self.out.branch(opcode("op_jmp"), &[], emit_value)?;
+        self.out.bind(map)?;
+        self.mov(regs.item, mapped)?;
+        self.out.bind(emit_value)?;
+        let result = self.helper_result(regs.item, false)?;
+        self.helper_op(Suspend, &[owner])?;
+        self.emit("op_ret", &[Register(result)])
     }
 }

@@ -181,7 +181,7 @@ impl Compiler<'_> {
     }
 
     // Complete ToNumber before accessing the next argument's conversion hooks.
-    fn numeric_input(&mut self, input: i32) -> Result<i32> {
+    pub(super) fn numeric_input(&mut self, input: i32) -> Result<i32> {
         let primitive = self.primitive(input, (0, 0), Hint::Number)?;
         let result = self.local()?;
         self.emit(

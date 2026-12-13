@@ -115,3 +115,38 @@ fn terminal_consumers() {
 fn live_terminal() {
     check(TERMINAL, true)
 }
+const LAZY: &[(&str, &str)] = &[
+    (
+        "let a=[1,2,3,4].values().map((x,i)=>x+i).filter((x,i)=>i%2===0).drop(1).take(1);print(a instanceof Iterator,a[Symbol.iterator]()===a,Object.prototype.toString.call(a));print(a.next(99).value,a.next().done,a.return(8).value);print(Iterator.from('a🐈').map(x=>x+x).toArray().join(':'))",
+        "true true [object Iterator Helper]\n5 true undefined\naa:🐈🐈",
+    ),
+    (
+        "let it={i:0,get next(){print('next');return function(){let i=this.i++;return {done:i===3,get value(){print('value',i);return i}}}},return(){print('return',arguments.length);return {}}};let h=Iterator.prototype.drop.call(it,{valueOf(){print('limit');return 1.9}}).take(1);delete it.next;print(h.next().value);print(h.next().done,h.next().done);",
+        "limit\nnext\nvalue 1\n1\nreturn 0\ntrue true",
+    ),
+    (
+        "for(let k of ['take','drop'])for(let v of [NaN,-1,9007199254740992,{valueOf(){throw 5}}]){let it={get next(){throw 7},get return(){print('close');throw 6}};try{Iterator.prototype[k].call(it,v)}catch(e){print(e===5||e instanceof RangeError)}}",
+        "close\ntrue\nclose\ntrue\nclose\ntrue\nclose\ntrue\nclose\ntrue\nclose\ntrue\nclose\ntrue\nclose\ntrue",
+    ),
+    (
+        "function make(){let h;let i={next(){return {value:8}},return(){try{print('reenter',h.next().done)}catch(e){print(e.message)}return {}}};h=Iterator.prototype.map.call(i,x=>{gc();try{h.return()}catch(e){print(e.message)}return x});return h}let a=make();print(a.return().done);let b=make();fullGC();print(b.next().value);print(b.return().done,b.next().done)",
+        "reenter true\ntrue\nGenerator is executing\n8\nGenerator is executing\ntrue true",
+    ),
+    (
+        "let it={next(){return {value:2}},return(){print('close');throw 9}};let h=Iterator.prototype.filter.call(it,x=>{throw 6});try{h.next()}catch(e){print(e,h.next().done)}let t=Iterator.prototype.take.call(it,0);try{t.next()}catch(e){print(e,t.next().done)};let a=[1].values().map(x=>x);for(let k of ['next','return'])try{a[k].call({})}catch(e){print(e instanceof TypeError)}",
+        "close\n6 true\nclose\n9 true\ntrue\ntrue",
+    ),
+    (
+        "function* g(){try{yield 2;yield 4}finally{print('close')}}let h=g().map(x=>x+1);for(let a of h){print(a);break}print(h.next().done);print(new Set([2,3]).values().take(Infinity).drop(-0.5).toArray().join())",
+        "3\nclose\ntrue\n2,3",
+    ),
+];
+#[test]
+fn lazy_helpers() {
+    check(LAZY, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_lazy() {
+    check(LAZY, true)
+}

@@ -16,11 +16,21 @@ pub(crate) enum IteratorBuiltin {
     SomeMatch,
     Every,
     Find,
+    Map,
+    Filter,
+    Take,
+    Drop,
+    HelperNext,
+    HelperReturn,
 }
 impl IteratorBuiltin {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::From
+            Self::Map
+            | Self::Filter
+            | Self::Take
+            | Self::Drop
+            | Self::From
             | Self::ForEach
             | Self::Reduce
             | Self::SomeMatch
@@ -39,27 +49,63 @@ pub(crate) enum IteratorOp {
     Wrap,
     WrappedIterator,
     WrappedNext,
+    CheckLimit(IteratorBuiltin),
+    Lazy(IteratorBuiltin),
+    Enter { closing: bool },
+    Is(IteratorBuiltin),
+    Next,
+    Callback,
+    Index,
+    Consume,
+    Suspend,
+    Complete,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Roots {
     constructor: Value,
     wrapper: Value,
+    helper: Value,
 }
 impl Roots {
-    pub(super) fn values(self) -> [Value; 2] {
-        [self.constructor, self.wrapper]
+    pub(super) fn values(self) -> [Value; 3] {
+        [self.constructor, self.wrapper, self.helper]
     }
 }
 
 // Slots contain heap handles only. Their owner traces the outgoing edges,
 // so even a callback that closes over its own iterator can be collected.
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Initial,
+    Running,
+    Suspended,
+}
+
+pub(super) struct Helper {
+    kind: IteratorBuiltin,
+    state: State,
+    iterator: Value,
+    next: Value,
+    callback: Value,
+    // The current callback index or the remaining take/drop count.
+    count: f64,
+}
+
 pub(super) enum Slot {
+    Done,
+    Lazy(Helper),
     Wrapper { iterator: Value, next: Value },
 }
 impl Slot {
     fn visit(&self, visit: &mut dyn FnMut(Value)) {
         match *self {
+            Self::Done => {}
+            Self::Lazy(ref h) => {
+                visit(h.iterator);
+                visit(h.next);
+                visit(h.callback);
+            }
             Self::Wrapper { iterator, next } => {
                 visit(iterator);
                 visit(next);
@@ -79,6 +125,8 @@ impl Realm {
         let constructor =
             self.dynamic_intrinsic(function, "Iterator", HostConstructor::Iterator)?;
         let wrapper = self.space.new_object(Some(proto))?;
+        let helper = self.space.new_object(Some(proto))?;
+        self.define_tag(helper, "Iterator Helper")?;
         let define = |owner, name: &str, v, mutable| {
             self.space.define_own_property(
                 owner,
@@ -98,6 +146,12 @@ impl Realm {
             (proto, "some", SomeMatch),
             (proto, "every", Every),
             (proto, "find", Find),
+            (proto, "map", Map),
+            (proto, "filter", Filter),
+            (proto, "take", Take),
+            (proto, "drop", Drop),
+            (helper, "next", HelperNext),
+            (helper, "return", HelperReturn),
         ] {
             let f = self.dynamic_intrinsic(
                 function,
@@ -147,6 +201,7 @@ impl Realm {
         Ok(Roots {
             constructor,
             wrapper,
+            helper,
         })
     }
 
@@ -202,6 +257,47 @@ impl Runtime<'_> {
                 let next = realm.store_with(args[1].clone(), false)?;
                 realm.iterator_object(roots.iterator.wrapper, Slot::Wrapper { iterator, next })
             }
+            CheckLimit(kind) => {
+                let n = args[0].try_to_number()?;
+                let method = if kind == IteratorBuiltin::Take {
+                    "take"
+                } else {
+                    "drop"
+                };
+                if n.is_nan() || n.trunc() < 0. || (n.is_finite() && n > 9_007_199_254_740_991.) {
+                    let reason = if n.is_nan() {
+                        "must not be NaN."
+                    } else {
+                        "must be non-negative safe integer or +Infinity"
+                    };
+                    return Err(self.throw_range_error(
+                        &format!("Iterator.prototype.{method} argument {reason}"),
+                        site,
+                    ));
+                }
+                Ok(Word::from_number_purified(n.trunc()).into())
+            }
+            Lazy(kind) => {
+                realm.collect()?;
+                let (count, callback) =
+                    if matches!(kind, IteratorBuiltin::Take | IteratorBuiltin::Drop) {
+                        (args[2].try_to_number()?, Value::UNDEFINED)
+                    } else {
+                        (0., realm.store_with(args[2].clone(), false)?)
+                    };
+                let h = Helper {
+                    kind,
+                    state: State::Initial,
+                    iterator: realm.store_with(args[0].clone(), false)?,
+                    next: realm.store_with(args[1].clone(), false)?,
+                    callback,
+                    count,
+                };
+                realm.iterator_object(roots.iterator.helper, Slot::Lazy(h))
+            }
+            Enter { .. } | Is(_) | Next | Callback | Index | Consume | Suspend | Complete => {
+                self.helper_state(op, args, site)
+            }
             WrappedIterator | WrappedNext => {
                 let slot = args[0]
                     .object()
@@ -213,5 +309,79 @@ impl Runtime<'_> {
                 }
             }
         }
+    }
+}
+
+impl Runtime<'_> {
+    fn helper_state(&self, op: IteratorOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let realm = self.realm();
+        let slot = args[0]
+            .object()
+            .ok()
+            .and_then(|o| realm.iterator_slots.borrow().get(&o.identity()).cloned());
+        // Drop every borrow before allocating an exception or loading the
+        // result. Both the slot owner and callback may be visited by GC.
+        let result = match slot {
+            Some(slot) => slot.borrow_mut().step(op),
+            None => Err(INVALID_HELPER),
+        };
+        match result {
+            Ok(v) => realm.load(v),
+            Err(message) => Err(self.throw_type_error(message, site)),
+        }
+    }
+}
+
+const INVALID_HELPER: &str = "|this| should be an iterator helper";
+
+impl Slot {
+    fn step(&mut self, op: IteratorOp) -> Result<Value, &'static str> {
+        use IteratorOp::*;
+        let h = match self {
+            Self::Wrapper { .. } => return Err(INVALID_HELPER),
+            Self::Done => return Ok(Value::UNDEFINED),
+            Self::Lazy(h) => h,
+        };
+        let boolean = |b| Value::Scalar(Word::from_bool(b));
+        Ok(match op {
+            Enter { closing } => {
+                if h.state == State::Running {
+                    return Err("Generator is executing");
+                }
+                let iterator = h.iterator;
+                if closing && h.state == State::Initial {
+                    // A return before the first next completes the helper
+                    // before looking up the underlying return method.
+                    *self = Self::Done;
+                } else {
+                    h.state = State::Running;
+                }
+                iterator
+            }
+            Is(kind) => boolean(h.kind == kind),
+            Next => h.next,
+            Callback => h.callback,
+            Index => {
+                let index = h.count;
+                h.count += 1.;
+                Value::number(index)
+            }
+            Consume => {
+                let remaining = h.count > 0.;
+                if remaining {
+                    h.count -= 1.;
+                }
+                boolean(remaining)
+            }
+            Suspend => {
+                h.state = State::Suspended;
+                Value::UNDEFINED
+            }
+            Complete => {
+                *self = Self::Done;
+                Value::UNDEFINED
+            }
+            _ => unreachable!(),
+        })
     }
 }
