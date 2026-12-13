@@ -19,13 +19,9 @@
 //! `regexp-escape-oom.js` is a `memoryHog` case that asks for a 2^30 code-unit
 //! string. It is not run: this engine bounds host string construction before
 //! that allocation and has no promise of the same out-of-memory exception.
-//! The supplementary stress file also exercises the Unicode Sets `v` flag, which
-//! this engine does not implement. Its test removes only that flag from the
-//! pinned loop, asserts that the pinned text was found, and runs every other
-//! check unchanged.
+//! The supplementary fixture exercises legacy, Unicode and Unicode Sets mode.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -276,25 +272,17 @@ fn pinned_escape_stress_matches_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_escape_supplementary_without_unicode_sets_matches_native() {
+fn pinned_escape_supplementary_matches_native() {
     let root = PathBuf::from(
         std::env::var_os("WEBKIT_SOURCE")
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
     );
     let path = root.join("JSTests/stress/regexp-escape-supplementary.js");
-    let source = fs::read_to_string(&path).expect("read pinned supplementary stress");
-    let pinned = r#"for (const flags of ["", "u", "v"])"#;
-    let applicable = r#"for (const flags of ["", "u"])"#;
-    assert!(
-        source.contains(pinned),
-        "pinned supplementary stress no longer contains {pinned}"
-    );
-    let adapted = source.replacen(pinned, applicable, 1);
     let (native, lib) = native_shell();
-    let expected = run_script(&native, Some(&lib), &adapted);
-    let actual = run_script(rust_shell(), None, &adapted);
+    let expected = run_file(&native,Some(&lib),&path);
+    let actual=run_file(rust_shell(),None,&path);
     assert_same_output(
-        "regexp-escape-supplementary.js without Unicode Sets",
+        "regexp-escape-supplementary.js",
         &expected,
         &actual,
     );

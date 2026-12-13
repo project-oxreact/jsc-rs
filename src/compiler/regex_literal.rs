@@ -143,7 +143,8 @@ mod tests {
 
     #[test]
     fn unsupported_literal_syntax_is_rejected_at_compile_time() {
-        let source = r"/a/v";
+        assert!(compile(&r"/a/v".encode_utf16().collect::<Vec<_>>()).is_ok());
+        let source = r"/[a-]/v";
         assert!(
             compile(&source.encode_utf16().collect::<Vec<_>>()).is_err(),
             "{source}"
@@ -289,7 +290,7 @@ mod tests {
             try { new RegExp("(?<=a)+"); } catch(e) { kind=e.name }
             print(kind);
             kind="";
-            try { new RegExp("a","v"); } catch(e) { kind=e.name }
+            try { new RegExp("a","uv"); } catch(e) { kind=e.name }
             print(kind);
             kind="";
             let long="g";
@@ -598,13 +599,13 @@ mod tests {
     }
 
     #[test]
-    fn unicode_property_escapes_and_unicode_sets_stay_catchable_errors() {
+    fn invalid_unicode_properties_and_set_operations_are_catchable() {
         let lines = run(r#"
             let property="";
             try { new RegExp("\\p{Script=Bogus}","u"); } catch(e) { property=e.name }
             print(property);
             let sets="";
-            try { new RegExp("a","v"); } catch(e) { sets=e.name }
+            try { new RegExp("[a&&b--c]","v"); } catch(e) { sets=e.name }
             print(sets);
             let badEscape="";
             try { new RegExp("\\q","u"); } catch(e) { badEscape=e.name+": "+e.message }

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Script and matcher coverage for Unicode Sets. Native runs require
+//! WEBKIT_SOURCE and NATIVE_JSC pointing at the bounded shell.
+
+use jsc_rs::{
+    compiler::compile,
+    yarr::{CompileError, Regex},
+};
+use std::{path::PathBuf, process::Command};
+
+fn run(source: &str) -> String {
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("compile: {e:?}"));
+    let mut lines = Vec::new();
+    code.execute_value_with_output(2_000_000, |args| {
+        lines.push(
+            args.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    })
+    .unwrap_or_else(|e| panic!("execution: {e:?}"));
+    lines.join("\n")
+}
+
+fn compare(source: &str) {
+    let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let native = Command::new("timeout")
+        .arg("20s")
+        .arg(shell)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        native.status.success() && native.stderr.is_empty(),
+        "{native:?}"
+    );
+    assert_eq!(
+        run(source),
+        String::from_utf8(native.stdout)
+            .unwrap()
+            .trim_end_matches('\n')
+    );
+}
+
+fn pinned(name: &str) {
+    let root = PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    eprintln!("checking {name}");
+    let script =
+        std::fs::read_to_string(root.join("JSTests/stress").join(format!("{name}.js"))).unwrap();
+    compare(
+        &script
+            .replace("i < 1e4", "i < 4")
+            .replace("testLoopCount", "4"),
+    );
+}
+
+const POINTS: &str = r#"
+let r=/[[a-z]--[aeiou]]+/dgv;
+print(r.flags,r.unicode,r.unicodeSets,r.source);
+let m=r.exec("🙂 aeio xyz");print(m[0],m.index,r.lastIndex,m.indices[0].join(","));
+print(/[[a-z]&&[^aeiou]]/v.test("e"), /[\p{ASCII}&&\p{L}]/v.test("K"));
+print(/[\p{Lu}--[a-z]]/iv.test("K"), /[\p{Lu}&&\p{Ll}]/iv.test("A"));
+print(/\P{Ll}/iu.test("a"), /\P{Ll}/iv.test("a"), /[^\p{Ll}]/iv.test("a"));
+print(/[\W]/iv.test("K"), /[^\W]/iv.test("ſ"), /\bſ\b/iv.test("ſ"));
+print(/(?i:[a--A])/v.test("a"), /(?-i:[a--A])/iv.test("a"));
+print(/[[\u{10000}-\u{10005}]--[\u{10001}]]+/v.exec("𐀀𐀁")[0].length);
+print(/[[^\u{10000}]&&[^\u{10001}]]/v.test("😀"), /[\uD800]/v.test("\uD800"));
+print(/[\!\#\%\&\-\@\~]/v.test("-"),/[\uD83D\uDE00]/v.test("😀"));
+"#;
+
+#[test]
+fn code_point_sets() {
+    assert_eq!(
+        run(POINTS),
+        "dgv false true [[a-z]--[aeiou]]+\nxyz 8 11 8,11\nfalse true\nfalse true\ntrue false false\nfalse true true\nfalse true\n2\ntrue true\ntrue true"
+    );
+}
+
+#[test]
+fn grammar_and_limits() {
+    for pattern in [
+        r"[a-z&&b]",
+        r"[a&&bc]",
+        r"[a&&b--c]",
+        r"[[a]--]",
+        r"[-a]",
+        r"[a-b-c]",
+        r"[a-\d]",
+        r"[\d-z]",
+        r"[\w-]",
+        r"[a---b]",
+        r"[a&&&b]",
+        r"[!!]",
+        r"[++]",
+        r"[a/]",
+        r"[(]",
+        r"[a|b]",
+        r"[\_]",
+        r"[a-[b]]",
+        r"[\p{Unknown}]",
+    ] {
+        assert!(Regex::new(pattern, "v").is_err(), "{pattern}");
+    }
+    for flags in ["uv", "vu", "vv"] {
+        assert_eq!(
+            Regex::new("", flags).unwrap_err(),
+            CompileError::InvalidRegularExpressionFlags
+        );
+    }
+    assert_eq!(
+        Regex::new(&"[".repeat(300), "v").unwrap_err(),
+        CompileError::PatternTooLarge
+    );
+    assert!(Regex::new(r"[a--b]", "v").is_ok());
+    assert!(Regex::new(r"[a-]", "u").is_ok());
+    assert!(Regex::new(r"[a-]", "").is_ok());
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn native_point_sets() {
+    compare(POINTS);
+    for name in [
+        "regexp-v-flag-dangling-hyphen",
+        "regexp-v-flag-non-range-hyphen",
+    ] {
+        pinned(name);
+    }
+}

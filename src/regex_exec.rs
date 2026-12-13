@@ -100,8 +100,7 @@
 //!
 //! Unicode mode (`u`) is passed through to [`crate::yarr`], whose supported
 //! subset matches UTF-16 surrogate pairs as single code points. Unicode Sets
-//! (`v`) accepts flat literal classes and structural patterns such as
-//! empty groups and wildcard repetitions.
+//! use the same input reader with a separate class grammar.
 //! Empty-match advances use [`advance_string_index`] so Unicode patterns
 //! never stop between a high and low surrogate.
 //!
@@ -333,23 +332,15 @@ impl RegExp {
 
     /// Compile a pattern with an already parsed flag set.
     ///
-    /// The structural subset and flat Unicode sets can use the existing
-    /// code-point matcher. Reject other set syntax before passing it to
-    /// Yarr: in particular, subtraction is not a range.
     pub fn new_with_flags(pattern: &[u16], flags: Flags) -> Result<Self, CompileError> {
-        if flags.contains(Flags::UNICODE_SETS)
-            && (flags.contains(Flags::UNICODE) || !supported_unicode_sets_pattern(pattern))
-        {
-            return Err(CompileError::Unsupported("Unicode Sets flag"));
-        }
-
         let yarr_flags = yarr::Flags {
             has_indices: flags.contains(Flags::HAS_INDICES),
             global: flags.contains(Flags::GLOBAL),
             ignore_case: flags.contains(Flags::IGNORE_CASE),
             multiline: flags.contains(Flags::MULTILINE),
             dot_all: flags.contains(Flags::DOT_ALL),
-            unicode: flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS),
+            unicode: flags.contains(Flags::UNICODE),
+            unicode_sets: flags.contains(Flags::UNICODE_SETS),
             sticky: flags.contains(Flags::STICKY),
         };
         let regex = yarr::Regex::new_utf16(pattern, yarr_flags)?;
@@ -584,39 +575,6 @@ impl RegExp {
     const fn full_unicode(&self) -> bool {
         self.flags.contains(Flags::UNICODE) || self.flags.contains(Flags::UNICODE_SETS)
     }
-}
-
-// Restrict the common subset to ClassSetCharacter literals with no
-// reserved ASCII punctuators, escapes, strings, nesting or set operations.
-// Yarr validates range ordering and handles supplementary code points.
-fn supported_unicode_sets_pattern(pattern: &[u16]) -> bool {
-    // Empty groups, anchors and wildcard repetitions have no set syntax
-    // but still require code-point matching and Unicode empty advancement.
-    // Leave structural syntax validation to the regular expression parser.
-    if pattern
-        .iter()
-        .all(|&unit| u8::try_from(unit).is_ok_and(|c| b"^$().?:*+|".contains(&c)))
-    {
-        return true;
-    }
-    let [91, body @ .., 93] = pattern else {
-        return false;
-    };
-    let body = body.strip_prefix(&[94]).unwrap_or(body);
-    let literal = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, ' ' | '_');
-    let mut chars = char::decode_utf16(body.iter().copied()).peekable();
-    while let Some(start) = chars.next() {
-        if !start.is_ok_and(literal) {
-            return false;
-        }
-        if matches!(chars.peek(), Some(Ok('-'))) {
-            chars.next();
-            if !chars.next().is_some_and(|end| end.is_ok_and(literal)) {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 /// The lazy iterator returned by [`RegExp::match_all`].
@@ -905,11 +863,9 @@ mod tests {
         assert_eq!(pattern.flags_string().as_str(), "gv");
         assert_eq!(pattern.exec_str("d😀b").unwrap().unwrap().end, 3);
         assert_eq!(pattern.exec_str("d😀b").unwrap().unwrap().index, 3);
-        for source in ["[a--b]", "[a&&b]", "[[ab]]", "[a-]", "[a-b-c]", r"[\q{ab}]"] {
-            assert!(
-                matches!(RegExp::new(source, "v"), Err(CompileError::Unsupported(_))),
-                "{source}"
-            );
+        assert!(RegExp::new("[a--b]", "v").is_ok());
+        for source in ["[a-]", "[a-b-c]", "[a&&b--c]"] {
+            assert!(RegExp::new(source, "v").is_err(), "{source}");
         }
     }
 
@@ -923,10 +879,7 @@ mod tests {
         assert!(pattern.has_indices());
 
         assert!(RegExp::new("a", "u").is_ok());
-        assert_eq!(
-            RegExp::new("a", "v").unwrap_err(),
-            CompileError::Unsupported("Unicode Sets flag")
-        );
+        assert!(RegExp::new("a", "v").is_ok());
         assert_eq!(
             RegExp::new("a", "uv").unwrap_err(),
             CompileError::InvalidRegularExpressionFlags

@@ -3,8 +3,8 @@
 //! This module ports the baseline syntax accepted by
 //! `Source/JavaScriptCore/yarr/YarrParser.h` plus the initial Unicode-mode
 //! subset supported by the backtracking interpreter. Patterns and input are
-//! UTF-16 code units. Without `u`, a surrogate is an ordinary code unit; with
-//! `u`, surrogate pairs and Unicode escapes form code points and atoms consume
+//! UTF-16 code units. Outside Unicode mode, a surrogate is an ordinary code unit; with
+//! `u` or `v`, surrogate pairs and Unicode escapes form code points and atoms consume
 //! whole code points. All offsets are checked slice indices; there is no
 //! unsafe code.
 //!
@@ -18,7 +18,7 @@
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
-//! - `d`, `g`, `i`, `m`, `s`, `u`, and `y` flags.
+//! - `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y` flags.
 //!
 //! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
@@ -26,9 +26,8 @@
 //! global search, and Unicode property escapes. The property escape tables cover
 //! every binary property of the pinned Unicode Character Database, including
 //! `Any`, `ASCII`, `ASCII_Hex_Digit`, and `White_Space`, in both `\p{...}` and
-//! `\P{...}` forms. General category and script values are recognized as valid
-//! but remain rejected with [`CompileError::Unsupported`] rather than silently
-//! approximated. Unicode Sets (`v`) remain rejected.
+//! `\P{...}` forms. Unicode Sets add nested unions, intersections, subtraction,
+//! and simple folding before complement.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -113,6 +112,9 @@
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //! ```
 
+mod fold;
+mod sets;
+
 use crate::yarr_properties::{self, CASE_MAPPED_RANGES, Resolution};
 use std::collections::HashSet;
 use std::error::Error;
@@ -144,6 +146,7 @@ pub struct Flags {
     pub multiline: bool,
     pub dot_all: bool,
     pub unicode: bool,
+    pub unicode_sets: bool,
     pub sticky: bool,
 }
 
@@ -160,10 +163,10 @@ impl Flags {
                 's' => std::mem::replace(&mut parsed.dot_all, true),
                 'u' => std::mem::replace(&mut parsed.unicode, true),
                 'y' => std::mem::replace(&mut parsed.sticky, true),
-                'v' => return Err(CompileError::Unsupported("Unicode Sets flag")),
+                'v' => std::mem::replace(&mut parsed.unicode_sets, true),
                 _ => return Err(CompileError::InvalidRegularExpressionFlags),
             };
-            if duplicate {
+            if duplicate || (parsed.unicode && parsed.unicode_sets) {
                 return Err(CompileError::InvalidRegularExpressionFlags);
             }
         }
@@ -193,6 +196,8 @@ pub enum CompileError {
     InvalidBackreference,
     InvalidOctalEscape,
     InvalidRange,
+    InvalidClassSetCharacter,
+    InvalidClassSetOperation,
     InvalidQuantifier,
     InvalidModifier,
     UnrecognizedGroup,
@@ -236,6 +241,8 @@ impl Display for CompileError {
             }
             Self::InvalidBackreference => write!(f, "invalid backreference for Unicode pattern"),
             Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
+            Self::InvalidClassSetCharacter => write!(f, "invalid class set character"),
+            Self::InvalidClassSetOperation => write!(f, "invalid operation in class set"),
             Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
             Self::InvalidQuantifier => write!(f, "invalid quantifier"),
             Self::InvalidModifier => write!(f, "invalid regular expression modifier"),
@@ -339,16 +346,17 @@ struct CharacterClass {
 }
 
 impl CharacterClass {
-    fn matches(&self, ch: u32, ignore_case: bool, unicode: bool) -> bool {
-        let target = if ignore_case {
+    fn matches(&self, ch: u32, ignore_case: bool, flags: Flags) -> bool {
+        let target = if ignore_case && flags.unicode_sets {
+            sets::fold(ch)
+        } else if ignore_case {
+            let unicode = flags.unicode;
             canonicalize_with(ch, unicode)
         } else {
             ch
         };
-        let inside = self
-            .ranges
-            .iter()
-            .any(|&(lo, hi)| lo <= target && target <= hi);
+        let index = self.ranges.partition_point(|&(_, hi)| hi < target);
+        let inside = self.ranges.get(index).is_some_and(|&(lo, _)| lo <= target);
         inside != self.negated
     }
 }
@@ -955,6 +963,7 @@ struct Parser<'a> {
     group_count: usize,
     max_backreference: usize,
     backreference_limit: usize,
+    set_work: usize,
     group_names: Vec<Option<Vec<u16>>>,
     unterminated_named_backreference: bool,
     depth: usize,
@@ -970,6 +979,7 @@ impl<'a> Parser<'a> {
             group_count: 0,
             max_backreference: 0,
             backreference_limit,
+            set_work: 0,
             group_names: vec![None],
             unterminated_named_backreference: false,
             depth: 0,
@@ -1081,6 +1091,12 @@ impl<'a> Parser<'a> {
                 }
                 Some(b'\\') => {
                     self.index += 1;
+                    if self.flags.unicode_sets && self.set_escape_start() {
+                        let set = self.set_escape()?;
+                        nodes.push(set.into_node());
+                        last_was_atom = true;
+                        continue;
+                    }
                     let escaped = self.parse_escape(false)?;
                     let (node, atom) = match escaped {
                         Escaped::Literal(character) => (Node::Char(character), true),
@@ -1453,6 +1469,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_character_class(&mut self) -> Result<Node, CompileError> {
+        if self.flags.unicode_sets {
+            return self.parse_set();
+        }
         debug_assert_eq!(self.peek(), Some(b'[' as u16));
         self.index += 1;
         let negated = self.eat(b'^');
@@ -2298,6 +2317,15 @@ pub struct Regex {
 impl Regex {
     /// Compile a UTF-16 pattern with a parsed flags value.
     pub fn new_utf16(pattern: &[u16], flags: Flags) -> Result<Self, CompileError> {
+        if flags.unicode && flags.unicode_sets {
+            return Err(CompileError::InvalidRegularExpressionFlags);
+        }
+        // From here on unicode selects the code-point reader, while
+        // unicode_sets distinguishes the grammar and folding algorithm.
+        let flags = Flags {
+            unicode: flags.unicode || flags.unicode_sets,
+            ..flags
+        };
         let first = Parser::new(pattern, flags, usize::MAX).parse()?;
         let parsed = if first.max_backreference > first.group_count {
             Parser::new(pattern, flags, first.group_count).parse()?
@@ -2487,7 +2515,7 @@ impl Program {
             }
             Node::Class(class) => {
                 if let Some((actual, next)) = self.atom(context.input, position, direction)
-                    && class.matches(actual, context.ignore_case, self.flags.unicode)
+                    && class.matches(actual, context.ignore_case, self.flags)
                 {
                     return continuation(context, next);
                 }
@@ -2511,10 +2539,16 @@ impl Program {
                 matched && continuation(context, position)
             }
             Node::WordBoundary(invert) => {
-                let before =
-                    position > 0 && is_word_character(u32::from(context.input[position - 1]));
-                let after = position < context.input.len()
-                    && is_word_character(u32::from(context.input[position]));
+                let word = |unit: u16| {
+                    let ch = u32::from(unit);
+                    is_word_character(if self.flags.unicode_sets && context.ignore_case {
+                        sets::fold(ch)
+                    } else {
+                        ch
+                    })
+                };
+                let before = position > 0 && word(context.input[position - 1]);
+                let after = position < context.input.len() && word(context.input[position]);
                 let boundary = before != after;
                 (boundary != *invert) && continuation(context, position)
             }
@@ -2999,7 +3033,7 @@ impl Program {
                 let (expected, expected_width) = code_point_at(input, capture_position, true)?;
                 let (actual, actual_width) = code_point_at(input, input_position, true)?;
                 let equal = if ignore_case {
-                    canonically_equivalent(expected, actual, true)
+                    self.char_matches(expected, actual, true)
                 } else {
                     expected == actual
                 };
@@ -3248,14 +3282,16 @@ impl Program {
         let matched = match body {
             Node::Char(expected) => self.char_matches(*expected, actual, ignore_case),
             Node::Any => dot_all || !is_line_terminator(actual),
-            Node::Class(class) => class.matches(actual, ignore_case, self.flags.unicode),
+            Node::Class(class) => class.matches(actual, ignore_case, self.flags),
             _ => unreachable!("checked single-character node"),
         };
         matched.then_some(position + width)
     }
 
     fn char_matches(&self, expected: u32, actual: u32, ignore_case: bool) -> bool {
-        if ignore_case {
+        if ignore_case && self.flags.unicode_sets {
+            sets::fold(expected) == sets::fold(actual)
+        } else if ignore_case {
             canonically_equivalent(expected, actual, self.flags.unicode)
         } else {
             expected == actual
@@ -4355,10 +4391,8 @@ mod tests {
     #[test]
     fn unsupported_features_are_rejected() {
         assert!(Regex::new("a", "u").is_ok());
-        assert!(matches!(
-            Regex::new("a", "v"),
-            Err(CompileError::Unsupported(_))
-        ));
+        assert!(Regex::new("a", "v").is_ok());
+        assert!(Regex::new("a", "uv").is_err());
         assert!(Regex::new("\\k<name>", "").is_ok());
     }
 
