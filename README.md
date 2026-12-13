@@ -119,6 +119,11 @@ leading arguments. Construction through a bound function uses the new
 instance as the receiver. Some native constructors still reject a
 different new target.
 
+[`Function.prototype.toString`](tests/function_to_string.rs) returns the
+original source of script functions, including comments and whitespace.
+It also handles classes, functions created by `eval` and the `Function`
+constructor, and the native-code representation of bound functions.
+
 Class declarations and expressions support explicit and default constructors,
 instance and static methods, accessors, public fields and inheritance between
 script classes. Static fields and initialization blocks run in source order.
@@ -140,8 +145,10 @@ that `slice`, `map`, `filter`, `splice` and `concat` use for their results.
 Other native bases remain limited.
 
 Constructing an error captures a bounded script stack. Each realm has its
-own `Error.stackTraceLimit` and `Error.captureStackTrace`. Source locations
-and stacks for exceptions raised by the VM remain incomplete.
+own `Error.stackTraceLimit` and `Error.captureStackTrace`. The interpreter
+[records source locations](tests/vm_exceptions.rs) for exceptions raised
+by property access and calls. It can recover suspended callers across
+`await` and Promise combinators. Some native frames are still missing.
 [`Date`](tests/date_vm/intrinsics.rs) supports UTC operations, parsing,
 subclasses and custom conversion hooks. Local time zones require
 `system-icu`.
@@ -168,6 +175,9 @@ consume generators with `for...of`, spread and destructuring.
 promise for each result. They can delegate to synchronous and asynchronous
 iterators. A [`for await...of` loop](tests/for_await.rs) awaits each step
 and closes the iterator on early exit.
+[`Array.fromAsync`](tests/async_iteration/from.rs) consumes async iterables,
+sync iterables and array-like objects. It awaits each mapping result
+before requesting the next element.
 
 The Rust [module API](src/modules.rs) links a graph of named source strings
 in memory. Call `jsc_rs::modules::link(entry, &sources)`, then `compile()`
@@ -291,7 +301,9 @@ read `memory.buffer` again to create fresh views. The
 belong to the memory prototype in each realm. A `WebAssembly.Global`
 can expose mutable state shared between a script and an instance.
 Scripts can construct and grow a `WebAssembly.Table`, read its `length`
-and use `get` and `set` on its elements. Imported and exported `externref`
+and use `get` and `set` on its elements. Scripts can borrow the
+[table prototype methods](tests/wasm_table_prototype_vm.rs) across realms.
+Imported and exported `externref`
 tables preserve JavaScript object identity across the module boundary.
 [Exported functions](tests/wasm_function_vm.rs) inherit from
 `Function.prototype` and keep their identity across table reads and calls.
@@ -350,6 +362,8 @@ Its [straight-line graphs](tests/dfg_graph.rs) predict result types for
 arithmetic, bitwise operations, shifts and logical negation.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
 constants. Checked integer operations retain an exit for overflow.
+A [conditional check](tests/b3_check.rs) can be removed when its predicate
+is known to be zero. An unknown predicate keeps the exit in the graph.
 [Air](src/air.rs) computes temporary liveness, builds an interference
 graph, assigns registers and allocates stack slots for spilled values.
 It assigns scratch registers for spills and reloads and orders parallel
