@@ -759,7 +759,7 @@ pub(crate) fn check_boundary(
     if module
         .tables
         .iter()
-        .any(|t| t.element_type != ValType::from_ref(t.element))
+        .any(|t| t.element_type != ValType::from_ref(t.element) && !vm)
     {
         return Err(unsupported("precise reference tables"));
     }
@@ -1056,6 +1056,11 @@ impl Instance {
             None => Linked::none(),
         };
         linked.signatures = vm.unwrap_or_else(|| Signatures::new(&module));
+        for (table, expected) in linked.tables.iter().zip(&module.tables) {
+            if !table.matches_element(expected.element_type, &linked.signatures) {
+                return Err(unsupported("table import contract changed"));
+            }
+        }
         for (index, &slot) in linked.slots.iter().enumerate() {
             if let Some(sig) = &linked.hosts[slot].signature
                 && linked.signatures.resolve(sig) != Some(linked.type_ids[index])
@@ -1133,9 +1138,20 @@ impl Instance {
                     table.limits.initial, limits.max_table_entries
                 )));
             }
+            let contract = match table.element_type {
+                wasm_module::ValType::NullableFuncRef(i) => Some(
+                    linked
+                        .signatures
+                        .get(i)
+                        .ok_or_else(|| inconsistent("table signature"))?,
+                ),
+                ty if ty == wasm_module::ValType::from_ref(table.element) => None,
+                _ => return Err(unsupported("non-defaultable table")),
+            };
             state.tables.push(
                 Table::declared(
                     table.element,
+                    contract,
                     table.limits.initial,
                     table.limits.maximum,
                     table_limit(

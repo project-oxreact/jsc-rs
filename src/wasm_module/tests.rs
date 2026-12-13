@@ -1160,7 +1160,7 @@ fn global_cases(cases: &mut Vec<Case>) {
         "global anyref",
         global(&[0x6e, 0, 0xd0, 0x6e, 0x0b]),
     ));
-    cases.push(unsupported(
+    cases.push(ok(
         "ref.null of a defined type",
         typed(&[section(6, &[1, FUNCREF, 0, 0xd0, 0, 0x0b])]),
     ));

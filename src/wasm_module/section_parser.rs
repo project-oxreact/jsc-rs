@@ -761,10 +761,16 @@ impl<'a> SectionParser<'_, 'a> {
                     );
                 };
                 let ref_type = match heap_type {
-                    -16 => RefType::FuncRef,
-                    -17 => RefType::ExternRef,
-                    // Other abstract heap types, and defined types (typed
-                    // function references).
+                    -16 => ValType::FuncRef,
+                    -17 => ValType::ExternRef,
+                    index if index >= 0 => {
+                        ValType::NullableFuncRef(self.reader_index(index).ok_or_else(|| {
+                            self.malformed(
+                                "ref.null heaptype must be funcref, externref or type_idx",
+                            )
+                        })?)
+                    }
+                    // Other abstract heap types.
                     other if self.is_known_heap_type(other) => {
                         return Err(self.unsupported("this heap type is not supported"));
                     }
@@ -775,8 +781,8 @@ impl<'a> SectionParser<'_, 'a> {
                     }
                 };
                 (
-                    ConstExpr::RefNull(ref_type),
-                    ExprType::Value(ValType::from_ref(ref_type)),
+                    ConstExpr::RefNull(coarse_ref(ref_type)),
+                    ExprType::Value(ref_type),
                 )
             }
             0xd2 => {
@@ -1097,6 +1103,9 @@ impl<'a> SectionParser<'_, 'a> {
     /// A reference type for an element segment (`parseRefType`).
     fn parse_element_ref_type(&mut self) -> ParseResult<ValType> {
         match self.read_type_byte() {
+            Some(TypeByte::Value(ty)) if ty.is_exception() => {
+                Err(self.unsupported("exception element segments"))
+            }
             Some(TypeByte::Value(ty)) if ty.is_ref() => Ok(ty),
             Some(TypeByte::Value(_)) => Err(self.malformed("can't parse reftype in elem section")),
             Some(TypeByte::UnsupportedReference) => {

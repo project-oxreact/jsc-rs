@@ -538,3 +538,60 @@ fn native_precise_function_contracts() {
         PRECISE_FUNCTION_CONTRACTS_RESULT,
     );
 }
+
+const PRECISE_TABLE_CONTRACTS: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+
+var owner=mod(T([neg]),funcs([0]),sec(4,[1,99,0,0,1]),exports([exp('t',1,0),exp('x',0,0)]),sec(9,vec([[6,0,65,0,11,99,0,1,210,0,11]])),code([body([32,0])]));
+var q=inst(owner).exports,tb=q.t;
+function reader(ty){
+ return mod(T([[[],[]],neg]),sec(2,vec([imp('e','t',[1].concat(ty,[0,1]))])),funcs([1]),exports([exp('t',1,0),exp('x',0,0)]),code([body(ty.length===2&&ty[1]===1?[32,0,65,0,37,0,21,1]:[32,0])]))
+}
+function link(ty,t){return inst(reader(ty),{e:{t:t}}).exports}
+var r=link([99,1],tb);print(tb.get(0)===q.x,tb===r.t,r.x(4));
+show(()=>tb.set(0,wrong));show(()=>tb.grow(1,wrong));print(tb.length,tb.get(0)===q.x);
+show(()=>link([99,0],tb));show(()=>link([112],tb));show(()=>link([99,1],p().tab));show(()=>link([100,1],tb));
+tb.set(0,f);gc();print(r.x(4),tb.get(0)===f);tb.set(0,null);show(()=>r.x(4));print(tb.grow(1,f),tb.get(1)===f);
+var seen=0,bad=mod(T([neg,[[],[]]]),sec(2,vec([imp('e','t',[1,99,0,0,3]),imp('e','g',[0,1])])));
+show(()=>inst(bad,{e:{t:p().tab,get g(){seen++}}}));print(seen);
+var set=mod(T([neg,[[[99,0]],[]]]),sec(2,vec([imp('e','t',[1,99,0,0,1])])),funcs([1]),exports([exp('set',0,0)]),code([body([65,0,32,0,38,0])]));
+var s=inst(set,{e:{t:tb}}).exports;s.set(q.x);show(()=>s.set(wrong));print(r.x(7),tb.get(0)===q.x);
+var invalid=mod(T([neg,[[[112]],[]]]),funcs([1]),sec(4,[1,99,0,0,1]),code([body([65,0,32,0,38,0])]));
+print(WebAssembly.validate(invalid))
+var init=mod(T([neg]),funcs([0]),sec(4,[1,99,0,0,2]),exports([exp('t',1,0),exp('x',0,0)]),sec(9,vec([[6,0,65,0,11,99,0,2,208,0,11,210,0,11]])),code([body([32,0])]));
+var a=inst(init).exports;print(a.t.get(0)===null,a.t.get(1)===a.x);
+var wrap=c(CNEG,function(x){gc();return x+17}).re;
+tb.set(0,wrap);print(tb.get(0)===wrap,r.x(4));
+var imported=mod(T([neg]),sec(2,vec([imp('e','f',[0,0]),imp('e','t',[1,99,0,0,1])])),exports([exp('re',0,0)]),sec(9,vec([[6,0,65,0,11,99,0,1,210,0,11]])));
+var w=inst(imported,{e:{t:tb,f:function(x){return x+11}}}).exports;gc();print(tb.get(0)===w.re,r.x(4));"#;
+const PRECISE_TABLE_CONTRACTS_RESULT: &str = "true true 4
+TypeError Argument value did not match the reference type
+TypeError Argument value did not match the reference type
+1 true
+LinkError Table import e:t provided a 'type' that is wrong
+LinkError Table import e:t provided a 'type' that is wrong
+LinkError Table import e:t provided a 'type' that is wrong
+LinkError Table import e:t provided a 'type' that is wrong
+-4 true
+RuntimeError call_ref to a null reference
+1 true
+LinkError Table import e:t provided a 'type' that is wrong
+0
+TypeError Argument value did not match the reference type
+7 true
+false
+true true
+true 21
+true 15";
+
+#[test]
+fn precise_table_contracts() {
+    validated_fixture(PRECISE_TABLE_CONTRACTS, PRECISE_TABLE_CONTRACTS_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_precise_table_contracts() {
+    native_fixture(PRECISE_TABLE_CONTRACTS, PRECISE_TABLE_CONTRACTS_RESULT);
+}

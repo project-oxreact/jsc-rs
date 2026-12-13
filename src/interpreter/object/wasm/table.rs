@@ -820,6 +820,21 @@ impl Runtime<'_> {
         let realm = self.realm();
         let first = args.first().unwrap_or(&UNDEFINED);
         let length = table.len();
+        let entry_value = |value: &R| {
+            // Check before assigning a foreign index or mutating the table.
+            if let Some(expected) = table.contract()
+                && let Some(function) = self.wasm_func_value(value, site, MISMATCH)?
+                && !expected.matches(&function.signature)
+            {
+                return Err(self.throw_type_error(MISMATCH, site));
+            }
+            self.wasm_table_value(
+                table.element(),
+                data.owner.as_ref().map(|owner| (owner, receiver)),
+                value,
+                site,
+            )
+        };
         match method {
             TableMethod::Get => {
                 let index = self.wasm_u32(first, site)?;
@@ -841,12 +856,7 @@ impl Runtime<'_> {
                     ));
                 }
                 let value = match args.get(1) {
-                    Some(value) => self.wasm_table_value(
-                        table.element(),
-                        data.owner.as_ref().map(|owner| (owner, receiver)),
-                        value,
-                        site,
-                    )?,
+                    Some(value) => entry_value(value)?,
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 table.set(index, value).map_err(|_| Error::Heap)?;
@@ -855,12 +865,7 @@ impl Runtime<'_> {
             TableMethod::Grow => {
                 let delta = self.wasm_u32(first, site)?;
                 let fill = match args.get(1) {
-                    Some(value) => self.wasm_table_value(
-                        table.element(),
-                        data.owner.as_ref().map(|owner| (owner, receiver)),
-                        value,
-                        site,
-                    )?,
+                    Some(value) => entry_value(value)?,
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 // The engine's ceiling is the table's own maximum or its own

@@ -445,6 +445,7 @@ impl TableData {
 #[derive(Clone, Debug)]
 pub struct Table {
     element: RefType,
+    contract: Option<super::Signature>,
     /// Whether the host made the table, so that its entries are the host's
     /// handles whatever the element type.
     host: bool,
@@ -472,11 +473,34 @@ impl Table {
     /// A table of `initial` null entries, as a module declares one.
     pub(super) fn declared(
         element: RefType,
+        contract: Option<super::Signature>,
         initial: u32,
         maximum: Option<u32>,
         limit: u32,
     ) -> Result<Table, TableError> {
-        Table::with_fill(element, initial, maximum, limit, NULL_REF, false)
+        let mut table = Table::with_fill(element, initial, maximum, limit, NULL_REF, false)?;
+        table.contract = contract;
+        Ok(table)
+    }
+
+    pub(crate) fn contract(&self) -> Option<&super::Signature> {
+        self.contract.as_ref()
+    }
+
+    // Tables are mutable. Both element types must agree, including nullability.
+    pub(crate) fn matches_element(
+        &self,
+        ty: crate::wasm_module::ValType,
+        types: &super::Signatures,
+    ) -> bool {
+        use crate::wasm_module::ValType;
+        match (&self.contract, ty) {
+            (Some(actual), ValType::NullableFuncRef(i)) => types
+                .get(i)
+                .is_some_and(|expected| expected.matches(actual)),
+            (None, ty) => ty == ValType::from_ref(self.element),
+            _ => false,
+        }
     }
 
     fn with_fill(
@@ -496,6 +520,7 @@ impl Table {
             .map_err(|_| TableError::Allocation)?;
         entries.resize(initial as usize, fill);
         Ok(Table {
+            contract: None,
             element,
             host,
             cell: Rc::new(RefCell::new(TableData {

@@ -2215,7 +2215,30 @@ impl Runtime<'_> {
         }
         imports.stage(position, &import).map_err(|error| {
             self.wasm_instantiate_error(InstantiateError::Link(error), offered, site)
-        })
+        })?;
+        // Size and maximum errors precede element-type errors. Complete
+        // the precise check before evaluating the next import getter.
+        if let ImportDesc::Table(declared) = import.desc {
+            let data = offered
+                .tables
+                .last()
+                .and_then(ObjectRef::wasm_table_data)
+                .ok_or(Error::Heap)?;
+            if !data
+                .table
+                .matches_element(declared.element_type, &plan.signatures)
+            {
+                return Err(self.wasm_error(
+                    "LinkError",
+                    &format!(
+                        "Table import {}:{} provided a 'type' that is wrong",
+                        import.module, import.name
+                    ),
+                    site,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The exception for a trap, which is a `RangeError` for stack overflow.

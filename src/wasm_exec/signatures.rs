@@ -129,3 +129,9 @@ impl Signature {
         }
     }
 }
+
+impl std::fmt::Debug for Signature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Signature").field(&self.index).finish()
+    }
+}
