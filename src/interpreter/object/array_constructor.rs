@@ -22,6 +22,7 @@ pub(crate) enum ArrayBuiltin {
     Includes,
     With,
     ToSpliced,
+    ToLocaleString,
     At,
     Construct,
     From,
@@ -261,6 +262,7 @@ impl Runtime<'_> {
             ("indexOf", ArrayBuiltin::IndexOf),
             ("lastIndexOf", ArrayBuiltin::LastIndexOf),
             ("includes", ArrayBuiltin::Includes),
+            ("toLocaleString", ArrayBuiltin::ToLocaleString),
         ]
         .into_iter()
         .find(|(name, _)| key == PropertyKey::from(*name))

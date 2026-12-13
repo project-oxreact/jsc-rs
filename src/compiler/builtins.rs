@@ -228,7 +228,6 @@ pub(super) enum Host {
     ArrayLocaleLength,
     ArrayLocaleDefault,
     CheckLocaleStringMethod,
-    ArrayLocaleString,
     /// Steps used by the bytecode lowering of `Array.prototype.join`.
     ArrayJoinLength,
     ArrayJoinString,
@@ -1579,7 +1578,6 @@ impl Builtin {
                     | Host::ArrayLocaleLength
                     | Host::ArrayLocaleDefault
                     | Host::CheckLocaleStringMethod
-                    | Host::ArrayLocaleString
                     | Host::ArrayJoinLength
                     | Host::ArrayJoinString
                     | Host::ArrayAtReceiver
@@ -2253,11 +2251,6 @@ impl Builtin {
                     return Err(runtime.throw_type_error("toLocaleString is not callable", site));
                 }
                 Word::UNDEFINED
-            }
-            Host::ArrayLocaleString => {
-                let text = runtime.regexp_string(first, site)?;
-                let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
-                return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::ArrayJoinLength => {
                 let length = to_length(first.try_to_number()?);

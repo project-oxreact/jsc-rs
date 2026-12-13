@@ -348,7 +348,7 @@ impl Compiler<'_> {
                 host,
                 Host::StringMethod(
                     StringMethod::IndexOf | StringMethod::LastIndexOf | StringMethod::Includes
-                )
+                ) | Host::ArrayMethod(ArrayMethod::ToLocaleString)
             );
             let found = self.emit_call(
                 Callee::Host(if searching {

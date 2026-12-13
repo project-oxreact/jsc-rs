@@ -81,6 +81,7 @@ pub(super) struct Prototypes {
     array_includes: Value,
     array_with: Value,
     array_to_spliced: Value,
+    array_to_locale_string: Value,
     array_sort: Value,
     array_to_sorted: Value,
     array_reverse: Value,
@@ -805,6 +806,16 @@ impl Realm {
             &"toSpliced".into(),
             &Descriptor::data(Some(to_spliced), Some(true), Some(false), Some(true)),
         )?;
+        let to_locale_string = self.dynamic_intrinsic(
+            function_prototype,
+            "toLocaleString",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::ToLocaleString)),
+        )?;
+        space.define_own_property(
+            array,
+            &"toLocaleString".into(),
+            &Descriptor::data(Some(to_locale_string), Some(true), Some(false), Some(true)),
+        )?;
         // `sort` and `toSorted` are builtins of their own, so that they can be borrowed, called
         // and bound like any function, and found missing once deleted.
         let sort = self.dynamic_intrinsic(
@@ -1467,6 +1478,7 @@ impl Realm {
             array_includes: includes,
             array_with: with_,
             array_to_spliced: to_spliced,
+            array_to_locale_string: to_locale_string,
             array_sort: sort,
             array_to_sorted: to_sorted,
             array_reverse: reverse,
@@ -1821,7 +1833,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 37 {
+        if keys.len() != 38 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1853,6 +1865,7 @@ impl ObjectRef {
             includes,
             with_,
             to_spliced,
+            to_locale_string,
         ) = {
             let roots = realm.prototypes()?;
             (
@@ -1869,6 +1882,7 @@ impl ObjectRef {
                 roots.array_includes,
                 roots.array_with,
                 roots.array_to_spliced,
+                roots.array_to_locale_string,
             )
         };
         let (sort, to_sorted, reverse, to_reversed, fill, copy_within, iteration) = {
@@ -1904,6 +1918,7 @@ impl ObjectRef {
                 ("includes", includes),
                 ("with", with_),
                 ("toSpliced", to_spliced),
+                ("toLocaleString", to_locale_string),
                 ("sort", sort),
                 ("toSorted", to_sorted),
                 ("reverse", reverse),

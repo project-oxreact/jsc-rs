@@ -292,7 +292,8 @@ impl BuiltinFrame {
                 ArrayBuiltin::Reverse
                 | ArrayBuiltin::ToReversed
                 | ArrayBuiltin::Pop
-                | ArrayBuiltin::Shift,
+                | ArrayBuiltin::Shift
+                | ArrayBuiltin::ToLocaleString,
             )
             | Self::Array(ArrayBuiltin::ToString)
             | Self::CaptureStackTrace

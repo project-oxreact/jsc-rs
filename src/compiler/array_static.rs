@@ -17,6 +17,7 @@ impl Compiler<'_> {
             ArrayBuiltin::Pop => (self.pop_frame()?, 0),
             ArrayBuiltin::Shift => (self.shift_frame()?, 0),
             ArrayBuiltin::Unshift => (self.unshift_frame()?, 1),
+            ArrayBuiltin::ToLocaleString => (self.locale_frame()?, 2),
             ArrayBuiltin::With => (self.with_frame()?, 2),
             ArrayBuiltin::ToSpliced => (self.spliced_copy_frame()?, 2),
             ArrayBuiltin::IndexOf => (self.search_frame(ArrayBuiltin::IndexOf)?, 2),

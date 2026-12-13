@@ -43,6 +43,7 @@
 //! guard for cyclic input.
 
 use super::*;
+use crate::interpreter::TypedStep;
 
 impl Compiler<'_> {
     pub(super) fn locale_string(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
@@ -99,12 +100,38 @@ impl Compiler<'_> {
         call: (usize, usize),
     ) -> Result<i32> {
         let array = inputs[0];
+        let length =
+            self.emit_call(Callee::Host(Host::ArrayLocaleLength), &[array], call, false)?;
+        self.locale_string_loop(inputs, length, call)
+    }
+
+    /// The frame of `Array.prototype.toLocaleString`, with `this` in its first register, then
+    /// `locales` and `options`: `ToObject` of the receiver, its length, and each element's own
+    /// `toLocaleString` called with the two arguments, joined by commas.
+    pub(super) fn locale_frame(&mut self) -> Result<i32> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let copies = self.constant(Word::FALSE)?;
+        let object = self.sort_step(TypedStep::ReverseReceiver, &[first - 1, copies])?;
+        let begin = self.out.position();
+        let length = self.array_like_length(object, call)?;
+        let result = self.locale_string_loop(&[object, first, first + 1], length, call)?;
+        self.native_frames
+            .push((begin..self.out.position(), "toLocaleString"));
+        Ok(result)
+    }
+
+    /// The elements of `inputs[0]` below `length`, converted and joined.
+    fn locale_string_loop(
+        &mut self,
+        inputs: &[i32],
+        length: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let array = inputs[0];
         let undefined = self.constant(Word::UNDEFINED)?;
         let locales = inputs.get(1).copied().unwrap_or(undefined);
         let options = inputs.get(2).copied().unwrap_or(undefined);
-
-        let length =
-            self.emit_call(Callee::Host(Host::ArrayLocaleLength), &[array], call, false)?;
         let zero = self.constant(Word::from_i32(0))?;
         let index = self.snapshot(zero)?;
         let empty = self.constant(RuntimeValue::text(""))?;
@@ -148,7 +175,9 @@ impl Compiler<'_> {
 
         let ordinary = self.out.new_label();
         let append = self.out.new_label();
-        let function = self.conversion_test("op_is_callable", value)?;
+        // An object without a `toLocaleString` of its own or a prototype's, a function included,
+        // is converted as `Object.prototype.toLocaleString` does, with its `toString`.
+        let function = self.conversion_test("op_is_object", value)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(function)], ordinary)?;
         let localized = self.function_locale_string(value, call)?;
@@ -182,12 +211,7 @@ impl Compiler<'_> {
             false,
             Some(value),
         )?;
-        let text = self.emit_call(
-            Callee::Host(Host::ArrayLocaleString),
-            &[localized],
-            call,
-            false,
-        )?;
+        let text = self.string_value(localized, call)?;
         let joined = self.binary(BinaryOp::Add, result, text, call.0)?;
         self.mov(result, joined)?;
 
