@@ -170,8 +170,10 @@ subclasses and custom conversion hooks. Local time zones require
 Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
 create closures and introduce non-strict `var` and function declarations.
 Strict declarations stay local to the evaluation. Indirect `eval` and
-the `Function` constructor resolve names in global scope. Dynamically
-compiled code shares the script's execution budget. Source length and
+the [dynamic function constructors](tests/dynamic_constructors.rs)
+resolve names in global scope. These constructors can create ordinary,
+async, generator and async generator functions. Dynamically compiled
+code shares the script's execution budget. Source length and
 scope depth are bounded. The compiler checks global declarations against
 the current property descriptors before installing them.
 
@@ -235,8 +237,9 @@ and extensibility. Callable targets support `apply` and constructible
 targets support `construct`. The interpreter checks target invariants
 after a trap returns. `Proxy.revocable` provides a function that
 disconnects the proxy. An outer proxy can forward
-[descriptor queries](tests/proxy_nested_descriptor.rs)
-and [key enumeration](tests/proxy_nested_keys.rs) to an inner proxy. Some
+[descriptor queries](tests/proxy_nested_descriptor.rs),
+[key enumeration](tests/proxy_nested_keys.rs), [calls](tests/proxy_nested_call.rs)
+and [construction](tests/proxy_nested_construct.rs) to an inner proxy. Some
 nested traps still lack the checks needed to validate their results.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
@@ -260,6 +263,8 @@ with `getOrInsert` or compute it lazily with a direct call to
 `getOrInsertComputed`. [WeakMap and WeakSet](tests/weak_collections.rs)
 accept objects and non-registered symbols. A weak entry keeps a map value
 alive only while its key is reachable through another path.
+Creating a [`WeakRef`](tests/weak_refs.rs) or successfully calling
+`deref()` keeps its target alive until the microtask checkpoint.
 
 The Set methods [`union`](tests/set_union_setlike.rs),
 [`intersection`](tests/set_intersection_setlike.rs),
@@ -271,13 +276,17 @@ The Set methods [`union`](tests/set_union_setlike.rs),
 objects with `size`, `has` and `keys`. Scripts can borrow
 [Array sorting methods](tests/array_sort_builtin.rs) for array-like
 objects. `sort` writes back to the receiver and `toSorted` returns a copy.
+[`forEach`, `find`, `findIndex`, `findLast` and `findLastIndex`](tests/array_iteration_builtin.rs)
+can also be passed around as functions or borrowed by other objects.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. A buffer transfer detaches the
 original buffer and its views. [`SharedArrayBuffer`](tests/shared_buffers.rs)
 supports fixed and growable storage in one VM. Length-tracking views see
-growth through the same backing storage. Sharing that storage between
-workers is still planned.
+growth through the same backing storage. Integer views support nonblocking
+`Atomics` operations, including loads, stores, arithmetic and compare-exchange.
+`Atomics.wait`, `Atomics.waitAsync` and sharing between workers remain
+unsupported.
 
 `Uint8Array` supports `fromHex`, `toHex`
 and `setFromHex`. It can encode bytes with [`toBase64`](tests/uint8_base64.rs)
@@ -289,6 +298,8 @@ Typed arrays support `set`, [`fill`](tests/typed_fill_observable.rs),
 Numeric and BigInt typed arrays also
 support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`.
 [`toReversed` and `with`](tests/typed_copying.rs) return a new typed array.
+[`with`](tests/typed_with_observable.rs) runs conversion hooks on both the
+index and the replacement value.
 [`sort` and `toSorted`](tests/typed_sorting.rs) support the default numeric
 order and [custom comparison functions](tests/typed_comparators.rs).
 Their [callback methods](tests/typed_bigint_callbacks.rs) include `forEach`,
@@ -333,11 +344,14 @@ The [JavaScript interface](src/interpreter/object/wasm.rs) supports
 `new WebAssembly.Instance`. [`WebAssembly.compile` and
 `WebAssembly.instantiate`](tests/wasm_async_vm.rs) return promises. The
 interpreter runs deferred work after draining the microtask queue.
+[Detached or out-of-bounds inputs](tests/wasm_buffer_source_vm.rs)
+cause a `TypeError` in synchronous calls and a rejection in asynchronous calls.
 Scripts can call numeric exports, including
 `i64` functions that take and return BigInts. Scripts can construct,
 import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
-with the running module. Growth detaches the old buffer, so scripts must
-read `memory.buffer` again to create fresh views. The
+with the running module. Growing ordinary memory detaches its old fixed
+buffer. For [shared memory](tests/shared_buffers.rs), existing fixed buffers
+keep their original size and growable buffers track the new size. The
 [`buffer` getter and `grow` method](tests/wasm_memory_prototype_vm.rs)
 belong to the memory prototype in each realm. A `WebAssembly.Global`
 can expose mutable state shared between a script and an instance.
@@ -355,8 +369,8 @@ from another instance. Calls across instances share an execution budget.
 A [table owned by one instance](tests/wasm_table_foreign_vm.rs) can hold
 an exported function from another instance and call it indirectly.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
-metadata and custom section contents. Shared memory, 64-bit memory and
-JavaScript function imports remain unsupported.
+metadata and custom section contents. The interpreter still lacks 64-bit
+memory and imports of ordinary JavaScript functions.
 
 The parser accepts more syntax than the compiler can execute. General
 closures, classes, coercion, prototype dispatch and iterator protocols
@@ -396,7 +410,8 @@ Compiled code can start at function entry or a hot loop. At a supported
 call site, it hands the interpreter the current locals, call position and
 remaining budget. On a normal return, an eligible caller can
 [resume compiled code](tests/baseline_tier_e2e.rs) at the next instruction.
-An exception discards the pending continuation.
+Supported property reads and writes also hand control to the VM and
+can resume in compiled code. An exception discards the pending continuation.
 If a guard fails, the interpreter resumes at the affected bytecode with
 the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
@@ -426,12 +441,12 @@ the call itself is still pending.
 | --- | --- | --- |
 | Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, import attributes and code caches |
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, iterator protocols and module loading |
-| Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
-| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, cross-thread shared memory, Atomics, internationalization, locale and time-zone behavior |
+| Memory management | Handles, roots, tracing, weak references and object storage | Production allocation, write barriers, generational and concurrent collection, finalization and external storage lifetimes |
+| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, cross-thread shared memory, atomic waits, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
 | Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
-| WebAssembly | Decoding, validation, interpretation, promise-based compilation and instantiation, and calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
+| WebAssembly | Decoding, validation, interpretation, promise-based compilation and instantiation, and calls from JavaScript | Full import support, multithreading, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
 
 The target is to run the complete engine without a native JavaScriptCore
