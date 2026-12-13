@@ -219,7 +219,7 @@ fn guard_failure_and_side_exit_recovery_match_osr_table_and_refund_fuel() {
 }
 
 #[test]
-fn refuses_invalidated_double_widened_straight_line_and_object_plans_explicitly() {
+fn refuses_invalidated_and_object_plans_and_transfers_double_widened_loops() {
     // 1. Invalidated plan -> TransferRefusal::InvalidPlan.
     let loop_src = "function sum(n) { let s = 0; let i = 0; while (i < n) { s = s + i; i++; } return s; } \
                     for (let k = 0; k < 25; k++) sum(5);";
@@ -233,7 +233,10 @@ fn refuses_invalidated_double_widened_straight_line_and_object_plans_explicitly(
         Err(TransferRefusal::InvalidPlan)
     );
 
-    // 2. Double-widened plan (after Overflow exit recorded at add site) -> UnsupportedType.
+    // 2. Double-widened plan (after an Overflow exit was recorded at the add
+    //    site) now transfers through the mixed numeric path instead of being
+    //    refused: Double arithmetic, Double phis, and Int32->Double widening
+    //    are all proven exact.
     let mut wide_exit = ExitProfile::empty();
     let fresh = compile_int32_plan(loop_src, 1, ExitProfile::empty());
     for desc in &fresh.osr_table.descriptors {
@@ -242,13 +245,36 @@ fn refuses_invalidated_double_widened_straight_line_and_object_plans_explicitly(
         }
     }
     let widened = compile_int32_plan(loop_src, 1, wide_exit);
+    let widened_xfer = extract_checked_integer_loop_transfer(&widened)
+        .expect("double-widened loop must transfer through mixed numeric support");
     assert!(
-        matches!(
-            extract_checked_integer_loop_transfer(&widened),
-            Err(TransferRefusal::UnsupportedType(_))
-        ),
-        "double-widened loop must be explicitly refused for Int32-only transfer"
+        widened_xfer
+            .nodes()
+            .iter()
+            .any(|n| n.rep == jsc_rs::dfg::TransferRep::Double),
+        "widened loop must lower at least one Double node"
     );
+    let mut heap = EvalHeap::new();
+    let ssa = evaluate_ssa_graph_with_exact_fuel(
+        &widened.transformed_graph,
+        Some(&widened.osr_table),
+        BlockId(0),
+        None,
+        &EvalValue::Undefined,
+        &[EvalValue::Int32(5)],
+        &[],
+        &mut heap,
+        50_000,
+    );
+    let xfer = evaluate_checked_transfer(&widened_xfer, None, &[], &[EvalValue::Int32(5)], 50_000);
+    let EvalOutcome::Returned(expected) = ssa.outcome else {
+        panic!("expected widened SSA return, got {:?}", ssa.outcome);
+    };
+    let TransferEvalOutcome::Return(actual) = xfer.outcome else {
+        panic!("expected widened transfer return, got {:?}", xfer.outcome);
+    };
+    assert!(actual.exact_bits_eq(&expected));
+    assert_eq!(xfer.vm_fuel_used, ssa.vm_fuel);
 
     // 3. Straight-line Int32 function: loop-only extractor refuses with NoIntegerLoop,
     // general extractor accepts cleanly!
@@ -442,8 +468,8 @@ mod tier_transfer {
     #[test]
     fn dfg_tier_transfer_handles_loop_osr_side_exit_invalidation_and_interpreter_fallback() {
         // 1. Hot loop OSR + mid-loop overflow side exit -> exact local recovery ->
-        //    invalidation -> recompile (Double-widened plan refused by Int32 transfer)
-        //    -> clean interpreter fallback!
+        //    invalidation -> recompile to a Double-widened mixed plan that now
+        //    transfers and finishes the loop natively.
         let source = "function grow(n) { \
                       let s = 0; let i = 0; \
                       while (i < n) { s = s + 1500000; i++; } \
@@ -465,8 +491,8 @@ mod tier_transfer {
         assert!(c.osr_entries >= 1, "loop must enter via OSR: {c:?}");
         assert!(c.side_exits >= 1, "overflow must trigger side exit: {c:?}");
         assert!(
-            c.refused >= 1,
-            "recompiled Double-widened plan must be refused with interpreter fallback: {c:?}"
+            c.accepted >= 2,
+            "recompiled Double-widened plan must transfer through the mixed path: {c:?}"
         );
         assert!(
             tier.stats().invalidations >= 1 && tier.stats().osr_exits >= 1,
@@ -681,8 +707,8 @@ mod native_ftl_transfer {
         // Total loop iterations = 1600 (<= 2048): warms up in interpreter,
         // enters compiled x86-64 code via Loop OSR, overflows Int32 mid-loop
         // triggering native Completion::Exit(Snapshot) with exact local recovery
-        // and refunded fuel, invalidates the Int32 plan, refuses the Double-widened
-        // recompile explicitly, and finishes cleanly in the bytecode interpreter.
+        // and refunded fuel, invalidates the Int32 plan, recompiles to the
+        // Double-widened mixed plan, and finishes the loop in native code.
         let source = "function grow(n) { \
                       let s = 0; let i = 0; \
                       while (i < n) { s = s + 1500000; i++; } \
@@ -705,8 +731,8 @@ mod native_ftl_transfer {
         let ns = native_stats.borrow().clone();
         let tc = counters.borrow().clone();
         assert_eq!(
-            ns.compilations, 1,
-            "initial Int32 loop compiles natively once: {ns:?}"
+            ns.compilations, 2,
+            "Int32 loop and Double-widened recompile each compile natively once: {ns:?}"
         );
         assert!(ns.total_code_bytes > 0, "must emit x86-64 code: {ns:?}");
         assert!(
@@ -722,8 +748,8 @@ mod native_ftl_transfer {
             "overflow must fire native side exit: {ns:?}"
         );
         assert!(
-            tc.accepted == 1 && tc.osr_entries >= 1 && tc.side_exits >= 1 && tc.refused >= 1,
-            "transfer counters must reflect OSR, side exit, and Double refusal: {tc:?}"
+            tc.accepted == 2 && tc.osr_entries >= 1 && tc.side_exits >= 1 && tc.refused == 0,
+            "transfer counters must reflect OSR, side exit, and mixed recompile: {tc:?}"
         );
         assert!(
             tier.stats().invalidations >= 1 && tier.stats().osr_exits >= 1,
@@ -762,11 +788,27 @@ mod native_ftl_transfer {
             ns_licm.borrow()
         );
 
-        // 2. Explicit refusals (Double loop, straight-line function, try/catch
-        //    handler) must refuse native transfer and keep exact interpreter results.
+        // 2. Mixed Double loop: now accepted and executed natively.
+        let dbl_src = "function dbl(n) { let s = 0.5; let i = 0; while (i < n) { s += 0.25; i++; } return s; } \
+                       let r = 0; for (let k = 0; k < 1100; k++) r = dbl(1); r;";
+        let expected_dbl = compile_script(dbl_src)
+            .execute_value(NATIVE_BUDGET)
+            .unwrap();
+        let script_dbl = compile_script(dbl_src);
+        let compiler_dbl = FtlNativeTransferCompiler::new();
+        let ns_dbl = compiler_dbl.stats_handle();
+        let backend_dbl = CheckedTransferBackend::new(Box::new(compiler_dbl));
+        let mut tier_dbl = DfgTier::new(&script_dbl).with_backend(Box::new(backend_dbl));
+        assert_eq!(tier_dbl.execute_value(NATIVE_BUDGET).unwrap(), expected_dbl);
+        assert!(
+            ns_dbl.borrow().compilations >= 1 && ns_dbl.borrow().native_entries > 0,
+            "mixed Double loop must compile and execute natively: {:?}",
+            ns_dbl.borrow()
+        );
+
+        // 3. Explicit refusals (straight-line function, try/catch handler) must
+        //    refuse native transfer and keep exact interpreter results.
         for script_src in [
-            "function dbl(n) { let s = 0.5; for (let i = 0; i < n; i++) s += 0.25; return s; } \
-             let r = 0; for (let k = 0; k < 400; k++) r = dbl(1); r;",
             "function flat(a, b) { return a + b; } \
              let r = 0; for (let k = 0; k < 400; k++) r = flat(k, 1); r;",
             "function handled(n) { let s = 0; try { for (let i = 0; i < n; i++) s += i; } catch (e) { return -1; } return s; } \

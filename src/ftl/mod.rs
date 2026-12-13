@@ -23,8 +23,8 @@ pub(crate) mod inline_cache;
 pub(crate) mod native;
 #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]
 pub use dfg_adapter::{
-    CompiledNativeTransfer, FtlNativeTransferCompiler, NativeTransferStats,
-    compile_checked_transfer,
+    CompiledNativeTransfer, FtlNativeTransferCompiler, NATIVE_PROGRAM_CACHE_CAPACITY,
+    NATIVE_PROGRAM_DEOPT_LIMIT, NativeTransferStats, compile_checked_transfer,
 };
 #[cfg(feature = "baseline-jit")]
 pub use native::{

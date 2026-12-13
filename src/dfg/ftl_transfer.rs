@@ -43,9 +43,23 @@ const FIRST_FORMAL_ARG: u32 = 6;
 /// Machine scalar representation proven for every live node in [`CheckedFtlTransfer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferRep {
+    /// Exact signed 32-bit integer (`JSValue::isInt32`).
     Int32,
+    /// IEEE-754 double stored as raw `f64::to_bits()`. Int32 operands are
+    /// widened with an exact (checked, loss-free) conversion at the boundary.
+    Double,
     Boolean,
     Void,
+}
+
+impl TransferRep {
+    /// Whether this representation is a JavaScript Number that a mixed
+    /// double operation may consume (Int32 widens exactly, Double is already
+    /// exact).
+    #[must_use]
+    pub const fn is_mixed_number(self) -> bool {
+        matches!(self, Self::Int32 | Self::Double)
+    }
 }
 
 /// Exact VM fuel charge point attached to one lowered transfer node.
@@ -66,6 +80,7 @@ pub enum TransferOp {
         param_index: u32,
     },
     ConstInt32(i32),
+    ConstDouble(u64),
     ConstBool(bool),
     Phi {
         reg_index: u8,
@@ -95,6 +110,17 @@ pub enum TransferOp {
         rhs: usize,
         check_neg_zero: bool,
     },
+    /// Exact mixed numeric `lhs + rhs`. Int32 operands widen losslessly to
+    /// Double; the result is a JS Number (canonicalized to Int32 at returns,
+    /// exactly like the DFG reference evaluator).
+    DoubleAdd(usize, usize),
+    DoubleSub(usize, usize),
+    DoubleMul(usize, usize),
+    /// IEEE-754 division, including `x/0`, `0/0`, NaN and signed zeros.
+    DoubleDiv(usize, usize),
+    /// `f64` remainder (`%`), matching the DFG reference evaluator.
+    DoubleMod(usize, usize),
+    DoubleNegate(usize),
     UInt32ToNumber(usize),
     BitNot(usize),
     Bitwise(BitOp, usize, usize),
@@ -271,6 +297,11 @@ pub struct CheckedFtlTransfer {
     pub(crate) phi_count: usize,
     pub(crate) has_loop: bool,
     pub(crate) osr_entry_pcs: Vec<usize>,
+    /// DFG entry block this transfer was lowered from.
+    pub(crate) root_block: BlockId,
+    /// Generation of the source [`CompiledDfgPlan`]; bumped on every recompile
+    /// so a native program cache never serves a stale specialisation.
+    pub generation: u64,
 }
 
 impl CheckedFtlTransfer {
@@ -437,6 +468,7 @@ pub fn extract_checked_integer_transfer(
     // 2. Pre-check Phi GPR budget (args occupy 0..num_parameters; Phis take the rest).
     let mut next_phi_reg = graph.num_parameters;
     let mut phi_regs: HashMap<NodeId, u8> = HashMap::new();
+    let mut phi_reps: HashMap<NodeId, TransferRep> = HashMap::new();
     for &dfg_b in &rpo {
         for &nid in &graph.blocks[dfg_b].nodes {
             let node = graph.node(nid);
@@ -444,7 +476,10 @@ pub fn extract_checked_integer_transfer(
                 if next_phi_reg >= MAX_TRANSFER_GPRS {
                     return Err(TransferRefusal::LimitsExceeded);
                 }
+                let rep = phi_transfer_rep(node.prediction)
+                    .ok_or(TransferRefusal::UnsupportedType(nid))?;
                 phi_regs.insert(nid, next_phi_reg as u8);
+                phi_reps.insert(nid, rep);
                 next_phi_reg += 1;
             }
         }
@@ -547,7 +582,7 @@ pub fn extract_checked_integer_transfer(
                     TransferNode {
                         dfg_node: nid,
                         op: TransferOp::Phi { reg_index, vreg },
-                        rep: TransferRep::Int32,
+                        rep: phi_reps[&nid],
                         origin: NodeOrigin::new(blk.bytecode_range.start),
                         def_local,
                         charges: Vec::new(),
@@ -591,14 +626,22 @@ pub fn extract_checked_integer_transfer(
                 &mut step_cursor,
             )?;
 
-            // Elide dead-checked `Check(Int32 | KnownInt32)` once operand is verified Int32.
+            // Elide a `Check` once its operand already carries the proven
+            // representation (Int32, Double, or Boolean). A check that would
+            // perform a conversion or a real guard is not elided.
             if let IrOp::Check(edge) = node.op {
                 let target_idx = *dfg_to_transfer
                     .get(&edge.node)
                     .ok_or(TransferRefusal::UnsupportedOp(nid))?;
-                if matches!(edge.use_kind, UseKind::Int32 | UseKind::KnownInt32)
-                    && nodes[target_idx].rep == TransferRep::Int32
-                {
+                let proven = match edge.use_kind {
+                    UseKind::Int32 | UseKind::KnownInt32 => {
+                        nodes[target_idx].rep == TransferRep::Int32
+                    }
+                    UseKind::DoubleRep => nodes[target_idx].rep == TransferRep::Double,
+                    UseKind::Boolean => nodes[target_idx].rep == TransferRep::Boolean,
+                    _ => false,
+                };
+                if proven {
                     continue;
                 }
                 return Err(TransferRefusal::UnsupportedType(nid));
@@ -735,7 +778,9 @@ pub fn extract_checked_integer_transfer(
         tail_locals[dfg_b] = Some(locals);
     }
 
-    // 4. Resolve all Upsilon edges into TransferEdges, verifying Int32 representation.
+    // 4. Resolve all Upsilon edges into TransferEdges. An Int32 value may feed
+    //    a Double phi (exact widening); a Double value may never be narrowed
+    //    into an Int32/Boolean phi.
     let mut edges = Vec::with_capacity(pending_upsilons.len());
     for (from_b, val_nid, phi_nid) in pending_upsilons {
         let &val_idx = dfg_to_transfer
@@ -744,7 +789,15 @@ pub fn extract_checked_integer_transfer(
         let &phi_idx = dfg_to_transfer
             .get(&phi_nid)
             .ok_or(TransferRefusal::UnsupportedOp(phi_nid))?;
-        if nodes[val_idx].rep != TransferRep::Int32 || nodes[phi_idx].rep != TransferRep::Int32 {
+        let val_rep = nodes[val_idx].rep;
+        let phi_rep = nodes[phi_idx].rep;
+        let edge_ok = match phi_rep {
+            TransferRep::Int32 => val_rep == TransferRep::Int32,
+            TransferRep::Boolean => val_rep == TransferRep::Boolean,
+            TransferRep::Double => val_rep.is_mixed_number(),
+            TransferRep::Void => false,
+        };
+        if !edge_ok {
             return Err(TransferRefusal::UnsupportedType(phi_nid));
         }
         let phi_dfg_block = graph.node(phi_nid).block.index();
@@ -774,6 +827,8 @@ pub fn extract_checked_integer_transfer(
         phi_count,
         has_loop,
         osr_entry_pcs,
+        root_block: graph.blocks[rpo[0]].id,
+        generation: plan.generation,
     };
     transfer.verify_invariants()?;
     Ok(transfer)
@@ -894,6 +949,58 @@ fn replay_local_copies(
     Ok(())
 }
 
+/// Representation of an SSA `Phi` from its propagated prediction. A phi that
+/// may hold any bytecode double is materialized as Double so Int32 incoming
+/// edges widen exactly; pure Int32/Boolean phis stay scalar.
+fn phi_transfer_rep(pred: super::speculated_type::SpeculatedType) -> Option<TransferRep> {
+    use super::speculated_type::SpeculatedType;
+    if pred.is_int32_or_boolean() {
+        if pred.intersects(SpeculatedType::INT32_ONLY) {
+            Some(TransferRep::Int32)
+        } else if pred.intersects(SpeculatedType::BOOLEAN) {
+            Some(TransferRep::Boolean)
+        } else {
+            None
+        }
+    } else if pred.intersects(
+        SpeculatedType::BYTECODE_DOUBLE | SpeculatedType::INT52_ANY | SpeculatedType::FULL_NUMBER,
+    ) {
+        Some(TransferRep::Double)
+    } else {
+        None
+    }
+}
+
+fn is_int32_edge(edge: super::ir::Edge) -> bool {
+    matches!(edge.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+}
+
+fn is_double_edge(edge: super::ir::Edge) -> bool {
+    matches!(edge.use_kind, UseKind::DoubleRep)
+}
+
+fn truthiness_rep(rep: TransferRep) -> bool {
+    matches!(
+        rep,
+        TransferRep::Int32 | TransferRep::Double | TransferRep::Boolean
+    )
+}
+
+/// Look up both operands of a mixed numeric operation, requiring each to be an
+/// Int32 or Double and proving the exact widening the native adapter performs.
+fn mixed_number_operands(
+    lhs: usize,
+    rhs: usize,
+    nid: NodeId,
+    nodes: &[TransferNode],
+) -> Result<(usize, usize), TransferRefusal> {
+    if nodes[lhs].rep.is_mixed_number() && nodes[rhs].rep.is_mixed_number() {
+        Ok((lhs, rhs))
+    } else {
+        Err(TransferRefusal::UnsupportedType(nid))
+    }
+}
+
 fn translate_node(
     graph: &SsaGraph,
     nid: NodeId,
@@ -934,6 +1041,9 @@ fn translate_node(
         IrOp::JSConstant(ConstantValue::Int32(v)) => {
             Ok((TransferOp::ConstInt32(v), TransferRep::Int32, None))
         }
+        IrOp::JSConstant(ConstantValue::Double(bits)) => {
+            Ok((TransferOp::ConstDouble(bits), TransferRep::Double, None))
+        }
         IrOp::JSConstant(ConstantValue::Boolean(b)) => {
             Ok((TransferOp::ConstBool(b), TransferRep::Boolean, None))
         }
@@ -952,10 +1062,17 @@ fn translate_node(
             Ok((TransferOp::CopyLocal(src), rep, None))
         }
         IrOp::ArithAdd(l, r) => {
-            if !matches!(
-                node.arith_mode,
-                ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
-            ) {
+            if is_double_edge(l) || is_double_edge(r) {
+                let (li, ri) = mixed_number_operands(lookup(l)?, lookup(r)?, nid, nodes)?;
+                return Ok((TransferOp::DoubleAdd(li, ri), TransferRep::Double, None));
+            }
+            if !is_int32_edge(l)
+                || !is_int32_edge(r)
+                || !matches!(
+                    node.arith_mode,
+                    ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
+                )
+            {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let li = require_int32(lookup(l)?)?;
@@ -967,10 +1084,17 @@ fn translate_node(
             ))
         }
         IrOp::ArithSub(l, r) => {
-            if !matches!(
-                node.arith_mode,
-                ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
-            ) {
+            if is_double_edge(l) || is_double_edge(r) {
+                let (li, ri) = mixed_number_operands(lookup(l)?, lookup(r)?, nid, nodes)?;
+                return Ok((TransferOp::DoubleSub(li, ri), TransferRep::Double, None));
+            }
+            if !is_int32_edge(l)
+                || !is_int32_edge(r)
+                || !matches!(
+                    node.arith_mode,
+                    ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
+                )
+            {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let li = require_int32(lookup(l)?)?;
@@ -982,10 +1106,17 @@ fn translate_node(
             ))
         }
         IrOp::ArithMul(l, r) => {
-            if !matches!(
-                node.arith_mode,
-                ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
-            ) {
+            if is_double_edge(l) || is_double_edge(r) {
+                let (li, ri) = mixed_number_operands(lookup(l)?, lookup(r)?, nid, nodes)?;
+                return Ok((TransferOp::DoubleMul(li, ri), TransferRep::Double, None));
+            }
+            if !is_int32_edge(l)
+                || !is_int32_edge(r)
+                || !matches!(
+                    node.arith_mode,
+                    ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
+                )
+            {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let li = require_int32(lookup(l)?)?;
@@ -1001,10 +1132,19 @@ fn translate_node(
             ))
         }
         IrOp::ArithNegate(e) => {
-            if !matches!(
-                node.arith_mode,
-                ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
-            ) {
+            if is_double_edge(e) {
+                let vi = lookup(e)?;
+                if !nodes[vi].rep.is_mixed_number() {
+                    return Err(TransferRefusal::UnsupportedType(nid));
+                }
+                return Ok((TransferOp::DoubleNegate(vi), TransferRep::Double, None));
+            }
+            if !is_int32_edge(e)
+                || !matches!(
+                    node.arith_mode,
+                    ArithMode::CheckOverflow | ArithMode::CheckOverflowAndNegativeZero
+                )
+            {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let vi = require_int32(lookup(e)?)?;
@@ -1018,9 +1158,11 @@ fn translate_node(
             ))
         }
         IrOp::ArithDiv(l, r) => {
-            if !matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
-                || !matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
-            {
+            if is_double_edge(l) || is_double_edge(r) {
+                let (li, ri) = mixed_number_operands(lookup(l)?, lookup(r)?, nid, nodes)?;
+                return Ok((TransferOp::DoubleDiv(li, ri), TransferRep::Double, None));
+            }
+            if !is_int32_edge(l) || !is_int32_edge(r) {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let li = require_int32(lookup(l)?)?;
@@ -1036,9 +1178,11 @@ fn translate_node(
             ))
         }
         IrOp::ArithMod(l, r) => {
-            if !matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
-                || !matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
-            {
+            if is_double_edge(l) || is_double_edge(r) {
+                let (li, ri) = mixed_number_operands(lookup(l)?, lookup(r)?, nid, nodes)?;
+                return Ok((TransferOp::DoubleMod(li, ri), TransferRep::Double, None));
+            }
+            if !is_int32_edge(l) || !is_int32_edge(r) {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let li = require_int32(lookup(l)?)?;
@@ -1080,14 +1224,17 @@ fn translate_node(
         }
         IrOp::LogicalNot(e) => {
             let vi = lookup(e)?;
-            if !matches!(nodes[vi].rep, TransferRep::Int32 | TransferRep::Boolean) {
+            if !truthiness_rep(nodes[vi].rep) {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             Ok((TransferOp::LogicalNot(vi), TransferRep::Boolean, None))
         }
         IrOp::CompareRel(rel, l, r) => {
-            let li = require_int32(lookup(l)?)?;
-            let ri = require_int32(lookup(r)?)?;
+            let li = lookup(l)?;
+            let ri = lookup(r)?;
+            if !nodes[li].rep.is_mixed_number() || !nodes[ri].rep.is_mixed_number() {
+                return Err(TransferRefusal::UnsupportedType(nid));
+            }
             Ok((
                 TransferOp::CompareRel(rel, li, ri),
                 TransferRep::Boolean,
@@ -1097,9 +1244,11 @@ fn translate_node(
         IrOp::CompareStrictEq(l, r) => {
             let li = lookup(l)?;
             let ri = lookup(r)?;
-            if nodes[li].rep != nodes[ri].rep
-                || !matches!(nodes[li].rep, TransferRep::Int32 | TransferRep::Boolean)
-            {
+            let lr = nodes[li].rep;
+            let rr = nodes[ri].rep;
+            let ok = (lr.is_mixed_number() && rr.is_mixed_number())
+                || (lr == TransferRep::Boolean && rr == TransferRep::Boolean);
+            if !ok {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             Ok((
@@ -1111,9 +1260,11 @@ fn translate_node(
         IrOp::CompareEq(l, r) => {
             let li = lookup(l)?;
             let ri = lookup(r)?;
-            if nodes[li].rep != nodes[ri].rep
-                || !matches!(nodes[li].rep, TransferRep::Int32 | TransferRep::Boolean)
-            {
+            let lr = nodes[li].rep;
+            let rr = nodes[ri].rep;
+            let ok = (lr.is_mixed_number() && rr.is_mixed_number())
+                || (lr == TransferRep::Boolean && rr == TransferRep::Boolean);
+            if !ok {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             Ok((TransferOp::CompareEq(li, ri), TransferRep::Boolean, None))
@@ -1134,7 +1285,7 @@ fn translate_node(
             not_taken,
         } => {
             let cond = lookup(condition)?;
-            if !matches!(nodes[cond].rep, TransferRep::Int32 | TransferRep::Boolean) {
+            if !truthiness_rep(nodes[cond].rep) {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             let &t_taken = block_map
@@ -1155,7 +1306,7 @@ fn translate_node(
         }
         IrOp::Return(e) => {
             let val = lookup(e)?;
-            if !matches!(nodes[val].rep, TransferRep::Int32 | TransferRep::Boolean) {
+            if !truthiness_rep(nodes[val].rep) {
                 return Err(TransferRefusal::UnsupportedType(nid));
             }
             Ok((TransferOp::Return(val), TransferRep::Void, None))
@@ -1210,6 +1361,20 @@ fn verify_exit_recovery_against_osr_table(
                     });
                 }
             }
+            ValueRecovery::Constant(ConstantValue::Double(expected)) => {
+                let Some(t_idx) = local_slot else {
+                    return Err(TransferRefusal::StateMismatch {
+                        node: nid,
+                        local: slot,
+                    });
+                };
+                if chase_transfer_const_double(nodes, t_idx) != Some(expected) {
+                    return Err(TransferRefusal::StateMismatch {
+                        node: nid,
+                        local: slot,
+                    });
+                }
+            }
             ValueRecovery::Constant(ConstantValue::Boolean(expected)) => {
                 let Some(t_idx) = local_slot else {
                     return Err(TransferRefusal::StateMismatch {
@@ -1239,6 +1404,9 @@ fn verify_exit_recovery_against_osr_table(
                 let matches_const = match graph.node(expected_root).op {
                     IrOp::JSConstant(ConstantValue::Int32(v)) => {
                         chase_transfer_const_i32(nodes, t_idx) == Some(v)
+                    }
+                    IrOp::JSConstant(ConstantValue::Double(bits)) => {
+                        chase_transfer_const_double(nodes, t_idx) == Some(bits)
                     }
                     IrOp::JSConstant(ConstantValue::Boolean(b)) => {
                         chase_transfer_const_bool(nodes, t_idx) == Some(b)
@@ -1320,6 +1488,13 @@ fn chase_transfer_const_bool(nodes: &[TransferNode], idx: usize) -> Option<bool>
     }
 }
 
+fn chase_transfer_const_double(nodes: &[TransferNode], idx: usize) -> Option<u64> {
+    match nodes[chase_transfer_root(nodes, idx)].op {
+        TransferOp::ConstDouble(bits) => Some(bits),
+        _ => None,
+    }
+}
+
 fn reachable_rpo(graph: &SsaGraph) -> Vec<usize> {
     let n = graph.blocks.len();
     let mut visited = vec![false; n];
@@ -1378,6 +1553,36 @@ pub struct TransferEvalResult {
     pub backedges: usize,
 }
 
+/// A node result in the exact scalar domain: Int32/Boolean word or raw double
+/// bits. Kept separate so the reference evaluator never reinterprets bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Produced {
+    Int(i32),
+    Double(u64),
+}
+
+/// Exact numeric read for a mixed operand: Int32 widens losslessly to `f64`,
+/// Double is reinterpreted from its stored bits. Boolean/Void are not mixed
+/// numbers and read as NaN (the DFG reference does the same for `as_number`).
+fn read_transfer_number(rep: &TransferRep, values: &[i32], doubles: &[u64], idx: usize) -> f64 {
+    match rep {
+        TransferRep::Int32 => values[idx] as f64,
+        TransferRep::Double => f64::from_bits(doubles[idx]),
+        TransferRep::Boolean | TransferRep::Void => f64::NAN,
+    }
+}
+
+/// Canonicalize a double result exactly like `EvalValue::from_js_number` and
+/// return the raw bits. Integral results in `i32` range become Int32-valued
+/// doubles, so a later `from_js_number` re-normalizes them identically.
+fn js_number_bits(x: f64) -> u64 {
+    match EvalValue::from_js_number(x) {
+        EvalValue::Int32(v) => (v as f64).to_bits(),
+        EvalValue::Double(bits) => bits,
+        _ => x.to_bits(),
+    }
+}
+
 /// Execute a [`CheckedFtlTransfer`] directly using only its lowered nodes,
 /// edges, fuel charge points, and exit descriptors (exact behavioral model of
 /// the native FTL x86-64 boundary).
@@ -1414,7 +1619,9 @@ pub fn evaluate_checked_transfer(
     }
 
     let mut values: Vec<i32> = vec![0; transfer.nodes.len()];
+    let mut doubles: Vec<u64> = vec![0; transfer.nodes.len()];
     let mut phi_regs: [i32; MAX_TRANSFER_GPRS] = [0; MAX_TRANSFER_GPRS];
+    let mut phi_double_regs: [u64; MAX_TRANSFER_GPRS] = [0; MAX_TRANSFER_GPRS];
     let mut remaining = fuel_budget;
     let mut backedges = 0usize;
 
@@ -1447,9 +1654,35 @@ pub fn evaluate_checked_transfer(
                 let Some(n_idx) = *head_node else {
                     continue;
                 };
-                let raw = match (&transfer.nodes[n_idx].rep, &entry_locals[slot]) {
-                    (TransferRep::Int32, EvalValue::Int32(v)) => *v,
-                    (TransferRep::Boolean, EvalValue::Boolean(b)) => i32::from(*b),
+                match (&transfer.nodes[n_idx].rep, &entry_locals[slot]) {
+                    (TransferRep::Int32, EvalValue::Int32(v)) => {
+                        values[n_idx] = *v;
+                        if let TransferOp::Phi { reg_index, .. } = transfer.nodes[n_idx].op {
+                            phi_regs[reg_index as usize] = *v;
+                        }
+                    }
+                    (TransferRep::Boolean, EvalValue::Boolean(b)) => {
+                        let raw = i32::from(*b);
+                        values[n_idx] = raw;
+                        if let TransferOp::Phi { reg_index, .. } = transfer.nodes[n_idx].op {
+                            phi_regs[reg_index as usize] = raw;
+                        }
+                    }
+                    // Checked Int32-to-Double widening: an Int32 local imports
+                    // exactly; a Double local must already be numeric.
+                    (TransferRep::Double, EvalValue::Int32(v)) => {
+                        let bits = (*v as f64).to_bits();
+                        doubles[n_idx] = bits;
+                        if let TransferOp::Phi { reg_index, .. } = transfer.nodes[n_idx].op {
+                            phi_double_regs[reg_index as usize] = bits;
+                        }
+                    }
+                    (TransferRep::Double, EvalValue::Double(bits)) => {
+                        doubles[n_idx] = *bits;
+                        if let TransferOp::Phi { reg_index, .. } = transfer.nodes[n_idx].op {
+                            phi_double_regs[reg_index as usize] = *bits;
+                        }
+                    }
                     _ => {
                         return TransferEvalResult {
                             outcome: TransferEvalOutcome::GuardFailed { param_index: 0 },
@@ -1458,10 +1691,6 @@ pub fn evaluate_checked_transfer(
                             backedges: 0,
                         };
                     }
-                };
-                values[n_idx] = raw;
-                if let TransferOp::Phi { reg_index, .. } = transfer.nodes[n_idx].op {
-                    phi_regs[reg_index as usize] = raw;
                 }
             }
             // Seed any dominating constants / arguments in entry block 0.
@@ -1472,6 +1701,7 @@ pub fn evaluate_checked_transfer(
                     }
                     TransferOp::ConstInt32(v) => values[n_idx] = v,
                     TransferOp::ConstBool(b) => values[n_idx] = i32::from(b),
+                    TransferOp::ConstDouble(bits) => doubles[n_idx] = bits,
                     _ => {}
                 }
             }
@@ -1541,6 +1771,9 @@ pub fn evaluate_checked_transfer(
                                 let src = (*opt_n)?;
                                 let val = match transfer.nodes[src].rep {
                                     TransferRep::Int32 => EvalValue::Int32(values[src]),
+                                    TransferRep::Double => {
+                                        EvalValue::from_js_number(f64::from_bits(doubles[src]))
+                                    }
                                     TransferRep::Boolean => EvalValue::Boolean(values[src] != 0),
                                     TransferRep::Void => return None,
                                 };
@@ -1563,18 +1796,56 @@ pub fn evaluate_checked_transfer(
                 }
             };
 
-            let produced: Option<i32> = match node.op {
-                TransferOp::GetArgument { param_index } => Some(param_i32s[param_index as usize]),
-                TransferOp::ConstInt32(v) => Some(v),
-                TransferOp::ConstBool(b) => Some(i32::from(b)),
-                TransferOp::Phi { reg_index, .. } => Some(phi_regs[reg_index as usize]),
-                TransferOp::CopyLocal(src) => Some(values[src]),
+            let produced: Option<Produced> = match node.op {
+                TransferOp::GetArgument { param_index } => {
+                    Some(Produced::Int(param_i32s[param_index as usize]))
+                }
+                TransferOp::ConstInt32(v) => Some(Produced::Int(v)),
+                TransferOp::ConstDouble(bits) => Some(Produced::Double(bits)),
+                TransferOp::ConstBool(b) => Some(Produced::Int(i32::from(b))),
+                TransferOp::Phi { reg_index, .. } => Some(match node.rep {
+                    TransferRep::Double => Produced::Double(phi_double_regs[reg_index as usize]),
+                    _ => Produced::Int(phi_regs[reg_index as usize]),
+                }),
+                TransferOp::CopyLocal(src) => Some(match node.rep {
+                    TransferRep::Double => Produced::Double(doubles[src]),
+                    _ => Produced::Int(values[src]),
+                }),
+                TransferOp::DoubleAdd(l, r) => {
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
+                    Some(Produced::Double(js_number_bits(a + b)))
+                }
+                TransferOp::DoubleSub(l, r) => {
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
+                    Some(Produced::Double(js_number_bits(a - b)))
+                }
+                TransferOp::DoubleMul(l, r) => {
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
+                    Some(Produced::Double(js_number_bits(a * b)))
+                }
+                TransferOp::DoubleDiv(l, r) => {
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
+                    Some(Produced::Double(js_number_bits(a / b)))
+                }
+                TransferOp::DoubleMod(l, r) => {
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
+                    Some(Produced::Double(js_number_bits(a % b)))
+                }
+                TransferOp::DoubleNegate(v) => {
+                    let a = read_transfer_number(&transfer.nodes[v].rep, &values, &doubles, v);
+                    Some(Produced::Double(js_number_bits(-a)))
+                }
                 TransferOp::CheckedAdd(l, r) => match values[l].checked_add(values[r]) {
-                    Some(v) => Some(v),
+                    Some(v) => Some(Produced::Int(v)),
                     None => return make_side_exit(ExitKind::Overflow, remaining),
                 },
                 TransferOp::CheckedSub(l, r) => match values[l].checked_sub(values[r]) {
-                    Some(v) => Some(v),
+                    Some(v) => Some(Produced::Int(v)),
                     None => return make_side_exit(ExitKind::Overflow, remaining),
                 },
                 TransferOp::CheckedMul {
@@ -1589,7 +1860,7 @@ pub fn evaluate_checked_transfer(
                     if check_neg_zero && prod == 0 && (a < 0 || b < 0) {
                         return make_side_exit(ExitKind::NegativeZero, remaining);
                     }
-                    Some(prod)
+                    Some(Produced::Int(prod))
                 }
                 TransferOp::CheckedNegate {
                     value,
@@ -1600,7 +1871,7 @@ pub fn evaluate_checked_transfer(
                         return make_side_exit(ExitKind::NegativeZero, remaining);
                     }
                     match a.checked_neg() {
-                        Some(v) => Some(v),
+                        Some(v) => Some(Produced::Int(v)),
                         None => return make_side_exit(ExitKind::Overflow, remaining),
                     }
                 }
@@ -1617,7 +1888,7 @@ pub fn evaluate_checked_transfer(
                     if check_neg_zero && q == 0 && b < 0 {
                         return make_side_exit(ExitKind::NegativeZero, remaining);
                     }
-                    Some(q)
+                    Some(Produced::Int(q))
                 }
                 TransferOp::CheckedMod {
                     lhs,
@@ -1632,42 +1903,62 @@ pub fn evaluate_checked_transfer(
                     if check_neg_zero && rem == 0 && a < 0 {
                         return make_side_exit(ExitKind::NegativeZero, remaining);
                     }
-                    Some(rem)
+                    Some(Produced::Int(rem))
                 }
                 TransferOp::UInt32ToNumber(v) => {
                     let a = values[v];
                     if a < 0 {
                         return make_side_exit(ExitKind::Overflow, remaining);
                     }
-                    Some(a)
+                    Some(Produced::Int(a))
                 }
-                TransferOp::BitNot(v) => Some(!values[v]),
-                TransferOp::Bitwise(op, l, r) => Some(match op {
+                TransferOp::BitNot(v) => Some(Produced::Int(!values[v])),
+                TransferOp::Bitwise(op, l, r) => Some(Produced::Int(match op {
                     BitOp::And => values[l] & values[r],
                     BitOp::Or => values[l] | values[r],
                     BitOp::Xor => values[l] ^ values[r],
-                }),
+                })),
                 TransferOp::Shift(op, l, r) => {
                     let s = (values[r] as u32) & 0x1f;
-                    Some(match op {
+                    Some(Produced::Int(match op {
                         ShiftOp::LShift => values[l].wrapping_shl(s),
                         ShiftOp::RShift => values[l].wrapping_shr(s),
                         ShiftOp::URShift => ((values[l] as u32).wrapping_shr(s)) as i32,
-                    })
+                    }))
                 }
-                TransferOp::LogicalNot(v) => Some(i32::from(values[v] == 0)),
+                TransferOp::LogicalNot(v) => {
+                    let truthy = match transfer.nodes[v].rep {
+                        TransferRep::Double => {
+                            let d = f64::from_bits(doubles[v]);
+                            d != 0.0 && !d.is_nan()
+                        }
+                        _ => values[v] != 0,
+                    };
+                    Some(Produced::Int(i32::from(!truthy)))
+                }
                 TransferOp::CompareRel(rel, l, r) => {
-                    let (a, b) = (values[l], values[r]);
+                    let a = read_transfer_number(&transfer.nodes[l].rep, &values, &doubles, l);
+                    let b = read_transfer_number(&transfer.nodes[r].rep, &values, &doubles, r);
                     let res = match rel {
                         RelOp::Less => a < b,
                         RelOp::LessEq => a <= b,
                         RelOp::Greater => a > b,
                         RelOp::GreaterEq => a >= b,
                     };
-                    Some(i32::from(res))
+                    Some(Produced::Int(i32::from(res)))
                 }
                 TransferOp::CompareStrictEq(l, r) | TransferOp::CompareEq(l, r) => {
-                    Some(i32::from(values[l] == values[r]))
+                    let lr = transfer.nodes[l].rep;
+                    let rr = transfer.nodes[r].rep;
+                    let equal =
+                        if lr == rr && matches!(lr, TransferRep::Boolean | TransferRep::Int32) {
+                            values[l] == values[r]
+                        } else {
+                            let a = read_transfer_number(&lr, &values, &doubles, l);
+                            let b = read_transfer_number(&rr, &values, &doubles, r);
+                            a == b
+                        };
+                    Some(Produced::Int(i32::from(equal)))
                 }
                 TransferOp::Jump { target } => {
                     next_block = Some(target);
@@ -1678,16 +1969,22 @@ pub fn evaluate_checked_transfer(
                     taken,
                     not_taken,
                 } => {
-                    next_block = Some(if values[condition] != 0 {
-                        taken
-                    } else {
-                        not_taken
-                    });
+                    let truthy = match transfer.nodes[condition].rep {
+                        TransferRep::Double => {
+                            let d = f64::from_bits(doubles[condition]);
+                            d != 0.0 && !d.is_nan()
+                        }
+                        _ => values[condition] != 0,
+                    };
+                    next_block = Some(if truthy { taken } else { not_taken });
                     break;
                 }
                 TransferOp::Return(v) => {
                     let retval = match transfer.nodes[v].rep {
                         TransferRep::Int32 => EvalValue::Int32(values[v]),
+                        TransferRep::Double => {
+                            EvalValue::from_js_number(f64::from_bits(doubles[v]))
+                        }
                         TransferRep::Boolean => EvalValue::Boolean(values[v] != 0),
                         TransferRep::Void => EvalValue::Undefined,
                     };
@@ -1700,8 +1997,10 @@ pub fn evaluate_checked_transfer(
                 }
             };
 
-            if let Some(val) = produced {
-                values[n_idx] = val;
+            match produced {
+                Some(Produced::Int(v)) => values[n_idx] = v,
+                Some(Produced::Double(bits)) => doubles[n_idx] = bits,
+                None => {}
             }
         }
 
@@ -1718,14 +2017,35 @@ pub fn evaluate_checked_transfer(
             backedges += 1;
         }
         // Snapshot all parallel edge sources before updating phi registers.
-        let mut updates: Vec<(u8, i32)> = Vec::new();
+        let mut updates: Vec<(u8, Produced)> = Vec::new();
         for edge in &transfer.edges {
             if edge.from == cur_block && edge.to == target {
-                updates.push((edge.phi_reg, values[edge.value]));
+                let phi_rep = transfer.nodes[edge.phi].rep;
+                let produced = if phi_rep == TransferRep::Double {
+                    let bits = match transfer.nodes[edge.value].rep {
+                        TransferRep::Int32 => (values[edge.value] as f64).to_bits(),
+                        TransferRep::Double => doubles[edge.value],
+                        _ => {
+                            return TransferEvalResult {
+                                outcome: TransferEvalOutcome::GuardFailed { param_index: 0 },
+                                vm_fuel_used: 0,
+                                remaining_fuel: fuel_budget,
+                                backedges,
+                            };
+                        }
+                    };
+                    Produced::Double(bits)
+                } else {
+                    Produced::Int(values[edge.value])
+                };
+                updates.push((edge.phi_reg, produced));
             }
         }
         for (reg, val) in updates {
-            phi_regs[reg as usize] = val;
+            match val {
+                Produced::Int(v) => phi_regs[reg as usize] = v,
+                Produced::Double(bits) => phi_double_regs[reg as usize] = bits,
+            }
         }
         cur_block = target;
         is_osr_first_block = false;

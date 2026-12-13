@@ -133,6 +133,13 @@ pub trait DfgCompiledCode {
         frame: &mut DfgFrame<'_>,
         budget: usize,
     ) -> DfgExecution;
+
+    /// Drain counters accumulated by executable calls since the last drain.
+    /// The tier folds these into its observable [`DfgStats`]. Backends that do
+    /// not run external code return `None`.
+    fn take_execution_counters(&mut self) -> Option<ExecutionCounters> {
+        None
+    }
 }
 
 /// Compilation seam for a native code emitter or an FTL pipeline.
@@ -218,6 +225,63 @@ pub struct DfgStats {
     /// `(function index, exit kind, semantic bytecode offset)` of the last
     /// guard exit.
     pub last_exit: Option<(Option<usize>, ExitKind, usize)>,
+    /// Checked-transfer entries folded from executable calls (function + OSR).
+    pub transfer_entries: usize,
+    /// Checked-transfer Loop OSR entries.
+    pub transfer_osr_entries: usize,
+    /// Checked-transfer completions returned to the interpreter.
+    pub transfer_returns: usize,
+    /// Checked-transfer speculative side exits.
+    pub transfer_side_exits: usize,
+    /// Checked-transfer entry/OSR guard failures.
+    pub transfer_guard_exits: usize,
+    /// Checked-transfer exact-fuel budget exits.
+    pub transfer_budget_exits: usize,
+    /// Actual calls into sealed native code (including backedge resumptions).
+    pub native_entries: usize,
+    /// Native backedges executed inside sealed code.
+    pub native_backedges: usize,
+    /// Native Loop OSR entries.
+    pub native_osr_entries: usize,
+    /// Native speculative exits that recovered a bytecode frame.
+    pub native_side_exits: usize,
+    /// Native exact-fuel budget exits.
+    pub native_budget_exits: usize,
+}
+
+/// Counters reported by one executable call, folded into [`DfgStats`] by the
+/// tier after the call returns. They let native execution feed the same
+/// observable statistics as the reference backend without sharing ownership.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionCounters {
+    pub entries: usize,
+    pub osr_entries: usize,
+    pub returns: usize,
+    pub side_exits: usize,
+    pub guard_exits: usize,
+    pub budget_exits: usize,
+    pub native_entries: usize,
+    pub native_backedges: usize,
+    pub native_osr_entries: usize,
+    pub native_side_exits: usize,
+    pub native_budget_exits: usize,
+}
+
+impl ExecutionCounters {
+    /// Add another call's counters into this accumulator.
+    pub fn merge(&mut self, other: Self) {
+        self.entries += other.entries;
+        self.osr_entries += other.osr_entries;
+        self.returns += other.returns;
+        self.side_exits += other.side_exits;
+        self.guard_exits += other.guard_exits;
+        self.budget_exits += other.budget_exits;
+        self.native_entries += other.native_entries;
+        self.native_backedges += other.native_backedges;
+        self.native_osr_entries += other.native_osr_entries;
+        self.native_side_exits += other.native_side_exits;
+        self.native_budget_exits += other.native_budget_exits;
+    }
 }
 
 /// Why a selected block did not produce an executable plan.
@@ -926,7 +990,7 @@ impl DfgHook for DfgTier<'_> {
         }
         self.ensure(function_index);
         self.refresh_profile_drift();
-        let (result, exit) = {
+        let (result, exit, call_counters) = {
             let compiled = self.cache.get_mut(&function_index)?.as_mut().ok()?;
             if compiled.disabled || !compiled.plan.is_valid() {
                 return None;
@@ -935,6 +999,7 @@ impl DfgHook for DfgTier<'_> {
             let result = compiled
                 .code
                 .execute(entry, &compiled.plan, &mut frame, budget);
+            let call_counters = compiled.code.take_execution_counters();
             let exit = match &result {
                 DfgExecution::Exit {
                     pc,
@@ -977,9 +1042,22 @@ impl DfgHook for DfgTier<'_> {
                 }
                 _ => None,
             };
-            (result, exit)
+            (result, exit, call_counters)
         };
         let had_exit = exit.is_some();
+        if let Some(delta) = call_counters {
+            self.stats.transfer_entries += delta.entries;
+            self.stats.transfer_osr_entries += delta.osr_entries;
+            self.stats.transfer_returns += delta.returns;
+            self.stats.transfer_side_exits += delta.side_exits;
+            self.stats.transfer_guard_exits += delta.guard_exits;
+            self.stats.transfer_budget_exits += delta.budget_exits;
+            self.stats.native_entries += delta.native_entries;
+            self.stats.native_backedges += delta.native_backedges;
+            self.stats.native_osr_entries += delta.native_osr_entries;
+            self.stats.native_side_exits += delta.native_side_exits;
+            self.stats.native_budget_exits += delta.native_budget_exits;
+        }
         if let Some((origin, kind)) = exit {
             self.stats.osr_exits += 1;
             self.stats.invalidations += 1;
@@ -1202,6 +1280,12 @@ pub trait CompiledTransferCode {
         frame: &mut DfgFrame<'_>,
         budget: usize,
     ) -> TransferRun;
+
+    /// Drain native-call counters accumulated by this handle. Reference
+    /// implementations report none; the wrapper still counts transfer outcomes.
+    fn take_execution_counters(&mut self) -> ExecutionCounters {
+        ExecutionCounters::default()
+    }
 }
 
 /// Compilation seam accepting a verified [`CheckedFtlTransfer`] directly from
@@ -1369,6 +1453,7 @@ struct CheckedTransferCode {
     transfer: CheckedFtlTransfer,
     code: Box<dyn CompiledTransferCode>,
     counters: Rc<RefCell<TransferCounters>>,
+    pending: ExecutionCounters,
 }
 
 impl DfgCompiledCode for CheckedTransferCode {
@@ -1389,10 +1474,17 @@ impl DfgCompiledCode for CheckedTransferCode {
                 remaining_budget,
             } => {
                 match entry {
-                    DfgEntry::FunctionEntry => c.entries += 1,
-                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                    DfgEntry::FunctionEntry => {
+                        c.entries += 1;
+                        self.pending.entries += 1;
+                    }
+                    DfgEntry::OsrLoop { .. } => {
+                        c.osr_entries += 1;
+                        self.pending.osr_entries += 1;
+                    }
                 }
                 c.returns += 1;
+                self.pending.returns += 1;
                 DfgExecution::Return {
                     value,
                     remaining_budget,
@@ -1400,6 +1492,7 @@ impl DfgCompiledCode for CheckedTransferCode {
             }
             TransferRun::GuardFailed => {
                 c.guard_exits += 1;
+                self.pending.guard_exits += 1;
                 DfgExecution::Unsupported
             }
             TransferRun::SideExit {
@@ -1410,10 +1503,17 @@ impl DfgCompiledCode for CheckedTransferCode {
                 remaining_budget,
             } => {
                 match entry {
-                    DfgEntry::FunctionEntry => c.entries += 1,
-                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                    DfgEntry::FunctionEntry => {
+                        c.entries += 1;
+                        self.pending.entries += 1;
+                    }
+                    DfgEntry::OsrLoop { .. } => {
+                        c.osr_entries += 1;
+                        self.pending.osr_entries += 1;
+                    }
                 }
                 c.side_exits += 1;
+                self.pending.side_exits += 1;
                 DfgExecution::Exit {
                     pc,
                     kind,
@@ -1424,14 +1524,27 @@ impl DfgCompiledCode for CheckedTransferCode {
             }
             TransferRun::BudgetExceeded { pc } => {
                 match entry {
-                    DfgEntry::FunctionEntry => c.entries += 1,
-                    DfgEntry::OsrLoop { .. } => c.osr_entries += 1,
+                    DfgEntry::FunctionEntry => {
+                        c.entries += 1;
+                        self.pending.entries += 1;
+                    }
+                    DfgEntry::OsrLoop { .. } => {
+                        c.osr_entries += 1;
+                        self.pending.osr_entries += 1;
+                    }
                 }
                 c.budget_exits += 1;
+                self.pending.budget_exits += 1;
                 DfgExecution::BudgetExceeded { pc }
             }
             TransferRun::Unsupported => DfgExecution::Unsupported,
         }
+    }
+
+    fn take_execution_counters(&mut self) -> Option<ExecutionCounters> {
+        let mut out = std::mem::take(&mut self.pending);
+        out.merge(self.code.take_execution_counters());
+        Some(out)
     }
 }
 
@@ -1451,6 +1564,7 @@ impl DfgBackend for CheckedTransferBackend {
                         transfer,
                         code,
                         counters: self.counters.clone(),
+                        pending: ExecutionCounters::default(),
                     }));
                 }
                 Err(reason) => reason,

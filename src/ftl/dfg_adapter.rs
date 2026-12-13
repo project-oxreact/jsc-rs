@@ -23,8 +23,9 @@ use super::{
 };
 use crate::baseline::ftl_x86::Image;
 use crate::dfg::{
-    CheckedFtlTransfer, CompiledTransferCode, DfgEntry, DfgFrame, ExitKind, LooseEqKind, NodeId,
-    StrictEqKind, TransferCompiler, TransferOp, TransferRefusal, TransferRep, TransferRun,
+    CheckedFtlTransfer, CompiledTransferCode, DfgEntry, DfgFrame, ExecutionCounters, ExitKind,
+    LooseEqKind, NodeId, StrictEqKind, TransferCompiler, TransferOp, TransferRefusal, TransferRep,
+    TransferRun,
 };
 use crate::interpreter::RuntimeValue;
 use std::cell::RefCell;
@@ -45,12 +46,69 @@ pub struct NativeTransferStats {
     pub native_side_exits: usize,
     pub native_budget_exits: usize,
     pub native_osr_fallbacks: usize,
+    /// Bounded native program cache lookups served without recompiling.
+    pub cache_hits: usize,
+    /// Cache lookups that required a fresh compilation (or found a retired key).
+    pub cache_misses: usize,
+    /// Completed programs evicted to keep the cache bounded.
+    pub cache_evictions: usize,
+    /// Programs retired after a deoptimisation storm.
+    pub cache_retirements: usize,
+    /// Compilations abandoned by cancellation (never inserted into the cache).
+    pub cancelled_compiles: usize,
+}
+
+/// Maximum number of sealed native programs kept alive by one adapter.
+pub const NATIVE_PROGRAM_CACHE_CAPACITY: usize = 8;
+/// Side exits a single cached program may take before its key is retired.
+pub const NATIVE_PROGRAM_DEOPT_LIMIT: u32 = 2;
+
+/// Compare the complete verified plan, including exit maps, charges and
+/// generation. A lossy graph fingerprint cannot authorize executable reuse.
+/// The least recently used program is at the front.
+struct NativeProgramCache {
+    capacity: usize,
+    entries: VecDeque<Rc<CompiledNativeTransfer>>,
+}
+
+impl NativeProgramCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn lookup(&mut self, transfer: &CheckedFtlTransfer) -> Option<Rc<CompiledNativeTransfer>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| &entry.transfer == transfer)?;
+        let program = self.entries.remove(index)?;
+        self.entries.push_back(program.clone());
+        Some(program)
+    }
+
+    fn insert(&mut self, program: Rc<CompiledNativeTransfer>) -> usize {
+        let evict = self.entries.len() >= self.capacity;
+        if evict {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(program);
+        usize::from(evict)
+    }
+
+    // An old activation must not remove a newer image for the same plan.
+    fn retire(&mut self, program: &Rc<CompiledNativeTransfer>) {
+        self.entries.retain(|image| !Rc::ptr_eq(image, program));
+    }
 }
 
 /// Native x86-64 image compiled directly from a verified [`CheckedFtlTransfer`],
 /// carrying provenance back to DFG [`NodeId`]s and the mathematically proven
 /// set of Loop OSR entry offsets.
 pub struct CompiledNativeTransfer {
+    transfer: CheckedFtlTransfer,
     native: NativeFunction,
     transfer_node_by_source: Vec<Option<usize>>,
     dfg_node_by_transfer: Vec<NodeId>,
@@ -115,6 +173,7 @@ pub fn compile_checked_transfer(
     let native = NativeFunction::from_checked_image(0, image);
 
     Ok(CompiledNativeTransfer {
+        transfer: transfer.clone(),
         native,
         transfer_node_by_source,
         dfg_node_by_transfer: transfer.nodes.iter().map(|n| n.dfg_node).collect(),
@@ -124,15 +183,41 @@ pub fn compile_checked_transfer(
 
 /// [`TransferCompiler`] that lowers verified [`CheckedFtlTransfer`] graphs into
 /// real x86-64 native code via the existing opt-in FTL native boundary.
-#[derive(Debug, Default)]
 pub struct FtlNativeTransferCompiler {
     stats: Rc<RefCell<NativeTransferStats>>,
+    cache: Rc<RefCell<NativeProgramCache>>,
+    stop: &'static AtomicBool,
+}
+
+impl std::fmt::Debug for FtlNativeTransferCompiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FtlNativeTransferCompiler")
+            .field("cache_capacity", &self.cache.borrow().capacity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for FtlNativeTransferCompiler {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FtlNativeTransferCompiler {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_cache_capacity(NATIVE_PROGRAM_CACHE_CAPACITY)
+    }
+
+    /// Create a compiler with a bounded native program cache of `capacity`
+    /// sealed images. A capacity of at least one is always enforced.
+    #[must_use]
+    pub fn with_cache_capacity(capacity: usize) -> Self {
+        Self {
+            stats: Rc::new(RefCell::new(NativeTransferStats::default())),
+            cache: Rc::new(RefCell::new(NativeProgramCache::new(capacity))),
+            stop: &ACTIVE,
+        }
     }
 
     /// Shared handle for reading [`NativeTransferStats`] while owned by
@@ -141,11 +226,29 @@ impl FtlNativeTransferCompiler {
     pub fn stats_handle(&self) -> Rc<RefCell<NativeTransferStats>> {
         self.stats.clone()
     }
+
+    /// Current number of live sealed programs in the bounded cache.
+    #[must_use]
+    pub fn cached_programs(&self) -> usize {
+        self.cache.borrow().entries.len()
+    }
+
+    /// Use an explicit cancellation flag (primarily for tests). The default is
+    /// the process-wide FTL `ACTIVE` flag.
+    #[must_use]
+    pub fn with_stop(mut self, stop: &'static AtomicBool) -> Self {
+        self.stop = stop;
+        self
+    }
 }
 
 struct NativeTransferHandle {
-    compiled: CompiledNativeTransfer,
+    compiled: Rc<CompiledNativeTransfer>,
+    cache: Rc<RefCell<NativeProgramCache>>,
     stats: Rc<RefCell<NativeTransferStats>>,
+    side_exits: u32,
+    retired: bool,
+    pending: ExecutionCounters,
 }
 
 impl TransferCompiler for FtlNativeTransferCompiler {
@@ -153,23 +256,66 @@ impl TransferCompiler for FtlNativeTransferCompiler {
         &mut self,
         transfer: &CheckedFtlTransfer,
     ) -> Result<Box<dyn CompiledTransferCode>, TransferRefusal> {
-        match compile_checked_transfer(transfer, &ACTIVE) {
-            Ok(compiled) => {
-                {
-                    let mut s = self.stats.borrow_mut();
-                    s.compilations += 1;
-                    s.total_code_bytes += compiled.code_size();
-                }
-                Ok(Box::new(NativeTransferHandle {
-                    compiled,
-                    stats: self.stats.clone(),
-                }))
-            }
-            Err(_) => {
-                self.stats.borrow_mut().refusals += 1;
-                Err(TransferRefusal::InvalidPlan)
-            }
+        if self.stop.load(std::sync::atomic::Ordering::Acquire) {
+            // Cancelled before emission: never retain executable memory.
+            let mut stats = self.stats.borrow_mut();
+            stats.cancelled_compiles += 1;
+            stats.refusals += 1;
+            drop(stats);
+            return Err(TransferRefusal::InvalidPlan);
         }
+
+        if let Some(program) = self.cache.borrow_mut().lookup(transfer) {
+            self.stats.borrow_mut().cache_hits += 1;
+            return Ok(Box::new(NativeTransferHandle {
+                compiled: program,
+                cache: self.cache.clone(),
+                stats: self.stats.clone(),
+                side_exits: 0,
+                retired: false,
+                pending: ExecutionCounters::default(),
+            }));
+        }
+
+        let compiled = match compile_checked_transfer(transfer, self.stop) {
+            Ok(compiled) => Rc::new(compiled),
+            Err(_) => {
+                let mut stats = self.stats.borrow_mut();
+                stats.refusals += 1;
+                if self.stop.load(std::sync::atomic::Ordering::Acquire) {
+                    stats.cancelled_compiles += 1;
+                }
+                drop(stats);
+                return Err(TransferRefusal::InvalidPlan);
+            }
+        };
+
+        // A cancellation observed during compilation must not insert a
+        // partially built image or keep any executable pointer alive.
+        if self.stop.load(std::sync::atomic::Ordering::Acquire) {
+            let mut stats = self.stats.borrow_mut();
+            stats.cancelled_compiles += 1;
+            stats.refusals += 1;
+            drop(stats);
+            return Err(TransferRefusal::InvalidPlan);
+        }
+
+        let evicted = self.cache.borrow_mut().insert(compiled.clone());
+        {
+            let mut stats = self.stats.borrow_mut();
+            stats.cache_misses += 1;
+            stats.cache_evictions += evicted;
+            stats.compilations += 1;
+            stats.total_code_bytes += compiled.code_size();
+        }
+        Ok(Box::new(NativeTransferHandle {
+            compiled,
+            cache: self.cache.clone(),
+            stats: self.stats.clone(),
+            side_exits: 0,
+            retired: false,
+            pending: ExecutionCounters::default(),
+        }))
     }
 }
 
@@ -181,6 +327,9 @@ impl CompiledTransferCode for NativeTransferHandle {
         frame: &mut DfgFrame<'_>,
         budget: usize,
     ) -> TransferRun {
+        if transfer != &self.compiled.transfer {
+            return TransferRun::Unsupported;
+        }
         let formal = frame.arguments.get(FIRST as usize..).unwrap_or(&[]);
         if formal.len() < transfer.num_parameters {
             self.stats.borrow_mut().native_guard_exits += 1;
@@ -203,6 +352,11 @@ impl CompiledTransferCode for NativeTransferHandle {
 
         match native_result {
             Ok(run) => {
+                self.pending.native_entries += run.entries;
+                self.pending.native_backedges += run.backedges;
+                if matches!(entry, DfgEntry::OsrLoop { .. }) {
+                    self.pending.native_osr_entries += 1;
+                }
                 let mut s = self.stats.borrow_mut();
                 s.native_entries += run.entries;
                 s.native_backedges += run.backedges;
@@ -220,6 +374,7 @@ impl CompiledTransferCode for NativeTransferHandle {
                     }
                     Completion::Budget { pc } => {
                         s.native_budget_exits += 1;
+                        self.pending.native_budget_exits += 1;
                         TransferRun::BudgetExceeded { pc }
                     }
                     Completion::Exit(snapshot) => {
@@ -243,6 +398,16 @@ impl CompiledTransferCode for NativeTransferHandle {
                             }
                         }
                         s.native_side_exits += 1;
+                        self.pending.native_side_exits += 1;
+                        self.side_exits = self.side_exits.saturating_add(1);
+                        if !self.retired && self.side_exits > NATIVE_PROGRAM_DEOPT_LIMIT {
+                            // Deoptimisation storm: retire this program identity
+                            // so a later recompile cannot reuse it. The current
+                            // activation keeps its `Rc` alive only until return.
+                            self.retired = true;
+                            self.cache.borrow_mut().retire(&self.compiled);
+                            s.cache_retirements += 1;
+                        }
                         TransferRun::SideExit {
                             pc: site.origin.offset,
                             kind,
@@ -265,6 +430,10 @@ impl CompiledTransferCode for NativeTransferHandle {
             Err(_) => TransferRun::Unsupported,
         }
     }
+
+    fn take_execution_counters(&mut self) -> ExecutionCounters {
+        std::mem::take(&mut self.pending)
+    }
 }
 
 struct BuiltSource {
@@ -276,6 +445,7 @@ struct BuiltSource {
 fn map_rep(rep: TransferRep) -> Rep {
     match rep {
         TransferRep::Int32 => Rep::Int32,
+        TransferRep::Double => Rep::Double,
         TransferRep::Boolean => Rep::Boolean,
         TransferRep::Void => Rep::Void,
     }
@@ -284,7 +454,10 @@ fn map_rep(rep: TransferRep) -> Rep {
 fn is_rematerializable(op: TransferOp) -> bool {
     matches!(
         op,
-        TransferOp::ConstInt32(_) | TransferOp::ConstBool(_) | TransferOp::GetArgument { .. }
+        TransferOp::ConstInt32(_)
+            | TransferOp::ConstDouble(_)
+            | TransferOp::ConstBool(_)
+            | TransferOp::GetArgument { .. }
     )
 }
 
@@ -292,11 +465,13 @@ fn collect_op_children(op: TransferOp, out: &mut Vec<usize>) {
     match op {
         TransferOp::GetArgument { .. }
         | TransferOp::ConstInt32(_)
+        | TransferOp::ConstDouble(_)
         | TransferOp::ConstBool(_)
         | TransferOp::Phi { .. }
         | TransferOp::Jump { .. } => {}
         TransferOp::CopyLocal(x)
         | TransferOp::CheckedNegate { value: x, .. }
+        | TransferOp::DoubleNegate(x)
         | TransferOp::UInt32ToNumber(x)
         | TransferOp::BitNot(x)
         | TransferOp::LogicalNot(x)
@@ -307,6 +482,11 @@ fn collect_op_children(op: TransferOp, out: &mut Vec<usize>) {
         | TransferOp::CheckedMul { lhs: a, rhs: b, .. }
         | TransferOp::CheckedDiv { lhs: a, rhs: b, .. }
         | TransferOp::CheckedMod { lhs: a, rhs: b, .. }
+        | TransferOp::DoubleAdd(a, b)
+        | TransferOp::DoubleSub(a, b)
+        | TransferOp::DoubleMul(a, b)
+        | TransferOp::DoubleDiv(a, b)
+        | TransferOp::DoubleMod(a, b)
         | TransferOp::Bitwise(_, a, b)
         | TransferOp::Shift(_, a, b)
         | TransferOp::CompareRel(_, a, b)
@@ -316,6 +496,68 @@ fn collect_op_children(op: TransferOp, out: &mut Vec<usize>) {
             out.push(b);
         }
     }
+}
+
+/// Pure double operations that never side-exit, so recomputing them at an OSR
+/// loop entry cannot change observable state or fuel.
+fn is_pure_double_remat(op: TransferOp) -> bool {
+    matches!(
+        op,
+        TransferOp::DoubleAdd(_, _)
+            | TransferOp::DoubleSub(_, _)
+            | TransferOp::DoubleMul(_, _)
+            | TransferOp::DoubleDiv(_, _)
+            | TransferOp::DoubleMod(_, _)
+            | TransferOp::DoubleNegate(_)
+    )
+}
+
+/// Append `idx` (and any recursively required cross-block operands) to
+/// `order` in definition order. Returns false, rolling back, when the value
+/// cannot be proven safe to recompute at block entry.
+fn schedule_remat(
+    transfer: &CheckedFtlTransfer,
+    owner_block: &[usize],
+    b_idx: usize,
+    idx: usize,
+    state: &mut [u8],
+    order: &mut Vec<usize>,
+) -> bool {
+    if owner_block[idx] == b_idx {
+        // Defined inside this block, not available at block entry.
+        return false;
+    }
+    match state[idx] {
+        2 => return true,
+        1 => return false,
+        _ => {}
+    }
+    let op = transfer.nodes[idx].op;
+    if is_rematerializable(op) {
+        state[idx] = 2;
+        order.push(idx);
+        return true;
+    }
+    if !is_pure_double_remat(op) {
+        return false;
+    }
+    let start = order.len();
+    state[idx] = 1;
+    let mut children = Vec::new();
+    collect_op_children(op, &mut children);
+    for child in children {
+        if !schedule_remat(transfer, owner_block, b_idx, child, state, order) {
+            for &added in &order[start..] {
+                state[added] = 0;
+            }
+            order.truncate(start);
+            state[idx] = 0;
+            return false;
+        }
+    }
+    state[idx] = 2;
+    order.push(idx);
+    true
 }
 
 fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, NativeError> {
@@ -341,11 +583,19 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
     for (b_idx, t_block) in transfer.blocks.iter().enumerate() {
         let block_start = nodes.len();
 
-        // Collect cross-block pure Constant/GetArgument operands used inside
-        // this block (or on outgoing Upsilon edges) so Loop OSR entry into this
-        // block always initializes those scratch slots locally.
+        // Materialize cross-block loop-invariant live-ins used by this block
+        // (or on its outgoing Upsilon edges) at block entry, so Loop OSR entry
+        // always initializes those scratch slots locally. Leaves are the
+        // constants/arguments; pure Double arithmetic is recursively
+        // rematerialized when every operand is itself materializable. Phi
+        // values are never recursively expanded (this breaks loop-carried phi
+        // cycles); they must be imported from live locals and are verified by
+        // `prove_osr_safe_pcs`. Anything else (checked Int32 arithmetic, heap
+        // loads, calls, nonlocal values) is left as a cross-block reference and
+        // consequently makes the loop header permanently OSR-ineligible.
         let mut remat_list: Vec<usize> = Vec::new();
-        let mut remat_seen: HashSet<usize> = HashSet::new();
+        let mut remat_state = vec![0u8; transfer.nodes.len()];
+        let mut roots: Vec<usize> = Vec::new();
         for t_idx in t_block.nodes.clone() {
             let t_node = &transfer.nodes[t_idx];
             if matches!(t_node.op, TransferOp::Phi { .. }) {
@@ -354,22 +604,25 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
             child_buf.clear();
             collect_op_children(t_node.op, &mut child_buf);
             for &child in &child_buf {
-                if owner_block[child] != b_idx
-                    && is_rematerializable(transfer.nodes[child].op)
-                    && remat_seen.insert(child)
-                {
-                    remat_list.push(child);
+                if owner_block[child] != b_idx {
+                    roots.push(child);
                 }
             }
         }
         for edge in &transfer.edges {
-            if edge.from == b_idx
-                && owner_block[edge.value] != b_idx
-                && is_rematerializable(transfer.nodes[edge.value].op)
-                && remat_seen.insert(edge.value)
-            {
-                remat_list.push(edge.value);
+            if edge.from == b_idx && owner_block[edge.value] != b_idx {
+                roots.push(edge.value);
             }
+        }
+        for root in roots {
+            schedule_remat(
+                transfer,
+                &owner_block,
+                b_idx,
+                root,
+                &mut remat_state,
+                &mut remat_list,
+            );
         }
 
         // 1. Emit block-head Phis first (must carry zero fuel charges).
@@ -432,19 +685,64 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
             }
         }
 
-        // 2. Emit per-block rematerialized Constant/GetArgument copies.
+        // 2. Emit per-block rematerialized live-ins in definition order.
         let mut hint_attached = false;
         let mut local_remat: HashMap<usize, usize> = HashMap::with_capacity(remat_list.len());
         for (idx, orig_t_idx) in remat_list.into_iter().enumerate() {
             let orig_node = &transfer.nodes[orig_t_idx];
-            let (kind, def, lit) = match orig_node.op {
-                TransferOp::ConstInt32(n) => (K::Constant, None, Some(Scalar::Int32(n))),
-                TransferOp::ConstBool(b) => (K::Constant, None, Some(Scalar::Boolean(b))),
+            let remat_child = |child: usize| -> Result<usize, NativeError> {
+                local_remat
+                    .get(&child)
+                    .copied()
+                    .ok_or(NativeError::InvalidPlan)
+            };
+            let (kind, def, lit, children) = match orig_node.op {
+                TransferOp::ConstInt32(n) => {
+                    (K::Constant, None, Some(Scalar::Int32(n)), Vec::new())
+                }
+                TransferOp::ConstDouble(bits) => {
+                    (K::Constant, None, Some(Scalar::Double(bits)), Vec::new())
+                }
+                TransferOp::ConstBool(b) => {
+                    (K::Constant, None, Some(Scalar::Boolean(b)), Vec::new())
+                }
                 TransferOp::GetArgument { param_index } => (
                     K::GetArgument,
                     Some(Vr::Argument(FIRST + param_index)),
                     None,
+                    Vec::new(),
                 ),
+                TransferOp::DoubleAdd(a, b) => (
+                    K::ValueAdd,
+                    None,
+                    None,
+                    vec![remat_child(a)?, remat_child(b)?],
+                ),
+                TransferOp::DoubleSub(a, b) => (
+                    K::ValueSub,
+                    None,
+                    None,
+                    vec![remat_child(a)?, remat_child(b)?],
+                ),
+                TransferOp::DoubleMul(a, b) => (
+                    K::ValueMul,
+                    None,
+                    None,
+                    vec![remat_child(a)?, remat_child(b)?],
+                ),
+                TransferOp::DoubleDiv(a, b) => (
+                    K::ValueDiv,
+                    None,
+                    None,
+                    vec![remat_child(a)?, remat_child(b)?],
+                ),
+                TransferOp::DoubleMod(a, b) => (
+                    K::ValueMod,
+                    None,
+                    None,
+                    vec![remat_child(a)?, remat_child(b)?],
+                ),
+                TransferOp::DoubleNegate(x) => (K::ValueNegate, None, None, vec![remat_child(x)?]),
                 _ => return Err(NativeError::InvalidPlan),
             };
             let src_idx = nodes.len();
@@ -454,7 +752,7 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
                     offset: t_block.origin.0,
                 },
                 def,
-                children: Vec::new(),
+                children,
                 prediction: None,
             });
             reps.push(map_rep(orig_node.rep));
@@ -508,6 +806,12 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
                     t_node.def_local.map(Vr::Local),
                     Some(Scalar::Int32(n)),
                 ),
+                TransferOp::ConstDouble(bits) => (
+                    K::Constant,
+                    Vec::new(),
+                    t_node.def_local.map(Vr::Local),
+                    Some(Scalar::Double(bits)),
+                ),
                 TransferOp::ConstBool(b) => (
                     K::Constant,
                     Vec::new(),
@@ -553,6 +857,42 @@ fn build_ftl_source(transfer: &CheckedFtlTransfer) -> Result<BuiltSource, Native
                 TransferOp::CheckedMod { lhs, rhs, .. } => (
                     K::ValueMod,
                     vec![resolve(lhs)?, resolve(rhs)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleAdd(a, b) => (
+                    K::ValueAdd,
+                    vec![resolve(a)?, resolve(b)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleSub(a, b) => (
+                    K::ValueSub,
+                    vec![resolve(a)?, resolve(b)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleMul(a, b) => (
+                    K::ValueMul,
+                    vec![resolve(a)?, resolve(b)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleDiv(a, b) => (
+                    K::ValueDiv,
+                    vec![resolve(a)?, resolve(b)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleMod(a, b) => (
+                    K::ValueMod,
+                    vec![resolve(a)?, resolve(b)?],
+                    t_node.def_local.map(Vr::Local),
+                    None,
+                ),
+                TransferOp::DoubleNegate(x) => (
+                    K::ValueNegate,
+                    vec![resolve(x)?],
                     t_node.def_local.map(Vr::Local),
                     None,
                 ),
