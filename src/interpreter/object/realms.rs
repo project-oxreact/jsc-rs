@@ -170,6 +170,23 @@ impl Realm {
         Ok(roots)
     }
 
+    pub(super) fn register_owner(&self, id: Value) {
+        let global = if self.globals.initializing.get() {
+            self.globals.roots.borrow().len()
+        } else {
+            self.current_global()
+        };
+        self.globals.owners.borrow_mut().insert(id, global);
+    }
+
+    pub(super) fn prune_owners(&self) {
+        let vm = self.space.vm();
+        self.globals
+            .owners
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+    }
+
     pub(in crate::interpreter) fn current_global(&self) -> usize {
         self.globals.current.get()
     }

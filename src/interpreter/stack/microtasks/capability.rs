@@ -77,7 +77,7 @@ impl Tasks {
     ) -> Result<(), Error> {
         // Avoid allocating resolving functions that cannot escape.
         if intrinsic(&constructor) {
-            let target = realm.new_promise()?;
+            let target = realm.construct_promise(&constructor)?;
             self.after.push(After::Return(target.clone()));
             return self.complete(realm, After::Handler(target), result);
         }
@@ -91,7 +91,7 @@ impl Tasks {
         purpose: Purpose,
     ) -> Result<(), Error> {
         if intrinsic(&constructor) {
-            let target = realm.new_promise()?;
+            let target = realm.construct_promise(&constructor)?;
             let pair = realm.resolvers(&target, &Rc::new(Cell::new(false)))?;
             return self.use_capability(realm, purpose, target, pair);
         }

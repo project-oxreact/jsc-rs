@@ -95,6 +95,56 @@ const CASES: &[(&str, &str)] = &[
          print(x instanceof X,x instanceof a.Array,x instanceof Array,Array.isArray(x),x.join())",
         "true true false true 1,2",
     ),
+    (
+        "let g=createGlobalObject();g.x=40;
+         let f=g.eval('async function add(n){await 0;gc();return {n:n+x,owner:globalThis}} add');
+         let p=f(2);print(p instanceof g.Promise,p instanceof Promise);
+         let q=p.then(v=>print(v.n,v.owner===g,v instanceof g.Object,this===globalThis));
+         print(q instanceof g.Promise,q instanceof Promise);gc();print('sync')",
+        "true false\ntrue false\nsync\n42 true true true",
+    ),
+    (
+        "let g=createGlobalObject();g.x=20;
+         let p=g.Promise.resolve(2);print(p instanceof g.Promise, g.Promise.resolve(p)===p);
+         let q=Promise.resolve(p);print(q!==p,q instanceof Promise);
+         let read=g.eval('n=>{gc();print(n+x);return globalThis}');
+         q.then(read).then(o=>print(o===g));Promise.resolve(0).then(()=>print('tick'));gc()",
+        "true true\ntrue true\ntick\n22\ntrue",
+    ),
+    (
+        "let g=createGlobalObject();g.p=Promise.resolve(4);
+         let p=g.eval('(async()=>{print(1);let v=await p;print(3,v);throw new TypeError()})()');
+         Promise.resolve().then(()=>print(2));p.catch(e=>print(e instanceof g.TypeError,e instanceof TypeError));gc()",
+        "1\n2\n3 4\ntrue false",
+    ),
+    (
+        "let g=createGlobalObject();let p=new g.Promise(resolve=>resolve({}));
+         print(p instanceof g.Promise,p instanceof Promise);
+         p.then(o=>print(o instanceof Object,o instanceof g.Object));
+         let q=g.Promise.all([1,2]);q.then(v=>print(v instanceof g.Array,v.join()));gc()",
+        "true false\ntrue false\ntrue 1,2",
+    ),
+    (
+        "let g=createGlobalObject();let a=Promise.resolve(1);a.constructor={[Symbol.species]:g.Promise};
+         let b=a.then(n=>n+1);print(b instanceof g.Promise,b instanceof Promise);b.then(print);gc()",
+        "true false\n2",
+    ),
+
+    (
+        "let g=createGlobalObject();
+         let it=g.eval('(function*(){yield globalThis;return {}})()');
+         let first=it.next();gc();let end=it.next();print(first.value===g,first instanceof g.Object,end.value instanceof g.Object);
+         let asyncIt=g.eval('(async function*(){await 0;yield globalThis})()');
+         let next=asyncIt.next();print(next instanceof g.Promise);
+         next.then(r=>print(r.value===g,r instanceof g.Object));gc()",
+        "true true true\ntrue\ntrue true",
+    ),
+    (
+        "let g=createGlobalObject();let p=g.Promise.resolve(2);
+         Object.defineProperty(p,'constructor',{get(){gc();return undefined}});
+         let q=p.then(n=>n*2);print(q instanceof g.Promise);q.then(print);gc()",
+        "true\n4",
+    ),
 ];
 
 fn script(source: &str) -> Script {

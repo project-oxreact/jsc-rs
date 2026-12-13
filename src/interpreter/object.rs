@@ -249,6 +249,7 @@ impl Realm {
 
     /// Drops the side-table entries of cells that a collection has freed.
     fn prune(&self) {
+        self.prune_owners();
         let vm = self.space.vm();
         self.arguments
             .borrow_mut()

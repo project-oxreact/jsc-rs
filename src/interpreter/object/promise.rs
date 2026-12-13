@@ -86,6 +86,7 @@ impl Realm {
         length: i32,
     ) -> Result<Value, ObjError> {
         let id = self.space.new_object(Some(proto))?;
+        self.register_owner(id);
         self.space
             .vm()
             .write(id, |o| o.promise = Some(Box::new(Slot::Function(function))))?;
@@ -217,7 +218,10 @@ impl Realm {
             return self.new_promise();
         };
         if object.is_promise_constructor() {
-            return self.new_promise();
+            // Species can select the intrinsic Promise of a different global.
+            let owner = self.intrinsic_global(object).ok_or(Error::Heap)?;
+            let prototype = self.globals.roots.borrow()[owner].promise_prototype;
+            return self.allocate_promise(prototype);
         }
         if object.is_proxy() {
             return Err(super::proxy::unsupported());
@@ -231,6 +235,7 @@ impl Realm {
 
     fn allocate_promise(self: &Rc<Self>, prototype: Value) -> Result<R, Error> {
         let p = self.create_with_prototype(prototype)?;
+        self.register_owner(p.object()?.identity());
         self.space
             .vm()
             .write(p.object()?.identity(), |o| {

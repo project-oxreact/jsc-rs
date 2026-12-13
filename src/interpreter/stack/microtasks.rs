@@ -51,6 +51,9 @@ enum ConstructorUse {
 }
 
 enum After {
+    // Resume a suspended intrinsic in its own realm after a foreign getter,
+    // executor or reaction handler returns or throws.
+    RestoreGlobal(usize),
     Pump(R),
     AwaitReturn(R),
     Module(usize),
@@ -186,7 +189,11 @@ impl Tasks {
                     mark(target);
                     mark(original.as_ref().unwrap_or_else(|v| v))
                 }
-                After::Module(_) | After::Script | After::Job | After::Drain => {}
+                After::RestoreGlobal(_)
+                | After::Module(_)
+                | After::Script
+                | After::Job
+                | After::Drain => {}
             }
         }
         match &self.next {
@@ -364,7 +371,7 @@ impl Tasks {
         };
         match action {
             ConstructorUse::Await(id, outer) => {
-                if !capability::intrinsic(&constructor) {
+                if constructor != Runtime::new(realm).promise_constructor()? {
                     return self.await_wrapped(realm, id, source, outer);
                 }
                 self.attach(realm, source, Reaction::Await(id))?;
@@ -646,6 +653,13 @@ impl Tasks {
     }
 
     fn run_job(&mut self, realm: &Rc<Realm>, job: Job) -> Result<(), Error> {
+        let origin = match &job {
+            Job::Thenable { target, .. } | Job::Reaction(target) => {
+                realm.intrinsic_global(target.object()?).unwrap_or(0)
+            }
+            Job::Import(..) | Job::Publish(..) => 0,
+        };
+        realm.enter_global(origin);
         let source = match job {
             Job::Thenable {
                 target,
@@ -791,6 +805,11 @@ impl Tasks {
                 };
                 self.intrinsic(realm, method, receiver, &[value], false)
             }
+            After::RestoreGlobal(global) => {
+                realm.enter_global(global);
+                self.finish(result);
+                Ok(())
+            }
             After::Job => Ok(()),
             After::Drain => {
                 self.next = Some(Step::Drain);
@@ -886,6 +905,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             Step::Resume(frame, outcome) => {
                 self.live.push(frame);
                 let active = self.last_mut().ok_or(Error::Heap)?;
+                realm.enter_global(active.global);
                 if let Some(iterator) = &active.generator {
                     iterator
                         .object()?
@@ -918,6 +938,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                 let after = self.tasks.after.pop().ok_or(Error::Heap)?;
                 if let After::Script = after {
                     let caller = self.last_mut().ok_or(Error::Heap)?;
+                    realm.enter_global(caller.global);
                     let offset = caller.call_site;
                     match outcome {
                         Ok(v) => caller.receive(v, realm)?,
@@ -937,6 +958,19 @@ impl<'a, B: Copy> Stack<'a, B> {
                 construct,
             } => {
                 let object = function.object()?;
+                let owner = if let Some(info) = object.callback_info() {
+                    self.frame(info.parent.frame).global
+                } else {
+                    realm
+                        .intrinsic_global(object)
+                        .unwrap_or(realm.current_global())
+                };
+                if owner != realm.current_global() {
+                    self.tasks
+                        .after
+                        .push(After::RestoreGlobal(realm.current_global()));
+                    realm.enter_global(owner);
+                }
                 if let Some(kind) = object.promise_function() {
                     if !construct && matches!(kind, Function::Print) {
                         self.tasks.finish(Ok(print(&args)?));
@@ -974,7 +1008,6 @@ impl<'a, B: Copy> Stack<'a, B> {
                     });
                     return Ok(());
                 };
-                realm.enter_global(self.frame(info.parent.frame).global);
                 let block = functions.get(info.index).ok_or(Error::Heap)?;
                 if !construct && let FunctionKind::ClassConstructor(name) = &block.kind {
                     return self.tasks.fail(

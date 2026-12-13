@@ -52,6 +52,7 @@ impl Realm {
             ("throw", ResumeMode::Throw),
         ] {
             let method = self.space.new_object(Some(function))?;
+            self.register_owner(method);
             define(method, "length", Value::Scalar(Word::from_u32(1)), false)?;
             define(method, "name", self.prototype_string(name)?, false)?;
             define(prototype, name, method, true)?;

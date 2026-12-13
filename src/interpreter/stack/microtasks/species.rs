@@ -172,9 +172,14 @@ impl Tasks {
                     );
                 }
                 match chain {
-                    Chain::Then(a, b) if intrinsic => {
-                        self.attach_then(realm, source, realm.new_promise()?, None, a, b)
-                    }
+                    Chain::Then(a, b) if intrinsic => self.attach_then(
+                        realm,
+                        source,
+                        realm.construct_promise(&constructor)?,
+                        None,
+                        a,
+                        b,
+                    ),
                     Chain::Then(a, b) => {
                         self.new_capability(realm, constructor, Purpose::Then(source, a, b))
                     }
