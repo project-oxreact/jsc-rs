@@ -205,3 +205,57 @@ fn cyclic_activations_across_reclamation() {
     );
     assert_eq!(code.execute(160_000).unwrap().get_u32(), Some(42));
 }
+const DELEGATION:&[(&str,&str)]=&[
+("function* inner(){let x=yield 1;return x+2}
+function* outer(){return 3+(yield* inner())}
+let a=outer();print(a.next().value);let r=a.next(4);print(r.value,r.done)","1\n9 true"),
+("function* g(){yield* [1,,3];yield* 'a😀';return yield* new Set([7])}
+let a=g();print(a.next().value,a.next().value,a.next().value,a.next().value,a.next().value,a.next().value);
+let r=a.next();print(r.done,r.value)","1 undefined 3 a 😀 7\ntrue undefined"),
+("function* f(){return yield* arguments}
+let a=f(1,2);print(a.next().value,a.next().value,a.next().done);
+function* g(){yield* new Uint8Array([4,5])}let b=g(); print(b.next().value,b.return(9).value)","1 2 true\n4 9"),
+("function* inner(){try{yield 1}catch(e){yield e;return 2}finally{yield 3}}
+function* outer(){let v=yield* inner();return 10+v} let a=outer(),b=outer();
+print(a.next().value,a.throw(4).value,a.next().value,a.next().value);
+b.next();print(b.return(7).value,b.next().value)","1 4 3 12\n3 17"),
+("function* g(o){try{return yield* o}finally{yield 5}}let a=g([1,2]);
+print(a.next().value,a.return(4).value,a.next().value);
+let b=g([1]);b.next();print(b.throw(2).value);try{b.next()}catch(e){print(e.name)}","1 5 4\n5\nTypeError"),
+("let n=0;let item={get done(){print('done');return n>1},get value(){print('value');return 4}};
+let o={[Symbol.iterator](){print('open');return this},get next(){print('lookup');
+return function(x){n++;print(this===o,arguments.length,x);return item}}};
+function* g(){return yield* o}let a=g();let r=a.next(5);print(r===item,r.value);r=a.next(9);print(r.done,r.value)","open\nlookup\ntrue 1 undefined\ndone\nvalue\nfalse 4\ntrue 1 9\ndone\nvalue\ntrue 4"),
+("let o={[Symbol.iterator](){return this},next(){return {value:1}},return(x){print('close',arguments.length,x);return {done:true,value:6}}};
+function* g(){yield* o;print('unexpected')}let a=g(),b=g();a.next();b.next();
+try{a.throw(3)}catch(e){print(e.name,e.message)}
+print(b.return(4).value)","close 0 undefined\nTypeError The iterator, to which yield* delegated iteration, does not have a 'throw' method.\nclose 1 4\n6"),
+("let o={[Symbol.iterator](){return this},next(){return {}},throw(e){print(e);return {done:true,value:8}}};
+function* g(){return (yield* o)+1}let a=g();a.next();print(a.throw(3).value);
+let b=g();b.next();o.throw=null;o.return=()=>{throw 7};try{b.throw(2)}catch(e){print(e,b.next().done)}","3\n9\n7 true"),
+("function* g(o){try{yield* o}catch(e){return e.name}}
+let o={[Symbol.iterator](){return this},next(){return 3}};
+print(g(o).next().value,g(4).next().value,g(null).next().value,g({}).next().value);
+o.next=()=>({});o.return=()=>1;o.throw=()=>null;let a=g(o),b=g(o);
+a.next();b.next();print(a.throw(1).value,b.return(2).value)","TypeError TypeError TypeError TypeError\nTypeError TypeError"),
+];
+#[test]
+fn generator_delegation() {
+    check(DELEGATION, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_delegation() {
+    check(DELEGATION, true)
+}
+#[test]
+fn delegation_budget() {
+    let code = script(
+        "function* g(){yield* { [Symbol.iterator](){return this},next(){return {done:false,value:1}}}} let a=g();for(let i=0;i<12;i++)a.next();42",
+    );
+    assert!(matches!(
+        code.execute(200),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    assert_eq!(code.execute(5000).unwrap().get_u32(), Some(42));
+}

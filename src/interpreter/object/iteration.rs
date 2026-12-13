@@ -138,6 +138,18 @@ impl Realm {
 }
 
 impl ObjectRef {
+    // These receivers currently have no first-class default iterator.
+    // An explicit replacement must still be looked up and called by script.
+    pub(crate) fn requires_intrinsic_iteration(&self) -> Result<bool, Error> {
+        Ok((self.is_arguments() || self.is_typed_array())
+            && !self.has(
+                self.0
+                    .realm
+                    .well_known_key(WellKnown::Iterator)
+                    .map_err(|_| Error::Heap)?,
+            )?)
+    }
+
     pub(super) fn inherits_array_iterator(&self) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let array = realm.prototypes()?.array;

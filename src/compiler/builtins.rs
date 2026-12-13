@@ -87,6 +87,8 @@ pub(super) enum Host {
     Array,
     ArrayOf,
     ArrayFrom,
+    IntrinsicDelegate,
+    IteratorError(&'static str),
     ArrayFromPrepare,
     ArrayFromLimit,
     Prototype(PrototypeKind),
@@ -1324,6 +1326,12 @@ impl Builtin {
                     self.offset,
                 );
             }
+            Host::IntrinsicDelegate => Word::from_bool(match first {
+                RuntimeValue::Object(object) => object.requires_intrinsic_iteration()?,
+                RuntimeValue::String(_) | RuntimeValue::Rope(_) => true,
+                _ => return Err(runtime.throw_type_error("Value is not iterable", site)),
+            }),
+            Host::IteratorError(message) => return Err(runtime.throw_type_error(message, site)),
             Host::ArrayFrom => return runtime.array_from(args, site),
             Host::ArrayFromPrepare => {
                 return runtime.array_from_prepare(argument(args, 0), argument(args, 1), site);

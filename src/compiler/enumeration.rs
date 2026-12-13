@@ -175,3 +175,72 @@ impl Compiler<'_> {
         Ok(())
     }
 }
+
+impl Compiler<'_> {
+    pub(super) fn iterator_member(&mut self, object: i32, name: &str) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text(name))?;
+        self.get_member((object, key))
+    }
+
+    pub(super) fn iterator_error(
+        &mut self,
+        message: &'static str,
+        call: (usize, usize),
+    ) -> Result<()> {
+        self.emit_call(Callee::Host(Host::IteratorError(message)), &[], call, false)?;
+        Ok(())
+    }
+
+    pub(super) fn iterator_call(
+        &mut self,
+        receiver: i32,
+        method: i32,
+        args: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let result = self.emit_call_with_receiver(
+            Callee::Register(method),
+            args,
+            call,
+            false,
+            Some(receiver),
+        )?;
+        let valid = self.out.new_label();
+        let check = self.local()?;
+        self.emit("op_is_object", &[Register(check), Register(result)])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(check)], valid)?;
+        self.iterator_error("Iterator result interface is not an object.", call)?;
+        self.out.bind(valid)?;
+        Ok(result)
+    }
+
+    // Cache next exactly once. Return and throw are looked up on each
+    // abrupt resumption, even if the iterator has changed its prototype.
+    pub(super) fn script_iterator(
+        &mut self,
+        source: i32,
+        call: (usize, usize),
+    ) -> Result<(i32, i32)> {
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Iterator)),
+            &[],
+            call,
+            false,
+        )?;
+        let method = self.get_member((source, key))?;
+        let iterator = self.iterator_call(source, method, &[], call)?;
+        let next = self.iterator_member(iterator, "next")?;
+        Ok((iterator, next))
+    }
+
+    pub(super) fn close_iterator(&mut self, iterator: i32, call: (usize, usize)) -> Result<()> {
+        let close = self.iterator_member(iterator, "return")?;
+        let missing = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(close)], missing)?;
+        self.iterator_call(iterator, close, &[], call)?;
+        self.out.bind(missing)?;
+        Ok(())
+    }
+}

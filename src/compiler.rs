@@ -1153,17 +1153,15 @@ impl<'a> Compiler<'a> {
             ExprKind::Null => self.constant(Word::NULL),
             ExprKind::Identifier(name) => self.identifier(name, offset),
             ExprKind::Yield { value, delegate } => {
-                if *delegate {
-                    return Err(Error::Unsupported {
-                        offset,
-                        feature: "yield* delegation",
-                    });
-                }
                 let src = match value {
                     Some(id) => self.expr(p, *id, next)?,
                     None => self.constant(Word::UNDEFINED)?,
                 };
-                self.yield_expression(src)
+                if *delegate {
+                    self.delegate_yield(src, (offset, p.expr(id).span.end.offset))
+                } else {
+                    self.yield_expression(src)
+                }
             }
             ExprKind::Unary { op, argument } => {
                 // A bare unresolvable name is special to typeof. Never bypass
