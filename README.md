@@ -124,7 +124,10 @@ strings. Patterns can use positive and negative lookbehind and scoped
 modifiers such as `(?i:word)`. Legacy properties such as `RegExp.$1`
 reflect the last successful match in the current realm. Unicode mode
 handles code points while reporting UTF-16 offsets.
-Unicode property escapes and the `v` flag remain unsupported.
+Unicode property escapes for the binary properties, including `Any`, `ASCII`,
+`ASCII_Hex_Digit` and `White_Space`, work in `\p{...}` and `\P{...}` forms.
+General category and script values remain explicitly unsupported, as does the
+`v` flag.
 Large strings can share storage through
 [ropes](src/rope.rs).
 

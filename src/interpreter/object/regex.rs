@@ -181,6 +181,9 @@ impl Realm {
             CompileError::InvalidUnicodeCodePointEscape => {
                 "Invalid regular expression: invalid Unicode code point \\u{} escape".to_owned()
             }
+            CompileError::InvalidUnicodePropertyExpression => {
+                "Invalid regular expression: invalid property expression".to_owned()
+            }
             CompileError::InvalidControlEscape => {
                 "Invalid regular expression: invalid \\c escape for Unicode pattern".to_owned()
             }

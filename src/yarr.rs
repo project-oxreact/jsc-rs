@@ -22,12 +22,13 @@
 //!
 //! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
-//! code-point `.` and quantified atoms, and code-point boundary rules for
-//! sticky and global search. Property escapes (`\p{...}`) and Unicode Sets
-//! (`v`) remain rejected with [`CompileError::Unsupported`] rather than silently
-//! approximated. Named capture groups, named backreferences, duplicate names
-//! in disjoint alternatives, lookbehind assertions, and scoped `i`, `m`, and
-//! `s` modifiers are supported.
+//! code-point `.` and quantified atoms, code-point boundary rules for sticky and
+//! global search, and Unicode property escapes. The property escape tables cover
+//! every binary property of the pinned Unicode Character Database, including
+//! `Any`, `ASCII`, `ASCII_Hex_Digit`, and `White_Space`, in both `\p{...}` and
+//! `\P{...}` forms. General category and script values are recognized as valid
+//! but remain rejected with [`CompileError::Unsupported`] rather than silently
+//! approximated. Unicode Sets (`v`) remain rejected.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -40,6 +41,9 @@
 //! - `Source/JavaScriptCore/yarr/YarrFlags.cpp`
 //! - `Source/JavaScriptCore/yarr/YarrErrorCode.h`
 //! - `Source/JavaScriptCore/yarr/YarrCanonicalize.h`
+//! - `Source/JavaScriptCore/yarr/YarrUnicodeProperties.h`
+//! - `Source/JavaScriptCore/yarr/YarrUnicodeProperties.cpp`
+//! - `Source/JavaScriptCore/yarr/generateYarrUnicodePropertyTables.py`
 //! - `Source/JavaScriptCore/yarr/create_regex_tables`
 //!
 //! at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
@@ -109,6 +113,7 @@
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //! ```
 
+use crate::yarr_properties::{self, CASE_MAPPED_RANGES, Resolution};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
@@ -173,6 +178,7 @@ pub enum CompileError {
     InvalidUnicodeEscape,
     InvalidUnicodeEscapeSequence,
     InvalidUnicodeCodePointEscape,
+    InvalidUnicodePropertyExpression,
     InvalidControlEscape,
     InvalidBackreference,
     InvalidOctalEscape,
@@ -211,6 +217,9 @@ impl Display for CompileError {
             }
             Self::InvalidUnicodeCodePointEscape => {
                 write!(f, r"invalid Unicode code point \u{{}} escape")
+            }
+            Self::InvalidUnicodePropertyExpression => {
+                write!(f, "invalid property expression")
             }
             Self::InvalidControlEscape => {
                 write!(f, r"invalid \c escape for Unicode pattern")
@@ -385,12 +394,25 @@ fn normalize_ranges(
     ignore_case: bool,
     unicode: bool,
 ) -> Vec<(u32, u32)> {
+    if ranges.len() == 1 && ranges[0] == (0, MAX_CODE_POINT) {
+        return ranges;
+    }
+
     if ignore_case {
-        let mut canonical = Vec::with_capacity(ranges.len());
+        let mut canonical = Vec::new();
         for &(lo, hi) in &ranges {
-            for ch in lo..=hi {
-                let folded = canonicalize_with(ch, unicode);
-                canonical.push((folded, folded));
+            for &(case_lo, case_hi) in CASE_MAPPED_RANGES {
+                let start = lo.max(case_lo);
+                let end = hi.min(case_hi);
+                if start > end {
+                    continue;
+                }
+                for ch in start..=end {
+                    let folded = canonicalize_with(ch, unicode);
+                    if folded != ch {
+                        canonical.push((folded, folded));
+                    }
+                }
             }
         }
         ranges.extend(canonical);
@@ -655,9 +677,16 @@ struct Parsed {
 enum Escaped {
     Literal(u32),
     BuiltIn(BuiltInClass),
+    Property {
+        ranges: Vec<(u32, u32)>,
+        negated: bool,
+    },
     WordBoundary(bool),
     BackReference(usize),
-    NamedBackReference { name: Vec<u16>, terminated: bool },
+    NamedBackReference {
+        name: Vec<u16>,
+        terminated: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -687,8 +716,8 @@ impl ClassBuilder {
         self.ranges.push((ch, ch));
     }
 
-    fn add_class(&mut self, class: BuiltInClass) {
-        self.ranges.extend(class.ranges());
+    fn add_ranges(&mut self, ranges: &[(u32, u32)]) {
+        self.ranges.extend_from_slice(ranges);
     }
 
     fn push_character(&mut self, ch: u32, hyphen_is_range: bool) -> Result<(), CompileError> {
@@ -735,15 +764,20 @@ impl ClassBuilder {
     }
 
     fn push_class(&mut self, class: BuiltInClass) -> Result<(), CompileError> {
+        let ranges = class.ranges();
+        self.push_ranges(&ranges)
+    }
+
+    fn push_ranges(&mut self, ranges: &[(u32, u32)]) -> Result<(), CompileError> {
         match self.state {
             ClassState::Cached => {
                 let previous = self.pending.take().expect("cached character");
                 self.add_character(previous);
-                self.add_class(class);
+                self.add_ranges(ranges);
                 self.state = ClassState::AfterClass;
             }
             ClassState::Empty | ClassState::AfterClass => {
-                self.add_class(class);
+                self.add_ranges(ranges);
                 self.state = ClassState::AfterClass;
             }
             ClassState::CachedHyphen => {
@@ -753,14 +787,14 @@ impl ClassBuilder {
                 let previous = self.pending.take().expect("cached character");
                 self.add_character(previous);
                 self.add_character(b'-' as u32);
-                self.add_class(class);
+                self.add_ranges(ranges);
                 self.state = ClassState::Empty;
             }
             ClassState::AfterClassHyphen => {
                 if self.unicode {
                     return Err(CompileError::InvalidRange);
                 }
-                self.add_class(class);
+                self.add_ranges(ranges);
                 self.state = ClassState::Empty;
             }
         }
@@ -950,6 +984,17 @@ impl<'a> Parser<'a> {
                                     self.flags.unicode,
                                 ),
                                 negated: false,
+                            }),
+                            true,
+                        ),
+                        Escaped::Property { ranges, negated } => (
+                            Node::Class(CharacterClass {
+                                ranges: normalize_ranges(
+                                    ranges,
+                                    self.ignore_case,
+                                    self.flags.unicode,
+                                ),
+                                negated,
                             }),
                             true,
                         ),
@@ -1190,6 +1235,14 @@ impl<'a> Parser<'a> {
                             builder.push_character(character, false)?;
                         }
                         Escaped::BuiltIn(class) => builder.push_class(class)?,
+                        Escaped::Property { ranges, negated } => {
+                            if negated {
+                                let complement = complement_ranges(&ranges);
+                                builder.push_ranges(&complement)?;
+                            } else {
+                                builder.push_ranges(&ranges)?;
+                            }
+                        }
                         Escaped::WordBoundary(_)
                         | Escaped::BackReference(_)
                         | Escaped::NamedBackReference { .. } => {
@@ -1371,7 +1424,31 @@ impl<'a> Parser<'a> {
                 }
             }
             b'p' | b'P' if self.flags.unicode => {
-                Err(CompileError::Unsupported("Unicode property escapes"))
+                let negated = byte == b'P';
+                self.index += 1;
+                if !self.eat(b'{') {
+                    return Err(CompileError::InvalidUnicodePropertyExpression);
+                }
+                let ranges = match self.parse_unicode_property_expression()? {
+                    Resolution::Ranges(ranges) => ranges,
+                    Resolution::Unsupported => {
+                        return Err(CompileError::Unsupported("Unicode property escape"));
+                    }
+                    Resolution::Invalid => {
+                        return Err(CompileError::InvalidUnicodePropertyExpression);
+                    }
+                };
+                if negated && self.ignore_case {
+                    Ok(Escaped::Property {
+                        ranges: normalize_ranges(complement_ranges(ranges), true, true),
+                        negated: false,
+                    })
+                } else {
+                    Ok(Escaped::Property {
+                        ranges: ranges.to_vec(),
+                        negated,
+                    })
+                }
             }
             b'k' => {
                 self.index += 1;
@@ -1400,6 +1477,54 @@ impl<'a> Parser<'a> {
                 Ok(Escaped::Literal(u32::from(ch)))
             }
         }
+    }
+
+    /// Parse the body of `\p{...}` or `\P{...}` after the opening brace has
+    /// been consumed. The expression is limited to the ASCII alphanumeric,
+    /// underscore, and single `=` characters that `YarrParser` accepts.
+    fn parse_unicode_property_expression(&mut self) -> Result<Resolution, CompileError> {
+        let mut name = String::new();
+        let mut value = String::new();
+        let mut has_value = false;
+        let mut invalid = false;
+        loop {
+            let Some(ch) = self.peek() else {
+                return Err(CompileError::InvalidUnicodePropertyExpression);
+            };
+            self.index += 1;
+            if ch == b'}' as u16 {
+                break;
+            }
+            if ch == b'=' as u16 {
+                if has_value {
+                    invalid = true;
+                } else {
+                    has_value = true;
+                }
+                continue;
+            }
+            let Some(byte) = u8::try_from(ch).ok() else {
+                invalid = true;
+                continue;
+            };
+            if !(byte.is_ascii_alphanumeric() || byte == b'_') {
+                invalid = true;
+                continue;
+            }
+            if has_value {
+                value.push(char::from(byte));
+            } else {
+                name.push(char::from(byte));
+            }
+        }
+        if invalid || name.is_empty() || (has_value && value.is_empty()) {
+            return Err(CompileError::InvalidUnicodePropertyExpression);
+        }
+        Ok(if has_value {
+            yarr_properties::resolve_property_value(&name, &value)
+        } else {
+            yarr_properties::resolve_property(&name)
+        })
     }
 
     fn consume_pattern_code_point(&mut self) -> u32 {
@@ -2707,6 +2832,10 @@ mod tests {
         matched.as_ref().map(|matched| (matched.start, matched.end))
     }
 
+    fn matches(pattern: &str, flags: &str, input: &str) -> bool {
+        exec(pattern, flags, input).is_some()
+    }
+
     #[test]
     fn literals_and_dot() {
         assert_eq!(span(&exec("abc", "", "xxabcxx")), Some((2, 5)));
@@ -2967,6 +3096,114 @@ mod tests {
         );
         assert!(Regex::new(r"\/", "u").is_ok());
         assert!(Regex::new(r"[\-]", "u").is_ok());
+    }
+
+    #[test]
+    fn unicode_property_escapes_cover_binary_properties() {
+        assert!(matches(r"\p{ASCII}", "u", "A"));
+        assert!(matches(r"\p{ASCII}", "u", "\u{7f}"));
+        assert!(!matches(r"\p{ASCII}", "u", "\u{80}"));
+        assert!(!matches(r"\p{ASCII}", "u", "😀"));
+
+        assert!(matches(r"\p{Any}", "u", "😀"));
+        assert!(matches(r"\p{Any}", "u", "\u{10ffff}"));
+        assert_eq!(span(&exec(r"\p{Any}+", "u", "😀x")), Some((0, 3)));
+        assert_eq!(span(&exec(r"\p{ASCII}+", "u", "😀A")), Some((2, 3)));
+
+        for ch in [
+            "\u{9}", "\u{d}", "\u{20}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2028}",
+            "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}",
+        ] {
+            assert!(
+                matches(r"\p{White_Space}", "u", ch),
+                "U+{:04X}",
+                ch.chars().next().unwrap() as u32
+            );
+        }
+        for ch in ["\u{feff}", "\u{200b}", "A"] {
+            assert!(!matches(r"\p{White_Space}", "u", ch), "{ch:?}");
+        }
+
+        for ch in ['0', '9', 'A', 'F', 'a', 'f'] {
+            assert!(
+                matches(r"\p{ASCII_Hex_Digit}", "u", &ch.to_string()),
+                "{ch:?}"
+            );
+        }
+        for ch in ['G', 'g', 'Ａ'] {
+            assert!(
+                !matches(r"\p{ASCII_Hex_Digit}", "u", &ch.to_string()),
+                "{ch:?}"
+            );
+        }
+        assert!(matches(r"\p{Hex_Digit}", "u", "Ａ"));
+
+        assert!(matches(r"\P{ASCII}", "u", "😀"));
+        assert!(!matches(r"\P{ASCII}", "u", "A"));
+        assert!(!matches(r"\P{Any}", "u", "😀"));
+
+        assert!(matches(r"[\p{ASCII}]", "u", "A"));
+        assert!(matches(r"[^\p{ASCII}]", "u", "😀"));
+        assert!(!matches(r"[^\p{ASCII}]", "u", "A"));
+        assert!(matches(r"[\P{ASCII}]", "u", "😀"));
+        assert!(!matches(r"[\P{ASCII}]", "u", "A"));
+        assert!(matches(r"[^\P{ASCII}]", "u", "A"));
+        assert!(!matches(r"[^\P{ASCII}]", "u", "😀"));
+        assert!(matches(r"[a\p{White_Space}]", "u", "\u{3000}"));
+        assert!(!matches(r"[a\p{White_Space}]", "u", "b"));
+
+        assert!(matches(r"\p{ASCII}", "iu", "\u{212a}"));
+        assert!(matches(r"\p{ASCII}", "iu", "\u{17f}"));
+        assert!(!matches(r"\p{ASCII}", "iu", "\u{131}"));
+        assert!(matches(r"\P{ASCII}", "iu", "k"));
+        assert!(!matches(r"\P{ASCII}", "iu", "!"));
+        assert!(matches(r"\p{ASCII_Hex_Digit}", "iu", "a"));
+        assert!(matches(r"\p{Lowercase}", "iu", "A"));
+        assert!(matches(r"\P{Lowercase}", "iu", "a"));
+        assert!(matches(r"(?i:\p{ASCII})", "u", "\u{212a}"));
+        assert!(!matches(r"(?-i:\p{ASCII})", "iu", "\u{212a}"));
+    }
+
+    #[test]
+    fn unicode_property_escape_diagnostics() {
+        for pattern in [
+            r"\p",
+            r"\p{",
+            r"\p{}",
+            r"\p{ASCII",
+            r"\p{Bogus}",
+            r"\p{ascii}",
+            r"\p{a=b=c}",
+            r"\p{=ASCII}",
+            r"\p{ASCII=}",
+            r"\p{gc}",
+            r"\p{Greek}",
+            r"\p{Script=Bogus}",
+            r"\p{ASCII-}",
+            r"\p{ASCII }",
+        ] {
+            assert_eq!(
+                Regex::new(pattern, "u").unwrap_err(),
+                CompileError::InvalidUnicodePropertyExpression,
+                "{pattern:?}"
+            );
+        }
+        for pattern in [
+            r"\p{Lu}",
+            r"\p{gc=Lu}",
+            r"\p{General_Category=Letter}",
+            r"\p{Script=Greek}",
+            r"\p{scx=Grek}",
+            r"\p{Cn}",
+            r"\p{Unassigned}",
+        ] {
+            assert!(
+                matches!(Regex::new(pattern, "u"), Err(CompileError::Unsupported(_))),
+                "{pattern:?}"
+            );
+        }
+        assert!(Regex::new(r"\p", "").is_ok());
+        assert!(Regex::new(r"[\p{ASCII}]", "").is_ok());
     }
 
     #[test]
