@@ -307,7 +307,9 @@ impl Compiler<'_> {
                 }
                 None => match self.builtin(name) {
                     Some(host) => Callee::Host(host),
-                    None if optional => Callee::Register(self.identifier(name, offset)?),
+                    None if optional || name == "Proxy" => {
+                        Callee::Register(self.identifier(name, offset)?)
+                    }
                     None if self.is_hidden_name(name) => return self.missing_in_default(name),
                     None => return Err(unsupported()),
                 },

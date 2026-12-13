@@ -96,6 +96,7 @@ impl Runtime<'_> {
                     .callback_info()
                     .is_some_and(|info| info.constructible)
                     || object.proxy_callable(true)
+                    || object.host_constructor() == Some(super::HostConstructor::Proxy)
                 {
                     return Ok(());
                 }
@@ -107,7 +108,8 @@ impl Runtime<'_> {
                 }
                 // These are constructors, but their host paths do not
                 // implement script newTarget semantics.
-                if object.host_constructor().is_some() || object.error_constructor_kind().is_some()
+                if object.host_constructor() == Some(super::HostConstructor::RegExp)
+                    || object.error_constructor_kind().is_some()
                 {
                     native = true;
                     return Ok(());

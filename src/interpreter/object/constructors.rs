@@ -13,6 +13,8 @@ pub(crate) enum HostConstructor {
     Eval,
     Function,
     RegExp,
+    Proxy,
+    ProxyRevocable,
 }
 
 impl ObjectRef {

@@ -879,6 +879,13 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
+            "Proxy" => {
+                let undefined = self.constant(Word::UNDEFINED)?;
+                let global = self.snapshot(undefined)?;
+                self.convert_receiver(global)?;
+                let key = self.constant(RuntimeValue::text("Proxy"))?;
+                self.get_member((global, key))
+            }
             "RegExp" => self.emit_call(
                 Callee::Host(Host::RegExpValue),
                 &[],
@@ -1190,7 +1197,7 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Proxy" | "Map" | "Set" | "BigInt" | "Symbol"
+                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
                         || builtins::is_buffer_constructor(name))
@@ -1212,7 +1219,7 @@ impl<'a> Compiler<'a> {
                     && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),
-                        "undefined" | "NaN" | "Infinity" | "globalThis" | "Promise"
+                        "undefined" | "NaN" | "Infinity" | "globalThis" | "Promise" | "Proxy"
                     )
                 {
                     // Keep unsupported built-in constructors explicit.

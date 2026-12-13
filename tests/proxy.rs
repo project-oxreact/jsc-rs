@@ -651,3 +651,41 @@ fn trap_lookup() {
 fn native_trap_lookup() {
     differential(TRAP_LOOKUP);
 }
+
+const CONSTRUCTOR_VALUES: &[(&str, &str)] = &[
+    (
+        r#"
+        let C=Proxy, revoke=C.revocable;
+        print(typeof C,C===globalThis.Proxy,C.name,C.length,C.prototype);
+        print(typeof revoke,revoke.name,revoke.length,Object.keys(C).length);
+        let p=Reflect.construct(C,[{x:2},{}]);let q=revoke(p.x===2?{x:3}:{},{});
+        gc();print(p.x,q.proxy.x,new C({x:4},{}).x);
+        try{new revoke({},{})}catch(e){print(e.name)}
+"#,
+        "function true Proxy 2 undefined\nfunction revocable 2 0\n2 3 4\nTypeError",
+    ),
+    (
+        r#"
+        let C=Proxy;
+        function local(Proxy){return new Proxy().x}
+        print(local(function(){this.x=2}));
+        let save=Proxy.revocable;
+        Proxy.revocable=function(){return 5};
+        print(Proxy.revocable(),C.revocable());
+        C.revocable=save;
+        print(Proxy.revocable({a:2},{}).proxy.a);
+"#,
+        "2\n5 5\n2",
+    ),
+];
+
+#[test]
+fn constructor_values() {
+    check(CONSTRUCTOR_VALUES);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_constructor_values() {
+    differential(CONSTRUCTOR_VALUES);
+}

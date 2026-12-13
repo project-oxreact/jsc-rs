@@ -126,8 +126,6 @@ pub(super) enum Host {
     ArrayLocaleString,
     RegExpMethod(RegExpMethod),
     IsProxy,
-    ProxyConstructor,
-    ProxyRevocable,
     RegExpConstructor,
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
@@ -371,7 +369,6 @@ impl Compiler<'_> {
             "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
             "Object" => Host::NewObject,
-            "Proxy" => Host::ProxyConstructor,
             "RegExp" => Host::RegExpConstructor,
             "ArrayBuffer" => Host::ArrayBuffer,
             "DataView" => Host::DataView,
@@ -508,7 +505,6 @@ impl Compiler<'_> {
             && self.binding(name).is_none()
         {
             match name.as_str() {
-                "Proxy" if key == "revocable" => return Some(Host::ProxyRevocable),
                 "Array" if key == "of" => return Some(Host::ArrayOf),
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
@@ -1462,8 +1458,6 @@ impl Builtin {
             Host::IsProxy => {
                 Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
             }
-            Host::ProxyRevocable => return runtime.revocable_proxy(args, site),
-            Host::ProxyConstructor => return runtime.construct_proxy(args, self.construct, site),
             Host::RegExpTestReceiver => {
                 let RuntimeValue::Object(object) = first else {
                     return Err(runtime.throw_type_error(

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Adapted from WebKit Source/JavaScriptCore/runtime/ProxyConstructor.cpp.
+// See ../../WEBKIT-LICENSES.
+
+use super::{Error, ObjError, R, Runtime, Site, Value, Word};
+use crate::interpreter::object::{HostConstructor, Realm};
+use crate::property::Descriptor;
+use std::rc::Rc;
+
+impl Realm {
+    pub(in crate::interpreter::object) fn install_proxy_constructor(
+        self: &Rc<Self>,
+        global: Value,
+        object: Value,
+    ) -> Result<(), ObjError> {
+        let mut holder = global;
+        for (name, kind) in [
+            ("Proxy", HostConstructor::Proxy),
+            ("revocable", HostConstructor::ProxyRevocable),
+        ] {
+            let function = self.space.new_object(Some(object))?;
+            self.host_constructors.borrow_mut().insert(function, kind);
+            for (key, value) in [
+                ("name", self.prototype_string(name)?),
+                ("length", Value::number(2.0)),
+            ] {
+                self.space.define_own_property(
+                    function,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                )?;
+            }
+            self.space.define_own_property(
+                holder,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+            holder = function;
+        }
+        Ok(())
+    }
+}
+
+impl Runtime<'_> {
+    pub(crate) fn revocable_proxy(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        if args.len() < 2 {
+            return Err(self.throw_type_error(
+                "Proxy.revocable needs to be called with two arguments: the target and the handler",
+                site,
+            ));
+        }
+        let proxy = self.construct_proxy(args, true, site)?;
+        let realm = self.realm();
+        let revoke = realm.create(None)?;
+        realm
+            .space
+            .install_revoker(revoke.object()?.identity(), proxy.object()?.identity())
+            .map_err(|_| Error::Heap)?;
+        for (key, value) in [("length", Word::from_u32(0).into()), ("name", R::text(""))] {
+            realm.define_data(
+                &revoke,
+                R::text(key),
+                value,
+                crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                site.offset,
+            )?;
+        }
+        let pair = realm.create(None)?;
+        pair.object()?.put("proxy".into(), proxy, true, true)?;
+        pair.object()?.put("revoke".into(), revoke, true, true)?;
+        Ok(pair)
+    }
+
+    pub(crate) fn construct_proxy(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if !construct {
+            return Err(
+                self.throw_type_error("calling Proxy constructor without new is invalid", site)
+            );
+        }
+        let Some(R::Object(target)) = args.first() else {
+            return Err(self.throw_type_error("A Proxy's 'target' should be an Object", site));
+        };
+        let Some(R::Object(handler)) = args.get(1) else {
+            return Err(self.throw_type_error("A Proxy's 'handler' should be an Object", site));
+        };
+        if (!target.ordinary_for_proxy() && target.callback_info().is_none())
+            || !handler.ordinary_for_proxy()
+        {
+            return Err(self.unsupported(site));
+        }
+        let realm = self.realm();
+        realm.collect()?;
+        let proxy = realm
+            .space
+            .new_proxy(target.identity(), handler.identity())
+            .map_err(|e| self.fail(e, site))?;
+        realm.load(proxy)
+    }
+}

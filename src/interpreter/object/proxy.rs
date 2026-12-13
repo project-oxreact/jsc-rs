@@ -8,6 +8,7 @@
 //! is checked against the *current* target descriptor on the VM stack.
 
 mod call;
+mod constructor;
 mod descriptor;
 mod keys;
 mod lookup;
@@ -25,68 +26,6 @@ pub(super) fn unsupported() -> Error {
     Error::Unsupported {
         offset: 0,
         opcode: "Proxy operation",
-    }
-}
-
-impl Runtime<'_> {
-    pub(crate) fn revocable_proxy(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
-        if args.len() < 2 {
-            return Err(self.throw_type_error(
-                "Proxy.revocable needs to be called with two arguments: the target and the handler",
-                site,
-            ));
-        }
-        let proxy = self.construct_proxy(args, true, site)?;
-        let realm = self.realm();
-        let revoke = realm.create(None)?;
-        realm
-            .space
-            .install_revoker(revoke.object()?.identity(), proxy.object()?.identity())
-            .map_err(|_| Error::Heap)?;
-        for (key, value) in [("length", Word::from_u32(0).into()), ("name", R::text(""))] {
-            realm.define_data(
-                &revoke,
-                R::text(key),
-                value,
-                crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
-                site.offset,
-            )?;
-        }
-        let pair = realm.create(None)?;
-        pair.object()?.put("proxy".into(), proxy, true, true)?;
-        pair.object()?.put("revoke".into(), revoke, true, true)?;
-        Ok(pair)
-    }
-
-    pub(crate) fn construct_proxy(
-        &self,
-        args: &[R],
-        construct: bool,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        if !construct {
-            return Err(
-                self.throw_type_error("calling Proxy constructor without new is invalid", site)
-            );
-        }
-        let Some(R::Object(target)) = args.first() else {
-            return Err(self.throw_type_error("A Proxy's 'target' should be an Object", site));
-        };
-        let Some(R::Object(handler)) = args.get(1) else {
-            return Err(self.throw_type_error("A Proxy's 'handler' should be an Object", site));
-        };
-        if (!target.ordinary_for_proxy() && target.callback_info().is_none())
-            || !handler.ordinary_for_proxy()
-        {
-            return Err(self.unsupported(site));
-        }
-        let realm = self.realm();
-        realm.collect()?;
-        let proxy = realm
-            .space
-            .new_proxy(target.identity(), handler.identity())
-            .map_err(|e| self.fail(e, site))?;
-        realm.load(proxy)
     }
 }
 

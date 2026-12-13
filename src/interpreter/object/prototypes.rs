@@ -182,6 +182,7 @@ impl Realm {
             &"globalThis".into(),
             &Descriptor::data(Some(global), Some(true), Some(false), Some(true)),
         )?;
+        self.install_proxy_constructor(global, object)?;
         let array = space.new_array(Some(object), 0)?;
         let string = space.new_object(Some(object))?;
         let number = space.new_object(Some(object))?;

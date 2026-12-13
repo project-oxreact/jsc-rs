@@ -965,6 +965,20 @@ pub(crate) fn execute_script<B: Copy>(
                                 "eval is not a constructor",
                                 Site { offset, text },
                             )),
+                            HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
+                                &args,
+                                construct,
+                                Site { offset, text },
+                            ),
+                            HostConstructor::ProxyRevocable if construct => {
+                                Err(Runtime::new(&realm).throw_type_error(
+                                    "Proxy.revocable is not a constructor",
+                                    Site { offset, text },
+                                ))
+                            }
+                            HostConstructor::ProxyRevocable => {
+                                Runtime::new(&realm).revocable_proxy(&args, Site { offset, text })
+                            }
                             HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
                                 &args,
                                 construct,
