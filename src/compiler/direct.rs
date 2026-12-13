@@ -260,6 +260,9 @@ impl Compiler<'_> {
         {
             return self.array_from_callback(&inputs, call);
         }
+        if let Callee::Host(Host::MapGetOrInsertComputed) = callee {
+            return self.map_get_or_insert_computed(&inputs, call);
+        }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct
             && let Some(&source) = inputs.first()

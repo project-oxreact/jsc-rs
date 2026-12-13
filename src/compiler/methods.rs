@@ -72,6 +72,7 @@ impl Compiler<'_> {
         let result = match host {
             Host::Forward(apply) => self.forward_call(receiver, &inputs[1..], call, apply)?,
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
+            Host::MapGetOrInsertComputed => self.map_get_or_insert_computed(&inputs, call)?,
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;

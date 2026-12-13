@@ -58,6 +58,7 @@ mod direct;
 mod enumeration;
 mod finally;
 mod json_builtins;
+mod map_upsert;
 mod math_builtins;
 mod methods;
 mod object_builtins;

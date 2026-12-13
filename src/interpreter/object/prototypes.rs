@@ -156,6 +156,7 @@ impl Realm {
             for name in [
                 "get",
                 "set",
+                "getOrInsert",
                 "has",
                 "delete",
                 "clear",

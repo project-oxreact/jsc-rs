@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `Map` and `Set` for compiled scripts: construction from an array, string,
-//! `Map`, `Set` or one of their iterators, and the `get`, `set`, `has`, `add`, `delete` and `clear`
-//! methods. `size` is a real accessor on the realm's `Map.prototype` and
+//! `Map`, `Set` or one of their iterators, and the `get`, `set`, `getOrInsert`,
+//! `has`, `add`, `delete` and `clear` methods. `getOrInsertComputed` is lowered
+//! by the compiler because its callback runs before the insertion. `size` is a real accessor on the realm's `Map.prototype` and
 //! `Set.prototype` objects (see `prototypes.rs`). Iteration is in
 //! `collection_iterators.rs`.
 //!
@@ -23,7 +24,8 @@
 //! general iteration needs `Symbol.iterator` and callable values, which this
 //! engine does not have; any other source throws the `TypeError` JavaScriptCore
 //! gives a non-iterable. Iterators are in `collection_iterators.rs`. There is no
-//! `forEach`, `groupBy`, `WeakMap` or species.
+//! `forEach`, `getOrInsertComputed` extraction, `groupBy`, `WeakMap` or
+//! species.
 
 use super::*;
 use crate::interpreter::HOST_STRING_LIMIT;
@@ -39,6 +41,7 @@ const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
 pub(crate) enum CollectionMethod {
     Get,
     Set,
+    GetOrInsert,
     Has,
     Add,
     Delete,
@@ -57,6 +60,7 @@ impl CollectionMethod {
         Some(match name {
             "get" => Self::Get,
             "set" => Self::Set,
+            "getOrInsert" => Self::GetOrInsert,
             "has" => Self::Has,
             "add" => Self::Add,
             "delete" => Self::Delete,
@@ -76,7 +80,7 @@ impl CollectionMethod {
     /// `Set`'s, and the rest are shared.
     pub(crate) const fn applies_to(self, kind: CollectionKind) -> bool {
         match self {
-            Self::Get | Self::Set => matches!(kind, CollectionKind::Map),
+            Self::Get | Self::Set | Self::GetOrInsert => matches!(kind, CollectionKind::Map),
             Self::Add
             | Self::Union
             | Self::Intersection
@@ -407,6 +411,21 @@ impl Runtime<'_> {
                 } else {
                     Err(self.full(site))
                 }
+            }
+            CollectionMethod::GetOrInsert => {
+                let collection_key = realm.collection_key(key, site)?;
+                if let Some(value) = realm
+                    .space
+                    .collection_get(id, &collection_key)
+                    .map_err(heap)?
+                {
+                    return realm.load(value);
+                }
+                let value = args.get(2).unwrap_or(&UNDEFINED);
+                if !realm.collection_put(target, key, Some(value), site)? {
+                    return Err(self.full(site));
+                }
+                Ok(value.clone())
             }
             CollectionMethod::Union
             | CollectionMethod::Intersection

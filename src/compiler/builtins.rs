@@ -101,6 +101,8 @@ pub(super) enum Host {
     CollectionAdder(CollectionKind),
     RequireMapEntry,
     CollectionMethod(CollectionMethod),
+    MapGetOrInsertComputed,
+    MapGetOrInsertComputedKey,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -129,6 +131,7 @@ impl Host {
             | Self::StringMethod(At | Slice | Concat | IndexOf | LastIndexOf | Includes) => {
                 Some(PrototypeKind::Array)
             }
+            Self::MapGetOrInsertComputed => Some(PrototypeKind::Map),
             _ => None,
         }
     }
@@ -142,6 +145,7 @@ impl Host {
             | Self::ArrayMethod(_)
             | Self::NumberMethod(_)
             | Self::CollectionMethod(_)
+            | Self::MapGetOrInsertComputed
             | Self::CollectionIterator(_)
             | Self::RegExpMethod(_) => true,
             Self::ObjectPrototype(_) => true,
@@ -372,6 +376,9 @@ impl Compiler<'_> {
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
+        }
+        if key == "getOrInsertComputed" {
+            return Some(Host::MapGetOrInsertComputed);
         }
         if let Some(method) = CollectionMethod::from_name(key) {
             return Some(Host::CollectionMethod(method));
@@ -949,6 +956,7 @@ impl Builtin {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
             Host::ArrayIteration(_)
+            | Host::MapGetOrInsertComputed
             | Host::HasMethod(_)
             | Host::CheckMethod
             | Host::ConstructorMember
@@ -1067,6 +1075,25 @@ impl Builtin {
             }
             Host::CollectionConstructor(kind) => {
                 return runtime.construct_collection(kind, args, self.construct, site);
+            }
+            Host::MapGetOrInsertComputedKey => {
+                let receiver = argument(args, 0);
+                if receiver.collection_kind() != Some(CollectionKind::Map) {
+                    return Err(number_receiver_error(receiver, &runtime, site));
+                }
+                if !matches!(argument(args, 2), RuntimeValue::Object(o) if o.is_callback()) {
+                    return Err(runtime.throw_type_error(
+                        "Map.prototype.getOrInsertComputed requires the callback argument to be callable.",
+                        site,
+                    ));
+                }
+                let key = argument(args, 1);
+                return Ok(match key {
+                    RuntimeValue::Scalar(word) if word.as_number() == Some(0.0) => {
+                        Word::from_number_purified(0.0).into()
+                    }
+                    _ => key.clone(),
+                });
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is
