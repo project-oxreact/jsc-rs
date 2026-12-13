@@ -115,6 +115,33 @@ impl Compiler<'_> {
         Ok((undefined, 2))
     }
 
+    /// `TypedArray.prototype.set` with a typed-array source and object offset.
+    /// The offset converts first, then the target and source are validated and
+    /// the range check uses their lengths at that point, before the overlap-safe
+    /// typed copy.
+    fn typed_set_typed_offset_frame(&mut self) -> Result<(i32, usize)> {
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let source = FIRST_ARGUMENT as i32;
+        let raw_offset = source + 1;
+        let offset = self.primitive(raw_offset, (0, 0), Hint::Number)?;
+        let offset = self.typed_step(TypedOp::SetOffset, &[offset])?;
+        let target_length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let source_length = self.typed_step(TypedOp::Length { validate: true }, &[source])?;
+        let end = self.binary(BinaryOp::Add, offset, source_length, 0)?;
+        let too_long = self.binary(BinaryOp::Gt, end, target_length, 0)?;
+        let in_range = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(too_long)], in_range)?;
+        self.throw_error(
+            "RangeError",
+            "Range consisting of offset and length are out of bounds",
+        )?;
+        self.out.bind(in_range)?;
+        self.typed_step(TypedOp::SetTyped, &[target, source, offset])?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        Ok((undefined, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -328,6 +355,7 @@ impl Compiler<'_> {
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
             TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
             TypedSetArrayLike => return self.typed_set_array_like_frame(),
+            TypedSetTypedOffset => return self.typed_set_typed_offset_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

@@ -41,6 +41,31 @@ fn typed_set_array_like(
         )
 }
 
+/// Whether this call is the default typed `set` copying a typed-array source
+/// with an object offset. The offset conversion must run before target/source
+/// validation, so the call uses a VM frame; primitive offsets keep the native
+/// typed-source path.
+fn typed_set_typed_offset(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::Set)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && args.first().is_some_and(
+            |source| matches!(source, RuntimeValue::Object(object) if object.is_typed_array()),
+        )
+        && matches!(args.get(1), Some(RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -599,6 +624,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                 .is_some_and(|method| typed_set_array_like(method, &call.receiver, args))
             {
                 Some(BuiltinFrame::TypedSetArrayLike)
+            } else if call
+                .function
+                .collection_function()
+                .is_some_and(|method| typed_set_typed_offset(method, &call.receiver, args))
+            {
+                Some(BuiltinFrame::TypedSetTypedOffset)
             } else {
                 match call.function.host_constructor() {
                     Some(HostConstructor::Collection(kind)) if construct => {
@@ -2029,12 +2060,20 @@ fn execute_script_inner<B: ScriptHost>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
-                                    if typed_set_array_like(method, &receiver, &args) {
+                                    let typed_frame =
+                                        if typed_set_array_like(method, &receiver, &args) {
+                                            Some(BuiltinFrame::TypedSetArrayLike)
+                                        } else if typed_set_typed_offset(method, &receiver, &args) {
+                                            Some(BuiltinFrame::TypedSetTypedOffset)
+                                        } else {
+                                            None
+                                        };
+                                    if let Some(frame) = typed_frame {
                                         active.pc = resume;
                                         active.call_site = offset;
                                         active.dst = Destination::Register(dst);
                                         stack.enter_builtin(
-                                            BuiltinFrame::TypedSetArrayLike,
+                                            frame,
                                             receiver,
                                             None,
                                             &args,

@@ -15,6 +15,7 @@ pub(crate) enum TypedOp {
     FromFast,
     StoppedAtBounds,
     SetOffset,
+    SetTyped,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -219,6 +220,15 @@ impl Runtime<'_> {
                     return Err(self.throw_range_error("Offset should not be negative", site));
                 }
                 Ok(Word::from_number_purified(integer.min(usize::MAX as f64)).into())
+            }
+            TypedOp::SetTyped => {
+                let target = view_at(0)?;
+                let source = view_at(1)?;
+                let offset = args[2].try_to_number()? as i64;
+                target
+                    .set_from_typed_array(&source, offset)
+                    .map_err(|error| self.buffer_error(error, site))?;
+                Ok(UNDEFINED)
             }
             TypedOp::StoppedAtBounds => {
                 let stopped = match args[0].object().ok().and_then(ObjectRef::typed_array_view) {

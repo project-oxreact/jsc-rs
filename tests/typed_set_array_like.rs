@@ -76,6 +76,45 @@ const BORROWED_EXPECTED: &[&str] = &[
     "form-apply-method:9,lg|1,1,|1234|5,o|1123",
 ];
 
+const TYPED_OFFSET: &str = r#"function show(n,f){try{print(n+':'+f())}catch(e){print(n+':'+e.name+'|'+e.message)}}
+show('basic',function(){var a=new Uint8Array(4);var s=new Uint8Array([1,2]);a.set(s,{valueOf(){return 1}});return a.join(',')});
+show('negative',function(){var a=new Uint8Array(4);var s=new Uint8Array([1]);return a.set(s,{valueOf(){return -1}}) });
+show('throw',function(){var a=new Uint8Array(4);var s=new Uint8Array([1]);return a.set(s,{valueOf(){throw new RangeError('off')}}) });
+show('range',function(){var log=[];var a=new Uint8Array(2);var s=new Uint8Array([1,2]);try{a.set(s,{valueOf(){log.push('o');return 1}})}catch(e){return [e.name,e.message,log.join(',')].join('|')}return 'no'});
+show('target-shrink',function(){var b=new ArrayBuffer(4,{maxByteLength:8});var a=new Uint8Array(b);var s=new Uint8Array([1,2]);a.set(s,{valueOf(){b.resize(2);return 0}});return [a.length,a[0],a[1]].join(',')});
+show('target-grow',function(){var b=new ArrayBuffer(2,{maxByteLength:8});var a=new Uint8Array(b);var s=new Uint8Array([1,2]);a.set(s,{valueOf(){b.resize(4);return 0}});return [a.length,a[0],a[1]].join(',')});
+show('target-detach',function(){var b=new ArrayBuffer(4);var a=new Uint8Array(b);var s=new Uint8Array([1,2]);return a.set(s,{valueOf(){b.transfer();return 0}}) });
+show('source-shrink',function(){var a=new Uint8Array(4);var b=new ArrayBuffer(4,{maxByteLength:8});var s=new Uint8Array(b);s[0]=1;s[1]=2;s[2]=3;s[3]=4;a.set(s,{valueOf(){b.resize(2);return 1}});return [a.length,a[0],a[1],a[2]].join(',')});
+show('source-grow',function(){var a=new Uint8Array(6);var b=new ArrayBuffer(2,{maxByteLength:8});var s=new Uint8Array(b);s[0]=1;s[1]=2;a.set(s,{valueOf(){b.resize(4);return 0}});return [a[0],a[1],a[2],a[3]].join(',')});
+show('source-detach',function(){var a=new Uint8Array(4);var b=new ArrayBuffer(4);var s=new Uint8Array(b);return a.set(s,{valueOf(){b.transfer();return 0}}) });
+show('target-detached-before',function(){var b=new ArrayBuffer(4);var a=new Uint8Array(b);var s=new Uint8Array([1]);b.transfer();return a.set(s,{valueOf(){return 0}}) });
+show('source-detached-before',function(){var a=new Uint8Array(4);var b=new ArrayBuffer(4);var s=new Uint8Array(b);b.transfer();return a.set(s,{valueOf(){return 0}}) });
+show('content-mismatch',function(){var a=new BigInt64Array(2);var s=new Uint8Array([1,2]);return a.set(s,{valueOf(){return 0}}) });
+show('overlap',function(){var a=new Uint8Array([1,2,3,4,5]);a.set(a.subarray(0,4),{valueOf(){return 1}});return a.join(',')});
+show('call',function(){var a=new Uint8Array(3);var s=new Uint8Array([1,2]);Uint8Array.prototype.set.call(a,s,{valueOf(){return 1}});return a.join(',')});
+show('apply',function(){var a=new Uint8Array(3);var s=new Uint8Array([3,4]);Reflect.apply(Uint8Array.prototype.set,a,[s,{valueOf(){return 1}}]);return a.join(',')});
+show('bound',function(){var a=new Uint8Array(3);var s=new Uint8Array([5,6]);var f=a.set.bind(a);f(s,{valueOf(){return 1}});return a.join(',')});"#;
+
+const TYPED_OFFSET_EXPECTED: &[&str] = &[
+    "basic:0,1,2,0",
+    "negative:RangeError|Offset should not be negative",
+    "throw:RangeError|off",
+    "range:RangeError|Range consisting of offset and length are out of bounds|o",
+    "target-shrink:2,1,2",
+    "target-grow:4,1,2",
+    "target-detach:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "source-shrink:4,0,1,2",
+    "source-grow:1,2,0,0",
+    "source-detach:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "target-detached-before:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "source-detached-before:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "content-mismatch:TypeError|Content types of source and destination typed arrays are different",
+    "overlap:1,1,2,3,4",
+    "call:0,1,2",
+    "apply:0,3,4",
+    "bound:0,5,6",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -120,6 +159,25 @@ fn borrowed_forms_share_array_like_set_dispatch() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), BORROWED_EXPECTED);
+}
+
+#[test]
+fn typed_source_set_converts_object_offset_observably() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TYPED_OFFSET);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), TYPED_OFFSET_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn typed_source_set_offset_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), TYPED_OFFSET);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TYPED_OFFSET);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]
