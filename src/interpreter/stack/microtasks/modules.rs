@@ -343,6 +343,7 @@ impl Tasks {
                 && let Ok(text) = String::from_utf16(&specifier.try_string_units(4096)?)
                 && let Ok(key) = crate::modules::resolve(Some(&referrer), &text)
             {
+                let key = crate::modules::ModuleType::JavaScript.key(&key);
                 self.imports.push_back(Job::Import(key, promise.clone()));
                 return Ok(promise);
             }

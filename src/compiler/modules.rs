@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::modules::{
-    AsyncGraph, Error as ModuleError, Graph, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
-    Target, Unit,
+    AsyncGraph, DEFAULT, Error as ModuleError, Graph, LoadedCode, Loader, ModuleBody, ModulePlan,
+    ModuleType, Registry, Target, Unit,
 };
 
 struct Namespace {
@@ -52,6 +52,7 @@ impl Graph {
             scope.keys().map(|name| name.len() + 1).sum::<usize>()
         });
         std::rc::Rc::new(move |entry, registry, base, budget| {
+            let entry = ModuleType::decode(entry).ok_or(ModuleError::Limit)?;
             let graph = crate::modules::link_static(entry, &sources, registry, budget)?;
             *budget = budget
                 .checked_sub(scope_cost)
@@ -80,7 +81,7 @@ impl Graph {
             .order
             .iter()
             .copied()
-            .filter(|&i| !instances.contains_key(&self.units[i].id))
+            .filter(|&i| !instances.contains_key(&self.units[i].key))
             .collect();
         let mut source = Vec::new();
         let mut plans = Vec::new();
@@ -145,8 +146,13 @@ impl Graph {
                 current = index;
                 root.argument_references = &plan.references;
                 root.block_names = &plan.names;
-                if !instances.contains_key(&self.units[index].id) {
+                if !instances.contains_key(&self.units[index].key) {
                     root.reserve_module(plan.tree)?;
+                    if self.units[index].kind != ModuleType::JavaScript {
+                        let slot = root.local()?;
+                        root.scopes[1]
+                            .insert(DEFAULT.into(), Entry::local(root.level, slot, false));
+                    }
                     root.module_metadata(&self.units[index])?;
                 }
                 environments.push(std::mem::take(&mut root.scopes[1]));
@@ -155,7 +161,7 @@ impl Graph {
             let mut cells = HashMap::new();
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
-                let existing = instances.get(&unit.id);
+                let existing = instances.get(&unit.key);
                 namespaces.push(root.namespace(existing.map(|old| &old.namespace))?);
                 let key = root.constant(RuntimeValue::text("value"))?;
                 for (_, target) in &unit.exports {
@@ -181,8 +187,24 @@ impl Graph {
                             .module_cell();
                         root.empty_object(reg)?;
                         if initialized {
-                            let undefined = root.constant(Word::UNDEFINED)?;
-                            root.set_member((reg, key), undefined, true)?;
+                            let value = match unit.kind {
+                                ModuleType::JavaScript => root.constant(Word::UNDEFINED)?,
+                                ModuleType::Text => {
+                                    root.constant(RuntimeValue::String(unit.source.clone().into()))?
+                                }
+                                ModuleType::Json => {
+                                    let text = root.constant(RuntimeValue::String(
+                                        unit.source.clone().into(),
+                                    ))?;
+                                    root.emit_call(
+                                        Callee::Host(Host::Json(interpreter::JsonMethod::Parse)),
+                                        &[text],
+                                        (0, 0),
+                                        false,
+                                    )?
+                                }
+                            };
+                            root.set_member((reg, key), value, true)?;
                         }
                         item.insert(reg);
                     }
@@ -190,7 +212,7 @@ impl Graph {
             }
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
-                if instances.contains_key(&unit.id) {
+                if instances.contains_key(&unit.key) {
                     continue;
                 }
                 bind_imports(unit, index, &mut environments, &namespaces, root.level);
@@ -231,7 +253,7 @@ impl Graph {
                                 register: root.module_callback(plan.tree, has_await)?,
                                 linkage: unit.linkage(),
                                 cycle_root: rank[unit.cycle_root],
-                                name: unit.id.clone(),
+                                name: unit.key.clone(),
                                 namespace: namespaces[index].object,
                                 cells: unit
                                     .exports
@@ -246,7 +268,7 @@ impl Graph {
                                 dependencies: unit
                                     .dependencies
                                     .iter()
-                                    .map(|&id| self.units[id].id.clone())
+                                    .map(|&id| self.units[id].key.clone())
                                     .collect(),
                             });
                         }

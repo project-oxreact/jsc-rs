@@ -507,7 +507,7 @@ fn request_phase_type_and_spans_survive_syntax_analysis() {
     assert_eq!(&text[info[1].attributes[0].span.range()], "'type':'json'");
     for s in [
         "import defer * as ns from 'dep'",
-        "import 'dep' with {type:'json'}",
+        "import 'dep' with {type:'css'}",
     ] {
         let files = HashMap::from([("main", s), ("dep", "throw 'must not execute'")]);
         assert!(

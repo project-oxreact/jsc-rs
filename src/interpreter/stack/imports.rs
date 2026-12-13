@@ -61,15 +61,24 @@ impl<'a, B: Copy> Stack<'a, B> {
             Err(LoadError::Link(error)) => {
                 let class = match error {
                     LinkError::MissingModule { .. } => "Error",
-                    LinkError::InvalidSpecifier(_) => "TypeError",
+                    LinkError::InvalidSpecifier(_) | LinkError::UnsupportedRequest { .. } => {
+                        "TypeError"
+                    }
                     _ => "SyntaxError",
                 };
-                let reason = realm.exception(class, RuntimeValue::text(&error.to_string()))?;
-                if let LinkError::Parse { module, .. } = &error {
-                    graph
-                        .registry
-                        .syntax_errors
-                        .insert(module.clone(), reason.clone());
+                let message = match &error {
+                    LinkError::Json { message, .. } => message.clone(),
+                    _ => error.to_string(),
+                };
+                let reason = realm.exception(class, RuntimeValue::text(&message))?;
+                use crate::modules::ModuleType;
+                let syntax_key = match &error {
+                    LinkError::Json { module, .. } => Some(ModuleType::Json.key(module)),
+                    LinkError::Parse { module, .. } => Some(ModuleType::JavaScript.key(module)),
+                    _ => None,
+                };
+                if let Some(id) = syntax_key {
+                    graph.registry.syntax_errors.insert(id, reason.clone());
                 }
                 // A missing entry is an arbitrary user-supplied key. Only
                 // retain failures for IDs in the bounded source map.

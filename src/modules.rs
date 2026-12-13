@@ -85,9 +85,8 @@
 //! Its writable, enumerable and configurable `filename` and `url` properties
 //! both start as the normalized virtual ID. They expose no host location.
 //! Mutating them does not change the module ID used for resolution.
-//! Only JavaScript sources are supported. Static import attributes and
-//! deferred namespaces are parsed, but non-JavaScript requests and deferred
-//! evaluation fail at link time. Dynamic import options and `import.defer`
+//! JSON and text imports each expose a single default binding. CSS, binary
+//! WebAssembly and deferred requests fail explicitly at link time. Dynamic import options and `import.defer`
 //! are valid syntax but rejected by the bytecode compiler. Conversion uses
 //! the interpreter's existing subset of object hooks and string conversions.
 //! Source text and module identifiers must be representable in UTF-8.
@@ -96,8 +95,10 @@
 //! bindings also have work and size limits. Execution uses the interpreter's
 //! instruction budget, including initialization and calls across modules.
 
+mod attributes;
 mod evaluation;
 mod schedule;
+pub(crate) use attributes::{DEFAULT, ModuleType};
 pub use evaluation::{
     AsyncGraph, Evaluation, HostValue, PendingEvaluation, RejectionEvent, RejectionKind, Turn,
     TurnError, Waiting,
@@ -131,6 +132,10 @@ pub enum Error {
         span: parser::Span,
     },
     InvalidSpecifier(String),
+    Json {
+        module: String,
+        message: String,
+    },
     Parse {
         module: String,
         error: parser::ParseError,
@@ -153,6 +158,7 @@ impl std::fmt::Display for Error {
                 write!(f, "module {module:?} requires asynchronous evaluation")
             }
             Self::Compile { module, error } => write!(f, "cannot compile {module:?} ({error:?})"),
+            Self::Json { module, message } => write!(f, "cannot parse {module:?} ({message})"),
             Self::Parse { module, error } => write!(f, "cannot parse {module:?} ({error})"),
             Self::MissingModule {
                 specifier,
@@ -198,6 +204,8 @@ pub struct Graph {
 
 #[derive(Debug)]
 pub(crate) struct Unit {
+    pub kind: ModuleType,
+    pub key: String,
     pub id: String,
     pub source: Vec<u16>,
     pub syntax: Arc<parser::Module>,
@@ -328,12 +336,17 @@ where
     V: AsRef<str>,
 {
     let mut unlimited = usize::MAX;
-    let mut graph =
-        link_static(entry, sources, &Registry::default(), &mut unlimited).map_err(|e| match e {
-            LoadError::Link(error) => error,
-            LoadError::Budget => Error::Limit,
-            LoadError::Cached(_) => unreachable!("empty registry"),
-        })?;
+    let mut graph = link_static(
+        (ModuleType::JavaScript, entry),
+        sources,
+        &Registry::default(),
+        &mut unlimited,
+    )
+    .map_err(|e| match e {
+        LoadError::Link(error) => error,
+        LoadError::Budget => Error::Limit,
+        LoadError::Cached(_) => unreachable!("empty registry"),
+    })?;
     // Unrequested sources stay text until the loader runs.
     if graph.units.iter().any(Unit::needs_loader) {
         graph.sources = Some(own_sources(sources)?);
@@ -368,7 +381,7 @@ where
 }
 
 pub(crate) fn link_static<K, V>(
-    entry: &str,
+    entry: (ModuleType, &str),
     sources: &HashMap<K, V>,
     registry: &Registry,
     budget: &mut usize,
@@ -379,12 +392,13 @@ where
 {
     let mut units = Vec::new();
     let mut ids = HashMap::new();
-    let mut pending = vec![(resolve(None, entry)?, None)];
+    let mut pending = vec![((entry.0, resolve(None, entry.1)?), None)];
     ids.insert(pending[0].0.clone(), 0);
     let mut remaining_source = 4 * 1024 * 1024usize;
     let mut remaining_requests = 16384usize;
     while units.len() < pending.len() {
-        let (id, referrer) = &pending[units.len()];
+        let ((kind, id), referrer) = &pending[units.len()];
+        let key = kind.key(id);
         let text = sources
             .get(id.as_str())
             .ok_or_else(|| Error::MissingModule {
@@ -395,10 +409,10 @@ where
         remaining_source = remaining_source
             .checked_sub(text.len())
             .ok_or(Error::Limit)?;
-        if let Some(reason) = registry.syntax_errors.get(id) {
+        if let Some(reason) = registry.syntax_errors.get(&key) {
             return Err(LoadError::Cached(reason.clone()));
         }
-        let (source, syntax) = if let Some(old) = registry.instances.get(id) {
+        let (source, syntax) = if let Some(old) = registry.instances.get(&key) {
             let record = &old.linkage;
             let cost = 1 + record.requests.len() + record.imports.len() + record.exports.len();
             *budget = budget.checked_sub(cost).ok_or(LoadError::Budget)?;
@@ -408,27 +422,25 @@ where
                 .checked_sub(text.len() + 1)
                 .ok_or(LoadError::Budget)?;
             let source: Vec<_> = text.encode_utf16().collect();
-            let syntax = parser::parse_module(&source).map_err(|error| Error::Parse {
-                module: id.clone(),
-                error,
-            })?;
+            let syntax = kind.parse(id, &source)?;
             (source, Arc::new(syntax))
         };
         let id = id.clone();
+        let kind = *kind;
         remaining_requests = remaining_requests
             .checked_sub(syntax.requests.len())
             .ok_or(Error::Limit)?;
         let mut dependencies = Vec::with_capacity(syntax.requests.len());
         for (request, info) in syntax.requests.iter().zip(&syntax.request_info) {
-            if info.deferred || !info.attributes.is_empty() {
+            let Some(request_type) = ModuleType::request(info).filter(|_| !info.deferred) else {
                 return Err(Error::UnsupportedRequest {
                     module: id.clone(),
                     specifier: request.clone(),
                     span: info.span,
                 }
                 .into());
-            }
-            let key = resolve(Some(&id), request)?;
+            };
+            let key = (request_type, resolve(Some(&id), request)?);
             if pending.len() >= 1024 && !ids.contains_key(&key) {
                 return Err(Error::Limit.into());
             }
@@ -440,6 +452,8 @@ where
             dependencies.push(*target);
         }
         units.push(Unit {
+            key,
+            kind,
             id,
             source,
             syntax,
