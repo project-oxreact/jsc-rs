@@ -72,7 +72,7 @@ impl Hash for TemplateSite {
 // array is traced through .raw. No rooted value points back to this cache.
 #[derive(Default)]
 pub(in crate::interpreter) struct Cache {
-    objects: HashMap<(usize, TemplateSite), R>,
+    objects: HashMap<(usize, TemplateSite), (R, usize)>,
     used: usize,
 }
 
@@ -85,7 +85,7 @@ impl Cache {
         offset: usize,
     ) -> Result<R, Error> {
         let key = (realm.current_global(), site.clone());
-        if let Some(value) = self.objects.get(&key) {
+        if let Some((value, _)) = self.objects.get(&key) {
             return Ok(value.clone());
         }
         // Charge before allocating, including empty segments and both
@@ -102,10 +102,27 @@ impl Cache {
             .checked_sub(cost)
             .ok_or(Error::BudgetExceeded(offset))?;
         if self.objects.len() >= 8192 || cost > HOST_STRING_LIMIT - self.used {
-            return Err(Error::Unsupported {
-                offset,
-                opcode: "template object limit",
+            // Eval code without escaping functions can die before the
+            // execution ends. Reclaim only entries whose descriptor has
+            // no other owner. A suspended activation still owns its code.
+            // Charge a scan even when it cannot reclaim anything.
+            *budget = budget
+                .checked_sub(self.objects.len())
+                .ok_or(Error::BudgetExceeded(offset))?;
+            self.objects.retain(|(_, descriptor), (_, charge)| {
+                if Rc::strong_count(&descriptor.0) == 1 {
+                    self.used -= *charge;
+                    false
+                } else {
+                    true
+                }
             });
+            if self.objects.len() >= 8192 || cost > HOST_STRING_LIMIT - self.used {
+                return Err(Error::Unsupported {
+                    offset,
+                    opcode: "template object limit",
+                });
+            }
         }
         let cooked = realm.create(Some(count as u32))?;
         let raw = realm.create(Some(count as u32))?;
@@ -147,7 +164,58 @@ impl Cache {
             .freeze(cooked.object()?.identity())
             .map_err(|_| Error::Heap)?;
         self.used += cost;
-        self.objects.insert(key, cooked.clone());
+        self.objects.insert(key, (cooked.clone(), cost));
         Ok(cooked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site() -> TemplateSite {
+        TemplateSite(Rc::new([Segment {
+            raw: Arc::from([97]),
+            cooked: Some(Arc::from([97])),
+        }]))
+    }
+
+    #[test]
+    fn only_retired_sites_may_release_their_roots_under_pressure() {
+        let realm = Rc::new(Realm::default());
+        let mut cache = Cache {
+            used: HOST_STRING_LIMIT - 30,
+            ..Cache::default()
+        };
+        let first = site();
+        let second = site();
+        let mut budget = 1000;
+        let array = cache.get(&realm, &first, &mut budget, 0).unwrap();
+        assert!(matches!(
+            cache.get(&realm, &second, &mut budget, 0),
+            Err(Error::Unsupported {
+                opcode: "template object limit",
+                ..
+            })
+        ));
+        assert_eq!(array, cache.get(&realm, &first, &mut budget, 0).unwrap());
+        drop(first);
+        let next = cache.get(&realm, &second, &mut budget, 0).unwrap();
+        assert_ne!(array, next);
+        assert_eq!(cache.objects.len(), 1);
+        // Dropping a code root does not invalidate a script-held value.
+        assert_eq!(array.object().unwrap().array_get(0).unwrap(), R::text("a"));
+        assert_eq!(
+            array
+                .object()
+                .unwrap()
+                .get(&[114, 97, 119])
+                .unwrap()
+                .object()
+                .unwrap()
+                .array_get(0)
+                .unwrap(),
+            R::text("a")
+        );
     }
 }

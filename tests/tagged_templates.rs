@@ -201,3 +201,86 @@ fn live_template_syntax_and_receivers() {
         stress(name)
     }
 }
+
+const STATES: &[Case] = &[
+    (
+        r#"let trace='';let o={get tag(){trace+='g';return function(s,x,y){print(this===o,s.raw.join('|'),x,y,trace);return s}}}; function* run(){return o.tag`a${yield 1}b${yield 2}c`}let a=run(),b=run();print(a.next().value,b.next().value);gc();a.next(3);b.next(5);let first=b.next(6).value;fullGC();print(first===a.next(4).value)"#,
+        "1 1\ntrue a|b|c 5 6 gg\ntrue a|b|c 3 4 gg\ntrue",
+    ),
+    (
+        r#"let trace='',old;let o={get tag(){trace+='g';return function(s,x){print(this===o,x,trace,old===s);old=s}}};async function run(v){try{o.tag`a${await v}b`}catch(e){print(e)}}run(3);run(Promise.reject(9));run(7);gc()"#,
+        "true 3 ggg false\n9\ntrue 7 ggg true",
+    ),
+    (
+        r#"function tag(s){return s}function f(){return eval('()=>tag`x`')}let a=f(),b=f();print(a()===a(),a()!==b());let c=Function('return (s=>s)`x`'),d=Function('return (s=>s)`x`');gc();print(c()===new c(),c()!==d())"#,
+        "true true\ntrue true",
+    ),
+    (
+        r#"let g=createGlobalObject();let f=g.eval('(tag=>tag`abc`)');let a=f(s=>s),b=f(s=>s);gc();print(a===b,a instanceof g.Array,a.raw instanceof g.Array,a instanceof Array);let local=t=>t`abc`,r=local(g.eval('s=>s'));print(r instanceof Array,r.raw instanceof Array,r===a)"#,
+        "true true true false\ntrue true false",
+    ),
+    (
+        r#"function t(a){return a}let seen;function f(x){try{if(x) return 1;throw 2}finally{let s=t`x`;print(!seen||seen===s);seen=s}}f(1);gc();try{f(0)}catch(e){print(e)}"#,
+        "true\ntrue\n2",
+    ),
+    (
+        r#"let hits=0;Object.defineProperty(Array.prototype,'0',{set(v){hits++},configurable:true});function f(a){'use strict';let n=0;try{a[0]=5}catch(e){n++}try{delete a.raw[0]}catch(e){n++}try{a.raw=[]}catch(e){n++}return n+':'+a[0]+a.raw[0]}let result=f`x`;delete Array.prototype[0];print(hits,result)"#,
+        "0 3:xx",
+    ),
+];
+
+#[test]
+fn suspended_and_dynamic_sites() {
+    check(STATES, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_suspended_and_dynamic_sites() {
+    check(STATES, true)
+}
+
+#[test]
+fn equal_module_offsets_are_independent() {
+    let body = "function t(a){return a}export let x=t`a`;export function f(){return t`a`}";
+    let files = std::collections::HashMap::from([
+        ("a", body),
+        ("b", body),
+        (
+            "main",
+            "import * as a from './a';import * as b from './b';import {f} from './a';let first=f();gc();print(first===a.f(),first!==b.f(),a.x!==b.x,a.x!==first,a.x.raw!==b.x.raw)",
+        ),
+    ]);
+    let graph = jsc_rs::modules::link("main", &files).unwrap();
+    for _ in 0..2 {
+        let script = graph.compile().unwrap();
+        let mut output = Vec::new();
+        script
+            .execute_value_with_output(100_000, |args| {
+                output.extend(args.iter().map(ToString::to_string))
+            })
+            .unwrap();
+        assert_eq!(output, ["true"; 5]);
+    }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_pinned_site_identity() {
+    for name in [
+        "call-and-construct-should-return-same-tagged-templates",
+        "direct-eval-cache-tagged-template-per-evaluation",
+        "tagged-template-object-collect",
+        "tagged-template-object",
+        "tagged-templates-identity",
+        "tagged-templates-in-direct-eval-should-not-produce-same-site-object",
+        "tagged-templates-in-function-in-direct-eval",
+        "tagged-templates-in-global-function-should-not-produce-same-site-object",
+        "tagged-templates-in-indirect-eval-should-not-produce-same-site-object",
+        "tagged-templates-in-multiple-functions",
+        "tagged-templates-with-same-start-offset",
+        "template-string-tags-eval",
+    ] {
+        stress(name)
+    }
+}
