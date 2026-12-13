@@ -10,6 +10,7 @@ use std::process::{Command, Output};
 const TIMEOUT: &str = "30s";
 
 const SCRIPT: &str = r#"
+const N = 1100000;
 function show(label, fn) {
     try { print(label + ":" + JSON.stringify(fn())); }
     catch (e) { print(label + ":" + e.name + ":" + JSON.stringify(e.message)); }
@@ -72,6 +73,16 @@ show("bitsNegative", () => BigInt.asIntN(-1, 255n));
 show("bitsInfinity", () => BigInt.asIntN(Infinity, 255n));
 show("bitsTooLarge", () => BigInt.asUintN(2 ** 53, 255n));
 show("bitsFraction", () => BigInt.asIntN(8.9, 255n).toString());
+show("hugeWidth", () => BigInt.asIntN("1".repeat(N), 255n));
+show("hugeNegativeWidth", () => BigInt.asIntN("-" + "1".repeat(N), 255n));
+show("paddedHugeWidth", () => BigInt.asIntN("   +" + "1".repeat(N), 255n));
+show("paddedNegativeWidth", () => BigInt.asIntN("   -" + "1".repeat(N), 255n));
+show("trailingSpaceHugeWidth", () => BigInt.asIntN("1".repeat(N) + "   ", 255n));
+show("zeroWidthString", () => BigInt.asIntN("0".repeat(N), 255n).toString());
+show("negativeZeroWidthString", () => BigInt.asIntN("-" + "0".repeat(N), 255n).toString());
+show("whitespaceWidthString", () => BigInt.asUintN(" ".repeat(N), 255n).toString());
+show("leadingZerosValue", () => BigInt.asIntN("0".repeat(N) + "255", 255n).toString());
+show("leadingZerosOverflow", () => BigInt.asIntN("0".repeat(N) + "9".repeat(20), 255n));
 show("order", () => {
     let log = [];
     let bits = { valueOf() { log.push("bits"); return 8; } };
@@ -134,6 +145,16 @@ const EXPECTED: &[&str] = &[
     r#"bitsInfinity:RangeError:"number of bits larger than (2 ** 53) - 1""#,
     r#"bitsTooLarge:RangeError:"number of bits larger than (2 ** 53) - 1""#,
     r#"bitsFraction:"-1""#,
+    r#"hugeWidth:RangeError:"number of bits larger than (2 ** 53) - 1""#,
+    r#"hugeNegativeWidth:RangeError:"number of bits cannot be negative""#,
+    r#"paddedHugeWidth:RangeError:"number of bits larger than (2 ** 53) - 1""#,
+    r#"paddedNegativeWidth:RangeError:"number of bits cannot be negative""#,
+    r#"trailingSpaceHugeWidth:RangeError:"number of bits larger than (2 ** 53) - 1""#,
+    r#"zeroWidthString:"0""#,
+    r#"negativeZeroWidthString:"0""#,
+    r#"whitespaceWidthString:"0""#,
+    r#"leadingZerosValue:"255""#,
+    r#"leadingZerosOverflow:RangeError:"number of bits larger than (2 ** 53) - 1""#,
     r#"order:"bits,value""#,
     r#"bitsThrowsSkipsValue:"bits""#,
     r#"valueThrowsAfterBits:"bits,value""#,
@@ -185,6 +206,27 @@ fn bigint_as_n_matches_the_expected_transcript() {
     assert_success("rust BigInt asN", &output);
     let actual = String::from_utf8(output.stdout).expect("rust stdout is UTF-8");
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED);
+}
+
+#[test]
+fn huge_unproven_widths_preserve_the_string_limit() {
+    let expressions = [
+        "BigInt.asIntN('x'.repeat(1100000), 255n)",
+        "BigInt.asIntN('1'.repeat(1100000) + 'x', 255n)",
+        "BigInt.asIntN('1.5'.repeat(366666), 255n)",
+        "BigInt.asIntN('1e' + '0'.repeat(1100000), 255n)",
+        "BigInt.asIntN('1'.repeat(1100000) + '.0', 255n)",
+        "BigInt.asIntN('  -  '.repeat(1100000), 255n)",
+    ];
+    for expression in expressions {
+        let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, expression);
+        assert!(!output.status.success(), "{expression}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("StringLimit") && !stderr.contains("RangeError"),
+            "{expression}: {stderr}"
+        );
+    }
 }
 
 #[test]

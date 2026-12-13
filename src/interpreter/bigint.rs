@@ -387,9 +387,98 @@ fn number_to_bigint(number: f64) -> Result<BigInt, Error> {
     Ok(if negative { magnitude.neg() } else { magnitude })
 }
 
+/// A huge string is scanned without flattening up to this many units before
+/// the engine reports its host string limit instead of guessing.
+const MAX_HUGE_INDEX_SCAN: usize = 1 << 22;
+const MAX_INDEX: u64 = 9_007_199_254_740_991;
+
+/// Prove a huge string is a plain decimal integer with an optional sign and
+/// surrounding whitespace. `None` means the text is not fully proven and the
+/// caller keeps the host `StringLimit`. The scan is bounded and performs no
+/// allocation.
+fn huge_decimal_index(value: &R) -> Option<Result<u64, Error>> {
+    let unit = |index: usize| match value {
+        R::String(units) => units.get(index).copied(),
+        R::Rope(rope) => rope.get(index),
+        _ => None,
+    };
+    let len = match value {
+        R::String(units) => units.len(),
+        R::Rope(rope) => rope.len(),
+        _ => return None,
+    };
+    if len > MAX_HUGE_INDEX_SCAN {
+        return None;
+    }
+    let mut index = 0;
+    while index < len && crate::strings::is_ecmascript_whitespace(unit(index)?) {
+        index += 1;
+    }
+    if index == len {
+        return Some(Ok(0));
+    }
+    let negative = match unit(index)? {
+        c if c == u16::from(b'-') => {
+            index += 1;
+            true
+        }
+        c if c == u16::from(b'+') => {
+            index += 1;
+            false
+        }
+        _ => false,
+    };
+    let mut saw_digit = false;
+    let mut overflow = false;
+    let mut number = 0_u64;
+    while index < len {
+        let c = unit(index)?;
+        if !(u16::from(b'0')..=u16::from(b'9')).contains(&c) {
+            break;
+        }
+        saw_digit = true;
+        let digit = u64::from(c - u16::from(b'0'));
+        if !overflow {
+            if number > (MAX_INDEX - digit) / 10 {
+                overflow = true;
+            } else {
+                number = number * 10 + digit;
+            }
+        }
+        index += 1;
+    }
+    if !saw_digit {
+        return None;
+    }
+    while index < len && crate::strings::is_ecmascript_whitespace(unit(index)?) {
+        index += 1;
+    }
+    if index != len {
+        return None;
+    }
+    if overflow {
+        return Some(Err(Error::BigIntRange(if negative {
+            BITS_NEGATIVE_MESSAGE
+        } else {
+            BITS_TOO_LARGE_MESSAGE
+        })));
+    }
+    if negative && number != 0 {
+        return Some(Err(Error::BigIntRange(BITS_NEGATIVE_MESSAGE)));
+    }
+    Some(Ok(number))
+}
+
 /// `ToIndex` for the `asIntN`/`asUintN` bit count.
 pub(crate) fn to_index(value: &R) -> Result<u64, Error> {
-    let number = value.try_to_number()?;
+    let number = match value.try_to_number() {
+        Ok(number) => number,
+        Err(Error::StringLimit) => match huge_decimal_index(value) {
+            Some(result) => return result,
+            None => return Err(Error::StringLimit),
+        },
+        Err(error) => return Err(error),
+    };
     if number.is_nan() {
         return Ok(0);
     }

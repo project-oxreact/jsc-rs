@@ -584,7 +584,7 @@ pub fn ends_with(string: &[u16], search: &[u16], end_position: Option<f64>) -> b
 /// This reproduces `isStrWhiteSpace` (`ParseInt.h`) built from
 /// `SourceCharacters.h`. It includes U+FEFF and the non-Latin-1 Unicode
 /// space separators, but not U+0085 (NEXT LINE) or U+180E.
-const fn is_ecmascript_whitespace(unit: u16) -> bool {
+pub(crate) const fn is_ecmascript_whitespace(unit: u16) -> bool {
     matches!(
         unit,
         0x0009 | 0x000A | 0x000B | 0x000C | 0x000D | 0x0020 | 0x00A0 | 0x1680 | 0x2000
