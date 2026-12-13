@@ -14,6 +14,7 @@
 //! - capturing and non-capturing groups, alternation;
 //! - positive and negative lookahead, `(?=...)` and `(?!...)`;
 //! - positive and negative lookbehind, `(?<=...)` and `(?<!...)`;
+//! - scoped `i`, `m`, and `s` modifiers, such as `(?i:...)` and `(?im-s:...)`;
 //! - greedy and lazy `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`;
 //! - legacy escapes, including octal/hex/control escapes and numbered
 //!   backreferences;
@@ -22,11 +23,11 @@
 //! Unicode mode supports surrogate-pair literals, `\u{...}` code point escapes,
 //! paired `\uXXXX` surrogate escapes, code-point character classes and ranges,
 //! code-point `.` and quantified atoms, and code-point boundary rules for
-//! sticky and global search. Property escapes (`\p{...}`), Unicode Sets (`v`),
-//! and inline modifiers remain rejected with [`CompileError::Unsupported`]
-//! rather than silently approximated. Named capture groups, named
-//! backreferences, duplicate names in disjoint alternatives, and lookbehind
-//! assertions are supported.
+//! sticky and global search. Property escapes (`\p{...}`) and Unicode Sets
+//! (`v`) remain rejected with [`CompileError::Unsupported`] rather than silently
+//! approximated. Named capture groups, named backreferences, duplicate names
+//! in disjoint alternatives, lookbehind assertions, and scoped `i`, `m`, and
+//! `s` modifiers are supported.
 //!
 //! Adapted from:
 //! - `Source/JavaScriptCore/yarr/YarrParser.h`
@@ -177,6 +178,8 @@ pub enum CompileError {
     InvalidOctalEscape,
     InvalidRange,
     InvalidQuantifier,
+    InvalidModifier,
+    UnrecognizedGroup,
     DuplicateGroupName,
     InvalidNamedBackreference,
     IncompleteQuantifier,
@@ -216,6 +219,8 @@ impl Display for CompileError {
             Self::InvalidOctalEscape => write!(f, "invalid octal escape for Unicode pattern"),
             Self::InvalidRange => write!(f, "invalid range in character class for Unicode pattern"),
             Self::InvalidQuantifier => write!(f, "invalid quantifier"),
+            Self::InvalidModifier => write!(f, "invalid regular expression modifier"),
+            Self::UnrecognizedGroup => write!(f, "unrecognized character after (?"),
             Self::DuplicateGroupName => write!(f, "duplicate group specifier name"),
             Self::InvalidNamedBackreference => write!(f, "invalid \\k<> named backreference"),
             Self::IncompleteQuantifier => {
@@ -559,11 +564,29 @@ enum Node {
     End,
     WordBoundary(bool),
     BackRef(usize),
-    NamedBackReference { name: Vec<u16>, terminated: bool },
+    NamedBackReference {
+        name: Vec<u16>,
+        terminated: bool,
+    },
     NamedBackRefs(Vec<usize>),
-    Lookahead { positive: bool, body: Box<Node> },
-    Lookbehind { positive: bool, body: Box<Node> },
-    Group { index: usize, body: Box<Node> },
+    Lookahead {
+        positive: bool,
+        body: Box<Node>,
+    },
+    Lookbehind {
+        positive: bool,
+        body: Box<Node>,
+    },
+    ScopedModifiers {
+        ignore_case: Option<bool>,
+        multiline: Option<bool>,
+        dot_all: Option<bool>,
+        body: Box<Node>,
+    },
+    Group {
+        index: usize,
+        body: Box<Node>,
+    },
     Alt(Vec<Node>),
     Concat(Vec<Node>),
     Repeat(RepeatSpec),
@@ -604,7 +627,9 @@ fn capture_span(node: &Node) -> Option<(usize, usize)> {
                 })
         }
         Node::Repeat(repeat) => capture_span(&repeat.body),
-        Node::Lookahead { body, .. } | Node::Lookbehind { body, .. } => capture_span(body),
+        Node::Lookahead { body, .. }
+        | Node::Lookbehind { body, .. }
+        | Node::ScopedModifiers { body, .. } => capture_span(body),
         _ => None,
     }
 }
@@ -772,6 +797,7 @@ struct Parser<'a> {
     group_names: Vec<Option<Vec<u16>>>,
     unterminated_named_backreference: bool,
     depth: usize,
+    ignore_case: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -786,6 +812,7 @@ impl<'a> Parser<'a> {
             group_names: vec![None],
             unterminated_named_backreference: false,
             depth: 0,
+            ignore_case: flags.ignore_case,
         }
     }
 
@@ -919,7 +946,7 @@ impl<'a> Parser<'a> {
                             Node::Class(CharacterClass {
                                 ranges: normalize_ranges(
                                     class.ranges(),
-                                    self.flags.ignore_case,
+                                    self.ignore_case,
                                     self.flags.unicode,
                                 ),
                                 negated: false,
@@ -1020,10 +1047,8 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
-                Some(b'i' | b'm' | b's' | b'-') => Err(CompileError::Unsupported(
-                    "inline regular expression modifiers",
-                )),
-                _ => Err(CompileError::ParenthesesTypeInvalid),
+                Some(b'i' | b'm' | b's' | b'-') => self.parse_scoped_modifiers(),
+                _ => Err(CompileError::UnrecognizedGroup),
             }
         } else {
             self.group_count += 1;
@@ -1041,6 +1066,104 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_scoped_modifiers(&mut self) -> Result<(Node, bool), CompileError> {
+        let mut add = [false; 3];
+        let mut remove = [false; 3];
+        let mut seen = [false; 3];
+
+        loop {
+            let Some(ch) = self.peek() else {
+                return Err(CompileError::MissingParentheses);
+            };
+            match u8::try_from(ch).ok() {
+                Some(flag @ (b'i' | b'm' | b's')) => {
+                    let index = flag_index(flag);
+                    if seen[index] {
+                        return Err(CompileError::InvalidModifier);
+                    }
+                    seen[index] = true;
+                    add[index] = true;
+                    self.index += 1;
+                }
+                Some(b'-') => {
+                    self.index += 1;
+                    break;
+                }
+                Some(b':') => {
+                    self.index += 1;
+                    return self.finish_scoped_modifiers(add, remove);
+                }
+                _ => return Err(CompileError::UnrecognizedGroup),
+            }
+        }
+
+        let mut removed_any = false;
+        loop {
+            let Some(ch) = self.peek() else {
+                return Err(if add.iter().any(|&v| v) || removed_any {
+                    CompileError::MissingParentheses
+                } else {
+                    CompileError::InvalidModifier
+                });
+            };
+            match u8::try_from(ch).ok() {
+                Some(flag @ (b'i' | b'm' | b's')) => {
+                    let index = flag_index(flag);
+                    if seen[index] {
+                        return Err(CompileError::InvalidModifier);
+                    }
+                    seen[index] = true;
+                    remove[index] = true;
+                    removed_any = true;
+                    self.index += 1;
+                }
+                Some(b':') => {
+                    self.index += 1;
+                    if !add.iter().any(|&v| v) && !removed_any {
+                        return Err(CompileError::InvalidModifier);
+                    }
+                    return self.finish_scoped_modifiers(add, remove);
+                }
+                Some(b'-') => return Err(CompileError::InvalidModifier),
+                _ => return Err(CompileError::UnrecognizedGroup),
+            }
+        }
+    }
+
+    fn finish_scoped_modifiers(
+        &mut self,
+        add: [bool; 3],
+        remove: [bool; 3],
+    ) -> Result<(Node, bool), CompileError> {
+        let modifier = |index: usize| {
+            if add[index] {
+                Some(true)
+            } else if remove[index] {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let ignore_case = modifier(0);
+        let saved_ignore_case = self.ignore_case;
+        if let Some(value) = ignore_case {
+            self.ignore_case = value;
+        }
+        let body = self.parse_alternation();
+        self.ignore_case = saved_ignore_case;
+        let body = body?;
+        self.expect(b')')?;
+        Ok((
+            Node::ScopedModifiers {
+                ignore_case,
+                multiline: modifier(1),
+                dot_all: modifier(2),
+                body: Box::new(body),
+            },
+            false,
+        ))
+    }
+
     fn parse_character_class(&mut self) -> Result<Node, CompileError> {
         debug_assert_eq!(self.peek(), Some(b'[' as u16));
         self.index += 1;
@@ -1056,7 +1179,7 @@ impl<'a> Parser<'a> {
                     self.index += 1;
                     return Ok(Node::Class(builder.finish(
                         negated,
-                        self.flags.ignore_case,
+                        self.ignore_case,
                         self.flags.unicode,
                     )));
                 }
@@ -1593,6 +1716,15 @@ fn unicode_identity_escape(ch: u16, in_class: bool) -> bool {
     ) || (in_class && byte == b'-')
 }
 
+const fn flag_index(flag: u8) -> usize {
+    match flag {
+        b'i' => 0,
+        b'm' => 1,
+        b's' => 2,
+        _ => unreachable!(),
+    }
+}
+
 fn is_ascii_digit(ch: u16) -> bool {
     (b'0' as u16..=b'9' as u16).contains(&ch)
 }
@@ -1671,9 +1803,9 @@ fn validate_named_groups(
             Ok(names)
         }
         Node::Repeat(repeat) => validate_named_groups(&repeat.body, name_ids),
-        Node::Lookahead { body, .. } | Node::Lookbehind { body, .. } => {
-            validate_named_groups(body, name_ids)
-        }
+        Node::Lookahead { body, .. }
+        | Node::Lookbehind { body, .. }
+        | Node::ScopedModifiers { body, .. } => validate_named_groups(body, name_ids),
         _ => Ok(HashSet::new()),
     }
 }
@@ -1730,6 +1862,17 @@ fn resolve_named_backrefs(
         }),
         Node::Lookbehind { positive, body } => Ok(Node::Lookbehind {
             positive,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        Node::ScopedModifiers {
+            ignore_case,
+            multiline,
+            dot_all,
+            body,
+        } => Ok(Node::ScopedModifiers {
+            ignore_case,
+            multiline,
+            dot_all,
             body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
         }),
         other => Ok(other),
@@ -1857,6 +2000,9 @@ impl Regex {
         let mut context = Context {
             input,
             captures: vec![None; self.program.group_count + 1],
+            ignore_case: self.program.flags.ignore_case,
+            multiline: self.program.flags.multiline,
+            dot_all: self.program.flags.dot_all,
             steps: 0,
             depth: 0,
             limits: self.limits,
@@ -1926,7 +2072,7 @@ impl Program {
             Node::Empty => continuation(context, position),
             Node::Char(expected) => {
                 if let Some((actual, next)) = self.atom(context.input, position, direction)
-                    && self.char_matches(*expected, actual)
+                    && self.char_matches(*expected, actual, context.ignore_case)
                 {
                     return continuation(context, next);
                 }
@@ -1934,7 +2080,7 @@ impl Program {
             }
             Node::Any => {
                 if let Some((actual, next)) = self.atom(context.input, position, direction)
-                    && (self.flags.dot_all || !is_line_terminator(actual))
+                    && (context.dot_all || !is_line_terminator(actual))
                 {
                     return continuation(context, next);
                 }
@@ -1942,14 +2088,14 @@ impl Program {
             }
             Node::Class(class) => {
                 if let Some((actual, next)) = self.atom(context.input, position, direction)
-                    && class.matches(actual, self.flags.ignore_case, self.flags.unicode)
+                    && class.matches(actual, context.ignore_case, self.flags.unicode)
                 {
                     return continuation(context, next);
                 }
                 false
             }
             Node::Start => {
-                let matched = if self.flags.multiline {
+                let matched = if context.multiline {
                     position == 0 || is_line_terminator(u32::from(context.input[position - 1]))
                 } else {
                     position == 0
@@ -1957,7 +2103,7 @@ impl Program {
                 matched && continuation(context, position)
             }
             Node::End => {
-                let matched = if self.flags.multiline {
+                let matched = if context.multiline {
                     position == context.input.len()
                         || is_line_terminator(u32::from(context.input[position]))
                 } else {
@@ -1998,6 +2144,41 @@ impl Program {
                 *positive,
                 continuation,
             ),
+            Node::ScopedModifiers {
+                ignore_case,
+                multiline,
+                dot_all,
+                body,
+            } => {
+                let saved = (context.ignore_case, context.multiline, context.dot_all);
+                if let Some(value) = ignore_case {
+                    context.ignore_case = *value;
+                }
+                if let Some(value) = multiline {
+                    context.multiline = *value;
+                }
+                if let Some(value) = dot_all {
+                    context.dot_all = *value;
+                }
+                let scoped = (context.ignore_case, context.multiline, context.dot_all);
+                let mut inner = |context: &mut Context<'_>, next: usize| {
+                    context.ignore_case = saved.0;
+                    context.multiline = saved.1;
+                    context.dot_all = saved.2;
+                    if continuation(context, next) {
+                        return true;
+                    }
+                    context.ignore_case = scoped.0;
+                    context.multiline = scoped.1;
+                    context.dot_all = scoped.2;
+                    false
+                };
+                let matched = self.match_node(body, context, position, direction, &mut inner);
+                context.ignore_case = saved.0;
+                context.multiline = saved.1;
+                context.dot_all = saved.2;
+                matched
+            }
             Node::Group { index, body } => {
                 self.match_group(*index, body, context, position, direction, continuation)
             }
@@ -2164,8 +2345,13 @@ impl Program {
                 start
             }
         };
-        let Some(input_end) = self.backreference_input_end(context.input, begin, end, input_start)
-        else {
+        let Some(input_end) = self.backreference_input_end(
+            context.input,
+            begin,
+            end,
+            input_start,
+            context.ignore_case,
+        ) else {
             return false;
         };
         if input_end != input_start + length {
@@ -2180,6 +2366,7 @@ impl Program {
         begin: usize,
         end: usize,
         input_start: usize,
+        ignore_case: bool,
     ) -> Option<usize> {
         let length = end - begin;
         if input_start + length > input.len() {
@@ -2191,7 +2378,7 @@ impl Program {
             while capture_position < end {
                 let (expected, expected_width) = code_point_at(input, capture_position, true)?;
                 let (actual, actual_width) = code_point_at(input, input_position, true)?;
-                let equal = if self.flags.ignore_case {
+                let equal = if ignore_case {
                     canonically_equivalent(expected, actual, true)
                 } else {
                     expected == actual
@@ -2208,7 +2395,7 @@ impl Program {
         for offset in 0..length {
             let expected = input[begin + offset];
             let actual = input[input_start + offset];
-            let equal = if self.flags.ignore_case {
+            let equal = if ignore_case {
                 canonically_equivalent(u32::from(expected), u32::from(actual), false)
             } else {
                 expected == actual
@@ -2291,7 +2478,13 @@ impl Program {
             if !context.step() {
                 return Some(false);
             }
-            let Some(next) = self.single_end(body, context.input, end) else {
+            let Some(next) = self.single_end(
+                body,
+                context.input,
+                end,
+                context.ignore_case,
+                context.dot_all,
+            ) else {
                 break;
             };
             end = next;
@@ -2423,19 +2616,26 @@ impl Program {
         }
     }
 
-    fn single_end(&self, body: &Node, input: &[u16], position: usize) -> Option<usize> {
+    fn single_end(
+        &self,
+        body: &Node,
+        input: &[u16],
+        position: usize,
+        ignore_case: bool,
+        dot_all: bool,
+    ) -> Option<usize> {
         let (actual, width) = code_point_at(input, position, self.flags.unicode)?;
         let matched = match body {
-            Node::Char(expected) => self.char_matches(*expected, actual),
-            Node::Any => self.flags.dot_all || !is_line_terminator(actual),
-            Node::Class(class) => class.matches(actual, self.flags.ignore_case, self.flags.unicode),
+            Node::Char(expected) => self.char_matches(*expected, actual, ignore_case),
+            Node::Any => dot_all || !is_line_terminator(actual),
+            Node::Class(class) => class.matches(actual, ignore_case, self.flags.unicode),
             _ => unreachable!("checked single-character node"),
         };
         matched.then_some(position + width)
     }
 
-    fn char_matches(&self, expected: u32, actual: u32) -> bool {
-        if self.flags.ignore_case {
+    fn char_matches(&self, expected: u32, actual: u32, ignore_case: bool) -> bool {
+        if ignore_case {
             canonically_equivalent(expected, actual, self.flags.unicode)
         } else {
             expected == actual
@@ -2454,6 +2654,9 @@ fn clear_captures(context: &mut Context<'_>, span: Option<(usize, usize)>) {
 struct Context<'a> {
     input: &'a [u16],
     captures: Vec<CaptureSlot>,
+    ignore_case: bool,
+    multiline: bool,
+    dot_all: bool,
     steps: u64,
     depth: usize,
     limits: Limits,
@@ -2858,6 +3061,53 @@ mod tests {
     }
 
     #[test]
+    fn scoped_modifiers_override_and_restore() {
+        assert_eq!(span(&exec("(?i:a)", "", "A")), Some((0, 1)));
+        assert_eq!(span(&exec("(?i:[a-z])", "", "A")), Some((0, 1)));
+        assert_eq!(span(&exec("(?i:a)b", "", "Ab")), Some((0, 2)));
+        assert_eq!(span(&exec("(?i:a)b", "", "AB")), None);
+        assert_eq!(span(&exec("(?i:a(?-i:b)c)", "", "AbC")), Some((0, 3)));
+        assert_eq!(span(&exec("(?i:a(?-i:b)c)", "", "ABC")), None);
+        assert_eq!(span(&exec("(?m:^a$)", "", "x\na\ny")), Some((2, 3)));
+        assert_eq!(span(&exec("(?s:.)", "", "\n")), Some((0, 1)));
+        assert_eq!(span(&exec("(?s:.)", "", "x")), Some((0, 1)));
+        assert_eq!(span(&exec("(?m:^a$)", "", "a")), Some((0, 1)));
+        assert_eq!(span(&exec("(?i:a)+", "", "AaA")), Some((0, 3)));
+
+        let matched = exec("(?i:([a-z]))", "", "A").expect("scoped capture");
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(span(&exec(r"(a)(?i:\1)", "", "aA")), Some((0, 2)));
+        assert_eq!(span(&exec("(?<=(?i:a))b", "", "Ab")), Some((1, 2)));
+        assert_eq!(span(&exec("(?i:(?<=(?-i:a))b)", "", "Ab")), None);
+        assert_eq!(span(&exec("(?i:(?<=(?-i:a))b)", "", "ab")), Some((1, 2)));
+
+        assert_eq!(
+            Regex::new("(?ii:a)", "").unwrap_err(),
+            CompileError::InvalidModifier
+        );
+        assert_eq!(
+            Regex::new("(?i-i:a)", "").unwrap_err(),
+            CompileError::InvalidModifier
+        );
+        assert_eq!(
+            Regex::new("(?-:a)", "").unwrap_err(),
+            CompileError::InvalidModifier
+        );
+        assert_eq!(
+            Regex::new("(?u:a)", "").unwrap_err(),
+            CompileError::UnrecognizedGroup
+        );
+        assert_eq!(
+            Regex::new("(?i", "").unwrap_err(),
+            CompileError::MissingParentheses
+        );
+        assert_eq!(
+            Regex::new("(?i)", "").unwrap_err(),
+            CompileError::UnrecognizedGroup
+        );
+    }
+
+    #[test]
     fn lookbehind_assertions_match_backwards() {
         assert_eq!(span(&exec("(?<=a)b", "", "ab")), Some((1, 2)));
         assert_eq!(span(&exec("(?<=a)b", "", "cb")), None);
@@ -3008,10 +3258,6 @@ mod tests {
 
     #[test]
     fn unsupported_features_are_rejected() {
-        assert!(matches!(
-            Regex::new("(?i:a)", ""),
-            Err(CompileError::Unsupported(_))
-        ));
         assert!(Regex::new("a", "u").is_ok());
         assert!(matches!(
             Regex::new("a", "v"),
@@ -4698,6 +4944,60 @@ mod tests {
                 pattern: "(?<=(😀))b",
                 flags: "u",
                 input: "😀b",
+                start: 0,
+            },
+            Case {
+                pattern: "(?i:[a-z])",
+                flags: "",
+                input: "A",
+                start: 0,
+            },
+            Case {
+                pattern: "(?i:a)b",
+                flags: "",
+                input: "AB",
+                start: 0,
+            },
+            Case {
+                pattern: "(?i:a(?-i:b)c)",
+                flags: "",
+                input: "AbC",
+                start: 0,
+            },
+            Case {
+                pattern: "(?m:^a$)",
+                flags: "",
+                input: "x\na\ny",
+                start: 0,
+            },
+            Case {
+                pattern: "(?s:.)",
+                flags: "",
+                input: "\n",
+                start: 0,
+            },
+            Case {
+                pattern: "(?i:a)+",
+                flags: "",
+                input: "AaA",
+                start: 0,
+            },
+            Case {
+                pattern: "(?i:([a-z]))",
+                flags: "",
+                input: "A",
+                start: 0,
+            },
+            Case {
+                pattern: "(a)(?i:\\1)",
+                flags: "",
+                input: "aA",
+                start: 0,
+            },
+            Case {
+                pattern: "(?<=(?i:a))b",
+                flags: "",
+                input: "Ab",
                 start: 0,
             },
         ];

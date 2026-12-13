@@ -197,6 +197,12 @@ impl Realm {
             CompileError::InvalidQuantifier => {
                 "Invalid regular expression: invalid quantifier".to_owned()
             }
+            CompileError::InvalidModifier => {
+                "Invalid regular expression: invalid regular expression modifier".to_owned()
+            }
+            CompileError::UnrecognizedGroup => {
+                "Invalid regular expression: unrecognized character after (?".to_owned()
+            }
             CompileError::DuplicateGroupName => {
                 "Invalid regular expression: duplicate group specifier name".to_owned()
             }

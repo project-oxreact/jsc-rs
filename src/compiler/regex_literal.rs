@@ -833,6 +833,62 @@ mod tests {
         assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
     }
 
+    const SCOPED_MODIFIER_SCRIPT: &str = r#"
+        let a=/(?i:[a-z])/.exec("A"); print(a.index,a[0]);
+        print(/(?i:a)b/.test("Ab"), /(?i:a)b/.test("AB"));
+        print(/(?i:a(?-i:b)c)/.test("AbC"), /(?i:a(?-i:b)c)/.test("ABC"));
+        print(/(?m:^a$)/.exec("x\na\ny").index);
+        print(/(?s:.)/.test("\n"), /(?s:.)/.test("x"));
+        let c=/(?i:([a-z]))/.exec("A"); print(c.index,c[0],c[1]);
+        print(/(a)(?i:\1)/.test("aA"), /(a)(?i:\1)/.test("ab"));
+        print(/(?<=(?i:a))b/.exec("Ab").index);
+        let d=new RegExp("(?i:[a-z])").exec("A"); print(d.index,d[0]);
+        let e=new RegExp("(?im-s:^a.$)").exec("X\nA"); print(e===null?"null":e.index);
+        let bad="";
+        try { new RegExp("(?ii:a)"); } catch(err) { bad=err.name+": "+err.message }
+        print(bad);
+    "#;
+
+    #[test]
+    fn scoped_modifiers_apply_to_literals_and_constructor() {
+        assert_eq!(
+            run(SCOPED_MODIFIER_SCRIPT),
+            [
+                "0 A",
+                "true false",
+                "true false",
+                "2",
+                "true true",
+                "0 A A",
+                "true false",
+                "1",
+                "0 A",
+                "null",
+                "SyntaxError: Invalid regular expression: invalid regular expression modifier",
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn native_scoped_modifiers_match() {
+        let output =
+            std::process::Command::new(std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC"))
+                .args(["-e", SCOPED_MODIFIER_SCRIPT])
+                .output()
+                .expect("launch native JSC");
+        assert!(
+            output.status.success() && output.stderr.is_empty() && !output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let mut actual = String::new();
+        for line in run(SCOPED_MODIFIER_SCRIPT) {
+            actual.push_str(&line);
+            actual.push('\n');
+        }
+        assert_eq!(actual, String::from_utf8(output.stdout).unwrap());
+    }
+
     #[test]
     fn plain_objects_cannot_spoof_the_regexp_brand() {
         for method in ["test", "exec"] {
