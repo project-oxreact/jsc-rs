@@ -100,13 +100,21 @@ write and call inherited members through `super`. Calling a class without
 `new` throws a `TypeError`. `Reflect.construct` accepts script constructors
 and an optional new target. Instance and static private data fields support
 reads, writes and brand checks with `#field in object`. Each evaluation of
-a class creates distinct private names. Private methods and subclassing
-builtins remain unsupported.
+a class creates distinct private names. Private methods and accessors
+check the receiver before running. Subclassing builtins remains unsupported.
+
+Direct `eval` can read and update the caller's bindings, run statements
+and create closures. The evaluated code shares the caller's execution
+limits and exception handlers. Strict declarations stay local to the
+evaluation. Non-strict `var` and function declarations that introduce
+bindings into the caller remain unsupported.
 
 `new Proxy(target, handler)` supports ordinary object targets and scripted
-`get` and `set` traps, including symbol keys. The interpreter checks the
-target's immutable properties after a trap returns. Callable targets and
-the remaining proxy operations are incomplete.
+traps for property reads and writes, membership, deletion, key enumeration,
+prototypes and extensibility. The interpreter checks invariants against
+the target after a trap returns. `Proxy.revocable` also provides a function
+that disconnects the proxy. Callable targets and descriptor operations
+are incomplete.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -128,6 +136,7 @@ and `intersection` accept Sets and the keys of Maps.
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
+`at`, `includes`, `indexOf`, `lastIndexOf`, `reverse`,
 `forEach`, `map`, `filter`, `reduce`, `reduceRight`, `every`, `some` and the
 four `find` variants. `BigInt64Array` and `BigUint64Array` support construction,
 shared buffer views, indexed reads and writes, `at`, `includes`, `indexOf`,
@@ -166,6 +175,10 @@ import, export and grow a `WebAssembly.Memory`. Its buffer shares bytes
 with the running module. Growth detaches the old buffer, so scripts must
 read `memory.buffer` again to create fresh views. A `WebAssembly.Global`
 can expose mutable state shared between a script and an instance.
+Scripts can construct and grow a `WebAssembly.Table`, read its `length`
+and use `get` and `set` on its elements. Imported and exported `externref`
+tables preserve JavaScript object identity across the module boundary.
+Support for function references is incomplete.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
 metadata and custom section contents. Shared memory, 64-bit
 memory, asynchronous compilation and JavaScript function imports remain
@@ -196,8 +209,8 @@ for guarded 32-bit integer addition and subtraction, with exits for
 unexpected types and overflow. The engine still executes all JavaScript
 in the interpreter.
 
-The [DFG](src/dfg.rs) uses arithmetic profiles to predict addition results.
-[B3](src/b3.rs) can fold integer constants. [Air](src/air.rs) computes
+The [DFG](src/dfg.rs) uses arithmetic profiles to predict addition and subtraction results.
+[B3](src/b3.rs) can fold integer and floating-point constants. [Air](src/air.rs) computes
 temporary liveness and identifies which values need separate registers.
 
 ### What the complete port includes
@@ -208,8 +221,8 @@ temporary liveness and identifies which values need separate registers.
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
-| JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, hot block selection and DFG addition predictions | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
-| Machine code | Baseline x86-64 integer arithmetic encoding, B3 integer folding and Air register interference | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, hot block selection and DFG arithmetic predictions | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
+| Machine code | Baseline x86-64 integer arithmetic encoding, B3 constant folding and Air register interference | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
