@@ -95,10 +95,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "set-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
         Fails("opcode: \"op_iterator_open\""),
     ),
-    (
-        "string-symbol-customization.js",
-        Fails("Invalid or unsupported binding RegExp"),
-    ),
+    ("string-symbol-customization.js", Fails("Symbol.search")),
     ("symbol-and-string-constructor.js", Passes),
     (
         "symbol-array-from.js",
@@ -125,7 +122,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
-        Fails("Invalid or unsupported binding RegExp"),
+        Fails("Invalid or unsupported binding Array"),
     ),
     (
         "symbol-toprimitive.js",
