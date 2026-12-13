@@ -71,6 +71,38 @@ const CASES: &[(&str, &str)] = &[
         "async function f(){await using a=null,b={[Symbol.asyncDispose](){throw 'bad'}},c=null}f().catch(x=>print('error',x));Promise.resolve().then(()=>print('job'))",
         "job\nerror bad",
     ),
+    (
+        "for(let src of [\"{using await=null}\",\"{using yield=null}\",\"{using of=null}\",\"for(using of of [null]){}\",\"async function f(){for(await using of of []){}}\",\"for(using of = null;false;){}\",\"function f(){using arguments=null}\",\"{using let=null}\",\"async function f(){await using await=null}\",\"{using x=null;var x}\",\"{using [x]=null}\",\"function f(){using x=null;eval('var x=3')}f()\",\"{using x=x}\",\"{using x={get [Symbol.dispose](){return x.f}, f(){}}}\",\"switch(1){case 1: class C{static{using x=null}}}\",\"class C { static {using x = null} }\",\"async function f(){await using x=null}\",\"{using x=null;using z=null;eval('x=0')}\"])try{eval(src);print('ok')}catch(e){print(e.name)}",
+        "ok\nok\nok\nReferenceError\nok\nok\nok\nSyntaxError\nSyntaxError\nSyntaxError\nReferenceError\nSyntaxError\nReferenceError\nok\nok\nok\nok\nTypeError",
+    ),
+    (
+        "let log=[];function* g(){try{yield {get [Symbol.dispose](){throw 'bad'}}}finally{log.push('close')}}try{for(using x of g()){log.push('wrong')}}catch(e){log.push(e)}print(log.join())",
+        "close,bad",
+    ),
+    (
+        "async function f(){await using a={[Symbol.asyncDispose](){print(1);return {then(y,n){print('then');n('a')}}}},b={[Symbol.dispose](){print(2);throw 'b'}};throw 'c'}f().catch(e=>print(e.error,e.suppressed.error,e.suppressed.suppressed));Promise.resolve().then(()=>print('job'));print(3)",
+        "2\n3\n1\njob\nthen\na b c",
+    ),
+    (
+        "let SuppressedError=0;try{using v={[Symbol.dispose](){throw undefined}};throw null}catch(e){print(e.name,e.error,e.suppressed,e.message,Object.keys(e).length)};let g=createGlobalObject();let t=g.eval('({[Symbol.dispose](){throw 1}})');try{using x=t;throw 2}catch(e){print(e instanceof g.SuppressedError,e.error,e.suppressed)}",
+        "SuppressedError undefined null  0\nfalse 1 2",
+    ),
+    (
+        "let n=0;class X{static{using x={[Symbol.dispose](){n++}};print(n)}}print(n);try{using x={get [Symbol.dispose](){print(y);return ()=>{}}};using y=null}catch(e){print(e.name)};try{using x=null;x=123}catch(e){print(e.name,e.message)}",
+        "0\n1\nReferenceError\nTypeError Attempted to assign to readonly property.",
+    ),
+    (
+        "async function* gen(){await using a={async [Symbol.asyncDispose](){gc();throw 'd'}};yield 1}let it=gen();it.next().then(x=>print(x.value));it.throw('t').catch(e=>print(e.name,e.error,e.suppressed))",
+        "1\nSuppressedError d t",
+    ),
+    (
+        "function f(){try{using x={[Symbol.dispose](){throw 2}};return 1}finally{print('f')}}try{f()}catch(e){print(e)}let q=0;outer:{using x={[Symbol.dispose](){print('bye')}};break outer;using y=null}print(q)",
+        "f\n2\nbye\n0",
+    ),
+    (
+        "async function f(){for(await using of of [{n:3,[Symbol.dispose](){print('d',this.n)}}])print(of.n)}f().then(()=>print('ok'))",
+        "3\nd 3\nok",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -92,6 +124,7 @@ fn output(source: &str) -> String {
         .unwrap_or_else(|e| panic!("{source}\n{lines:?} {e:?}"));
     lines.join("\n")
 }
+
 #[test]
 fn resources() {
     for &(source, expected) in CASES {
@@ -102,12 +135,12 @@ fn resources() {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and timeout"]
 fn native_resources() {
-    for &(source, _) in CASES {
-        compare(source);
+    for &(source, expected) in CASES {
+        compare(source, expected);
     }
 }
 
-fn compare(source: &str) {
+fn compare(source: &str, expected: &str) {
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     let result = Command::new("timeout")
         .arg("20s")
@@ -119,18 +152,16 @@ fn compare(source: &str) {
         result.status.success() && result.stderr.is_empty(),
         "{source}\n{result:?}"
     );
-    assert!(
-        !result.stdout.windows(5).any(|s| s == b"FAIL:"),
-        "{result:?}"
-    );
+    assert_eq!(output(source), expected, "{source}");
     assert_eq!(
-        output(source),
+        expected,
         String::from_utf8(result.stdout)
             .unwrap()
             .trim_end_matches('\n'),
         "{source}"
     );
 }
+
 #[test]
 fn disposal_shares_budget() {
     let code = script("{using x={[Symbol.dispose](){let i=0;while(i<100)i++}};}");
@@ -140,25 +171,41 @@ fn disposal_shares_budget() {
     ));
 }
 
-fn stress(names: &[&str], run: impl Fn(&str)) {
+fn stress(names: &[&str]) {
     let root =
         std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
             .join("JSTests/stress");
     for name in names {
         eprintln!("{name}");
         let source = std::fs::read_to_string(root.join(format!("{name}.js"))).unwrap();
-        // Keep the pinned failure print and reject it explicitly above.
-        // The shell-only $vm.abort hook isn't available to the compiler.
-        run(&source
+        // Run identical bounded inputs in both shells. Retain the pinned
+        // failure print and require empty output even without $vm.abort.
+        let mut source = source
             .replace("testLoopCount", "2")
-            .replace("30000", "16")
-            .replace("$vm.abort()", "throw e"));
+            .replace("$vm.abort()", "throw e");
+        let bounds: &[(&str, &str)] = match *name {
+            "async-disposable-stack-dispose-async-many-sync-throws" => &[("30000", "16")],
+            "nested-using-blocks" => &[
+                ("5, 8, 9, 16, 17, 20, 32, 64, 128", "5, 9"),
+                ("depth <= 20", "depth <= 4"),
+                ("8, 9, 16, 20", "4, 8"),
+            ],
+            _ => &[],
+        };
+        for (original, bounded) in bounds {
+            assert!(source.contains(original), "stale bound in {name}");
+            source = source.replace(original, bounded);
+        }
+        compare(&source, "");
     }
 }
 
 const SYNC: &[&str] = &[
     "for-using-initializer-dispose-on-false-condition",
     "using-declaration-basic",
+    "using-declaration-return-last-statement-dfg",
+    "suppressed-error-basic",
+    "nested-using-blocks",
     "using-declaration-error-suppression",
     "using-declaration-error",
     "using-declaration-eval",
@@ -179,25 +226,22 @@ const SYNC: &[&str] = &[
 #[test]
 #[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
 fn native_using_stress() {
-    stress(SYNC, compare);
+    stress(SYNC);
 }
 
 #[test]
 #[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
 fn native_await_using_stress() {
-    stress(
-        &[
-            "await-using-declaration-basic",
-            "await-using-declaration-error",
-            "await-using-declaration-for-of",
-            "await-using-declaration-generator",
-            "await-using-declaration-mixed",
-            "await-using-declaration-syntax-errors",
-            "for-await-using-erm",
-            "for-using-initializer-continue-dispose-once",
-        ],
-        compare,
-    );
+    stress(&[
+        "await-using-declaration-basic",
+        "await-using-declaration-error",
+        "await-using-declaration-for-of",
+        "await-using-declaration-generator",
+        "await-using-declaration-mixed",
+        "await-using-declaration-syntax-errors",
+        "for-await-using-erm",
+        "for-using-initializer-continue-dispose-once",
+    ]);
 }
 
 const MODULE: &[(&str, &str)] = &[
@@ -305,21 +349,18 @@ fn stacks() {
 #[test]
 #[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
 fn native_stacks() {
-    for &(source, _) in STACKS {
-        compare(source);
+    for &(source, expected) in STACKS {
+        compare(source, expected);
     }
-    stress(
-        &[
-            "disposable-stack-constructor",
-            "disposable-stack-prototype-basic",
-            "async-disposable-stack-constructor",
-            "async-disposable-stack-adopt-awaits-result",
-            "async-disposable-stack-dispose-async-many-sync-throws",
-            "async-disposable-stack-prototype-methods",
-            "async-disposable-stack-use-null-await",
-        ],
-        compare,
-    );
+    stress(&[
+        "disposable-stack-constructor",
+        "disposable-stack-prototype-basic",
+        "async-disposable-stack-constructor",
+        "async-disposable-stack-adopt-awaits-result",
+        "async-disposable-stack-dispose-async-many-sync-throws",
+        "async-disposable-stack-prototype-methods",
+        "async-disposable-stack-use-null-await",
+    ]);
 }
 
 #[test]

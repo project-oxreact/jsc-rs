@@ -539,7 +539,7 @@ impl Parser<'_> {
             let using = lexer.next_token();
             if using.escaped
                 || using.line_break_before
-                || !matches!(&using.kind,TokenKind::Identifier(name) if name=="using")
+                || !matches!(&using.kind, TokenKind::Identifier(name) if name == "using")
             {
                 return None;
             }
@@ -556,7 +556,10 @@ impl Parser<'_> {
         {
             return None;
         }
+        // Only plain using has the for-of lookahead restriction.
+        // In "for (await using of of items)" the binding is named "of".
         if in_loop
+            && kind == DeclKind::Using
             && !next.escaped
             && matches!(&next.kind, TokenKind::Identifier(s) if s == "of")
             && lexer.next_token().kind != TokenKind::Punctuator("=")
