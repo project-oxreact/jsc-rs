@@ -1767,3 +1767,580 @@ fn color_wraps_interference_failures() {
         ColorError::Interference(InterferenceError::CoalescableMove { .. })
     ));
 }
+
+fn spill_specs(tmps: &[Tmp], byte_size: u32, alignment: u32) -> SpillOptions {
+    let mut specs = BTreeMap::new();
+    for &tmp in tmps {
+        specs.insert(
+            tmp,
+            SpillSpec {
+                byte_size,
+                alignment,
+            },
+        );
+    }
+    SpillOptions {
+        specs,
+        ..SpillOptions::default()
+    }
+}
+
+fn layout(procedure: &Code, mut colors: ColorOptions, spills: &SpillOptions) -> Frame {
+    colors.minimum_temperature = spills.minimum_temperature;
+    colors.storage = spills.storage;
+    let colored = color(procedure, &colors).unwrap();
+    let frame = assign_spills(procedure, &colored, spills).unwrap();
+    assert_eq!(assign_spills(procedure, &colored, spills).unwrap(), frame);
+    for storage in [Storage::Sparse, Storage::Dense] {
+        let forced = SpillOptions {
+            storage,
+            ..spills.clone()
+        };
+        assert_eq!(assign_spills(procedure, &colored, &forced).unwrap(), frame);
+    }
+    assert_spill_invariants(procedure, &colored, spills, &frame);
+    frame
+}
+
+fn assert_spill_invariants(
+    procedure: &Code,
+    coloring: &Coloring,
+    options: &SpillOptions,
+    frame: &Frame,
+) {
+    assert_eq!(frame.bank, coloring.bank);
+    assert_eq!(frame.pinned, options.pinned);
+    assert!(coloring.spills.len() <= 8);
+    assert_eq!(frame.slots.len(), coloring.spills.len());
+    let built = build_interference(
+        procedure,
+        Options {
+            bank: Some(coloring.bank),
+            minimum_temperature: options.minimum_temperature,
+            storage: options.storage,
+        },
+    )
+    .unwrap();
+    let graph = match coloring.bank {
+        Bank::Gp => &built.gp,
+        Bank::Fp => &built.fp,
+    };
+    let mut extent = 0u64;
+    for (&tmp, slot) in &frame.slots {
+        assert!(coloring.spills.contains(&tmp));
+        assert!(!coloring.assignment.contains_key(&tmp));
+        let spec = options.specs[&tmp];
+        assert_eq!(slot.byte_size, spec.byte_size);
+        assert_eq!(slot.alignment, spec.alignment);
+        assert!(slot.offset_from_fp < 0);
+        let end = slot.offset_from_fp + i64::from(slot.byte_size);
+        assert!(end <= 0);
+        assert_eq!((-slot.offset_from_fp) % i64::from(slot.alignment), 0);
+        extent = extent.max(u64::try_from(-slot.offset_from_fp).unwrap());
+        for (&other, other_slot) in &frame.slots {
+            if tmp < other && graph.contains(tmp, other) {
+                assert!(
+                    !ranges_overlap_slot(slot, other_slot),
+                    "{tmp} overlaps {other}"
+                );
+            }
+        }
+        for pin in &frame.pinned {
+            assert!(
+                !ranges_overlap_pin(slot, pin),
+                "{tmp} overlaps a pinned slot"
+            );
+        }
+    }
+    for &tmp in coloring.assignment.keys() {
+        assert!(frame.slot(tmp).is_none());
+    }
+    for pin in &frame.pinned {
+        extent = extent.max(u64::try_from(-pin.offset_from_fp).unwrap());
+    }
+    let aligned = extent.div_ceil(u64::from(STACK_ALIGNMENT_BYTES))
+        * u64::from(STACK_ALIGNMENT_BYTES)
+        + u64::from(STACK_ADJUSTMENT_FOR_ALIGNMENT);
+    assert_eq!(u64::from(frame.frame_size), aligned);
+    assert_eq!(
+        (u64::from(frame.frame_size) + u64::from(CALLER_FRAME_AND_PC_BYTES))
+            % u64::from(STACK_ALIGNMENT_BYTES),
+        0
+    );
+}
+
+fn ranges_overlap_slot(left: &SpillSlot, right: &SpillSlot) -> bool {
+    ranges_overlap(
+        left.offset_from_fp,
+        left.byte_size,
+        right.offset_from_fp,
+        right.byte_size,
+    )
+}
+
+fn ranges_overlap_pin(slot: &SpillSlot, pin: &PinnedSlot) -> bool {
+    ranges_overlap(
+        slot.offset_from_fp,
+        slot.byte_size,
+        pin.offset_from_fp,
+        pin.byte_size,
+    )
+}
+
+fn ranges_overlap(left: i64, left_size: u32, right: i64, right_size: u32) -> bool {
+    let left_end = left + i64::from(left_size);
+    let right_end = right + i64::from(right_size);
+    left_end > right && right_end > left
+}
+
+fn gp_colors() -> ColorOptions {
+    ColorOptions {
+        bank: Bank::Gp,
+        ..ColorOptions::default()
+    }
+}
+
+#[test]
+fn spill_layout_properties_hold_for_small_frames() {
+    for count in 1..=4u32 {
+        let tmps: Vec<Tmp> = (0..count).map(gp).collect();
+        let uses: Vec<Inst> = tmps.iter().copied().map(|tmp| op(tmp, Role::Use)).collect();
+        let clique = layout(
+            &code([block(uses, [])]),
+            gp_colors(),
+            &spill_specs(&tmps, 8, 8),
+        );
+        for (index, tmp) in tmps.iter().copied().enumerate() {
+            assert_eq!(
+                clique.slot(tmp).unwrap().offset_from_fp,
+                -8 * (index as i64 + 1)
+            );
+        }
+        let extent = u64::from(8 * count);
+        assert_eq!(
+            u64::from(clique.frame_size),
+            extent.div_ceil(u64::from(STACK_ALIGNMENT_BYTES)) * u64::from(STACK_ALIGNMENT_BYTES)
+                + u64::from(STACK_ADJUSTMENT_FOR_ALIGNMENT)
+        );
+
+        let mut insts = Vec::new();
+        for tmp in &tmps {
+            insts.push(op(*tmp, Role::Def));
+            insts.push(op(*tmp, Role::Use));
+        }
+        let chain = layout(
+            &code([block(insts, [])]),
+            gp_colors(),
+            &spill_specs(&tmps, 8, 8),
+        );
+        for tmp in &tmps {
+            assert_eq!(chain.slot(*tmp).unwrap().offset_from_fp, -8);
+        }
+        assert_eq!(
+            chain.frame_size,
+            STACK_ALIGNMENT_BYTES + STACK_ADJUSTMENT_FOR_ALIGNMENT
+        );
+    }
+}
+
+#[test]
+fn nonoverlapping_spills_share_a_slot_and_moves_can_share() {
+    let src = gp(1);
+    let dst = gp(2);
+    let copied = layout(
+        &code([block([Inst::coalescable_move(src, dst)], [])]),
+        gp_colors(),
+        &spill_specs(&[src, dst], 8, 8),
+    );
+    assert_eq!(copied.slot(src).unwrap().offset_from_fp, -8);
+    assert_eq!(copied.slot(dst).unwrap().offset_from_fp, -8);
+    assert_eq!(copied.frame_size, 16);
+
+    let blocked = layout(
+        &code([block(
+            [
+                Inst::coalescable_move(src, dst),
+                op(src, Role::Def),
+                op(dst, Role::Use),
+            ],
+            [],
+        )]),
+        gp_colors(),
+        &spill_specs(&[src, dst], 8, 8),
+    );
+    assert_eq!(blocked.slot(src).unwrap().offset_from_fp, -8);
+    assert_eq!(blocked.slot(dst).unwrap().offset_from_fp, -16);
+    assert!(!ranges_overlap_slot(
+        blocked.slot(src).unwrap(),
+        blocked.slot(dst).unwrap()
+    ));
+
+    let carried = gp(0);
+    let other = gp(1);
+    let looped = layout(
+        &code([
+            block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+            block([op(carried, Role::Def), op(other, Role::Def)], [0]),
+        ]),
+        gp_colors(),
+        &spill_specs(&[carried, other], 8, 8),
+    );
+    assert_eq!(looped.slot(carried).unwrap().offset_from_fp, -8);
+    assert_eq!(looped.slot(other).unwrap().offset_from_fp, -16);
+}
+
+#[test]
+fn alignment_and_mixed_sizes_place_the_least_negative_fit() {
+    let wide = gp(0);
+    let frame = layout(
+        &code([block([op(wide, Role::Def), op(wide, Role::Use)], [])]),
+        gp_colors(),
+        &spill_specs(&[wide], 12, 16),
+    );
+    let slot = *frame.slot(wide).unwrap();
+    assert_eq!(slot.offset_from_fp, -16);
+    assert_eq!(slot.offset_from_fp + i64::from(slot.byte_size), -4);
+    assert_eq!(frame.frame_size, 16);
+
+    let narrow = gp(1);
+    let mut mixed = spill_specs(&[wide, narrow], 8, 8);
+    mixed.specs.insert(
+        narrow,
+        SpillSpec {
+            byte_size: 4,
+            alignment: 4,
+        },
+    );
+    let interfering = layout(
+        &code([block([op(wide, Role::Use), op(narrow, Role::Use)], [])]),
+        gp_colors(),
+        &mixed,
+    );
+    assert_eq!(interfering.slot(wide).unwrap().offset_from_fp, -8);
+    assert_eq!(interfering.slot(narrow).unwrap().offset_from_fp, -12);
+    assert_eq!(interfering.frame_size, 16);
+
+    let separate = layout(
+        &code([block(
+            [
+                op(wide, Role::Def),
+                op(wide, Role::Use),
+                op(narrow, Role::Def),
+                op(narrow, Role::Use),
+            ],
+            [],
+        )]),
+        gp_colors(),
+        &mixed,
+    );
+    assert_eq!(separate.slot(wide).unwrap().offset_from_fp, -8);
+    assert_eq!(separate.slot(narrow).unwrap().offset_from_fp, -4);
+    assert!(ranges_overlap_slot(
+        separate.slot(wide).unwrap(),
+        separate.slot(narrow).unwrap()
+    ));
+    assert_eq!(separate.frame_size, 16);
+
+    let high = gp(3);
+    let low = gp(4);
+    let aligned = layout(
+        &code([block([op(high, Role::Use), op(low, Role::Use)], [])]),
+        gp_colors(),
+        &spill_specs(&[high, low], 4, 16),
+    );
+    assert_eq!(aligned.slot(high).unwrap().offset_from_fp, -16);
+    assert_eq!(aligned.slot(low).unwrap().offset_from_fp, -32);
+    assert_eq!(aligned.frame_size, 32);
+}
+
+#[test]
+fn pinned_regions_block_every_spill() {
+    let first = gp(0);
+    let second = gp(1);
+    let mut options = spill_specs(&[first, second], 8, 8);
+    options.pinned.push(PinnedSlot {
+        byte_size: 8,
+        alignment: 8,
+        offset_from_fp: -8,
+    });
+    let frame = layout(
+        &code([block(
+            [
+                op(first, Role::Def),
+                op(first, Role::Use),
+                op(second, Role::Def),
+                op(second, Role::Use),
+            ],
+            [],
+        )]),
+        gp_colors(),
+        &options,
+    );
+    assert_eq!(frame.slot(first).unwrap().offset_from_fp, -16);
+    assert_eq!(frame.slot(second).unwrap().offset_from_fp, -16);
+    assert_eq!(frame.frame_size, 16);
+}
+
+#[test]
+fn spill_assignment_follows_one_bank_and_drops_colored_tmps() {
+    let general = gp(0);
+    let other = gp(1);
+    let float = fp(0);
+    let another = fp(1);
+    let mut precolored = BTreeMap::new();
+    precolored.insert(general, 3);
+    let kept = layout(
+        &code([block([op(general, Role::Use), op(other, Role::Use)], [])]),
+        ColorOptions {
+            precolored,
+            ..gp_colors()
+        },
+        &spill_specs(&[other], 8, 8),
+    );
+    assert!(kept.slot(general).is_none());
+    assert_eq!(kept.slot(other).unwrap().offset_from_fp, -8);
+
+    let floats = spill_specs(&[float, another], 16, 16);
+    let frame = layout(
+        &code([block(
+            [
+                op(float, Role::Use),
+                op(another, Role::Use),
+                op(general, Role::Use),
+                op(other, Role::Use),
+            ],
+            [],
+        )]),
+        ColorOptions {
+            bank: Bank::Fp,
+            ..ColorOptions::default()
+        },
+        &floats,
+    );
+    assert_eq!(frame.bank, Bank::Fp);
+    assert_eq!(frame.slot(float).unwrap().offset_from_fp, -16);
+    assert_eq!(frame.slot(another).unwrap().offset_from_fp, -32);
+    assert!(frame.slot(general).is_none());
+    assert!(frame.slot(other).is_none());
+    assert_eq!(frame.frame_size, 32);
+
+    let cold = gp(4);
+    let warm = gp(5);
+    let mut warm_only = spill_specs(&[warm], 8, 8);
+    warm_only.minimum_temperature = Temperature::Warm;
+    let colored = layout(
+        &code([block([op(cold, Role::ColdUse), op(warm, Role::Use)], [])]),
+        gp_colors(),
+        &warm_only,
+    );
+    assert!(colored.slot(cold).is_none());
+    assert_eq!(colored.slot(warm).unwrap().offset_from_fp, -8);
+}
+
+#[test]
+fn spill_widths_match_air_and_impossible_sizes_fail() {
+    for bytes in 1..=16 {
+        let spec = spill_slot_size(bytes).unwrap();
+        let expect = if bytes <= 4 {
+            4
+        } else if bytes <= 8 {
+            8
+        } else {
+            16
+        };
+        assert_eq!(spec.byte_size, expect);
+        assert_eq!(spec.alignment, alignment_for_size(spec.byte_size));
+    }
+    assert_eq!(alignment_for_size(1), 1);
+    assert_eq!(alignment_for_size(3), 4);
+    assert_eq!(alignment_for_size(9), 16);
+    let err = spill_slot_size(0).unwrap_err();
+    assert_eq!(err, SpillError::Width { bytes: 0 });
+    assert!(err.to_string().contains("1..=16"));
+    assert!(std::error::Error::source(&err).is_none());
+    assert!(matches!(
+        spill_slot_size(17),
+        Err(SpillError::Width { bytes: 17 })
+    ));
+
+    let empty = Coloring {
+        bank: Bank::Gp,
+        assignment: BTreeMap::new(),
+        spills: set(&[gp(0)]),
+    };
+    let mut zero = spill_specs(&[gp(0)], 0, 8);
+    zero.specs.get_mut(&gp(0)).unwrap().byte_size = 0;
+    assert!(matches!(
+        assign_spills(&code([]), &empty, &zero).unwrap_err(),
+        SpillError::EmptySize { tmp } if tmp == gp(0)
+    ));
+    assert!(matches!(
+        assign_spills(&code([]), &empty, &spill_specs(&[gp(0)], 8, 3)).unwrap_err(),
+        SpillError::Alignment { tmp, alignment: 3 } if tmp == gp(0)
+    ));
+    assert!(matches!(
+        assign_spills(&code([]), &empty, &SpillOptions::default()).unwrap_err(),
+        SpillError::MissingSpec { tmp } if tmp == gp(0)
+    ));
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        }, &spill_specs(&[gp(0)], 8, 8)).unwrap_err(),
+        SpillError::UnexpectedSpec { tmp } if tmp == gp(0)
+    ));
+
+    let huge = layout_error_frame();
+    assert!(matches!(huge, SpillError::FrameLimit { extent } if extent > u64::from(u32::MAX)));
+    assert!(huge.to_string().contains("32 bits"));
+
+    let mut too_many = BTreeSet::new();
+    for index in 0..=MAX_GRAPH_VERTICES as u32 {
+        too_many.insert(gp(index));
+    }
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: too_many,
+        }, &SpillOptions::default()).unwrap_err(),
+        SpillError::SpillLimit { count } if count == MAX_GRAPH_VERTICES + 1
+    ));
+
+    let mut specs = BTreeMap::new();
+    for index in 0..=MAX_GRAPH_VERTICES as u32 {
+        specs.insert(
+            gp(index),
+            SpillSpec {
+                byte_size: 8,
+                alignment: 8,
+            },
+        );
+    }
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        }, &SpillOptions { specs, ..SpillOptions::default() }).unwrap_err(),
+        SpillError::SpecLimit { count } if count == MAX_GRAPH_VERTICES + 1
+    ));
+
+    let pinned = vec![
+        PinnedSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -8,
+        };
+        MAX_PINNED_SLOTS + 1
+    ];
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        }, &SpillOptions { pinned, ..SpillOptions::default() }).unwrap_err(),
+        SpillError::PinnedLimit { count } if count == MAX_PINNED_SLOTS + 1
+    ));
+
+    let bad_pin = SpillOptions {
+        pinned: vec![PinnedSlot {
+            byte_size: 8,
+            alignment: 8,
+            offset_from_fp: -4,
+        }],
+        ..SpillOptions::default()
+    };
+    assert!(matches!(
+        assign_spills(
+            &code([]),
+            &Coloring {
+                bank: Bank::Gp,
+                assignment: BTreeMap::new(),
+                spills: BTreeSet::new(),
+            },
+            &bad_pin
+        )
+        .unwrap_err(),
+        SpillError::PinnedExtent { index: 0 }
+    ));
+}
+
+fn layout_error_frame() -> SpillError {
+    let coloring = Coloring {
+        bank: Bank::Gp,
+        assignment: BTreeMap::new(),
+        spills: set(&[gp(0)]),
+    };
+    assign_spills(&code([]), &coloring, &spill_specs(&[gp(0)], u32::MAX, 16)).unwrap_err()
+}
+
+#[test]
+fn spill_assignment_rejects_the_wrong_bank_and_wraps_liveness() {
+    let mut wrong = BTreeSet::new();
+    wrong.insert(fp(0));
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: wrong,
+        }, &SpillOptions::default()).unwrap_err(),
+        SpillError::SpillBank { tmp } if tmp == fp(0)
+    ));
+    assert!(matches!(
+        assign_spills(&code([]), &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        }, &spill_specs(&[fp(1)], 8, 8)).unwrap_err(),
+        SpillError::SpecBank { tmp } if tmp == fp(1)
+    ));
+    let mut high = BTreeSet::new();
+    high.insert(gp(MAX_TMP_INDEX + 1));
+    assert!(matches!(
+        assign_spills(
+            &code([]),
+            &Coloring {
+                bank: Bank::Gp,
+                assignment: BTreeMap::new(),
+                spills: high,
+            },
+            &SpillOptions::default()
+        )
+        .unwrap_err(),
+        SpillError::SpillIndex { .. }
+    ));
+
+    let err = assign_spills(
+        &code([block([], [1])]),
+        &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: set(&[gp(0)]),
+        },
+        &spill_specs(&[gp(0)], 8, 8),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        SpillError::Interference(InterferenceError::Liveness(Error::SuccessorOutOfRange {
+            block: 0,
+            successor: 1,
+        }))
+    ));
+    assert!(std::error::Error::source(&err).is_some());
+
+    let none = assign_spills(
+        &code([]),
+        &Coloring {
+            bank: Bank::Gp,
+            assignment: BTreeMap::new(),
+            spills: BTreeSet::new(),
+        },
+        &SpillOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(none.frame_size, STACK_ADJUSTMENT_FOR_ALIGNMENT);
+    assert!(none.slots.is_empty());
+}

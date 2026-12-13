@@ -15,8 +15,10 @@
 //! to its destination. [`color`] then assigns one bank: precolored physical
 //! registers keep their numbers, other temporaries take the first free
 //! palette register, and a move prefers its partner's register. Temporaries
-//! that do not fit are reported as spills. This does not emit code or
-//! allocate executable memory.
+//! that do not fit are reported as spills. [`assign_spills`] then gives each
+//! spill a frame offset: overlapping live ranges stay disjoint, and ranges
+//! that do not overlap may share addresses. The frame is aligned. This does
+//! not emit code or allocate executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -43,6 +45,7 @@ mod color;
 mod interference;
 mod liveness;
 mod role;
+mod spill;
 
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{
@@ -53,6 +56,11 @@ pub use liveness::{
     Storage, analyze,
 };
 pub use role::{Bank, Role, Temperature};
+pub use spill::{
+    CALLER_FRAME_AND_PC_BYTES, Frame, MAX_PINNED_SLOTS, PinnedSlot, STACK_ADJUSTMENT_FOR_ALIGNMENT,
+    STACK_ALIGNMENT_BYTES, SpillError, SpillOptions, SpillSlot, SpillSpec, alignment_for_size,
+    assign_spills, spill_slot_size,
+};
 
 use std::collections::BTreeSet;
 
