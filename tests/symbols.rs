@@ -300,9 +300,9 @@ fn long_descriptions_survive_without_flattening() {
         var big = 'y'.repeat(1 << 28);
         var symbol = Symbol(big);
         gc();
-        [symbol.description === big, symbol.description.length, String(symbol).length].join()
+        print(symbol.description === big, symbol.description.length, String(symbol).length);
     "#;
-    assert_eq!(eval(source).unwrap().to_string(), "true,268435456,268435464");
+    assert_eq!(run_ours(source), "true 268435456 268435464\n");
 }
 
 #[test]
