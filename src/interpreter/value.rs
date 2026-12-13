@@ -316,6 +316,46 @@ impl RuntimeValue {
         }
     }
 
+    /// The byte length of a fixed, attached, non-shared, non-WebAssembly
+    /// `ArrayBuffer`, or `None` for any other value (including views, proxies,
+    /// detached, resizable, shared or WebAssembly memory buffers).
+    ///
+    /// Never runs JavaScript, allocates, or exposes borrowed backing memory.
+    #[must_use]
+    pub fn fixed_buffer_byte_length(&self) -> Option<usize> {
+        match self {
+            Self::Object(o) => o.fixed_buffer_byte_length(),
+            Self::Scalar(_)
+            | Self::String(_)
+            | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::Symbol(_)
+            | Self::RegExp { .. } => None,
+        }
+    }
+
+    /// Copies `dest.len()` bytes starting at `offset` from a fixed, attached,
+    /// non-shared, non-WebAssembly `ArrayBuffer` into `dest`.
+    ///
+    /// Returns `true` when the copy succeeds. Returns `false` without mutating
+    /// `dest` if this value is not such an `ArrayBuffer` (including views,
+    /// proxies, detached, resizable, shared or WebAssembly memory buffers) or
+    /// if `offset..offset + dest.len()` overflows or exceeds the buffer. Never
+    /// allocates an intermediate `Vec`, invokes host or script callbacks, or
+    /// exposes borrowed backing memory.
+    #[must_use]
+    pub fn copy_fixed_buffer_into(&self, offset: usize, dest: &mut [u8]) -> bool {
+        match self {
+            Self::Object(o) => o.copy_fixed_buffer_into(offset, dest),
+            Self::Scalar(_)
+            | Self::String(_)
+            | Self::Rope(_)
+            | Self::BigInt(_)
+            | Self::Symbol(_)
+            | Self::RegExp { .. } => false,
+        }
+    }
+
     pub(crate) fn text(s: &str) -> Self {
         Self::String(s.encode_utf16().collect())
     }

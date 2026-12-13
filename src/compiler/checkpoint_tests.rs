@@ -349,3 +349,109 @@ fn a_rejected_reaction_keeps_an_anonymous_reason_callable_through_gc() {
     assert_eq!(drain(&mut s, 1), 1);
     assert_eq!(log(&mut s), "reason");
 }
+
+#[test]
+fn slicing_preserves_pinned_fifo_order_and_exact_instruction_cost() {
+    // The pinned shell prints s before drainMicrotasks and sabcdef after.
+    const SOURCE: &str = r#"var log='';
+var p=Promise.resolve('a');
+p.then(x=>{log+=x;Promise.resolve().then(()=>log+='d')});
+(async()=>{await 0;log+='b'})();
+Promise.resolve({then(resolve){log+='c';resolve('e')}}).then(x=>log+=x);
+p.then(()=>{throw 'f'}).catch(x=>log+=x);log+='s';"#;
+    let start = || {
+        let mut s = session();
+        eval(&mut s, SOURCE);
+        assert_eq!(log(&mut s), "s");
+        s
+    };
+    let mut full = start();
+    let jobs = drain(&mut full, 20);
+    let cost = BUDGET - full.remaining_instructions();
+    assert_eq!(log(&mut full), "sabcdef");
+    assert_eq!(jobs, 7);
+    let mut sliced = start();
+    let mut paid = 0;
+    for _ in 0..jobs {
+        assert_eq!(drain(&mut sliced, 1), 1);
+        paid += BUDGET - sliced.remaining_instructions();
+        sliced.collect(&[]).unwrap();
+    }
+    assert_eq!(paid, cost);
+    assert_eq!(log(&mut sliced), "sabcdef");
+    let mut exact = start();
+    done(exact.microtask_checkpoint(jobs, cost).unwrap());
+    assert_eq!(exact.remaining_instructions(), 0);
+    assert_eq!(log(&mut exact), "sabcdef");
+    let mut short = start();
+    assert!(matches!(
+        short.microtask_checkpoint(jobs, cost - 1),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(short.pending_microtasks(), 0);
+    eval(&mut short, "Promise.resolve().then(()=>log+='!')");
+    assert_eq!(drain(&mut short, 1), 1);
+    assert!(log(&mut short).ends_with('!'));
+}
+#[test]
+fn returning_a_throw_to_a_reaction_rejects_its_promise() {
+    let mut s = session();
+    host(&s, 1, "pause");
+    s.set_rejection_tracking(true).unwrap();
+    let token = eval(
+        &mut s,
+        "var token={},log='';Promise.resolve().then(pause).catch(e=>log+=e===token);token",
+    );
+    assert!(matches!(
+        s.microtask_checkpoint(1, BUDGET),
+        Ok(Step::Host(_))
+    ));
+    done(s.resume(Err(token)).unwrap());
+    assert_eq!(s.checkpoint_jobs(), 1);
+    assert_eq!(log(&mut s), "");
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "true");
+    assert!(s.take_rejection_events().is_empty());
+}
+#[test]
+fn nested_budget_failure_cancels_only_the_active_callback() {
+    let mut s = session();
+    host(&s, 1, "pause");
+    let callback = eval(
+        &mut s,
+        "var log='';function job(){log+='s';pause();log+='x'}job",
+    );
+    s.enqueue_microtask(callback).unwrap();
+    eval(&mut s, "Promise.resolve().then(()=>log+='t')");
+    assert!(matches!(s.microtask_checkpoint(2, 400), Ok(Step::Host(_))));
+    assert!(matches!(
+        s.begin(&units("for(let i=0;i<200;i++)log+='a'"), BUDGET),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert!(matches!(
+        s.resume(Ok(Word::UNDEFINED.into())),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert!(!s.is_suspended());
+    assert_eq!(s.checkpoint_jobs(), 1);
+    assert_eq!(s.pending_microtasks(), 1);
+    let prefix = log(&mut s);
+    assert!(prefix.starts_with('s') && !prefix.contains('x'));
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), prefix + "t");
+}
+#[test]
+fn manual_checkpoints_leave_deferred_host_work_for_a_separate_turn() {
+    let mut s = session();
+    eval(
+        &mut s,
+        "var log='';WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])).then(()=>log+='w');Promise.resolve().then(()=>log+='p')",
+    );
+    assert_eq!(drain(&mut s, 8), 1);
+    assert_eq!(log(&mut s), "p");
+    s.collect(&[]).unwrap();
+    assert_eq!(drain(&mut s, 8), 0);
+    s.set_manual_microtasks(false).unwrap();
+    eval(&mut s, "0");
+    assert_eq!(log(&mut s), "pw");
+}

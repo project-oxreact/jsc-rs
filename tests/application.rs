@@ -150,3 +150,38 @@ fn gc_preserves_private_closure_frames_and_rejection_handles() {
         );
     }
 }
+
+#[test]
+fn journal_prefix_is_copied_only_for_attached_fixed_buffers() {
+    let mut app = Context::new(&[("flush", 2)], &[], |_, args| {
+        let mut data = [0xcc; 3];
+        if args[1].as_scalar().unwrap().as_number() == Some(1.) {
+            assert_eq!(args[0].fixed_buffer_byte_length(), Some(4));
+            assert!(args[0].copy_fixed_buffer_into(1, &mut data));
+            assert_eq!(data, [20, 30, 40]);
+            assert!(!args[0].copy_fixed_buffer_into(2, &mut data));
+            assert!(!args[0].copy_fixed_buffer_into(usize::MAX, &mut data));
+            assert_eq!(data, [20, 30, 40]);
+        } else {
+            assert_eq!(args[0].fixed_buffer_byte_length(), None);
+            assert!(!args[0].copy_fixed_buffer_into(0, &mut data));
+            assert_eq!(data, [0xcc; 3]);
+        }
+        Ok(Primitive::Undefined)
+    })
+    .unwrap();
+    for source in [
+        "const v=new Uint8Array([10,20,30,40])",
+        "const b=v.buffer",
+        "flush(b,1)",
+        "flush(v,0)",
+        "flush(new SharedArrayBuffer(4),0)",
+        "flush(new ArrayBuffer(4,{maxByteLength:8}),0)",
+        "flush(new Proxy(b,{get(){throw 42}}),0)",
+        "b.transfer()",
+        "flush(b,0)",
+    ] {
+        app.evaluate(&units(source), 20000)
+            .unwrap_or_else(|e| panic!("{source} {e:?}"));
+    }
+}

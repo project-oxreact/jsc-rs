@@ -977,6 +977,17 @@ impl SharedBuffer {
 }
 
 impl BufferInner {
+    /// Backing bytes when this is a fixed, attached, non-shared, non-Wasm buffer.
+    fn fixed_owned_bytes(&self) -> Option<&[u8]> {
+        if self.detached || self.of_memory || self.max_byte_length.is_some() {
+            return None;
+        }
+        match &self.data {
+            Storage::Owned(bytes) => Some(bytes),
+            Storage::Shared(_) | Storage::Memory { .. } => None,
+        }
+    }
+
     /// Detaches the buffer if it is the view of a memory that has grown.
     fn refresh(&mut self) {
         if let Storage::Memory {
@@ -1013,6 +1024,35 @@ pub struct ArrayBuffer {
 }
 
 impl ArrayBuffer {
+    /// The byte length of a fixed, attached, non-shared, non-WebAssembly
+    /// buffer, or `None` otherwise.
+    #[must_use]
+    pub(crate) fn fixed_byte_length(&self) -> Option<usize> {
+        self.inner.borrow().fixed_owned_bytes().map(<[u8]>::len)
+    }
+
+    /// Copies `dest.len()` bytes starting at `offset` from a fixed, attached,
+    /// non-shared, non-WebAssembly buffer into `dest`.
+    ///
+    /// Returns `false` without mutating `dest` if the buffer is detached,
+    /// resizable, shared, backed by a WebAssembly memory, or if
+    /// `offset..offset + dest.len()` overflows or exceeds the buffer.
+    #[must_use]
+    pub(crate) fn copy_fixed_into(&self, offset: usize, dest: &mut [u8]) -> bool {
+        let inner = self.inner.borrow();
+        let Some(bytes) = inner.fixed_owned_bytes() else {
+            return false;
+        };
+        let Some(end) = offset.checked_add(dest.len()) else {
+            return false;
+        };
+        let Some(source) = bytes.get(offset..end) else {
+            return false;
+        };
+        dest.copy_from_slice(source);
+        true
+    }
+
     /// Creates a fixed-length, zero-filled ArrayBuffer.
     #[must_use]
     pub fn new(byte_length: usize) -> Self {

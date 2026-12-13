@@ -27,6 +27,19 @@ fn output(source: &str) -> String {
 
 const ACCESS: &[(&str, &str)] = &[
     (
+        r"
+        const b = new ArrayBuffer(8);
+        const view = new DataView(b);
+        b.tag = 'header';
+        const p = new Proxy(b, {});
+        const q = new Proxy(view, {});
+        print(p.tag, p instanceof ArrayBuffer, q instanceof DataView, ArrayBuffer.isView(q));
+        try { print(p.byteLength); } catch (e) { print(e.name); }
+        try { print(q.getUint8(0)); } catch (e) { print(e.name); }
+        ",
+        "header true true false\nTypeError\nTypeError",
+    ),
+    (
         "let p = new Proxy({x:1},{}); print(JSON.stringify({p}))",
         r#"{"p":{"x":1}}"#,
     ),
@@ -142,17 +155,12 @@ fn traps_share_the_instruction_budget() {
 
 #[test]
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
-    for operation in [
-        "new Proxy(new ArrayBuffer(8), {})",
-        "Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))",
-    ] {
-        let source = format!("let p = new Proxy({{x:1}},{{}}); {operation}");
-        let result = script(&source).execute_value(10_000);
-        assert!(
-            matches!(result, Err(Error::Unsupported { .. })),
-            "{source}: {result:?}"
-        );
-    }
+    let result = script("Object.assign({}, new Proxy({x:1}, {ownKeys(){return new Map()}}))")
+        .execute_value(10_000);
+    assert!(
+        matches!(result, Err(Error::Unsupported { .. })),
+        "{result:?}"
+    );
 }
 
 #[test]

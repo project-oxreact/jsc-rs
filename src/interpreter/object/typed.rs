@@ -1088,6 +1088,22 @@ impl ObjectRef {
         }
     }
 
+    fn fixed_buffer(&self) -> Option<ArrayBuffer> {
+        match self.typed_slot()? {
+            Slot::Buffer { buffer, .. } => Some(buffer),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fixed_buffer_byte_length(&self) -> Option<usize> {
+        self.fixed_buffer()?.fixed_byte_length()
+    }
+
+    pub(crate) fn copy_fixed_buffer_into(&self, offset: usize, dest: &mut [u8]) -> bool {
+        self.fixed_buffer()
+            .is_some_and(|b| b.copy_fixed_into(offset, dest))
+    }
+
     /// Copy one fixed buffer for export, without exposing the realm's storage.
     pub(crate) fn fixed_buffer_bytes(&self) -> Option<Vec<u8>> {
         let Slot::Buffer { buffer, .. } = self.typed_slot()? else {
