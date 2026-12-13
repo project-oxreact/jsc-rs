@@ -573,6 +573,187 @@ fn native_object_values_entries_proxies() {
     differential(OBJECT_VALUES);
 }
 
+const OBJECT_KEYS: &[(&str, &str)] = &[
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['b','a'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],enumerable:true,configurable:true} },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.keys(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "b,a|keys,desc:b,desc:a",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['b','a'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],enumerable:false,configurable:true} },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.getOwnPropertyNames(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "b,a|keys",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({a:1}, {
+            ownKeys(){ log.push('keys'); return [k,'a'] },
+            getOwnPropertyDescriptor(t,key){ log.push('desc:'+String(key)); return {value:1,enumerable:true,configurable:true} },
+            get(){ log.push('get'); return 1 }
+        });
+        let out = Object.keys(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "a|keys,desc:a",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({a:1}, {
+            ownKeys(){ log.push('keys'); return [k,'a'] },
+            getOwnPropertyDescriptor(t,key){ log.push('desc:'+String(key)); return {value:1,enumerable:true,configurable:true} },
+            get(){ log.push('get'); return 1 }
+        });
+        let out = Object.getOwnPropertyNames(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "a|keys",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],enumerable:k==='a',configurable:true} },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.keys(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "a|keys,desc:a,desc:b",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return {value:t[k],enumerable:false,configurable:true} },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.getOwnPropertyNames(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "a,b|keys",
+    ),
+    (
+        r"
+        let log = [];
+        let src = new Proxy({a:1, b:2}, {
+            ownKeys(){ log.push('keys'); return ['a','b'] },
+            getOwnPropertyDescriptor(t,k){ log.push('desc:'+k); return k==='a' ? {value:1,enumerable:true,configurable:true} : undefined },
+            get(t,k){ log.push('get:'+k); return t[k] }
+        });
+        let out = Object.keys(src);
+        print([out.join(','), log.join(',')].join('|'));
+    ",
+        "a|keys,desc:a,desc:b",
+    ),
+    (
+        r"
+        let pair = Proxy.revocable({a:1}, {});
+        pair.revoke();
+        try { Object.keys(pair.proxy); print('no') }
+        catch (e) { print([e.name, e.message].join('|')) }
+    ",
+        "TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it",
+    ),
+    (
+        r"
+        let pair = Proxy.revocable({a:1}, {});
+        pair.revoke();
+        try { Object.getOwnPropertyNames(pair.proxy); print('no') }
+        catch (e) { print([e.name, e.message].join('|')) }
+    ",
+        "TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it",
+    ),
+    (
+        r"
+        let log = [];
+        let pair = Proxy.revocable({a:1}, {ownKeys(){ log.push('keys'); pair.revoke(); return ['a'] }});
+        try { Object.keys(pair.proxy); print('no') }
+        catch (e) { print([e.name, e.message, log.join('+')].join('|')) }
+    ",
+        "TypeError|Proxy has already been revoked. No more operations are allowed to be performed on it|keys",
+    ),
+    (
+        r"
+        let log = [];
+        let pair = Proxy.revocable({a:1}, {ownKeys(){ log.push('keys'); pair.revoke(); return ['a'] }});
+        try { print('names', Object.getOwnPropertyNames(pair.proxy).join(',')) }
+        catch (e) { print([e.name, e.message, log.join('+')].join('|')) }
+    ",
+        "names a",
+    ),
+    (
+        r"
+        let log = [];
+        let pair = Proxy.revocable({a:1}, {getOwnPropertyDescriptor(){ log.push('desc'); pair.revoke(); return {value:1,enumerable:true,configurable:true} }});
+        try { print('keys', Object.keys(pair.proxy).join(',')) }
+        catch (e) { print([e.name, e.message, log.join('+')].join('|')) }
+    ",
+        "keys a",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({}, {
+            ownKeys(){ log.push('keys'); return [k] },
+            getOwnPropertyDescriptor(){ log.push('desc'); return {value:1,enumerable:true,configurable:true} }
+        });
+        let out = Object.keys(src);
+        print([out.length, log.join(',')].join('|'));
+    ",
+        "0|keys",
+    ),
+    (
+        r"
+        let k = Symbol('k'), log = [];
+        let src = new Proxy({}, {
+            ownKeys(){ log.push('keys'); return [k] },
+            getOwnPropertyDescriptor(){ log.push('desc'); return {value:1,enumerable:true,configurable:true} }
+        });
+        let out = Object.getOwnPropertyNames(src);
+        print([out.length, log.join(',')].join('|'));
+    ",
+        "0|keys",
+    ),
+    (
+        r"
+        let src = new Proxy({a:1}, {});
+        print(Object.keys(src).join(',') + '|' + Object.getOwnPropertyNames(src).join(','));
+    ",
+        "a|a",
+    ),
+];
+
+#[test]
+fn object_keys_and_names_proxies() {
+    check(OBJECT_KEYS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_object_keys_and_names_proxies() {
+    differential(OBJECT_KEYS);
+}
+
 const QUERIES: &[(&str, &str)] = &[
     (
         r#"
