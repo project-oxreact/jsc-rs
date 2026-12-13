@@ -12,12 +12,18 @@
 //! caller registers are spilled before the call and reloaded after it, giving
 //! a deopt snapshot that can be compared exactly.
 //!
+//! Float, Double, and V128 arguments share the XMM argument registers and
+//! spill to 8- or 16-byte stack slots as the register banks fill; composites of
+//! up to two eightbytes return in the classified rax/rdx/xmm0/xmm1 registers.
+//!
 //! An external call is not executed. A [`CallbackRecord`] supplies the
 //! arguments it expects, its results, its caller-saved clobbers, and bounded
-//! child records. The simulator runs the setup bytes through the model,
-//! compares the observed ABI arguments, applies the record (including nested
-//! children up to [`MAX_CALL_DEPTH`]), runs the restore bytes, and checks that
-//! every preserved caller register is exact.
+//! child and nested-call records. The simulator runs the setup bytes through
+//! the model, compares the observed ABI arguments, applies the record
+//! (including nested calls up to [`MAX_CALL_DEPTH`]), runs the restore bytes,
+//! and checks that every preserved caller register is exact. Exceptions,
+//! cancellation, argument mismatches, and depth exhaustion restore the
+//! preserved caller state before the error is returned.
 
 use super::{
     FpOperand, Gpr, GprInst, GprOperand, GprWidth, Machine, ModelError, ModelFlags, VecOperand,
@@ -875,10 +881,7 @@ fn read_arguments(plan: &CCallPlan, machine: &Machine) -> Result<ObservedArgumen
                             .vec
                             .push(u128::from(value) | (u128::from(high) << 64));
                     }
-                    (Bank::Fp, 4) => {
-                        observed.stack.push(value);
-                        observed.float.push(value & 0xffff_ffff);
-                    }
+                    (Bank::Fp, 4) => observed.stack.push(value),
                     _ => observed.stack.push(value),
                 }
             }

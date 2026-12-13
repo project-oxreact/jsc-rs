@@ -60,6 +60,20 @@
 //! On System V the first six integer arguments and the first
 //! eight scalar floating-point arguments use registers. Further arguments
 //! use 8-byte stack slots, which [`layout_frame`] resolves.
+//!
+//! On Linux x86-64, [`encode_gpr`] turns the covered GPR, scalar-double, and
+//! 128-bit vector instruction list into checked bytes with resolved labels and
+//! unlinked host slow exits, and [`lower_procedure`] builds that list from an
+//! allocation, using [`resolve_tmp`] for GP and FP colors and spills and
+//! [`frame_code`] for the resolved frame. [`plan_call`] stages scalar and
+//! vector call arguments, spills preserved caller registers, and emits the
+//! call, while [`simulate_call`] checks mixed GP/XMM arguments, composite
+//! returns, nested callback records, and caller-state recovery instead of
+//! executing code. [`decode_program`] reads the bytes back independently, and
+//! [`Machine`] is a bounded architectural model used to execute either list
+//! and compare intended results without running encoded memory. Vector forms
+//! are guarded by [`SSE2_AVAILABLE`] and refuse unimplemented lane or compare
+//! shapes explicitly.
 //! [`marshal_c_call`] orders copies into those places when the sources
 //! can alias. Vectors, a tuple other than the rax and rdx pair, and any
 //! other convention are rejected. [`build_c_call`] lists that call for
@@ -85,18 +99,6 @@
 //! memory. A big immediate, a register that is not a hardware GP, and a
 //! displacement that does not fit are rejected. `CCallSpecial::generate`
 //! does not emit an index callee; the bytes still record that instruction.
-//!
-//! On Linux x86-64, [`encode_gpr`] turns the covered GPR, scalar-double, and
-//! 128-bit vector instruction list into checked bytes with resolved labels and
-//! unlinked host slow exits, and [`lower_procedure`] builds that list from an
-//! allocation, using [`resolve_tmp`] for GP and FP colors and spills and
-//! [`frame_code`] for the resolved frame. [`plan_call`] stages call arguments,
-//! spills preserved caller registers, and emits the call, while
-//! [`simulate_call`] checks the ABI arguments and applies callback records
-//! instead of executable code. [`decode_program`] reads the bytes back
-//! independently, and [`Machine`] is a bounded architectural model used to
-//! execute either list and compare intended results without running encoded
-//! memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -189,13 +191,14 @@ pub use verify::{AllocationFault, verify_allocation};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use x86_64::{
     AllocatedInst, CallArgument, CallError, CallObservation, CallSequence, CallSource, CallTarget,
-    CallbackRecord, DecodeError, DeoptState, DivideKind, EncodedGpr, FpOperand, GprError, GprInst,
-    GprOperand, GprWidth, Label, MAX_CALL_DEPTH, MAX_CALLBACK_RECORDS, MAX_DECODED_BYTES,
-    MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError, ModelFlags, Place, ProcedureError,
-    ShiftCount, ShiftKind, SlowBranch, SlowExit, VecArithOp, VecLogicalOp, VecOperand, call_inst,
-    decode_program, encode_gpr, frame_code, frame_enter, frame_leave, gpr_from_index,
-    lower_procedure, plan_call, resolve_tmp, simulate_call, stack_address, stack_load, stack_store,
-    xmm_from_index,
+    CallbackRecord, CmpsdPredicate, DecodeError, DeoptState, DivideKind, EncodedGpr, FpOperand,
+    GprError, GprInst, GprOperand, GprWidth, Label, LaneOp, LaneWidth, MAX_CALL_DEPTH,
+    MAX_CALLBACK_RECORDS, MAX_DECODED_BYTES, MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine,
+    ModelError, ModelFlags, Place, ProcedureError, SSE2_AVAILABLE, ShiftCount, ShiftKind,
+    SlowBranch, SlowExit, VecArithOp, VecCompareKind, VecLogicalOp, VecOperand, VecShiftCount,
+    VecShiftKind, call_inst, decode_program, encode_gpr, frame_code, frame_enter, frame_leave,
+    gpr_from_index, lower_procedure, plan_call, resolve_tmp, simulate_call, stack_address,
+    stack_load, stack_store, xmm_from_index,
 };
 
 use std::collections::BTreeSet;

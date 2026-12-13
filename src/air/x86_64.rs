@@ -13,18 +13,23 @@
 //! unsigned divide with trap branches; byte, word, 32-bit, and 64-bit loads and
 //! stores with base plus index times 1, 2, 4, or 8 addressing; sign- and
 //! zero-extending byte, word, and dword loads; scalar double moves, arithmetic,
-//! and compares across the XMM file; 128-bit movdqu/movdqa moves, pxor, pand,
-//! por, paddq, and psubq; conditional and unconditional branches; frame entry
-//! and leave; ABI calls in register and memory forms with staged arguments and
-//! preserved caller registers; host slow exits; push/pop; and `ret`.
+//! compares, and `cmpsd` predicates across the XMM file; 128-bit movdqu/movdqa
+//! moves, indexed movdqu, unaligned movups, pxor, pand, por, lane add/subtract
+//! at 8/16/32/64 bits, immediate and XMM-count shifts, pshufd, and lane
+//! equality/greater-than compares; conditional and unconditional branches;
+//! frame entry and leave; ABI calls in register and memory forms with staged
+//! arguments and preserved caller registers; host slow exits; push/pop; and
+//! `ret`.
 //!
-//! Byte and word arithmetic, SIMD beyond scalar double, general scaled
-//! arithmetic operands, vector stores, and patchpoints are not representable
-//! in this phase; a caller cannot ask for them and silently get different
-//! code. A callee form that would need materialization returns
-//! [`GprError::Unsupported`]. Labels are resolved after encoding, with
-//! duplicate, undefined, and out-of-range fixups rejected. A frame entry
-//! requires a 16-byte aligned size that fits a signed 32-bit displacement.
+//! Byte and word scalar arithmetic, patchpoints, aligned indexed vector moves,
+//! 8-bit vector shifts, 64-bit arithmetic vector shifts, 64-bit lane compares,
+//! and vector arithmetic with memory sources are not representable in this
+//! phase; a caller cannot ask for them and silently get different code. Vector
+//! forms require the compile-time SSE2 guard, and a callee form that would
+//! need materialization returns [`GprError::Unsupported`]. Labels are resolved
+//! after encoding, with duplicate, undefined, and out-of-range fixups rejected.
+//! A frame entry requires a 16-byte aligned size that fits a signed 32-bit
+//! displacement.
 //!
 //! [`decode_program`] reads the same byte forms back independently and returns
 //! a checked list with one label per instruction boundary, so encoded words

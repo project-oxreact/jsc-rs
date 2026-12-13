@@ -4228,3 +4228,50 @@ fn allocated_lane_shuffle_and_compare_forms_lower() {
         Err(ProcedureError::MemoryOperand)
     );
 }
+
+#[test]
+fn float_stack_overflow_keeps_the_low_32_bit_value() {
+    let values: Vec<u64> = (1..=9)
+        .map(|value| u64::from((value as f32).to_bits()))
+        .collect();
+    let arguments: Vec<CallArgument> = (0..9)
+        .map(|index| CallArgument {
+            value: CValue::Float,
+            source: CallSource::Xmm(xmm_from_index(index).unwrap()),
+        })
+        .collect();
+    let slots: Vec<i32> = (0..9).map(|index| -8 - 8 * index).collect();
+    let sequence = plan_call(
+        CallingConvention::LinuxX64SysV,
+        CallTarget::Reg(Gpr::Rax),
+        &arguments,
+        CReturn::Value(CValue::Void),
+        &slots,
+        &[],
+        &[],
+        Gpr::R11,
+        Xmm::Xmm15,
+    )
+    .unwrap();
+    assert_eq!(
+        sequence
+            .plan
+            .args
+            .iter()
+            .filter(|place| matches!(place, CPlace::Stack { width: 4, .. }))
+            .count(),
+        1
+    );
+    let mut machine = Machine::default();
+    for (index, value) in values.iter().copied().enumerate() {
+        machine.set_xmm(xmm_from_index(index as u32).unwrap(), value);
+    }
+    let record = CallbackRecord {
+        float_args: values[..8].to_vec(),
+        stack_args: vec![values[8]],
+        ..CallbackRecord::default()
+    };
+    let observation = simulate_call(&sequence, &mut machine, &record).unwrap();
+    assert_eq!(observation.float_args, values[..8]);
+    assert_eq!(observation.stack_args, vec![values[8]]);
+}

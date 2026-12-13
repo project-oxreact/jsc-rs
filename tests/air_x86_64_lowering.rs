@@ -261,3 +261,65 @@ fn public_callback_simulation_and_vector_round_trip() {
     assert_eq!(expected.vregs, actual.vregs);
     assert_eq!(expected.regs, actual.regs);
 }
+
+#[test]
+fn public_lane_shift_shuffle_and_compare_surface_round_trips() {
+    use jsc_rs::air::{
+        CmpsdPredicate, LaneOp, LaneWidth, VecCompareKind, VecLogicalOp, VecShiftCount,
+        VecShiftKind, decode_program,
+    };
+
+    let program = [
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L32,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L32,
+            kind: VecShiftKind::RightLogical,
+            count: VecShiftCount::Imm(1),
+            dst: Xmm::Xmm0,
+        },
+        GprInst::VecShuffle {
+            selector: 0x1b,
+            dst: Xmm::Xmm2,
+            src: Xmm::Xmm0,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L32,
+            kind: VecCompareKind::Eq,
+            dst: Xmm::Xmm3,
+            src: Xmm::Xmm4,
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Unordered,
+            dst: Xmm::Xmm5,
+            src: FpOperand::Reg(Xmm::Xmm6),
+        },
+        GprInst::VecLogical {
+            op: VecLogicalOp::Xor,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm7,
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    let decoded = decode_program(&encoded.bytes).unwrap();
+    let seed = |machine: &mut Machine| {
+        machine.vregs[Xmm::Xmm0.code() as usize] = 0xffff_ffff_0000_0001;
+        machine.vregs[Xmm::Xmm1.code() as usize] = 1;
+        machine.vregs[Xmm::Xmm4.code() as usize] = 0x8000_0000;
+        machine.vregs[Xmm::Xmm6.code() as usize] = f64::NAN.to_bits() as u128;
+        machine.vregs[Xmm::Xmm7.code() as usize] = 0x5555_5555;
+    };
+    let mut expected = Machine::default();
+    seed(&mut expected);
+    expected.execute(&program).unwrap();
+    let mut actual = Machine::default();
+    seed(&mut actual);
+    actual.execute(&decoded).unwrap();
+    assert_eq!(expected.vregs, actual.vregs);
+    assert_eq!(expected.fregs, actual.fregs);
+}
