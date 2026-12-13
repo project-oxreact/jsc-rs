@@ -94,3 +94,5 @@ t('Reflect.construct nt', function(){ var y = Reflect.construct(WebAssembly.Modu
 t('Table.prototype.length', function(){ return WebAssembly.Table.prototype.length });
 t('Global.prototype.value', function(){ return WebAssembly.Global.prototype.value });
 t('Instance.prototype.exports', function(){ return WebAssembly.Instance.prototype.exports });
+t('f assign', function(){ var f = WebAssembly.Module.imports; WebAssembly.Module.imports = function(){ return 'x' }; var r = WebAssembly.Module.imports(); WebAssembly.Module.imports = f; return r });
+t('f assign direct', function(){ var f = WebAssembly.Module.imports; WebAssembly.Module.imports = function(){ return 'x' }; var m = new WebAssembly.Module(B); var r = WebAssembly.Module.imports(m); WebAssembly.Module.imports = f; return r });

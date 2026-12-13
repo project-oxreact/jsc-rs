@@ -255,12 +255,12 @@
 //! * `WebAssembly.Module.customSections` with a name that is a `Date`, which the
 //!   engine cannot convert on its own. A name with a script's own `toString` or
 //!   `valueOf` converts as any argument does, in the frame of the function.
-//!   The three functions are values of the namespace (see the `namespace` module), so
-//!   reading, `call`ing, `apply`ing and spreading arguments into them work. A
-//!   script that replaced one of them (`WebAssembly.Module.imports = f`) and
-//!   then calls it by name reaches the compiler's direct path, which cannot
-//!   run `f`: that call is refused. `bind` is not modelled for any built-in
-//!   (it reads as missing, as on `Math.max`).
+//!   The three functions are properties of the `Module` constructor like any
+//!   other (see the `namespace` module): a call by name reads the property and
+//!   calls what it finds, so a replaced, deleted or inherited function, an
+//!   alias, a borrowed call and `call`, `apply`, `Reflect` and spread all run
+//!   the function they name, in the realm that owns it. The module is checked
+//!   before the conversion of the name, as the engine does.
 //! * Arguments whose conversion would run script code (an object with a
 //!   `valueOf`).
 //! * Anything of the interface not named above: `Tag`, `Exception`, `JSTag`,

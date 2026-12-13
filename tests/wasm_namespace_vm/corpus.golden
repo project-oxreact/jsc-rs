@@ -97,3 +97,5 @@ Reflect.construct nt => true
 Table.prototype.length !! TypeError: expected |this| value to be an instance of WebAssembly.Table
 Global.prototype.value !! TypeError: expected |this| value to be an instance of WebAssembly.Global
 Instance.prototype.exports !! TypeError: expected |this| value to be an instance of WebAssembly.Instance
+f assign => x
+f assign direct => x

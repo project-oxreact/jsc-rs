@@ -1,0 +1,19 @@
+customSections,imports,exports,length,name,prototype
+customSections,imports,exports
+customSections,imports,exports,length,name,prototype
+customSections,imports,exports
+imports v:function w:true e:true c:true
+exports v:function w:true e:true c:true
+customSections v:function w:true e:true c:true
+prototype v:object w:false e:false c:false
+length v:number w:false e:false c:true
+name v:string w:false e:false c:true
+function imports 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name false false
+function exports 1 v:number w:false e:false c:true v:string w:false e:false c:true length,name false false
+function customSections 2 v:number w:false e:false c:true v:string w:false e:false c:true length,name false false
+false false
+true false
+v:number w:true e:true c:true customSections,imports,exports,length,name,prototype
+false true function
+v:number w:true e:true c:true 5
+constructor,Symbol(Symbol.toStringTag)

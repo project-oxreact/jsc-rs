@@ -648,17 +648,19 @@ impl Compiler<'_> {
                 return Ok((value, 1));
             }
             WasmCustomSections => {
-                // The module is checked before the name's hooks can run.
+                // The module is checked before the name's hooks can run. The
+                // function is the one called, whatever the namespace names
+                // now, so the steps run it directly with the receiver.
                 let name = self.emit_call(
-                    Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCheck)),
-                    &[first, first + 1],
+                    Callee::Host(Host::WasmReceiver(interpreter::WasmFunction::ModuleCheck)),
+                    &[first - 1, first, first + 1],
                     call,
                     false,
                 )?;
                 let name = self.primitive(name, call, Hint::Join)?;
                 (
-                    Host::WebAssembly(interpreter::WasmFunction::ModuleCustomSections),
-                    vec![first, name],
+                    Host::WasmReceiver(interpreter::WasmFunction::ModuleCustomSections),
+                    vec![first - 1, first, name],
                 )
             }
             WasmGlobalSet => {

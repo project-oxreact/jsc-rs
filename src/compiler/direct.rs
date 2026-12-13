@@ -421,20 +421,6 @@ impl Compiler<'_> {
         {
             self.prepare_json_gap(&mut inputs, call)?;
         }
-        if let Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCustomSections)) =
-            callee
-            && !construct
-            && inputs.len() >= 2
-        {
-            // The module is checked before the name's conversion hooks run.
-            let name = self.emit_call(
-                Callee::Host(Host::WebAssembly(interpreter::WasmFunction::ModuleCheck)),
-                &inputs,
-                call,
-                false,
-            )?;
-            inputs[1] = self.primitive(name, call, conversion::Hint::Join)?;
-        }
         if let Callee::Host(Host::Number) = callee
             && let Some(first) = inputs.first_mut()
         {

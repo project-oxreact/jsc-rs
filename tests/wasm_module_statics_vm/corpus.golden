@@ -1,0 +1,141 @@
+same fn => [true,true,true,false]
+names => ["imports",1,"exports",1,"customSections",2,"undefined"]
+own props => ["length,name","length,name","length,name"]
+unbound => [5,4,3]
+call null => [5,4,3]
+apply => [5,4,1]
+reflect apply => [5,3]
+borrowed => [5,4,3]
+destructure => [5,4,3]
+new !! TypeError: function is not a constructor (evaluating 'new MI(M)')
+new ex !! TypeError: function is not a constructor (evaluating 'new ME(M)')
+new cs !! TypeError: function is not a constructor (evaluating 'new MC(Z, 'a')')
+subclass inherit => [true,5,4,3]
+subclass override => [["sub","f","g","m","t","mm"],4,103]
+create => 5
+setPrototypeOf => 4
+assign by name => ["x","x",5]
+assign direct => ["mine object",5]
+assign exports => "x"
+assign cs => "cs a"
+delete => [true,"undefined"]
+define getter => ["g",1,4]
+namespace swap => ["sw",5]
+module swap => "mx"
+proto swap => [1,5]
+results fresh => [false,false,true,true,true]
+results mutable => [5,null,"[5]"]
+descriptor shape => ["module:truetruetrue","name:truetruetrue","kind:truetruetrue"]
+export shape => "name,kind"
+cs shape => [true,1,true,false,1,false]
+cs empty section => [0]
+cs copies => [false,[1],[1]]
+cs order => [[1],[3],[4,5]]
+args missing !! TypeError: Not enough arguments
+args missing 1 !! TypeError: Not enough arguments
+args missing hook !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument
+module check first !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument
+module check obj !! TypeError: WebAssembly.Module.customSections called with non WebAssembly.Module argument
+imports bad => ["TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.imports called with non WebAssembly.Module argument"]
+exports bad => ["TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument","TypeError:WebAssembly.Module.exports called with non WebAssembly.Module argument"]
+imports no args !! TypeError: WebAssembly.Module.imports called with non WebAssembly.Module argument
+imports extra args => 5
+name string => 3
+name toString => [3,["ts"]]
+name valueOf only => [0,[]]
+name toPrimitive => [3,["string"]]
+name throws !! RangeError: boom
+name throws non-error => 42
+name symbol !! TypeError: Cannot convert a symbol to a string
+name bigint => 0
+name undefined => 0
+name null => 0
+name number => 0
+name bool => 0
+name array => 3
+name array 2 => 0
+name returns object !! TypeError: No default value
+name object toString object valueOf str => 3
+name hook order => ["TypeError"]
+name hook count => 1
+name hook reenters => 1
+name hook calls imports => 3
+name hook replaces fn => 3
+name hook mutates module list => [3,5]
+name hook gc => 3
+name hook returns rope => 1
+name lone surrogate => 0
+name nul => 1
+name unicode => [1,1,1,1]
+name via call => 3
+name via apply => 3
+name via reflect => 3
+name via spread => 3
+name via borrowed => 3
+name via borrowed throws !! SyntaxError: s
+name via by-name => 3
+name via by-name throws !! URIError: u
+name via by-name valueOf => 0
+name get trap => 3
+name via sub => 3
+name this irrelevant => []
+foreign results => [true,false,true,true,true,true,false]
+foreign module arg => [0,1,true,true]
+foreign errors => [true,false,false,true,true,false,true,false]
+foreign fn identity => [false,"imports",true,true]
+foreign borrowed => [true,4]
+foreign hook => [3,1,true]
+foreign hook throws => [true,"x"]
+foreign subclass => [true,true]
+foreign swap => ["o","o"]
+foreign gc => "50:1"
+many results => [300,null,"env"]
+many cs gc => [200,[1],false]
+cs detach => [0,1,1]
+exports kinds => "function:f1,function:f2,table:t,memory:mem,global:g0,global:g2,global:g3,function:imp,table:tfi"
+imports kinds => "table:a.tf,table:a.te,global:a.gr,global:a.ge,memory:a.mm,function:a.fn"
+exports unicode => ["é€😀","","b"]
+imports dup => [{"module":"","name":"","kind":"function"},{"module":"é","name":"😀","kind":"function"},{"module":"a","name":"a","kind":"function"},{"module":"a","name":"a","kind":"function"}]
+imports from compiled => [{"module":"p","name":"q","kind":"function"}]
+toString of fn => ["function imports() {\n    [native code]\n}","function exports() {\n    [native code]\n}","function customSections() {\n    [native code]\n}"]
+fn proto => [true,true,false,true]
+fn props desc => ["false,false,true,imports|false,false,true,1","false,false,true,exports|false,false,true,1","false,false,true,customSections|false,false,true,2"]
+fn props mutate => ["imports",1,null]
+statics on ctor => ["true,true,true,function","true,true,true,function","true,true,true,function"]
+statics own keys => "customSections,imports,exports,length,name,prototype"
+statics own keys read => "customSections,imports,exports,length,name,prototype"
+in => "true,true,true,true,true,true"
+hasOwn => "true,true,true"
+for in => ["customSections","imports","exports"]
+keys => ["customSections","imports","exports"]
+bind => 5
+bind cs => 3
+call.call => 5
+apply.call => 3
+hook wasm call => 3
+hook instantiates => 3
+hook frozen module list => 2
+many hook calls => 300
+many imports => 2700
+loop alias => 750
+loop gc => "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"
+big section => [5000,7]
+sections many => [60,59]
+name long => 0
+name hook returns long => 0
+frozen ctor => "function"
+accessor override set => ["x",["g"]]
+static super customSections hook => [3,["pre","hook","post"]]
+Reflect.get fn => [true,true]
+Reflect.apply bad args !! TypeError: Not enough arguments
+Reflect.apply bad list !! TypeError: Reflect.apply requires the third argument be an object
+Reflect.construct !! TypeError: Reflect.construct requires the first argument be a constructor
+function toString => "function customSections() {\n    [native code]\n}"
+name property tostring => "function customSections() {\n    [native code]\n}"
+typeof results => ["object","object",true,true]
+instanceof => [true,true,true]
+JSON => ["{\"module\":\"env\",\"name\":\"f\",\"kind\":\"function\"}","[{},{},{}]"]
+descriptor mutate shared => ["run",false,true]
+imports equal each time => true
+exports gc => "9:mem"
+deep hook => 16

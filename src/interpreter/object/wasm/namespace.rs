@@ -50,10 +50,11 @@
 //! The `WebAssembly` namespace as a real object of each global.
 //!
 //! The calls the compiler can resolve by name (`WebAssembly.validate(...)`,
-//! `new WebAssembly.Module(...)` and the rest) keep their direct paths. This
-//! module makes the same functions values: the namespace object of the global,
-//! its constructors with their prototype objects, `validate`, `compile`,
-//! `instantiate` and the three functions of `WebAssembly.Module`. Each is a
+//! `new WebAssembly.Module(...)` and the rest) keep their direct paths, except
+//! the three functions of `WebAssembly.Module`, which are only ever called as
+//! the function objects they are. This module makes the functions values: the
+//! namespace object of the global, its constructors with their prototype
+//! objects, `validate`, `compile`, `instantiate` and those three functions. Each is a
 //! function object of the realm that owns it, so a call through
 //! `call`, `apply`, spread or `Reflect` runs in that realm, and its results,
 //! promises and exceptions are made there.
@@ -181,7 +182,7 @@ impl WasmFunction {
 
 /// The functions that have objects of their own, in the order of
 /// [`Roots::functions`].
-const FUNCTIONS: [WasmFunction; 11] = [
+const FUNCTIONS: [WasmFunction; 8] = [
     WasmFunction::Validate,
     WasmFunction::Compile,
     WasmFunction::Instantiate,
@@ -190,9 +191,6 @@ const FUNCTIONS: [WasmFunction; 11] = [
     WasmFunction::Memory,
     WasmFunction::Table,
     WasmFunction::Global,
-    WasmFunction::ModuleImports,
-    WasmFunction::ModuleExports,
-    WasmFunction::ModuleCustomSections,
 ];
 
 /// The names of the namespace in the engine that this engine has no value
@@ -211,7 +209,8 @@ const ABSENT: [&str; 6] = [
 #[derive(Clone, Copy)]
 pub(in crate::interpreter::object) struct Roots {
     /// The namespace object and the function objects it started with, which
-    /// the direct paths of the compiler check are still where they were.
+    /// the direct paths of the compiler check are still where they were. The
+    /// functions of `Module` are not among them: they have no direct path.
     namespace: Value,
     functions: [Value; FUNCTIONS.len()],
     pub(in crate::interpreter::object) module: Value,
@@ -474,10 +473,6 @@ impl Realm {
         let Some(wasm) = roots.wasm else {
             return Ok(true);
         };
-        let function = match function {
-            WasmFunction::ModuleCheck => WasmFunction::ModuleCustomSections,
-            other => other,
-        };
         let original = |kind: WasmFunction| {
             FUNCTIONS
                 .iter()
@@ -497,20 +492,7 @@ impl Realm {
         if !holds(roots.global, "WebAssembly", Some(wasm.namespace))? {
             return Ok(false);
         }
-        match function {
-            WasmFunction::ModuleImports
-            | WasmFunction::ModuleExports
-            | WasmFunction::ModuleCustomSections => {
-                let module = original(WasmFunction::Module);
-                Ok(holds(wasm.namespace, "Module", module)?
-                    && holds(
-                        module.ok_or(Error::Heap)?,
-                        function.name(),
-                        original(function),
-                    )?)
-            }
-            other => holds(wasm.namespace, other.name(), original(other)),
-        }
+        holds(wasm.namespace, function.name(), original(function))
     }
 }
 

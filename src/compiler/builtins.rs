@@ -668,20 +668,6 @@ impl Compiler<'_> {
     pub(super) fn method(&self, p: &Program, object: ExprId, property: &Property) -> Option<Host> {
         let literal = Self::spelled_key(p, property)?;
         let key = literal.as_str();
-        // `WebAssembly.Module.imports` and the other functions of its constructor.
-        if let ExprKind::Member {
-            object: namespace,
-            property: constructor,
-            optional: false,
-        } = &p.expr(object).kind
-            && Self::spelled_key(p, constructor).as_deref() == Some("Module")
-            && let ExprKind::Identifier(name) = &p.expr(*namespace).kind
-            && name == "WebAssembly"
-            && self.binding(name).is_none()
-            && !self.dynamic_name(name)
-        {
-            return super::wasm_builtins::resolve_module(key).map(Host::WebAssembly);
-        }
         // Only unshadowed globals have statically known constructor methods.
         if let ExprKind::Identifier(name) = &p.expr(object).kind
             && self.binding(name).is_none()
