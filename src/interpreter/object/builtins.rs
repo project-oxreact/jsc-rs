@@ -224,9 +224,9 @@ impl Runtime<'_> {
             Some(value @ R::Object(_)) => Ok(value.clone()),
             Some(R::Symbol(symbol)) => self.realm.symbol_wrapper(symbol),
             Some(R::Scalar(word)) if word.is_number() || word.is_boolean() => {
-                self.realm.box_scalar(*word)
+                self.realm.box_scalar(*word, None)
             }
-            Some(text @ (R::String(_) | R::Rope(_))) => self.realm.box_text(text, offset),
+            Some(text @ (R::String(_) | R::Rope(_))) => self.realm.box_text(text, offset, None),
             Some(R::BigInt(value)) => self.realm.box_bigint(value),
             // Boxed primitive objects need their own internal slots.
             _ => Err(Error::Unsupported {

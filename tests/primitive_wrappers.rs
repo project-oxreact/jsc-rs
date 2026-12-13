@@ -306,6 +306,31 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
 }
 
 #[test]
+fn a_constructor_called_through_reflect_uses_the_prototype_of_new_target() {
+    assert_eq!(
+        text(
+            "function F() {} F.prototype = {marker: 1}; function G() {} G.prototype = null; \
+             var n = Reflect.construct(Number, [5], F), s = Reflect.construct(String, ['ab'], F), \
+             b = Reflect.construct(Boolean, [0], F), d = Reflect.construct(Number, [7], G); \
+             [Object.getPrototypeOf(n) === F.prototype, n.marker, Object.getPrototypeOf(s) === F.prototype, s.length, s[1], \
+             Object.getPrototypeOf(b) === F.prototype, Object.getPrototypeOf(d) === Number.prototype, \
+             Number.prototype.valueOf.call(n), String.prototype.valueOf.call(s), Boolean.prototype.valueOf.call(b), \
+             Number.prototype.valueOf.call(d)].join()"
+        ),
+        "true,1,true,2,b,true,true,5,ab,false,7"
+    );
+}
+
+#[test]
+fn a_proxy_new_target_is_refused_because_its_prototype_runs_a_trap() {
+    let error = eval(
+        "var p = new Proxy(function () {}, { get: function () { return {}; } }); Reflect.construct(Number, [1], p)",
+    )
+    .unwrap_err();
+    assert!(error.contains("constructor prototype accessor"), "{error}");
+}
+
+#[test]
 fn what_has_no_value_here_is_refused_by_name() {
     for source in [
         // Only the default locale has data here.
@@ -313,10 +338,6 @@ fn what_has_no_value_here_is_refused_by_name() {
         "(0.5).toLocaleString(undefined, {style: 'percent'})",
         // Calling or constructing through the function object's own methods.
         "Number.call(null, '5')",
-        "Reflect.construct(Number, [1], Boolean)",
-        "Reflect.construct(Boolean, [], function C(){})",
-        // A subclass of a native constructor.
-        "class A extends Number {}; new A(5)",
         // An element of a typed array would need the wrapper's conversion.
         "new Uint8Array([new Number(2)])[0]",
     ] {

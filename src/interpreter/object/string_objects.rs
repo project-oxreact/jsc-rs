@@ -125,7 +125,12 @@ fn read_only(value: Value, enumerable: bool) -> Descriptor<Value> {
 
 impl Realm {
     /// A new wrapper object for the string `text`.
-    pub(super) fn box_text(self: &Rc<Self>, text: &R, offset: usize) -> Result<R, Error> {
+    pub(super) fn box_text(
+        self: &Rc<Self>,
+        text: &R,
+        offset: usize,
+        derived: Option<&super::ObjectRef>,
+    ) -> Result<R, Error> {
         let units = text.try_string_units(HOST_STRING_LIMIT)?.into_owned();
         if units.len() > WRAPPER_UNITS {
             return Err(Error::Unsupported {
@@ -134,7 +139,10 @@ impl Realm {
             });
         }
         self.collect()?;
-        let prototype = self.prototypes()?.string;
+        let prototype = match derived {
+            Some(prototype) => prototype.identity(),
+            None => self.prototypes()?.string,
+        };
         let id = self
             .space
             .new_object(Some(prototype))
@@ -344,6 +352,7 @@ impl Runtime<'_> {
         args: &[R],
         construct: bool,
         offset: usize,
+        new_target: Option<&R>,
     ) -> Result<R, Error> {
         let text = match args.first() {
             None => R::text(""),
@@ -357,7 +366,8 @@ impl Runtime<'_> {
             Some(value) => value.to_js_string(),
         };
         if construct {
-            self.realm().box_text(&text, offset)
+            let derived = self.realm().derived_prototype(new_target)?;
+            self.realm().box_text(&text, offset, derived.as_ref())
         } else {
             Ok(text)
         }
@@ -365,7 +375,7 @@ impl Runtime<'_> {
 
     /// `ToObject` of a string.
     pub(crate) fn box_string(&self, text: &R, offset: usize) -> Result<R, Error> {
-        self.realm().box_text(text, offset)
+        self.realm().box_text(text, offset, None)
     }
 
     /// The `String` function object.

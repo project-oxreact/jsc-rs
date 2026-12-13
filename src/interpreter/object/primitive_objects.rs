@@ -206,14 +206,39 @@ fn hook_refusal(opcode: &'static str) -> Error {
 }
 
 impl Realm {
-    /// A new wrapper object for the number or boolean `word`.
-    pub(super) fn box_scalar(self: &Rc<Self>, word: Word) -> Result<R, Error> {
+    /// The object that `new.target` names as the prototype of what a native
+    /// constructor makes (`GetPrototypeFromConstructor`): its `prototype`
+    /// property when that is an object, and `None` for the intrinsic default.
+    /// Reading an accessor would run script, which a native constructor
+    /// cannot do, so it is refused.
+    pub(super) fn derived_prototype(
+        self: &Rc<Self>,
+        new_target: Option<&R>,
+    ) -> Result<Option<ObjectRef>, Error> {
+        let Some(target @ R::Object(_)) = new_target else {
+            return Ok(None);
+        };
+        match self.read_property(target, &R::text("prototype")) {
+            Ok(R::Object(prototype)) => Ok(Some(prototype)),
+            Ok(_) => Ok(None),
+            Err(Error::Accessor(_)) => Err(hook_refusal("constructor prototype accessor")),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A new wrapper object for the number or boolean `word`, whose
+    /// prototype is `derived` when `new.target` is a subclass.
+    pub(super) fn box_scalar(
+        self: &Rc<Self>,
+        word: Word,
+        derived: Option<&ObjectRef>,
+    ) -> Result<R, Error> {
         self.collect()?;
         let roots = self.prototypes()?;
-        let prototype = if word.is_boolean() {
-            roots.boolean
-        } else {
-            roots.number
+        let prototype = match derived {
+            Some(prototype) => prototype.identity(),
+            None if word.is_boolean() => roots.boolean,
+            None => roots.number,
         };
         let id = self
             .space
@@ -830,7 +855,12 @@ impl Runtime<'_> {
     }
 
     /// `Number(value)` and `new Number(value)`.
-    pub(crate) fn construct_number(&self, args: &[R], construct: bool) -> Result<R, Error> {
+    pub(crate) fn construct_number(
+        &self,
+        args: &[R],
+        construct: bool,
+        new_target: Option<&R>,
+    ) -> Result<R, Error> {
         let number = match args.first() {
             None => 0.0,
             Some(R::BigInt(value)) => crate::interpreter::bigint::to_f64(value),
@@ -838,17 +868,24 @@ impl Runtime<'_> {
         };
         let word = Word::from_number_purified(number);
         if construct {
-            self.realm().box_scalar(word)
+            let derived = self.realm().derived_prototype(new_target)?;
+            self.realm().box_scalar(word, derived.as_ref())
         } else {
             Ok(word.into())
         }
     }
 
     /// `Boolean(value)` and `new Boolean(value)`.
-    pub(crate) fn construct_boolean(&self, args: &[R], construct: bool) -> Result<R, Error> {
+    pub(crate) fn construct_boolean(
+        &self,
+        args: &[R],
+        construct: bool,
+        new_target: Option<&R>,
+    ) -> Result<R, Error> {
         let word = Word::from_bool(args.first().is_some_and(R::truthy));
         if construct {
-            self.realm().box_scalar(word)
+            let derived = self.realm().derived_prototype(new_target)?;
+            self.realm().box_scalar(word, derived.as_ref())
         } else {
             Ok(word.into())
         }
@@ -856,7 +893,7 @@ impl Runtime<'_> {
 
     /// `ToObject` of a number or boolean.
     pub(crate) fn box_primitive(&self, word: Word) -> Result<R, Error> {
-        self.realm().box_scalar(word)
+        self.realm().box_scalar(word, None)
     }
 
     /// The `Number` function object.

@@ -1448,7 +1448,7 @@ impl Builtin {
                 return date.call(self.offset, args, &runtime, site, zone);
             }
             Host::String if self.construct => {
-                return runtime.construct_string(args, true, self.offset);
+                return runtime.construct_string(args, true, self.offset, None);
             }
             Host::String if matches!(first, RuntimeValue::Object(_)) => {
                 return Ok(first
@@ -1497,8 +1497,8 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into()));
             }
             Host::StringRaw => return string_raw(args, &runtime, site),
-            Host::Number => return runtime.construct_number(args, self.construct),
-            Host::Boolean => return runtime.construct_boolean(args, self.construct),
+            Host::Number => return runtime.construct_number(args, self.construct, None),
+            Host::Boolean => return runtime.construct_boolean(args, self.construct, None),
             Host::BigInt => {
                 if self.construct {
                     let text = String::from_utf16_lossy(site.text);

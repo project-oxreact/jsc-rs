@@ -142,10 +142,9 @@ impl Runtime<'_> {
         }
         if native
             || (target != new_target
-                && [target, new_target].iter().any(|v| {
-                    v.object()
-                        .is_ok_and(|o| o.is_promise_constructor() || o.is_boxing_constructor())
-                }))
+                && [target, new_target]
+                    .iter()
+                    .any(|v| v.object().is_ok_and(|o| o.is_promise_constructor())))
         {
             return Err(Error::Unsupported {
                 offset: site.offset,

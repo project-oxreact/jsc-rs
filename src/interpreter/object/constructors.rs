@@ -27,7 +27,7 @@ impl ObjectRef {
     pub(super) fn is_boxing_constructor(&self) -> bool {
         matches!(
             self.host_constructor(),
-            Some(HostConstructor::Number | HostConstructor::Boolean)
+            Some(HostConstructor::Number | HostConstructor::Boolean | HostConstructor::String)
         )
     }
 

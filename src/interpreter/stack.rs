@@ -1382,15 +1382,22 @@ fn execute_script_inner<B: Copy>(
                                     construct,
                                     Site { offset, text },
                                 ),
-                                HostConstructor::Number => {
-                                    Runtime::new(&realm).construct_number(&args, construct)
-                                }
-                                HostConstructor::Boolean => {
-                                    Runtime::new(&realm).construct_boolean(&args, construct)
-                                }
-                                HostConstructor::String => {
-                                    Runtime::new(&realm).construct_string(&args, construct, offset)
-                                }
+                                HostConstructor::Number => Runtime::new(&realm).construct_number(
+                                    &args,
+                                    construct,
+                                    construct.then_some(&receiver),
+                                ),
+                                HostConstructor::Boolean => Runtime::new(&realm).construct_boolean(
+                                    &args,
+                                    construct,
+                                    construct.then_some(&receiver),
+                                ),
+                                HostConstructor::String => Runtime::new(&realm).construct_string(
+                                    &args,
+                                    construct,
+                                    offset,
+                                    construct.then_some(&receiver),
+                                ),
                                 // `new BigInt` is not enabled: it throws as the
                                 // native constructor does.
                                 HostConstructor::BigInt if construct => Err(Error::Thrown {
