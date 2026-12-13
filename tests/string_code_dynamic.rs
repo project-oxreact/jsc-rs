@@ -264,3 +264,93 @@ show("shadow-undefined", function () {
     let actual = run_script(rust_shell(), None, script);
     assert_same_output("dynamic charCodeAt corpus", &expected, &actual);
 }
+
+#[test]
+fn first_class_code_unit_access_ropes_cross_realm_gc_and_budgets() {
+    use jsc_rs::compiler::{RuntimeValue, compile};
+    use jsc_rs::interpreter::Error;
+
+    let run = |source: &str| {
+        compile(&source.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(1_000_000)
+            .unwrap()
+    };
+    let text = |s: &str| RuntimeValue::String(s.encode_utf16().collect::<Vec<_>>().into());
+
+    // Descriptors and non-constructibility for at, charAt, charCodeAt, codePointAt.
+    assert_eq!(
+        run(
+            r#"["at", "charAt", "charCodeAt", "codePointAt"].map(function (name) {
+            var d = Object.getOwnPropertyDescriptor(String.prototype, name);
+            var ctorErr = false;
+            try { new d.value(); } catch (e) { ctorErr = e instanceof TypeError; }
+            return [
+                d.writable, d.enumerable, d.configurable,
+                typeof d.value, d.value.length, d.value.name === name,
+                Object.getPrototypeOf(d.value) === Function.prototype,
+                ctorErr
+            ].join(",");
+        }).join("|")"#
+        ),
+        text(
+            "true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true"
+        )
+    );
+    // O(log n) rope indexing on 2M-unit rope, including a surrogate pair split across leaves.
+    assert_eq!(
+        run(r#"var left = "a".repeat(1000000) + "\ud83d";
+               var right = "\ude00" + "z".repeat(1000000);
+               var rope = left + right;
+               [
+                   rope.length,
+                   rope.at(0), rope.at(-1),
+                   rope.charAt(1000000).charCodeAt(0).toString(16),
+                   rope.charCodeAt(1000000).toString(16),
+                   rope.charCodeAt(1000001).toString(16),
+                   rope.codePointAt(1000000).toString(16),
+                   rope.codePointAt(1000001).toString(16),
+                   rope.at(rope.length) === undefined,
+                   rope.charAt(-1),
+                   Number.isNaN(rope.charCodeAt(-1)),
+                   rope.codePointAt(rope.length) === undefined
+               ].join("|")"#),
+        text("2000002|a|z|d83d|d83d|de00|1f600|de00|true||true|true")
+    );
+    // Flat vs rope equivalence, array/plain object receivers, overridden wrappers, cross-realm, GC, delete, stack frames.
+    assert_eq!(
+        run(r#"var g = createGlobalObject();
+               var te = false;
+               try { g.String.prototype.charCodeAt.call(null, 0); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               var w = new g.String("raw");
+               w.toString = function () { gc(); return "xy"; };
+               var s = String.prototype.charAt.call([1, 2], 1);
+               var c = String.prototype.codePointAt.call(w, { valueOf() { gc(); return 1; } });
+               var f = String.prototype.charCodeAt;
+               var stackOk = false;
+               try { "a".codePointAt({ valueOf() { throw new Error("boom"); } }); } catch (e) {
+                   stackOk = e.stack.indexOf("codePointAt@[native code]") >= 0;
+               }
+               [te, s, c, Reflect.apply(f, "ab", [0]), stackOk].join("|")"#),
+        text("true|,|121|97|true")
+    );
+    for m in ["at", "charAt", "charCodeAt", "codePointAt"] {
+        assert_eq!(
+            run(&format!(
+                "delete String.prototype.{m}; try {{ \"abc\".{m}(0); \"ok\" }} catch (e) {{ e.name }}"
+            )),
+            text("TypeError"),
+            "delete {m}"
+        );
+    }
+    assert!(matches!(
+        compile(
+            &r#""abc".charCodeAt({ valueOf() { for (var i = 0; i < 1000; i++) {} return 0; } })"#
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+        .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
+}

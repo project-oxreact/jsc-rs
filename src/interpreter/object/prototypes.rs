@@ -1284,6 +1284,9 @@ impl Realm {
             &Descriptor::data(Some(string_concat), Some(true), Some(false), Some(true)),
         )?;
         for (name, frame) in [
+            ("charAt", BuiltinFrame::StringCharAt),
+            ("charCodeAt", BuiltinFrame::StringCharCodeAt),
+            ("codePointAt", BuiltinFrame::StringCodePointAt),
             ("padStart", BuiltinFrame::StringPadStart),
             ("padEnd", BuiltinFrame::StringPadEnd),
             ("repeat", BuiltinFrame::StringRepeat),

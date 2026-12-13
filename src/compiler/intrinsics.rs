@@ -1008,14 +1008,10 @@ impl Compiler<'_> {
             }
             StringRaw => return self.string_raw(first),
             StringReplace(all) => return Ok((self.string_replace_frame(first, all)?, 2)),
-            StringAt => {
-                // `this` is the string receiver and the first argument is the
-                // index. The borrowed lowering converts the receiver before
-                // the index, matching stringProtoFuncAt.
-                let value =
-                    self.borrowed_string_at(StringMethod::At, &[first - 1, first], false, call)?;
-                return Ok((value, 1));
-            }
+            StringAt => return self.string_at_frame(StringMethod::At),
+            StringCharAt => return self.string_at_frame(StringMethod::CharAt),
+            StringCharCodeAt => return self.string_at_frame(StringMethod::CharCodeAt),
+            StringCodePointAt => return self.string_at_frame(StringMethod::CodePointAt),
             StringConcat(arity) => return self.string_concat_frame(arity),
             StringPadStart => return self.string_pad_frame(StringMethod::PadStart),
             StringPadEnd => return self.string_pad_frame(StringMethod::PadEnd),

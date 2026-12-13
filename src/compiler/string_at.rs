@@ -92,36 +92,33 @@ impl Compiler<'_> {
         self.borrowed_lookup(p, object, depth, call, PrototypeKind::String)
     }
 
-    /// `inputs` is `[receiver, index]` for `.call` or `[receiver, argumentList]`
-    /// for `.apply`.
-    pub(super) fn borrowed_string_at(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let index = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            self.emit_call(
-                Callee::Host(Host::ApplyArgument),
-                &[list, zero],
-                call,
-                false,
-            )?
-        } else {
-            inputs.get(1).copied().unwrap_or(undefined)
-        };
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        let index = self.primitive(index, call, Hint::Number)?;
-        self.emit_call(
+    /// Frame of `String.prototype.at`, `charAt`, `charCodeAt`, and
+    /// `codePointAt`: converts `this` with observable ToString, then the index
+    /// with ToNumber, and indexes UTF-16 code units (or surrogate pairs for
+    /// `codePointAt`), including O(log n) indexing on ropes.
+    pub(super) fn string_at_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let index = self.primitive(first, call, Hint::Number)?;
+        let index = self.emit_call(Callee::Host(Host::ToNumber), &[index], call, false)?;
+        let result = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
             &[receiver, index],
             call,
             false,
-        )
+        )?;
+        let name = match method {
+            StringMethod::At => "at",
+            StringMethod::CharAt => "charAt",
+            StringMethod::CharCodeAt => "charCodeAt",
+            StringMethod::CodePointAt => "codePointAt",
+            _ => unreachable!("only code-unit access methods use string_at_frame"),
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), name));
+        Ok((result, 1))
     }
 
     /// Frame of `String.prototype.slice`, `substring`, and `substr`.

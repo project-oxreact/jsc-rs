@@ -36,10 +36,6 @@ enum Borrowed {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
-    StringAt,
-    StringCharAt,
-    StringCharCodeAt,
-    StringCodePointAt,
     StringIndexOf,
     StringLastIndexOf,
     StringStartsWith,
@@ -177,22 +173,6 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::RegExpToString, shadow, args))
             } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "at")?
-            {
-                Some((Borrowed::StringAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "charAt")?
-            {
-                Some((Borrowed::StringCharAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
-            {
-                Some((Borrowed::StringCharCodeAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "codePointAt")?
-            {
-                Some((Borrowed::StringCodePointAt, shadow, args))
-            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "indexOf")?
             {
                 Some((Borrowed::StringIndexOf, shadow, args))
@@ -243,22 +223,6 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "at")?
-            {
-                Some((Borrowed::StringAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "charAt")?
-            {
-                Some((Borrowed::StringCharAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "charCodeAt")?
-            {
-                Some((Borrowed::StringCharCodeAt, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "codePointAt")?
-            {
-                Some((Borrowed::StringCodePointAt, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "indexOf")?
             {
@@ -657,30 +621,6 @@ impl Compiler<'_> {
                         &inputs[1..],
                         call,
                     )?,
-                Some((Borrowed::StringAt, _, _)) => self.borrowed_string_at(
-                    StringMethod::At,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringCharAt, _, _)) => self.borrowed_string_at(
-                    StringMethod::CharAt,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringCharCodeAt, _, _)) => self.borrowed_string_at(
-                    StringMethod::CharCodeAt,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringCodePointAt, _, _)) => self.borrowed_string_at(
-                    StringMethod::CodePointAt,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::StringIndexOf, _, _)) => self.borrowed_string_search(
                     StringMethod::IndexOf,
                     &inputs[1..],
@@ -1609,12 +1549,30 @@ impl Compiler<'_> {
                     matches!(p.expr(*key).kind, ExprKind::String(_))
                         && !matches!(
                             Self::spelled_key(p, property).as_deref(),
-                            Some("padStart" | "padEnd" | "repeat" | "substring" | "substr")
+                            Some(
+                                "charAt"
+                                    | "charCodeAt"
+                                    | "codePointAt"
+                                    | "padStart"
+                                    | "padEnd"
+                                    | "repeat"
+                                    | "substring"
+                                    | "substr"
+                            )
                         )
                 }
                 _ => !matches!(
                     Self::spelled_key(p, property).as_deref(),
-                    Some("padStart" | "padEnd" | "repeat" | "substring" | "substr")
+                    Some(
+                        "charAt"
+                            | "charCodeAt"
+                            | "codePointAt"
+                            | "padStart"
+                            | "padEnd"
+                            | "repeat"
+                            | "substring"
+                            | "substr"
+                    )
                 ),
             },
             // An unshadowed `RegExp` is a real constructor object with real

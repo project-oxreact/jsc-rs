@@ -866,9 +866,6 @@ impl Compiler<'_> {
                 return Some(Host::ArrayMethod(ArrayMethod::ToLocaleString));
             }
             "at" => StringMethod::At,
-            "charAt" => StringMethod::CharAt,
-            "charCodeAt" => StringMethod::CharCodeAt,
-            "codePointAt" => StringMethod::CodePointAt,
             "slice" => StringMethod::Slice,
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
@@ -905,12 +902,12 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::ObjectPrototype(_) | Host::StringMethod(ToString | ValueOf) => true,
         Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
         Host::StringMethod(StringMethod::Concat) => receiver.is_array(),
-        Host::StringMethod(StringMethod::Slice) => typed,
+        Host::StringMethod(StringMethod::At | StringMethod::Slice) => typed,
         Host::StringMethod(method) => {
             receiver.is_string_like()
                 || object.is_some_and(|o| o.is_string_wrapper())
-                || (matches!(method, At | IndexOf | LastIndexOf | Includes) && receiver.is_array())
-                || (typed && matches!(method, At | IndexOf | LastIndexOf | Includes))
+                || (matches!(method, IndexOf | LastIndexOf | Includes) && receiver.is_array())
+                || (typed && matches!(method, IndexOf | LastIndexOf | Includes))
         }
         Host::ArrayMethod(method) => {
             // These methods of an array are functions to find, not virtual methods.
@@ -1301,10 +1298,6 @@ impl Builtin {
                 key.try_string_units(11)
                     .ok()
                     .and_then(|units| match *units {
-                        [97, 116] => Some(3),
-                        [99, 104, 97, 114, 65, 116] => Some(4),
-                        [99, 104, 97, 114, 67, 111, 100, 101, 65, 116] => Some(5),
-                        [99, 111, 100, 101, 80, 111, 105, 110, 116, 65, 116] => Some(6),
                         [105, 110, 100, 101, 120, 79, 102] => Some(7),
                         [108, 97, 115, 116, 73, 110, 100, 101, 120, 79, 102] => Some(8),
                         [115, 116, 97, 114, 116, 115, 87, 105, 116, 104] => Some(9),
@@ -1576,6 +1569,63 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into()));
             }
             return Ok(RuntimeValue::Rope(sliced));
+        }
+        // Code-unit and code-point access on ropes in O(log n) without flattening.
+        if let Host::StringMethod(
+            method @ (StringMethod::At
+            | StringMethod::CharAt
+            | StringMethod::CharCodeAt
+            | StringMethod::CodePointAt),
+        ) = self.host
+            && let RuntimeValue::Rope(rope) = first
+        {
+            let index = to_integer_or_infinity(argument(args, 1).try_to_number()?);
+            let len = rope.len() as f64;
+            return Ok(match method {
+                StringMethod::At => {
+                    let pos = if index < 0.0 { len + index } else { index };
+                    if pos >= 0.0 && pos < len {
+                        RuntimeValue::String([rope.get(pos as usize).expect("in range")].into())
+                    } else {
+                        Word::UNDEFINED.into()
+                    }
+                }
+                StringMethod::CharAt => {
+                    if index >= 0.0 && index < len {
+                        RuntimeValue::String([rope.get(index as usize).expect("in range")].into())
+                    } else {
+                        RuntimeValue::text("")
+                    }
+                }
+                StringMethod::CharCodeAt => {
+                    let code = if index >= 0.0 && index < len {
+                        f64::from(rope.get(index as usize).expect("in range"))
+                    } else {
+                        f64::NAN
+                    };
+                    Word::from_number_purified(code).into()
+                }
+                StringMethod::CodePointAt => {
+                    if index >= 0.0 && index < len {
+                        let pos = index as usize;
+                        let unit = rope.get(pos).expect("in range");
+                        let cp = if (0xD800..=0xDBFF).contains(&unit)
+                            && let Some(trail) = rope.get(pos + 1)
+                            && (0xDC00..=0xDFFF).contains(&trail)
+                        {
+                            0x10000
+                                + ((u32::from(unit) - 0xD800) << 10)
+                                + (u32::from(trail) - 0xDC00)
+                        } else {
+                            u32::from(unit)
+                        };
+                        Word::from_u32(cp).into()
+                    } else {
+                        Word::UNDEFINED.into()
+                    }
+                }
+                _ => unreachable!(),
+            });
         }
         // The search value is compared by identity or code unit, without
         // flattening it. A fromIndex argument still needs numeric coercion.
