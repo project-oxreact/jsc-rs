@@ -12,8 +12,9 @@
 //! are explicit errors instead of a silent fallback.
 
 use super::{
-    CallTarget, Condition, FramePlan, GprError, GprInst, GprOperand, GprWidth, Label, SlowExit,
-    frame_enter, frame_leave, gpr_from_index,
+    CallTarget, Condition, DivideKind, FpOperand, FramePlan, GprError, GprInst, GprOperand,
+    GprWidth, Label, ShiftCount, ShiftKind, SlowExit, Xmm, frame_enter, frame_leave,
+    gpr_from_index, xmm_from_index,
 };
 use crate::air::{Allocation, Bank, Tmp};
 use crate::baseline::x86_64::Gpr;
@@ -23,6 +24,7 @@ use crate::baseline::x86_64::Gpr;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Reg(Gpr),
+    Xmm(Xmm),
     Stack { disp: i32, byte_size: u32 },
     Imm(i64),
 }
@@ -46,6 +48,47 @@ pub enum AllocatedInst {
         dst: Place,
         src: Place,
     },
+    Mul {
+        width: GprWidth,
+        dst: Place,
+        src: Place,
+    },
+    And {
+        width: GprWidth,
+        dst: Place,
+        src: Place,
+    },
+    Or {
+        width: GprWidth,
+        dst: Place,
+        src: Place,
+    },
+    Xor {
+        width: GprWidth,
+        dst: Place,
+        src: Place,
+    },
+    Neg {
+        width: GprWidth,
+        dst: Place,
+    },
+    Not {
+        width: GprWidth,
+        dst: Place,
+    },
+    Shift {
+        width: GprWidth,
+        kind: ShiftKind,
+        count: ShiftCount,
+        dst: Place,
+    },
+    Divide {
+        width: GprWidth,
+        kind: DivideKind,
+        divisor: Place,
+        scratch: Option<Place>,
+        slow: Label,
+    },
     Cmp {
         width: GprWidth,
         left: Place,
@@ -62,6 +105,32 @@ pub enum AllocatedInst {
     },
     Jump {
         target: Label,
+    },
+    /// A scalar double move. A stack source is a reload and a stack
+    /// destination is a store.
+    FpMove {
+        dst: Place,
+        src: Place,
+    },
+    FpAdd {
+        dst: Place,
+        src: Place,
+    },
+    FpSub {
+        dst: Place,
+        src: Place,
+    },
+    FpMul {
+        dst: Place,
+        src: Place,
+    },
+    FpDiv {
+        dst: Place,
+        src: Place,
+    },
+    FpCompare {
+        left: Place,
+        right: Place,
     },
     Call(CallTarget),
     /// Jump to a host slow path that is linked after emission.
@@ -126,6 +195,8 @@ impl std::error::Error for ProcedureError {}
 
 const fn width_bytes(width: GprWidth) -> u32 {
     match width {
+        GprWidth::W8 => 1,
+        GprWidth::W16 => 2,
         GprWidth::W32 => 4,
         GprWidth::W64 => 8,
     }
@@ -137,10 +208,13 @@ const fn width_bytes(width: GprWidth) -> u32 {
 pub fn resolve_tmp(tmp: Tmp, allocation: &Allocation) -> Result<Place, ProcedureError> {
     let bank = match tmp.bank {
         Bank::Gp => &allocation.gp,
-        Bank::Fp => return Err(ProcedureError::Bank(tmp)),
+        Bank::Fp => &allocation.fp,
     };
     if let Some(register) = bank.coloring.register(tmp) {
-        return Ok(Place::Reg(gpr_from_index(register)?));
+        return match tmp.bank {
+            Bank::Gp => Ok(Place::Reg(gpr_from_index(register)?)),
+            Bank::Fp => Ok(Place::Xmm(xmm_from_index(register)?)),
+        };
     }
     if let Some(slot) = bank.frame.slot(tmp) {
         let disp = i32::try_from(slot.offset_from_fp)
@@ -151,6 +225,13 @@ pub fn resolve_tmp(tmp: Tmp, allocation: &Allocation) -> Result<Place, Procedure
         });
     }
     Err(ProcedureError::UnresolvedTmp(tmp))
+}
+
+fn xmm(place: Place) -> Result<Xmm, ProcedureError> {
+    match place {
+        Place::Xmm(register) => Ok(register),
+        _ => Err(ProcedureError::MemoryOperand),
+    }
 }
 
 fn register(place: Place) -> Result<Gpr, ProcedureError> {
@@ -164,7 +245,7 @@ fn operand(place: Place) -> Result<GprOperand, ProcedureError> {
     match place {
         Place::Reg(register) => Ok(GprOperand::Reg(register)),
         Place::Imm(imm) => Ok(GprOperand::Imm(imm)),
-        Place::Stack { .. } => Err(ProcedureError::MemoryOperand),
+        Place::Stack { .. } | Place::Xmm(_) => Err(ProcedureError::MemoryOperand),
     }
 }
 
@@ -177,6 +258,16 @@ fn check_slot(width: GprWidth, byte_size: u32) -> Result<(), ProcedureError> {
 }
 
 fn move_inst(width: GprWidth, dst: Place, src: Place) -> Result<GprInst, ProcedureError> {
+    if matches!(width, GprWidth::W8 | GprWidth::W16)
+        && matches!(
+            (dst, src),
+            (Place::Reg(_), Place::Reg(_)) | (Place::Reg(_), Place::Imm(_))
+        )
+    {
+        return Err(ProcedureError::Gpr(GprError::Unsupported(
+            "8- and 16-bit register moves",
+        )));
+    }
     Ok(match (dst, src) {
         (Place::Reg(dst), Place::Reg(src)) => GprInst::Move {
             width,
@@ -206,6 +297,11 @@ fn move_inst(width: GprWidth, dst: Place, src: Place) -> Result<GprInst, Procedu
                 disp,
             }
         }
+        (Place::Xmm(_), _) | (_, Place::Xmm(_)) => {
+            return Err(ProcedureError::Gpr(GprError::Unsupported(
+                "a floating-point operand in an integer move",
+            )));
+        }
         (Place::Stack { .. }, Place::Imm(_)) => return Err(ProcedureError::ImmediateStore),
         (Place::Stack { .. }, Place::Stack { .. }) => return Err(ProcedureError::MemoryToMemory),
         (Place::Imm(_), _) => return Err(ProcedureError::ImmediateDestination),
@@ -233,6 +329,58 @@ fn lower_into(
                 dst: register(dst)?,
                 src: operand(src)?,
             }),
+            AllocatedInst::Mul { width, dst, src } => out.push(GprInst::Mul {
+                width,
+                dst: register(dst)?,
+                src: operand(src)?,
+            }),
+            AllocatedInst::And { width, dst, src } => out.push(GprInst::And {
+                width,
+                dst: register(dst)?,
+                src: operand(src)?,
+            }),
+            AllocatedInst::Or { width, dst, src } => out.push(GprInst::Or {
+                width,
+                dst: register(dst)?,
+                src: operand(src)?,
+            }),
+            AllocatedInst::Xor { width, dst, src } => out.push(GprInst::Xor {
+                width,
+                dst: register(dst)?,
+                src: operand(src)?,
+            }),
+            AllocatedInst::Neg { width, dst } => out.push(GprInst::Neg {
+                width,
+                dst: register(dst)?,
+            }),
+            AllocatedInst::Not { width, dst } => out.push(GprInst::Not {
+                width,
+                dst: register(dst)?,
+            }),
+            AllocatedInst::Shift {
+                width,
+                kind,
+                count,
+                dst,
+            } => out.push(GprInst::Shift {
+                width,
+                kind,
+                count,
+                dst: register(dst)?,
+            }),
+            AllocatedInst::Divide {
+                width,
+                kind,
+                divisor,
+                scratch,
+                slow,
+            } => out.push(GprInst::Divide {
+                width,
+                kind,
+                divisor: register(divisor)?,
+                scratch: scratch.map(register).transpose()?,
+                slow,
+            }),
             AllocatedInst::Cmp { width, left, right } => out.push(GprInst::Cmp {
                 width,
                 left: register(left)?,
@@ -247,6 +395,72 @@ fn lower_into(
                 out.push(GprInst::Branch { condition, target });
             }
             AllocatedInst::Jump { target } => out.push(GprInst::Jump { target }),
+            AllocatedInst::FpMove { dst, src } => match (dst, src) {
+                (Place::Xmm(dst), Place::Xmm(src)) => out.push(GprInst::FpMove {
+                    dst,
+                    src: FpOperand::Reg(src),
+                }),
+                (Place::Xmm(dst), Place::Stack { disp, byte_size }) => {
+                    check_slot(GprWidth::W64, byte_size)?;
+                    out.push(GprInst::FpMove {
+                        dst,
+                        src: FpOperand::Memory {
+                            base: Gpr::Rbp,
+                            disp,
+                        },
+                    });
+                }
+                (Place::Stack { disp, byte_size }, Place::Xmm(src)) => {
+                    check_slot(GprWidth::W64, byte_size)?;
+                    out.push(GprInst::FpStore {
+                        src,
+                        base: Gpr::Rbp,
+                        disp,
+                    });
+                }
+                _ => {
+                    return Err(ProcedureError::Gpr(GprError::Unsupported(
+                        "this floating-point move form",
+                    )));
+                }
+            },
+            AllocatedInst::FpAdd { dst, src } => out.push(GprInst::FpAdd {
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::FpSub { dst, src } => out.push(GprInst::FpSub {
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::FpMul { dst, src } => out.push(GprInst::FpMul {
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::FpDiv { dst, src } => out.push(GprInst::FpDiv {
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::FpCompare { left, right } => {
+                let right = match right {
+                    Place::Xmm(register) => FpOperand::Reg(register),
+                    Place::Stack { disp, byte_size } => {
+                        check_slot(GprWidth::W64, byte_size)?;
+                        FpOperand::Memory {
+                            base: Gpr::Rbp,
+                            disp,
+                        }
+                    }
+                    _ => {
+                        return Err(ProcedureError::Gpr(GprError::Unsupported(
+                            "this floating-point compare form",
+                        )));
+                    }
+                };
+                out.push(GprInst::FpCompare {
+                    left: xmm(left)?,
+                    right,
+                });
+            }
             AllocatedInst::Call(target) => out.push(GprInst::Call(target)),
             AllocatedInst::SlowExit(reason) => out.push(GprInst::SlowExit(reason)),
             AllocatedInst::Return => {

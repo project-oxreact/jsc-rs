@@ -84,6 +84,7 @@ const OP_GROUP1_EV_IZ: u8 = 0x81;
 const OP_GROUP1_EV_IB: u8 = 0x83;
 const OP_TEST_EV_GV: u8 = 0x85;
 const OP_MOV_EV_GV: u8 = 0x89;
+const OP_MOV_EV_GV8: u8 = 0x88;
 const OP_MOV_GV_EV: u8 = 0x8b;
 const OP_CDQ: u8 = 0x99;
 const OP_MOV_EAX_IV: u8 = 0xb8;
@@ -106,12 +107,15 @@ const OP2_ADDSD_VSD_WSD: u8 = 0x58;
 const OP2_MULSD_VSD_WSD: u8 = 0x59;
 const OP2_SUBSD_VSD_WSD: u8 = 0x5c;
 const OP2_DIVSD_VSD_WSD: u8 = 0x5e;
+const OP2_MOVSD_VD_WSD: u8 = 0x10;
+const OP2_MOVSD_WSD_VD: u8 = 0x11;
 const OP2_MOVD_VD_ED: u8 = 0x6e;
 const OP2_MOVD_ED_VD: u8 = 0x7e;
 const OP2_JCC_REL32: u8 = 0x80;
 const OP2_SETCC: u8 = 0x90;
 const OP2_IMUL_GV_EV: u8 = 0xaf;
 const OP2_MOVZX_GV_EB: u8 = 0xb6;
+const OP2_MOVZX_GV_EW: u8 = 0xb7;
 
 const PRE_SSE_66: u8 = 0x66;
 const PRE_SSE_F2: u8 = 0xf2;
@@ -127,6 +131,7 @@ const GROUP2_OP_SHR: u8 = 5;
 const GROUP2_OP_SAR: u8 = 7;
 const GROUP3_OP_NOT: u8 = 2;
 const GROUP3_OP_NEG: u8 = 3;
+const GROUP3_OP_DIV: u8 = 6;
 const GROUP3_OP_IDIV: u8 = 7;
 const GROUP5_OP_DEC: u8 = 1;
 const GROUP11_MOV: u8 = 0;
@@ -900,6 +905,177 @@ impl X86_64Encoder {
         self.one_byte_op32_mr(OP_MOV_EV_GV, src.code(), base, disp);
     }
 
+    /// Emit `movb src_low8, [base + disp]` (`OP_MOV_EvGv = 0x88`). A REX
+    /// prefix is required for r8..r15 and for the low-byte spl/bpl/sil/dil
+    /// encodings of rsp/rbp/rsi/rdi.
+    pub fn movb_rm(&mut self, src: Gpr, disp: i32, base: Gpr) {
+        if src.code() >= 4 || base.code() >= 8 {
+            let rex = PRE_REX | ((src.code() >> 3) << 2) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_MOV_EV_GV8);
+        self.memory_mod_rm(src.code(), base, disp);
+    }
+
+    /// Emit `movw src_low16, [base + disp]` (`66 89 /r`).
+    pub fn movw_rm(&mut self, src: Gpr, disp: i32, base: Gpr) {
+        self.bytes.push(PRE_SSE_66);
+        if src.code() >= 8 || base.code() >= 8 {
+            let rex = PRE_REX | ((src.code() >> 3) << 2) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_MOV_EV_GV);
+        self.memory_mod_rm(src.code(), base, disp);
+    }
+
+    /// Emit `movzbl [base + disp], dst32` (`0F B6 /r`, zero-extends a byte).
+    pub fn movzbl_mr(&mut self, disp: i32, base: Gpr, dst: Gpr) {
+        if dst.code() >= 8 || base.code() >= 8 {
+            let rex = PRE_REX | ((dst.code() >> 3) << 2) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_MOVZX_GV_EB);
+        self.memory_mod_rm(dst.code(), base, disp);
+    }
+
+    /// Emit `movzwl [base + disp], dst32` (`0F B7 /r`, zero-extends a word).
+    pub fn movzwl_mr(&mut self, disp: i32, base: Gpr, dst: Gpr) {
+        if dst.code() >= 8 || base.code() >= 8 {
+            let rex = PRE_REX | ((dst.code() >> 3) << 2) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_MOVZX_GV_EW);
+        self.memory_mod_rm(dst.code(), base, disp);
+    }
+
+    /// Emit a 64-bit load from `[base + index * scale + disp]`.
+    pub fn movq_mr_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        dst: Gpr,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            None,
+            true,
+            OP_MOV_GV_EV,
+            dst.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit a 64-bit store to `[base + index * scale + disp]`.
+    pub fn movq_rm_index(
+        &mut self,
+        src: Gpr,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            None,
+            true,
+            OP_MOV_EV_GV,
+            src.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit a 32-bit load from `[base + index * scale + disp]`.
+    pub fn movl_mr_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        dst: Gpr,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            None,
+            false,
+            OP_MOV_GV_EV,
+            dst.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit a 32-bit store to `[base + index * scale + disp]`.
+    pub fn movl_rm_index(
+        &mut self,
+        src: Gpr,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            None,
+            false,
+            OP_MOV_EV_GV,
+            src.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit `movzbl [base + index * scale + disp], dst32`.
+    pub fn movzbl_mr_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        dst: Gpr,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            Some(OP_2BYTE_ESCAPE),
+            false,
+            OP2_MOVZX_GV_EB,
+            dst.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit `movzwl [base + index * scale + disp], dst32`.
+    pub fn movzwl_mr_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        dst: Gpr,
+    ) -> Result<(), AddressError> {
+        self.mem_index(
+            Some(OP_2BYTE_ESCAPE),
+            false,
+            OP2_MOVZX_GV_EW,
+            dst.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
     /// Emit `movq imm32, [base + disp]` (sign-extended `i32` store, `X86Assembler::movq_i32m`).
     pub fn movq_i32m(&mut self, imm: i32, disp: i32, base: Gpr) {
         self.one_byte_op64_mr(OP_GROUP11_EV_IZ, GROUP11_MOV, base, disp);
@@ -963,6 +1139,11 @@ impl X86_64Encoder {
         }
     }
 
+    /// Emit `andq src, dst` (`OP_AND_EvGv = 0x21`, 64-bit, `X86Assembler::andq_rr`).
+    pub fn andq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_AND_EV_GV, src.code(), dst);
+    }
+
     /// Emit `orl src, dst` (`OP_OR_EvGv = 0x09`, zero-extends bits 32..63, `X86Assembler::orl_rr`).
     pub fn orl_rr(&mut self, src: Gpr, dst: Gpr) {
         self.one_byte_op32_rr(OP_OR_EV_GV, src.code(), dst);
@@ -983,6 +1164,23 @@ impl X86_64Encoder {
         }
     }
 
+    /// Emit `orq imm32, dst` (sign-extended 32-bit immediate OR on 64-bit `dst`,
+    /// `X86Assembler::orq_ir`).
+    pub fn orq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_OR, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_OR_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_OR, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
     /// Emit `xorl imm32, dst` (zero-extends bits 32..63, `X86Assembler::xorl_ir`).
     pub fn xorl_ir(&mut self, imm: i32, dst: Gpr) {
         if let Ok(imm8) = i8::try_from(imm) {
@@ -998,6 +1196,23 @@ impl X86_64Encoder {
         }
     }
 
+    /// Emit `xorq imm32, dst` (sign-extended 32-bit immediate XOR on 64-bit `dst`,
+    /// `X86Assembler::xorq_ir`).
+    pub fn xorq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_XOR, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_XOR_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_XOR, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
     /// Emit `notl dst` (`OP_GROUP3_Ev /2`, zero-extends bits 32..63, `X86Assembler::notl_r`).
     pub fn notl_r(&mut self, dst: Gpr) {
         self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_NOT, dst);
@@ -1006,6 +1221,16 @@ impl X86_64Encoder {
     /// Emit `negl dst` (`OP_GROUP3_Ev /3`, zero-extends bits 32..63, sets OF on `i32::MIN`, `X86Assembler::negl_r`).
     pub fn negl_r(&mut self, dst: Gpr) {
         self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_NEG, dst);
+    }
+
+    /// Emit `notq dst` (`OP_GROUP3_Ev /2`, 64-bit, `X86Assembler::notq_r`).
+    pub fn notq_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP3_EV, GROUP3_OP_NOT, dst);
+    }
+
+    /// Emit `negq dst` (`OP_GROUP3_Ev /3`, 64-bit, `X86Assembler::negq_r`).
+    pub fn negq_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP3_EV, GROUP3_OP_NEG, dst);
     }
 
     /// Emit `imull src, dst` (`0F AF /r`, `dst = dst * src`, zero-extends bits 32..63, sets OF on
@@ -1033,6 +1258,27 @@ impl X86_64Encoder {
         }
     }
 
+    /// Emit `imulq src, dst` (`REX.W 0F AF /r`, `dst = dst * src`, sets OF on signed
+    /// 64-bit overflow, `X86Assembler::imulq_rr`).
+    pub fn imulq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.emit_rex(true, dst.code(), src);
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_IMUL_GV_EV);
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
+    /// Emit `imulq imm32, src, dst` (`REX.W 69/6B /r`), `X86Assembler::imulq_i32r`.
+    pub fn imulq_i32r(&mut self, src: Gpr, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_IMUL_GV_EV_IB, dst.code(), src);
+            self.bytes.push(imm8 as u8);
+        } else {
+            self.one_byte_op64_rr(OP_IMUL_GV_EV_IZ, dst.code(), src);
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
     /// Emit `cdq` (`0x99`, sign-extends `eax` into `edx:eax`, `X86Assembler::cdq`).
     pub fn cdq(&mut self) {
         self.bytes.push(OP_CDQ);
@@ -1042,6 +1288,28 @@ impl X86_64Encoder {
     /// `eax`, remainder in `edx`, `X86Assembler::idivl_r`).
     pub fn idivl_r(&mut self, divisor: Gpr) {
         self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_IDIV, divisor);
+    }
+
+    /// Emit `cqo` (`REX.W 99`, sign-extends `rax` into `rdx:rax`,
+    /// `X86Assembler::cqo`).
+    pub fn cqo(&mut self) {
+        self.emit_rex(true, 0, Gpr::Rax);
+        self.bytes.push(OP_CDQ);
+    }
+
+    /// Emit `divl divisor` (`OP_GROUP3_Ev /6`, unsigned `edx:eax / divisor`).
+    pub fn divl_r(&mut self, divisor: Gpr) {
+        self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_DIV, divisor);
+    }
+
+    /// Emit `divq divisor` (`REX.W F7 /6`, unsigned `rdx:rax / divisor`).
+    pub fn divq_r(&mut self, divisor: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP3_EV, GROUP3_OP_DIV, divisor);
+    }
+
+    /// Emit `idivq divisor` (`REX.W F7 /7`, signed `rdx:rax / divisor`).
+    pub fn idivq_r(&mut self, divisor: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP3_EV, GROUP3_OP_IDIV, divisor);
     }
 
     /// Emit `shll imm8, dst` with count masked to `0..32` (`X86Assembler::shll_i8r`).
@@ -1072,6 +1340,46 @@ impl X86_64Encoder {
     /// Emit `shrl cl, dst` (`OP_GROUP2_EvCL /5`, `X86Assembler::shrl_CLr`).
     pub fn shrl_cl_r(&mut self, dst: Gpr) {
         self.one_byte_op32_rr(OP_GROUP2_EV_CL, GROUP2_OP_SHR, dst);
+    }
+
+    /// Emit `shlq imm8, dst` with the count masked to `0..64`.
+    pub fn shlq_i8r(&mut self, imm: u8, dst: Gpr) {
+        self.shift64_i8r(GROUP2_OP_SHL, imm, dst);
+    }
+
+    /// Emit `shlq cl, dst` (`REX.W D3 /4`).
+    pub fn shlq_cl_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP2_EV_CL, GROUP2_OP_SHL, dst);
+    }
+
+    /// Emit `sarq imm8, dst` with the count masked to `0..64`.
+    pub fn sarq_i8r(&mut self, imm: u8, dst: Gpr) {
+        self.shift64_i8r(GROUP2_OP_SAR, imm, dst);
+    }
+
+    /// Emit `sarq cl, dst` (`REX.W D3 /7`).
+    pub fn sarq_cl_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP2_EV_CL, GROUP2_OP_SAR, dst);
+    }
+
+    /// Emit `shrq imm8, dst` with the count masked to `0..64`.
+    pub fn shrq_i8r(&mut self, imm: u8, dst: Gpr) {
+        self.shift64_i8r(GROUP2_OP_SHR, imm, dst);
+    }
+
+    /// Emit `shrq cl, dst` (`REX.W D3 /5`).
+    pub fn shrq_cl_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP2_EV_CL, GROUP2_OP_SHR, dst);
+    }
+
+    fn shift64_i8r(&mut self, group_op: u8, imm: u8, dst: Gpr) {
+        let count = imm & 63;
+        if count == 1 {
+            self.one_byte_op64_rr(OP_GROUP2_EV_1, group_op, dst);
+        } else {
+            self.one_byte_op64_rr(OP_GROUP2_EV_IB, group_op, dst);
+            self.bytes.push(count);
+        }
     }
 
     fn shift32_i8r(&mut self, group_op: u8, imm: u8, dst: Gpr) {
@@ -1281,6 +1589,26 @@ impl X86_64Encoder {
     /// Emit `movq dst_gpr, src_xmm` (`66 REX.W 0F 7E /r`, `X86Assembler::movq_rr(XMMRegisterID, RegisterID)`).
     pub fn movq_xmm_gpr(&mut self, src: Xmm, dst: Gpr) {
         self.sse_two_byte_rr(PRE_SSE_66, true, OP2_MOVD_ED_VD, src.code(), dst.code());
+    }
+
+    /// Emit `movsd src, dst` (`F2 0F 10 /r`, scalar double register copy).
+    pub fn movsd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_MOVSD_VD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `movsd [base + disp], dst` (`F2 0F 10 /r`).
+    pub fn movsd_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
+        self.sse_two_byte_mr(PRE_SSE_F2, OP2_MOVSD_VD_WSD, dst.code(), base, disp);
+    }
+
+    /// Emit `movsd src, [base + disp]` (`F2 0F 11 /r`).
+    pub fn movsd_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
+        self.sse_two_byte_mr(PRE_SSE_F2, OP2_MOVSD_WSD_VD, src.code(), base, disp);
+    }
+
+    /// Emit `ucomisd [base + disp], dst` (`66 0F 2E /r`).
+    pub fn ucomisd_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
+        self.sse_two_byte_mr(PRE_SSE_66, OP2_UCOMISD_VSD_WSD, dst.code(), base, disp);
     }
 
     /// Emit `cvtsi2sd dst_xmm, src_gpr32` (`F2 0F 2A /r`, `X86Assembler::cvtsi2sd_rr`).
@@ -1534,6 +1862,17 @@ impl X86_64Encoder {
         self.bytes.push(rex);
     }
 
+    fn sse_two_byte_mr(&mut self, prefix: u8, op2: u8, reg_field: u8, base: Gpr, disp: i32) {
+        self.bytes.push(prefix);
+        if reg_field >= 8 || base.code() >= 8 {
+            let rex = PRE_REX | ((reg_field >> 3) << 2) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(op2);
+        self.memory_mod_rm(reg_field, base, disp);
+    }
+
     fn sse_two_byte_rr(&mut self, prefix: u8, w: bool, op2: u8, reg_field: u8, rm_code: u8) {
         self.bytes.push(prefix);
         if w || reg_field >= 8 || rm_code >= 8 {
@@ -1574,6 +1913,47 @@ impl X86_64Encoder {
         }
         self.bytes.push(opcode);
         self.memory_mod_rm(reg_field, base, disp);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mem_index(
+        &mut self,
+        two_byte: Option<u8>,
+        rex_w: bool,
+        opcode: u8,
+        reg_field: u8,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    ) -> Result<(), AddressError> {
+        let scale = match scale {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            8 => 3,
+            _ => return Err(AddressError::Scale { scale }),
+        };
+        if index == Gpr::Rsp {
+            return Err(AddressError::IndexRegister);
+        }
+        if rex_w || reg_field >= 8 || index.code() >= 8 || base.code() >= 8 {
+            let rex = PRE_REX
+                | (u8::from(rex_w) << 3)
+                | ((reg_field >> 3) << 2)
+                | (index.rex_bit() << 1)
+                | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        if let Some(opcode) = two_byte {
+            self.bytes.push(opcode);
+        }
+        self.bytes.push(opcode);
+        self.memory_mod_rm_index(reg_field, base, disp);
+        self.bytes
+            .push((scale << 6) | (index.low3() << 3) | base.low3());
+        self.memory_disp(disp, base);
+        Ok(())
     }
 
     fn memory_mod_rm_index(&mut self, reg_field: u8, base: Gpr, disp: i32) {

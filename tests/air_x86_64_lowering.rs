@@ -5,9 +5,10 @@
 //! frame. No executable memory is mapped and no encoded byte is run.
 
 use jsc_rs::air::{
-    AllocateOptions, AllocatedInst, BankBudget, Block, CCallee, Code, Condition, FramePlan, Gpr,
-    GprError, GprInst, GprOperand, GprWidth, Inst, Machine, Mention, Place, Role, Tmp, allocate,
-    call_inst, encode_gpr, lower_procedure, resolve_tmp,
+    AllocateOptions, AllocatedInst, BankBudget, Block, CCallee, CallTarget, Code, Condition,
+    FpOperand, FramePlan, Gpr, GprError, GprInst, GprOperand, GprWidth, Inst, Label, Machine,
+    Mention, Place, Role, Tmp, Xmm, allocate, call_inst, decode_program, encode_gpr,
+    lower_procedure, resolve_tmp,
 };
 
 #[test]
@@ -130,4 +131,54 @@ fn public_allocation_bridge_resolves_a_spilled_temporary() {
     machine.execute(&lowered).unwrap();
     assert_eq!(machine.register(register), 9);
     assert!(!encode_gpr(&lowered).unwrap().bytes.is_empty());
+}
+
+#[test]
+fn public_decoder_round_trips_scalar_double_and_calls() {
+    let program = [
+        GprInst::FpAdd {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::FpCompare {
+            left: Xmm::Xmm0,
+            right: FpOperand::Reg(Xmm::Xmm1),
+        },
+        GprInst::Branch {
+            condition: Condition::Equal,
+            target: Label(0),
+        },
+        GprInst::Ret,
+        GprInst::Label(Label(0)),
+        GprInst::FpSub {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    let decoded = decode_program(&encoded.bytes).unwrap();
+    let seed = |machine: &mut Machine| {
+        machine.fregs[Xmm::Xmm0.code() as usize] = 1.0f64.to_bits();
+        machine.fregs[Xmm::Xmm1.code() as usize] = 2.0f64.to_bits();
+    };
+    let mut expected = Machine::default();
+    seed(&mut expected);
+    expected.execute(&program).unwrap();
+    let mut actual = Machine::default();
+    seed(&mut actual);
+    actual.execute(&decoded).unwrap();
+    assert_eq!(expected.fregs, actual.fregs);
+
+    let call = encode_gpr(&[GprInst::Call(CallTarget::Reg(Gpr::R11)), GprInst::Ret]).unwrap();
+    let decoded = decode_program(&call.bytes).unwrap();
+    assert_eq!(
+        decoded,
+        vec![
+            GprInst::Label(Label(0)),
+            GprInst::Call(CallTarget::Reg(Gpr::R11)),
+            GprInst::Label(Label(1)),
+            GprInst::Ret,
+        ]
+    );
 }

@@ -45,6 +45,10 @@ fn encodes_air_gpr_arithmetic_and_frame_access() {
         GprInst::Ret,
     ];
     let encoded = encode_gpr(&program).unwrap();
+    println!(
+        "SIGNED32 {:02x?} labels={:?}",
+        encoded.bytes, encoded.labels
+    );
     assert_eq!(
         encoded.bytes,
         vec![
@@ -161,8 +165,52 @@ fn att_gp32(register: Gpr) -> &'static str {
     }
 }
 
+fn att_gp8(register: Gpr) -> &'static str {
+    match register {
+        Gpr::Rax => "%al",
+        Gpr::Rcx => "%cl",
+        Gpr::Rdx => "%dl",
+        Gpr::Rbx => "%bl",
+        Gpr::Rsp => "%spl",
+        Gpr::Rbp => "%bpl",
+        Gpr::Rsi => "%sil",
+        Gpr::Rdi => "%dil",
+        Gpr::R8 => "%r8b",
+        Gpr::R9 => "%r9b",
+        Gpr::R10 => "%r10b",
+        Gpr::R11 => "%r11b",
+        Gpr::R12 => "%r12b",
+        Gpr::R13 => "%r13b",
+        Gpr::R14 => "%r14b",
+        Gpr::R15 => "%r15b",
+    }
+}
+
+fn att_gp16(register: Gpr) -> &'static str {
+    match register {
+        Gpr::Rax => "%ax",
+        Gpr::Rcx => "%cx",
+        Gpr::Rdx => "%dx",
+        Gpr::Rbx => "%bx",
+        Gpr::Rsp => "%sp",
+        Gpr::Rbp => "%bp",
+        Gpr::Rsi => "%si",
+        Gpr::Rdi => "%di",
+        Gpr::R8 => "%r8w",
+        Gpr::R9 => "%r9w",
+        Gpr::R10 => "%r10w",
+        Gpr::R11 => "%r11w",
+        Gpr::R12 => "%r12w",
+        Gpr::R13 => "%r13w",
+        Gpr::R14 => "%r14w",
+        Gpr::R15 => "%r15w",
+    }
+}
+
 fn att_reg(register: Gpr, width: GprWidth) -> &'static str {
     match width {
+        GprWidth::W8 => att_gp8(register),
+        GprWidth::W16 => att_gp16(register),
         GprWidth::W32 => att_gp32(register),
         GprWidth::W64 => att_gp(register),
     }
@@ -177,8 +225,21 @@ fn att_operand(operand: GprOperand, width: GprWidth) -> String {
 
 fn att_mnemonic(width: GprWidth) -> &'static str {
     match width {
+        GprWidth::W8 => "b",
+        GprWidth::W16 => "w",
         GprWidth::W32 => "l",
         GprWidth::W64 => "q",
+    }
+}
+
+fn att_xmm(register: Xmm) -> String {
+    format!("%xmm{}", register.code())
+}
+
+fn att_fp_operand(operand: FpOperand) -> String {
+    match operand {
+        FpOperand::Reg(register) => att_xmm(register),
+        FpOperand::Memory { base, disp } => format!("{}({})", disp, att_gp(base)),
     }
 }
 
@@ -190,6 +251,23 @@ fn att_mem_disp(disp: i32) -> String {
     }
 }
 
+fn att_shift(kind: ShiftKind, count: ShiftCount, width: GprWidth, dst: Gpr) -> String {
+    let mnemonic = match kind {
+        ShiftKind::Left => "shl",
+        ShiftKind::RightLogical => "shr",
+        ShiftKind::RightArithmetic => "sar",
+    };
+    let count = match count {
+        ShiftCount::Imm(count) => format!("${count}"),
+        ShiftCount::Cl => "%cl".to_string(),
+    };
+    format!(
+        "{mnemonic}{} {count}, {}",
+        att_mnemonic(width),
+        att_reg(dst, width)
+    )
+}
+
 fn att_instruction(inst: GprInst) -> Option<String> {
     let line = match inst {
         GprInst::Label(label) => format!(".L{}:", label.0),
@@ -198,6 +276,8 @@ fn att_instruction(inst: GprInst) -> Option<String> {
                 (GprWidth::W64, GprOperand::Imm(_)) => "movabsq",
                 (GprWidth::W64, GprOperand::Reg(_)) => "movq",
                 (GprWidth::W32, _) => "movl",
+                (GprWidth::W16, _) => "movw",
+                (GprWidth::W8, _) => "movb",
             };
             format!(
                 "{mnemonic} {}, {}",
@@ -217,6 +297,63 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             att_operand(src, width),
             att_reg(dst, width)
         ),
+        GprInst::Mul { width, dst, src } => match (width, src) {
+            (_, GprOperand::Imm(imm)) => format!(
+                "imul{} ${imm}, {}, {}",
+                att_mnemonic(width),
+                att_reg(dst, width),
+                att_reg(dst, width)
+            ),
+            (_, GprOperand::Reg(src)) => format!(
+                "imul{} {}, {}",
+                att_mnemonic(width),
+                att_reg(src, width),
+                att_reg(dst, width)
+            ),
+        },
+        GprInst::And { width, dst, src } => format!(
+            "and{} {}, {}",
+            att_mnemonic(width),
+            att_operand(src, width),
+            att_reg(dst, width)
+        ),
+        GprInst::Or { width, dst, src } => format!(
+            "or{} {}, {}",
+            att_mnemonic(width),
+            att_operand(src, width),
+            att_reg(dst, width)
+        ),
+        GprInst::Xor { width, dst, src } => format!(
+            "xor{} {}, {}",
+            att_mnemonic(width),
+            att_operand(src, width),
+            att_reg(dst, width)
+        ),
+        GprInst::Neg { width, dst } => {
+            format!("neg{} {}", att_mnemonic(width), att_reg(dst, width))
+        }
+        GprInst::Not { width, dst } => {
+            format!("not{} {}", att_mnemonic(width), att_reg(dst, width))
+        }
+        GprInst::Shift {
+            width,
+            kind,
+            count,
+            dst,
+        } => att_shift(kind, count, width, dst),
+        GprInst::FpMove { dst, src } => {
+            format!("movsd {}, {}", att_fp_operand(src), att_xmm(dst))
+        }
+        GprInst::FpStore { src, base, disp } => {
+            format!("movsd {}, {}({})", att_xmm(src), disp, att_gp(base))
+        }
+        GprInst::FpAdd { dst, src } => format!("addsd {}, {}", att_xmm(src), att_xmm(dst)),
+        GprInst::FpSub { dst, src } => format!("subsd {}, {}", att_xmm(src), att_xmm(dst)),
+        GprInst::FpMul { dst, src } => format!("mulsd {}, {}", att_xmm(src), att_xmm(dst)),
+        GprInst::FpDiv { dst, src } => format!("divsd {}, {}", att_xmm(src), att_xmm(dst)),
+        GprInst::FpCompare { left, right } => {
+            format!("ucomisd {}, {}", att_fp_operand(right), att_xmm(left))
+        }
         GprInst::Cmp { width, left, right } => format!(
             "cmp{} {}, {}",
             att_mnemonic(width),
@@ -234,13 +371,17 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             dst,
             base,
             disp,
-        } => format!(
-            "mov{} {}({}), {}",
-            att_mnemonic(width),
-            disp,
-            att_gp(base),
-            att_reg(dst, width)
-        ),
+        } => match width {
+            GprWidth::W8 => format!("movzbl {}({}), {}", disp, att_gp(base), att_gp32(dst)),
+            GprWidth::W16 => format!("movzwl {}({}), {}", disp, att_gp(base), att_gp32(dst)),
+            GprWidth::W32 | GprWidth::W64 => format!(
+                "mov{} {}({}), {}",
+                att_mnemonic(width),
+                disp,
+                att_gp(base),
+                att_reg(dst, width)
+            ),
+        },
         GprInst::Store {
             width,
             src,
@@ -252,6 +393,48 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             att_reg(src, width),
             disp,
             att_gp(base)
+        ),
+        GprInst::LoadIndexed {
+            width,
+            dst,
+            base,
+            index,
+            scale,
+            disp,
+        } => {
+            let mnemonic = match width {
+                GprWidth::W8 => "movzbl",
+                GprWidth::W16 => "movzwl",
+                GprWidth::W32 => "movl",
+                GprWidth::W64 => "movq",
+            };
+            let dst = match width {
+                GprWidth::W8 | GprWidth::W16 => att_gp32(dst),
+                _ => att_reg(dst, width),
+            };
+            format!(
+                "{mnemonic} {}({},{},{}), {dst}",
+                att_mem_disp(disp),
+                att_gp(base),
+                att_gp(index),
+                scale
+            )
+        }
+        GprInst::StoreIndexed {
+            width,
+            src,
+            base,
+            index,
+            scale,
+            disp,
+        } => format!(
+            "mov{} {}, {}({},{},{})",
+            att_mnemonic(width),
+            att_reg(src, width),
+            att_mem_disp(disp),
+            att_gp(base),
+            att_gp(index),
+            scale
         ),
         GprInst::FrameEnter { frame_size } => {
             format!("pushq %rbp\nmovq %rsp, %rbp\nsubq ${frame_size}, %rsp")
@@ -287,7 +470,27 @@ fn att_instruction(inst: GprInst) -> Option<String> {
         GprInst::Ret => "ret".to_string(),
         // A slow exit targets a host path, not a program label, so the generic
         // fixture listing does not name it.
+        GprInst::RawDivide {
+            width,
+            signed,
+            divisor,
+        } => format!(
+            "{}{} {}",
+            if signed { "idiv" } else { "div" },
+            att_mnemonic(width),
+            att_reg(divisor, width)
+        ),
+        GprInst::SignExtendRax { width } => match width {
+            GprWidth::W32 => "cdq".to_string(),
+            GprWidth::W64 => "cqo".to_string(),
+            GprWidth::W8 | GprWidth::W16 => return None,
+        },
+        GprInst::Push(register) => format!("pushq {}", att_gp(register)),
+        GprInst::Pop(register) => format!("popq {}", att_gp(register)),
         GprInst::SlowExit(_) => return None,
+        // A divide expands to several instructions plus a synthetic local
+        // label; its byte contract is pinned by a dedicated test instead.
+        GprInst::Divide { .. } => return None,
     };
     Some(line)
 }
@@ -443,6 +646,98 @@ fn fixture_program() -> Vec<GprInst> {
             left: Gpr::Rdx,
             right: Gpr::R8,
         },
+        GprInst::Mul {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Reg(Gpr::Rbx),
+        },
+        GprInst::Mul {
+            width: GprWidth::W32,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(3),
+        },
+        GprInst::And {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Reg(Gpr::Rcx),
+        },
+        GprInst::And {
+            width: GprWidth::W32,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(0x0f),
+        },
+        GprInst::Or {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(-2),
+        },
+        GprInst::Or {
+            width: GprWidth::W32,
+            dst: Gpr::Rdx,
+            src: GprOperand::Reg(Gpr::Rbx),
+        },
+        GprInst::Xor {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(5),
+        },
+        GprInst::Xor {
+            width: GprWidth::W32,
+            dst: Gpr::Rdx,
+            src: GprOperand::Reg(Gpr::Rcx),
+        },
+        GprInst::Neg {
+            width: GprWidth::W64,
+            dst: Gpr::R9,
+        },
+        GprInst::Neg {
+            width: GprWidth::W32,
+            dst: Gpr::R10,
+        },
+        GprInst::Not {
+            width: GprWidth::W64,
+            dst: Gpr::R11,
+        },
+        GprInst::Not {
+            width: GprWidth::W32,
+            dst: Gpr::R12,
+        },
+        GprInst::Shift {
+            width: GprWidth::W64,
+            kind: ShiftKind::Left,
+            count: ShiftCount::Imm(3),
+            dst: Gpr::Rax,
+        },
+        GprInst::Shift {
+            width: GprWidth::W64,
+            kind: ShiftKind::RightLogical,
+            count: ShiftCount::Cl,
+            dst: Gpr::Rbx,
+        },
+        GprInst::Shift {
+            width: GprWidth::W64,
+            kind: ShiftKind::RightArithmetic,
+            count: ShiftCount::Imm(1),
+            dst: Gpr::Rcx,
+        },
+        GprInst::Shift {
+            width: GprWidth::W32,
+            kind: ShiftKind::Left,
+            count: ShiftCount::Imm(31),
+            dst: Gpr::Rdx,
+        },
+        GprInst::Shift {
+            width: GprWidth::W32,
+            kind: ShiftKind::RightLogical,
+            count: ShiftCount::Cl,
+            dst: Gpr::Rsi,
+        },
+        GprInst::Shift {
+            width: GprWidth::W32,
+            kind: ShiftKind::RightArithmetic,
+            count: ShiftCount::Imm(2),
+            dst: Gpr::Rdi,
+        },
         GprInst::Load {
             width: GprWidth::W64,
             dst: Gpr::R8,
@@ -466,6 +761,105 @@ fn fixture_program() -> Vec<GprInst> {
             src: Gpr::R9,
             base: Gpr::Rbp,
             disp: -28,
+        },
+        GprInst::Load {
+            width: GprWidth::W8,
+            dst: Gpr::R15,
+            base: Gpr::R13,
+            disp: -3,
+        },
+        GprInst::Store {
+            width: GprWidth::W8,
+            src: Gpr::R9,
+            base: Gpr::Rbp,
+            disp: -5,
+        },
+        GprInst::Load {
+            width: GprWidth::W16,
+            dst: Gpr::R10,
+            base: Gpr::R12,
+            disp: 4,
+        },
+        GprInst::Store {
+            width: GprWidth::W16,
+            src: Gpr::R11,
+            base: Gpr::Rsp,
+            disp: 8,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W64,
+            dst: Gpr::R8,
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 8,
+            disp: 16,
+        },
+        GprInst::StoreIndexed {
+            width: GprWidth::W32,
+            src: Gpr::R9,
+            base: Gpr::R13,
+            index: Gpr::R14,
+            scale: 2,
+            disp: -4,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W8,
+            dst: Gpr::R10,
+            base: Gpr::Rbp,
+            index: Gpr::R15,
+            scale: 4,
+            disp: 0,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W16,
+            dst: Gpr::R11,
+            base: Gpr::R12,
+            index: Gpr::Rbx,
+            scale: 1,
+            disp: 2,
+        },
+        GprInst::FpMove {
+            dst: Xmm::Xmm0,
+            src: FpOperand::Reg(Xmm::Xmm1),
+        },
+        GprInst::FpMove {
+            dst: Xmm::Xmm2,
+            src: FpOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -8,
+            },
+        },
+        GprInst::FpStore {
+            src: Xmm::Xmm2,
+            base: Gpr::Rbp,
+            disp: -16,
+        },
+        GprInst::FpAdd {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::FpSub {
+            dst: Xmm::Xmm9,
+            src: Xmm::Xmm10,
+        },
+        GprInst::FpMul {
+            dst: Xmm::Xmm11,
+            src: Xmm::Xmm12,
+        },
+        GprInst::FpDiv {
+            dst: Xmm::Xmm13,
+            src: Xmm::Xmm14,
+        },
+        GprInst::FpCompare {
+            left: Xmm::Xmm0,
+            right: FpOperand::Reg(Xmm::Xmm1),
+        },
+        GprInst::FpCompare {
+            left: Xmm::Xmm9,
+            right: FpOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -24,
+            },
         },
         GprInst::FrameEnter { frame_size: 32 },
         GprInst::FrameLeave,
@@ -552,6 +946,10 @@ fn frame_enter_and_leave_encode_the_expected_bytes() {
         GprInst::Ret,
     ];
     let encoded = encode_gpr(&program).unwrap();
+    println!(
+        "SIGNED32 {:02x?} labels={:?}",
+        encoded.bytes, encoded.labels
+    );
     assert_eq!(
         encoded.bytes,
         vec![
@@ -653,6 +1051,10 @@ fn call_targets_encode_register_memory_and_index_forms() {
         }),
     ];
     let encoded = encode_gpr(&program).unwrap();
+    println!(
+        "SIGNED32 {:02x?} labels={:?}",
+        encoded.bytes, encoded.labels
+    );
     assert_eq!(
         encoded.bytes,
         vec![
@@ -671,7 +1073,7 @@ fn call_targets_encode_register_memory_and_index_forms() {
             scale: 1,
             disp: 0,
         })]),
-        Err(GprError::CallAddress(AddressError::IndexRegister))
+        Err(GprError::Address(AddressError::IndexRegister))
     );
     assert_eq!(
         encode_gpr(&[GprInst::Call(CallTarget::Index {
@@ -680,7 +1082,7 @@ fn call_targets_encode_register_memory_and_index_forms() {
             scale: 3,
             disp: 0,
         })]),
-        Err(GprError::CallAddress(AddressError::Scale { scale: 3 }))
+        Err(GprError::Address(AddressError::Scale { scale: 3 }))
     );
 }
 
@@ -744,7 +1146,7 @@ fn placed_callees_become_call_instructions_or_explicit_refusals() {
             scale: 1,
             offset: 0,
         }),
-        Err(GprError::CallAddress(AddressError::IndexRegister))
+        Err(GprError::Address(AddressError::IndexRegister))
     );
     assert_eq!(
         call_inst(CCallee::Index {
@@ -753,7 +1155,7 @@ fn placed_callees_become_call_instructions_or_explicit_refusals() {
             scale: 3,
             offset: 0,
         }),
-        Err(GprError::CallAddress(AddressError::Scale { scale: 3 }))
+        Err(GprError::Address(AddressError::Scale { scale: 3 }))
     );
     assert_eq!(
         call_inst(CCallee::Addr {
@@ -1044,5 +1446,961 @@ fn allocated_procedure_passes_slow_exits_through() {
     assert_eq!(
         encoded.slow_exits[0].reason,
         SlowExit::Host("checked division")
+    );
+}
+
+#[test]
+fn allocated_integer_ops_lower_and_stay_register_only() {
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::Mul {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Reg(Gpr::Rbx),
+            },
+            AllocatedInst::And {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Imm(0xff),
+            },
+            AllocatedInst::Or {
+                width: GprWidth::W32,
+                dst: Place::Reg(Gpr::Rcx),
+                src: Place::Imm(1),
+            },
+            AllocatedInst::Xor {
+                width: GprWidth::W32,
+                dst: Place::Reg(Gpr::Rcx),
+                src: Place::Reg(Gpr::Rdx),
+            },
+            AllocatedInst::Neg {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rbx),
+            },
+            AllocatedInst::Not {
+                width: GprWidth::W32,
+                dst: Place::Reg(Gpr::Rbx),
+            },
+            AllocatedInst::Shift {
+                width: GprWidth::W64,
+                kind: ShiftKind::RightArithmetic,
+                count: ShiftCount::Cl,
+                dst: Place::Reg(Gpr::Rbx),
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        lowered,
+        vec![
+            GprInst::Mul {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+                src: GprOperand::Reg(Gpr::Rbx),
+            },
+            GprInst::And {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+                src: GprOperand::Imm(0xff),
+            },
+            GprInst::Or {
+                width: GprWidth::W32,
+                dst: Gpr::Rcx,
+                src: GprOperand::Imm(1),
+            },
+            GprInst::Xor {
+                width: GprWidth::W32,
+                dst: Gpr::Rcx,
+                src: GprOperand::Reg(Gpr::Rdx),
+            },
+            GprInst::Neg {
+                width: GprWidth::W64,
+                dst: Gpr::Rbx,
+            },
+            GprInst::Not {
+                width: GprWidth::W32,
+                dst: Gpr::Rbx,
+            },
+            GprInst::Shift {
+                width: GprWidth::W64,
+                kind: ShiftKind::RightArithmetic,
+                count: ShiftCount::Cl,
+                dst: Gpr::Rbx,
+            },
+            GprInst::Ret,
+        ]
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Mul {
+                width: GprWidth::W64,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Stack {
+                    disp: -8,
+                    byte_size: 8,
+                },
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryOperand)
+    );
+}
+
+#[test]
+fn signed_divide_checks_zero_and_minimum_before_idiv() {
+    let program = [
+        GprInst::Label(Label(0)),
+        GprInst::Divide {
+            width: GprWidth::W32,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: None,
+            slow: Label(0),
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    println!(
+        "SIGNED32 {:02x?} labels={:?}",
+        encoded.bytes, encoded.labels
+    );
+    assert_eq!(
+        encoded.bytes,
+        vec![
+            0x85, 0xc9, // test ecx, ecx
+            0x0f, 0x84, 0xf8, 0xff, 0xff, 0xff, // je slow (backwards)
+            0x83, 0xf9, 0xff, // cmp -1, ecx
+            0x0f, 0x85, 0x0b, 0x00, 0x00, 0x00, // jne after the minimum check
+            0x3d, 0x00, 0x00, 0x00, 0x80, // cmp INT32_MIN, eax
+            0x0f, 0x84, 0xe4, 0xff, 0xff, 0xff, // je slow
+            0x99, // cdq
+            0xf7, 0xf9, // idiv ecx
+            0xc3,
+        ]
+    );
+    assert_eq!(encoded.labels, vec![(Label(0), 0), (Label(1), 28)]);
+    assert!(encoded.slow_exits.is_empty());
+}
+
+#[test]
+fn wide_signed_divide_needs_a_scratch_and_unsigned_divide_clears_rdx() {
+    let program = [
+        GprInst::Label(Label(0)),
+        GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: Some(Gpr::R8),
+            slow: Label(0),
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    assert_eq!(&encoded.bytes[..3], &[0x48, 0x85, 0xc9]);
+    assert_eq!(&encoded.bytes[9..13], &[0x48, 0x83, 0xf9, 0xff]);
+    assert_eq!(
+        &encoded.bytes[19..29],
+        &[0x49, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]
+    );
+    assert_eq!(&encoded.bytes[29..32], &[0x4c, 0x39, 0xc0]);
+    assert_eq!(&encoded.bytes[38..40], &[0x48, 0x99]);
+    assert_eq!(&encoded.bytes[40..43], &[0x48, 0xf7, 0xf9]);
+
+    let unsigned32 = encode_gpr(&[
+        GprInst::Label(Label(0)),
+        GprInst::Divide {
+            width: GprWidth::W32,
+            kind: DivideKind::Unsigned,
+            divisor: Gpr::Rcx,
+            scratch: None,
+            slow: Label(0),
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        &unsigned32.bytes[8..12],
+        &[0x31, 0xd2, 0xf7, 0xf1] // xor edx, edx; div ecx
+    );
+
+    let unsigned64 = encode_gpr(&[
+        GprInst::Label(Label(0)),
+        GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Unsigned,
+            divisor: Gpr::Rcx,
+            scratch: None,
+            slow: Label(0),
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        &unsigned64.bytes[9..15],
+        &[0x48, 0x31, 0xd2, 0x48, 0xf7, 0xf1]
+    );
+}
+
+#[test]
+fn divide_rejects_fixed_register_conflicts() {
+    assert_eq!(
+        encode_gpr(&[GprInst::Divide {
+            width: GprWidth::W32,
+            kind: DivideKind::Unsigned,
+            divisor: Gpr::Rax,
+            scratch: None,
+            slow: Label(0),
+        }]),
+        Err(GprError::Unsupported(
+            "divide divisor conflicts with rax or rdx"
+        ))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: None,
+            slow: Label(0),
+        }]),
+        Err(GprError::Unsupported(
+            "64-bit signed divide needs a scratch register"
+        ))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: Some(Gpr::Rdx),
+            slow: Label(0),
+        }]),
+        Err(GprError::Unsupported(
+            "64-bit signed divide scratch conflicts"
+        ))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: Some(Gpr::Rcx),
+            slow: Label(0),
+        }]),
+        Err(GprError::Unsupported(
+            "64-bit signed divide scratch conflicts"
+        ))
+    );
+}
+
+#[test]
+fn allocated_divide_lowers_and_requires_a_register_divisor() {
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::Divide {
+                width: GprWidth::W32,
+                kind: DivideKind::Unsigned,
+                divisor: Place::Reg(Gpr::Rcx),
+                scratch: None,
+                slow: Label(0),
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        lowered,
+        vec![
+            GprInst::Divide {
+                width: GprWidth::W32,
+                kind: DivideKind::Unsigned,
+                divisor: Gpr::Rcx,
+                scratch: None,
+                slow: Label(0),
+            },
+            GprInst::Ret,
+        ]
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Divide {
+                width: GprWidth::W64,
+                kind: DivideKind::Signed,
+                divisor: Place::Stack {
+                    disp: -8,
+                    byte_size: 8,
+                },
+                scratch: Some(Place::Reg(Gpr::R8)),
+                slow: Label(0),
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryOperand)
+    );
+}
+
+#[test]
+fn narrow_and_indexed_addresses_follow_x86_encoding_rules() {
+    let encoded = encode_gpr(&[
+        GprInst::Load {
+            width: GprWidth::W8,
+            dst: Gpr::R15,
+            base: Gpr::R13,
+            disp: -3,
+        },
+        GprInst::Store {
+            width: GprWidth::W8,
+            src: Gpr::Rbp,
+            base: Gpr::Rbp,
+            disp: -5,
+        },
+        GprInst::Load {
+            width: GprWidth::W16,
+            dst: Gpr::R10,
+            base: Gpr::R12,
+            disp: 4,
+        },
+        GprInst::Store {
+            width: GprWidth::W16,
+            src: Gpr::R11,
+            base: Gpr::Rsp,
+            disp: 8,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W8,
+            dst: Gpr::R10,
+            base: Gpr::Rbp,
+            index: Gpr::R15,
+            scale: 4,
+            disp: 0,
+        },
+    ])
+    .unwrap();
+    assert_eq!(&encoded.bytes[..6], &[0x45, 0x0f, 0xb6, 0x7d, 0xfd, 0x40]);
+    assert_eq!(&encoded.bytes[5..9], &[0x40, 0x88, 0x6d, 0xfb]);
+    assert_eq!(&encoded.bytes[9..15], &[0x45, 0x0f, 0xb7, 0x54, 0x24, 0x04]);
+    assert_eq!(
+        &encoded.bytes[15..21],
+        &[0x66, 0x44, 0x89, 0x5c, 0x24, 0x08]
+    );
+    assert_eq!(
+        &encoded.bytes[21..27],
+        &[0x46, 0x0f, 0xb6, 0x54, 0xbd, 0x00]
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::LoadIndexed {
+            width: GprWidth::W32,
+            dst: Gpr::Rax,
+            base: Gpr::Rax,
+            index: Gpr::Rsp,
+            scale: 1,
+            disp: 0,
+        }]),
+        Err(GprError::Address(AddressError::IndexRegister))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::StoreIndexed {
+            width: GprWidth::W8,
+            src: Gpr::Rax,
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 1,
+            disp: 0,
+        }]),
+        Err(GprError::Unsupported(
+            "a narrow indexed store is not emitted"
+        ))
+    );
+    assert_eq!(
+        encode_gpr(&[GprInst::Add {
+            width: GprWidth::W8,
+            dst: Gpr::Rax,
+            src: GprOperand::Reg(Gpr::Rcx),
+        }]),
+        Err(GprError::Unsupported("8- and 16-bit arithmetic"))
+    );
+}
+
+#[test]
+fn narrow_memory_and_indexed_addressing_match_the_model() {
+    let program = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(0x1234_5678_9abc_def0_u64 as i64),
+        },
+        GprInst::Store {
+            width: GprWidth::W8,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            disp: 0,
+        },
+        GprInst::Load {
+            width: GprWidth::W8,
+            dst: Gpr::Rcx,
+            base: Gpr::Rax,
+            disp: 0,
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(0x1122_3344_5566_7788),
+        },
+        GprInst::Store {
+            width: GprWidth::W16,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            disp: 2,
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::R11,
+            src: GprOperand::Imm(4),
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W16,
+            dst: Gpr::R9,
+            base: Gpr::Rax,
+            index: Gpr::R11,
+            scale: 1,
+            disp: -2,
+        },
+        GprInst::StoreIndexed {
+            width: GprWidth::W32,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            index: Gpr::R11,
+            scale: 2,
+            disp: 0,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W32,
+            dst: Gpr::R10,
+            base: Gpr::Rax,
+            index: Gpr::R11,
+            scale: 2,
+            disp: 0,
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.execute(&program).unwrap();
+    assert_eq!(machine.register(Gpr::Rcx), 0xf0);
+    assert_eq!(machine.register(Gpr::R9), 0x7788);
+    assert_eq!(machine.register(Gpr::R10), 0x5566_7788);
+    assert_eq!(machine.memory.get(&8), Some(&0x5566_7788));
+}
+
+#[test]
+fn narrow_spill_slots_reload_and_store_through_the_frame() {
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::Move {
+                width: GprWidth::W8,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Stack {
+                    disp: -4,
+                    byte_size: 4,
+                },
+            },
+            AllocatedInst::Move {
+                width: GprWidth::W16,
+                dst: Place::Stack {
+                    disp: -4,
+                    byte_size: 4,
+                },
+                src: Place::Reg(Gpr::Rcx),
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        lowered,
+        vec![
+            GprInst::Load {
+                width: GprWidth::W8,
+                dst: Gpr::Rax,
+                base: Gpr::Rbp,
+                disp: -4,
+            },
+            GprInst::Store {
+                width: GprWidth::W16,
+                src: Gpr::Rcx,
+                base: Gpr::Rbp,
+                disp: -4,
+            },
+            GprInst::Ret,
+        ]
+    );
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::Move {
+                width: GprWidth::W8,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Imm(1),
+            }],
+            None,
+        ),
+        Err(ProcedureError::Gpr(GprError::Unsupported(
+            "8- and 16-bit register moves"
+        )))
+    );
+}
+
+#[test]
+fn floating_temporaries_resolve_to_xmm_or_a_spill() {
+    use crate::air::{
+        AllocateOptions, BankBudget, Block, Code, Inst, Mention, Role, allocate, resolve_tmp,
+    };
+    let a = crate::air::Tmp::fp(10);
+    let b = crate::air::Tmp::fp(11);
+    let code = Code::new([Block::new(
+        [
+            Inst::mentions([Mention::new(a, Role::Def)]),
+            Inst::mentions([Mention::new(b, Role::Def)]),
+            Inst::mentions([Mention::new(a, Role::Use)]),
+            Inst::mentions([Mention::new(b, Role::Use)]),
+        ],
+        [],
+    )]);
+    let options = AllocateOptions {
+        fp: BankBudget {
+            palette: vec![0],
+            widths: [(a, 8), (b, 8)].into(),
+            ..BankBudget::default()
+        },
+        ..AllocateOptions::default()
+    };
+    let allocation = allocate(&code, &options).unwrap();
+    let a_place = resolve_tmp(a, &allocation).unwrap();
+    let b_place = resolve_tmp(b, &allocation).unwrap();
+    let (register_place, stack_place) = match (a_place, b_place) {
+        (reg @ Place::Xmm(_), stack @ Place::Stack { .. })
+        | (stack @ Place::Stack { .. }, reg @ Place::Xmm(_)) => (reg, stack),
+        _ => panic!("one floating temporary must spill"),
+    };
+    let Place::Xmm(register) = register_place else {
+        unreachable!()
+    };
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::FpMove {
+                dst: stack_place,
+                src: register_place,
+            },
+            AllocatedInst::FpMove {
+                dst: register_place,
+                src: stack_place,
+            },
+            AllocatedInst::FpCompare {
+                left: register_place,
+                right: stack_place,
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(lowered[0], GprInst::FpStore { .. }));
+    assert!(matches!(
+        lowered[1],
+        GprInst::FpMove {
+            src: FpOperand::Memory { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        lowered[2],
+        GprInst::FpCompare {
+            right: FpOperand::Memory { .. },
+            ..
+        }
+    ));
+    assert_eq!(lowered[0].clone(), {
+        let GprInst::FpStore { src, .. } = lowered[0] else {
+            unreachable!()
+        };
+        assert_eq!(src, register);
+        lowered[0]
+    });
+    assert!(!encode_gpr(&lowered).unwrap().bytes.is_empty());
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::FpMove {
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Xmm(Xmm::Xmm0),
+            }],
+            None,
+        ),
+        Err(ProcedureError::Gpr(GprError::Unsupported(
+            "this floating-point move form"
+        )))
+    );
+}
+
+fn assert_round_trip(program: &[GprInst], seed: impl Fn(&mut Machine)) {
+    let encoded = encode_gpr(program).unwrap();
+    let decoded = decode_program(&encoded.bytes).unwrap();
+    let mut expected = Machine::default();
+    seed(&mut expected);
+    expected.execute(program).unwrap();
+    let mut actual = Machine::default();
+    seed(&mut actual);
+    actual.execute(&decoded).unwrap();
+    assert_eq!(expected.regs, actual.regs, "registers");
+    assert_eq!(expected.fregs, actual.fregs, "xmm registers");
+    assert_eq!(expected.memory, actual.memory, "memory");
+    assert_eq!(expected.returned, actual.returned);
+}
+
+#[test]
+fn decoded_words_execute_like_the_checked_instruction_list() {
+    let integer_loop = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(0),
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Label(Label(0)),
+        GprInst::Add {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Reg(Gpr::Rcx),
+        },
+        GprInst::Shift {
+            width: GprWidth::W64,
+            kind: ShiftKind::Left,
+            count: ShiftCount::Imm(1),
+            dst: Gpr::Rdx,
+        },
+        GprInst::Mul {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Reg(Gpr::Rcx),
+        },
+        GprInst::And {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(0x3f),
+        },
+        GprInst::Or {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Xor {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(3),
+        },
+        GprInst::Not {
+            width: GprWidth::W64,
+            dst: Gpr::Rsi,
+        },
+        GprInst::Neg {
+            width: GprWidth::W64,
+            dst: Gpr::Rsi,
+        },
+        GprInst::Add {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Cmp {
+            width: GprWidth::W64,
+            left: Gpr::Rcx,
+            right: GprOperand::Imm(5),
+        },
+        GprInst::Branch {
+            condition: Condition::NotEqual,
+            target: Label(0),
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&integer_loop, |_| {});
+
+    let narrow = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(0x1122_3344_5566_7788),
+        },
+        GprInst::Store {
+            width: GprWidth::W8,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            disp: 0,
+        },
+        GprInst::Store {
+            width: GprWidth::W16,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            disp: 2,
+        },
+        GprInst::Load {
+            width: GprWidth::W8,
+            dst: Gpr::Rcx,
+            base: Gpr::Rax,
+            disp: 0,
+        },
+        GprInst::Load {
+            width: GprWidth::W16,
+            dst: Gpr::R9,
+            base: Gpr::Rax,
+            disp: 2,
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::R11,
+            src: GprOperand::Imm(4),
+        },
+        GprInst::StoreIndexed {
+            width: GprWidth::W32,
+            src: Gpr::Rdx,
+            base: Gpr::Rax,
+            index: Gpr::R11,
+            scale: 2,
+            disp: 0,
+        },
+        GprInst::LoadIndexed {
+            width: GprWidth::W32,
+            dst: Gpr::R10,
+            base: Gpr::Rax,
+            index: Gpr::R11,
+            scale: 2,
+            disp: 0,
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&narrow, |_| {});
+
+    let frame = [
+        GprInst::FrameEnter { frame_size: 16 },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(7),
+        },
+        GprInst::Store {
+            width: GprWidth::W64,
+            src: Gpr::Rax,
+            base: Gpr::Rbp,
+            disp: -16,
+        },
+        GprInst::Load {
+            width: GprWidth::W64,
+            dst: Gpr::Rbx,
+            base: Gpr::Rbp,
+            disp: -16,
+        },
+        GprInst::FrameLeave,
+        GprInst::Ret,
+    ];
+    assert_round_trip(&frame, |_| {});
+
+    let divide = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(100),
+        },
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(7),
+        },
+        GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Signed,
+            divisor: Gpr::Rcx,
+            scratch: Some(Gpr::R8),
+            slow: Label(1),
+        },
+        GprInst::Ret,
+        GprInst::Label(Label(1)),
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(-1),
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&divide, |_| {});
+
+    let divide_trap = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rcx,
+            src: GprOperand::Imm(0),
+        },
+        GprInst::Divide {
+            width: GprWidth::W64,
+            kind: DivideKind::Unsigned,
+            divisor: Gpr::Rcx,
+            scratch: None,
+            slow: Label(1),
+        },
+        GprInst::Ret,
+        GprInst::Label(Label(1)),
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rdx,
+            src: GprOperand::Imm(9),
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&divide_trap, |_| {});
+
+    let floating = [
+        GprInst::FpAdd {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::FpSub {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::FpMul {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm3,
+        },
+        GprInst::FpDiv {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm4,
+        },
+        GprInst::FpCompare {
+            left: Xmm::Xmm0,
+            right: FpOperand::Reg(Xmm::Xmm5),
+        },
+        GprInst::Branch {
+            condition: Condition::Above,
+            target: Label(0),
+        },
+        GprInst::Ret,
+        GprInst::Label(Label(0)),
+        GprInst::FpStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rbp,
+            disp: -8,
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&floating, |machine| {
+        machine.fregs[Xmm::Xmm0.code() as usize] = 1.5f64.to_bits();
+        machine.fregs[Xmm::Xmm1.code() as usize] = 2.0f64.to_bits();
+        machine.fregs[Xmm::Xmm2.code() as usize] = 0.5f64.to_bits();
+        machine.fregs[Xmm::Xmm3.code() as usize] = 4.0f64.to_bits();
+        machine.fregs[Xmm::Xmm4.code() as usize] = 2.0f64.to_bits();
+        machine.fregs[Xmm::Xmm5.code() as usize] = 5.0f64.to_bits();
+    });
+}
+
+#[test]
+fn decoded_unordered_compare_follows_parity() {
+    let program = [
+        GprInst::FpCompare {
+            left: Xmm::Xmm0,
+            right: FpOperand::Reg(Xmm::Xmm1),
+        },
+        GprInst::Branch {
+            condition: Condition::Parity,
+            target: Label(0),
+        },
+        GprInst::Ret,
+        GprInst::Label(Label(0)),
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&program, |machine| {
+        machine.fregs[Xmm::Xmm0.code() as usize] = f64::NAN.to_bits();
+        machine.fregs[Xmm::Xmm1.code() as usize] = 1.0f64.to_bits();
+    });
+}
+
+#[test]
+fn decoded_calls_are_visible_and_cannot_run_without_a_callee() {
+    let program = [
+        GprInst::Move {
+            width: GprWidth::W64,
+            dst: Gpr::R10,
+            src: GprOperand::Imm(1),
+        },
+        GprInst::FpAdd {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::Call(CallTarget::Reg(Gpr::R11)),
+        GprInst::FpSub {
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    let decoded = decode_program(&encoded.bytes).unwrap();
+    assert!(
+        decoded
+            .iter()
+            .any(|inst| matches!(inst, GprInst::Call(CallTarget::Reg(Gpr::R11))))
+    );
+    assert!(
+        decoded
+            .iter()
+            .any(|inst| matches!(inst, GprInst::FpAdd { .. }))
+    );
+    assert!(
+        decoded
+            .iter()
+            .any(|inst| matches!(inst, GprInst::FpSub { .. }))
+    );
+    assert_eq!(
+        Machine::default().execute(&decoded),
+        Err(ModelError::Unsupported("a call"))
+    );
+}
+
+#[test]
+fn decoder_rejects_malformed_and_out_of_contract_words() {
+    assert_eq!(decode_program(&[0xb8]), Err(DecodeError::Truncated));
+    assert_eq!(
+        decode_program(&[0x06]),
+        Err(DecodeError::UnsupportedOpcode(0x06))
+    );
+    assert_eq!(
+        decode_program(&[0x8b, 0x05, 0, 0, 0, 0]),
+        Err(DecodeError::RipRelative)
+    );
+    assert_eq!(
+        decode_program(&[0xe9, 0xfc, 0xff, 0xff, 0xff]),
+        Err(DecodeError::BranchTarget(1))
+    );
+    assert_eq!(
+        decode_program(&[0xc1, 0xd8, 0x01]),
+        Err(DecodeError::Unsupported("a shift group opcode"))
+    );
+    assert_eq!(
+        decode_program(&vec![0u8; MAX_DECODED_BYTES + 1]),
+        Err(DecodeError::TooLarge(MAX_DECODED_BYTES + 1))
+    );
+    assert!(decode_program(&[]).unwrap().is_empty());
+    assert_eq!(
+        decode_program(&[0x8a, 0xc0]),
+        Err(DecodeError::Unsupported("a non-extending narrow load"))
+    );
+    assert_eq!(
+        decode_program(&[0x66, 0x8b, 0xc0]),
+        Err(DecodeError::Unsupported("a non-extending narrow load"))
     );
 }

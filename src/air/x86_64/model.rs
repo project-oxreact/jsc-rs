@@ -8,7 +8,10 @@
 //! Only the operations the encoder covers are modelled. A call is refused
 //! because the callee is outside this procedure.
 
-use super::{Condition, Gpr, GprInst, GprOperand, GprWidth, Label};
+use super::{
+    Condition, DivideKind, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label, ShiftCount,
+    ShiftKind, Xmm,
+};
 use std::collections::BTreeMap;
 
 /// Half-width of the model memory window in bytes.
@@ -24,6 +27,8 @@ pub enum ModelError {
     DuplicateLabel(u32),
     MissingLabel(u32),
     OutOfBounds(i64),
+    /// A raw divide reached a zero divisor or the signed minimum by -1 case.
+    DivideTrap,
     Unsupported(&'static str),
 }
 
@@ -36,6 +41,7 @@ impl std::fmt::Display for ModelError {
             Self::OutOfBounds(address) => {
                 write!(f, "model memory address {address} is outside the window")
             }
+            Self::DivideTrap => write!(f, "the raw divide trapped"),
             Self::Unsupported(what) => write!(f, "the model does not execute {what}"),
         }
     }
@@ -63,10 +69,52 @@ enum Flow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
     pub regs: [u64; 16],
+    pub fregs: [u64; 16],
     pub memory: BTreeMap<i64, u64>,
     pub returned: bool,
     flags: Flags,
     steps: usize,
+}
+
+fn inst_width(inst: GprInst) -> Option<GprWidth> {
+    match inst {
+        GprInst::Move { width, .. }
+        | GprInst::Add { width, .. }
+        | GprInst::Sub { width, .. }
+        | GprInst::Mul { width, .. }
+        | GprInst::And { width, .. }
+        | GprInst::Or { width, .. }
+        | GprInst::Xor { width, .. }
+        | GprInst::Neg { width, .. }
+        | GprInst::Not { width, .. }
+        | GprInst::Shift { width, .. }
+        | GprInst::Divide { width, .. }
+        | GprInst::Cmp { width, .. }
+        | GprInst::Test { width, .. }
+        | GprInst::Load { width, .. }
+        | GprInst::Store { width, .. }
+        | GprInst::LoadIndexed { width, .. }
+        | GprInst::StoreIndexed { width, .. } => Some(width),
+        GprInst::FpMove { .. }
+        | GprInst::FpStore { .. }
+        | GprInst::FpAdd { .. }
+        | GprInst::FpSub { .. }
+        | GprInst::FpMul { .. }
+        | GprInst::FpDiv { .. }
+        | GprInst::FpCompare { .. }
+        | GprInst::Label(_)
+        | GprInst::RawDivide { .. }
+        | GprInst::SignExtendRax { .. }
+        | GprInst::Push(_)
+        | GprInst::Pop(_)
+        | GprInst::FrameEnter { .. }
+        | GprInst::FrameLeave
+        | GprInst::Call(_)
+        | GprInst::SlowExit(_)
+        | GprInst::Branch { .. }
+        | GprInst::Jump { .. }
+        | GprInst::Ret => None,
+    }
 }
 
 impl Machine {
@@ -77,6 +125,35 @@ impl Machine {
 
     fn set_register(&mut self, register: Gpr, value: u64) {
         self.regs[register.code() as usize] = value;
+    }
+
+    #[must_use]
+    pub fn xmm(&self, register: Xmm) -> u64 {
+        self.fregs[register.code() as usize]
+    }
+
+    fn set_xmm(&mut self, register: Xmm, value: u64) {
+        self.fregs[register.code() as usize] = value;
+    }
+
+    fn fp_compare_flags(&mut self, left: f64, right: f64) {
+        if left.is_nan() || right.is_nan() {
+            self.flags = Flags {
+                zero: true,
+                sign: false,
+                carry: true,
+                overflow: false,
+                parity: true,
+            };
+        } else {
+            self.flags = Flags {
+                zero: left == right,
+                sign: false,
+                carry: left < right,
+                overflow: false,
+                parity: false,
+            };
+        }
     }
 
     fn value(&self, operand: GprOperand) -> u64 {
@@ -95,22 +172,47 @@ impl Machine {
     }
 
     fn load(&self, address: i64, width: GprWidth) -> u64 {
+        let value = self.memory.get(&address).copied().unwrap_or(0);
         match width {
-            GprWidth::W32 => self.memory.get(&address).copied().unwrap_or(0) & 0xffff_ffff,
-            GprWidth::W64 => self.memory.get(&address).copied().unwrap_or(0),
+            GprWidth::W8 => value & 0xff,
+            GprWidth::W16 => value & 0xffff,
+            GprWidth::W32 => value & 0xffff_ffff,
+            GprWidth::W64 => value,
         }
     }
 
     fn store(&mut self, address: i64, width: GprWidth, value: u64) {
         let value = match width {
+            GprWidth::W8 => value & 0xff,
+            GprWidth::W16 => value & 0xffff,
             GprWidth::W32 => value & 0xffff_ffff,
             GprWidth::W64 => value,
         };
         self.memory.insert(address, value);
     }
 
+    fn indexed_address(
+        &self,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    ) -> Result<i64, ModelError> {
+        if !matches!(scale, 1 | 2 | 4 | 8) || index == Gpr::Rsp {
+            return Err(ModelError::Unsupported("SIB index or scale"));
+        }
+        let address = (self.register(base) as i64)
+            .wrapping_add((self.register(index) as i64).wrapping_mul(i64::from(scale)))
+            .wrapping_add(i64::from(disp));
+        if !(-MODEL_MEMORY_WINDOW..MODEL_MEMORY_WINDOW).contains(&address) {
+            return Err(ModelError::OutOfBounds(address));
+        }
+        Ok(address)
+    }
+
     fn set_logic_flags(&mut self, result: u64, width: GprWidth) {
         let (sign_bit, mask) = match width {
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
             GprWidth::W32 => (1u64 << 31, 0xffff_ffff),
             GprWidth::W64 => (1u64 << 63, u64::MAX),
         };
@@ -145,6 +247,7 @@ impl Machine {
                 self.flags.overflow = overflow;
                 result
             }
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
         }
     }
 
@@ -169,6 +272,7 @@ impl Machine {
                 self.flags.overflow = overflow;
                 result
             }
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
         }
     }
 
@@ -182,7 +286,117 @@ impl Machine {
                 let result = left & right;
                 self.set_logic_flags(result, width);
             }
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
         }
+    }
+
+    fn and(&mut self, left: u64, right: u64, width: GprWidth) -> u64 {
+        let result = match width {
+            GprWidth::W32 => u64::from((left as u32) & (right as u32)),
+            GprWidth::W64 => left & right,
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        self.set_logic_flags(result, width);
+        result
+    }
+
+    fn or(&mut self, left: u64, right: u64, width: GprWidth) -> u64 {
+        let result = match width {
+            GprWidth::W32 => u64::from((left as u32) | (right as u32)),
+            GprWidth::W64 => left | right,
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        self.set_logic_flags(result, width);
+        result
+    }
+
+    fn xor(&mut self, left: u64, right: u64, width: GprWidth) -> u64 {
+        let result = match width {
+            GprWidth::W32 => u64::from((left as u32) ^ (right as u32)),
+            GprWidth::W64 => left ^ right,
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        self.set_logic_flags(result, width);
+        result
+    }
+
+    fn mul(&mut self, left: u64, right: u64, width: GprWidth) -> u64 {
+        let (result, overflow) = match width {
+            GprWidth::W32 => {
+                let product = i64::from(left as u32 as i32) * i64::from(right as u32 as i32);
+                let result = u64::from(product as u32);
+                (result, product != i64::from(result as u32 as i32))
+            }
+            GprWidth::W64 => {
+                let product = i128::from(left as i64) * i128::from(right as i64);
+                let result = product as u64;
+                (result, product != i128::from(result as i64))
+            }
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        self.set_logic_flags(result, width);
+        // x86 defines CF and OF as the signed overflow indication; the other
+        // arithmetic flags are architecturally undefined. The model sets them
+        // from the result so the decoder comparison stays deterministic.
+        self.flags.carry = overflow;
+        self.flags.overflow = overflow;
+        result
+    }
+
+    fn negate(&mut self, value: u64, width: GprWidth) -> u64 {
+        let (result, carry, overflow) = match width {
+            GprWidth::W32 => {
+                let operand = value as u32;
+                (
+                    u64::from(operand.wrapping_neg()),
+                    operand != 0,
+                    operand == 1 << 31,
+                )
+            }
+            GprWidth::W64 => (value.wrapping_neg(), value != 0, value == 1 << 63),
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        self.set_logic_flags(result, width);
+        self.flags.carry = carry;
+        self.flags.overflow = overflow;
+        result
+    }
+
+    fn shift(&mut self, value: u64, count: u32, kind: ShiftKind, width: GprWidth) -> u64 {
+        let bits = match width {
+            GprWidth::W32 => 32u32,
+            GprWidth::W64 => 64u32,
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        let mask = match width {
+            GprWidth::W32 => u64::from(u32::MAX),
+            GprWidth::W64 => u64::MAX,
+            GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+        };
+        let count = count % bits;
+        if count == 0 {
+            return value & mask;
+        }
+        let value = value & mask;
+        let sign = (value >> (bits - 1)) & 1 != 0;
+        let result = match kind {
+            ShiftKind::Left => (value << count) & mask,
+            ShiftKind::RightLogical => value >> count,
+            ShiftKind::RightArithmetic if sign => (value >> count) | (mask << (bits - count)),
+            ShiftKind::RightArithmetic => value >> count,
+        } & mask;
+        self.set_logic_flags(result, width);
+        self.flags.carry = match kind {
+            ShiftKind::Left => (value >> (bits - count)) & 1 != 0,
+            _ => (value >> (count - 1)) & 1 != 0,
+        };
+        self.flags.overflow = count == 1
+            && match kind {
+                ShiftKind::Left => ((result >> (bits - 1)) & 1 != 0) != sign,
+                ShiftKind::RightLogical => sign,
+                ShiftKind::RightArithmetic => false,
+            };
+        result
     }
 
     fn condition(&self, condition: Condition) -> bool {
@@ -229,12 +443,25 @@ impl Machine {
         if self.steps > MODEL_MAX_STEPS {
             return Err(ModelError::StepLimit);
         }
+        if let Some(width) = inst_width(inst) {
+            let memory = matches!(
+                inst,
+                GprInst::Load { .. }
+                    | GprInst::Store { .. }
+                    | GprInst::LoadIndexed { .. }
+                    | GprInst::StoreIndexed { .. }
+            );
+            if !memory && !matches!(width, GprWidth::W32 | GprWidth::W64) {
+                return Err(ModelError::Unsupported("8- and 16-bit arithmetic"));
+            }
+        }
         match inst {
             GprInst::Label(_) => {}
             GprInst::Move { width, dst, src } => {
                 let value = match width {
                     GprWidth::W32 => self.value(src) & 0xffff_ffff,
                     GprWidth::W64 => self.value(src),
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
                 };
                 self.set_register(dst, value);
             }
@@ -246,6 +473,214 @@ impl Machine {
                 let result = self.sub(self.register(dst), self.value(src), width);
                 self.set_register(dst, result);
             }
+            GprInst::Mul { width, dst, src } => {
+                let result = self.mul(self.register(dst), self.value(src), width);
+                self.set_register(dst, result);
+            }
+            GprInst::And { width, dst, src } => {
+                let result = self.and(self.register(dst), self.value(src), width);
+                self.set_register(dst, result);
+            }
+            GprInst::Or { width, dst, src } => {
+                let result = self.or(self.register(dst), self.value(src), width);
+                self.set_register(dst, result);
+            }
+            GprInst::Xor { width, dst, src } => {
+                let result = self.xor(self.register(dst), self.value(src), width);
+                self.set_register(dst, result);
+            }
+            GprInst::Neg { width, dst } => {
+                let result = self.negate(self.register(dst), width);
+                self.set_register(dst, result);
+            }
+            GprInst::Not { width, dst } => {
+                let result = match width {
+                    GprWidth::W32 => u64::from(!(self.register(dst) as u32)),
+                    GprWidth::W64 => !self.register(dst),
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                // x86 NOT leaves every arithmetic flag unchanged.
+                self.set_register(dst, result);
+            }
+            GprInst::Shift {
+                width,
+                kind,
+                count,
+                dst,
+            } => {
+                let count = match count {
+                    ShiftCount::Imm(count) => u32::from(count),
+                    ShiftCount::Cl => self.register(Gpr::Rcx) as u32,
+                };
+                let result = self.shift(self.register(dst), count, kind, width);
+                self.set_register(dst, result);
+            }
+            GprInst::Divide {
+                width,
+                kind,
+                divisor,
+                slow,
+                ..
+            } => {
+                let divisor_value = self.register(divisor);
+                let dividend = self.register(Gpr::Rax);
+                let mask = match width {
+                    GprWidth::W32 => u64::from(u32::MAX),
+                    GprWidth::W64 => u64::MAX,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                let minimum = match width {
+                    GprWidth::W32 => 1u64 << 31,
+                    GprWidth::W64 => 1u64 << 63,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                let negative_one = match width {
+                    GprWidth::W32 => u64::from(u32::MAX),
+                    GprWidth::W64 => u64::MAX,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                let trap = (divisor_value & mask) == 0
+                    || (kind == DivideKind::Signed
+                        && (dividend & mask) == minimum
+                        && (divisor_value & mask) == negative_one);
+                if trap {
+                    return self.label(slow, labels).map(Flow::Jump);
+                }
+                let (quotient, remainder) = match (width, kind) {
+                    (GprWidth::W32, DivideKind::Signed) => {
+                        let dividend = dividend as u32 as i32;
+                        let divisor = divisor_value as u32 as i32;
+                        (
+                            u64::from(dividend.wrapping_div(divisor) as u32),
+                            u64::from(dividend.wrapping_rem(divisor) as u32),
+                        )
+                    }
+                    (GprWidth::W32, DivideKind::Unsigned) => (
+                        u64::from((dividend as u32) / (divisor_value as u32)),
+                        u64::from((dividend as u32) % (divisor_value as u32)),
+                    ),
+                    (GprWidth::W64, DivideKind::Signed) => (
+                        (dividend as i64).wrapping_div(divisor_value as i64) as u64,
+                        (dividend as i64).wrapping_rem(divisor_value as i64) as u64,
+                    ),
+                    (GprWidth::W64, DivideKind::Unsigned) => {
+                        (dividend / divisor_value, dividend % divisor_value)
+                    }
+                    (GprWidth::W8 | GprWidth::W16, _) => {
+                        unreachable!("checked before the step")
+                    }
+                };
+                // x86 leaves the arithmetic flags undefined after a divide.
+                self.set_register(Gpr::Rax, quotient);
+                self.set_register(Gpr::Rdx, remainder);
+            }
+            GprInst::FpMove { dst, src } => {
+                let value = match src {
+                    FpOperand::Reg(src) => self.xmm(src),
+                    FpOperand::Memory { base, disp } => {
+                        let address = self.address(base, disp)?;
+                        self.load(address, GprWidth::W64)
+                    }
+                };
+                self.set_xmm(dst, value);
+            }
+            GprInst::FpStore { src, base, disp } => {
+                let address = self.address(base, disp)?;
+                let value = self.xmm(src);
+                self.store(address, GprWidth::W64, value);
+            }
+            GprInst::FpAdd { dst, src } => {
+                let result = f64::from_bits(self.xmm(dst)) + f64::from_bits(self.xmm(src));
+                self.set_xmm(dst, result.to_bits());
+            }
+            GprInst::FpSub { dst, src } => {
+                let result = f64::from_bits(self.xmm(dst)) - f64::from_bits(self.xmm(src));
+                self.set_xmm(dst, result.to_bits());
+            }
+            GprInst::FpMul { dst, src } => {
+                let result = f64::from_bits(self.xmm(dst)) * f64::from_bits(self.xmm(src));
+                self.set_xmm(dst, result.to_bits());
+            }
+            GprInst::FpDiv { dst, src } => {
+                let result = f64::from_bits(self.xmm(dst)) / f64::from_bits(self.xmm(src));
+                self.set_xmm(dst, result.to_bits());
+            }
+            GprInst::FpCompare { left, right } => {
+                let right = match right {
+                    FpOperand::Reg(right) => f64::from_bits(self.xmm(right)),
+                    FpOperand::Memory { base, disp } => {
+                        let address = self.address(base, disp)?;
+                        f64::from_bits(self.load(address, GprWidth::W64))
+                    }
+                };
+                let left = f64::from_bits(self.xmm(left));
+                self.fp_compare_flags(left, right);
+            }
+            GprInst::RawDivide {
+                width,
+                signed,
+                divisor,
+            } => {
+                let divisor_value = self.register(divisor);
+                let dividend = self.register(Gpr::Rax);
+                let mask = match width {
+                    GprWidth::W32 => u64::from(u32::MAX),
+                    GprWidth::W64 => u64::MAX,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                let minimum = match width {
+                    GprWidth::W32 => 1u64 << 31,
+                    GprWidth::W64 => 1u64 << 63,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                let negative_one = match width {
+                    GprWidth::W32 => u64::from(u32::MAX),
+                    GprWidth::W64 => u64::MAX,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                if (divisor_value & mask) == 0
+                    || (signed
+                        && (dividend & mask) == minimum
+                        && (divisor_value & mask) == negative_one)
+                {
+                    return Err(ModelError::DivideTrap);
+                }
+                let (quotient, remainder) = match (width, signed) {
+                    (GprWidth::W32, true) => {
+                        let dividend = dividend as u32 as i32;
+                        let divisor = divisor_value as u32 as i32;
+                        (
+                            u64::from(dividend.wrapping_div(divisor) as u32),
+                            u64::from(dividend.wrapping_rem(divisor) as u32),
+                        )
+                    }
+                    (GprWidth::W32, false) => (
+                        u64::from((dividend as u32) / (divisor_value as u32)),
+                        u64::from((dividend as u32) % (divisor_value as u32)),
+                    ),
+                    (GprWidth::W64, true) => (
+                        (dividend as i64).wrapping_div(divisor_value as i64) as u64,
+                        (dividend as i64).wrapping_rem(divisor_value as i64) as u64,
+                    ),
+                    (GprWidth::W64, false) => (dividend / divisor_value, dividend % divisor_value),
+                    (GprWidth::W8 | GprWidth::W16, _) => {
+                        unreachable!("checked before the step")
+                    }
+                };
+                self.set_register(Gpr::Rax, quotient);
+                self.set_register(Gpr::Rdx, remainder);
+            }
+            GprInst::SignExtendRax { width } => {
+                let value = self.register(Gpr::Rax);
+                let extended = match width {
+                    GprWidth::W32 => u64::from((value as u32 as i32 >> 31) as u32),
+                    GprWidth::W64 => ((value as i64) >> 63) as u64,
+                    GprWidth::W8 | GprWidth::W16 => unreachable!("checked before the step"),
+                };
+                self.set_register(Gpr::Rdx, extended);
+            }
+            GprInst::Push(register) => self.push(register)?,
+            GprInst::Pop(register) => self.pop(register)?,
             GprInst::Cmp { width, left, right } => {
                 let left = self.register(left);
                 self.sub(left, self.value(right), width);
@@ -271,6 +706,30 @@ impl Machine {
                 disp,
             } => {
                 let address = self.address(base, disp)?;
+                let value = self.register(src);
+                self.store(address, width, value);
+            }
+            GprInst::LoadIndexed {
+                width,
+                dst,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let address = self.indexed_address(base, index, scale, disp)?;
+                let value = self.load(address, width);
+                self.set_register(dst, value);
+            }
+            GprInst::StoreIndexed {
+                width,
+                src,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let address = self.indexed_address(base, index, scale, disp)?;
                 let value = self.register(src);
                 self.store(address, width, value);
             }
@@ -395,6 +854,228 @@ mod tests {
             Machine::default().execute(&[GprInst::Call(CallTarget::Reg(Gpr::Rax))]),
             Err(ModelError::Unsupported("a call"))
         );
+    }
+
+    #[test]
+    fn model_integer_ops_follow_checked_semantics() {
+        let program = [
+            GprInst::Move {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+                src: GprOperand::Imm(-2),
+            },
+            GprInst::Shift {
+                width: GprWidth::W64,
+                kind: ShiftKind::RightArithmetic,
+                count: ShiftCount::Imm(1),
+                dst: Gpr::Rax,
+            },
+            GprInst::Not {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+            },
+            GprInst::Neg {
+                width: GprWidth::W32,
+                dst: Gpr::Rdx,
+            },
+            GprInst::And {
+                width: GprWidth::W32,
+                dst: Gpr::Rdx,
+                src: GprOperand::Imm(0xf0),
+            },
+            GprInst::Or {
+                width: GprWidth::W32,
+                dst: Gpr::Rdx,
+                src: GprOperand::Imm(0x0f),
+            },
+            GprInst::Xor {
+                width: GprWidth::W32,
+                dst: Gpr::Rdx,
+                src: GprOperand::Imm(0xff),
+            },
+            GprInst::Mul {
+                width: GprWidth::W64,
+                dst: Gpr::Rdx,
+                src: GprOperand::Imm(3),
+            },
+            GprInst::Ret,
+        ];
+        let mut machine = Machine::default();
+        machine.execute(&program).unwrap();
+        // (-2 >> 1) == -1, then NOT == 0.
+        assert_eq!(machine.register(Gpr::Rax), 0);
+        // 0 -> neg 0 -> and f0 -> or 0f -> xor ff -> mul 3 == 0x2d0.
+        assert_eq!(machine.register(Gpr::Rdx), 0x2d0);
+
+        let mut carry = Machine::default();
+        carry.regs[Gpr::Rax.code() as usize] = 1 << 63;
+        carry.regs[Gpr::Rdx.code() as usize] = 1 << 32;
+        carry
+            .execute(&[
+                GprInst::Shift {
+                    width: GprWidth::W64,
+                    kind: ShiftKind::Left,
+                    count: ShiftCount::Imm(1),
+                    dst: Gpr::Rax,
+                },
+                GprInst::Mul {
+                    width: GprWidth::W64,
+                    dst: Gpr::Rdx,
+                    src: GprOperand::Reg(Gpr::Rdx),
+                },
+            ])
+            .unwrap();
+        assert_eq!(carry.register(Gpr::Rax), 0);
+        assert!(carry.flags.carry);
+        assert!(carry.flags.overflow);
+        assert_eq!(carry.register(Gpr::Rdx), 0);
+
+        let mut minimum = Machine::default();
+        minimum.regs[Gpr::Rax.code() as usize] = 1 << 63;
+        minimum
+            .execute(&[GprInst::Neg {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+            }])
+            .unwrap();
+        assert_eq!(minimum.register(Gpr::Rax), 1 << 63);
+        assert!(minimum.flags.overflow);
+        assert!(minimum.flags.carry);
+
+        let mut not_keeps_flags = Machine::default();
+        not_keeps_flags
+            .execute(&[
+                GprInst::Xor {
+                    width: GprWidth::W32,
+                    dst: Gpr::Rax,
+                    src: GprOperand::Reg(Gpr::Rax),
+                },
+                GprInst::Not {
+                    width: GprWidth::W64,
+                    dst: Gpr::Rax,
+                },
+            ])
+            .unwrap();
+        assert!(not_keeps_flags.flags.zero);
+        assert_eq!(not_keeps_flags.register(Gpr::Rax), u64::MAX);
+    }
+
+    #[test]
+    fn model_divide_traps_to_the_slow_label() {
+        let trapped = [
+            GprInst::Divide {
+                width: GprWidth::W64,
+                kind: DivideKind::Signed,
+                divisor: Gpr::Rcx,
+                scratch: None,
+                slow: Label(1),
+            },
+            GprInst::Ret,
+            GprInst::Label(Label(1)),
+            GprInst::Move {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+                src: GprOperand::Imm(222),
+            },
+            GprInst::Ret,
+        ];
+        let mut zero = Machine::default();
+        zero.execute(&trapped).unwrap();
+        assert_eq!(zero.register(Gpr::Rax), 222);
+
+        let mut minimum = Machine::default();
+        minimum.regs[Gpr::Rax.code() as usize] = 1 << 63;
+        minimum.regs[Gpr::Rcx.code() as usize] = u64::MAX;
+        minimum.execute(&trapped).unwrap();
+        assert_eq!(minimum.register(Gpr::Rax), 222);
+
+        let mut normal = Machine::default();
+        normal.regs[Gpr::Rax.code() as usize] = 100;
+        normal.regs[Gpr::Rcx.code() as usize] = 7;
+        normal
+            .execute(&[
+                GprInst::Divide {
+                    width: GprWidth::W64,
+                    kind: DivideKind::Unsigned,
+                    divisor: Gpr::Rcx,
+                    scratch: None,
+                    slow: Label(1),
+                },
+                GprInst::Ret,
+            ])
+            .unwrap();
+        assert_eq!(normal.register(Gpr::Rax), 14);
+        assert_eq!(normal.register(Gpr::Rdx), 2);
+    }
+
+    #[test]
+    fn model_floating_arithmetic_and_unordered_compare() {
+        let program = [
+            GprInst::FpAdd {
+                dst: Xmm::Xmm0,
+                src: Xmm::Xmm1,
+            },
+            GprInst::FpSub {
+                dst: Xmm::Xmm0,
+                src: Xmm::Xmm2,
+            },
+            GprInst::FpMul {
+                dst: Xmm::Xmm0,
+                src: Xmm::Xmm3,
+            },
+            GprInst::FpDiv {
+                dst: Xmm::Xmm0,
+                src: Xmm::Xmm4,
+            },
+            GprInst::FpCompare {
+                left: Xmm::Xmm0,
+                right: FpOperand::Reg(Xmm::Xmm5),
+            },
+            GprInst::Branch {
+                condition: Condition::Above,
+                target: Label(0),
+            },
+            GprInst::Ret,
+            GprInst::Label(Label(0)),
+            GprInst::Move {
+                width: GprWidth::W64,
+                dst: Gpr::Rax,
+                src: GprOperand::Imm(1),
+            },
+            GprInst::Ret,
+        ];
+        let mut machine = Machine::default();
+        machine.fregs[Xmm::Xmm0.code() as usize] = 1.5f64.to_bits();
+        machine.fregs[Xmm::Xmm1.code() as usize] = 2.0f64.to_bits();
+        machine.fregs[Xmm::Xmm2.code() as usize] = 0.5f64.to_bits();
+        machine.fregs[Xmm::Xmm3.code() as usize] = 4.0f64.to_bits();
+        machine.fregs[Xmm::Xmm4.code() as usize] = 2.0f64.to_bits();
+        machine.fregs[Xmm::Xmm5.code() as usize] = 5.0f64.to_bits();
+        machine.execute(&program).unwrap();
+        assert_eq!(f64::from_bits(machine.xmm(Xmm::Xmm0)), 6.0);
+        assert_eq!(machine.register(Gpr::Rax), 1);
+
+        let mut unordered = Machine::default();
+        unordered.fregs[Xmm::Xmm0.code() as usize] = f64::NAN.to_bits();
+        unordered.fregs[Xmm::Xmm5.code() as usize] = 1.0f64.to_bits();
+        unordered
+            .execute(&[
+                GprInst::FpCompare {
+                    left: Xmm::Xmm0,
+                    right: FpOperand::Reg(Xmm::Xmm5),
+                },
+                GprInst::Branch {
+                    condition: Condition::Parity,
+                    target: Label(0),
+                },
+                GprInst::Ret,
+                GprInst::Label(Label(0)),
+                GprInst::Ret,
+            ])
+            .unwrap();
+        assert!(unordered.flags.parity);
+        assert!(unordered.flags.zero);
+        assert!(unordered.flags.carry);
     }
 
     #[test]
