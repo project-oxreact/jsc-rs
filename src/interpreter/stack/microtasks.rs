@@ -41,7 +41,7 @@ enum After {
         source: R,
         action: ConstructorUse,
     },
-    Script(i32),
+    Script,
     Job,
     Drain,
     Return(R),
@@ -141,7 +141,7 @@ impl Tasks {
                     mark(target);
                     mark(original.as_ref().unwrap_or_else(|v| v))
                 }
-                After::Script(_) | After::Job | After::Drain => {}
+                After::Script | After::Job | After::Drain => {}
             }
         }
         match &self.next {
@@ -164,15 +164,8 @@ impl Tasks {
         }
     }
 
-    pub(super) fn start(
-        &mut self,
-        function: R,
-        receiver: R,
-        args: Vec<R>,
-        construct: bool,
-        dst: i32,
-    ) {
-        self.after.push(After::Script(dst));
+    pub(super) fn start(&mut self, function: R, receiver: R, args: Vec<R>, construct: bool) {
+        self.after.push(After::Script);
         self.next = Some(Step::Call {
             function,
             receiver,
@@ -191,8 +184,8 @@ impl Tasks {
         });
     }
 
-    pub(super) fn script_result(&mut self, dst: i32) {
-        self.after.push(After::Script(dst));
+    pub(super) fn script_result(&mut self) {
+        self.after.push(After::Script);
     }
 
     // An async function's caller receives the outer promise, even when
@@ -735,7 +728,7 @@ impl Tasks {
                 };
                 self.get_then(realm, target, value, Some(original))
             }
-            After::Script(_) => unreachable!(),
+            After::Script => unreachable!(),
         }
     }
 }
@@ -782,11 +775,11 @@ impl<'a, B: Copy> Stack<'a, B> {
             }
             Step::Complete(outcome) => {
                 let after = self.tasks.after.pop().ok_or(Error::Heap)?;
-                if let After::Script(dst) = after {
+                if let After::Script = after {
                     let caller = self.last_mut().ok_or(Error::Heap)?;
                     let offset = caller.call_site;
                     match outcome {
-                        Ok(v) => caller.frame().0.write(dst, v)?,
+                        Ok(v) => caller.receive(v, realm)?,
                         Err(value) => {
                             self.raise(available, offset, value)?;
                         }
@@ -804,7 +797,7 @@ impl<'a, B: Copy> Stack<'a, B> {
             } => {
                 let object = function.object()?;
                 if let Some(kind) = object.promise_function() {
-                    if matches!(kind, Function::Print) {
+                    if !construct && matches!(kind, Function::Print) {
                         self.tasks.finish(Ok(print(&args)?));
                         return Ok(());
                     }
@@ -813,10 +806,32 @@ impl<'a, B: Copy> Stack<'a, B> {
                         .intrinsic(realm, kind, receiver, &args, construct);
                 }
                 let Some(info) = object.callback_info() else {
-                    return Err(Error::Unsupported {
+                    let runtime = Runtime::new(realm);
+                    let site = Site {
                         offset: 0,
-                        opcode: "promise host callback",
+                        text: &[],
+                    };
+                    let result = if let Some(kind) = object.error_constructor_kind() {
+                        runtime.error_constructor(kind, &args, site)
+                    } else if let Some(method) = object.collection_function() {
+                        runtime.call_collection_function(method, &receiver, &args, site)
+                    } else if object.is_wasm_function() {
+                        runtime.call_wasm_function(object, &args, site)
+                    } else if let Some(HostConstructor::RegExp) = object.host_constructor() {
+                        runtime.construct_regex(&args, false, site)
+                    } else {
+                        return Err(Error::Unsupported {
+                            offset: 0,
+                            opcode: "promise host callback",
+                        });
+                    };
+                    self.tasks.finish(match result {
+                        Ok(value) => Ok(value),
+                        Err(Error::Thrown { value, .. }) => Err(value),
+                        Err(Error::Property) => Err(realm.property_error()?),
+                        Err(error) => return Err(error),
                     });
+                    return Ok(());
                 };
                 let block = functions.get(info.index).ok_or(Error::Heap)?;
                 if let FunctionKind::ClassConstructor(name) = &block.kind {

@@ -244,6 +244,20 @@ impl<'a, B> Activation<'a, B> {
         Ok(())
     }
 
+    fn receive(&mut self, value: RuntimeValue, realm: &std::rc::Rc<Realm>) -> Result<(), Error> {
+        match self.dst {
+            Destination::Register(dst) => self.frame().0.write(dst, value),
+            Destination::ReflectSet(dst) => self.frame().0.write(dst, Word::TRUE.into()),
+            Destination::ConstructorPrototype => {
+                self.registers[self.block.locals + FIRST_ARGUMENT - 1] =
+                    realm.receiver_from_prototype(value)?;
+                self.dst = Destination::Discard;
+                Ok(())
+            }
+            Destination::Discard => Ok(()),
+        }
+    }
+
     fn words(&self) -> usize {
         self.registers.len() + self.saved.len()
     }
@@ -312,7 +326,14 @@ impl<'a, B: Copy> Stack<'a, B> {
             }
         };
         match child {
-            Ok(child) => {
+            Ok(mut child) => {
+                // Property descriptors can install an async function as a
+                // getter or setter. Use the same completion path as calls.
+                if matches!(child.block.kind, FunctionKind::Async { .. }) {
+                    child.async_promise = Some(realm.new_promise()?);
+                    child.job_callback = true;
+                    self.tasks.script_result();
+                }
                 *available -= child.registers.len();
                 Ok(Some(child))
             }
@@ -778,18 +799,7 @@ pub(crate) fn execute_script<B: Copy>(
                     stack.completion = Some(Ok(value));
                     continue;
                 };
-                match caller.dst {
-                    Destination::Register(dst) => caller.frame().0.write(dst, value)?,
-                    Destination::ReflectSet(dst) => {
-                        caller.frame().0.write(dst, Word::TRUE.into())?
-                    }
-                    Destination::ConstructorPrototype => {
-                        caller.registers[caller.block.locals + FIRST_ARGUMENT - 1] =
-                            realm.receiver_from_prototype(value)?;
-                        caller.dst = Destination::Discard;
-                    }
-                    Destination::Discard => {}
-                }
+                caller.receive(value, &realm)?;
             }
             Exit::Scope {
                 offset,
@@ -854,7 +864,8 @@ pub(crate) fn execute_script<B: Copy>(
                         .is_ok_and(|o| o.promise_function().is_some())
                     {
                         active.call_site = offset;
-                        stack.tasks.start(function, receiver, args, construct, dst);
+                        active.dst = Destination::Register(dst);
+                        stack.tasks.start(function, receiver, args, construct);
                         continue;
                     }
                 }
@@ -1214,11 +1225,6 @@ pub(crate) fn execute_script<B: Copy>(
                         else {
                             continue;
                         };
-                        if matches!(callee.kind, FunctionKind::Async { .. }) {
-                            child.async_promise = Some(realm.new_promise()?);
-                            child.job_callback = true;
-                            stack.tasks.script_result(dst);
-                        }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
                             child.field_site = Some(match site {
                                 FieldSite::Derived(..) => {

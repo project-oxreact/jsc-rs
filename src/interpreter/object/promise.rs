@@ -21,6 +21,10 @@ impl ObjectRef {
             .flatten()
     }
 
+    pub(super) fn is_promise_constructor(&self) -> bool {
+        matches!(self.promise_function(), Some(Function::Constructor))
+    }
+
     pub(in crate::interpreter) fn is_promise(&self) -> bool {
         self.0
             .realm

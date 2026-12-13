@@ -44,6 +44,19 @@ const START: &[(&str, &str)] = &[
 
 const AWAIT: &[(&str, &str)] = &[
     (
+        "let o={v:4};
+         Object.defineProperty(o,'x',{get:async function(){return this.v+await 2},
+             set:async function(x){this.v=await x;print('set',this.v)}});
+         o.x.then(print);o.x=8;print('sync',o.v,Reflect.set(o,'x',9));",
+        "sync 4 true\nset 8\nset 9\n6",
+    ),
+    (
+        "async function build(x){class C { [await x](){return x} }
+         return new C().key()}
+         build('key').then(print);",
+        "key",
+    ),
+    (
         "let p=Promise.resolve(3);
          Object.defineProperty(p,'constructor',{get(){print('get');gc();throw 5}});
          async function f(){try{await p}catch(e){print('caught',e)}print('body')}

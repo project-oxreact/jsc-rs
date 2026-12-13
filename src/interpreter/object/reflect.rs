@@ -106,6 +106,9 @@ impl Runtime<'_> {
                 ) {
                     return Err(self.throw_type_error(message, site));
                 }
+                if object.is_promise_constructor() {
+                    return Ok(());
+                }
                 // These are constructors, but their host paths do not
                 // implement script newTarget semantics.
                 if object.host_constructor() == Some(super::HostConstructor::RegExp)
@@ -137,7 +140,12 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        if native {
+        if native
+            || (target != new_target
+                && [target, new_target]
+                    .iter()
+                    .any(|v| v.object().is_ok_and(|o| o.is_promise_constructor())))
+        {
             return Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "Reflect.construct native constructor",

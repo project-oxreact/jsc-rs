@@ -17,6 +17,12 @@ const CASES: &[(&str, &str)] = &[
         "first\n8",
     ),
     (
+        "let p=Reflect.construct(Promise,[r=>r(12)]);print(p instanceof Promise);p.then(print);
+         Promise.resolve('bad').then(TypeError).then(e=>print(e.name,e.message));
+         Promise.resolve('a').then(RegExp).then(re=>print(re.test('ab')))",
+        "true\n12\nTypeError bad\ntrue",
+    ),
+    (
         "let f=Promise.resolve;try{f(1)}catch(e){print(e.name,e.message)}
          Promise.resolve().then(()=>{print('a');drainMicrotasks();print('b')});
          Promise.resolve('c').then(print);print('s')",
@@ -118,6 +124,8 @@ fn script_promises() {
 fn unsupported_promise_operations_are_explicit() {
     for source in [
         "Promise.all([])",
+        "let Base=Promise;class P extends Base{}",
+        "Reflect.construct(Promise, [r=>r(1)], function F(){})",
         "let p=Promise.resolve(1); p.constructor={}; p.then(print)",
     ] {
         assert!(

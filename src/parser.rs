@@ -5,7 +5,8 @@
 //! including unresolved names, in source order within each statement list.
 //! A parse error discards the entire program.
 //!
-//! Supports ordinary and arrow functions, object methods, nested array and
+//! Supports ordinary and async functions, arrows, methods, await expressions
+//! in async bodies, nested array and
 //! object bindings, defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, while and do-while loops, lexical
 //! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,

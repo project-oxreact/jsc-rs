@@ -67,6 +67,12 @@ impl Runtime<'_> {
         let parent = if base.as_scalar().is_some_and(Word::is_null) {
             None
         } else {
+            if base.object().is_ok_and(|o| o.is_promise_constructor()) {
+                return Err(Error::Unsupported {
+                    offset: site.offset,
+                    opcode: "class heritage from a native constructor",
+                });
+            }
             let Some(function) = base
                 .object()
                 .ok()

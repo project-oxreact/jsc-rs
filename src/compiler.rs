@@ -38,7 +38,9 @@
 //! defining home object. Native subclassing remains unsupported. Private
 //! methods and accessors share a class brand, data fields have individual slots.
 //! Promise executors and microtasks run on the same VM with a shared
-//! instruction budget. The script checkpoint drains the FIFO before return.
+//! instruction budget. Async calls start synchronously. Await suspends the
+//! lexical frame and resumes it at the yield site from a promise reaction.
+//! The script checkpoint drains the FIFO on return or uncaught throw.
 //! Promise combinators and custom species constructors are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
