@@ -102,6 +102,16 @@ in calls to script functions, methods and constructors. Object spread,
 `Object.values` and `Object.entries` invoke script getters in enumeration
 order and observe changes to later properties.
 
+[Tagged templates](tests/tagged_templates.rs) pass substitutions to the
+tag without converting them to strings. Each template site reuses a frozen
+array of cooked strings with a frozen `raw` array. A tag called through
+a property, including a `super` property, receives the original receiver.
+
+A block can declare resources with [`using`](tests/resources.rs). On exit,
+the interpreter calls their `Symbol.dispose` methods in reverse order,
+including on `return` and `throw`. When cleanup throws during exception
+handling, a `SuppressedError` keeps both errors.
+
 Functions can be declared inside blocks, passed to array methods such as
 `map`, `flatMap`, `filter` and `reduce`, or returned as closures. Script
 functions support `call` and `apply`. A closure can retain the `let` binding
@@ -158,7 +168,8 @@ create closures and introduce non-strict `var` and function declarations.
 Strict declarations stay local to the evaluation. Indirect `eval` and
 the `Function` constructor resolve names in global scope. Dynamically
 compiled code shares the script's execution budget. Source length and
-scope depth are bounded, and some host global declarations are unsupported.
+scope depth are bounded. The compiler checks global declarations against
+the current property descriptors before installing them.
 
 In the shell, [`createGlobalObject()`](tests/realms.rs) creates a realm
 with its own global bindings and built-in prototypes. Calling `other.eval`
@@ -236,6 +247,12 @@ callback. Maps and Sets support `forEach`. A Map can fill a missing entry
 with `getOrInsert` or compute it lazily with a direct call to
 `getOrInsertComputed`. Set operations such as `union`
 and `intersection` accept Sets and the keys of Maps.
+[`isSubsetOf`](tests/set_subset_setlike.rs),
+[`isSupersetOf`](tests/set_superset_setlike.rs) and
+[`isDisjointFrom`](tests/set_disjoint_setlike.rs) also accept set-like
+objects with `size`, `has` and `keys`. Scripts can borrow
+[Array sorting methods](tests/array_sort_builtin.rs) for array-like
+objects. `sort` writes back to the receiver and `toSorted` returns a copy.
 
 Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. A buffer transfer detaches the
@@ -300,6 +317,8 @@ read `memory.buffer` again to create fresh views. The
 [`buffer` getter and `grow` method](tests/wasm_memory_prototype_vm.rs)
 belong to the memory prototype in each realm. A `WebAssembly.Global`
 can expose mutable state shared between a script and an instance.
+Its [prototype](tests/wasm_global_prototype_vm.rs) supplies the `value`
+accessors and `valueOf` method.
 Scripts can construct and grow a `WebAssembly.Table`, read its `length`
 and use `get` and `set` on its elements. Scripts can borrow the
 [table prototype methods](tests/wasm_table_prototype_vm.rs) across realms.
@@ -347,8 +366,9 @@ addition, subtraction, multiplication, division and negation. Numeric
 overflow can promote a 32-bit integer result to a double in compiled code.
 [Native tests](tests/baseline_native_exec.rs) check signed zero, infinities
 and NaN representation. Other supported operations include integer
-remainder, bitwise operations, shifts, comparisons, nullish checks and
-logical negation. Compiled code can start at function entry or a hot loop.
+remainder, bitwise operations, shifts, nullish checks and logical negation.
+Comparisons and conditional branches can mix integers and doubles.
+Compiled code can start at function entry or a hot loop.
 If a guard fails, the interpreter resumes at the affected bytecode with
 the remaining instruction budget. Dynamically compiled functions, async
 functions, generators and blocks with exception handlers stay in the interpreter.
@@ -367,7 +387,10 @@ is known to be zero. An unknown predicate keeps the exit in the graph.
 [Air](src/air.rs) computes temporary liveness, builds an interference
 graph, assigns registers and allocates stack slots for spilled values.
 It assigns scratch registers for spills and reloads and orders parallel
-copies between registers and stack slots.
+copies between registers and stack slots. Its
+[Linux x86-64 call planner](src/air/ccall.rs) places scalar arguments
+in registers and stack slots according to the System V ABI. Emitting
+the call itself is still pending.
 
 ### What the complete port includes
 
