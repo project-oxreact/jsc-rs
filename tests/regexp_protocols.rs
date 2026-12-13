@@ -4,6 +4,10 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        include_str!("regexp_protocols/match_all_lifetime.js"),
+        include_str!("regexp_protocols/match_all_lifetime.txt"),
+    ),
+    (
         include_str!("regexp_protocols/match_all_species.js"),
         include_str!("regexp_protocols/match_all_species.txt"),
     ),
@@ -102,4 +106,25 @@ fn native_empty_matches_still_charge_each_iteration() {
     let source = "print('a'.repeat(512).match(/(?:)/g).length)";
     assert!(matches!(run(source, 1200), Err(Error::BudgetExceeded(_))));
     assert_eq!(run(source, 25_000).unwrap(), "513\n");
+}
+
+#[test]
+fn match_all_next_and_species_share_the_callers_budget() {
+    let source = r#"
+        let calls = 0;
+        function Species() {
+            return { exec() { return ++calls <= 32 ? ['x'] : null; } };
+        }
+        let r = /x/g;
+        r.constructor = { [Symbol.species]: Species };
+        let it = 'x'.matchAll(r);
+        print(calls);
+        for (let i = 0; i < 33; ++i) it.next();
+        print(calls);
+    "#;
+    assert!(matches!(run(source, 1500), Err(Error::BudgetExceeded(_))));
+    assert_eq!(run(source, 100_000).unwrap(), "0\n33\n");
+    let native = "let it = 'x'.repeat(256).matchAll(/x/g); for(let i=0;i<256;++i)it.next();print(it.next().done)";
+    assert!(matches!(run(native, 1500), Err(Error::BudgetExceeded(_))));
+    assert_eq!(run(native, 100_000).unwrap(), "true\n");
 }

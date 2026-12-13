@@ -1,4 +1,6 @@
-// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
+// For JSRegExpStringIterator.cpp see the BSD-2-Clause notice in
+// ../interpreter/object/regex_match_all.rs.
 // Original Rust is BSD-3-Clause. The algorithms and diagnostics are
 // adapted from WebKit Source/JavaScriptCore/runtime. See COPYING.LIB.
 

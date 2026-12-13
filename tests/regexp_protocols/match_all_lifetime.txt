@@ -1,0 +1,14 @@
+inner true
+false outer 😀q true
+0 TypeError
+1 marker
+2 marker
+3 marker
+4 false ok
+5 true done
+0:0:0
+position 0
+position 2
+position 3
+true true 0
+true true

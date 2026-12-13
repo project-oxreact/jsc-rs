@@ -250,7 +250,10 @@ impl Runtime<'_> {
             ));
         };
         let Some(state) = it.regex_iterator_state() else {
-            return Err(self.throw_type_error("%RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance",site));
+            return Err(self.throw_type_error(
+                "%RegExpStringIteratorPrototype%.next requires |this| to be a RegExp String Iterator instance",
+                site,
+            ));
         };
         match step {
             IteratorStart => match state.try_native(self.realm(), site.offset)? {
@@ -267,5 +270,48 @@ impl Runtime<'_> {
             }
             _ => Err(Error::Heap),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::CollectionScope;
+
+    #[test]
+    fn iterator_traces_its_matcher_without_rooting_a_cycle() {
+        let realm = Rc::<Realm>::default();
+        let runtime = Runtime::new(&realm);
+        let matcher = realm.create(None).unwrap();
+        let matcher_id = matcher.object().unwrap().identity();
+        let iterator = realm
+            .create_regex_string_iterator(
+                matcher.object().unwrap(),
+                Arc::from([97u16]),
+                true,
+                false,
+            )
+            .unwrap();
+        let iterator_id = iterator.object().unwrap().identity();
+        matcher
+            .object()
+            .unwrap()
+            .put("back".into(), iterator.clone(), true, true)
+            .unwrap();
+        drop(matcher);
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert!(realm.space.vm().is_live(matcher_id).unwrap());
+        assert!(iterator.object().unwrap().is_regexp_string_iterator());
+        drop(iterator);
+        runtime.collect_garbage(CollectionScope::Full).unwrap();
+        assert!(!realm.space.vm().is_live(matcher_id).unwrap());
+        assert!(!realm.space.vm().is_live(iterator_id).unwrap());
+        assert!(
+            !realm
+                .regex_match_all
+                .map
+                .borrow()
+                .contains_key(&iterator_id)
+        );
     }
 }
