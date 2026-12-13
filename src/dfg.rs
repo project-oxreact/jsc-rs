@@ -54,6 +54,7 @@ mod div;
 mod dominators;
 mod frontiers;
 mod graph;
+mod incdec;
 mod lognot;
 mod loops;
 mod mul;
@@ -88,6 +89,12 @@ pub use graph::{
     Prediction, RelOp, StrictEqKind, TypeTestKind, build_function_graph, build_graph,
     build_script_graph,
 };
+pub use incdec::{
+    DEFAULT_INCDEC_INSTRUCTION_BUDGET, DEFAULT_INCDEC_SITE_BUDGET, DfgIncDecPlan, DfgIncDecSite,
+    IncDec, OP_DEC, OP_INC, inc_dec_backward_flags, lower_block_incdecs, lower_function_incdecs,
+    lower_incdec_instruction, lower_script_incdecs, lower_stream_incdecs,
+    lower_stream_incdecs_with_budget, predict_inc_dec, unary_should_speculate_int32,
+};
 pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
 pub use mul::{mul_should_speculate_int32, predict_mul};
@@ -102,11 +109,13 @@ pub use pow::{
     lower_script_pows, lower_stream_pows, predict_pow,
 };
 pub use predict::{
-    AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ResultKind,
-    SubResultPrediction, add_should_speculate_int52, add_speculation_mode,
+    AddOperandSpeculation, AddResultPrediction, DfgAddPlan, DfgAddSite, DfgError, ProfileSupport,
+    ResultKind, SubResultPrediction, add_should_speculate_int52, add_speculation_mode,
     binary_arith_should_speculate_heap_bigint, double_is_int52, double_to_int52, int52_overflow_of,
     lower_add_instruction, lower_function_adds, lower_script_adds, lower_stream_adds,
-    make_safe_flags, operand_predictions, pinned_profiles, predict_add,
+    make_safe_flags, make_safe_uint32_to_number_flags, make_safe_unary_flags,
+    make_safe_urshift_flags, operand_predictions, pinned_profiles, predict_add,
+    unary_arith_should_speculate_heap_bigint,
 };
 pub use rem::{mod_should_speculate_int52, predict_mod};
 pub use shifts::{ShiftOp, is_unsigned as shift_is_unsigned, predict_shift};

@@ -157,6 +157,31 @@ impl DfgAddPlan {
     }
 }
 
+/// Explicit profile-feedback availability for a bytecode site.
+///
+/// This engine allocates `BinaryArithProfile` slots for profiled binary
+/// opcodes (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_bitand`/`op_bitor`/
+/// `op_bitxor`/`op_lshift`/`op_rshift`), but does not yet allocate a separate
+/// `UnaryArithProfile` table for profiled unary opcodes (`op_inc`/`op_dec`/
+/// `op_negate`/`op_bitnot`/`op_unsigned`/`op_to_number`/`op_to_numeric`).
+/// Making that boundary explicit ensures unary sites never alias an unrelated
+/// binary profile slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProfileSupport {
+    /// A real `BinaryArithProfile` slot exists at `index`.
+    BinaryProfile { index: u32 },
+    /// The bytecode carries a unary `profileIndex`, but the runtime block has
+    /// no `UnaryArithProfile` table; lowering runs the conservative
+    /// no-feedback path without aliasing binary slot `0`.
+    UnsupportedUnaryProfile { profile_index: u32 },
+    /// A synthetic unary profile was supplied directly by the caller (used by
+    /// unit tests and future `UnaryArithProfile` wiring).
+    SyntheticUnaryProfile { profile_index: u32 },
+    /// The bytecode schema has no profile operand (e.g. `op_mod`, `op_pow`,
+    /// `op_urshift`, `op_not`).
+    Unprofiled,
+}
+
 /// Errors while lowering a script's add sites.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DfgError {
@@ -165,12 +190,12 @@ pub enum DfgError {
         offset: usize,
         error: crate::bytecode::DecodeError,
     },
-    /// `op_add` operand layout changed unexpectedly.
+    /// Operand layout changed unexpectedly or held an invalid register.
     SchemaMismatch {
         offset: usize,
         opcode: &'static crate::bytecode::Opcode,
     },
-    /// `operandTypes` bits outside the validated `ResultType` domain.
+    /// `operandTypes` or `resultType` bits outside the validated `ResultType` domain.
     InvalidOperandTypes { offset: usize, raw: u32 },
     /// `profileIndex` names a slot outside the profile table.
     ProfileOutOfRange {
@@ -178,6 +203,8 @@ pub enum DfgError {
         profile_index: u32,
         len: usize,
     },
+    /// Site or instruction count exceeded the configured lowering budget.
+    BudgetExceeded { limit: usize },
 }
 
 impl fmt::Display for DfgError {
@@ -198,6 +225,9 @@ impl fmt::Display for DfgError {
                 f,
                 "profileIndex {profile_index} out of range ({len} slots) at {offset}"
             ),
+            Self::BudgetExceeded { limit } => {
+                write!(f, "dfg lowering budget exceeded (limit {limit})")
+            }
         }
     }
 }
@@ -250,6 +280,40 @@ pub fn make_safe_flags(profile: Option<BinaryArithProfile>) -> NodeFlags {
     let mut flags = NodeFlags::empty();
     if let Some(profile) = profile {
         flags.merge_observed_results(profile.observed_results());
+    }
+    flags
+}
+
+/// `NodeFlags` for a unary arithmetic/bitwise node (`ValueNegate`/`ArithNegate`/
+/// `ValueBitNot`/`ArithBitNot`/`Inc`/`Dec`/`ToNumber`/`ToNumeric`) from its
+/// profile, mirroring `ByteCodeParser::makeSafe`'s `UnaryArithProfile` arm.
+#[must_use]
+pub fn make_safe_unary_flags(profile: Option<BinaryArithProfile>) -> NodeFlags {
+    let mut flags = NodeFlags::empty();
+    if let Some(profile) = profile {
+        flags.merge_unary_observed(profile.lhs_observed_type(), profile.observed_results());
+    }
+    flags
+}
+
+/// `NodeFlags` for `ValueBitURShift`/`ArithBitURShift`, mirroring
+/// `ByteCodeParser::makeSafe`: `>>>` never accepts BigInt.
+#[must_use]
+pub fn make_safe_urshift_flags(profile: Option<BinaryArithProfile>) -> NodeFlags {
+    let mut flags = NodeFlags::empty();
+    if let Some(profile) = profile {
+        flags.merge_urshift_observed(profile.observed_results());
+    }
+    flags
+}
+
+/// `NodeFlags` for `UInt32ToNumber` (`op_unsigned`), mirroring
+/// `ByteCodeParser::makeSafe`: only Int32 overflow is merged.
+#[must_use]
+pub fn make_safe_uint32_to_number_flags(profile: Option<BinaryArithProfile>) -> NodeFlags {
+    let mut flags = NodeFlags::empty();
+    if let Some(profile) = profile {
+        flags.merge_uint32_to_number_observed(profile.observed_results());
     }
     flags
 }
@@ -414,6 +478,14 @@ pub fn binary_arith_should_speculate_heap_bigint(preds: OperandPredictions) -> b
     };
     (preds.lhs.is_heap_bigint() && is_heap_bigint_or_other(preds.rhs))
         || (preds.rhs.is_heap_bigint() && is_heap_bigint_or_other(preds.lhs))
+}
+
+/// `Graph::unaryArithShouldSpeculateHeapBigInt` (`DFGGraph.h`): operand
+/// prediction (ignoring `SpecOther`) is `SpecHeapBigInt`.
+#[must_use]
+pub fn unary_arith_should_speculate_heap_bigint(pred: SpeculatedType) -> bool {
+    let stripped = SpeculatedType::from_bits(pred.bits() & !SpeculatedType::OTHER);
+    stripped.is_heap_bigint()
 }
 
 /// Observed operand kinds of the profile side, defaulting to empty.

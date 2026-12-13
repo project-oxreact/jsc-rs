@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_pow`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), strict equality (`op_stricteq`/`op_nstricteq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_pow`/`op_negate`/`op_inc`/`op_dec`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), strict equality (`op_stricteq`/`op_nstricteq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -53,6 +53,8 @@ pub const OP_DIV: u8 = 163;
 pub const OP_MOD: u8 = 158;
 pub const OP_POW: u8 = 159;
 pub const OP_NEGATE: u8 = 185;
+pub const OP_INC: u8 = 183;
+pub const OP_DEC: u8 = 184;
 pub const OP_BITAND: u8 = 165;
 pub const OP_BITOR: u8 = 166;
 pub const OP_BITXOR: u8 = 167;
@@ -206,6 +208,12 @@ pub enum NodeKind {
     ValuePow,
     /// `ValueNegate` before fixup; carries the unary negate prediction.
     ValueNegate,
+    /// `Inc` before fixup (`op_inc`); reads and redefines `srcDst`, carries
+    /// the inc prediction.
+    Inc,
+    /// `Dec` before fixup (`op_dec`); reads and redefines `srcDst`, carries
+    /// the dec prediction.
+    Dec,
     /// `ValueBitAnd`/`ValueBitOr`/`ValueBitXor` before fixup; carries the
     /// bitwise prediction.
     ValueBitwise(super::bitwise::BitOp),
@@ -292,6 +300,8 @@ pub enum Prediction {
     Mod(AddResultPrediction),
     Pow(AddResultPrediction),
     Negate(AddResultPrediction),
+    Inc(AddResultPrediction),
+    Dec(AddResultPrediction),
     Bitwise(AddResultPrediction),
     Shift(AddResultPrediction),
     BitNot(AddResultPrediction),
@@ -1052,6 +1062,58 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     origin: CodeOrigin::new(offset),
                     children: vec![operand_node],
                     def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_INC | OP_DEC => {
+                // op_inc/op_dec schema: srcDst, profileIndex. The node reads
+                // srcDst and defines the same register (USES+DEFS in the
+                // pinned BytecodeUseDef.cpp), so the pinned parser's
+                // `set(bytecode.m_srcDst, ...)` replaces the definition.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(src_dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Unsigned(_profile_index) = operands.next().ok_or_else(mismatch)?.value
+                else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let reg = match VirtualRegister::from_offset(src_dst) {
+                    Some(reg @ (VirtualRegister::Local(_) | VirtualRegister::Argument(_))) => reg,
+                    Some(VirtualRegister::Constant(_)) | None => return Err(mismatch()),
+                };
+                let operand_node = builder.get(offset, reg)?;
+                // BlockView holds only BinaryArithProfile slots for binary ops;
+                // unary profile feedback is explicitly unsupported here, so
+                // op_inc/op_dec never alias an unrelated binary slot 0.
+                let op = if id == OP_INC {
+                    super::incdec::IncDec::Inc
+                } else {
+                    super::incdec::IncDec::Dec
+                };
+                let pred = super::incdec::predict_inc_dec(
+                    op,
+                    crate::baseline::ResultType::unknown(),
+                    None,
+                    super::NodeFlags::empty(),
+                );
+                let (kind, prediction) = if id == OP_INC {
+                    (NodeKind::Inc, Prediction::Inc(pred))
+                } else {
+                    (NodeKind::Dec, Prediction::Dec(pred))
+                };
+                builder.push(Node {
+                    kind,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![operand_node],
+                    def: Some(reg),
                     prediction: Some(prediction),
                 });
             }

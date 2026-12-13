@@ -9,7 +9,7 @@
 //! `ByteCodeParser::makeSafe` from the arithmetic profile, plus the bytecode
 //! backward-propagation usage bits that gate Int32/Int52 speculation.
 
-use crate::baseline::ObservedResults;
+use crate::baseline::{ObservedResults, ObservedType};
 
 /// Where a rare-case observation came from (`RareCaseProfilingSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,6 +58,17 @@ impl NodeFlags {
     pub const BYTECODE_USES_AS_INT: u32 = 0x0004_0000;
     /// `NodeBytecodePrefersArrayIndex`.
     pub const BYTECODE_PREFERS_ARRAY_INDEX: u32 = 0x0008_0000;
+    /// `NodeBytecodeUsesAsValue` (`UsesAsNumber | NeedsNegZero | NeedsNaNOrInfinity | UsesAsOther`).
+    pub const BYTECODE_USES_AS_VALUE: u32 = Self::BYTECODE_USES_AS_NUMBER
+        | Self::BYTECODE_NEEDS_NEG_ZERO
+        | Self::BYTECODE_NEEDS_NAN_OR_INFINITY
+        | Self::BYTECODE_USES_AS_OTHER;
+    /// `NodeBytecodeUsesAsArrayIndex`.
+    pub const BYTECODE_USES_AS_ARRAY_INDEX: u32 = Self::BYTECODE_USES_AS_NUMBER
+        | Self::BYTECODE_NEEDS_NAN_OR_INFINITY
+        | Self::BYTECODE_USES_AS_OTHER
+        | Self::BYTECODE_USES_AS_INT
+        | Self::BYTECODE_PREFERS_ARRAY_INDEX;
 
     const BEHAVIOR_MASK: u32 = Self::MAY_HAVE_DOUBLE_RESULT
         | Self::MAY_OVERFLOW_INT52
@@ -95,6 +106,17 @@ impl NodeFlags {
     /// `mergeFlags`: union the given bits in.
     pub fn merge(&mut self, bits: u32) {
         self.0 |= bits & (Self::BEHAVIOR_MASK | Self::BACK_PROP_MASK);
+    }
+
+    /// `clearFlags`: clear the given bits.
+    pub fn clear(&mut self, bits: u32) {
+        self.0 &= !bits;
+    }
+
+    /// Back-propagation usage bits only (`flags & NodeBytecodeBackPropMask`).
+    #[must_use]
+    pub const fn back_prop_flags(self) -> Self {
+        Self(self.0 & Self::BACK_PROP_MASK)
     }
 
     const fn has(self, bit: u32) -> bool {
@@ -174,6 +196,52 @@ impl NodeFlags {
         }
         if observed.did_observe_heap_bigint() {
             self.merge(Self::MAY_HAVE_HEAP_BIGINT_RESULT);
+        }
+    }
+
+    /// Merge the result-behaviour bits of one unary arithmetic/bitwise op
+    /// (`ValueNegate`/`ArithNegate`/`ValueBitNot`/`ArithBitNot`/`Inc`/`Dec`/
+    /// `ToNumber`/`ToNumeric`), mirroring `ByteCodeParser::makeSafe`'s
+    /// `UnaryArithProfile` arm (`DFGByteCodeParser.cpp:1534-1556`).
+    pub fn merge_unary_observed(&mut self, arg: ObservedType, observed: ObservedResults) {
+        if arg.saw_number() || observed.did_observe_double() {
+            self.merge(Self::MAY_HAVE_DOUBLE_RESULT);
+        }
+        if observed.did_observe_neg_zero_double() {
+            self.merge(Self::MAY_NEG_ZERO_IN_BASELINE);
+        }
+        if observed.did_observe_int32_overflow() {
+            self.merge(Self::MAY_OVERFLOW_INT32_IN_BASELINE);
+        }
+        if observed.did_observe_int52_overflow() {
+            self.merge(Self::MAY_OVERFLOW_INT52);
+        }
+        if observed.did_observe_non_numeric() {
+            self.merge(Self::MAY_HAVE_NON_NUMERIC_RESULT);
+        }
+        if observed.did_observe_heap_bigint() {
+            self.merge(Self::MAY_HAVE_HEAP_BIGINT_RESULT);
+        }
+    }
+
+    /// Merge the result-behaviour bits of `ValueBitURShift`/`ArithBitURShift`,
+    /// mirroring `ByteCodeParser::makeSafe` (`DFGByteCodeParser.cpp:1497-1514`):
+    /// `>>>` never accepts BigInt, so only double and non-numeric bits merge.
+    pub fn merge_urshift_observed(&mut self, observed: ObservedResults) {
+        if observed.did_observe_double() {
+            self.merge(Self::MAY_HAVE_DOUBLE_RESULT);
+        }
+        if observed.did_observe_non_numeric() {
+            self.merge(Self::MAY_HAVE_NON_NUMERIC_RESULT);
+        }
+    }
+
+    /// Merge the result-behaviour bits of `UInt32ToNumber` (`op_unsigned`),
+    /// mirroring `ByteCodeParser::makeSafe` (`DFGByteCodeParser.cpp:1558-1565`):
+    /// only Int32 overflow is relevant.
+    pub fn merge_uint32_to_number_observed(&mut self, observed: ObservedResults) {
+        if observed.did_observe_int32_overflow() {
+            self.merge(Self::MAY_OVERFLOW_INT32_IN_BASELINE);
         }
     }
 
