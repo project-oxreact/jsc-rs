@@ -319,7 +319,7 @@ impl Section {
     /// The position of the section in the required order (`orderingNumber`).
     /// The exception section sits between memory and global, and the data
     /// count section between element and code.
-    const fn ordering(self) -> u32 {
+    pub(crate) const fn ordering(self) -> u32 {
         match self {
             Section::Begin => 0,
             Section::Type => 1,
@@ -841,6 +841,17 @@ pub struct Module<'a> {
 /// Parses and structurally validates a module. See the module documentation
 /// for what is and is not checked.
 pub fn parse(bytes: &[u8]) -> Result<Module<'_>, Error> {
+    parse_with(bytes, true)
+}
+
+/// Parses every complete section of a module prefix without the checks that
+/// need the whole module (the function and data segment counts). The streaming
+/// parser uses it to validate a section as soon as its payload arrives.
+pub(crate) fn parse_prefix(bytes: &[u8]) -> Result<Module<'_>, Error> {
+    parse_with(bytes, false)
+}
+
+fn parse_with(bytes: &[u8], finalize: bool) -> Result<Module<'_>, Error> {
     if bytes.len() > MAX_MODULE_SIZE {
         return Err(error(
             ErrorKind::Malformed,
@@ -939,31 +950,34 @@ pub fn parse(bytes: &[u8]) -> Result<Module<'_>, Error> {
     }
 
     // `StreamingParser::finalize`: checks that need the whole module.
-    let end = bytes.len();
-    if module.function_bodies.len() != module.function_types.len() - module.imported_function_count
-    {
-        return Err(error(
-            ErrorKind::Malformed,
-            end,
-            format!(
-                "Number of functions parsed ({}) does not match the number of declared functions ({})",
-                code_function_count,
-                module.function_types.len() - module.imported_function_count
-            ),
-        ));
-    }
-    if let Some(data_count) = module.data_count
-        && module.data.len() != data_count as usize
-    {
-        return Err(error(
-            ErrorKind::Malformed,
-            end,
-            format!(
-                "Data section's count {} is different from Data Count section's count {}",
-                module.data.len(),
-                data_count
-            ),
-        ));
+    if finalize {
+        let end = bytes.len();
+        if module.function_bodies.len()
+            != module.function_types.len() - module.imported_function_count
+        {
+            return Err(error(
+                ErrorKind::Malformed,
+                end,
+                format!(
+                    "Number of functions parsed ({}) does not match the number of declared functions ({})",
+                    code_function_count,
+                    module.function_types.len() - module.imported_function_count
+                ),
+            ));
+        }
+        if let Some(data_count) = module.data_count
+            && module.data.len() != data_count as usize
+        {
+            return Err(error(
+                ErrorKind::Malformed,
+                end,
+                format!(
+                    "Data section's count {} is different from Data Count section's count {}",
+                    module.data.len(),
+                    data_count
+                ),
+            ));
+        }
     }
     Ok(module)
 }

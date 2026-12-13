@@ -57,6 +57,7 @@ pub mod values;
 pub mod wasm;
 pub mod wasm_exec;
 pub mod wasm_module;
+pub mod wasm_stream;
 pub mod wasm_validate;
 pub mod yarr;
 mod yarr_properties;
