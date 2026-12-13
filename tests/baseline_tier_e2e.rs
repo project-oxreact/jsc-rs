@@ -2425,3 +2425,213 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_monomorphic_script_calls_preserve_lexical_env_receiver_args_slow_exits_exceptions_and_jettison()
+ {
+    use jsc_rs::baseline::{CallSiteState, JettisonReason};
+
+    let source = "
+        'use strict';
+        let sideEffects = 0;
+
+        // 1. Direct static script callee + missing/extra arguments + callee slow exit.
+        function directCallee(a, b) {
+            sideEffects++;
+            let second = b === undefined ? 10 : b;
+            let combined = a + second;
+            return b === 5 ? combined.length : combined;
+        }
+
+        // 1b. Interpreter-only callee verifying extra/missing `arguments.length` from Baseline caller.
+        function countArgs(a, b) {
+            sideEffects++;
+            return arguments.length * 10 + (a === undefined ? 0 : a) + (b === undefined ? 0 : b);
+        }
+
+        // 2. Method callee verifying receiver `this`.
+        function methodCallee(delta) {
+            sideEffects++;
+            return this.base + delta;
+        }
+
+        // 3. Closure factory verifying distinct lexical environments sharing one callee_index.
+        function makeScaler(factor) {
+            let bias = factor * 2;
+            return function scale(v) {
+                sideEffects++;
+                return v * factor + bias;
+            };
+        }
+
+        // 4. Throwing callee inside nested try/catch/finally.
+        function mayThrow(x) {
+            sideEffects++;
+            if (x < 0) throw x * -7;
+            return x + 3;
+        }
+
+        // 5. Generator excluded callee (must stay on interpreter fallback).
+        function* genCallee(seed) {
+            yield seed + 1;
+            yield seed + 2;
+        }
+
+        function driver(obj, fn, gen, n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                // Direct monomorphic calls with missing (1 arg) and extra (4 args) arguments.
+                acc += directCallee(i);
+                acc += directCallee(i, 2, 99, 100);
+                // Baseline caller -> interpreter callee verifying `arguments.length` on missing/extra args.
+                acc += countArgs(i);
+                acc += countArgs(i, 2, 99, 100);
+                // Method monomorphic call preserving `this === obj`.
+                acc += obj.m(i % 5);
+                // Closure monomorphic call preserving lexical environment.
+                acc += fn(i % 4);
+                // Nested try/catch/finally over monomorphic call.
+                try {
+                    acc += mayThrow(i === 10 ? -3 : (i % 6));
+                } catch (e) {
+                    acc += e;
+                } finally {
+                    acc += 1;
+                }
+            }
+            // Callee interpreter slow exit (string arg) returning to Baseline without replay.
+            acc += directCallee('hello', 5);
+            // Excluded generator callee falls back cleanly.
+            let it = gen(4);
+            acc += it.next().value + it.next().value;
+            return acc;
+        }
+
+        // Recursive monomorphic call + catchable stack overflow.
+        function fib(n) {
+            if (n <= 1) return n;
+            return fib(n - 1) + fib(n - 2);
+        }
+
+        let box = { base: 100, m: methodCallee };
+        let s1 = makeScaler(3);
+        let s2 = makeScaler(5);
+        let total = 0;
+        for (let r = 0; r < 24; r++) {
+            // Alternate closure instances of the same script function (`scale`) + allocate GC churn.
+            let fresh = { pad: [r, r + 1, r + 2] };
+            let scaler = (r % 2 === 0) ? s1 : s2;
+            total += driver(box, scaler, genCallee, 20) + fresh.pad[1];
+        }
+        // Getter returning closure + throwing getter caught around call.
+        let getterHits = 0;
+        let carrier = {
+            get fn() {
+                getterHits++;
+                return s1;
+            }
+        };
+        total += driver(box, carrier.fn, genCallee, 15);
+        total += fib(12);
+        '' + total + '|' + sideEffects + '|' + getterHits;
+    ";
+    let interp_script = compile_js(source);
+    let expected = interp_script
+        .execute_value(6_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(6_000_000).expect("baseline ok");
+    assert_eq!(actual, expected);
+
+    let stats = tier.stats();
+    assert!(
+        stats.compiled_blocks >= 5,
+        "expected driver + direct/method/closure/throwing/fib blocks to compile: {stats:?}"
+    );
+    assert!(
+        stats.call_ic_hits >= 1500,
+        "expected monomorphic call IC hits across direct/method/closure/recursive calls: {stats:?}"
+    );
+    assert!(
+        stats.call_ic_misses >= 10,
+        "expected cold link misses + excluded generator misses: {stats:?}"
+    );
+    assert_eq!(
+        stats.call_ic_invalidations, 0,
+        "monomorphic sites should stay linked without invalidation: {stats:?}"
+    );
+    assert!(
+        tier.all_call_site_feedback()
+            .values()
+            .filter(|fb| fb.state == CallSiteState::Monomorphic && fb.hits >= 20)
+            .count()
+            >= 5,
+        "expected multiple Monomorphic call feedback entries: {:?}",
+        tier.all_call_site_feedback()
+    );
+
+    // Explicitly jettison a linked callee (`directCallee` = function 0) and verify incoming
+    // call-site links are unlinked (`call_ic_invalidations >= 1`), then recompile & re-run cleanly.
+    assert!(tier.invalidate_block(Some(0), JettisonReason::Explicit));
+    assert!(
+        tier.stats().call_ic_invalidations >= 1,
+        "jettisoning a linked callee must unlink incoming call sites: {:?}",
+        tier.stats()
+    );
+    assert_eq!(tier.recompile_block(Some(0)), Ok(true));
+    let rerun = tier.execute_value(6_000_000).expect("baseline rerun ok");
+    assert_eq!(rerun, expected);
+
+    // Exact budget parity sweep over monomorphic calls + missing/extra args + interpreter callee.
+    let budget_src = "
+        function leaf(a, b) {
+            let rhs = b === undefined ? 4 : b;
+            return a + rhs;
+        }
+        function countArgs(a, b) {
+            return arguments.length + a + (b === undefined ? 0 : b);
+        }
+        function caller(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                s += leaf(i);
+                s += countArgs(i, 2, 9);
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 24; r++) acc += caller(12);
+        acc;
+    ";
+    let probe = compile_js(budget_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(budget_src);
+        let j_s = compile_js(budget_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "monomorphic call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

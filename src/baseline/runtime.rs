@@ -17,7 +17,9 @@ use super::function::{
 };
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
-use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue, ScopeAccess, ScopeIdentity};
+use crate::interpreter::{
+    self, BaselineHook, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess, ScopeIdentity,
+};
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
 use std::collections::{BTreeMap, HashMap};
@@ -140,6 +142,7 @@ const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
 const AUTO_JETTISON_SLOW_EXITS: usize = 32;
+const AUTO_JETTISON_CALL_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_PROPERTY_INVALIDATIONS: usize = 32;
 const AUTO_JETTISON_ARRAY_INVALIDATIONS: usize = 16;
 const AUTO_JETTISON_SCOPE_INVALIDATIONS: usize = 32;
@@ -149,6 +152,7 @@ enum BlockSlot {
         block: Box<CompiledBaselineBlock>,
         recompilations: usize,
         slow_exits_since_compile: usize,
+        call_invalidations_since_compile: usize,
         property_invalidations_since_compile: usize,
         array_invalidations_since_compile: usize,
         scope_invalidations_since_compile: usize,
@@ -185,11 +189,24 @@ struct ArrayAccessProfile {
     invalidated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CallVariantEntry {
+    callee_index: usize,
+    identity: Option<crate::handles::Value>,
+}
+
+#[derive(Default, Debug)]
+struct CallLinkEntry {
+    state: CallSiteState,
+    variants: Vec<CallVariantEntry>,
+}
+
 /// Opt-in Baseline compiler/executor session bound to one validated [`Script`].
 pub struct BaselineTier<'a> {
     script: &'a Script,
     cache: HashMap<Option<usize>, BlockSlot>,
     block_counters: BTreeMap<Option<usize>, BlockTransitionCounters>,
+    call_links: HashMap<(Option<usize>, usize), CallLinkEntry>,
     call_feedback: BTreeMap<(Option<usize>, usize), CallSiteFeedback>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
     array_profiles: HashMap<(Option<usize>, usize), ArrayAccessProfile>,
@@ -206,6 +223,7 @@ impl<'a> BaselineTier<'a> {
             script,
             cache: HashMap::new(),
             block_counters: BTreeMap::new(),
+            call_links: HashMap::new(),
             call_feedback: BTreeMap::new(),
             property_caches: HashMap::new(),
             array_profiles: HashMap::new(),
@@ -250,6 +268,7 @@ impl<'a> BaselineTier<'a> {
                             block: Box::new(compiled),
                             recompilations: 0,
                             slow_exits_since_compile: 0,
+                            call_invalidations_since_compile: 0,
                             property_invalidations_since_compile: 0,
                             array_invalidations_since_compile: 0,
                             scope_invalidations_since_compile: 0,
@@ -304,8 +323,30 @@ impl<'a> BaselineTier<'a> {
         self.array_profiles
             .retain(|(id, _), _| *id != function_index);
         self.scope_caches.retain(|(id, _), _| *id != function_index);
+        self.call_links.retain(|(id, _), _| *id != function_index);
         self.call_feedback
             .retain(|(id, _), _| *id != function_index);
+
+        // Mirror `CodeBlock::unlinkIncomingCalls`: unlink any compiled call site in another
+        // block that was linked to this jettisoned callee so it re-profiles cleanly.
+        if let Some(callee_idx) = function_index {
+            let mut unlinked_callers: Vec<(Option<usize>, usize)> = Vec::new();
+            for (&(caller_id, pc), link) in &mut self.call_links {
+                if link.variants.iter().any(|v| v.callee_index == callee_idx) {
+                    link.state = CallSiteState::Unlinked;
+                    link.variants.clear();
+                    unlinked_callers.push((caller_id, pc));
+                }
+            }
+            for (caller_id, pc) in unlinked_callers {
+                let fb = self.call_feedback.entry((caller_id, pc)).or_default();
+                fb.state = CallSiteState::Unlinked;
+                fb.targets.clear();
+                fb.invalidations += 1;
+                self.stats.call_ic_invalidations += 1;
+                self.counters_mut(caller_id).call_ic_invalidations += 1;
+            }
+        }
         self.stats.jettisons += 1;
         let counters = self.counters_mut(function_index);
         counters.jettisons += 1;
@@ -343,6 +384,7 @@ impl<'a> BaselineTier<'a> {
                         block: Box::new(compiled),
                         recompilations: next_recomp,
                         slow_exits_since_compile: 0,
+                        call_invalidations_since_compile: 0,
                         property_invalidations_since_compile: 0,
                         array_invalidations_since_compile: 0,
                         scope_invalidations_since_compile: 0,
@@ -590,6 +632,129 @@ impl BaselineHook for BaselineTier<'_> {
             Err(_) => {}
         }
         Some(result)
+    }
+
+    fn call_site_info(
+        &self,
+        block_id: Option<usize>,
+        pc: usize,
+    ) -> Option<(u32, i32, u32, u32, usize)> {
+        let site = self.compiled_block(block_id)?.call_site(pc)?;
+        Some((
+            site.dst_local,
+            site.callee_raw_reg,
+            site.arg_count_including_this,
+            site.this_local,
+            site.resume_pc,
+        ))
+    }
+
+    fn try_call_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        observed: ObservedCallCallee,
+    ) -> bool {
+        if self.compiled_block(block_id).is_none() {
+            return false;
+        }
+        let mut hit = false;
+        let mut invalidated_now = false;
+        let (new_state, new_targets) = {
+            let link = self.call_links.entry((block_id, pc)).or_default();
+            match observed {
+                ObservedCallCallee::Unsupported => {
+                    if matches!(
+                        link.state,
+                        CallSiteState::Monomorphic | CallSiteState::Polymorphic
+                    ) {
+                        link.state = CallSiteState::Unlinked;
+                        link.variants.clear();
+                        invalidated_now = true;
+                    }
+                }
+                ObservedCallCallee::DirectScript { callee_index }
+                | ObservedCallCallee::ClosureScript { callee_index, .. } => {
+                    let observed_id = match observed {
+                        ObservedCallCallee::ClosureScript { identity, .. } => Some(identity),
+                        _ => None,
+                    };
+                    match link.state {
+                        CallSiteState::Unlinked => {
+                            // Cold link: record monomorphic callee feedback and let the VM
+                            // perform the first invocation (mirrors `operationLinkCall`).
+                            link.state = CallSiteState::Monomorphic;
+                            link.variants.clear();
+                            link.variants.push(CallVariantEntry {
+                                callee_index,
+                                identity: observed_id,
+                            });
+                        }
+                        CallSiteState::Monomorphic => {
+                            if let Some(variant) = link.variants.first_mut()
+                                && variant.callee_index == callee_index
+                            {
+                                if variant.identity.is_some() && variant.identity != observed_id {
+                                    // Multiple closure instances of the same script function
+                                    // share one monomorphic `callee_index` guard.
+                                    variant.identity = None;
+                                }
+                                hit = true;
+                            } else {
+                                link.state = CallSiteState::Megamorphic;
+                                link.variants.clear();
+                                invalidated_now = true;
+                            }
+                        }
+                        CallSiteState::Polymorphic | CallSiteState::Megamorphic => {}
+                    }
+                }
+            }
+            (
+                link.state,
+                link.variants.iter().map(|v| v.callee_index).collect(),
+            )
+        };
+
+        let fb = self.call_feedback.entry((block_id, pc)).or_default();
+        fb.state = new_state;
+        fb.targets = new_targets;
+        if invalidated_now {
+            fb.invalidations += 1;
+        }
+        if hit {
+            fb.hits += 1;
+        } else {
+            fb.misses += 1;
+        }
+
+        if invalidated_now {
+            self.stats.call_ic_invalidations += 1;
+            self.counters_mut(block_id).call_ic_invalidations += 1;
+            if let Some(BlockSlot::Compiled {
+                call_invalidations_since_compile,
+                ..
+            }) = self.cache.get_mut(&block_id)
+            {
+                *call_invalidations_since_compile += 1;
+                if *call_invalidations_since_compile >= AUTO_JETTISON_CALL_INVALIDATIONS {
+                    self.jettison_internal(
+                        block_id,
+                        JettisonReason::ExcessiveCallInvalidations,
+                        JETTISON_COOLDOWN_ENTRIES,
+                    );
+                }
+            }
+        }
+        if hit {
+            self.stats.call_ic_hits += 1;
+            self.counters_mut(block_id).call_ic_hits += 1;
+            true
+        } else {
+            self.stats.call_ic_misses += 1;
+            self.counters_mut(block_id).call_ic_misses += 1;
+            false
+        }
     }
 
     fn try_property_fast_path(

@@ -1576,6 +1576,22 @@ impl<B: Copy> ScopeAccess for Stack<'_, B> {
     }
 }
 
+/// Observed synchronous callee classification at a Baseline `op_call` site.
+#[cfg(feature = "baseline-jit")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObservedCallCallee {
+    /// Static `Callee::Function(callee_index)` targeting an ordinary synchronous script block.
+    DirectScript { callee_index: usize },
+    /// Dynamic `Callee::Register` holding a live script closure with exact GC `identity`.
+    ClosureScript {
+        callee_index: usize,
+        identity: crate::handles::Value,
+    },
+    /// Excluded callee (generator, async, class constructor, field initializer, bound,
+    /// proxy, builtin/host/wasm/collection/promise, non-callable, dynamic eval, or `needs_callee`).
+    Unsupported,
+}
+
 #[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
     fn try_execute(
@@ -1586,6 +1602,19 @@ pub(crate) trait BaselineHook {
         arguments: &[RuntimeValue],
         budget: usize,
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
+
+    fn call_site_info(
+        &self,
+        block_id: Option<usize>,
+        pc: usize,
+    ) -> Option<(u32, i32, u32, u32, usize)>;
+
+    fn try_call_fast_path(
+        &mut self,
+        block_id: Option<usize>,
+        pc: usize,
+        observed: ObservedCallCallee,
+    ) -> bool;
 
     fn try_property_fast_path(
         &mut self,
@@ -1656,6 +1685,190 @@ pub(crate) fn execute_script<B: ScriptHost>(
         #[cfg(feature = "baseline-jit")]
         None,
     )
+}
+
+#[cfg(feature = "baseline-jit")]
+#[allow(clippy::too_many_arguments)]
+fn try_baseline_call_fast_path<'a, B: ScriptHost>(
+    stack: &mut Stack<'a, B>,
+    caller_id: usize,
+    block_id: Option<usize>,
+    pc: usize,
+    resume_pc: usize,
+    remaining_budget: usize,
+    functions: &[Code<'a, B>],
+    script_function_count: usize,
+    realm: &std::rc::Rc<Realm>,
+    available: &mut usize,
+    baseline: Option<&mut (dyn BaselineHook + '_)>,
+) -> Result<bool, Error> {
+    let fallback = |stack: &mut Stack<'a, B>| -> Result<bool, Error> {
+        let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+        stack.budget = remaining_budget;
+        active.pc = pc;
+        active.baseline_resume = Some(BaselinePendingResume {
+            handoff_pc: pc,
+            resume_pc,
+            kind: BaselineResumeKind::Call,
+        });
+        Ok(false)
+    };
+
+    if remaining_budget == 0 {
+        return fallback(stack);
+    }
+    let Some(hook) = baseline else {
+        return fallback(stack);
+    };
+    let Some((dst_local, callee_raw_reg, count, this_local, site_resume_pc)) =
+        hook.call_site_info(block_id, pc)
+    else {
+        return fallback(stack);
+    };
+    if site_resume_pc != resume_pc {
+        return fallback(stack);
+    }
+
+    let caller_block = stack.frames[caller_id]
+        .as_ref()
+        .ok_or(Error::Heap)?
+        .block
+        .clone();
+    let Some(&(reg, target)) = caller_block.calls.get(&pc) else {
+        return fallback(stack);
+    };
+    if reg != callee_raw_reg {
+        return fallback(stack);
+    }
+
+    let is_ordinary_sync_script = |callee: &Code<'a, B>| -> bool {
+        matches!(callee, Code::Script(_))
+            && callee.module_plan.is_none()
+            && !matches!(
+                callee.kind,
+                FunctionKind::Async { .. }
+                    | FunctionKind::Generator { .. }
+                    | FunctionKind::ClassConstructor(_)
+                    | FunctionKind::FieldInitializer(_)
+            )
+    };
+
+    let (observed, resolved) = match target {
+        Callee::Function(index) => {
+            if let Some(callee) = (index < script_function_count)
+                .then(|| functions.get(index))
+                .flatten()
+                && is_ordinary_sync_script(callee)
+                && !callee
+                    .function_info
+                    .as_ref()
+                    .is_some_and(|i| i.needs_callee)
+                && let Some(parent) = callee
+                    .level
+                    .checked_sub(1)
+                    .and_then(|level| caller_block.level.checked_sub(level))
+                    .and_then(|hops| stack.ancestor(hops))
+                && stack
+                    .frames
+                    .get(parent.frame)
+                    .and_then(|f| f.as_ref())
+                    .is_some_and(|f| f.version == parent.version)
+            {
+                (
+                    ObservedCallCallee::DirectScript {
+                        callee_index: index,
+                    },
+                    Some((index, parent, None)),
+                )
+            } else {
+                (ObservedCallCallee::Unsupported, None)
+            }
+        }
+        Callee::Register(callee_reg) => {
+            let callee_val = stack.frames[caller_id]
+                .as_mut()
+                .ok_or(Error::Heap)?
+                .frame()
+                .0
+                .read(callee_reg)?;
+            if let RuntimeValue::Object(obj) = &callee_val
+                && !obj.is_bound()
+                && !obj.is_proxy()
+                && obj.promise_function().is_none()
+                && obj.host_constructor().is_none()
+                && !obj.is_wasm_function()
+                && obj.generator_method().is_none()
+                && !obj.is_revoker()
+                && obj.collection_function().is_none()
+                && let Some(info) = obj.callback_info()
+                && info.index < script_function_count
+                && let Some(callee) = functions.get(info.index)
+                && is_ordinary_sync_script(callee)
+                && stack
+                    .frames
+                    .get(info.parent.frame)
+                    .and_then(|f| f.as_ref())
+                    .is_some_and(|f| f.version == info.parent.version)
+            {
+                let identity = obj.identity();
+                (
+                    ObservedCallCallee::ClosureScript {
+                        callee_index: info.index,
+                        identity,
+                    },
+                    Some((info.index, info.parent, Some(callee_val))),
+                )
+            } else {
+                (ObservedCallCallee::Unsupported, None)
+            }
+        }
+        _ => (ObservedCallCallee::Unsupported, None),
+    };
+
+    if !hook.try_call_fast_path(block_id, pc, observed) {
+        return fallback(stack);
+    }
+    let Some((callee_index, parent, callee_val)) = resolved else {
+        return fallback(stack);
+    };
+
+    let end = this_local as usize;
+    let count = count as usize;
+    if count == 0 || end >= caller_block.locals || count - 1 > end {
+        return fallback(stack);
+    }
+    let (receiver, args) = {
+        let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
+        let locals = &active.registers[..caller_block.locals];
+        let receiver = locals[end].clone();
+        let mut args = Vec::with_capacity(count - 1);
+        for slot in (end - (count - 1)..end).rev() {
+            args.push(locals[slot].clone());
+        }
+        active.pc = resume_pc;
+        active.call_site = pc;
+        active.dst = Destination::Register(!(dst_local as i32));
+        active.baseline_resume = Some(BaselinePendingResume {
+            handoff_pc: pc,
+            resume_pc,
+            kind: BaselineResumeKind::Call,
+        });
+        (receiver, args)
+    };
+    stack.budget = remaining_budget - 1;
+    let callee = functions[callee_index].clone();
+    realm.enter_global(stack.frame(parent.frame).global);
+    if let Some(mut child) =
+        stack.activate(callee.clone(), &args, parent, None, realm, available)?
+    {
+        child.block_id = Some(Some(callee_index));
+        if let Some(identity) = callee_val {
+            child.registers[callee.locals + CALLEE] = identity;
+        }
+        child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
+        stack.push(child);
+    }
+    Ok(true)
 }
 
 #[cfg(feature = "baseline-jit")]
@@ -1923,6 +2136,7 @@ fn drive<'a, B: ScriptHost>(
             } else {
                 None
             };
+            let mut call_handoff = None;
             let mut scope_handoff = None;
             let mut outcome = if let Some(entry_kind) = entry_kind
                 && let Some(block_id) = active.baseline_eligible()
@@ -1942,13 +2156,7 @@ fn drive<'a, B: ScriptHost>(
                         resume_pc,
                         remaining_budget,
                     })) => {
-                        stack.budget = remaining_budget;
-                        active.pc = pc;
-                        active.baseline_resume = Some(BaselinePendingResume {
-                            handoff_pc: pc,
-                            resume_pc,
-                            kind: BaselineResumeKind::Call,
-                        });
+                        call_handoff = Some((block_id, pc, resume_pc, remaining_budget));
                         None
                     }
                     Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
@@ -2019,6 +2227,23 @@ fn drive<'a, B: ScriptHost>(
             } else {
                 None
             };
+            if let Some((block_id, pc, resume_pc, remaining_budget)) = call_handoff
+                && try_baseline_call_fast_path(
+                    &mut stack,
+                    id,
+                    block_id,
+                    pc,
+                    resume_pc,
+                    remaining_budget,
+                    &functions,
+                    script_function_count,
+                    &realm,
+                    &mut available,
+                    baseline.as_deref_mut(),
+                )?
+            {
+                continue;
+            }
             if let Some((block_id, pc, resume_pc, remaining_budget)) = scope_handoff {
                 let fast_hit = remaining_budget > 0
                     && baseline
@@ -2131,13 +2356,19 @@ fn drive<'a, B: ScriptHost>(
                             resume_pc,
                             remaining_budget,
                         })) => {
-                            stack.budget = remaining_budget;
-                            active.pc = pc;
-                            active.baseline_resume = Some(BaselinePendingResume {
-                                handoff_pc: pc,
+                            let _ = try_baseline_call_fast_path(
+                                &mut stack,
+                                id,
+                                block_id,
+                                pc,
                                 resume_pc,
-                                kind: BaselineResumeKind::Call,
-                            });
+                                remaining_budget,
+                                &functions,
+                                script_function_count,
+                                &realm,
+                                &mut available,
+                                Some(hook),
+                            )?;
                             continue;
                         }
                         Some(Ok(crate::baseline::NativeExecution::PropertyHandoff {
