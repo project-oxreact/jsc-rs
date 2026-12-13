@@ -33,11 +33,11 @@
 //!
 //! # Calls and recovery
 //!
-//! A supported `op_call`/`op_call_ignore_result` is a zero-length handoff marker
-//! in the linked block: [`CallHandoffSite`] records the source PC, the bytecode
-//! resume PC, the callee/argv/argc operands and the destination home. The
-//! dispatcher resumes the compiled block at [`CompiledScriptBlock::resume_entry`]
-//! after the VM completes the call. [`ScriptExecution`] mirrors the existing
+//! A supported `op_call`/`op_call_ignore_result` emits a branch to a shared call
+//! handoff stub: [`CallHandoffSite`] records the source PC, the bytecode resume
+//! PC, the callee/argv/argc operands and the destination home. The dispatcher
+//! resumes the compiled block at [`CompiledScriptBlock::resume_entry`] after the
+//! VM completes the call. [`ScriptExecution`] mirrors the existing
 //! `NativeExecution` seam (`Return`, `SlowExit`, `CallHandoff`, `BudgetExceeded`)
 //! so slow exits and call handoffs can be recovered without native publication.
 
@@ -1035,11 +1035,13 @@ pub enum ScriptHome {
     Slot(u32),
 }
 
-/// A supported `op_call`/`op_call_ignore_result` handoff marker.
+/// A supported `op_call`/`op_call_ignore_result` handoff site.
 ///
-/// The call emits no machine code: it is a zero-length marker at `code_offset`
-/// where the safe dispatcher hands the call to the VM and re-enters the compiled
-/// block at the same code offset with the destination value materialized.
+/// The call emits a branch at `code_offset` to the shared call handoff stub,
+/// which signals the safe dispatcher to run the call in the VM. The dispatcher
+/// re-enters the compiled block at the recorded resume entry (the byte after the
+/// branch) with the destination value materialized; the stub leaves the frame
+/// intact because the dispatcher owns unwinding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallHandoffSite {
     pub pc: usize,
@@ -1084,6 +1086,7 @@ pub struct CompiledScriptBlock {
     pub slow_exits: Vec<ScriptSlowExit>,
     pub call_handoffs: Vec<CallHandoffSite>,
     pub resume_entries: BTreeMap<usize, usize>,
+    pub call_stub_offset: usize,
 }
 
 impl CompiledScriptBlock {
@@ -1283,6 +1286,8 @@ struct ScriptCompiler<'a> {
     branch_targets: BTreeSet<usize>,
     call_handoffs: Vec<CallHandoffSite>,
     resume_entries: BTreeMap<usize, usize>,
+    call_stub: LabelId,
+    call_stub_offset: usize,
 }
 
 impl<'a> ScriptCompiler<'a> {
@@ -1295,6 +1300,7 @@ impl<'a> ScriptCompiler<'a> {
         let frame = allocation.frame.clone();
         let mut builder = BlockBuilder::new(frame.clone());
         let slow_label = builder.new_label().map_err(ScriptError::Block)?;
+        let call_stub = builder.new_label().map_err(ScriptError::Block)?;
         let next_exit_site = ops.len() as u32;
         let branch_targets = ops_branch_targets(&ops);
         // Create labels for every branch target before emission so backward
@@ -1318,6 +1324,8 @@ impl<'a> ScriptCompiler<'a> {
             branch_targets,
             call_handoffs: Vec::new(),
             resume_entries: BTreeMap::new(),
+            call_stub,
+            call_stub_offset: 0,
         })
     }
 
@@ -2046,7 +2054,6 @@ impl<'a> ScriptCompiler<'a> {
                         reason: "call callee is not a virtual register",
                     })?;
                     let resume_pc = offset + self.ops[index].size;
-                    let code_offset = self.builder.len();
                     let dst_home = dst.and_then(|register| {
                         self.allocation
                             .homes
@@ -2054,6 +2061,37 @@ impl<'a> ScriptCompiler<'a> {
                             .copied()
                             .map(public_home)
                     });
+                    let call_site = SiteId(self.next_exit_site);
+                    self.next_exit_site = self.next_exit_site.saturating_add(1);
+                    self.builder
+                        .begin_site(call_site)
+                        .map_err(ScriptError::Block)?;
+                    let code_offset = self.builder.len();
+                    self.builder
+                        .branch(call_site, self.call_stub)
+                        .map_err(ScriptError::Block)?;
+                    self.builder
+                        .end_site(call_site)
+                        .map_err(ScriptError::Block)?;
+                    self.builder.set_resume_offset(call_site, offset);
+                    self.builder.add_resume_edge(ResumeEdge {
+                        site: call_site,
+                        bytecode_offset: resume_pc,
+                        byte_offset: code_offset,
+                    });
+                    let mut gprs = Vec::new();
+                    let mut slots = Vec::new();
+                    for register in &self.analysis.live_in[index] {
+                        if let Some(home) = self.allocation.homes.get(register).copied() {
+                            match home {
+                                Home::ArgReg(reg) | Home::Reg(reg) => gprs.push(reg),
+                                Home::Slot(slot) => slots.push(slot * 8),
+                            }
+                        }
+                    }
+                    let map = StackMapEntry::new(code_offset, &gprs, &[], &slots, &self.frame)
+                        .map_err(|error| ScriptError::Block(BlockError::Metadata(error)))?;
+                    self.builder.add_stack_map(map);
                     self.call_handoffs.push(CallHandoffSite {
                         pc: offset,
                         resume_pc,
@@ -2064,7 +2102,7 @@ impl<'a> ScriptCompiler<'a> {
                         dst,
                         dst_home,
                     });
-                    self.resume_entries.insert(resume_pc, code_offset);
+                    self.resume_entries.insert(resume_pc, self.builder.len());
                     index += 1;
                 }
                 _ => {
@@ -2209,6 +2247,14 @@ impl<'a> ScriptCompiler<'a> {
             self.builder.emit_return();
         }
 
+        // Call handoff stub: a dispatcher signal that leaves the frame intact so
+        // the dispatcher can re-enter at the recorded resume entry.
+        self.call_stub_offset = self.builder.len();
+        self.builder
+            .bind(self.call_stub)
+            .map_err(ScriptError::Block)?;
+        self.builder.emit_return();
+
         // Shared slow stub restores the frame before returning.
         let slow_stub_offset = self.builder.len();
         self.builder
@@ -2323,6 +2369,7 @@ impl<'a> ScriptCompiler<'a> {
             slow_exits,
             call_handoffs,
             resume_entries,
+            call_stub_offset,
             ..
         } = self;
         let linked = builder.finish().map_err(ScriptError::Block)?;
@@ -2334,6 +2381,7 @@ impl<'a> ScriptCompiler<'a> {
             slow_exits,
             call_handoffs,
             resume_entries,
+            call_stub_offset,
         })
     }
 }

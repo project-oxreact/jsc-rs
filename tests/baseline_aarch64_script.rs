@@ -306,7 +306,7 @@ fn run_script_block(
     arguments: &[(Gpr, u64)],
     sp: u64,
 ) -> ModelOutcome {
-    run_script_block_from(block, 0, arguments, sp, true, &[])
+    run_script_block_from(block, 0, arguments, sp, &[])
 }
 
 fn run_script_block_from(
@@ -314,7 +314,6 @@ fn run_script_block_from(
     start_pc: usize,
     arguments: &[(Gpr, u64)],
     mut sp: u64,
-    stop_at_call: bool,
     presets: &[(ScriptHome, u64)],
 ) -> ModelOutcome {
     let bytes = block.linked.bytes();
@@ -340,6 +339,7 @@ fn run_script_block_from(
     let mut steps = 0usize;
     let mut exited = false;
     let mut slow_branch: Option<usize> = None;
+    let mut call_branch: Option<usize> = None;
     let snapshot =
         |x: &[u64; 32], fpr: &[f64; 32], memory: &BTreeMap<u64, u64>, flags: Flags, sp: u64| {
             MachineState {
@@ -354,19 +354,20 @@ fn run_script_block_from(
     while pc < code_size {
         steps += 1;
         assert!(steps < 4096, "model exceeded its step bound");
-        if stop_at_call
-            && let Some(site) = block
-                .call_handoffs
-                .iter()
-                .find(|site| site.code_offset == pc)
-        {
+        if pc == block.call_stub_offset {
+            let site = call_branch.and_then(|offset| {
+                block
+                    .call_handoffs
+                    .iter()
+                    .find(|site| site.code_offset == offset)
+            });
             return ModelOutcome {
                 x0: x[0],
                 sp,
                 exited: false,
                 slow: None,
                 slow_branch: None,
-                call: Some((site.pc, site.resume_pc)),
+                call: site.map(|site| (site.pc, site.resume_pc)),
                 steps,
                 state: snapshot(&x, &fpr, &memory, flags, sp),
             };
@@ -389,6 +390,9 @@ fn run_script_block_from(
             if Some(target) == slow_target {
                 slow_branch = Some(pc);
             }
+            if target == block.call_stub_offset {
+                call_branch = Some(pc);
+            }
             pc = target;
             continue;
         }
@@ -399,6 +403,9 @@ fn run_script_block_from(
                 let target = (pc as i64 + imm * 4) as usize;
                 if Some(target) == slow_target {
                     slow_branch = Some(pc);
+                }
+                if target == block.call_stub_offset {
+                    call_branch = Some(pc);
                 }
                 pc = target;
             } else {
@@ -868,14 +875,26 @@ fn script_call_handoff_and_resume() {
     assert_eq!(site.dst, Some(-5));
 
     let entry = block.resume_entry(resume_pc).unwrap();
-    assert_eq!(entry, site.code_offset);
+    assert_eq!(entry, site.code_offset + 4);
+    // The handoff site is an actual branch, and the shared stub is a return.
+    let call_word = u32::from_le_bytes(
+        block.linked.bytes[site.code_offset..site.code_offset + 4]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(call_word & 0xFC00_0000, 0x1400_0000);
+    let stub_word = u32::from_le_bytes(
+        block.linked.bytes[block.call_stub_offset..block.call_stub_offset + 4]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(stub_word, ret_word(Gpr::LR));
     let home = site.dst_home.expect("call destination home");
     let resumed = run_script_block_from(
         &block,
         entry,
         &[(Gpr::X0, int(2))],
         first.sp,
-        false,
         &[(home, int(3))],
     );
     assert!(resumed.call.is_none());
