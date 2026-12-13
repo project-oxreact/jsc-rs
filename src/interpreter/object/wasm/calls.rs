@@ -176,27 +176,6 @@ impl Invocation {
         Ok(())
     }
 
-    fn encode_function(
-        &self,
-        value: &R,
-        destination: &Rc<InstanceData>,
-        instance: &ObjectRef,
-        site: Site<'_>,
-    ) -> Result<W, Error> {
-        let runtime = Runtime::new(&self.realm);
-        let Some(function) = runtime.wasm_func_value(value, site, MISMATCH)? else {
-            return Ok(W::FuncRef(None));
-        };
-        let index = if Rc::ptr_eq(destination, &function.instance) {
-            function.index
-        } else {
-            self.realm
-                .foreign_function(destination, instance, &function, value.object()?)?
-                .ok_or_else(|| runtime.wasm_refuse(site))?
-        };
-        Ok(W::FuncRef(Some(index)))
-    }
-
     fn decode(&self, value: W) -> Result<R, Error> {
         match value {
             W::ExternRef(Some(handle)) => self.realm.extern_value(handle),
@@ -222,7 +201,12 @@ impl Invocation {
         if !Rc::ptr_eq(&self.function.instance, target) {
             for value in values {
                 if matches!(value, W::FuncRef(Some(_))) {
-                    *value = self.encode_function(&self.decode(*value)?, target, instance, site)?;
+                    *value = Runtime::new(&self.realm).encode_function(
+                        &self.decode(*value)?,
+                        target,
+                        instance,
+                        site,
+                    )?;
                 }
             }
         }
@@ -240,13 +224,36 @@ impl Invocation {
         use wasm_exec::TableAccess::*;
         let realm = &self.realm;
         let runtime = Runtime::new(realm);
-        let table = realm
-            .held_at(
-                self.instance.identity(),
-                EDGE_TABLES + call.request.slot as usize,
-            )?
-            .ok_or(Error::Heap)?;
-        let cell = table.object()?;
+        let imported = |index: u32| {
+            realm
+                .held_at(self.instance.identity(), EDGE_TABLES + index as usize)?
+                .ok_or(Error::Heap)?
+                .object()
+                .cloned()
+        };
+        let (access, cell) = match access {
+            Bulk {
+                source,
+                external,
+                start,
+                mut items,
+            } => {
+                let from = source.map(imported).transpose()?;
+                let to = external.then(|| imported(call.request.slot)).transpose()?;
+                runtime.translate_table_entries(
+                    &self.function.instance,
+                    &self.instance,
+                    from.as_ref(),
+                    to.as_ref(),
+                    &mut items,
+                    site,
+                )?;
+                call.publish_table(start, &items).map_err(|_| Error::Heap)?;
+                return Ok(TableOutcome::Resume(vec![]));
+            }
+            other => (other, imported(call.request.slot)?),
+        };
+        let cell = &cell;
         let data = cell.wasm_table_data().ok_or(Error::Heap)?;
         let read = |index, trap| {
             let entry = data
@@ -265,6 +272,7 @@ impl Invocation {
         };
         let bounds = || runtime.wasm_trap(Trap::OutOfBoundsTable, site);
         Ok(TableOutcome::Resume(match access {
+            Bulk { .. } => return Err(Error::Heap),
             Call { index, ty } => {
                 let value = read(index, Trap::OutOfBoundsCallIndirect)?;
                 let Some(function) = value.object().ok().and_then(ObjectRef::wasm_function) else {
@@ -282,7 +290,7 @@ impl Invocation {
                 checked.map_err(|trap| runtime.wasm_trap(trap, site))?;
                 return Ok(TableOutcome::Call(value.object()?.clone()));
             }
-            Get(index) => vec![self.encode_function(
+            Get(index) => vec![Runtime::new(&self.realm).encode_function(
                 &read(index, Trap::OutOfBoundsTable)?,
                 &self.function.instance,
                 &self.instance,
@@ -424,9 +432,12 @@ impl Invocation {
                     }
                     global_argument(input, ty)?
                 }
-                ValueType::Ref(RefType::FuncRef) => {
-                    self.encode_function(input, &self.function.instance, &self.instance, site)?
-                }
+                ValueType::Ref(RefType::FuncRef) => Runtime::new(&self.realm).encode_function(
+                    input,
+                    &self.function.instance,
+                    &self.instance,
+                    site,
+                )?,
             };
             self.converted.push(converted);
         }
@@ -652,5 +663,73 @@ impl Invocation {
             target,
             args,
         ))
+    }
+}
+
+impl Runtime<'_> {
+    pub(super) fn encode_function(
+        &self,
+        value: &R,
+        destination: &Rc<InstanceData>,
+        instance: &ObjectRef,
+        site: Site<'_>,
+    ) -> Result<W, Error> {
+        let Some(function) = self.wasm_func_value(value, site, MISMATCH)? else {
+            return Ok(W::FuncRef(None));
+        };
+        let index = if Rc::ptr_eq(destination, &function.instance) {
+            function.index
+        } else {
+            self.realm()
+                .foreign_function(destination, instance, &function, value.object()?)?
+                .ok_or_else(|| self.wasm_refuse(site))?
+        };
+        Ok(W::FuncRef(Some(index)))
+    }
+
+    /// None denotes the local function space. Cache only for this copy,
+    /// while neither table can be changed by script.
+    pub(super) fn translate_table_entries(
+        &self,
+        data: &Rc<InstanceData>,
+        instance: &ObjectRef,
+        source: Option<&ObjectRef>,
+        destination: Option<&ObjectRef>,
+        items: &mut [u64],
+        site: Site<'_>,
+    ) -> Result<(), Error> {
+        let table = |cell: &ObjectRef| cell.wasm_table_data().ok_or(Error::Heap);
+        let from = source.map(table).transpose()?;
+        let to = destination.map(table).transpose()?;
+        let mut known = HashMap::new();
+        for bits in items {
+            if *bits == wasm_exec::NULL_REF {
+                continue;
+            }
+            if let Some(&index) = known.get(bits) {
+                *bits = index;
+                continue;
+            }
+            let index = u32::try_from(*bits - 1).map_err(|_| Error::Heap)?;
+            let value = if let Some((cell, table)) = source.zip(from.as_ref()) {
+                self.realm()
+                    .table_js(W::FuncRef(Some(index)), cell, table)?
+            } else {
+                R::Object(self.realm().wasm_function_cell(data, instance, index)?)
+            };
+            let entry = if let Some((cell, table)) = destination.zip(to.as_ref()) {
+                self.wasm_table_value(
+                    RefType::FuncRef,
+                    table.owner.as_ref().map(|owner| (owner, cell)),
+                    &value,
+                    site,
+                )?
+            } else {
+                self.encode_function(&value, data, instance, site)?
+            };
+            known.insert(*bits, entry.bits());
+            *bits = entry.bits();
+        }
+        Ok(())
     }
 }

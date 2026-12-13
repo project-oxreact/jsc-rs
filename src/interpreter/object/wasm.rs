@@ -196,10 +196,7 @@
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
 //!   (SIMD, atomics, exception references, tail calls, a second memory, and the like).
-//! * Exports that are not functions, memories, tables or globals.
-//! * Tables: a function of one instance set into or grown into the table of
-//!   another instance (the table of an instance holds indices of its own
-//!   functions), importing a `funcref` table, 64-bit tables, growth past the
+//! * Tables: 64-bit tables, growth past the
 //!   room reserved for the table (the most a table
 //!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be
 //!   made with up to what the buffer budget holds), and more than a fixed
@@ -208,10 +205,8 @@
 //!   the engine allows ten million entries.
 //! * Globals: importing a mutable `funcref` global (the cell of a `funcref` global
 //!   is an index of one instance's functions, which another cannot share),
-//!   importing an immutable one that holds a function that takes or returns
-//!   references, more than a fixed number of distinct values held by globals
-//!   and tables at once, and a script getter on a descriptor or on an import
-//!   object. A global whose `valueOf`, `toString`, `@@toPrimitive` or tag the
+//!   more than a fixed number of distinct values held by globals
+//!   and tables at once, and a script getter on a descriptor. A global whose `valueOf`, `toString`, `@@toPrimitive` or tag the
 //!   script replaced, on the object or on a prototype, is refused where a
 //!   conversion would have to run it without a frame (an operator other than
 //!   `+`, an argument of a string method, a constructor, or a method of the
@@ -2351,30 +2346,7 @@ impl Runtime<'_> {
             |error| self.wasm_instantiate_error(error, &offered, site),
             |table, items| {
                 let cell = offered.tables.get(table as usize).ok_or(Error::Heap)?;
-                let target = cell.wasm_table_data().ok_or(Error::Heap)?;
-                let mut known = HashMap::new();
-                for bits in items {
-                    if *bits == wasm_exec::NULL_REF {
-                        continue;
-                    }
-                    if let Some(&index) = known.get(bits) {
-                        *bits = index;
-                        continue;
-                    }
-                    let index = u32::try_from(*bits - 1).map_err(|_| Error::Heap)?;
-                    let function = realm.wasm_function_cell(&data, instance, index)?;
-                    let entry = self
-                        .wasm_table_value(
-                            RefType::FuncRef,
-                            target.owner.as_ref().map(|owner| (owner, cell)),
-                            &R::Object(function),
-                            site,
-                        )?
-                        .bits();
-                    known.insert(*bits, entry);
-                    *bits = entry;
-                }
-                Ok(())
+                self.translate_table_entries(&data, instance, None, Some(cell), items, site)
             },
         );
         realm.extern_settle();
@@ -2520,18 +2492,15 @@ impl Runtime<'_> {
         for (position, table) in offered.tables.iter().enumerate() {
             realm.hold_at(&instance_cell, table, EDGE_TABLES + position)?;
         }
-        let mut by_index: Vec<(u32, ObjectRef)> = Vec::new();
         // The functions it imports from instances: it keeps them alive with
         // their instances, and they are what its exports and tables hand out
         // for them.
         for (index, target) in &offered.scripts {
             let cell = realm.wasm_function_object(&data, &instance_cell, *index, Some(target))?;
             realm.wasm_register_function(&instance_cell, *index, &cell)?;
-            by_index.push((*index, cell));
         }
         for function in &offered.functions {
             realm.wasm_register_function(&instance_cell, function.index, &function.cell)?;
-            by_index.push((function.index, function.cell.clone()));
         }
         // The functions that `funcref` globals it imports hold are among its
         // own, past its functions, and it hands out the objects it was given.
@@ -2542,7 +2511,6 @@ impl Runtime<'_> {
                 .function_of(function.origin())
                 .ok_or(Error::Heap)?;
             realm.wasm_register_function(&instance_cell, index, cell)?;
-            by_index.push((index, cell.clone()));
         }
         let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
@@ -2713,14 +2681,7 @@ impl Runtime<'_> {
                 .borrow()
                 .function_index(name)
                 .ok_or(Error::Heap)?;
-            let function = match by_index.iter().find(|(known, _)| *known == index) {
-                Some((_, cell)) => cell.clone(),
-                None => {
-                    let cell = realm.wasm_function_cell(&data, &instance_cell, index)?;
-                    by_index.push((index, cell.clone()));
-                    cell
-                }
-            };
+            let function = realm.wasm_function_cell(&data, &instance_cell, index)?;
             let property =
                 Descriptor::data(Some(function.0.id), Some(false), Some(true), Some(false));
             realm

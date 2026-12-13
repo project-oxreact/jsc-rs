@@ -1000,20 +1000,6 @@ impl Instance {
             funcs.push(compile::compile(&env, bytes, index)?);
         }
 
-        // Raw function indices may never be copied into a table owned
-        // by another instance or by JS. Reject untranslated bulk writes.
-        if funcs.iter().flat_map(|f| &f.code).any(|op| match *op {
-            compile::Op::TableInit { table, .. } => linked.vm_table(table),
-            compile::Op::TableCopy {
-                destination,
-                source,
-            } => destination != source && (linked.vm_table(destination) || linked.vm_table(source)),
-            _ => false,
-        }) {
-            return Err(unsupported(
-                "bulk initialization across function table owners",
-            ));
-        }
         let mut state = State::new(limits.max_call_depth, limits.max_stack_slots);
         state.fuel = limits.fuel;
 
@@ -1289,6 +1275,23 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
+    pub(crate) fn publish_table(&self, start: u32, items: &[u64]) -> Result<(), Trap> {
+        let table = self
+            .state
+            .tables
+            .get(self.request.slot as usize)
+            .ok_or(Trap::Inconsistent)?;
+        let begin = start as usize;
+        let end = begin.checked_add(items.len()).ok_or(Trap::Inconsistent)?;
+        table
+            .lock()?
+            .entries
+            .get_mut(begin..end)
+            .ok_or(Trap::Inconsistent)?
+            .copy_from_slice(items);
+        Ok(())
+    }
+
     /// The slot of an imported table was read after yielding. Validate its
     /// current target before removing the saved arguments, without reissuing
     /// the call or charging it twice.

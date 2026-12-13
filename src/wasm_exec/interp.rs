@@ -21,7 +21,18 @@ pub(crate) struct Caught {
     pub tag: Option<u32>,
 }
 
+enum BulkSource {
+    Table(u32),
+    Element(u32),
+}
+
 pub(crate) enum TableAccess {
+    Bulk {
+        source: Option<u32>,
+        external: bool,
+        start: u32,
+        items: Vec<u64>,
+    },
     Call {
         index: u32,
         ty: u32,
@@ -593,6 +604,46 @@ impl State {
         Ok(())
     }
 
+    /// Check both ranges and snapshot the source before converting
+    /// between index spaces. Publication follows all conversions.
+    fn vm_bulk(
+        &mut self,
+        linked: &Linked,
+        destination: u32,
+        source: BulkSource,
+    ) -> Result<Option<Request>, Stop> {
+        let count = self.pop()? as u32;
+        let from = self.pop()? as u32;
+        let start = self.pop()? as u32;
+        Self::table_range(self.table(destination)?.len() as usize, start, count)?;
+        let snapshot = |items: &[u64]| -> Result<Vec<u64>, Trap> {
+            let range = Self::table_range(items.len(), from, count)?;
+            Ok(items[range].to_vec())
+        };
+        let (source, items) = match source {
+            BulkSource::Table(table) => (
+                linked.vm_table(table).then_some(table),
+                snapshot(&self.table(table)?.lock()?.entries)?,
+            ),
+            BulkSource::Element(element) => {
+                let segments = self.elems.try_borrow().map_err(|_| Trap::Inconsistent)?;
+                (
+                    None,
+                    snapshot(segments.get(element as usize).ok_or(Trap::Inconsistent)?)?,
+                )
+            }
+        };
+        Ok(Some(Request::table(
+            destination,
+            TableAccess::Bulk {
+                source,
+                external: linked.vm_table(destination),
+                start,
+                items,
+            },
+        )))
+    }
+
     fn table_copy(&mut self, destination: u32, source: u32) -> Result<(), Trap> {
         let count = self.pop()? as u32;
         let from = self.pop()? as u32;
@@ -950,6 +1001,17 @@ pub(super) fn drive(
             Op::TableSize(table) => state.table_size(table)?,
             Op::TableGrow(table) => state.table_grow(table)?,
             Op::TableFill(table) => state.table_fill(table)?,
+            Op::TableCopy {
+                destination,
+                source,
+            } if destination != source
+                && (linked.vm_table(destination) || linked.vm_table(source)) =>
+            {
+                host!(state.vm_bulk(linked, destination, BulkSource::Table(source)));
+            }
+            Op::TableInit { element, table } if linked.vm_table(table) => {
+                host!(state.vm_bulk(linked, table, BulkSource::Element(element)));
+            }
             Op::TableCopy {
                 destination,
                 source,

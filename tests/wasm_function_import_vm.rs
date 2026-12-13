@@ -186,6 +186,14 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[],[I32]],[[],[]]]),sec(2,vec([imp('e','t',[1,FUN,0,2]),imp('e','f',[0,0])])),funcs([1]),exports([exp('init',0,1),exp('f',0,0)]),sec(9,vec([[1,0,2,0,0]])),code([body([65,0,65,0,65,2,252,12,0,0,252,13,0])]));var tab=new WebAssembly.Table({element:'funcref',initial:2});var q=inst(b,{e:{t:tab,f:function(){return 4}}}).exports;q.init();gc();print(q.f===tab.get(1),tab.get(0)());try{q.init()}catch(e){print(e.name)}",
+        &["true 4", "RuntimeError"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]]]),sec(2,vec([imp('e','t',[1,FUN,0,2])])),funcs([0,0]),tabs([[FUN,2]]),exports([exp('local',1,1),exp('copy',0,0),exp('bad',0,1)]),code([body([65,0,65,0,65,2,252,14,1,0,65,1,65,0,65,1,252,14,0,1]),body([65,1,65,0,65,2,252,14,0,1])]));var tab=new WebAssembly.Table({element:'funcref',initial:2});var f=c(CNEG,function(x){return x+1}).re;tab.set(0,f);var q=inst(b,{e:{t:tab}}).exports;q.copy();gc();print(tab.get(1)===f,q.local.get(0)===f,q.local.get(1)===null);try{q.bad()}catch(e){print(e.name,tab.get(1)===f)}",
+        &["true true true", "RuntimeError true"],
+    ),
+    (
         "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1]),imp('e','f',[0,0])])),funcs([0]),exports([exp('f',0,0),exp('x',0,1)]),sec(9,vec([[0,65,0,11,2,0,1]])),code([body([32,0,65,0,17,0,0])]));function run(tab){var q=inst(b,{e:{t:tab,f:function(x){gc();return x+1}}}).exports;print(q.f===tab.get(0),q.x===tab.get(1),tab.get(1)(6))}run(p().tab);run(new WebAssembly.Table({element:'funcref',initial:2}))",
         &["true true 7", "true true 7"],
     ),
