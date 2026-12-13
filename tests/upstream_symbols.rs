@@ -125,7 +125,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "put-private-name-polymorphic-with-constant-symbol.js",
-        Fails("Invalid or unsupported binding count"),
+        Passes,
     ),
     ("put-private-name-with-constant-symbol.js", Passes),
     // Further well-known symbol scripts, with the same reasons.
@@ -151,10 +151,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Passes,
     ),
     ("get-by-val-with-symbol-getter.js", Passes),
-    (
-        "get-private-name-with-constant-symbol.js",
-        Fails("Invalid or unsupported binding count"),
-    ),
+    ("get-private-name-with-constant-symbol.js", Passes),
     ("proxy-get-symbol.js", Passes),
     ("symbol-with-description-throw-error.js", Passes),
     // Missing helpers, intrinsic methods and global bindings.
@@ -168,7 +165,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("object-get-own-property-symbols.js", Passes),
     ("symbol-equality-over-gc.js", Passes),
     ("symbol-error-messages.js", Passes),
-    ("symbol-tostringtag.js", Fails("opcode: \"eval binding\"")),
+    ("symbol-tostringtag.js", Passes),
     // Constructors and prototype lookups in scripts with symbol keys.
     ("get-by-val-with-symbol-constructor.js", Passes),
     (
@@ -207,7 +204,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("symbol-instanceof.js", Passes),
     ("symbol-prototype-to-string-intrinsic.js", Passes),
-    ("symbol-toprimitive-errors.js", Fails("Symbol.toPrimitive")),
+    ("symbol-toprimitive-errors.js", Passes),
     // The default budget is exhausted by the 2000 generated objects.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
