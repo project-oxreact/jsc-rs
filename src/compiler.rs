@@ -263,6 +263,8 @@ pub struct HostRun {
 }
 
 pub struct Script {
+    #[cfg(feature = "baseline-jit")]
+    chain_inputs: HashMap<usize, ChainInput>,
     loader: Option<std::rc::Rc<dyn ScriptLoader>>,
     main: Block<Builtin>,
     functions: Vec<Block<Builtin>>,
@@ -431,7 +433,39 @@ pub(crate) enum BaselineCallKind {
     Other,
 }
 
+#[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy)]
+pub(crate) struct ChainInput {
+    owner: Option<usize>,
+    pub slot: usize,
+    pub ready: Option<usize>,
+}
+
 impl Script {
+    /// Only a single-lifetime owner can keep an observation valid
+    /// across a VM transfer. In particular exclude per-iteration frames.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn chain_input(&self, index: usize) -> Option<ChainInput> {
+        let input = *self.chain_inputs.get(&index)?;
+        let owner = match input.owner {
+            None => &self.main,
+            Some(i) => self.functions.get(i)?,
+        };
+        let child = self.functions.get(index)?;
+        if owner.level + 1 != child.level
+            || !owner.environments.is_empty()
+            || !owner.eval_sites.is_empty()
+            || owner.module_plan.is_some()
+            || unsupported_baseline_kind(&owner.kind).is_some()
+            || child.function_info.as_ref()?.needs_callee
+            || !child.eval_sites.is_empty()
+            || !self.is_chainable_closure_callee(index)
+        {
+            return None;
+        }
+        Some(input)
+    }
+
     #[cfg(feature = "baseline-jit")]
     pub(crate) fn has_direct_calls(&self, index: usize, limit: usize) -> bool {
         self.functions.get(index).is_some_and(|b| {
@@ -953,6 +987,8 @@ struct Compiler<'a> {
     // outer blocks or to a private function-expression name.
     base: usize,
     level: u32,
+    #[cfg(feature = "baseline-jit")]
+    chain_owner: Option<usize>,
     functions: &'a mut FunctionTable,
     out: Emitter,
     constants: Vec<RuntimeValue>,
@@ -1337,6 +1373,8 @@ fn compile_entry(
     Ok(Script {
         loader,
         main,
+        #[cfg(feature = "baseline-jit")]
+        chain_inputs: std::mem::take(&mut functions.chain_inputs),
         functions: functions.finish(),
         source: source.into(),
         source_url: "[Command Line]".into(),
@@ -1348,6 +1386,8 @@ fn compile_entry(
 // reserves a suffix without copying or rebasing any already running code.
 #[derive(Default)]
 struct FunctionTable {
+    #[cfg(feature = "baseline-jit")]
+    chain_inputs: HashMap<usize, ChainInput>,
     // Nested compilation visits the child before finishing its enclosing
     // block. Record the owner's referenced locals, including hidden slots.
     captures: HashMap<u32, std::collections::BTreeSet<usize>>,
@@ -1402,6 +1442,8 @@ impl<'a> Compiler<'a> {
             strict: false,
             base,
             level: 0,
+            #[cfg(feature = "baseline-jit")]
+            chain_owner: None,
             scopes,
             functions,
             out: Emitter::new(),

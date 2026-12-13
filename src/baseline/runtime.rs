@@ -12,6 +12,7 @@
 
 mod active;
 mod capacity;
+pub(super) mod capture;
 mod chain;
 mod continuation;
 mod gc;
@@ -132,7 +133,15 @@ pub struct BlockTransitionCounters {
 pub struct BaselineStats {
     /// Sealed numeric call batches, completed calls and precise child exits.
     pub active_windows: usize,
+    /// Positional argument copies on ordinary and sealed chain transfers.
+    /// Excludes receiver/header initialization, VM dispatch and deopt writes.
+    pub chain_copy_words: usize,
+    /// Positional slots already holding the exact incoming scalar bits.
+    pub chain_reused_words: usize,
+    /// Full scalar frame copies avoided on in-place descent and return.
+    pub chain_avoided_words: usize,
     pub active_returns: usize,
+    pub active_scope_reads: usize,
     pub active_side_exits: usize,
     /// Actual scalar stack growths. Capacity is included in root scratch bytes.
     pub active_stack_growths: usize,
@@ -250,6 +259,8 @@ enum BlockSlot {
 
 #[derive(Clone, Copy, Debug)]
 struct ScopeCase {
+    guard: Option<capture::Guard>,
+    changed: bool,
     parent: ScopeIdentity,
     owner: ScopeIdentity,
     slot_index: usize,
@@ -1738,6 +1749,8 @@ impl BaselineHook for BaselineTier<'_> {
                         };
                         if hit {
                             cache.cases.push(ScopeCase {
+                                guard: None,
+                                changed: false,
                                 parent,
                                 owner,
                                 slot_index,
@@ -1767,6 +1780,9 @@ impl BaselineHook for BaselineTier<'_> {
             }
         }
         if hit {
+            if site.kind == ScopeAccessKind::GetFromScope && site.hops == 1 && self.active_calls {
+                self.sample_input(block_id, pc, parent, scope, site.local_vreg);
+            }
             self.stats.scope_cache_hits += 1;
             self.counters_mut(block_id).scope_cache_hits += 1;
             true

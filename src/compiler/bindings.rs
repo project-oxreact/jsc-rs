@@ -145,6 +145,72 @@ impl Entry {
 }
 
 impl Compiler<'_> {
+    // Record binding provenance while the lexical scope is still available.
+    // No new bytecode, and no speculation on a mutable binding that happens
+    // to have returned equal values. Runtime admission checks every read.
+    #[cfg(feature = "baseline-jit")]
+    pub(super) fn note_chain_input(&mut self, index: usize, child: &Block<Builtin>) {
+        if self.loaded
+            || self.eval
+            || self.functions.base.is_some()
+            || self.functions.chain_inputs.len() >= 1024
+            || self.scopes[self.base].len() > 64
+            || self.chain_owner.is_none() && self.level != 0
+            || child.code.bytes.len() > 2048
+        {
+            return;
+        }
+        let mut candidate = None;
+        for entry in self.scopes[self.base].values() {
+            if let Binding::Local {
+                slot,
+                mutable: false,
+            } = entry.binding
+                && entry.captured
+                && entry.lexical
+                && !slot.module_cell
+                && slot.argument.is_none()
+                && slot.level == self.level
+                && slot.reg < 0
+            {
+                if candidate.is_some() {
+                    return;
+                }
+                candidate = Some(ChainInput {
+                    owner: self.chain_owner,
+                    slot: (!slot.reg) as usize,
+                    ready: entry.ready.map(|flag| (!flag.reg) as usize),
+                });
+            }
+        }
+        if let Some(input) = candidate {
+            // Refuse identity reads and any non-scalar pool use except
+            // interpreter-only static error messages (e.g. the TDZ path).
+            for item in crate::bytecode::instructions(&child.code.bytes) {
+                let Ok(op) = item else { return };
+                for operand in op.operands() {
+                    if let crate::bytecode::Value::Register(reg) = operand.value {
+                        if reg == interpreter::CALLEE as i32 {
+                            return;
+                        }
+                        if reg >= FIRST_CONSTANT_REGISTER
+                            && op.opcode().name != "op_throw_static_error"
+                            && !matches!(
+                                child
+                                    .constants
+                                    .get((reg - FIRST_CONSTANT_REGISTER) as usize),
+                                Some(RuntimeValue::Scalar(_))
+                            )
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            self.functions.chain_inputs.insert(index, input);
+        }
+    }
+
     pub(super) fn reserve_lexicals(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         for &id in body {
             match &p.stmt(id).kind {

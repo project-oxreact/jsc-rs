@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A bounded sequence of sealed thunk calls. No host, collection,
 //! compilation or VM callback is possible between the two marshaling
-//! boundaries. Only numeric arguments cross into a small leaf bank.
+//! boundaries. Only validated scalar arguments cross into a small leaf bank.
 //! Machine offsets, synthetic handles and strong leases die here.
 use super::*;
 use crate::baseline::capacity::Lease;
 use crate::baseline::is_valid_js_scalar;
+use crate::baseline::runtime::capture::Guard;
 use crate::interpreter::FIRST_ARGUMENT;
 
 const WORDS: usize = 64;
@@ -26,8 +27,15 @@ impl CompiledBaselineBlock {
     fn plain(&self) -> bool {
         !self.has_exception_handlers
             && self.property_sites.is_empty()
-            && self.scope_sites.is_empty()
+            && self.scope_sites.len() <= 8
             && self.inlined_callees.is_empty()
+    }
+
+    pub(in crate::baseline) fn has_inputs(&self) -> bool {
+        !self.scope_sites.is_empty()
+    }
+    pub(in crate::baseline) fn inputs(&self) -> impl Iterator<Item = (usize, &ScopeSite)> {
+        self.scope_sites.iter().map(|(&pc, site)| (pc, site))
     }
 
     pub(in crate::baseline) fn single_call(&self) -> Option<(usize, &CallSite)> {
@@ -64,7 +72,12 @@ impl CompiledBaselineBlock {
 pub(in crate::baseline) struct Target {
     pub id: usize,
     pub returns: usize,
-    owner: Owner,
+    pub copies: usize,
+    pub reused: usize,
+    pub input: Option<Guard>,
+    pub reads: usize,
+    frame: usize,
+    pub owner: Owner,
     token: Option<u64>,
     pub observed: Option<crate::handles::Value>,
     nargs: usize,
@@ -90,18 +103,30 @@ impl Target {
             return None;
         }
         let mut bank = [ValueBits::UNDEFINED.raw(); WORDS];
-        for (word, value) in bank[stack..].iter_mut().zip(&body.constants) {
-            let RuntimeValue::Scalar(bits) = value else {
-                return None;
-            };
-            if !is_valid_js_scalar(*bits) {
-                return None;
+        // Captured sites can contain static TDZ messages. Admission
+        // proves they are only used by the interpreter throw opcode.
+        // Encode their normal synthetic indices without a second set of
+        // staging vectors. No argument or local carries a cell token.
+        let mut strings = 0;
+        for (word, value) in bank.iter_mut().zip(&body.constants) {
+            *word = match value {
+                RuntimeValue::Scalar(bits) if is_valid_js_scalar(*bits) => bits.raw(),
+                RuntimeValue::String(_) if body.has_inputs() => {
+                    let token = FrameScratch::token(strings).ok()?;
+                    strings += 1;
+                    token
+                }
+                _ => return None,
             }
-            *word = bits.raw();
         }
         Some(Self {
             id,
             returns: 0,
+            copies: 0,
+            reused: 0,
+            reads: 0,
+            input: None,
+            frame: stack,
             token: None,
             observed: None,
             owner,
@@ -120,6 +145,7 @@ impl Target {
 // A committed side exit must use the exact child PC and remaining
 // budget. Reconstructing the normal chain must never run its prefix again.
 pub(in crate::baseline) struct Parked {
+    pub input: Option<Guard>,
     pub id: usize,
     pub budget: usize,
     pub exit: NativeExecution,
@@ -131,6 +157,8 @@ pub(in crate::baseline) struct Window<'a> {
     pub route: Route,
     pub target: Target,
     pub other: Option<Target>,
+    pub reverse: Option<Route>,
+    pub stack_avoided: usize,
     pub dynamic: Option<(VirtualRegister, (usize, usize))>,
     pub parked: Exits,
     pub stack: Stack,
@@ -151,12 +179,16 @@ impl Window<'_> {
             let Some((index, owner, version, identity)) = object.chainable_script_callback() else {
                 continue;
             };
-            if (owner, version) != parent {
-                continue;
-            }
             if let Some(target) = std::iter::once(&mut self.target)
                 .chain(&mut self.other)
-                .find(|t| t.id == index && t.token.is_none())
+                .find(|t| {
+                    t.id == index
+                        && t.token.is_none()
+                        && match t.input {
+                            Some(input) => input.matches(owner, version, identity),
+                            None => (owner, version) == parent,
+                        }
+                })
             {
                 target.token = Some(token);
                 target.observed = Some(identity);
@@ -180,7 +212,7 @@ impl Window<'_> {
             && ctx.remaining_budget > 0
             && remaining > 0
         {
-            let target = if let Some((reg, _)) = self.dynamic {
+            let second = if let Some((reg, _)) = self.dynamic {
                 let token = match reg {
                     VirtualRegister::Local(i) => locals.get(i as usize),
                     VirtualRegister::Argument(i) => args.get(i as usize),
@@ -191,30 +223,24 @@ impl Window<'_> {
                     break;
                 }
                 if self.target.token == token {
-                    &mut self.target
-                } else if let Some(other) = self.other.as_mut().filter(|t| t.token == token) {
-                    other
+                    false
+                } else if self.other.as_ref().is_some_and(|t| t.token == token) {
+                    true
                 } else {
                     break;
                 }
             } else {
-                &mut self.target
+                false
             };
             remaining -= 1;
-            let Some(actual) = route.numeric(locals) else {
+            let Some(actual) = route.scalars(locals) else {
                 break;
             };
-            if self.caller.enter().is_none() || target.owner.enter().is_none() {
+            if self.caller.enter().is_none() {
                 break;
             }
-            let Some((value, budget)) = target.drive(
-                route,
-                actual,
-                ctx.remaining_budget - 1,
-                &mut remaining,
-                &mut self.parked,
-                &mut self.stack,
-            )?
+            let Some((value, budget)) =
+                self.drive(second, actual, ctx.remaining_budget - 1, &mut remaining)?
             else {
                 break;
             };
@@ -233,14 +259,10 @@ impl Window<'_> {
     }
 }
 
-// Only a statically linked self edge can use this stack. Caller
-// locals and argument slots are all scalars, so an entry is a bank
-// snapshot with exact budgets, never a borrowed frame or code pointer.
+// Only statically linked recursive edges can descend beyond one frame.
+// Frames contain validated scalar values and two exact budgets. There
+// are no heap handles, VM pointers or addresses to recover at a pause.
 const MAX_RECURSIVE_FRAMES: usize = 32;
-// One reusable scalar stack for a tier. Reserve at most
-// (WORDS + 2) * (MAX_RECURSIVE_FRAMES - 1) words. Neither the constant
-// pool nor unused padding is copied. The two suffix words record the
-// original instruction budget and the budget at the suspended call.
 #[derive(Default)]
 pub(in crate::baseline) struct Stack {
     words: Vec<u64>,
@@ -255,33 +277,29 @@ impl Stack {
         self.words.clear();
         self.growths
     }
-    fn push(&mut self, bank: &[u64], start: u64, at_call: u64, limit: usize) {
-        let needed = (bank.len() + 2) * limit;
+    fn prepare(&mut self, stride: usize, depth: usize) -> &mut [u64] {
+        let needed = stride * depth;
+        debug_assert!(needed <= (WORDS + 2) * MAX_RECURSIVE_FRAMES);
         if self.words.capacity() < needed {
             self.words.reserve_exact(needed - self.words.len());
             self.growths += 1;
         }
-        self.words.extend_from_slice(bank);
-        self.words.extend_from_slice(&[start, at_call]);
-    }
-    fn pop(&mut self, bank: &mut [u64]) -> Option<u64> {
-        let i = self.words.len().checked_sub(bank.len() + 2)?;
-        bank.copy_from_slice(&self.words[i..i + bank.len()]);
-        let budget = self.words[i + bank.len()];
-        self.words.truncate(i);
-        Some(budget)
+        if self.words.len() < needed {
+            self.words.resize(needed, ValueBits::UNDEFINED.raw());
+        }
+        &mut self.words[..needed]
     }
 }
 
 pub(in crate::baseline) type Exits = std::collections::VecDeque<Parked>;
 
 impl Route {
-    fn numeric(self, locals: &[u64]) -> Option<&[u64]> {
+    fn scalars(self, locals: &[u64]) -> Option<&[u64]> {
         let actual = &locals[self.end - self.count..=self.end];
         (actual[self.count] == ValueBits::UNDEFINED.raw()
             && actual[..self.count]
                 .iter()
-                .all(|&v| ValueBits::from_raw(v).is_number()))
+                .all(|&v| is_valid_js_scalar(ValueBits::from_raw(v))))
         .then_some(&actual[..self.count])
     }
 
@@ -309,6 +327,7 @@ impl Parked {
         }
         let locals = words.to_vec();
         Ok(Self {
+            input: None,
             id,
             exit,
             budget: budget as usize,
@@ -317,48 +336,91 @@ impl Parked {
     }
 }
 
-impl Target {
-    // Iterative descent bounded by the VM stack, dispatch quota and a
-    // private 32-frame ceiling. If even one guard fails at depth, hand
-    // each committed frame to the normal chain in outer-to-inner order.
+impl Window<'_> {
+    // No frame copy on descent or return. Each activation occupies its
+    // own part of a pre-reserved scalar stack. The stride covers both
+    // layouts but each native entry sees exactly its own bank lengths.
     fn drive(
         &mut self,
-        route: Route,
+        second: bool,
         actual: &[u64],
         mut budget: u64,
         remaining: &mut usize,
-        parked: &mut Exits,
-        stack: &mut Stack,
     ) -> Result<Option<(u64, u64)>, ExecError> {
-        let body = self
-            .owner
-            .enter()
-            .ok_or(ExecError::ChainTransfer)?
-            .as_ref()
-            .map_err(|_| ExecError::ChainTransfer)?;
-        debug_assert!(stack.words.is_empty());
-        let frame = body.locals + self.nargs;
-        let mut start = budget;
+        let first = &self.target;
+        let alt = self.other.as_ref();
+        let depth = first
+            .depth
+            .max(1)
+            .min(alt.map_or(usize::MAX, |t| t.depth.max(1)));
+        let width = first.frame.max(alt.map_or(0, |t| t.frame));
+        let stride = width + 2;
+        // At a fixed depth a static edge always has the same shape.
+        // Dynamic alternatives can overlap a previous local with a header.
+        let layout_changes = self.reverse.is_none()
+            && alt.is_some_and(|t| t.frame != first.frame || t.nargs != first.nargs);
+        let words = self.stack.prepare(stride, depth);
+        let mut at = 0;
         let mut entry = 0;
-        // The first caller has a separate bank. Deeper arguments come
-        // from the current bank and are copied before locals are reset.
-        let n = body.locals;
-        let dst = n + FIRST_ARGUMENT;
-        for (word, &src) in self.bank[dst..].iter_mut().zip(actual.iter().rev()) {
-            *word = src;
-        }
+        let mut start = budget;
+        // A dynamic pair selects exactly once. A two-way static link
+        // alternates on every descent. Both endpoints have pinned code.
+        let select = |at: usize| second || (self.reverse.is_some() && (at & 1) == 1);
         loop {
-            let (child, rest) = self.bank.split_at_mut(n);
+            let odd = select(at);
+            let target = if odd {
+                self.other.as_mut().ok_or(ExecError::ChainTransfer)?
+            } else {
+                &mut self.target
+            };
+            let (incoming, outgoing) = match (odd, self.reverse) {
+                (true, Some(back)) => (back, self.route),
+                (false, Some(back)) => (self.route, back),
+                _ => (self.route, self.route),
+            };
+            let body = target
+                .owner
+                .enter()
+                .ok_or(ExecError::ChainTransfer)?
+                .as_ref()
+                .map_err(|_| ExecError::ChainTransfer)?;
+            let n = body.locals;
+            let (parents, current) = words.split_at_mut(at * stride);
+            let (child, args) = current[..target.frame].split_at_mut(n);
             if entry == 0 {
-                child.fill(ValueBits::UNDEFINED.raw())
+                let inputs = if at == 0 {
+                    actual
+                } else {
+                    let prev = &parents[parents.len() - stride..];
+                    &prev[incoming.end - incoming.count..incoming.end]
+                };
+                // A checked op_enter resets all locals. A zero budget
+                // exits before op_enter and needs the initial bank too.
+                if budget == 0 {
+                    child.fill(ValueBits::UNDEFINED.raw());
+                }
+                if layout_changes {
+                    args[..FIRST_ARGUMENT].fill(ValueBits::UNDEFINED.raw());
+                    args[FIRST_ARGUMENT + inputs.len()..].fill(ValueBits::UNDEFINED.raw());
+                }
+                let mut copied = 0;
+                for (word, &src) in args[FIRST_ARGUMENT..].iter_mut().zip(inputs.iter().rev()) {
+                    // Preserve exact -0 and NaN encodings. Arguments
+                    // are read-only, including across sibling resumes.
+                    if *word != src {
+                        *word = src;
+                        copied += 1;
+                    }
+                }
+                target.copies += copied;
+                target.reused += inputs.len() - copied;
             }
-            let (args, constants) = rest.split_at_mut(self.nargs);
             let mut next = NativeFrameContext {
                 locals_ptr: child.as_mut_ptr(),
                 locals_len: n,
                 args_ptr: args.as_ptr(),
                 args_len: args.len(),
-                constants_ptr: constants.as_ptr(),
+                constants_ptr: target.bank.as_ptr(),
                 constants_len: body.constants.len(),
                 remaining_budget: budget,
                 exit_kind: u64::MAX,
@@ -386,38 +448,74 @@ impl Target {
                     if !is_valid_js_scalar(ValueBits::from_raw(value)) {
                         return Err(ExecError::InvalidScalarBits(value));
                     }
-                    self.returns += 1;
-                    let Some(caller_start) = stack.pop(&mut self.bank[..frame]) else {
+                    target.returns += 1;
+                    if at == 0 {
                         return Ok(Some((value, budget)));
+                    }
+                    at -= 1;
+                    self.stack_avoided += if select(at) {
+                        self.other.as_ref().ok_or(ExecError::ChainTransfer)?.frame
+                    } else {
+                        self.target.frame
                     };
-
-                    self.bank[route.dst] = value;
-                    entry = route.native;
-                    start = caller_start;
+                    let caller = &mut words[at * stride..];
+                    caller[incoming.dst] = value;
+                    entry = incoming.native;
+                    start = caller[width];
                     continue;
                 }
                 EXIT_KIND_CALL_HANDOFF
-                    if self.depth > 0
-                        && pc == route.pc
-                        && next.exit_reason == route.resume as u64 =>
+                    if target.depth > 0
+                        && pc == outgoing.pc
+                        && next.exit_reason == outgoing.resume as u64 =>
                 {
-                    if stack.words.len() < (self.depth - 1) * (frame + 2)
+                    if at + 1 < depth
                         && *remaining > 0
                         && budget > 0
-                        && self.owner.enter().is_some()
-                        && route.numeric(child).is_some()
+                        && outgoing.scalars(child).is_some()
                     {
-                        stack.push(&self.bank[..frame], start, budget, self.depth - 1);
-                        for i in 0..route.count {
-                            self.bank[dst + i] = self.bank[route.end - 1 - i];
-                        }
+                        current[width] = start;
+                        current[width + 1] = budget;
+                        self.stack_avoided += target.frame;
+                        at += 1;
                         *remaining -= 1;
                         budget -= 1;
                         start = budget;
                         entry = 0;
                         continue;
                     }
-                    route.handoff(budget)
+                    outgoing.handoff(budget)
+                }
+                EXIT_KIND_SCOPE_HANDOFF => {
+                    let guard = target.input.ok_or(ExecError::ChainTransfer)?;
+                    let site = body.scope_sites.get(&pc).ok_or(ExecError::ChainTransfer)?;
+                    let VirtualRegister::Local(dst) = site.local_vreg else {
+                        return Err(ExecError::ChainTransfer);
+                    };
+                    if next.exit_reason != site.resume_pc as u64 {
+                        return Err(ExecError::ChainTransfer);
+                    }
+                    if budget == 0 {
+                        NativeExecution::ScopeHandoff {
+                            pc,
+                            resume_pc: site.resume_pc,
+                            kind: site.kind,
+                            remaining_budget: 0,
+                        }
+                    } else {
+                        child[dst as usize] = if guard.slot == site.slot_index as usize {
+                            guard.word
+                        } else {
+                            ValueBits::TRUE.raw()
+                        };
+                        entry = *body
+                            .scope_resume_entries
+                            .get(&site.resume_pc)
+                            .ok_or(ExecError::ChainTransfer)?;
+                        target.reads += 1;
+                        budget -= 1;
+                        continue;
+                    }
                 }
                 EXIT_KIND_BUDGET_EXCEEDED => NativeExecution::BudgetExceeded { pc },
                 EXIT_KIND_SLOW_EXIT => NativeExecution::SlowExit {
@@ -428,15 +526,26 @@ impl Target {
                 },
                 _ => return Err(ExecError::ChainTransfer),
             };
-            for saved in stack.words.chunks_exact(frame + 2) {
-                parked.push_back(Parked::capture(
-                    self.id,
-                    saved[frame],
-                    route.handoff(saved[frame + 1]),
-                    &saved[..n],
+            let mut leaf = Parked::capture(target.id, start, exit, child)?;
+            leaf.input = target.input;
+            for (level, saved) in parents.chunks_exact(stride).enumerate() {
+                let (owner, route) = if select(level) {
+                    (
+                        self.other.as_ref().ok_or(ExecError::ChainTransfer)?,
+                        self.route,
+                    )
+                } else {
+                    (&self.target, self.reverse.unwrap_or(self.route))
+                };
+                let locals = owner.frame - owner.nargs;
+                self.parked.push_back(Parked::capture(
+                    owner.id,
+                    saved[width],
+                    route.handoff(saved[width + 1]),
+                    &saved[..locals],
                 )?);
             }
-            parked.push_back(Parked::capture(self.id, start, exit, &self.bank[..n])?);
+            self.parked.push_back(leaf);
             return Ok(None);
         }
     }

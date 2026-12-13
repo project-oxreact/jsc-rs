@@ -115,6 +115,10 @@ impl Compiler<'_> {
             self.block_names,
         );
         child.level = self.level + 1;
+        #[cfg(feature = "baseline-jit")]
+        {
+            child.chain_owner = Some(slot);
+        }
         child.strict = function.strict;
         child.eval_context = refs.eval_context(self.eval_context);
         child.async_generator = function.is_async && function.is_generator;
@@ -185,6 +189,8 @@ impl Compiler<'_> {
             name: function.name.clone(),
             span: function.span.start.offset..function.span.end.offset,
         });
+        #[cfg(feature = "baseline-jit")]
+        self.note_chain_input(slot, &block);
         self.functions[slot] = Some(block);
         Ok(())
     }

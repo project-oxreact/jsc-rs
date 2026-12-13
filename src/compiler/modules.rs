@@ -385,6 +385,8 @@ impl Graph {
         });
         main.module_sources = origins;
         Ok(Script {
+            #[cfg(feature = "baseline-jit")]
+            chain_inputs: Default::default(),
             main,
             functions: functions.finish(),
             source: source.into(),

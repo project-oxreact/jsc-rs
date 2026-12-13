@@ -71,13 +71,13 @@ impl BaselineTier<'_> {
     fn linked_child(
         &mut self,
         id: Option<usize>,
-        pc: usize,
-        resume: usize,
+        (pc, resume): (usize, usize),
+        input: Option<super::capture::Guard>,
         spare: &mut Option<Frame>,
         caller: &NativeFrame<'_>,
         limits: ChainLimits,
     ) -> Option<(Frame, Pending, ChainLimits)> {
-        let (parent_frame, parent_version) = limits.root_parent?;
+        let (mut parent_frame, mut parent_version) = limits.root_parent?;
         let pin = &caller.pending.as_ref()?.owner;
         if !self.resident.accepts(&id, pin) {
             return None;
@@ -112,6 +112,15 @@ impl BaselineTier<'_> {
                 return None;
             };
             let (index, owner, version, identity) = object.chainable_script_callback()?;
+            // Only an already committed closure exit can carry a
+            // non-root parent. Recheck the exact live callback before
+            // restoring it, including slow exits that throw.
+            if let Some(sample) = input {
+                if !sample.matches(owner, version, identity) {
+                    return None;
+                }
+                (parent_frame, parent_version) = (owner, version);
+            }
             if (owner, version) != (parent_frame, parent_version)
                 || !self.script.is_chainable_closure_callee(index)
             {
@@ -154,6 +163,7 @@ impl BaselineTier<'_> {
             .unwrap_or_default();
         locals.resize(n, undef.clone());
         arguments.resize(nargs, undef);
+        self.stats.chain_copy_words += count;
         arguments[CALLEE] = identity;
         for (dst, src) in arguments[FIRST_ARGUMENT - 1..]
             .iter_mut()
@@ -236,8 +246,14 @@ impl BaselineTier<'_> {
                     resume_pc,
                     remaining_budget,
                 } if remaining_budget > 0
-                    && let Some((child, pending, next)) =
-                        self.linked_child(id, pc, resume_pc, &mut spare, &frame, *limits) =>
+                    && let Some((child, pending, next)) = self.linked_child(
+                        id,
+                        (pc, resume_pc),
+                        parked.front().and_then(|p| p.input),
+                        &mut spare,
+                        &frame,
+                        *limits,
+                    ) =>
                 {
                     let suspended = frame.pending.as_mut().ok_or(ExecError::ChainTransfer)?;
                     self.guard_resolved_target(id, resume_pc, child.callee_index, suspended);

@@ -211,7 +211,7 @@ fn decode(block: BlockView<'_>, ins: Instruction<'_>, base: &RootMap) -> Result<
         target: None,
         falls_through: !matches!(
             name,
-            "op_ret" | "op_throw_static_error" | "op_jmp" | "op_unreachable"
+            "op_ret" | "op_throw" | "op_throw_static_error" | "op_jmp" | "op_unreachable"
         ),
     };
     // Baseline only writes local destinations. Argument operands
@@ -272,7 +272,7 @@ fn decode(block: BlockView<'_>, ins: Instruction<'_>, base: &RootMap) -> Result<
         "op_get_from_arguments" => (true, &[1]),
         "op_put_to_arguments" => (false, &[0, 2]),
         "op_create_lexical_environment" => (false, &[]),
-        "op_throw_static_error" => (false, &[0]),
+        "op_throw" | "op_throw_static_error" => (false, &[0]),
         _ => return Err(PlanError::Unsupported(pc)),
     };
     if writes {

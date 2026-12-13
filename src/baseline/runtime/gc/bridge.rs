@@ -110,6 +110,14 @@ fn index(word: u64) -> Option<usize> {
 }
 
 impl FrameScratch {
+    pub(in crate::baseline) fn token(index: usize) -> Result<u64, ExecError> {
+        (index as u64)
+            .checked_add(2)
+            .and_then(|n| n.checked_mul(8))
+            .filter(|w| *w <= CELL_HANDLE_INDEX_MASK && w & NOT_CELL_MASK == 0)
+            .ok_or(ExecError::NonScalarTableOverflow)
+    }
+
     pub(in crate::baseline) fn retained(&self) -> usize {
         self.cells.wide.capacity() * size_of::<u16>()
             + self.words.capacity() * size_of::<u64>()
@@ -165,11 +173,7 @@ impl FrameScratch {
                 }
                 bits.raw()
             } else {
-                let base_handle = (self.non_scalars.len() as u64)
-                    .checked_add(2)
-                    .and_then(|n| n.checked_mul(8))
-                    .filter(|w| *w <= CELL_HANDLE_INDEX_MASK && w & NOT_CELL_MASK == 0)
-                    .ok_or(ExecError::NonScalarTableOverflow)?;
+                let base_handle = Self::token(self.non_scalars.len())?;
                 let handle = base_handle | cell_flags(value);
                 self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
                 if i < locals.len() + args.len() {
@@ -228,10 +232,7 @@ impl FrameScratch {
     /// string or pristine `String.prototype` builtin) after `marshal`, returning
     /// its synthetic JSVALUE64 cell word.
     pub(in crate::baseline) fn push_synthetic(&mut self, value: RuntimeValue) -> Option<u64> {
-        let handle = (self.non_scalars.len() as u64)
-            .checked_add(2)
-            .and_then(|n| n.checked_mul(8))
-            .filter(|w| *w <= CELL_HANDLE_INDEX_MASK && w & NOT_CELL_MASK == 0 && *w >= 16)?;
+        let handle = Self::token(self.non_scalars.len()).ok()?;
         let word = handle | cell_flags(&value);
         self.non_scalars.push(Source::Moved(value));
         Some(word)

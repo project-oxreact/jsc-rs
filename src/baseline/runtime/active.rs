@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::baseline::capacity::Lease;
-use crate::baseline::function::active::{Exits, Target, Window};
+use crate::baseline::function::active::{Exits, Route, Target, Window};
 
 impl BaselineTier<'_> {
     /// Disable sealed call batches for work-count comparisons.
@@ -30,9 +30,22 @@ impl BaselineTier<'_> {
         let (pc, site) = code.single_call()?;
         let (reg, callee) = self.script.block_call_target(id, pc)?;
         let recursive = id.is_some() && id == callee;
-        if !recursive {
-            code.osr_bytecode_offset()?;
-        }
+        let pair = if !recursive && code.osr_bytecode_offset().is_none() {
+            let target = callee?;
+            let caller_id = id?;
+            let body = self.compiled_block(Some(target))?;
+            let (back_pc, back_site) = body.single_call()?;
+            let (back_reg, back_id) = self.script.block_call_target(Some(target), back_pc)?;
+            if back_id != id
+                || back_reg != back_site.callee_raw_reg
+                || !self.script.is_direct_chain_callee(caller_id)
+            {
+                return None;
+            }
+            Some((caller_id, body.route(back_pc, back_site)?))
+        } else {
+            None
+        };
         let link = self.call_links.get_mut(&(id, pc))?;
         if !matches!(
             link.state,
@@ -67,10 +80,9 @@ impl BaselineTier<'_> {
         let dynamic = callee.is_none().then_some((site.callee, parent));
         let mut prepare = |variant: &mut CallVariantEntry| {
             let index = variant.callee_index;
-            // These targets never read CALLEE or a captured binding, even
-            // when the call itself was made via a live function object.
+            // The capture check below additionally proves the input layout.
             if callee.is_some_and(|expected| expected != index)
-                || !self.script.is_direct_chain_callee(index)
+                || !self.script.is_chainable_closure_callee(index)
                 || !self.script.chain_captures(index).is_empty()
                 || variant.is_bound
                 || variant.new_target_identity.is_some()
@@ -89,19 +101,36 @@ impl BaselineTier<'_> {
                 pin,
                 route,
                 limits.available_words,
-                recursive.then_some(limits.max_depth),
+                (recursive || pair.is_some()).then_some(limits.max_depth),
             )?;
             self.roots
                 .mapped(Some(index), 0, locals, target.args())
                 .then_some(target)
         };
         let (first, rest) = link.variants.split_first_mut()?;
-        let target = prepare(first)?;
-        let other = match rest.first_mut() {
+        let mut target = prepare(first)?;
+        let mut other = match rest.first_mut() {
             None => None,
             Some(second) => Some(prepare(second)?),
         };
+        if let Some((root, back)) = pair {
+            if other.is_some() {
+                return None;
+            }
+            other = Some(self.reverse_target(root, &target, back, limits)?);
+        }
+        let inputs = capture::Inputs {
+            script: self.script,
+            caches: &self.scope_caches,
+            roots: &self.roots,
+        };
+        inputs.check(&mut target, frame, parent, dynamic.is_some())?;
+        if let Some(second) = &mut other {
+            inputs.check(second, frame, parent, dynamic.is_some())?;
+        }
         Some(Window {
+            reverse: pair.map(|(_, route)| route),
+            stack_avoided: 0,
             caller,
             route,
             target,
@@ -112,9 +141,56 @@ impl BaselineTier<'_> {
         })
     }
 
+    // A two-cycle may have different frame sizes, arities and return
+    // offsets on its two edges. Validate the reverse publication and
+    // exact maps independently before entering either prepared target.
+    fn reverse_target(
+        &mut self,
+        root: usize,
+        forward: &Target,
+        route: Route,
+        limits: ChainLimits,
+    ) -> Option<Target> {
+        let id = Some(forward.id);
+        let link = self.call_links.get_mut(&(id, route.pc))?;
+        if link.state != CallSiteState::Monomorphic {
+            return None;
+        }
+        let v = link.variants.first_mut()?;
+        if v.callee_index != root || v.is_bound || v.new_target_identity.is_some() {
+            return None;
+        }
+        if v.dependency.is_none() {
+            v.dependency = self.resident.call_dependency(&id, &Some(root));
+        }
+        let pin =
+            self.resident
+                .pin_call(&id, &forward.owner, &Some(root), v.dependency.as_ref()?)?;
+        let n = forward.owner.enter()?.as_ref().ok()?.locals();
+        let m = pin.enter()?.as_ref().ok()?.locals();
+        let back = Target::new(
+            root,
+            pin,
+            route,
+            limits.available_words,
+            Some(limits.max_depth),
+        )?;
+        if !self.roots.mapped(id, route.pc, n, forward.args())
+            || !self.roots.mapped(id, route.resume, n, forward.args())
+            || !self.roots.mapped(Some(root), 0, m, back.args())
+        {
+            return None;
+        }
+        Some(back)
+    }
+
     pub(super) fn finish_window(&mut self, id: Option<usize>, window: Window<'_>) -> Exits {
         let n = window.target.returns + window.other.as_ref().map_or(0, |t| t.returns);
-        let poly = if window.other.is_some() { n } else { 0 };
+        let poly = if window.other.is_some() && window.reverse.is_none() {
+            n
+        } else {
+            0
+        };
         self.stats.call_ic_polymorphic_hits += poly;
         self.recursion = window.stack;
         self.stats.active_stack_growths = self.recursion.recycle();
@@ -129,34 +205,52 @@ impl BaselineTier<'_> {
         self.stats.direct_call_chain_returns += n;
         self.stats.call_ic_hits += n;
         self.roots.stats.guarded_calls += n;
-        let parent = self.counters_mut(id);
-        parent.call_handoffs += n;
-        parent.call_resumes += n;
-        parent.call_ic_hits += n;
-        parent.call_ic_polymorphic_hits += poly;
-        if let Some(feedback) = self.call_feedback.get_mut(&(id, window.route.pc)) {
-            feedback.hits += n;
-            feedback.polymorphic_hits += poly;
-        }
-        for target in std::iter::once(&window.target).chain(&window.other) {
+        self.stats.chain_avoided_words += window.stack_avoided;
+        for (i, target) in std::iter::once(&window.target)
+            .chain(&window.other)
+            .enumerate()
+        {
+            self.stats.chain_copy_words += target.copies;
+            self.stats.chain_reused_words += target.reused;
+            if target.reads != 0 {
+                let reads = target.reads;
+                self.stats.active_scope_reads += reads;
+                self.stats.native_scope_handoffs += reads;
+                self.stats.native_scope_resumes += reads;
+                self.stats.scope_cache_hits += reads;
+                let child = self.counters_mut(Some(target.id));
+                child.scope_handoffs += reads;
+                child.scope_resumes += reads;
+                child.scope_cache_hits += reads;
+            }
             let count = target.returns;
             if count == 0 {
                 continue;
+            }
+            let (owner, pc) = match (i, window.reverse) {
+                (1, Some(back)) => (Some(window.target.id), back.pc),
+                _ => (id, window.route.pc),
+            };
+            let hits = if poly > 0 { count } else { 0 };
+            let parent = self.counters_mut(owner);
+            parent.call_handoffs += count;
+            parent.call_resumes += count;
+            parent.call_ic_hits += count;
+            parent.call_ic_polymorphic_hits += hits;
+            if let Some(feedback) = self.call_feedback.get_mut(&(owner, pc)) {
+                feedback.hits += count;
+                feedback.polymorphic_hits += hits;
             }
             let child = self.counters_mut(Some(target.id));
             child.entries += count;
             child.returns += count;
             child.direct_call_chain_entries += count;
             child.direct_call_chain_returns += count;
-            if let Some(variant) =
-                self.call_links
-                    .get_mut(&(id, window.route.pc))
-                    .and_then(|link| {
-                        link.variants
-                            .iter_mut()
-                            .find(|v| v.callee_index == target.id)
-                    })
-                && variant.identity != target.observed
+            if let Some(variant) = self.call_links.get_mut(&(owner, pc)).and_then(|link| {
+                link.variants
+                    .iter_mut()
+                    .find(|v| v.callee_index == target.id)
+            }) && variant.identity != target.observed
             {
                 variant.identity = None;
             }
