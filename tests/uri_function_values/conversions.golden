@@ -1,0 +1,38 @@
+obj valueOf => ["t%20t","t%20t","t t","t t","t%20t","t t"]
+obj toString => ["a%20b%2541","a%20b%2541","a bA","a bA","a%20b%2541","a bA"]
+obj toPrimitive => ["p%20string","p%20string","p string","p string","p%20string","p string"]
+obj hint => ["string"]
+obj order => ["s","v"]
+obj both objects !! TypeError: No default value
+obj throws !! RangeError: boom
+obj throws all => ["RangeError","RangeError","RangeError","RangeError","RangeError","RangeError"]
+hook once => [1,1,1,1,1,1]
+hook this => "objecttrue"
+hook args => "0"
+symbol => ["TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string"]
+symbol obj => ["TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string","TypeError: Cannot convert a symbol to a string"]
+bigint => ["12","12","12","12","12","12"]
+bigint obj => ["5","5","5","5","5","5"]
+number => ["0","0","0","0","0","0"]
+numbers => ["1e%2B21","1.5","NaN","Infinity","-Infinity","0.30000000000000004"]
+bool null undefined => ["true","false","null","undefined"]
+array => ["1%2C2%2C3","","","%2C1"]
+array hook => "J%20J"
+array toString => "T%20T"
+array nested hook => "n%20n"
+fn => "function%20f()%7Breturn%201%7D"
+class => "class%20A%7B"
+regexp => ["/a%20b/g","%2Fa%20b%2Fg","/a b/g","/a b/g","/a%20b/g","/a b/g"]
+error => "Error%3A%20x%20y"
+boxed => ["b%20c","b%20c","b c","b c","b%20c","b c"]
+boxed num => ["7","7","7","7","7","7"]
+boxed override => "o%20o"
+String proto hook => "zz%20zz"
+Object.prototype hook => "op%20op"
+null proto !! TypeError: No default value
+typed => ["65,66","65%2C66","65,66","65,66","65%2C66","65,66"]
+arguments => "%5Bobject%20Arguments%5D"
+map => "%5Bobject%20Map%5D"
+wrapped generator => "%5Bobject%20Generator%5D"
+getter order => ["get","call"]
+call this hook => [true]

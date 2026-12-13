@@ -1,0 +1,6 @@
+URIError:URI error|URIError:URI error|URIError:URI error|URIError:URI error|URIError:URI error|URIError:URI error|URIError:URI error|URIError:URI error
+URIError:String contained an illegal UTF-16 sequence.|URIError:String contained an illegal UTF-16 sequence.|%F0%9F%98%80
+true decodeURI@[native code]|g@L
+decodeURI@[native code]|map@[native code]
+true false
+false true

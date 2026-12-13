@@ -217,16 +217,30 @@ impl<'a> Sources<'a> {
                 .get(index)
                 .filter(|(range, _)| range.contains(&frame.call_site))
                 .map(|(_, name)| *name);
-            if !asynchronous && let Some(native) = frame.native_call.or(inline) {
+            // A builtin that is running a native callee shows the callee first and then
+            // itself, as `decodeURI` under `map` does.
+            let natives = [
+                frame.native_call,
+                inline.filter(|name| frame.native_call != Some(*name)),
+            ];
+            let mut finished = false;
+            for native in natives.into_iter().flatten() {
+                if asynchronous {
+                    break;
+                }
                 if !trace.is_empty() {
                     trace.push('\n');
                 }
                 write!(trace, "{native}@[native code]").map_err(|_| Error::Heap)?;
                 live_remaining -= 1;
                 if live_remaining == 0 {
-                    continue;
+                    finished = true;
+                    break;
                 }
                 *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
+            }
+            if finished {
+                continue;
             }
             if frame.builtin_origin.is_some()
                 || matches!(&frame.block, Code::Eval(unit) if unit.1.is_empty())

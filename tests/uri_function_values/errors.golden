@@ -1,0 +1,28 @@
+malformed decode => [["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"],["URIError: URI error","URIError: URI error"]]
+malformed encode => [["URIError: String contained an illegal UTF-16 sequence.","URIError: String contained an illegal UTF-16 sequence."],["URIError: String contained an illegal UTF-16 sequence.","URIError: String contained an illegal UTF-16 sequence."],["URIError: String contained an illegal UTF-16 sequence.","URIError: String contained an illegal UTF-16 sequence."],["URIError: String contained an illegal UTF-16 sequence.","URIError: String contained an illegal UTF-16 sequence."],["URIError: String contained an illegal UTF-16 sequence.","URIError: String contained an illegal UTF-16 sequence."],["%F0%9F%98%80","%F0%9F%98%80"]]
+unescape => ["%","%u","%u12","ሴ","%uZZZZ","%4","A","%zz","éé"]
+escape => ["%E9","%u1234","a%20b+/@*_-.","%uD800","%uD83D%uDE00","%7E%21%23%24%26%28%29%3D%2C%3B%3A%3F%27%22"]
+reserved => [[";/?:@&=+$,#","%3B%2F%3F%3A%40%26%3D%2B%24%2C%23"],["-_.!~*'()","-_.!~*'()"],["%5B%5D%7B%7D%7C%5C%5E%60%3C%3E%22","%5B%5D%7B%7D%7C%5C%5E%60%3C%3E%22"]]
+decode reserved => [["%3B%2F%3F%3A%40%26%3D%2B%24%2C%23",";/?:@&=+$,#"],["-_.!~*'()","-_.!~*'()"]]
+decode multibyte => [["é","é"],["€","€"],["😀","😀"],["€","€"]]
+decode empty => ["","","","","",""]
+error props => [["column","line","message","sourceURL","stack"],true,true,"URIError: URI error","URI error"]
+error props enc => [true,"String contained an illegal UTF-16 sequence."]
+error msg => ["URI error","URI error","URI error"]
+error via call => "URIError"
+error via apply => "URIError"
+error via map => "URIError"
+error via Reflect => "URIError"
+error caught in frame => [true,true,true]
+error finally => ["f","URIError"]
+error stack top => "decodeURI@[native code]"
+error stack frames => ["decodeURI@[native code]","g@L","@L"]
+error stack via call => ["decodeURI@[native code]","g@L","@L","t@L"]
+error stack via map => ["decodeURI@[native code]","map@[native code]","@L","t@L"]
+error realm => [true,false]
+error realm call => [true,false]
+error realm extract => [true,false]
+realm fn identity => [false,"a%20b",true]
+realm obj hook => "a%20b"
+long => [1800,900,300]
+big output => 98304

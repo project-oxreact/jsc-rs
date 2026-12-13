@@ -371,6 +371,9 @@ impl Compiler<'_> {
                     {
                         Callee::Register(self.identifier(name, offset)?)
                     }
+                    // The function value converts its argument in its own frame, which
+                    // is what a stack trace shows, and takes a spread or a replacement.
+                    Some(Host::Uri(_)) => Callee::Register(self.identifier(name, offset)?),
                     Some(host) => Callee::Host(host),
                     None if optional || name == "Proxy" => {
                         Callee::Register(self.identifier(name, offset)?)

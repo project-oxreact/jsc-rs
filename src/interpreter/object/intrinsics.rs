@@ -723,6 +723,10 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",
             Self::Builtin(BuiltinFrame::ObjectFromEntries) => "fromEntries",
             Self::Builtin(BuiltinFrame::Math(name)) => name,
+            Self::Builtin(BuiltinFrame::Global(
+                name @ ("encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent"
+                | "escape" | "unescape"),
+            )) => name,
             _ => return None,
         })
     }

@@ -1,0 +1,6 @@
+a%20b c%20d a,b
+A string%20h
+RangeError boom
+TypeError Cannot convert a symbol to a string
+1%2C2%2C3 n%20n
+j%20j

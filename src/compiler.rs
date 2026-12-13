@@ -1269,20 +1269,29 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            _ if matches!(name, "Proxy" | "JSON")
-                || self.shell
-                    && (matches!(
-                        name,
-                        "createGlobalObject"
-                            | "setTimeout"
-                            | "quit"
-                            | "Math"
-                            | "WebAssembly"
-                            | "parseInt"
-                            | "parseFloat"
-                            | "isNaN"
-                            | "isFinite"
-                    ) || builtins::is_buffer_constructor(name)) =>
+            _ if matches!(
+                name,
+                "Proxy"
+                    | "JSON"
+                    | "encodeURI"
+                    | "encodeURIComponent"
+                    | "decodeURI"
+                    | "decodeURIComponent"
+                    | "escape"
+                    | "unescape"
+            ) || self.shell
+                && (matches!(
+                    name,
+                    "createGlobalObject"
+                        | "setTimeout"
+                        | "quit"
+                        | "Math"
+                        | "WebAssembly"
+                        | "parseInt"
+                        | "parseFloat"
+                        | "isNaN"
+                        | "isFinite"
+                ) || builtins::is_buffer_constructor(name)) =>
             {
                 let global = self.global_object()?;
                 let key = self.constant(RuntimeValue::text(name))?;

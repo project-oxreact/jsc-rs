@@ -1,0 +1,6 @@
+function encodeURI 1 encodeURIComponent 1 1 decodeURIComponent 1 unescape
+false false true false true
+a%20b/?%C3%A9 a%20b%2F%3F%C3%A9 A%2F  A/  a%20b%20%E9%u1234 ሴé%zz
+q%20r s%20t u%20v w%20x
+TypeError function is not a constructor (evaluating 'new e('x')')
+TypeError Reflect.construct requires the first argument be a constructor

@@ -1093,7 +1093,12 @@ impl Compiler<'_> {
                     self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
                     return Ok((self.call_host_list(host, args)?, 0));
                 }
-                (host, vec![first])
+                if matches!(host, Host::Uri(_)) {
+                    let text = self.string_argument(first, call)?;
+                    (host, vec![text])
+                } else {
+                    (host, vec![first])
+                }
             }
             IsNaN | IsFinite => (
                 if method == IsNaN {

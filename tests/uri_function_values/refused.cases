@@ -1,0 +1,2 @@
+print(typeof escape(new Date(0)))
+print(encodeURI(new Proxy({}, {})))
