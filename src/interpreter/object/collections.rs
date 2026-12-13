@@ -194,6 +194,11 @@ impl Realm {
                     1,
                     F::BuiltinFrame(BuiltinFrame::SetIsSupersetOf),
                 )?),
+                "isDisjointFrom" if !map => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::SetIsDisjointFrom),
+                )?),
                 "size" => {
                     let size = self.space.new_function(
                         Rc::new(move |space, call| {

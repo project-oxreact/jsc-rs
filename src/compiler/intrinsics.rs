@@ -243,6 +243,7 @@ impl Compiler<'_> {
                 return Ok((self.constant(Word::UNDEFINED)?, 2));
             }
             SetIsSupersetOf => return self.set_is_superset_of(call),
+            SetIsDisjointFrom => return self.set_is_disjoint_from(call),
             Collection(kind) => {
                 return Ok((self.collection_from(kind, first - 1, first, call)?, 1));
             }

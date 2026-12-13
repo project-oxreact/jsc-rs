@@ -274,7 +274,9 @@ pub(super) enum Host {
     CollectionMethod(CollectionMethod),
     /// Steps of `Set.prototype.isSupersetOf`'s set-like path.
     SetInternalSize,
+    SetInternalKeys,
     SetSupersetReal,
+    SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
     SetHasValue,
@@ -2775,8 +2777,12 @@ impl Builtin {
                 return runtime.object_create_target(argument(args, 0), argument(args, 1), site);
             }
             Host::SetInternalSize => return runtime.set_internal_size(first, site),
+            Host::SetInternalKeys => return runtime.set_internal_keys(first, site),
             Host::SetSupersetReal => {
                 return runtime.set_superset_real(first, argument(args, 1), site);
+            }
+            Host::SetDisjointReal => {
+                return runtime.set_disjoint_real(first, argument(args, 1), site);
             }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),

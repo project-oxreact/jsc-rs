@@ -25,11 +25,13 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-//! The set-like-key path of `Set.prototype.isSupersetOf`.
+//! The set-like-key paths of `Set.prototype.isSupersetOf` and
+//! `Set.prototype.isDisjointFrom`.
 //!
 //! Real Set/Map arguments keep the internal storage fast path. Any other
-//! object follows GetSetRecord and uses the generic keys iterator, closing it
-//! when a missing key ends the operation early.
+//! object follows GetSetRecord and uses the generic keys iterator. The
+//! disjoint predicate chooses the smaller side and closes `keys` when a shared
+//! key ends the operation early.
 
 use super::conversion::Hint;
 use super::*;
@@ -53,25 +55,7 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(generic)?;
 
-        self.emit_call(Callee::Host(Host::SetLikeObject), &[first], call, false)?;
-        let size_key = self.constant(RuntimeValue::text("size"))?;
-        let raw_size = self.get_member((first, size_key))?;
-        let size_number = self.primitive(raw_size, call, Hint::Number)?;
-        let other_size =
-            self.emit_call(Callee::Host(Host::SetLikeSize), &[size_number], call, false)?;
-
-        let has_key = self.constant(RuntimeValue::text("has"))?;
-        let has = self.get_member((first, has_key))?;
-        self.require_callable(
-            has,
-            "Set.prototype.isSupersetOf expects other.has to be callable",
-        )?;
-        let keys_key = self.constant(RuntimeValue::text("keys"))?;
-        let keys = self.get_member((first, keys_key))?;
-        self.require_callable(
-            keys,
-            "Set.prototype.isSupersetOf expects other.keys to be callable",
-        )?;
+        let (other_size, _has, keys) = self.set_like_record(call, "Set.prototype.isSupersetOf")?;
 
         // Reading size, has and keys may have changed the receiver.
         let this_size = self.emit_call(
@@ -122,6 +106,123 @@ impl Compiler<'_> {
         self.mov(result, true_value)?;
         self.out.bind(done)?;
         Ok((result, 1))
+    }
+
+    pub(super) fn set_is_disjoint_from(&mut self, call: (usize, usize)) -> Result<(i32, usize)> {
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let fast = self.emit_call(
+            Callee::Host(Host::SetDisjointReal),
+            &[receiver, first],
+            call,
+            false,
+        )?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        let result = self.local()?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(fast)], generic)?;
+        self.mov(result, fast)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+
+        let (other_size, has, keys) = self.set_like_record(call, "Set.prototype.isDisjointFrom")?;
+        // Reading size, has and keys may have changed the receiver.
+        let this_size = self.emit_call(
+            Callee::Host(Host::SetInternalSize),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let other_path = self.out.new_label();
+        let true_done = self.out.new_label();
+        let own_false = self.out.new_label();
+        let keys_false = self.out.new_label();
+        let larger = self.binary(BinaryOp::Gt, this_size, other_size, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(larger)], other_path)?;
+
+        // thisSize <= otherSize: walk this Set's storage and call other.has.
+        let keys_array = self.emit_call(
+            Callee::Host(Host::SetInternalKeys),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let length = self.iterator_member(keys_array, "length")?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let own_loop = self.out.new_label();
+        self.out.bind(own_loop)?;
+        let exhausted = self.binary(BinaryOp::Ge, index, length, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(exhausted)], true_done)?;
+        let key = self.get_member((keys_array, index))?;
+        let other_has =
+            self.emit_call_with_receiver(Callee::Register(has), &[key], call, false, Some(first))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(other_has)], own_false)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], own_loop)?;
+
+        // thisSize > otherSize: walk other.keys and check this Set's storage.
+        self.out.bind(other_path)?;
+        let keys_result = self.iterator_call(first, keys, &[], call)?;
+        let next = self.iterator_member(keys_result, "next")?;
+        self.require_callable(
+            next,
+            "Set.prototype.isDisjointFrom expects other.keys().next to be callable",
+        )?;
+        let iter = self.direct_iterator(keys_result, next)?;
+        let keys_loop = self.out.new_label();
+        self.out.bind(keys_loop)?;
+        self.iterator_next(&iter)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(iter.done)], true_done)?;
+        let has_value = self.emit_call(
+            Callee::Host(Host::SetHasValue),
+            &[receiver, iter.item],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(has_value)], keys_false)?;
+        self.out.branch(opcode("op_jmp"), &[], keys_loop)?;
+
+        self.out.bind(own_false)?;
+        let false_value = self.constant(Word::FALSE)?;
+        self.mov(result, false_value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(keys_false)?;
+        // A shared key from keys() closes the iterator before returning false.
+        self.close_iterator(iter.state, call)?;
+        let false_value = self.constant(Word::FALSE)?;
+        self.mov(result, false_value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(true_done)?;
+        let true_value = self.constant(Word::TRUE)?;
+        self.mov(result, true_value)?;
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
+    /// GetSetRecord as shared by the Set predicates: the argument object, its
+    /// converted size, and its callable has and keys methods.
+    fn set_like_record(&mut self, call: (usize, usize), method: &str) -> Result<(i32, i32, i32)> {
+        let first = FIRST_ARGUMENT as i32;
+        self.emit_call(Callee::Host(Host::SetLikeObject), &[first], call, false)?;
+        let size_key = self.constant(RuntimeValue::text("size"))?;
+        let raw_size = self.get_member((first, size_key))?;
+        let size_number = self.primitive(raw_size, call, Hint::Number)?;
+        let other_size =
+            self.emit_call(Callee::Host(Host::SetLikeSize), &[size_number], call, false)?;
+        let has_key = self.constant(RuntimeValue::text("has"))?;
+        let has = self.get_member((first, has_key))?;
+        self.require_callable(has, &format!("{method} expects other.has to be callable"))?;
+        let keys_key = self.constant(RuntimeValue::text("keys"))?;
+        let keys = self.get_member((first, keys_key))?;
+        self.require_callable(keys, &format!("{method} expects other.keys to be callable"))?;
+        Ok((other_size, has, keys))
     }
 
     fn require_callable(&mut self, value: i32, message: &str) -> Result<()> {

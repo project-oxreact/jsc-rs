@@ -72,6 +72,7 @@ pub(crate) enum BuiltinFrame {
     Collection(crate::objects::CollectionKind),
     CollectionForEach(crate::objects::CollectionKind),
     SetIsSupersetOf,
+    SetIsDisjointFrom,
     MapGroupBy,
     MapGetOrInsertComputed,
     Math(&'static str),
