@@ -37,6 +37,7 @@ enum ConstructorUse {
 }
 
 enum After {
+    Try(R),
     Constructor {
         source: R,
         action: ConstructorUse,
@@ -125,7 +126,10 @@ impl Tasks {
                         ConstructorUse::Adopt(target) => mark(target),
                     }
                 }
-                After::Return(v) | After::Handler(v) | After::Executor { target: v, .. } => mark(v),
+                After::Try(v)
+                | After::Return(v)
+                | After::Handler(v)
+                | After::Executor { target: v, .. } => mark(v),
                 After::Getter {
                     target,
                     object,
@@ -521,8 +525,8 @@ impl Tasks {
                     self.resolve(realm, target, first)
                 }
             }
-            Function::Resolve | Function::Reject => {
-                if !matches!(receiver, R::Object(_)) {
+            Function::Resolve | Function::Reject | Function::WithResolvers | Function::Try => {
+                if !matches!(kind, Function::WithResolvers) && !matches!(receiver, R::Object(_)) {
                     return self.fail(realm, "|this| is not an object");
                 }
                 if !matches!(
@@ -539,6 +543,39 @@ impl Tasks {
                         });
                     }
                     return self.fail(realm, "argument is not a constructor");
+                }
+                if matches!(kind, Function::WithResolvers) {
+                    let promise = realm.new_promise()?;
+                    let pair = realm.resolvers(&promise, &Rc::new(Cell::new(false)))?;
+                    let record = realm.create(None)?;
+                    for (key, value) in ["resolve", "reject", "promise"]
+                        .into_iter()
+                        .zip(pair.into_iter().chain([promise]))
+                    {
+                        realm.define_data(
+                            &record,
+                            R::text(key),
+                            value,
+                            crate::interpreter::FIELD_ATTRIBUTES,
+                            0,
+                        )?;
+                    }
+                    self.finish(Ok(record));
+                    return Ok(());
+                }
+                if matches!(kind, Function::Try) {
+                    if callable(&first) {
+                        self.call(first, UNDEFINED, args[1..].to_vec(), After::Try(receiver));
+                    } else {
+                        let name = match &first {
+                            R::Object(_) => "Object".to_owned(),
+                            R::String(_) | R::Rope(_) => format!("\"{first}\""),
+                            _ => first.to_string(),
+                        };
+                        self.after.push(After::Try(receiver));
+                        self.fail(realm, &format!("{name} is not a function"))?;
+                    }
+                    return Ok(());
                 }
                 if matches!(kind, Function::Resolve) && first.object().is_ok_and(|o| o.is_promise())
                 {
@@ -690,6 +727,13 @@ impl Tasks {
         match after {
             After::Constructor { source, action } => {
                 self.use_constructor(realm, source, action, result)
+            }
+            After::Try(receiver) => {
+                let (method, value) = match result {
+                    Ok(value) => (Function::Resolve, value),
+                    Err(reason) => (Function::Reject, reason),
+                };
+                self.intrinsic(realm, method, receiver, &[value], false)
             }
             After::Job => Ok(()),
             After::Drain => {

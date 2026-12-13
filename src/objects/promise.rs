@@ -9,6 +9,8 @@ use std::{cell::Cell, collections::VecDeque, rc::Rc};
 #[derive(Clone)]
 pub(crate) enum Function {
     Constructor,
+    WithResolvers,
+    Try,
     Resolve,
     Reject,
     Then,

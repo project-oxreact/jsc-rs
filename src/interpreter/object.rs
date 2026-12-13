@@ -481,7 +481,7 @@ impl ObjectRef {
 
     /// Read a string-keyed property of a result, preserving object identity.
     pub fn get(&self, key: &[u16]) -> Result<R, Error> {
-        if ["all", "allSettled", "any", "race", "try", "withResolvers"]
+        if ["all", "allSettled", "any", "race"]
             .iter()
             .any(|name| key.iter().copied().eq(name.encode_utf16()))
             && matches!(

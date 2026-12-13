@@ -93,6 +93,8 @@ impl Realm {
         self.promise_property(prototype, "constructor", constructor, true, true)?;
         self.define_tag(prototype, "Promise")?;
         for (owner, name, kind, length) in [
+            (constructor, "withResolvers", Function::WithResolvers, 0),
+            (constructor, "try", Function::Try, 1),
             (constructor, "resolve", Function::Resolve, 1),
             (constructor, "reject", Function::Reject, 1),
             (prototype, "then", Function::Then, 2),

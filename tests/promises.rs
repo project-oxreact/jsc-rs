@@ -7,6 +7,29 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let c=Promise.withResolvers();
+         print(Promise.withResolvers.length,Object.keys(c).join(','),c.promise instanceof Promise,c.resolve.length);
+         c.promise.then(print,print);let resolve=c.resolve;gc();
+         resolve({then(r){r(7)}});c.reject(4);resolve(8);print('sync')",
+        "0 resolve,reject,promise true 1\nsync\n7",
+    ),
+    (
+        "let p=Promise.resolve(5);
+         print(Promise.try.length,Promise.try(()=>p)===p);
+         Promise.try(function(a,b){'use strict';print(this===undefined);return a+b},3,4).then(print);
+         Promise.try(()=>{throw 2}).catch(print);
+         Promise.try(1).catch(e=>print(e.name,e.message));
+         Promise.try(async ()=>await 8).then(print);print('sync')",
+        "1 true\ntrue\nsync\n7\n2\nTypeError 1 is not a function\n8",
+    ),
+    (
+        "let f=Promise.withResolvers;let t=Promise.try;
+         try{f()}catch(e){print(e.message)}
+         try{t(()=>1)}catch(e){print(e.message)}
+         let c=Promise.withResolvers();c.reject(1);c.resolve(2);c.promise.catch(print)",
+        "argument is not a constructor\n|this| is not an object\n1",
+    ),
+    (
         "function start(x){let f=eval('v => x+v');Promise.resolve(4).then(f).then(print)}
          start(6);gc();print('ready')",
         "ready\n10",
