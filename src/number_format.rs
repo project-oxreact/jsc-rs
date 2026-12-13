@@ -947,7 +947,7 @@ fn exact_decimal(value: f64) -> ExactDecimal {
 /// needs the exact mathematical value before applying its own digit rounding.
 /// Returns `None` for zero, negative, or non-finite input.
 pub(crate) fn exact_decimal_parts(value: f64) -> Option<(String, i32)> {
-    if !(value > 0.0) || !value.is_finite() {
+    if value <= 0.0 || !value.is_finite() {
         return None;
     }
     let decimal = exact_decimal(value);
@@ -1052,7 +1052,7 @@ fn integral_u128(value: f64) -> Option<u128> {
 /// is at least one, beyond half a gap; dropping trailing zeros is therefore the
 /// minimal significant-digit count.
 fn shortest_integer_parts(magnitude: f64) -> Option<(String, i32)> {
-    if !(magnitude > 0.0) || magnitude >= 2_f64.powi(53) || magnitude.fract() != 0.0 {
+    if magnitude <= 0.0 || magnitude >= 2_f64.powi(53) || magnitude.fract() != 0.0 {
         return None;
     }
     let integer = magnitude as u64;

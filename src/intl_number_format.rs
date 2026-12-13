@@ -375,12 +375,12 @@ impl UnitData {
                 "unit numerator is not a well-formed identifier",
             ));
         }
-        if let Some(denominator) = &self.denominator {
-            if !valid_identifier(denominator) {
-                return Err(NumberFormatError::InvalidInput(
-                    "unit denominator is not a well-formed identifier",
-                ));
-            }
+        if let Some(denominator) = &self.denominator
+            && !valid_identifier(denominator)
+        {
+            return Err(NumberFormatError::InvalidInput(
+                "unit denominator is not a well-formed identifier",
+            ));
         }
         for text in [&self.short, &self.narrow, &self.long] {
             if text.is_empty() || text.len() > MAX_DATA_STRING_LEN {
@@ -862,19 +862,19 @@ pub fn resolve_options_with_data(
         if has_fraction {
             let raw_minimum = options.minimum_fraction_digits;
             let raw_maximum = options.maximum_fraction_digits;
-            if let Some(value) = raw_minimum {
-                if value > 100 {
-                    return Err(NumberFormatError::Range(
-                        "minimumFractionDigits is out of range",
-                    ));
-                }
+            if let Some(value) = raw_minimum
+                && value > 100
+            {
+                return Err(NumberFormatError::Range(
+                    "minimumFractionDigits is out of range",
+                ));
             }
-            if let Some(value) = raw_maximum {
-                if value > 100 {
-                    return Err(NumberFormatError::Range(
-                        "maximumFractionDigits is out of range",
-                    ));
-                }
+            if let Some(value) = raw_maximum
+                && value > 100
+            {
+                return Err(NumberFormatError::Range(
+                    "maximumFractionDigits is out of range",
+                ));
             }
             match (raw_minimum, raw_maximum) {
                 (Some(minimum), Some(maximum)) => {
@@ -1629,10 +1629,9 @@ fn format_numeric_to_string(
     let mut string = raw.formatted;
     if resolved.trailing_zero_display == TrailingZeroDisplay::StripIfInteger
         && is_integer_text(&string)
+        && let Some(index) = string.find('.')
     {
-        if let Some(index) = string.find('.') {
-            string.truncate(index);
-        }
+        string.truncate(index);
     }
     let minimum_integer = resolved.minimum_integer_digits as usize;
     if raw.integer_digits_count < minimum_integer {
@@ -1691,9 +1690,9 @@ fn compute_exponent(
 /// Sign category used to pick the locale pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SignCategory {
-    PositiveNonZero,
+    Positive,
     PositiveZero,
-    NegativeNonZero,
+    Negative,
     NegativeZero,
 }
 
@@ -1707,20 +1706,20 @@ enum PatternKind {
 fn select_pattern(sign_display: SignDisplay, category: SignCategory) -> PatternKind {
     match sign_display {
         SignDisplay::Auto => match category {
-            SignCategory::PositiveNonZero | SignCategory::PositiveZero => PatternKind::Zero,
-            SignCategory::NegativeNonZero | SignCategory::NegativeZero => PatternKind::Negative,
+            SignCategory::Positive | SignCategory::PositiveZero => PatternKind::Zero,
+            SignCategory::Negative | SignCategory::NegativeZero => PatternKind::Negative,
         },
         SignDisplay::Always => match category {
-            SignCategory::PositiveNonZero | SignCategory::PositiveZero => PatternKind::Positive,
-            SignCategory::NegativeNonZero | SignCategory::NegativeZero => PatternKind::Negative,
+            SignCategory::Positive | SignCategory::PositiveZero => PatternKind::Positive,
+            SignCategory::Negative | SignCategory::NegativeZero => PatternKind::Negative,
         },
         SignDisplay::ExceptZero => match category {
             SignCategory::PositiveZero | SignCategory::NegativeZero => PatternKind::Zero,
-            SignCategory::PositiveNonZero => PatternKind::Positive,
-            SignCategory::NegativeNonZero => PatternKind::Negative,
+            SignCategory::Positive => PatternKind::Positive,
+            SignCategory::Negative => PatternKind::Negative,
         },
         SignDisplay::Negative => match category {
-            SignCategory::NegativeNonZero => PatternKind::Negative,
+            SignCategory::Negative => PatternKind::Negative,
             _ => PatternKind::Zero,
         },
         SignDisplay::Never => PatternKind::Zero,
@@ -1757,7 +1756,11 @@ fn group_integer(text: &str, use_grouping: UseGrouping) -> Vec<&str> {
     if !should_group {
         return vec![text];
     }
-    let first = if length % 3 == 0 { 3 } else { length % 3 };
+    let first = if length.is_multiple_of(3) {
+        3
+    } else {
+        length % 3
+    };
     let mut groups = Vec::with_capacity(length / 3 + 1);
     groups.push(&text[..first]);
     let mut index = first;
@@ -1836,9 +1839,9 @@ impl NumberFormat {
                 SignCategory::PositiveZero
             }
         } else if formatted.negative {
-            SignCategory::NegativeNonZero
+            SignCategory::Negative
         } else {
-            SignCategory::PositiveNonZero
+            SignCategory::Positive
         };
         Ok(NumericLayout {
             string: formatted.string,
@@ -1867,14 +1870,14 @@ impl NumberFormat {
                     kind: PartType::Infinity,
                     value: self.symbols.infinity.clone(),
                 }],
-                SignCategory::PositiveNonZero,
+                SignCategory::Positive,
             ),
             InputCategory::NegativeInfinity => (
                 vec![Part {
                     kind: PartType::Infinity,
                     value: self.symbols.infinity.clone(),
                 }],
-                SignCategory::NegativeNonZero,
+                SignCategory::Negative,
             ),
             InputCategory::Finite => {
                 finite = true;
@@ -1912,15 +1915,16 @@ impl NumberFormat {
                 value: localize_digits(&magnitude.to_string(), &self.symbols),
             });
         }
-        if finite && self.resolved.notation == Notation::Compact && exponent != 0 {
-            if let Some(compact) = &self.data.compact {
-                if let Some(suffix) = compact.suffix(exponent, self.resolved.compact_display) {
-                    numeric.push(Part {
-                        kind: PartType::Compact,
-                        value: suffix.to_owned(),
-                    });
-                }
-            }
+        if finite
+            && self.resolved.notation == Notation::Compact
+            && exponent != 0
+            && let Some(compact) = &self.data.compact
+            && let Some(suffix) = compact.suffix(exponent, self.resolved.compact_display)
+        {
+            numeric.push(Part {
+                kind: PartType::Compact,
+                value: suffix.to_owned(),
+            });
         }
         if self.resolved.style == Style::Percent {
             numeric.push(Part {
@@ -2740,12 +2744,11 @@ mod tests {
             format.format(NumberInput::Number(-1234.5)).unwrap(),
             "-$1,234.50"
         );
-        assert_eq!(
+        assert!(
             format
                 .format(NumberInput::Number(1234.5))
                 .unwrap()
-                .contains("$"),
-            true
+                .contains('$')
         );
 
         let rounded = currency_format(

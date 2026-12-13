@@ -29,11 +29,6 @@ impl LocaleSlots {
     pub(super) fn retain(&self, mut live: impl FnMut(Value) -> bool) {
         self.0.borrow_mut().retain(|id, _| live(*id));
     }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.0.borrow().len()
-    }
 }
 
 /// The realm roots the `Intl` namespace owns.
@@ -79,14 +74,13 @@ impl Realm {
         define(constructor, "prototype", prototype, false)?;
         define(prototype, "constructor", constructor, true)?;
 
-        for name in ["toString"] {
-            let method = self.dynamic_intrinsic(
-                function,
-                name,
-                HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
-            )?;
-            define(prototype, name, method, true)?;
-        }
+        let name = "toString";
+        let method = self.dynamic_intrinsic(
+            function,
+            name,
+            HostConstructor::Builtin(BuiltinFrame::IntlLocaleMethod(name)),
+        )?;
+        define(prototype, name, method, true)?;
         for name in [
             "baseName",
             "language",

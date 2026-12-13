@@ -805,6 +805,12 @@ pub struct Locale {
     tag: LanguageTag,
 }
 
+impl fmt::Display for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.tag.fmt(f)
+    }
+}
+
 impl Locale {
     /// Builds a locale from a tag and validated options.
     ///
@@ -912,12 +918,6 @@ impl Locale {
     /// [`LocaleOptionError::InvalidTag`] for a malformed tag.
     pub fn from_tag(tag: &str) -> Result<Self, LocaleOptionError> {
         Self::new(tag, LocaleOptions::default())
-    }
-
-    /// The canonical tag, extensions included.
-    #[must_use]
-    pub fn to_string(&self) -> String {
-        self.tag.to_string()
     }
 
     /// The canonical base name, without extensions.
