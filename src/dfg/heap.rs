@@ -697,6 +697,72 @@ pub fn clobberize(graph: &SsaGraph, nid: NodeId) -> ClobberSet {
                 set.clobber_world();
             }
         }
+        IrOp::CheckStructure { .. } => {
+            set.add_read(AbstractHeap::JSCELL_STRUCTURE_ID);
+        }
+        IrOp::CheckArray { .. } => {
+            set.add_read(AbstractHeap::JSCELL_INDEXING_TYPE);
+            set.add_read(AbstractHeap::JSCELL_STRUCTURE_ID);
+        }
+        IrOp::CheckInBounds { .. } | IrOp::CheckNotHole(_) | IrOp::CheckFunction { .. } => {
+            // Pure SSA edge checks (never write heap; function identity is immutable).
+        }
+        IrOp::GetByOffset {
+            property,
+            prototype_holder,
+            ..
+        } => {
+            set.add_read(AbstractHeap::named_property(*property));
+            if prototype_holder.is_some() {
+                set.add_read(AbstractHeap::MISC_FIELDS);
+            }
+        }
+        IrOp::PutByOffset {
+            property,
+            transition_to,
+            ..
+        } => {
+            set.add_write(AbstractHeap::named_property(*property));
+            if transition_to.is_some() {
+                set.add_write(AbstractHeap::JSCELL_STRUCTURE_ID);
+                set.add_write(AbstractHeap::JSOBJECT_BUTTERFLY);
+            }
+        }
+        IrOp::GetArrayLength { array_mode, .. } => {
+            if array_mode.is_dense() {
+                set.add_read(AbstractHeap::JSOBJECT_BUTTERFLY);
+                set.add_read(AbstractHeap::BUTTERFLY_PUBLIC_LENGTH);
+            } else {
+                set.clobber_world();
+            }
+        }
+        IrOp::GetByVal { array_mode, .. } => {
+            if array_mode.is_dense() && array_mode.is_in_bounds() {
+                set.add_read(AbstractHeap::JSOBJECT_BUTTERFLY);
+                set.add_read(AbstractHeap::BUTTERFLY_PUBLIC_LENGTH);
+                set.add_read(array_mode.indexed_heap());
+            } else {
+                set.clobber_world();
+            }
+        }
+        IrOp::PutByVal { array_mode, .. } => {
+            if array_mode.is_dense() && array_mode.is_in_bounds() {
+                set.add_read(AbstractHeap::JSOBJECT_BUTTERFLY);
+                set.add_read(AbstractHeap::BUTTERFLY_PUBLIC_LENGTH);
+                set.add_write(array_mode.indexed_heap());
+            } else {
+                set.clobber_world();
+            }
+        }
+        IrOp::GetById { .. }
+        | IrOp::PutById { .. }
+        | IrOp::Call { .. }
+        | IrOp::Throw(_)
+        | IrOp::ThrowStaticError { .. } => {
+            // Generic property accesses (getters/setters/proxies), JS calls, and throws
+            // can observe and mutate arbitrary heap state, throw, or re-enter.
+            set.clobber_world();
+        }
     }
     set
 }

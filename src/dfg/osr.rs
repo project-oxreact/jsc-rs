@@ -297,9 +297,9 @@ pub fn build_osr_exit_descriptors(graph: &SsaGraph) -> Result<OsrExitTable, OsrV
             if let Some(vreg) = node.def_vreg
                 && !matches!(vreg, VirtualRegister::Constant(_))
             {
-                let rec = match node.op {
-                    IrOp::JSConstant(cv) => ValueRecovery::Constant(cv),
-                    IrOp::GetArgument { vreg: av } => ValueRecovery::Argument(av),
+                let rec = match &node.op {
+                    IrOp::JSConstant(cv) => ValueRecovery::Constant(*cv),
+                    IrOp::GetArgument { vreg: av } => ValueRecovery::Argument(*av),
                     _ => ValueRecovery::NodeValue(nid),
                 };
                 avail.insert(vreg.offset(), (vreg, rec));

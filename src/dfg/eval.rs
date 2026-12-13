@@ -266,6 +266,7 @@ pub struct OsrExitEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalOutcome {
     Returned(EvalValue),
+    Thrown(EvalValue),
     OsrExit(OsrExitEvent),
     RuntimeError(&'static str),
     BudgetExceeded { steps: usize },
@@ -393,7 +394,7 @@ pub fn evaluate_ssa_graph(
             };
 
             // 2. Execute node operation.
-            let produced: Option<EvalValue> = match node.op {
+            let produced: Option<EvalValue> = match node.op.clone() {
                 IrOp::GetArgument { vreg } => Some(read_argument(vreg, args)),
                 IrOp::JSConstant(cv) => Some(EvalValue::from_constant(cv)),
                 IrOp::Phi { .. } => Some(phi_pending.remove(&nid).unwrap_or(EvalValue::Undefined)),
@@ -860,7 +861,28 @@ pub fn evaluate_ssa_graph(
                         outcome: EvalOutcome::Returned(get(e).clone()),
                     };
                 }
-                IrOp::Unreachable => {
+                IrOp::Throw(e) | IrOp::ThrowStaticError { message: e, .. } => {
+                    return EvalTrace {
+                        blocks_visited,
+                        steps,
+                        checks_passed,
+                        outcome: EvalOutcome::Thrown(get(e).clone()),
+                    };
+                }
+                IrOp::GetById { .. }
+                | IrOp::PutById { .. }
+                | IrOp::GetArrayLength { .. }
+                | IrOp::GetByVal { .. }
+                | IrOp::PutByVal { .. }
+                | IrOp::Call { .. }
+                | IrOp::CheckStructure { .. }
+                | IrOp::CheckArray { .. }
+                | IrOp::CheckInBounds { .. }
+                | IrOp::CheckNotHole(_)
+                | IrOp::CheckFunction { .. }
+                | IrOp::GetByOffset { .. }
+                | IrOp::PutByOffset { .. }
+                | IrOp::Unreachable => {
                     return EvalTrace {
                         blocks_visited,
                         steps,

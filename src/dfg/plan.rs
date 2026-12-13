@@ -329,17 +329,48 @@ fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
     let otypes = node
         .operand_types
         .unwrap_or_else(|| OperandTypes::new(ResultType::unknown(), ResultType::unknown()));
-    match node.op {
+    match &node.op {
         IrOp::JSConstant(cv) => cv.speculated_type(),
         IrOp::GetArgument { .. } | IrOp::Phi { .. } => node.prediction,
         IrOp::Identity(e) => graph.node(e.node).prediction,
         IrOp::Check(_)
+        | IrOp::CheckStructure { .. }
+        | IrOp::CheckArray { .. }
+        | IrOp::CheckInBounds { .. }
+        | IrOp::CheckNotHole(_)
+        | IrOp::CheckFunction { .. }
+        | IrOp::PutById { .. }
+        | IrOp::PutByOffset { .. }
+        | IrOp::PutByVal { .. }
         | IrOp::Upsilon { .. }
         | IrOp::LoopHint
         | IrOp::Jump { .. }
         | IrOp::Branch { .. }
         | IrOp::Return(_)
+        | IrOp::Throw(_)
+        | IrOp::ThrowStaticError { .. }
         | IrOp::Unreachable => SpeculatedType::none(),
+        IrOp::GetById { .. } | IrOp::GetByOffset { .. } | IrOp::Call { .. } => {
+            if node.prediction.is_none() {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_TOP)
+            } else {
+                node.prediction
+            }
+        }
+        IrOp::GetArrayLength { array_mode, .. } => {
+            if array_mode.is_dense() {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_TOP)
+            }
+        }
+        IrOp::GetByVal { array_mode, .. } => {
+            if !node.prediction.is_none() {
+                node.prediction
+            } else {
+                array_mode.load_prediction()
+            }
+        }
         IrOp::LogicalNot(_)
         | IrOp::CompareStrictEq(_, _)
         | IrOp::CompareEq(_, _)
@@ -361,6 +392,7 @@ fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
             SpeculatedType::FULL_NUMBER | SpeculatedType::STRING | SpeculatedType::SYMBOL,
         ),
         IrOp::ValueAdd(l, r) | IrOp::ArithAdd(l, r) => {
+            let (l, r) = (*l, *r);
             if prof.is_some() {
                 predict_add(otypes, prof, flags).result
             } else {
@@ -521,7 +553,7 @@ fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
         }
         IrOp::ValueBitwise(op, l, r) => {
             if prof.is_some() {
-                predict_bitwise(op, otypes, prof, flags).result
+                predict_bitwise(*op, otypes, prof, flags).result
             } else {
                 let lp = graph.node(l.node).prediction;
                 let rp = graph.node(r.node).prediction;
@@ -538,7 +570,7 @@ fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
         }
         IrOp::ValueShift(op, l, r) => {
             if prof.is_some() {
-                predict_shift(op, otypes, prof, flags).result
+                predict_shift(*op, otypes, prof, flags).result
             } else {
                 let lp = graph.node(l.node).prediction;
                 let rp = graph.node(r.node).prediction;
@@ -628,7 +660,7 @@ fn predict_binary_from_children(
 /// Whether `node` is guaranteed not to be `-0.0` (`isNotNegZero` in
 /// `DFGBackwardsPropagationPhase.cpp`).
 fn is_not_neg_zero(graph: &SsaGraph, id: NodeId) -> bool {
-    match graph.node(id).op {
+    match &graph.node(id).op {
         IrOp::JSConstant(cv) => !cv.is_neg_zero(),
         IrOp::ArithBitwise(_, _, _)
         | IrOp::ArithShift(_, _, _)
@@ -643,7 +675,7 @@ fn is_not_neg_zero(graph: &SsaGraph, id: NodeId) -> bool {
 
 /// Whether `node` is guaranteed not to be `+0.0` (`isNotPosZero`).
 fn is_not_pos_zero(graph: &SsaGraph, id: NodeId) -> bool {
-    match graph.node(id).op {
+    match &graph.node(id).op {
         IrOp::JSConstant(cv) => !cv.is_pos_zero(),
         _ => false,
     }
@@ -687,8 +719,10 @@ pub fn perform_backwards_propagation(graph: &mut SsaGraph) -> Result<usize, Plan
                         changed = true;
                     }
                 };
-                match graph.node(nid).op {
-                    IrOp::Return(e) => {
+                match graph.node(nid).op.clone() {
+                    IrOp::Return(e)
+                    | IrOp::Throw(e)
+                    | IrOp::ThrowStaticError { message: e, .. } => {
                         merge_child(graph, e.node, NodeFlags::BYTECODE_USES_AS_VALUE);
                     }
                     IrOp::Branch { condition, .. } => {
@@ -796,8 +830,71 @@ pub fn perform_backwards_propagation(graph: &mut SsaGraph) -> Result<usize, Plan
                     | IrOp::ToString(e)
                     | IrOp::TypeOf(e)
                     | IrOp::ToPrimitive(_, e)
-                    | IrOp::ToPropKeyOrNumber(e) => {
+                    | IrOp::ToPropKeyOrNumber(e)
+                    | IrOp::GetById { base: e, .. }
+                    | IrOp::GetByOffset { base: e, .. }
+                    | IrOp::GetArrayLength { base: e, .. }
+                    | IrOp::CheckStructure { base: e, .. }
+                    | IrOp::CheckArray { base: e, .. }
+                    | IrOp::CheckNotHole(e)
+                    | IrOp::CheckFunction { callee: e, .. } => {
                         merge_child(graph, e.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::PutById { base, value, .. } | IrOp::PutByOffset { base, value, .. } => {
+                        merge_child(graph, base.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        merge_child(graph, value.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::GetByVal {
+                        base,
+                        index,
+                        array_mode,
+                    } => {
+                        merge_child(graph, base.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        let idx_flags = if array_mode.is_dense() {
+                            NodeFlags::BYTECODE_USES_AS_ARRAY_INDEX
+                                | NodeFlags::BYTECODE_USES_AS_INT
+                        } else {
+                            NodeFlags::BYTECODE_USES_AS_VALUE
+                        };
+                        merge_child(graph, index.node, idx_flags);
+                    }
+                    IrOp::PutByVal {
+                        base,
+                        index,
+                        value,
+                        array_mode,
+                        ..
+                    } => {
+                        merge_child(graph, base.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        let idx_flags = if array_mode.is_dense() {
+                            NodeFlags::BYTECODE_USES_AS_ARRAY_INDEX
+                                | NodeFlags::BYTECODE_USES_AS_INT
+                        } else {
+                            NodeFlags::BYTECODE_USES_AS_VALUE
+                        };
+                        merge_child(graph, index.node, idx_flags);
+                        merge_child(graph, value.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::CheckInBounds { index, length } => {
+                        merge_child(
+                            graph,
+                            index.node,
+                            NodeFlags::BYTECODE_USES_AS_ARRAY_INDEX
+                                | NodeFlags::BYTECODE_USES_AS_INT,
+                        );
+                        merge_child(graph, length.node, NodeFlags::BYTECODE_USES_AS_INT);
+                    }
+                    IrOp::Call {
+                        callee,
+                        receiver,
+                        args,
+                        ..
+                    } => {
+                        merge_child(graph, callee.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        merge_child(graph, receiver.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        for arg in args {
+                            merge_child(graph, arg.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        }
                     }
                     IrOp::GetArgument { .. }
                     | IrOp::JSConstant(_)
@@ -1426,7 +1523,7 @@ fn refine_modes_after_backprop(graph: &mut SsaGraph) {
         if !node.alive {
             continue;
         }
-        match node.op {
+        match &node.op {
             IrOp::UInt32ToNumber(_) => {
                 let pred = predict_uint32_to_number(node.binary_profile, node.flags);
                 node.arith_mode = pred.arith_mode;
@@ -1681,8 +1778,8 @@ enum FoldResult {
 }
 
 fn const_of(graph: &SsaGraph, id: NodeId) -> Option<ConstantValue> {
-    match graph.node(id).op {
-        IrOp::JSConstant(cv) => Some(cv),
+    match &graph.node(id).op {
+        IrOp::JSConstant(cv) => Some(*cv),
         _ => None,
     }
 }

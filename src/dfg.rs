@@ -95,7 +95,10 @@ pub use bitwise::{
     lower_function_bitwises, lower_script_bitwises, lower_stream_bitwises,
     lower_stream_bitwises_with_budget, predict_bitwise,
 };
-pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
+pub use cfg::{
+    Cfg, CfgBlock, CfgError, build_cfg, build_dfg_cfg, discover_blocks, discover_blocks_for_dfg,
+    from_analysis, validate,
+};
 pub use div::{div_should_speculate_int32, predict_div};
 pub use dominators::{
     DominatorError, Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets,

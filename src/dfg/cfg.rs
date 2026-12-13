@@ -281,3 +281,509 @@ pub fn build_cfg(block: &BlockView<'_>) -> Result<Cfg, CfgError> {
     validate(&cfg, block)?;
     Ok(cfg)
 }
+
+/// Discover and validate a CFG for the extended Stage 8 DFG opcode subset
+/// (all opcodes supported by `liveness::analyze` plus `op_get_by_val`,
+/// `op_put_by_val`, `op_put_by_val_direct`, `op_call`, `op_call_ignore_result`,
+/// `op_to_property_key`, and `op_to_property_key_or_number`).
+pub fn build_dfg_cfg(block: &BlockView<'_>) -> Result<Cfg, CfgError> {
+    let cfg = discover_blocks_for_dfg(block)?;
+    validate(&cfg, block)?;
+    Ok(cfg)
+}
+
+/// Discover basic blocks and exact backward liveness for the extended Stage 8
+/// DFG opcode subset without modifying `crate::liveness`.
+pub fn discover_blocks_for_dfg(block: &BlockView<'_>) -> Result<Cfg, CfgError> {
+    match discover_blocks(block) {
+        Ok(cfg) => Ok(cfg),
+        Err(CfgError::Analysis(liveness::Error::Unsupported { .. })) => {
+            discover_blocks_extended(block)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtControl {
+    Next,
+    Conditional,
+    Jump,
+    Terminal,
+}
+
+struct ExtOp {
+    offset: usize,
+    name: &'static str,
+    uses: Vec<u32>,
+    defs: std::ops::Range<u32>,
+    target: Option<usize>,
+    control: ExtControl,
+}
+
+fn discover_blocks_extended(block: &BlockView<'_>) -> Result<Cfg, CfgError> {
+    use crate::bytecode::{Instruction, Value, instructions};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let num_locals = u32::try_from(block.locals()).unwrap_or(u32::MAX);
+    let frame = Frame {
+        num_vars: num_locals,
+        num_callee_locals: num_locals,
+    };
+    if frame.num_callee_locals > 1 << 31 {
+        return Err(CfgError::Analysis(liveness::Error::InvalidFrame(frame)));
+    }
+
+    let code = block.bytecode();
+    let bytes = &code.bytes;
+    let mut targets = BTreeSet::new();
+    let mut ops = Vec::new();
+
+    for item in instructions(bytes) {
+        let inst: Instruction<'_> = item.map_err(liveness::Error::Decode)?;
+        let op = decode_ext_op(inst, frame, |at| code.out_of_line.get(&at).copied())?;
+        if let Some(target) = op.target {
+            targets.insert(target);
+        }
+        ops.push(op);
+    }
+
+    if ops.is_empty() {
+        return Ok(Cfg { blocks: Vec::new() });
+    }
+
+    // Split into basic blocks at leaders (entry, after any control-transfer, or branch target).
+    let mut blocks: Vec<(std::ops::Range<usize>, Vec<ExtOp>)> = Vec::new();
+    let mut cur_start = 0usize;
+    let mut cur_ops: Vec<ExtOp> = Vec::new();
+    let mut leader = false;
+
+    for op in ops {
+        if !cur_ops.is_empty() && (leader || targets.contains(&op.offset)) {
+            blocks.push((cur_start..op.offset, cur_ops));
+            cur_start = op.offset;
+            cur_ops = Vec::new();
+        }
+        leader = op.control != ExtControl::Next;
+        cur_ops.push(op);
+    }
+    blocks.push((cur_start..bytes.len(), cur_ops));
+
+    let n = blocks.len();
+    let mut start_to_block = BTreeMap::new();
+    for (i, (range, _)) in blocks.iter().enumerate() {
+        start_to_block.insert(range.start, i);
+    }
+
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    for (i, (_, b_ops)) in blocks.iter().enumerate() {
+        let Some(last) = b_ops.last() else {
+            continue;
+        };
+        match last.control {
+            ExtControl::Next => {
+                if i + 1 < n {
+                    succs[i].push(i + 1);
+                }
+            }
+            ExtControl::Jump => {
+                let target = last.target.ok_or(CfgError::BadEdges {
+                    offset: last.offset,
+                    opcode: last.name,
+                })?;
+                let &tb = start_to_block
+                    .get(&target)
+                    .ok_or(CfgError::BadBranchTarget {
+                        offset: last.offset,
+                        target,
+                    })?;
+                succs[i].push(tb);
+            }
+            ExtControl::Conditional => {
+                let target = last.target.ok_or(CfgError::BadEdges {
+                    offset: last.offset,
+                    opcode: last.name,
+                })?;
+                let &tb = start_to_block
+                    .get(&target)
+                    .ok_or(CfgError::BadBranchTarget {
+                        offset: last.offset,
+                        target,
+                    })?;
+                succs[i].push(tb);
+                if i + 1 < n && tb != i + 1 {
+                    succs[i].push(i + 1);
+                }
+            }
+            ExtControl::Terminal => {}
+        }
+        succs[i].sort_unstable();
+        succs[i].dedup();
+        for &s in &succs[i] {
+            preds[s].push(i);
+        }
+    }
+    for p in &mut preds {
+        p.sort_unstable();
+        p.dedup();
+    }
+
+    // Reachability DFS from block 0.
+    let mut reachable = vec![false; n];
+    let mut work = vec![0usize];
+    reachable[0] = true;
+    while let Some(b) = work.pop() {
+        for &s in &succs[b] {
+            if !reachable[s] {
+                reachable[s] = true;
+                work.push(s);
+            }
+        }
+    }
+
+    // Standard backward dataflow liveness fixed-point over locals.
+    let mut live_in: Vec<Locals> = vec![Locals::new(); n];
+    let mut live_out: Vec<Locals> = vec![Locals::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let mut out = Locals::new();
+            for &s in &succs[i] {
+                out.extend(live_in[s].iter().copied());
+            }
+            let mut cur = out.clone();
+            for op in blocks[i].1.iter().rev() {
+                match op.defs.len() {
+                    0 => {}
+                    1 => {
+                        cur.remove(&op.defs.start);
+                    }
+                    _ => cur.retain(|l| !op.defs.contains(l)),
+                }
+                cur.extend(op.uses.iter().copied());
+            }
+            if out != live_out[i] || cur != live_in[i] {
+                live_out[i] = out;
+                live_in[i] = cur;
+                changed = true;
+            }
+        }
+    }
+
+    let cfg_blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(i, (range, b_ops))| {
+            let terminator = b_ops.last().map_or("", |op| op.name);
+            let instruction_offsets = b_ops.iter().map(|op| op.offset).collect();
+            CfgBlock {
+                index: i,
+                bytes: range,
+                instruction_offsets,
+                terminator,
+                successors: std::mem::take(&mut succs[i]),
+                predecessors: std::mem::take(&mut preds[i]),
+                reachable: reachable[i],
+                live_in: std::mem::take(&mut live_in[i]),
+                live_out: std::mem::take(&mut live_out[i]),
+            }
+        })
+        .collect();
+
+    let _ = Value::Register(0);
+    Ok(Cfg { blocks: cfg_blocks })
+}
+
+fn decode_ext_op(
+    inst: crate::bytecode::Instruction<'_>,
+    frame: Frame,
+    mut out_of_line: impl FnMut(usize) -> Option<i32>,
+) -> Result<ExtOp, CfgError> {
+    use crate::bytecode::Value;
+
+    const FIRST_ARGUMENT_SLOTS: usize = 5;
+
+    let opcode = inst.opcode();
+    let offset = inst.offset();
+    let mismatch = || CfgError::Analysis(liveness::Error::SchemaMismatch { offset, opcode });
+    let push_local = |uses: &mut Vec<u32>, reg: i32| -> Result<(), CfgError> {
+        if reg < 0 {
+            let local = reg.unsigned_abs() - 1;
+            if local >= frame.num_callee_locals {
+                return Err(CfgError::Analysis(liveness::Error::LocalOutOfRange {
+                    offset,
+                    local,
+                }));
+            }
+            uses.push(local);
+        }
+        Ok(())
+    };
+    let set_def = |reg: i32| -> Result<std::ops::Range<u32>, CfgError> {
+        if reg < 0 {
+            let local = reg.unsigned_abs() - 1;
+            if local >= frame.num_callee_locals {
+                return Err(CfgError::Analysis(liveness::Error::LocalOutOfRange {
+                    offset,
+                    local,
+                }));
+            }
+            Ok(local..local + 1)
+        } else {
+            Ok(0..0)
+        }
+    };
+
+    if opcode.checkpoints != 1 {
+        return Err(mismatch());
+    }
+
+    // Handle extended DFG property, indexed array, conversion, and call opcodes.
+    match opcode.name {
+        "op_get_by_val" => {
+            let mut ops = inst.operands();
+            let (
+                Some(Value::Register(dst)),
+                Some(Value::Register(base)),
+                Some(Value::Register(prop)),
+            ) = (
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+            )
+            else {
+                return Err(mismatch());
+            };
+            let mut uses = Vec::new();
+            push_local(&mut uses, base)?;
+            push_local(&mut uses, prop)?;
+            uses.sort_unstable();
+            uses.dedup();
+            return Ok(ExtOp {
+                offset,
+                name: opcode.name,
+                uses,
+                defs: set_def(dst)?,
+                target: None,
+                control: ExtControl::Next,
+            });
+        }
+        "op_put_by_val" | "op_put_by_val_direct" => {
+            let mut ops = inst.operands();
+            let (
+                Some(Value::Register(base)),
+                Some(Value::Register(prop)),
+                Some(Value::Register(val)),
+            ) = (
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+            )
+            else {
+                return Err(mismatch());
+            };
+            let mut uses = Vec::new();
+            push_local(&mut uses, base)?;
+            push_local(&mut uses, prop)?;
+            push_local(&mut uses, val)?;
+            uses.sort_unstable();
+            uses.dedup();
+            return Ok(ExtOp {
+                offset,
+                name: opcode.name,
+                uses,
+                defs: 0..0,
+                target: None,
+                control: ExtControl::Next,
+            });
+        }
+        "op_to_property_key" | "op_to_property_key_or_number" => {
+            let mut ops = inst.operands();
+            let (Some(Value::Register(dst)), Some(Value::Register(src))) =
+                (ops.next().map(|s| s.value), ops.next().map(|s| s.value))
+            else {
+                return Err(mismatch());
+            };
+            let mut uses = Vec::new();
+            push_local(&mut uses, src)?;
+            return Ok(ExtOp {
+                offset,
+                name: opcode.name,
+                uses,
+                defs: set_def(dst)?,
+                target: None,
+                control: ExtControl::Next,
+            });
+        }
+        "op_call" | "op_call_ignore_result" => {
+            let has_dst = opcode.name == "op_call";
+            let mut ops = inst.operands();
+            let dst_reg = if has_dst {
+                let Some(Value::Register(dst)) = ops.next().map(|s| s.value) else {
+                    return Err(mismatch());
+                };
+                Some(dst)
+            } else {
+                None
+            };
+            let (
+                Some(Value::Register(callee)),
+                Some(Value::Unsigned(argc_u32)),
+                Some(Value::Unsigned(argv_u32)),
+            ) = (
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+                ops.next().map(|s| s.value),
+            )
+            else {
+                return Err(mismatch());
+            };
+            let argc = argc_u32 as usize;
+            let argv = argv_u32 as usize;
+            let end = argv
+                .checked_sub(FIRST_ARGUMENT_SLOTS)
+                .ok_or_else(mismatch)?;
+            if argc == 0 || end >= frame.num_callee_locals as usize || argc - 1 > end {
+                return Err(mismatch());
+            }
+            let mut uses = Vec::new();
+            push_local(&mut uses, callee)?;
+            // Receiver is local `end`; args are locals `end - (argc - 1)..end`.
+            for slot in (end - (argc - 1))..=end {
+                uses.push(slot as u32);
+            }
+            uses.sort_unstable();
+            uses.dedup();
+            let defs = match dst_reg {
+                Some(dst) => set_def(dst)?,
+                None => 0..0,
+            };
+            return Ok(ExtOp {
+                offset,
+                name: opcode.name,
+                uses,
+                defs,
+                target: None,
+                control: ExtControl::Next,
+            });
+        }
+        _ => {}
+    }
+
+    // Standard liveness opcode rules.
+    #[derive(Clone, Copy)]
+    enum Role {
+        Use,
+        Def,
+        Both,
+    }
+    let (control, roles): (ExtControl, &[Role]) = match opcode.name {
+        "op_enter" | "op_loop_hint" | "op_check_traps" | "op_nop" => (ExtControl::Next, &[]),
+        "op_unreachable" => (ExtControl::Terminal, &[]),
+        "op_ret" | "op_throw" | "op_throw_static_error" => (ExtControl::Terminal, &[Role::Use]),
+        "op_jmp" => (ExtControl::Jump, &[]),
+        "op_jtrue"
+        | "op_jfalse"
+        | "op_jeq_null"
+        | "op_jneq_null"
+        | "op_jundefined_or_null"
+        | "op_jnundefined_or_null" => (ExtControl::Conditional, &[Role::Use]),
+        "op_jeq_ptr" | "op_jneq_ptr" | "op_jeq" | "op_jneq" | "op_jstricteq" | "op_jnstricteq"
+        | "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
+        | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jbelow" | "op_jbeloweq" => {
+            (ExtControl::Conditional, &[Role::Use, Role::Use])
+        }
+        "op_get_argument" | "op_argument_count" | "op_get_scope" => {
+            (ExtControl::Next, &[Role::Def])
+        }
+        "op_check_tdz" => (ExtControl::Next, &[Role::Use]),
+        "op_put_by_id" => (ExtControl::Next, &[Role::Use, Role::Use]),
+        "op_inc" | "op_dec" | "op_identity_with_profile" => (ExtControl::Next, &[Role::Both]),
+        "op_mov"
+        | "op_get_by_id"
+        | "op_get_by_id_direct"
+        | "op_get_length"
+        | "op_negate"
+        | "op_bitnot"
+        | "op_not"
+        | "op_unsigned"
+        | "op_typeof"
+        | "op_eq_null"
+        | "op_neq_null"
+        | "op_to_number"
+        | "op_to_numeric"
+        | "op_to_string"
+        | "op_to_primitive"
+        | "op_is_empty"
+        | "op_typeof_is_undefined"
+        | "op_typeof_is_object"
+        | "op_typeof_is_function"
+        | "op_is_undefined_or_null"
+        | "op_is_boolean"
+        | "op_is_number"
+        | "op_is_object"
+        | "op_is_callable"
+        | "op_is_constructor"
+        | "op_is_cell_with_type"
+        | "op_has_structure_with_flags" => (ExtControl::Next, &[Role::Def, Role::Use]),
+        "op_add" | "op_sub" | "op_mul" | "op_div" | "op_mod" | "op_pow" | "op_lshift"
+        | "op_rshift" | "op_urshift" | "op_bitand" | "op_bitor" | "op_bitxor" | "op_eq"
+        | "op_neq" | "op_stricteq" | "op_nstricteq" | "op_less" | "op_lesseq" | "op_greater"
+        | "op_greatereq" | "op_below" | "op_beloweq" => {
+            (ExtControl::Next, &[Role::Def, Role::Use, Role::Use])
+        }
+        _ => {
+            return Err(CfgError::Analysis(liveness::Error::Unsupported {
+                offset,
+                opcode,
+            }));
+        }
+    };
+
+    let mut role_iter = roles.iter();
+    let mut uses = Vec::new();
+    let mut defs = if opcode.name == "op_enter" {
+        0..frame.num_vars
+    } else {
+        0..0
+    };
+    for slot in inst.operands() {
+        let Value::Register(reg) = slot.value else {
+            continue;
+        };
+        let Some(&role) = role_iter.next() else {
+            return Err(mismatch());
+        };
+        if matches!(role, Role::Use | Role::Both) {
+            push_local(&mut uses, reg)?;
+        }
+        if matches!(role, Role::Def | Role::Both) {
+            defs = set_def(reg)?;
+        }
+    }
+    if role_iter.len() != 0 {
+        return Err(mismatch());
+    }
+    uses.sort_unstable();
+    uses.dedup();
+    let target = if matches!(control, ExtControl::Jump | ExtControl::Conditional) {
+        let tgt = inst
+            .branch_target(|at| out_of_line(at).filter(|&n| n != 0))
+            .map_err(liveness::Error::Decode)?;
+        Some(tgt.ok_or_else(mismatch)?)
+    } else {
+        None
+    };
+
+    Ok(ExtOp {
+        offset,
+        name: opcode.name,
+        uses,
+        defs,
+        target,
+        control,
+    })
+}

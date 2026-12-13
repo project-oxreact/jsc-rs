@@ -137,9 +137,9 @@ fn ssa_graph_tracks_nested_loop_depths_and_mutated_parameter_joins() {
 
 #[test]
 fn ssa_graph_reports_unsupported_opcodes_and_budgets_explicitly() {
-    // Function with a property access (`o.x` -> op_get_by_id/op_get_by_val) is
-    // outside the arithmetic/branch/loop subset and must be reported explicitly.
-    let program = script("function f(o) { return o.x; }");
+    // Function with a property delete (`delete o.x` -> op_del_by_val) is
+    // outside the supported DFG subset and must be reported explicitly.
+    let program = script("function f(o) { return delete o.x; }");
     let block = program.function_block(0).unwrap();
     match build_ssa_graph_or_skip(&block, GraphBudget::default()) {
         SsaBuildOutcome::Skipped {
@@ -152,7 +152,7 @@ fn ssa_graph_reports_unsupported_opcodes_and_budgets_explicitly() {
                 IrBuildError::UnsupportedOpcode { .. } | IrBuildError::Cfg(_)
             ));
         }
-        SsaBuildOutcome::Built(_) => panic!("property access should not silently build"),
+        SsaBuildOutcome::Built(_) => panic!("property delete should not silently build"),
     }
 
     // `for (let i = ...)` allocates a per-iteration lexical environment, which

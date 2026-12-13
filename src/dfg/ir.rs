@@ -24,10 +24,11 @@
 
 use super::arith_mode::ArithMode;
 use super::bitwise::BitOp;
-use super::cfg::{Cfg, CfgError, build_cfg};
+use super::cfg::{Cfg, CfgError, build_dfg_cfg};
 use super::dominators::{DominatorError, Dominators, NONE};
 use super::frontiers::DominanceFrontiers;
 use super::graph::{ConstantValue, ConvKind, IsPred, RelOp, TypeTestKind};
+use super::heap::{ArrayMode, CalleeId, PropertyId, PropertyOffset, PrototypeChainId, StructureId};
 use super::loops::{NO_LOOP, NaturalLoops};
 use super::node_flags::NodeFlags;
 use super::predict::ProfileSupport;
@@ -36,7 +37,7 @@ use super::speculated_type::SpeculatedType;
 use crate::baseline::{BinaryArithProfile, OperandTypes, ResultType, VirtualRegister};
 use crate::bytecode::{Instruction, Value, Width, decode_at};
 use crate::compiler::{BlockView, Script};
-use crate::interpreter::RuntimeValue;
+use crate::interpreter::{HOST_STRING_LIMIT, RuntimeValue};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -224,6 +225,77 @@ pub enum IrOp {
     TypeOf(Edge),
     ToPrimitive(ConvKind, Edge),
     ToPropKeyOrNumber(Edge),
+    /// Named property & indexed element access (pre-fixup generic / conservative).
+    GetById {
+        base: Edge,
+        property: PropertyId,
+    },
+    PutById {
+        base: Edge,
+        property: PropertyId,
+        value: Edge,
+        strict: bool,
+        direct: bool,
+    },
+    GetArrayLength {
+        base: Edge,
+        array_mode: ArrayMode,
+    },
+    GetByVal {
+        base: Edge,
+        index: Edge,
+        array_mode: ArrayMode,
+    },
+    PutByVal {
+        base: Edge,
+        index: Edge,
+        value: Edge,
+        array_mode: ArrayMode,
+        strict: bool,
+        direct: bool,
+    },
+    /// Function call (`op_call` / `op_call_ignore_result`).
+    Call {
+        callee: Edge,
+        receiver: Edge,
+        args: Vec<Edge>,
+        monomorphic_target: Option<CalleeId>,
+    },
+    /// Specialized structure / prototype / array / bounds / hole / callee guards.
+    CheckStructure {
+        base: Edge,
+        expected: StructureId,
+        prototype_chain: Option<PrototypeChainId>,
+    },
+    CheckArray {
+        base: Edge,
+        array_mode: ArrayMode,
+    },
+    CheckInBounds {
+        index: Edge,
+        length: Edge,
+    },
+    CheckNotHole(Edge),
+    CheckFunction {
+        callee: Edge,
+        expected: CalleeId,
+    },
+    /// Structure-guarded fixed-offset property load/store (`GetByOffset` / `PutByOffset`).
+    GetByOffset {
+        base: Edge,
+        property: PropertyId,
+        offset: PropertyOffset,
+        structure: StructureId,
+        prototype_holder: Option<StructureId>,
+    },
+    PutByOffset {
+        base: Edge,
+        property: PropertyId,
+        offset: PropertyOffset,
+        value: Edge,
+        structure: StructureId,
+        transition_to: Option<StructureId>,
+    },
     /// Control-flow terminators.
     Jump {
         target: BlockId,
@@ -234,6 +306,11 @@ pub enum IrOp {
         not_taken: BlockId,
     },
     Return(Edge),
+    Throw(Edge),
+    ThrowStaticError {
+        message: Edge,
+        error_type: u8,
+    },
     Unreachable,
 }
 
@@ -243,13 +320,18 @@ impl IrOp {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Jump { .. } | Self::Branch { .. } | Self::Return(_) | Self::Unreachable
+            Self::Jump { .. }
+                | Self::Branch { .. }
+                | Self::Return(_)
+                | Self::Throw(_)
+                | Self::ThrowStaticError { .. }
+                | Self::Unreachable
         )
     }
 
     /// Visit every operand [`Edge`] read by this operation.
     pub fn for_each_edge(&self, mut f: impl FnMut(Edge)) {
-        match *self {
+        match self {
             Self::GetArgument { .. }
             | Self::JSConstant(_)
             | Self::Phi { .. }
@@ -276,10 +358,19 @@ impl IrOp {
             | Self::TypeOf(value)
             | Self::ToPrimitive(_, value)
             | Self::ToPropKeyOrNumber(value)
+            | Self::GetById { base: value, .. }
+            | Self::GetArrayLength { base: value, .. }
+            | Self::CheckStructure { base: value, .. }
+            | Self::CheckArray { base: value, .. }
+            | Self::CheckNotHole(value)
+            | Self::CheckFunction { callee: value, .. }
+            | Self::GetByOffset { base: value, .. }
             | Self::Branch {
                 condition: value, ..
             }
-            | Self::Return(value) => f(value),
+            | Self::Return(value)
+            | Self::Throw(value)
+            | Self::ThrowStaticError { message: value, .. } => f(*value),
             Self::ValueAdd(a, b)
             | Self::ArithAdd(a, b)
             | Self::ValueSub(a, b)
@@ -300,9 +391,41 @@ impl IrOp {
             | Self::CompareEq(a, b)
             | Self::CompareRel(_, a, b)
             | Self::CompareBelow(a, b)
-            | Self::CompareBelowEq(a, b) => {
-                f(a);
-                f(b);
+            | Self::CompareBelowEq(a, b)
+            | Self::PutById {
+                base: a, value: b, ..
+            }
+            | Self::GetByVal {
+                base: a, index: b, ..
+            }
+            | Self::CheckInBounds {
+                index: a,
+                length: b,
+            }
+            | Self::PutByOffset {
+                base: a, value: b, ..
+            } => {
+                f(*a);
+                f(*b);
+            }
+            Self::PutByVal {
+                base, index, value, ..
+            } => {
+                f(*base);
+                f(*index);
+                f(*value);
+            }
+            Self::Call {
+                callee,
+                receiver,
+                args,
+                ..
+            } => {
+                f(*callee);
+                f(*receiver);
+                for &arg in args {
+                    f(arg);
+                }
             }
         }
     }
@@ -336,10 +459,19 @@ impl IrOp {
             | Self::TypeOf(value)
             | Self::ToPrimitive(_, value)
             | Self::ToPropKeyOrNumber(value)
+            | Self::GetById { base: value, .. }
+            | Self::GetArrayLength { base: value, .. }
+            | Self::CheckStructure { base: value, .. }
+            | Self::CheckArray { base: value, .. }
+            | Self::CheckNotHole(value)
+            | Self::CheckFunction { callee: value, .. }
+            | Self::GetByOffset { base: value, .. }
             | Self::Branch {
                 condition: value, ..
             }
-            | Self::Return(value) => f(value),
+            | Self::Return(value)
+            | Self::Throw(value)
+            | Self::ThrowStaticError { message: value, .. } => f(value),
             Self::ValueAdd(a, b)
             | Self::ArithAdd(a, b)
             | Self::ValueSub(a, b)
@@ -360,9 +492,41 @@ impl IrOp {
             | Self::CompareEq(a, b)
             | Self::CompareRel(_, a, b)
             | Self::CompareBelow(a, b)
-            | Self::CompareBelowEq(a, b) => {
+            | Self::CompareBelowEq(a, b)
+            | Self::PutById {
+                base: a, value: b, ..
+            }
+            | Self::GetByVal {
+                base: a, index: b, ..
+            }
+            | Self::CheckInBounds {
+                index: a,
+                length: b,
+            }
+            | Self::PutByOffset {
+                base: a, value: b, ..
+            } => {
                 f(a);
                 f(b);
+            }
+            Self::PutByVal {
+                base, index, value, ..
+            } => {
+                f(base);
+                f(index);
+                f(value);
+            }
+            Self::Call {
+                callee,
+                receiver,
+                args,
+                ..
+            } => {
+                f(callee);
+                f(receiver);
+                for arg in args {
+                    f(arg);
+                }
             }
         }
     }
@@ -474,6 +638,8 @@ pub struct SsaGraph {
     pub loops: NaturalLoops,
     /// Explicit record of unsupported unary profiles or skipped sites.
     pub skipped_sites: Vec<SkippedSite>,
+    /// Interned property names indexed by [`PropertyId`].
+    pub property_names: Vec<String>,
     /// Active budgets for construction and passes.
     pub budget: GraphBudget,
     /// Number of pass/rewrite generations applied to this graph.
@@ -503,6 +669,22 @@ impl SsaGraph {
     #[must_use]
     pub const fn entry(&self) -> BlockId {
         BlockId(0)
+    }
+
+    /// Intern `name` into `self.property_names` and return its stable [`PropertyId`].
+    pub fn intern_property(&mut self, name: &str) -> PropertyId {
+        if let Some(pos) = self.property_names.iter().position(|s| s == name) {
+            return PropertyId(pos as u32);
+        }
+        let id = PropertyId(self.property_names.len() as u32);
+        self.property_names.push(name.to_owned());
+        id
+    }
+
+    /// Resolve an interned [`PropertyId`] back to its property name string.
+    #[must_use]
+    pub fn property_name(&self, id: PropertyId) -> Option<&str> {
+        self.property_names.get(id.0 as usize).map(String::as_str)
     }
 
     /// Count of currently alive nodes across all blocks.
@@ -722,9 +904,78 @@ pub fn default_effects(op: &IrOp) -> NodeEffects {
             clobbers_world: false,
             may_exit: false,
         },
-        IrOp::Check(_) => NodeEffects {
+        IrOp::Check(_)
+        | IrOp::CheckStructure { .. }
+        | IrOp::CheckArray { .. }
+        | IrOp::CheckInBounds { .. }
+        | IrOp::CheckNotHole(_)
+        | IrOp::CheckFunction { .. } => NodeEffects {
             must_generate: true,
             clobbers_world: false,
+            may_exit: true,
+        },
+        IrOp::GetByOffset { .. } => NodeEffects {
+            must_generate: false,
+            clobbers_world: false,
+            may_exit: false,
+        },
+        IrOp::PutByOffset { .. } => NodeEffects {
+            must_generate: true,
+            clobbers_world: false,
+            may_exit: false,
+        },
+        IrOp::GetArrayLength { array_mode, .. } => {
+            if array_mode.is_dense() {
+                NodeEffects {
+                    must_generate: false,
+                    clobbers_world: false,
+                    may_exit: false,
+                }
+            } else {
+                NodeEffects {
+                    must_generate: true,
+                    clobbers_world: true,
+                    may_exit: true,
+                }
+            }
+        }
+        IrOp::GetByVal { array_mode, .. } => {
+            if array_mode.is_dense() && array_mode.is_in_bounds() {
+                NodeEffects {
+                    must_generate: array_mode.hole_check_required,
+                    clobbers_world: false,
+                    may_exit: array_mode.hole_check_required,
+                }
+            } else {
+                NodeEffects {
+                    must_generate: true,
+                    clobbers_world: true,
+                    may_exit: true,
+                }
+            }
+        }
+        IrOp::PutByVal { array_mode, .. } => {
+            if array_mode.is_dense() && array_mode.is_in_bounds() {
+                NodeEffects {
+                    must_generate: true,
+                    clobbers_world: false,
+                    may_exit: true,
+                }
+            } else {
+                NodeEffects {
+                    must_generate: true,
+                    clobbers_world: true,
+                    may_exit: true,
+                }
+            }
+        }
+        IrOp::GetById { .. }
+        | IrOp::PutById { .. }
+        | IrOp::Call { .. }
+        | IrOp::Throw(_)
+        | IrOp::ThrowStaticError { .. } => NodeEffects {
+            must_generate: true,
+            clobbers_world: true,
             may_exit: true,
         },
         IrOp::Upsilon { .. }
@@ -803,6 +1054,10 @@ pub fn initial_prediction(op: &IrOp) -> SpeculatedType {
         | IrOp::ValueShift(ShiftOp::URShift, _, _) => {
             SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
         }
+        IrOp::GetArrayLength { array_mode, .. } if array_mode.is_dense() => {
+            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+        }
+        IrOp::GetByVal { array_mode, .. } if array_mode.is_dense() => array_mode.load_prediction(),
         _ => SpeculatedType::none(),
     }
 }
@@ -939,6 +1194,11 @@ fn written_register_of(inst: Instruction<'_>) -> Result<Option<VReg>, IrBuildErr
             | OP_TO_PRIMITIVE
             | OP_TO_PROPERTY_KEY
             | OP_TO_PROPERTY_KEY_OR_NUMBER
+            | OP_GET_BY_ID
+            | OP_GET_BY_ID_DIRECT
+            | OP_GET_LENGTH
+            | OP_GET_BY_VAL
+            | OP_CALL
     );
     if !writes_first_operand {
         return Ok(None);
@@ -956,6 +1216,18 @@ fn written_register_of(inst: Instruction<'_>) -> Result<Option<VReg>, IrBuildErr
         Some(VirtualRegister::Constant(_)) | None => Err(mismatch()),
     }
 }
+
+const OP_PUT_BY_ID: u8 = 11;
+const OP_GET_BY_ID: u8 = 22;
+const OP_GET_LENGTH: u8 = 23;
+const OP_CALL: u8 = 27;
+const OP_CALL_IGNORE_RESULT: u8 = 28;
+const OP_GET_BY_VAL: u8 = 39;
+const OP_PUT_BY_VAL: u8 = 40;
+const OP_PUT_BY_VAL_DIRECT: u8 = 41;
+const OP_GET_BY_ID_DIRECT: u8 = 49;
+const OP_THROW: u8 = 116;
+const OP_THROW_STATIC_ERROR: u8 = 117;
 
 // Branch / comparison opcode constants from src/bytecode/schema.rs.
 const OP_JMP: u8 = 72;
@@ -1072,7 +1344,7 @@ pub fn build_ssa_graph_with_budget(
     block: &BlockView<'_>,
     budget: GraphBudget,
 ) -> Result<SsaGraph, IrBuildError> {
-    let cfg = build_cfg(block).map_err(IrBuildError::Cfg)?;
+    let cfg = build_dfg_cfg(block).map_err(IrBuildError::Cfg)?;
     if cfg.len() > budget.max_blocks {
         return Err(IrBuildError::BudgetExceeded {
             limit: budget.max_blocks,
@@ -1156,6 +1428,7 @@ pub fn build_ssa_graph_with_budget(
         dominators: dominators.clone(),
         loops,
         skipped_sites: Vec::new(),
+        property_names: Vec::new(),
         budget,
         phase_generation: 0,
     };
@@ -1256,6 +1529,7 @@ pub fn build_ssa_graph_with_budget(
                 constants,
                 &profiles,
                 &block_by_start,
+                &block.bytecode().out_of_line,
                 &mut env,
                 undef_id,
             )?;
@@ -1361,17 +1635,20 @@ pub(super) fn sync_edges_from_terminators(graph: &mut SsaGraph) {
             continue;
         };
         let mut targets = Vec::new();
-        match graph.node(term_id).op {
-            IrOp::Jump { target } => targets.push(target),
+        match &graph.node(term_id).op {
+            IrOp::Jump { target } => targets.push(*target),
             IrOp::Branch {
                 taken, not_taken, ..
             } => {
-                targets.push(taken);
+                targets.push(*taken);
                 if not_taken != taken {
-                    targets.push(not_taken);
+                    targets.push(*not_taken);
                 }
             }
-            IrOp::Return(_) | IrOp::Unreachable => {}
+            IrOp::Return(_)
+            | IrOp::Throw(_)
+            | IrOp::ThrowStaticError { .. }
+            | IrOp::Unreachable => {}
             _ => {}
         }
         targets.sort_unstable();
@@ -1468,10 +1745,16 @@ fn writable_vreg(
 fn resolve_branch_target(
     offset: usize,
     delta: i32,
+    out_of_line: &BTreeMap<usize, i32>,
     block_by_start: &BTreeMap<usize, BlockId>,
 ) -> Result<BlockId, IrBuildError> {
+    let actual_delta = if delta == 0 {
+        out_of_line.get(&offset).copied().unwrap_or(0)
+    } else {
+        delta
+    };
     let target = offset
-        .checked_add_signed(delta as isize)
+        .checked_add_signed(actual_delta as isize)
         .ok_or(IrBuildError::BadBranchTarget { offset, target: 0 })?;
     block_by_start
         .get(&target)
@@ -1489,6 +1772,7 @@ fn parse_instruction(
     constants: &[RuntimeValue],
     profiles: &[BinaryArithProfile],
     block_by_start: &BTreeMap<usize, BlockId>,
+    out_of_line: &BTreeMap<usize, i32>,
     env: &mut BTreeMap<i32, NodeId>,
     undef_id: NodeId,
 ) -> Result<bool, IrBuildError> {
@@ -2031,7 +2315,7 @@ fn parse_instruction(
             if ops.next().is_some() {
                 return Err(mismatch());
             }
-            let target = resolve_branch_target(offset, delta, block_by_start)?;
+            let target = resolve_branch_target(offset, delta, out_of_line, block_by_start)?;
             let tid = graph.alloc_node(block, IrOp::Jump { target }, origin, None)?;
             graph.blocks[block.index()].nodes.push(tid);
             Ok(true)
@@ -2052,7 +2336,7 @@ fn parse_instruction(
             if ops.next().is_some() {
                 return Err(mismatch());
             }
-            let target = resolve_branch_target(offset, delta, block_by_start)?;
+            let target = resolve_branch_target(offset, delta, out_of_line, block_by_start)?;
             let fallthrough_offset = inst.next_offset();
             let fallthrough = block_by_start.get(&fallthrough_offset).copied().ok_or(
                 IrBuildError::BadBranchTarget {
@@ -2140,7 +2424,7 @@ fn parse_instruction(
             if ops.next().is_some() {
                 return Err(mismatch());
             }
-            let target = resolve_branch_target(offset, delta, block_by_start)?;
+            let target = resolve_branch_target(offset, delta, out_of_line, block_by_start)?;
             let fallthrough_offset = inst.next_offset();
             let fallthrough = block_by_start.get(&fallthrough_offset).copied().ok_or(
                 IrBuildError::BadBranchTarget {
@@ -2188,6 +2472,278 @@ fn parse_instruction(
             graph.blocks[block.index()].nodes.push(tid);
             Ok(true)
         }
+        OP_GET_BY_ID | OP_GET_BY_ID_DIRECT => {
+            let mut ops = inst.operands();
+            let Value::Register(dst) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(base) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(prop_idx) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let dst_reg = writable_vreg(dst, offset, opcode)?;
+            let base_id = resolve_read(graph, block, offset, base, constants, env, undef_id)?;
+            let property = graph.intern_property(&format!("#id{prop_idx}"));
+            let nid = emit_def(
+                graph,
+                IrOp::GetById {
+                    base: Edge::untyped(base_id),
+                    property,
+                },
+                dst_reg,
+                ProfileSupport::Unprofiled,
+                None,
+                None,
+                NodeFlags::empty(),
+            )?;
+            env.insert(dst_reg.offset(), nid);
+            Ok(false)
+        }
+        OP_PUT_BY_ID => {
+            let mut ops = inst.operands();
+            let Value::Register(base) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(prop_idx) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(val) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let (direct, strict) = match ops.next().ok_or_else(mismatch)?.value {
+                Value::PutByIdFlags { direct, strict } => (direct, strict),
+                _ => return Err(mismatch()),
+            };
+            let base_id = resolve_read(graph, block, offset, base, constants, env, undef_id)?;
+            let val_id = resolve_read(graph, block, offset, val, constants, env, undef_id)?;
+            let property = graph.intern_property(&format!("#id{prop_idx}"));
+            let nid = graph.alloc_node(
+                block,
+                IrOp::PutById {
+                    base: Edge::untyped(base_id),
+                    property,
+                    value: Edge::untyped(val_id),
+                    strict,
+                    direct,
+                },
+                origin,
+                None,
+            )?;
+            graph.blocks[block.index()].nodes.push(nid);
+            Ok(false)
+        }
+        OP_GET_LENGTH => {
+            let mut ops = inst.operands();
+            let Value::Register(dst) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(base) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let dst_reg = writable_vreg(dst, offset, opcode)?;
+            let base_id = resolve_read(graph, block, offset, base, constants, env, undef_id)?;
+            let nid = emit_def(
+                graph,
+                IrOp::GetArrayLength {
+                    base: Edge::untyped(base_id),
+                    array_mode: ArrayMode::generic(),
+                },
+                dst_reg,
+                ProfileSupport::Unprofiled,
+                None,
+                None,
+                NodeFlags::empty(),
+            )?;
+            env.insert(dst_reg.offset(), nid);
+            Ok(false)
+        }
+        OP_GET_BY_VAL => {
+            let mut ops = inst.operands();
+            let Value::Register(dst) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(base) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(key) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let dst_reg = writable_vreg(dst, offset, opcode)?;
+            let base_id = resolve_read(graph, block, offset, base, constants, env, undef_id)?;
+            // Real compiled scripts emit `op_get_by_val` with a constant string
+            // key for named property loads (`o.x`). Promote non-index constant
+            // string keys to `GetById` while keeping dynamic / numeric keys as `GetByVal`.
+            let op = if let Some(name) = constant_non_index_property_name(key, constants) {
+                let property = graph.intern_property(&name);
+                IrOp::GetById {
+                    base: Edge::untyped(base_id),
+                    property,
+                }
+            } else {
+                let key_id = resolve_read(graph, block, offset, key, constants, env, undef_id)?;
+                IrOp::GetByVal {
+                    base: Edge::untyped(base_id),
+                    index: Edge::untyped(key_id),
+                    array_mode: ArrayMode::generic(),
+                }
+            };
+            let nid = emit_def(
+                graph,
+                op,
+                dst_reg,
+                ProfileSupport::Unprofiled,
+                None,
+                None,
+                NodeFlags::empty(),
+            )?;
+            env.insert(dst_reg.offset(), nid);
+            Ok(false)
+        }
+        OP_PUT_BY_VAL | OP_PUT_BY_VAL_DIRECT => {
+            let direct = id == OP_PUT_BY_VAL_DIRECT;
+            let mut ops = inst.operands();
+            let Value::Register(base) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(key) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Register(val) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(ecma_mode) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            // Strict is 0 in pinned WebKit runtime/ECMAMode.h.
+            let strict = ecma_mode == 0;
+            let base_id = resolve_read(graph, block, offset, base, constants, env, undef_id)?;
+            let val_id = resolve_read(graph, block, offset, val, constants, env, undef_id)?;
+            let op = if let Some(name) = constant_non_index_property_name(key, constants) {
+                let property = graph.intern_property(&name);
+                IrOp::PutById {
+                    base: Edge::untyped(base_id),
+                    property,
+                    value: Edge::untyped(val_id),
+                    strict,
+                    direct,
+                }
+            } else {
+                let key_id = resolve_read(graph, block, offset, key, constants, env, undef_id)?;
+                IrOp::PutByVal {
+                    base: Edge::untyped(base_id),
+                    index: Edge::untyped(key_id),
+                    value: Edge::untyped(val_id),
+                    array_mode: ArrayMode::generic(),
+                    strict,
+                    direct,
+                }
+            };
+            let nid = graph.alloc_node(block, op, origin, None)?;
+            graph.blocks[block.index()].nodes.push(nid);
+            Ok(false)
+        }
+        OP_CALL | OP_CALL_IGNORE_RESULT => {
+            const FIRST_ARGUMENT_SLOTS: usize = 5;
+            let has_dst = id == OP_CALL;
+            let mut ops = inst.operands();
+            let dst_reg = if has_dst {
+                let Value::Register(dst) = ops.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                Some(writable_vreg(dst, offset, opcode)?)
+            } else {
+                None
+            };
+            let Value::Register(callee) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(argc_u32) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(argv_u32) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let argc = argc_u32 as usize;
+            let argv = argv_u32 as usize;
+            let end = argv
+                .checked_sub(FIRST_ARGUMENT_SLOTS)
+                .ok_or_else(mismatch)?;
+            if argc == 0 || end >= graph.num_locals || argc - 1 > end {
+                return Err(mismatch());
+            }
+            let callee_id = resolve_read(graph, block, offset, callee, constants, env, undef_id)?;
+            // Receiver lives in local `end`; args live in `(end - (argc - 1)..end).rev()`.
+            let recv_reg = !(end as i32);
+            let receiver_id =
+                resolve_read(graph, block, offset, recv_reg, constants, env, undef_id)?;
+            let mut arg_edges = Vec::with_capacity(argc - 1);
+            for slot in (end - (argc - 1)..end).rev() {
+                let arg_reg = !(slot as i32);
+                let aid = resolve_read(graph, block, offset, arg_reg, constants, env, undef_id)?;
+                arg_edges.push(Edge::untyped(aid));
+            }
+            let call_op = IrOp::Call {
+                callee: Edge::untyped(callee_id),
+                receiver: Edge::untyped(receiver_id),
+                args: arg_edges,
+                monomorphic_target: None,
+            };
+            if let Some(dst_reg) = dst_reg {
+                let nid = emit_def(
+                    graph,
+                    call_op,
+                    dst_reg,
+                    ProfileSupport::Unprofiled,
+                    None,
+                    None,
+                    NodeFlags::empty(),
+                )?;
+                env.insert(dst_reg.offset(), nid);
+            } else {
+                let nid = graph.alloc_node(block, call_op, origin, None)?;
+                graph.blocks[block.index()].nodes.push(nid);
+            }
+            Ok(false)
+        }
+        OP_THROW => {
+            let mut ops = inst.operands();
+            let Value::Register(val) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            if ops.next().is_some() {
+                return Err(mismatch());
+            }
+            let val_id = resolve_read(graph, block, offset, val, constants, env, undef_id)?;
+            let tid = graph.alloc_node(block, IrOp::Throw(Edge::untyped(val_id)), origin, None)?;
+            graph.blocks[block.index()].nodes.push(tid);
+            Ok(true)
+        }
+        OP_THROW_STATIC_ERROR => {
+            let mut ops = inst.operands();
+            let Value::Register(msg) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            let Value::Unsigned(err_type) = ops.next().ok_or_else(mismatch)?.value else {
+                return Err(mismatch());
+            };
+            if ops.next().is_some() {
+                return Err(mismatch());
+            }
+            let msg_id = resolve_read(graph, block, offset, msg, constants, env, undef_id)?;
+            let tid = graph.alloc_node(
+                block,
+                IrOp::ThrowStaticError {
+                    message: Edge::untyped(msg_id),
+                    error_type: err_type as u8,
+                },
+                origin,
+                None,
+            )?;
+            graph.blocks[block.index()].nodes.push(tid);
+            Ok(true)
+        }
         OP_RET => {
             let mut ops = inst.operands();
             let Value::Register(val) = ops.next().ok_or_else(mismatch)?.value else {
@@ -2207,4 +2763,37 @@ fn parse_instruction(
             block,
         }),
     }
+}
+
+/// If `raw_reg` refers to a constant-pool string that is NOT a canonical array
+/// index (`0..=2^32-2`), return that property name so `op_get_by_val` /
+/// `op_put_by_val` emitted by the compiler for `o.x` lowers to `GetById` / `PutById`.
+fn constant_non_index_property_name(raw_reg: i32, constants: &[RuntimeValue]) -> Option<String> {
+    let VirtualRegister::Constant(idx) = VirtualRegister::from_offset(raw_reg)? else {
+        return None;
+    };
+    let val = constants.get(idx as usize)?;
+    if !val.is_string_like() {
+        return None;
+    }
+    let name = val.try_display(HOST_STRING_LIMIT).ok()?;
+    if is_canonical_array_index(&name) {
+        return None;
+    }
+    Some(name)
+}
+
+/// ECMA-262 canonical array index: decimal string for `0..=u32::MAX - 1` with no leading zeros.
+fn is_canonical_array_index(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    if s == "0" {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    if bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    s.parse::<u32>().is_ok_and(|n| n < u32::MAX)
 }

@@ -400,12 +400,15 @@ pub fn validate_ssa_graph(graph: &SsaGraph) -> Result<(), ValidationError> {
                 return Err(ValidationError::MissingTerminator { block: b.id });
             }
             let mut expected = Vec::new();
-            match term.op {
+            match &term.op {
                 IrOp::Jump { target } => {
                     if target.index() >= n_blocks {
-                        return Err(ValidationError::InvalidBlockRef { from: b.id, target });
+                        return Err(ValidationError::InvalidBlockRef {
+                            from: b.id,
+                            target: *target,
+                        });
                     }
-                    expected.push(target);
+                    expected.push(*target);
                 }
                 IrOp::Branch {
                     taken, not_taken, ..
@@ -413,21 +416,24 @@ pub fn validate_ssa_graph(graph: &SsaGraph) -> Result<(), ValidationError> {
                     if taken.index() >= n_blocks {
                         return Err(ValidationError::InvalidBlockRef {
                             from: b.id,
-                            target: taken,
+                            target: *taken,
                         });
                     }
                     if not_taken.index() >= n_blocks {
                         return Err(ValidationError::InvalidBlockRef {
                             from: b.id,
-                            target: not_taken,
+                            target: *not_taken,
                         });
                     }
-                    expected.push(taken);
+                    expected.push(*taken);
                     if not_taken != taken {
-                        expected.push(not_taken);
+                        expected.push(*not_taken);
                     }
                 }
-                IrOp::Return(_) | IrOp::Unreachable => {}
+                IrOp::Return(_)
+                | IrOp::Throw(_)
+                | IrOp::ThrowStaticError { .. }
+                | IrOp::Unreachable => {}
                 _ => unreachable!(),
             }
             expected.sort_unstable();

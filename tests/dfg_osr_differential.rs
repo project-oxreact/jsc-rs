@@ -568,20 +568,22 @@ fn profile_drift_invalidation_and_explicit_skipped_unsupported_sites() {
         "expected ProfileDrift reason with non-zero new_bits: {reasons:?}"
     );
 
-    // 2. Explicit skipped site for unsupported property access (`op_get_by_val`).
-    let prop_prog = compile_script("function g(o) { return o.x + 1; }");
-    let prop_block = prop_prog.function_block(0).unwrap();
+    // 2. Explicit skipped site for unsupported property deletion (`op_del_by_val`).
+    let del_prog = compile_script("function g(o) { return delete o.x; }");
+    let del_block = del_prog.function_block(0).unwrap();
     match CompiledDfgPlan::compile_or_skip(
-        &prop_block,
+        &del_block,
         ExitProfile::empty(),
         BTreeMap::new(),
         GraphBudget::default(),
     ) {
         CompileOutcome::Skipped { skipped_site, .. } => {
             assert_eq!(skipped_site.reason, SkipReason::UnsupportedOpcode);
-            assert_eq!(skipped_site.opcode, "op_get_by_val");
+            assert_eq!(skipped_site.opcode, "op_del_by_val");
         }
-        CompileOutcome::Compiled(_) => panic!("expected property access to be explicitly skipped"),
+        CompileOutcome::Compiled(_) => {
+            panic!("expected property deletion to be explicitly skipped")
+        }
     }
 
     // 3. Explicit skipped site for block-scoped `for (let i = ...)` lexical env.
