@@ -250,7 +250,7 @@ fn b3_value_return_of_folded_expression_matches_native_jsc() {
     let prod = proc.add_mul(Origin::bytecode(12), ca, cb).unwrap();
     let diff = proc.add_sub(Origin::bytecode(13), ca, cb).unwrap();
     let sum = proc.add_add(Origin::bytecode(14), prod, diff).unwrap();
-    let id = proc.add_identity(Origin::bytecode(15), sum);
+    let id = proc.add_identity(Origin::bytecode(15), sum).unwrap();
     let ret = proc.add_return(Origin::bytecode(16), Some(id)).unwrap();
 
     // Each binary node folds through the representation bottom-up: the
@@ -265,7 +265,7 @@ fn b3_value_return_of_folded_expression_matches_native_jsc() {
     assert_eq!(line, (a * b + (a - b)).to_string());
     // But a Return over a constant chain does fold.
     let c = proc.add_const32(Origin::bytecode(17), 41);
-    let id2 = proc.add_identity(Origin::bytecode(18), c);
+    let id2 = proc.add_identity(Origin::bytecode(18), c).unwrap();
     let ret2 = proc.add_return(Origin::bytecode(19), Some(id2)).unwrap();
     assert_eq!(proc.return_value(ret2), Some(Folded::I32(41)));
     // Origins survived on every value.

@@ -55,7 +55,7 @@ fn opaque_rejects_void_child() {
 fn identity_contrast_folds_but_opaque_does_not() {
     let mut proc = Procedure::new();
     let c = proc.add_const32(Origin::NONE, 9);
-    let id_id = proc.add_identity(Origin::NONE, c);
+    let id_id = proc.add_identity(Origin::NONE, c).unwrap();
     let id_op = proc.add_opaque(Origin::NONE, c).unwrap();
     assert_eq!(
         proc.fold_binary(id_id),

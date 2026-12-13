@@ -859,7 +859,7 @@ fn type_validation_rejects_mismatched_and_void_operands() {
 fn identity_and_return_shapes() {
     let mut proc = Procedure::new();
     let c = proc.add_const32(Origin::NONE, 5);
-    let id = proc.add_identity(Origin::bytecode(1), c);
+    let id = proc.add_identity(Origin::bytecode(1), c).unwrap();
     assert_eq!(proc.value(id).ty(), Type::Int32);
     assert_eq!(proc.value(id).num_children(), 1);
     let ret = proc.add_return(Origin::bytecode(2), Some(id)).unwrap();
@@ -939,7 +939,7 @@ fn folds_through_the_representation_match_the_fold_types() {
 fn return_value_follows_identity_chains() {
     let mut proc = Procedure::new();
     let c = proc.add_const32(Origin::NONE, 11);
-    let id = proc.add_identity(Origin::NONE, c);
+    let id = proc.add_identity(Origin::NONE, c).unwrap();
     let ret = proc.add_return(Origin::bytecode(5), Some(id)).unwrap();
     assert_eq!(proc.return_value(ret), Some(Folded::I32(11)));
     let ret_void = proc.add_return(Origin::NONE, None).unwrap();
@@ -1223,7 +1223,7 @@ fn shift_rotate_folds_mask_the_count() {
             .is_err()
     );
     let c7 = proc.add_const32(Origin::NONE, 7);
-    let cnt32arg = proc.add_identity(Origin::NONE, c7);
+    let cnt32arg = proc.add_identity(Origin::NONE, c7).unwrap();
     let id = proc
         .add_shift(Opcode::Shl, Origin::NONE, v, cnt32arg)
         .unwrap();
@@ -1471,7 +1471,7 @@ fn select_folds_known_condition_bit_exactly() {
     // Both arms the same value: folds regardless of the condition (even a
     // non-constant one), bit-exact.
     let cond_arg = proc.add_const32(Origin::NONE, 7); // constant here, but identity-wrapped below
-    let idc = proc.add_identity(Origin::NONE, cond_arg);
+    let idc = proc.add_identity(Origin::NONE, cond_arg).unwrap();
     let x = proc.add_const64(Origin::NONE, -99);
     let id = proc.add_select(Origin::NONE, idc, x, x).unwrap();
     assert_eq!(proc.fold_binary(id), Some(Folded::I64(-99)));
@@ -1956,7 +1956,7 @@ fn abs_folds_signed_zero_infinities_and_nan_bits() {
     // wrapped... simplest: an Int64 arg is rejected by Abs; use Identity over
     // a const double (Identity child is not a Const payload).
     let cd = proc.add_const_double(Origin::NONE, -1.0);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_abs(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
     let _ = arg;
@@ -2042,7 +2042,7 @@ fn sqrt_folds_finite_negative_zero_infinities_and_nan() {
     }
     // Non-constant child: no fold.
     let cd = proc.add_const_double(Origin::NONE, 2.0);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_sqrt(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2174,7 +2174,7 @@ fn rounding_folds_cover_negative_zero_nan_and_inexact_finite() {
     assert_eq!(proc.fold_binary(idt), Some(Folded::F32(2.0)));
     // Non-constant child: no fold.
     let cd = proc.add_const_double(Origin::NONE, 1.5);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_ceil(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2275,7 +2275,7 @@ fn fminmax_folds_handle_signed_zero_and_nan() {
     }
     // Non-constant operand: no fold.
     let cd = proc.add_const_double(Origin::NONE, 1.0);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_fmin(Origin::NONE, idd, cd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2413,7 +2413,7 @@ fn float_conversions_fold_nan_subnormals_precision_signed_zero() {
     }
     // Non-constant child: no fold.
     let cd = proc.add_const_double(Origin::NONE, 2.5);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_double_to_float(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2736,7 +2736,7 @@ fn purify_nan_folds_nan_to_pure_nan_and_passes_through_rest() {
     }
     // Non-constant child: no fold.
     let cd = proc.add_const_double(Origin::NONE, f64::NAN);
-    let idd = proc.add_identity(Origin::NONE, cd);
+    let idd = proc.add_identity(Origin::NONE, cd).unwrap();
     let id = proc.add_purify_nan(Origin::NONE, idd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2812,7 +2812,7 @@ fn sext8_16_fold_edges() {
     let i64v = arg; // Int64, wrong type for sext -> error
     assert!(proc.add_sext8(Origin::NONE, i64v).is_err());
     let c = proc.add_const32(Origin::NONE, 5);
-    let idc = proc.add_identity(Origin::NONE, c);
+    let idc = proc.add_identity(Origin::NONE, c).unwrap();
     let id = proc.add_sext16(Origin::NONE, idc).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
@@ -2948,7 +2948,7 @@ fn opaque_never_folds_through_its_child() {
     assert_eq!(proc.fold_binary(id), None, "Opaque is a folding barrier");
     assert!(proc.value(id).is_opaque());
     // Identity over the same constant DOES fold (contrast case).
-    let id2 = proc.add_identity(Origin::NONE, c);
+    let id2 = proc.add_identity(Origin::NONE, c).unwrap();
     assert_eq!(proc.fold_binary(id2), Some(Folded::I32(42)));
     // Opaque over an arithmetic node also does not fold the node's children.
     let a = proc.add_const32(Origin::NONE, 40);
@@ -3134,7 +3134,7 @@ fn ctz_popcount_fold_32_and_64_including_zero() {
     }
     // Non-constant child: no fold.
     let c5 = proc.add_const32(Origin::NONE, 5);
-    let arg = proc.add_identity(Origin::NONE, c5);
+    let arg = proc.add_identity(Origin::NONE, c5).unwrap();
     let id = proc.add_ctz(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
     let id = proc.add_popcount(Origin::NONE, arg).unwrap();
@@ -3212,7 +3212,7 @@ fn sext_to64_folds_sign_extension_of_const32() {
     }
     // Non-constant child: no fold.
     let c = proc.add_const32(Origin::NONE, 5);
-    let arg = proc.add_identity(Origin::NONE, c);
+    let arg = proc.add_identity(Origin::NONE, c).unwrap();
     let id = proc.add_sext8_to64(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }

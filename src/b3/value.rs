@@ -529,9 +529,10 @@ pub enum ValueError {
     DuplicateOwner { value: ValueId },
     /// Membership check failed: the value is not in the requested block.
     NotInBlock { value: ValueId, block: BlockId },
-    /// A handle does not belong to this procedure: the block id is past
-    /// `block_len()` or the value id is past `len()` (in C++ a dangling
-    /// `BasicBlock*`/`Value*`; here detected instead of dereferenced).
+    /// A handle is out of bounds for this procedure: the block id is past
+    /// `block_len()` or the value id is past `len()`. Bounds-only check —
+    /// a same-index id minted in another arena cannot be distinguished
+    /// (in C++ both are just a `BasicBlock*`/`Value*`).
     OutOfRange { id: HandleId },
     /// Terminal placement rule from B3Validate: a block's last value must
     /// have the terminal effect, and no earlier value may.
@@ -541,9 +542,10 @@ pub enum ValueError {
     },
 }
 
-/// Which handle was out of range for a [`Procedure`](super::procedure::Procedure),
-/// so an invalid id is reported instead of dereferenced (the C++ equivalent
-/// of a dangling `Value*` / `BasicBlock*`).
+/// Which handle was out of bounds for a [`Procedure`](super::procedure::Procedure),
+/// so an out-of-range id is reported instead of dereferenced (bounds-only:
+/// same-index ids from other arenas cannot be distinguished, just as C++
+/// cannot tell two `Value*` apart by pointer value alone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleId {
     Value(ValueId),

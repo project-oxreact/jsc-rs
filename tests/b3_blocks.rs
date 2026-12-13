@@ -219,3 +219,57 @@ fn blocks_are_independent_and_ordered_across_the_procedure() {
     assert!(!proc.contains(b1, c0));
     assert_eq!(proc.blocks().collect::<Vec<_>>(), vec![b0, b1]);
 }
+
+#[test]
+fn out_of_range_child_is_rejected_without_mutation() {
+    let mut proc = Procedure::new();
+    let c = proc.add_const32(Origin::NONE, 1);
+    let before = proc.len();
+    // A child id past the end of this arena (bounds-only check; a
+    // same-index id from another arena cannot be distinguished).
+    let bad = ValueId::new(before as u32 + 8);
+    assert_eq!(
+        proc.add_add(Origin::NONE, c, bad).unwrap_err(),
+        ValueError::OutOfRange {
+            id: HandleId::Value(bad)
+        }
+    );
+    assert_eq!(
+        proc.add_identity(Origin::NONE, bad).unwrap_err(),
+        ValueError::OutOfRange {
+            id: HandleId::Value(bad)
+        }
+    );
+    assert_eq!(
+        proc.add_return(Origin::NONE, Some(bad)).unwrap_err(),
+        ValueError::OutOfRange {
+            id: HandleId::Value(bad)
+        }
+    );
+    assert_eq!(proc.len(), before, "rejected add must not grow the arena");
+    // The valid sibling was never consumed by a failed call either.
+    let add = proc.add_add(Origin::NONE, c, c).unwrap();
+    assert_eq!(proc.len(), before + 1);
+    assert_eq!(proc.value(add).num_children(), 2);
+}
+
+#[test]
+fn out_of_range_child_from_a_larger_arena_is_rejected() {
+    let mut bigger = Procedure::new();
+    let _ = bigger.add_const32(Origin::NONE, 5);
+    let _ = bigger.add_const32(Origin::NONE, 6);
+    let _ = bigger.add_const32(Origin::NONE, 7);
+    // Same index space, different arena: index 2 is valid in `bigger` but
+    // out of bounds for the empty `proc` (bounds-only, cannot tell them
+    // apart — C++ would just see a dangling Value*).
+    let foreign = ValueId::new(2);
+    let mut proc = Procedure::new();
+    assert_eq!(
+        proc.add_add(Origin::NONE, foreign, foreign).unwrap_err(),
+        ValueError::OutOfRange {
+            id: HandleId::Value(foreign)
+        }
+    );
+    assert_eq!(proc.len(), 0, "no mutation on rejection");
+    assert!(proc.get_value(foreign).is_none());
+}

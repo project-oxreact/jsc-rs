@@ -74,8 +74,9 @@ impl Procedure {
         &self.values
     }
 
-    /// Look a value up by its stable id. Returns `None` for an id that
-    /// does not belong to this arena (a dangling `Value*` in C++).
+    /// Look a value up by its stable id. Returns `None` when the id is
+    /// out of bounds for this arena (bounds-only: a same-index id from
+    /// another arena is indistinguishable, like a C++ `Value*`).
     pub fn get_value(&self, id: ValueId) -> Option<&Value> {
         self.values.get(id.index() as usize)
     }
@@ -101,14 +102,18 @@ impl Procedure {
     ) -> Result<ValueId, ValueError> {
         let num_args = children.len();
         num_children_for_kind(kind, num_args)?;
+        // Bounds-only handle check: a child id past the end of this arena
+        // is rejected here, before any indexing or mutation. A same-index
+        // id minted in another arena is indistinguishable from a local one
+        // (in C++ both are just `Value*`).
         let child_refs: Vec<Value> = children
             .iter()
             .map(|&id| {
-                self.get_value(id)
-                    .expect("children are validated to belong to this arena")
-                    .clone()
+                self.get_value(id).cloned().ok_or(ValueError::OutOfRange {
+                    id: HandleId::Value(id),
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let ty = type_for(kind, &child_refs, payload)?;
         let id = ValueId::new(self.values.len() as u32);
         self.values
@@ -137,7 +142,8 @@ impl Procedure {
     }
 
     /// The values of a block in append order, like `BasicBlock::values()`.
-    /// Returns `None` for a block id that is not in this procedure.
+    /// Returns `None` when the block id is out of bounds for this
+    /// procedure (bounds-only, same-index ids included).
     pub fn get_block_values(&self, block: BlockId) -> Option<&[ValueId]> {
         self.blocks.get(block.index() as usize).map(Vec::as_slice)
     }
@@ -310,14 +316,13 @@ impl Procedure {
     }
 
     /// `root->appendNew<Value>(proc, Identity, origin, child)`.
-    pub fn add_identity(&mut self, origin: Origin, child: ValueId) -> ValueId {
+    pub fn add_identity(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
         self.add(
             Kind::new(Opcode::Identity),
             origin,
             vec![child],
             Payload::None,
         )
-        .expect("Identity construction is always valid")
     }
 
     /// `proc.add<Value>(kind, origin, left, right)` for the binary integer
