@@ -387,7 +387,7 @@ struct Compiler<'a> {
     scopes: &'a mut Vec<Scope>,
     environments: Vec<Vec<i32>>,
     pending_environments: Vec<(usize, usize)>,
-    annex: HashMap<parser::FunctionId, bindings::Slot>,
+    annex: HashMap<parser::FunctionId, block_functions::Destination>,
     controls: Vec<Control>,
     optional_target: Option<Label>,
     finalizers: Vec<finally::Finally>,

@@ -6,6 +6,12 @@ use super::*;
 use parser::FunctionId;
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+pub(super) enum Destination {
+    Local(bindings::Slot),
+    Property(bindings::Slot),
+}
+
 pub(super) struct BlockNames<'a> {
     hidden: HashSet<&'a str>,
     pub(super) has_classes: bool,
@@ -100,6 +106,36 @@ impl Compiler<'_> {
                     feature: "block function replacing a host global",
                 });
             }
+            if self.object_vars() {
+                let owner = eval_bindings::var_scope(self.scopes).expect("prepared variable scope");
+                if self.annex_blocked(owner, name) {
+                    continue;
+                }
+                let environment = &self.scopes[owner];
+                let destination = match environment.get(name).map(|entry| entry.binding) {
+                    Some(Binding::Local {
+                        slot,
+                        mutable: true,
+                    }) => Destination::Local(slot),
+                    None => {
+                        let Binding::Local { slot, .. } =
+                            environment[eval_bindings::VAR_OBJECT].binding
+                        else {
+                            unreachable!()
+                        };
+                        Destination::Property(slot)
+                    }
+                    _ => {
+                        return Err(Error::Unsupported {
+                            offset: function.span.start.offset,
+                            feature: "eval block function binding",
+                        });
+                    }
+                };
+                self.annex.insert(id, destination);
+                aliases.insert(name);
+                continue;
+            }
             let entry = if let Some(entry) = self.scopes[scope].get(name) {
                 *entry
             } else {
@@ -126,7 +162,7 @@ impl Compiler<'_> {
                     name: name.into(),
                 });
             };
-            self.annex.insert(id, slot);
+            self.annex.insert(id, Destination::Local(slot));
             aliases.insert(name);
         }
         Ok(aliases)
@@ -161,7 +197,8 @@ impl Compiler<'_> {
             };
             let name = p.function(id).name.as_deref().unwrap();
             if last.insert(name, id).is_none() {
-                let entry = Entry::local(self.level, self.local()?, true);
+                let mut entry = Entry::local(self.level, self.local()?, true);
+                entry.lexical = true;
                 self.scopes.last_mut().unwrap().insert(name.into(), entry);
             }
             declarations.push((id, name));
@@ -184,7 +221,14 @@ impl Compiler<'_> {
             let name = function.name.as_deref().unwrap();
             // The mutable lexical may have been reassigned since entry.
             let current = self.identifier(name, function.span.start.offset)?;
-            self.store(dst, current)?;
+            match dst {
+                Destination::Local(slot) => self.store(slot, current)?,
+                Destination::Property(slot) => {
+                    let object = self.load(slot)?;
+                    let key = self.constant(RuntimeValue::text(name))?;
+                    self.set_member((object, key), current, false)?;
+                }
+            }
         }
         Ok(())
     }

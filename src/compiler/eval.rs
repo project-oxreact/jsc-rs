@@ -145,12 +145,6 @@ impl Context {
             )
         })?;
         if !tree.strict && matches!(goal, Goal::Eval) {
-            if tree.sloppy_hoists.contains_key(&None) {
-                return Err(VmError::Unsupported {
-                    offset,
-                    opcode: "sloppy eval block function",
-                });
-            }
             let scope = eval_bindings::var_scope(&self.scopes).ok_or(VmError::Unsupported {
                 offset,
                 opcode: "eval variable environment",

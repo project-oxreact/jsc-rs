@@ -12,6 +12,8 @@ const CASES: &[(&str, &str)] = &[
     ("let C=eval('class C { #n=1; #inc(){return ++this.#n} get value(){return this.#inc()} } C');
       let c=new C; print(c.value,eval('c.value'),new C().value)", "2 3 2"),
 
+    ("function h(a){let x=1;eval('{function a(){return 3}}{function x(){}}');print(a(),x)}h(5);
+       let y=2;eval('{function y(){}}');print(y)","3 1\n2"),
     ("let o={},s=Symbol(),n=0; print(eval(),eval(null),eval(o,++n)===o,eval(s)===s,eval(7n)===7n,n);
       function f(eval){return eval('2+3')} print(f(x=>x))", "undefined null true true true 1\n2+3"),
     ("let code='x+=4; x*2',x=2;print(eval(code,code='x'),eval(code),eval(''),eval(';;'))",
@@ -185,7 +187,6 @@ fn direct_eval_limits() {
             "function f(x=eval('var y')){}f()",
             "eval declaration in parameter scope",
         ),
-        ("eval('{function f(){}}')", "sloppy eval block function"),
     ] {
         assert!(
             matches!(script(source).execute_value(100_000),Err(Error::Unsupported{opcode,..}) if opcode==expected),
@@ -196,24 +197,45 @@ fn direct_eval_limits() {
 #[test]
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_eval() {
-    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     for &(source, _) in CASES {
-        let reference = Command::new("timeout")
-            .arg("20s")
-            .arg(&native)
-            .args(["-e", source])
-            .output()
-            .unwrap();
-        assert!(
-            reference.status.success() && reference.stderr.is_empty(),
-            "{source}\n{reference:?}"
-        );
-        assert_eq!(
-            output(source),
-            String::from_utf8(reference.stdout)
-                .unwrap()
-                .trim_end_matches('\n'),
-            "{source}"
-        );
+        compare(source);
     }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC and timeout"]
+fn pinned_eval_stress() {
+    let stress =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    for file in [
+        "eval-func-decl-in-block-scope-and-bind-to-top-eval-scope.js",
+        "eval-func-decl-block-scoping-reassign.js",
+        "regress-88440831.js",
+        "hashbang.js",
+    ] {
+        let source = std::fs::read_to_string(stress.join(file)).unwrap();
+        compare(&source);
+    }
+}
+
+fn compare(source: &str) {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let reference = Command::new("timeout")
+        .arg("20s")
+        .arg(&native)
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(
+        reference.status.success() && reference.stderr.is_empty(),
+        "{source}\n{reference:?}"
+    );
+    assert_eq!(
+        output(source),
+        String::from_utf8(reference.stdout)
+            .unwrap()
+            .trim_end_matches('\n'),
+        "{source}"
+    );
 }

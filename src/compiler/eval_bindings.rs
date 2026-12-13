@@ -9,7 +9,7 @@ use bindings::Slot;
 use std::collections::HashSet;
 
 // Not a possible identifier in source text.
-const VAR_OBJECT: &str = "eval.vars";
+pub(super) const VAR_OBJECT: &str = "eval.vars";
 
 pub(super) fn var_scope(scopes: &[Scope]) -> Option<usize> {
     scopes.iter().rposition(|s| s.contains_key(VAR_OBJECT))
@@ -66,8 +66,22 @@ impl Compiler<'_> {
         let Binding::Local { slot, .. } = self.scopes[scope][VAR_OBJECT].binding else {
             unreachable!()
         };
+        let mut names = declarations(p, body);
+        for &id in p.sloppy_hoists.get(&None).into_iter().flatten() {
+            let name = p.function(id).name.as_deref().unwrap();
+            // Unlike explicit var declarations, Annex B aliases are omitted
+            // when publishing the function would cross a lexical binding.
+            if !self.annex_blocked(scope, name) {
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return Ok(());
+        }
         let object = self.load(slot)?;
-        for name in declarations(p, body) {
+        for name in names {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
@@ -102,7 +116,13 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn object_vars(&self) -> bool {
+    pub(super) fn annex_blocked(&self, scope: usize, name: &str) -> bool {
+        self.scopes[scope..]
+            .iter()
+            .any(|s| s.get(name).is_some_and(|entry| entry.lexical))
+    }
+
+    pub(super) fn object_vars(&self) -> bool {
         (self.eval && !self.strict) || (self.base == 0 && self.argument_references.dynamic)
     }
 
