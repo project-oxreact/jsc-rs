@@ -93,6 +93,7 @@ pub(crate) struct Block<B> {
     pub expression_spans: HashMap<usize, (usize, usize)>,
     /// Iterator opens using spread diagnostics, in bytecode order.
     pub spread_sites: Vec<usize>,
+    pub warm_up: crate::tiering::WarmUp,
     pub arithmetic_profiles: Vec<super::BinaryArithProfile>,
 }
 
@@ -437,6 +438,7 @@ pub(crate) fn execute_script<B: Copy>(
                 text: source,
                 expression_spans: Some(&block.expression_spans),
                 spread_sites: &block.spread_sites,
+                warm_up: Some(&block.warm_up),
                 arithmetic_profiles: &block.arithmetic_profiles,
             },
         );

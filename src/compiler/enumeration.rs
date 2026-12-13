@@ -163,6 +163,7 @@ impl Compiler<'_> {
         if lexical {
             self.fresh_environment()?;
         }
+        self.emit("op_loop_hint", &[])?;
         self.bind_item(p, left, item, depth)?;
         self.controls.push(Control::Loop { stop, step });
         self.statement(p, body, depth)?;

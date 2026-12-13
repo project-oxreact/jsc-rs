@@ -381,6 +381,7 @@ fn bigint_thrown(realm: &Rc<object::Realm>, offset: usize, error: Error) -> Resu
 struct SourceText<'a> {
     text: &'a [u16],
     spread_sites: &'a [usize],
+    warm_up: Option<&'a crate::tiering::WarmUp>,
     arithmetic_profiles: &'a [BinaryArithProfile],
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
 }
@@ -400,6 +401,7 @@ impl Frame<'_> {
                 text: &[],
                 expression_spans: None,
                 spread_sites: &[],
+                warm_up: None,
                 arithmetic_profiles: &[],
             },
         )? {
@@ -559,7 +561,13 @@ where
                         index: inst.operands().nth(2).ok_or(unsupported)?.raw as usize,
                     });
                 }
-                "ret" => return read(0).map(Exit::Return),
+                "ret" => {
+                    let result = read(0)?;
+                    if let Some(counter) = source.warm_up {
+                        counter.observe(crate::tiering::Event::Return, inst.offset());
+                    }
+                    return Ok(Exit::Return(result));
+                }
                 "get_from_scope" | "put_to_scope" => {
                     // The compiler resolves a captured binding to a static
                     // link distance and a local index in the defining frame.
@@ -932,7 +940,17 @@ where
                     }
                 }
                 "nop" => {}
-                "enter" => self.locals.fill(T::from(Word::UNDEFINED)),
+                "enter" => {
+                    if let Some(counter) = source.warm_up {
+                        counter.observe(crate::tiering::Event::Entry, inst.offset());
+                    }
+                    self.locals.fill(T::from(Word::UNDEFINED));
+                }
+                "loop_hint" => {
+                    if let Some(counter) = source.warm_up {
+                        counter.observe(crate::tiering::Event::Loop, inst.offset());
+                    }
+                }
                 "inc" | "dec" => {
                     let value = read(0)?;
                     let result = match &value {

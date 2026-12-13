@@ -219,6 +219,16 @@ impl Script {
         self.functions.iter().map(BlockView::from_block)
     }
 
+    /// The script entry block's Baseline counter, shared across executions.
+    pub fn warm_up(&self) -> &crate::tiering::WarmUp {
+        &self.main.warm_up
+    }
+
+    /// Per-function Baseline counters in function index order.
+    pub fn function_warm_up(&self) -> impl Iterator<Item = &crate::tiering::WarmUp> {
+        self.functions.iter().map(|block| &block.warm_up)
+    }
+
     /// The script entry stream. Each declared function has its own stream.
     pub fn bytecode(&self) -> &Bytecode {
         &self.main.code
@@ -491,6 +501,7 @@ impl<'a> Compiler<'a> {
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
+            warm_up: Default::default(),
             arithmetic_profiles: self.arithmetic_profiles,
             environments: self.environments,
         })
@@ -1391,6 +1402,7 @@ impl<'a> Compiler<'a> {
                     self.out
                         .branch(opcode("op_jfalse"), &[Register(check)], stop)?;
                 }
+                self.emit("op_loop_hint", &[])?;
                 self.statement(p, *body, next)?;
                 self.out.bind(step)?;
                 if header == Some(DeclKind::Let) {
