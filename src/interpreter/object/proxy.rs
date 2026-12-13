@@ -22,6 +22,35 @@ pub(super) fn unsupported() -> Error {
 }
 
 impl Runtime<'_> {
+    pub(crate) fn revocable_proxy(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        if args.len() < 2 {
+            return Err(self.throw_type_error(
+                "Proxy.revocable needs to be called with two arguments: the target and the handler",
+                site,
+            ));
+        }
+        let proxy = self.construct_proxy(args, true, site)?;
+        let realm = self.realm();
+        let revoke = realm.create(None)?;
+        realm
+            .space
+            .install_revoker(revoke.object()?.identity(), proxy.object()?.identity())
+            .map_err(|_| Error::Heap)?;
+        for (key, value) in [("length", Word::from_u32(0).into()), ("name", R::text(""))] {
+            realm.define_data(
+                &revoke,
+                R::text(key),
+                value,
+                crate::interpreter::FUNCTION_INFO_ATTRIBUTES,
+                site.offset,
+            )?;
+        }
+        let pair = realm.create(None)?;
+        pair.object()?.put("proxy".into(), proxy, true, true)?;
+        pair.object()?.put("revoke".into(), revoke, true, true)?;
+        Ok(pair)
+    }
+
     pub(crate) fn construct_proxy(
         &self,
         args: &[R],
@@ -53,6 +82,34 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
+    pub(in crate::interpreter) fn is_revoker(&self) -> bool {
+        self.0.realm.space.is_revoker(self.identity())
+    }
+
+    pub(in crate::interpreter) fn revoke(&self) -> Result<(), Error> {
+        self.0
+            .realm
+            .space
+            .revoke(self.identity())
+            .map_err(|_| Error::Heap)
+    }
+
+    pub(crate) fn check_proxy(&self) -> Result<(), Error> {
+        self.live_slots().map(drop)
+    }
+
+    fn live_slots(&self) -> Result<(Value, Value), Error> {
+        let realm = &self.0.realm;
+        match realm.space.live_proxy(self.identity()) {
+            Ok(s) => Ok((s.target, s.handler)),
+            Err(ObjError::TypeError(message)) => {
+                realm.refuse("TypeError", message);
+                Err(Error::Property)
+            }
+            _ => Err(Error::Heap),
+        }
+    }
+
     pub(crate) fn is_proxy(&self) -> bool {
         self.0
             .realm
@@ -112,16 +169,13 @@ impl ObjectRef {
     ) -> Result<R, Error> {
         let realm = &self.0.realm;
         let space = &realm.space;
-        let slots = space
-            .proxy_slots(self.identity())
-            .map_err(|_| Error::Heap)?
-            .ok_or(Error::Heap)?;
+        let (target, handler) = self.live_slots()?;
         let name = if write.is_some() { "set" } else { "get" };
         // Look up the method anew, including inherited data properties.
         // Suspending an accessor on the handler would require a second
         // continuation before the trap itself, outside this slice.
         let method = space
-            .get(slots.handler, &name.into(), slots.handler)
+            .get(handler, &name.into(), handler)
             .map_err(|_| unsupported())?;
         if method == Value::UNDEFINED || method == Value::NULL {
             let error = |error| match error {
@@ -136,7 +190,7 @@ impl ObjectRef {
             // String, symbol and BigInt values use cells too. Only a
             // setter can accept a primitive receiver, never a data write.
             if write.is_some() && !matches!(receiver, R::Object(_)) {
-                let mut cursor = Some(slots.target);
+                let mut cursor = Some(target);
                 loop {
                     let Some(id) = cursor else {
                         return Ok(Word::FALSE.into());
@@ -155,15 +209,15 @@ impl ObjectRef {
                 let value = realm.store_with(input, false)?;
                 let ok = if strict {
                     space
-                        .set_or_throw(slots.target, &key, value, this)
+                        .set_or_throw(target, &key, value, this)
                         .map_err(error)?;
                     true
                 } else {
-                    space.set(slots.target, &key, value, this).map_err(error)?
+                    space.set(target, &key, value, this).map_err(error)?
                 };
                 return Ok(Word::from_bool(ok).into());
             }
-            return realm.load(space.get(slots.target, &key, this).map_err(error)?);
+            return realm.load(space.get(target, &key, this).map_err(error)?);
         }
         let function = match realm.load(method)? {
             R::Object(object) if object.callback_info().is_some() => object,
@@ -185,7 +239,7 @@ impl ObjectRef {
             PropertyKey::Symbol(s) => realm.symbol_value(s)?.ok_or_else(unsupported)?,
         };
         let trap = Trap {
-            target: realm.root(slots.target)?,
+            target: realm.root(target)?,
             key,
             receiver,
             write: write.clone(),
@@ -193,7 +247,7 @@ impl ObjectRef {
         };
         Err(Error::Accessor(Box::new(AccessorCall {
             function,
-            receiver: realm.load(slots.handler)?,
+            receiver: realm.load(handler)?,
             argument: write,
             reflect,
             proxy: Some(Box::new(trap)),

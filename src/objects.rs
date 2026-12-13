@@ -253,7 +253,7 @@ pub struct Object {
     // Private names never enter the property map. Allocate storage only
     // on receivers that actually acquire a private field.
     private_fields: Option<Box<PrivateFields>>,
-    proxy: Option<Box<proxy::Slots>>,
+    proxy: Option<Box<proxy::State>>,
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
     array: Option<Elements>,
@@ -293,9 +293,8 @@ impl Object {
         if let Some(fields) = &self.private_fields {
             fields.visit_values(visit);
         }
-        if let Some(slots) = &self.proxy {
-            visit(slots.target);
-            visit(slots.handler);
+        if let Some(state) = &self.proxy {
+            state.trace(visit);
         }
         for (_, property) in self.props.iter() {
             match property {

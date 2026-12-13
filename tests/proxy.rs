@@ -191,3 +191,39 @@ fn differential(cases: &[(&str, &str)]) {
 fn native_property_access() {
     differential(ACCESS);
 }
+
+const REVOCATION: &[(&str, &str)] = &[
+    (
+        r"
+        try {Proxy.revocable({})} catch(e){print(e.name)}
+        let pair=Proxy.revocable({x:1},{}), p=pair.proxy, f=pair.revoke;
+        print(Object.keys(pair).join(),typeof f, f.length, f.name==='', p.x);
+        pair=null; gc(); print(f(1),f(),typeof p);
+        try {p.x}catch(e){print(e.name,e.message)}
+        try {Reflect.set(p,'x',2)}catch(e){print(e.name)}
+        try {Array.isArray(p)}catch(e){print(e.name)}
+    ",
+        "TypeError\nproxy,revoke function 0 true 1\nundefined undefined object\nTypeError Proxy has already been revoked. No more operations are allowed to be performed on it\nTypeError\nTypeError",
+    ),
+    (
+        r"
+        let a=Proxy.revocable({x:3},{get(t,k){a.revoke();gc();return t[k]}});
+        let b=Proxy.revocable({},{});print(a.proxy.x);
+        try{a.proxy.x=2}catch(e){print(e.name)}
+        b.proxy.x=9; print(b.proxy.x); b.revoke(); b.revoke();
+        try{Reflect.get(b.proxy,'x')}catch(e){print(e.name)}
+    ",
+        "3\nTypeError\n9\nTypeError",
+    ),
+];
+
+#[test]
+fn revocation() {
+    check(REVOCATION);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_revocation() {
+    differential(REVOCATION);
+}

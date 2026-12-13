@@ -805,6 +805,14 @@ pub(crate) fn execute_script<B: Copy>(
                             Callee::Register(reg) => {
                                 let value = active.frame().0.read(reg)?;
                                 if !construct
+                                    && let RuntimeValue::Object(obj) = &value
+                                    && obj.is_revoker()
+                                {
+                                    obj.revoke()?;
+                                    active.frame().0.write(dst, Word::UNDEFINED.into())?;
+                                    continue;
+                                }
+                                if !construct
                                     && let Some(method) = value
                                         .object()
                                         .ok()

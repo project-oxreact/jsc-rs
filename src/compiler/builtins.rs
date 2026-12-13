@@ -105,6 +105,7 @@ pub(super) enum Host {
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
     ProxyConstructor,
+    ProxyRevocable,
     RegExpConstructor,
     RegExpValue,
     Date(Date),
@@ -458,6 +459,7 @@ impl Compiler<'_> {
             && self.binding(name).is_none()
         {
             match name.as_str() {
+                "Proxy" if key == "revocable" => return Some(Host::ProxyRevocable),
                 "Array" if key == "of" => return Some(Host::ArrayOf),
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
@@ -1272,7 +1274,14 @@ impl Builtin {
             Host::TypedIteration(step) => {
                 return runtime.typed_callback_step(step, args, site);
             }
-            Host::IsArray => Word::from_bool(first.is_array()),
+            Host::IsArray => {
+                if let RuntimeValue::Object(obj) = first
+                    && obj.is_proxy()
+                {
+                    obj.check_proxy()?;
+                }
+                Word::from_bool(first.is_array())
+            }
             Host::ArrayMethod(method) => {
                 if !first.is_array() {
                     return Err(Error::Unsupported {
@@ -1314,6 +1323,7 @@ impl Builtin {
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
                 };
             }
+            Host::ProxyRevocable => return runtime.revocable_proxy(args, site),
             Host::ProxyConstructor => return runtime.construct_proxy(args, self.construct, site),
             Host::RegExpConstructor => {
                 return runtime.construct_regex(args, self.construct, site);
