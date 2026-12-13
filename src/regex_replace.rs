@@ -301,6 +301,17 @@ pub fn replace_with_limit(
     replacement: &[u16],
     limit: usize,
 ) -> Result<Vec<u16>, RegexReplaceError<Infallible>> {
+    replace_with_limit_last(input, regex, replacement, limit).map(|(output, _)| output)
+}
+
+/// Replace like [`replace_with_limit`] and also return the final successful
+/// match, for the realm's legacy `RegExp` static state.
+pub fn replace_with_limit_last(
+    input: &[u16],
+    regex: &mut RegExp,
+    replacement: &[u16],
+    limit: usize,
+) -> Result<(Vec<u16>, Option<ExecResult>), RegexReplaceError<Infallible>> {
     let global = regex.global();
     let named_groups = regex.named_groups().to_vec();
     if global {
@@ -309,6 +320,7 @@ pub fn replace_with_limit(
 
     let mut output = LimitedBuffer::new(limit);
     let mut next_source_position = 0usize;
+    let mut last_match = None;
 
     while let Some(matched) = regex.exec(input).map_err(RegexReplaceError::Match)? {
         if matched.index >= next_source_position {
@@ -355,18 +367,20 @@ pub fn replace_with_limit(
         }
 
         if !global {
+            last_match = Some(matched);
             break;
         }
         if matched.index == matched.end {
             let next = advance_string_index(input, regex.last_index, full_unicode(regex));
             regex.set_last_index(next);
         }
+        last_match = Some(matched);
     }
 
     if next_source_position < input.len() {
         output.push(&input[next_source_position..])?;
     }
-    Ok(output.finish())
+    Ok((output.finish(), last_match))
 }
 
 /// Replace matches of `regex` in a Rust string with a Rust replacement string.

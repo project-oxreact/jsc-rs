@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Per-realm roots for shared prototype identities. The heap traces ordinary
 //! prototype links and accessor functions. No callback owns a strong realm.
+use super::regex_legacy::LegacyField;
 use super::*;
 use crate::interpreter::PrototypeKind;
 use crate::objects::CollectionKind;
@@ -305,6 +306,61 @@ impl Realm {
                     Some(enumerable),
                     Some(configurable),
                 ),
+            )?;
+        }
+        let weak = Rc::downgrade(self);
+        for (name, field, writable) in [
+            ("input", LegacyField::Input, true),
+            ("$_", LegacyField::Input, true),
+            ("leftContext", LegacyField::LeftContext, false),
+            ("$`", LegacyField::LeftContext, false),
+            ("rightContext", LegacyField::RightContext, false),
+            ("$'", LegacyField::RightContext, false),
+            ("lastMatch", LegacyField::LastMatch, false),
+            ("$&", LegacyField::LastMatch, false),
+            ("lastParen", LegacyField::LastParen, false),
+            ("$+", LegacyField::LastParen, false),
+            ("$1", LegacyField::Capture(0), false),
+            ("$2", LegacyField::Capture(1), false),
+            ("$3", LegacyField::Capture(2), false),
+            ("$4", LegacyField::Capture(3), false),
+            ("$5", LegacyField::Capture(4), false),
+            ("$6", LegacyField::Capture(5), false),
+            ("$7", LegacyField::Capture(6), false),
+            ("$8", LegacyField::Capture(7), false),
+            ("$9", LegacyField::Capture(8), false),
+        ] {
+            let getter_weak = weak.clone();
+            let getter = space.new_function(
+                Rc::new(move |_space, _call| {
+                    let realm = getter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    realm.legacy_string(realm.legacy_field(field))
+                }),
+                vec![],
+            )?;
+            let setter = if writable {
+                let setter_weak = weak.clone();
+                Some(space.new_function(
+                    Rc::new(move |_space, call| {
+                        let realm = setter_weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                        let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
+                        let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
+                        let text = value.to_js_string();
+                        let units = text
+                            .try_string_units(HOST_STRING_LIMIT)
+                            .map_err(|_| ObjError::NotAnObject)?;
+                        realm.set_legacy_input(units.into_owned());
+                        Ok(Value::UNDEFINED)
+                    }),
+                    vec![],
+                )?)
+            } else {
+                None
+            };
+            space.define_own_property(
+                regexp_constructor,
+                &name.into(),
+                &Descriptor::accessor(Some(getter), setter, Some(false), Some(true)),
             )?;
         }
         let roots = Prototypes {

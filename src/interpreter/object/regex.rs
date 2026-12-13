@@ -44,7 +44,7 @@
 //! is no longer live.
 
 use super::*;
-use crate::regex_exec::{RegExp, StringMatch};
+use crate::regex_exec::{RegExp, advance_string_index};
 use crate::regexp::{Flags, flags_string};
 use crate::yarr::{CompileError, NamedGroup};
 use std::cell::RefCell;
@@ -308,7 +308,10 @@ impl ObjectRef {
         drop(regex);
         self.put(property(LAST_INDEX), previous, false, true)?;
         match matched.map_err(|_| unsupported(offset))? {
-            Some(matched) => Ok(Word::from_number_purified(matched.index as f64).into()),
+            Some(matched) => {
+                self.0.realm.record_legacy_match(input, &matched);
+                Ok(Word::from_number_purified(matched.index as f64).into())
+            }
             None => Ok(Word::from_i32(-1).into()),
         }
     }
@@ -322,15 +325,32 @@ impl ObjectRef {
         }
         let mut regex = regex.borrow_mut();
         regex.last_index = 0;
-        let matched = regex.string_match(input);
+        let full_unicode = {
+            let flags = regex.flags();
+            flags.contains(Flags::UNICODE) || flags.contains(Flags::UNICODE_SETS)
+        };
+        let mut matches = Vec::new();
+        let mut last_match = None;
+        while let Some(matched) = regex.exec(input).map_err(|_| unsupported(offset))? {
+            let empty = matched.index == matched.end;
+            matches.push(input[matched.index..matched.end].to_vec());
+            last_match = Some(matched);
+            if matches.len() > input.len().saturating_add(1) {
+                return Err(Error::StringLimit);
+            }
+            if empty {
+                let next = advance_string_index(input, regex.last_index, full_unicode);
+                regex.last_index = next;
+            }
+        }
         let end = regex.last_index;
         drop(regex);
         self.set_last_index(end)?;
-        let Some(StringMatch::Global(matches)) = matched.map_err(|_| unsupported(offset))? else {
+        if let Some(matched) = &last_match {
+            self.0.realm.record_legacy_match(input, matched);
+        }
+        if matches.is_empty() {
             return Ok(Word::NULL.into());
-        };
-        if matches.len() > input.len().saturating_add(1) {
-            return Err(Error::StringLimit);
         }
         let count = u32::try_from(matches.len()).map_err(|_| Error::StringLimit)?;
         let R::Object(array) = self.0.realm.create(Some(count))? else {
@@ -378,13 +398,16 @@ impl ObjectRef {
         if uses_last_index {
             regex.last_index = self.last_index(offset)?;
         }
-        let matched = regex.test(input).map_err(|_| unsupported(offset))?;
+        let matched = regex.exec(input).map_err(|_| unsupported(offset))?;
         let end = regex.last_index;
         drop(regex);
         if uses_last_index {
             self.set_last_index(end)?;
         }
-        Ok(matched)
+        if let Some(matched) = &matched {
+            self.0.realm.record_legacy_match(input, matched);
+        }
+        Ok(matched.is_some())
     }
 
     fn regex_exec(&self, input: &[u16], offset: usize) -> Result<R, Error> {
@@ -405,6 +428,7 @@ impl ObjectRef {
         match matched {
             None => Ok(R::Scalar(Word::NULL)),
             Some(matched) => {
+                self.0.realm.record_legacy_match(input, &matched);
                 let regex = regex_cell.borrow();
                 self.exec_result(&matched, input, offset, regex.named_groups())
             }

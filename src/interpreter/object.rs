@@ -17,6 +17,7 @@ mod object_prototype;
 mod prototypes;
 mod reflect;
 mod regex;
+mod regex_legacy;
 mod regex_replace;
 mod set_algebra;
 mod string_split;
@@ -81,6 +82,8 @@ pub(super) struct Realm {
     refusal: Cell<Option<(&'static str, &'static str)>>,
     // The time value of each Date object, in milliseconds or NaN.
     dates: DateSlots,
+    // The last successful match's legacy RegExp static values.
+    legacy_regexp: RefCell<regex_legacy::LegacyRegExpState>,
     // Compiled regular expressions belong to the realm and to the lifetime
     // of the regex object that produced them.
     regexes: regex::RegexStore,

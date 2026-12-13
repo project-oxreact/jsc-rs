@@ -93,11 +93,16 @@ impl Runtime<'_> {
         }
 
         let outcome =
-            regex_replace::replace_with_limit(string, &mut regex, replacement, REPLACE_LIMIT);
+            regex_replace::replace_with_limit_last(string, &mut regex, replacement, REPLACE_LIMIT);
         drop(regex);
 
         match outcome {
-            Ok(units) => Ok(R::String(units.into())),
+            Ok((units, last_match)) => {
+                if let Some(matched) = last_match {
+                    self.realm().record_legacy_match(string, &matched);
+                }
+                Ok(R::String(units.into()))
+            }
             Err(RegexReplaceError::Replace(
                 ReplaceError::OutputTooLarge | ReplaceError::AllocationFailed,
             )) => Err(self.throw_range_error("Out of memory", site)),
