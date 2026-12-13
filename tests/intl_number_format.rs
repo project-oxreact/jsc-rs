@@ -12,8 +12,11 @@
 //! ```
 
 use jsc_rs::intl_number_format::{
-    Notation, NumberFormat, NumberFormatOptions, NumberInput, PartType, RoundingMode,
-    RoundingPriority, SignDisplay, Style, TrailingZeroDisplay, UseGrouping,
+    CompactData, CompactDisplay, CompactRecord, CurrencyData, CurrencyDisplay, CurrencyPosition,
+    CurrencySign, Notation, NumberFormat, NumberFormatData, NumberFormatOptions, NumberInput,
+    NumberSymbols, PartType, PluralCategory, PluralFixture, PluralRuleRecord, PluralType,
+    RangeSource, RoundingMode, RoundingPriority, SignDisplay, Style, TrailingZeroDisplay, UnitData,
+    UnitDisplay, UnitPosition, UseGrouping,
 };
 
 #[derive(Clone)]
@@ -361,6 +364,189 @@ fn representative_part_shapes() {
             PartType::ExponentInteger,
         ]
     );
+}
+
+#[test]
+fn range_corpus_keeps_sources_and_approximation() {
+    let format = NumberFormat::new(base()).unwrap();
+    let cases = [
+        (1.0, 3.0, "1\u{2013}3"),
+        (1000.0, 2000.0, "1,000\u{2013}2,000"),
+        (-0.0, 0.0, "-0\u{2013}0"),
+        (f64::INFINITY, f64::INFINITY, "~\u{221e}"),
+    ];
+    for (start, end, expected) in cases {
+        assert_eq!(
+            format
+                .format_range(NumberInput::Number(start), NumberInput::Number(end))
+                .unwrap(),
+            expected
+        );
+    }
+
+    let rounded = NumberFormat::new(options(|options| {
+        options.minimum_fraction_digits = Some(2);
+        options.maximum_fraction_digits = Some(2);
+    }))
+    .unwrap();
+    let parts = rounded
+        .format_range_to_parts(NumberInput::Number(1.001), NumberInput::Number(1.002))
+        .unwrap();
+    assert_eq!(
+        parts.first().unwrap().part.kind,
+        PartType::ApproximatelySign
+    );
+    assert!(parts.iter().all(|part| part.source == RangeSource::Shared));
+
+    assert!(
+        format
+            .format_range(NumberInput::Number(f64::NAN), NumberInput::Number(1.0))
+            .is_err()
+    );
+}
+
+fn usd_data() -> NumberFormatData {
+    NumberFormatData {
+        currency: Some(CurrencyData {
+            code: String::from("USD"),
+            symbol: String::from("$"),
+            narrow_symbol: String::from("$"),
+            name: String::from("US dollars"),
+            digits: 2,
+            position: CurrencyPosition::Prefix,
+            accounting_prefix: String::from("("),
+            accounting_suffix: String::from(")"),
+        }),
+        unit: Some(UnitData {
+            numerator: String::from("meter"),
+            denominator: Some(String::from("second")),
+            short: String::from(" m/s"),
+            narrow: String::from(" m/s"),
+            long: String::from(" meters per second"),
+            position: UnitPosition::Suffix,
+        }),
+        compact: Some(CompactData {
+            records: vec![
+                CompactRecord {
+                    exponent: 3,
+                    short: String::from("K"),
+                    long: String::from(" thousand"),
+                },
+                CompactRecord {
+                    exponent: 6,
+                    short: String::from("M"),
+                    long: String::from(" million"),
+                },
+            ],
+        }),
+    }
+}
+
+#[test]
+fn explicit_currency_unit_and_compact_corpus() {
+    let data = usd_data();
+    data.validate().unwrap();
+
+    let currency = NumberFormat::with_data(
+        options(|options| {
+            options.style = Some(Style::Currency);
+            options.currency_sign = Some(CurrencySign::Accounting);
+        }),
+        NumberSymbols::en_us(),
+        data.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        currency.format(NumberInput::Number(-1234.5)).unwrap(),
+        "($1,234.50)"
+    );
+    let code = NumberFormat::with_data(
+        options(|options| {
+            options.style = Some(Style::Currency);
+            options.currency_display = Some(CurrencyDisplay::Code);
+        }),
+        NumberSymbols::en_us(),
+        data.clone(),
+    )
+    .unwrap();
+    assert_eq!(code.format(NumberInput::Number(1.0)).unwrap(), "USD1.00");
+
+    let unit = NumberFormat::with_data(
+        options(|options| {
+            options.style = Some(Style::Unit);
+            options.unit_display = Some(UnitDisplay::Short);
+        }),
+        NumberSymbols::en_us(),
+        data.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        unit.format(NumberInput::Number(299_792_458.0)).unwrap(),
+        "299,792,458 m/s"
+    );
+
+    let compact = NumberFormat::with_data(
+        options(|options| {
+            options.notation = Some(Notation::Compact);
+            options.compact_display = Some(CompactDisplay::Long);
+        }),
+        NumberSymbols::en_us(),
+        data,
+    )
+    .unwrap();
+    assert_eq!(
+        compact.format(NumberInput::Number(1_234_567.0)).unwrap(),
+        "1.2 million"
+    );
+}
+
+#[test]
+fn plural_operand_and_category_corpus() {
+    let fixture = PluralFixture {
+        records: vec![
+            PluralRuleRecord {
+                plural_type: PluralType::Cardinal,
+                n: String::from("1"),
+                c: 0,
+                category: PluralCategory::One,
+            },
+            PluralRuleRecord {
+                plural_type: PluralType::Cardinal,
+                n: String::from("1"),
+                c: 3,
+                category: PluralCategory::Many,
+            },
+        ],
+        default: PluralCategory::Other,
+    };
+    fixture.validate().unwrap();
+    let format = NumberFormat::new(base()).unwrap();
+    assert_eq!(
+        format
+            .resolve_plural(NumberInput::Number(1.0), PluralType::Cardinal, &fixture)
+            .unwrap()
+            .category,
+        PluralCategory::One
+    );
+    assert_eq!(
+        format
+            .resolve_plural(NumberInput::Number(2.0), PluralType::Cardinal, &fixture)
+            .unwrap()
+            .category,
+        PluralCategory::Other
+    );
+
+    let compact = NumberFormat::with_data(
+        options(|options| options.notation = Some(Notation::Compact)),
+        NumberSymbols::en_us(),
+        usd_data(),
+    )
+    .unwrap();
+    let result = compact
+        .resolve_plural(NumberInput::Number(1000.0), PluralType::Cardinal, &fixture)
+        .unwrap();
+    assert_eq!(result.category, PluralCategory::Many);
+    assert_eq!(result.operands.unwrap().c, 3);
 }
 
 #[test]
