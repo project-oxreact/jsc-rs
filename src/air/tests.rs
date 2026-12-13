@@ -3511,3 +3511,320 @@ fn stack_shuffle_rejects_bad_slots_and_missing_scratches() {
     .unwrap();
     assert!(kept.steps.is_empty());
 }
+
+fn budget(palette: &[u32], precolored: &[(Tmp, u32)], widths: &[(Tmp, u32)]) -> BankBudget {
+    BankBudget {
+        palette: palette.to_vec(),
+        precolored: precolored.iter().copied().collect(),
+        widths: widths.iter().copied().collect(),
+    }
+}
+
+#[test]
+fn allocation_plans_a_loop_spill_and_a_coalesced_move() {
+    let carried = gp(0);
+    let other = gp(1);
+    let copied = gp(2);
+    let alias = gp(3);
+    let scratch = gp(4);
+    let spilled_fp = fp(0);
+    // The exit is a successor of the loop, so the move is not live with the
+    // values that already fill the one GP register.
+    let procedure = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0, 2]),
+        block(
+            [
+                op(copied, Role::Def),
+                Inst::coalescable_move(copied, alias),
+                op(alias, Role::Use),
+                op(scratch, Role::Scratch),
+                op(spilled_fp, Role::Use),
+            ],
+            [],
+        ),
+    ]);
+    let options = AllocateOptions {
+        gp: budget(
+            &[4],
+            &[(carried, 4), (scratch, 7)],
+            &[(carried, 4), (other, 8), (copied, 8)],
+        ),
+        fp: budget(&[], &[], &[(spilled_fp, 16)]),
+        ..AllocateOptions::default()
+    };
+    let plan = allocate(&procedure, &options).unwrap();
+    assert_eq!(allocate(&procedure, &options).unwrap(), plan);
+    for storage in [Storage::Sparse, Storage::Dense] {
+        let forced = AllocateOptions {
+            storage,
+            ..options.clone()
+        };
+        assert_eq!(allocate(&procedure, &forced).unwrap(), plan);
+    }
+
+    let gp_colors = ColorOptions {
+        bank: Bank::Gp,
+        palette: options.gp.palette.clone(),
+        precolored: options.gp.precolored.clone(),
+        ..ColorOptions::default()
+    };
+    let colored = color(&procedure, &gp_colors).unwrap();
+    assert_eq!(plan.gp.coloring, colored);
+    assert_eq!(plan.gp.coloring.register(carried), Some(4));
+    assert_eq!(plan.gp.coloring.register(scratch), Some(7));
+    assert_eq!(plan.gp.coloring.register(copied), Some(4));
+    assert_eq!(plan.gp.coloring.register(alias), Some(4));
+    assert_eq!(plan.gp.coloring.spills, set(&[other]));
+    assert!(!plan.gp.coloring.spilled(carried));
+    assert!(!plan.gp.coloring.spilled(scratch));
+
+    let mut specs = BTreeMap::new();
+    specs.insert(other, spill_slot_size(8).unwrap());
+    let gp_frame = assign_spills(
+        &procedure,
+        &colored,
+        &SpillOptions {
+            specs,
+            ..SpillOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.gp.frame, gp_frame);
+    assert_eq!(
+        plan.gp.spills,
+        plan_spill_fills(&procedure, &gp_frame).unwrap()
+    );
+    assert_eq!(plan.gp.frame.frame_size, 16);
+    assert_eq!(plan.gp.frame.slot(other).unwrap().offset_from_fp, -8);
+    assert_eq!(plan.gp.frame.slot(other).unwrap().byte_size, 8);
+    assert_eq!(plan.gp.spills.fixups.len(), 2);
+    assert_eq!(
+        (
+            plan.gp.spills.fixups[0].kind,
+            plan.gp.spills.fixups[0].tmp,
+            plan.gp.spills.fixups[0].block,
+            plan.gp.spills.fixups[0].inst,
+            plan.gp.spills.fixups[0].role,
+            plan.gp.spills.fixups[0].timing,
+            plan.gp.spills.fixups[0].byte_size,
+            plan.gp.spills.fixups[0].offset_from_fp,
+        ),
+        (
+            FixKind::Fill,
+            other,
+            0,
+            1,
+            Role::Use,
+            Timing::OnlyEarly,
+            8,
+            -8,
+        )
+    );
+    assert_eq!(
+        (
+            plan.gp.spills.fixups[1].kind,
+            plan.gp.spills.fixups[1].block,
+            plan.gp.spills.fixups[1].inst,
+            plan.gp.spills.fixups[1].role,
+            plan.gp.spills.fixups[1].timing,
+        ),
+        (FixKind::Spill, 1, 1, Role::Def, Timing::OnlyLate)
+    );
+    assert!(plan.gp.spills.fixups.iter().all(|fixup| {
+        fixup.tmp == other && fixup.role != Role::Scratch && fixup.byte_size == 8
+    }));
+
+    let fp_colors = ColorOptions {
+        bank: Bank::Fp,
+        ..ColorOptions::default()
+    };
+    assert_eq!(plan.fp.coloring, color(&procedure, &fp_colors).unwrap());
+    assert_eq!(plan.fp.coloring.spills, set(&[spilled_fp]));
+    let gp_slot = plan.gp.frame.slot(other).unwrap();
+    let mut fp_specs = BTreeMap::new();
+    fp_specs.insert(spilled_fp, spill_slot_size(16).unwrap());
+    let fp_frame = assign_spills(
+        &procedure,
+        &plan.fp.coloring,
+        &SpillOptions {
+            specs: fp_specs,
+            pinned: vec![PinnedSlot {
+                byte_size: gp_slot.byte_size,
+                alignment: gp_slot.alignment,
+                offset_from_fp: gp_slot.offset_from_fp,
+            }],
+            ..SpillOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.fp.frame, fp_frame);
+    assert_eq!(
+        plan.fp.spills,
+        plan_spill_fills(&procedure, &fp_frame).unwrap()
+    );
+    assert_eq!(plan.fp.frame.frame_size, 32);
+    assert_eq!(plan.frame_size, 32);
+    let fp_slot = plan.fp.frame.slot(spilled_fp).unwrap();
+    assert_eq!(fp_slot.offset_from_fp, -32);
+    assert_eq!(fp_slot.byte_size, 16);
+    assert!(fp_slot.offset_from_fp + i64::from(fp_slot.byte_size) <= gp_slot.offset_from_fp);
+    assert_eq!(plan.fp.spills.fixups.len(), 1);
+    assert_eq!(
+        (
+            plan.fp.spills.fixups[0].kind,
+            plan.fp.spills.fixups[0].tmp,
+            plan.fp.spills.fixups[0].block,
+            plan.fp.spills.fixups[0].inst,
+            plan.fp.spills.fixups[0].role,
+            plan.fp.spills.fixups[0].timing,
+            plan.fp.spills.fixups[0].byte_size,
+            plan.fp.spills.fixups[0].offset_from_fp,
+        ),
+        (
+            FixKind::Fill,
+            spilled_fp,
+            2,
+            4,
+            Role::Use,
+            Timing::OnlyEarly,
+            16,
+            -32,
+        )
+    );
+
+    let src = gp(8);
+    let dst = gp(9);
+    let moved = code([block(
+        [
+            op(src, Role::Def),
+            Inst::coalescable_move(src, dst),
+            op(dst, Role::Use),
+        ],
+        [],
+    )]);
+    let shared = allocate(
+        &moved,
+        &AllocateOptions {
+            gp: budget(&[], &[], &[(src, 8), (dst, 8)]),
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(shared.gp.coloring.spills, set(&[src, dst]));
+    assert_eq!(shared.gp.frame.slot(src).unwrap().offset_from_fp, -8);
+    assert_eq!(shared.gp.frame.slot(dst).unwrap().offset_from_fp, -8);
+    assert_eq!(shared.gp.frame.frame_size, 16);
+    assert_eq!(shared.frame_size, 16);
+    assert_eq!(shared.gp.spills.fixups.len(), 4);
+    assert_eq!(shared.gp.spills.fixups[0].kind, FixKind::Spill);
+    assert_eq!(shared.gp.spills.fixups[1].kind, FixKind::Fill);
+    assert_eq!(shared.gp.spills.fixups[1].tmp, src);
+    assert_eq!(shared.gp.spills.fixups[2].kind, FixKind::Spill);
+    assert_eq!(shared.gp.spills.fixups[2].tmp, dst);
+    assert_eq!(shared.gp.spills.fixups[3].kind, FixKind::Fill);
+
+    let reserved = allocate(
+        &code([block([op(gp(0), Role::Def), op(gp(0), Role::Use)], [])]),
+        &AllocateOptions {
+            gp: budget(&[1], &[], &[(gp(0), 8)]),
+            pinned: vec![PinnedSlot {
+                byte_size: 8,
+                alignment: 8,
+                offset_from_fp: -40,
+            }],
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(reserved.gp.coloring.spills.is_empty());
+    assert!(reserved.gp.frame.slots.is_empty());
+    assert_eq!(reserved.gp.frame.frame_size, 48);
+    assert_eq!(reserved.fp.frame.frame_size, 48);
+    assert_eq!(reserved.frame_size, 48);
+
+    let mut kept_scratch = BTreeMap::new();
+    kept_scratch.insert(gp(3), 7);
+    let colored_scratch = allocate(
+        &code([block([op(gp(3), Role::Scratch)], [])]),
+        &AllocateOptions {
+            gp: BankBudget {
+                precolored: kept_scratch,
+                ..BankBudget::default()
+            },
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(colored_scratch.gp.coloring.register(gp(3)), Some(7));
+    assert!(colored_scratch.gp.spills.fixups.is_empty());
+    assert_eq!(colored_scratch.frame_size, 0);
+}
+
+#[test]
+fn allocation_rejects_a_spilled_scratch_and_a_bad_width() {
+    let scratch_only = code([block([op(gp(3), Role::Scratch)], [])]);
+    let spilled_scratch = allocate(&scratch_only, &AllocateOptions::default()).unwrap_err();
+    assert_eq!(
+        spilled_scratch,
+        AllocateError::ScratchSpilled { tmp: gp(3) }
+    );
+    assert!(spilled_scratch.to_string().contains("scratch"));
+    assert!(std::error::Error::source(&spilled_scratch).is_none());
+
+    let carried = gp(0);
+    let other = gp(1);
+    let looping = code([
+        block([op(carried, Role::Use), op(other, Role::Use)], [1]),
+        block([op(carried, Role::Def), op(other, Role::Def)], [0]),
+    ]);
+    let missing = allocate(
+        &looping,
+        &AllocateOptions {
+            gp: budget(&[4], &[], &[]),
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(missing, AllocateError::MissingWidth { tmp: other });
+    assert!(missing.to_string().contains("gp1"));
+    assert!(std::error::Error::source(&missing).is_none());
+
+    let narrow = allocate(
+        &looping,
+        &AllocateOptions {
+            gp: budget(&[4], &[], &[(other, 0)]),
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(narrow, AllocateError::Spill(SpillError::Width { bytes: 0 }));
+    assert!(std::error::Error::source(&narrow).is_some());
+
+    let mut pinned = BTreeMap::new();
+    pinned.insert(carried, 4);
+    pinned.insert(other, 4);
+    let conflict = allocate(
+        &code([block([op(carried, Role::Use), op(other, Role::Use)], [])]),
+        &AllocateOptions {
+            gp: BankBudget {
+                palette: vec![4, 9],
+                precolored: pinned,
+                ..BankBudget::default()
+            },
+            ..AllocateOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        conflict,
+        AllocateError::Color(ColorError::PrecoloredConflict {
+            left: carried,
+            right: other,
+            register: 4,
+        })
+    );
+    assert!(conflict.to_string().contains("gp0"));
+    assert!(conflict.to_string().contains("gp1"));
+    assert!(std::error::Error::source(&conflict).is_some());
+}

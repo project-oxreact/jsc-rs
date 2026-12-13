@@ -25,8 +25,11 @@
 //! [`plan_shuffle`] orders a simultaneous set of register and stack-slot
 //! copies. Chains run backwards, and a cycle parks one value in a scratch
 //! register of the same bank. A stack-to-stack copy uses a scratch register,
-//! and a cycle of those copies keeps a second one. This does not emit code
-//! or allocate executable memory.
+//! and a cycle of those copies keeps a second one. [`allocate`] runs coloring,
+//! spill assignment, and the spill/fill plan for both banks of one procedure.
+//! Precolored registers stay fixed, a scratch mention is not stored, and the
+//! two banks do not share addresses. This does not emit code or allocate
+//! executable memory.
 //!
 //! ```
 //! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
@@ -49,6 +52,7 @@
 //! # Ok::<(), jsc_rs::air::Error>(())
 //! ```
 
+mod allocate;
 mod color;
 mod interference;
 mod liveness;
@@ -57,6 +61,9 @@ mod shuffle;
 mod spill;
 mod spill_plan;
 
+pub use allocate::{
+    AllocateError, AllocateOptions, Allocation, BankAllocation, BankBudget, allocate,
+};
 pub use color::{ColorError, ColorOptions, Coloring, MAX_PALETTE, MAX_PRECOLORED, color};
 pub use interference::{
     Graph, Interference, InterferenceError, MAX_GRAPH_EDGES, MAX_GRAPH_VERTICES, build_interference,
