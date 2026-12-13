@@ -3,9 +3,41 @@
 //! evaluated all arguments, including any extras.
 
 use super::*;
-use crate::interpreter::ObjectMethod;
+use crate::interpreter::{ObjectMethod, ReflectMethod};
 
 impl Compiler<'_> {
+    pub(super) fn reflect_frame(
+        &mut self,
+        method: ReflectMethod,
+        receiver: bool,
+    ) -> Result<(i32, usize)> {
+        use ReflectMethod::*;
+        let first = FIRST_ARGUMENT as i32;
+        let arity = method.length() as usize + usize::from(receiver);
+        let mut args = [first, first + 1, first + 2, first + 3];
+        let inputs = &mut args[..arity];
+        let call = (0, 0);
+        if method == DefineProperty {
+            return Ok((self.object_define_property(inputs, call, true)?, arity));
+        }
+        if matches!(
+            method,
+            Get | Set | Has | DeleteProperty | GetOwnPropertyDescriptor
+        ) {
+            self.emit_call(
+                Callee::Host(Host::ReflectKeyTarget(method)),
+                &[first],
+                call,
+                false,
+            )?;
+            inputs[1] = self.property_key_with_hooks(first + 1, call)?;
+        }
+        Ok((
+            self.emit_call(Callee::Host(Host::Reflect(method)), inputs, call, false)?,
+            arity,
+        ))
+    }
+
     pub(super) fn object_frame(&mut self, method: ObjectMethod) -> Result<(i32, usize)> {
         use ObjectMethod::*;
         let first = FIRST_ARGUMENT as i32;

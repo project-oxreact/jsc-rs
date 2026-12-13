@@ -458,10 +458,10 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // The script uses the Reflect object itself as a prototype.
+    // Reflect is available. The loop update references Intl.Locale.
     (
         "json-range-error.js",
-        Some("Invalid or unsupported binding Reflect"),
+        Some("Invalid or unsupported binding Intl"),
     ),
 ];
 

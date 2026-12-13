@@ -7,7 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
-use crate::interpreter::{ReflectMethod, SymbolMethod};
+use crate::interpreter::SymbolMethod;
 use crate::parser::FunctionId;
 
 impl Compiler<'_> {
@@ -354,7 +354,7 @@ impl Compiler<'_> {
             ExprKind::Binary {
                 op: BinaryOp::Comma,
                 ..
-            } if self.argument_references.dynamic => Callee::Register(self.expr(p, callee, next)?),
+            } => Callee::Register(self.expr(p, callee, next)?),
             _ if optional => Callee::Register(self.expr(p, callee, next)?),
             _ => return Err(unsupported()),
         };
@@ -378,46 +378,6 @@ impl Compiler<'_> {
         }
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
-        }
-        if let Callee::Host(Host::ReflectApply) = callee {
-            inputs.truncate(3);
-            let target = self.emit_call(callee, &inputs, call, construct)?;
-            if construct || inputs.len() < 3 {
-                return Ok(target);
-            }
-            let list = self.snapshot_arguments(inputs[2], call)?;
-            self.convert_boxing_arguments(target, list, call)?;
-            return self.emit_varargs(
-                Callee::Register(target),
-                inputs[1],
-                list,
-                call,
-                CallKind::Call,
-            );
-        }
-        if let Callee::Host(Host::ReflectConstruct) = callee {
-            // Discard extras only after their side effects. An explicitly
-            // supplied undefined newTarget must still fail validation.
-            inputs.truncate(3);
-            let new_target = self.emit_call(callee, &inputs, call, construct)?;
-            if construct || inputs.len() < 2 {
-                // Missing arguments and new Reflect.construct(...) always throw.
-                return Ok(new_target);
-            }
-            let list = match &p.expr(arguments[1]).kind {
-                // A fresh dense literal already has an own value at every
-                // index. A hole, by contrast, can expose an inherited getter.
-                ExprKind::Array(items) if items.iter().all(Option::is_some) => inputs[1],
-                _ => self.snapshot_arguments(inputs[1], call)?,
-            };
-            self.convert_boxing_arguments(inputs[0], list, call)?;
-            return self.emit_varargs(
-                Callee::Register(inputs[0]),
-                new_target,
-                list,
-                call,
-                CallKind::Construct,
-            );
         }
         if let Callee::Host(Host::Json(interpreter::JsonMethod::Stringify)) = callee
             && !construct
@@ -461,35 +421,16 @@ impl Compiler<'_> {
             }
             return self.sum_precise(&inputs, call);
         }
-        if let Callee::Host(Host::Reflect(ReflectMethod::Has)) = callee
-            && !construct
-            && !inputs.is_empty()
-        {
-            let undefined = self.constant(Word::UNDEFINED)?;
-            let target = inputs.first().copied().unwrap_or(undefined);
-            self.emit_call(Callee::Host(Host::ReflectHasTarget), &[target], call, false)?;
-            let key_input = inputs.get(1).copied().unwrap_or(undefined);
-            let key = self.property_key_with_hooks(key_input, call)?;
-            let mut args = inputs.clone();
-            if args.len() > 1 {
-                args[1] = key;
-            } else {
-                args.push(key);
-            }
-            return self.emit_call(callee, &args, call, false);
-        }
-        if let Callee::Host(Host::Reflect(ReflectMethod::DefineProperty)) = callee {
-            return self.object_define_property(&inputs, call, true);
-        }
         self.emit_call(callee, &inputs, call, construct)
     }
 
     // Ordinary Get bytecodes let length and index getters suspend the
     // caller, mutate later entries or unwind through the enclosing handler.
     // Snapshot every index, including holes, without consulting @@iterator.
-    fn snapshot_arguments(&mut self, list: i32, call: (usize, usize)) -> Result<i32> {
+    pub(super) fn snapshot_arguments(&mut self, list: i32, call: (usize, usize)) -> Result<i32> {
         let key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((list, key))?;
+        let length = self.primitive(length, call, conversion::Hint::Number)?;
         let count = self.emit_call(Callee::Host(Host::ArgumentCount), &[length], call, false)?;
         let args = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -641,10 +582,26 @@ impl Compiler<'_> {
             return Ok(result);
         }
         let undefined = self.constant(Word::UNDEFINED)?;
+        // Function.prototype.apply accepts nullish lists. Snapshot other
+        // objects in bytecode so getters, including length coercion, can
+        // suspend. Scalar validation stays with the varargs instruction.
+        let list = if let Some(&input) = inputs.get(1) {
+            let list = self.snapshot(input)?;
+            let object = self.conversion_test("op_is_object", input)?;
+            let ready = self.out.new_label();
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(object)], ready)?;
+            let values = self.snapshot_arguments(input, call)?;
+            self.mov(list, values)?;
+            self.out.bind(ready)?;
+            list
+        } else {
+            undefined
+        };
         self.emit_varargs(
             Callee::Register(target),
             receiver.unwrap_or(undefined),
-            inputs.get(1).copied().unwrap_or(undefined),
+            list,
             call,
             CallKind::Call,
         )

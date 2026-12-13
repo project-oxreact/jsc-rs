@@ -86,8 +86,8 @@ pub(super) enum Host {
     Object(ObjectMethod),
     ObjectPrototype(ObjectPrototypeMethod),
     Reflect(ReflectMethod),
-    /// Validate `Reflect.has`'s target before converting its key.
-    ReflectHasTarget,
+    /// Validate the target before observable key conversion.
+    ReflectKeyTarget(ReflectMethod),
     ReflectConstruct,
     ReflectApply,
     ArgumentCount,
@@ -654,7 +654,7 @@ impl Compiler<'_> {
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
-                "Object" => return None,
+                "Object" | "Reflect" => return None,
                 "Date" => return Some(Host::Date(Date::static_method(key)?)),
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
                 "Number"
@@ -696,11 +696,6 @@ impl Compiler<'_> {
                         "asUintN" => Host::BigIntAsUintN,
                         _ => return None,
                     });
-                }
-                "Reflect" if key == "apply" => return Some(Host::ReflectApply),
-                "Reflect" if key == "construct" => return Some(Host::ReflectConstruct),
-                "Reflect" => {
-                    return ReflectMethod::from_name(key).map(Host::Reflect);
                 }
                 "WebAssembly" => return super::wasm_builtins::resolve(key).map(Host::WebAssembly),
                 "Symbol" => return SymbolMethod::from_name(key).map(Host::Symbol),
@@ -1743,7 +1738,9 @@ impl Builtin {
                 return runtime.object_method(method, args, site);
             }
             Host::Reflect(method) => return reflect_call(method, args, &runtime, site),
-            Host::ReflectHasTarget => return runtime.reflect_has_target(first, site),
+            Host::ReflectKeyTarget(method) => {
+                return runtime.reflect_key_target(method, first, site);
+            }
             Host::ReflectApply => return runtime.reflect_apply_target(args, self.construct, site),
             Host::ReflectConstruct => {
                 return runtime.reflect_construct_target(args, self.construct, site);

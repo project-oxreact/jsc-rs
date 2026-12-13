@@ -13,6 +13,10 @@ pub(crate) enum BuiltinFrame {
     Object(ObjectMethod),
     ObjectGroupBy,
     ObjectFromEntries,
+    Reflect(ReflectMethod),
+    ReflectWithReceiver(ReflectMethod),
+    ReflectConstruct { explicit_target: bool },
+    ReflectApply,
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     TypedConstruct,
@@ -45,7 +49,9 @@ impl BuiltinFrame {
         match self {
             Self::Iterator(method) => method.length(),
             Self::Object(method) => method.length(),
-            Self::ObjectGroupBy => 2,
+            Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
+            Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
+            Self::ReflectApply => 3,
             Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
@@ -90,6 +96,18 @@ impl BuiltinFrame {
                 .then_some(Self::RegExp { pattern, flags });
             }
             _ if construct => return None,
+            // A missing receiver defaults to the target. An explicit
+            // undefined receiver (or new.target) is observable.
+            Some(HostConstructor::Builtin(Self::Reflect(
+                method @ (ReflectMethod::Get | ReflectMethod::Set),
+            ))) if args.len() > method.length() as usize => {
+                return Some(Self::ReflectWithReceiver(method));
+            }
+            Some(HostConstructor::Builtin(Self::ReflectConstruct { .. })) => {
+                return Some(Self::ReflectConstruct {
+                    explicit_target: args.len() >= 3,
+                });
+            }
             Some(HostConstructor::Builtin(frame)) => return Some(frame),
             _ => {}
         }
@@ -181,6 +199,52 @@ impl Realm {
         define(function, "prototype", object, false)?;
         define(object, "constructor", function, true)?;
         Ok(function)
+    }
+
+    pub(super) fn install_reflect(
+        self: &Rc<Self>,
+        global: Value,
+        object: Value,
+        function: Value,
+    ) -> Result<Value, ObjError> {
+        let reflect = self.space.new_object(Some(object))?;
+        let define = |owner, name: &str, value| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
+            )
+        };
+        for key in [
+            "apply",
+            "construct",
+            "defineProperty",
+            "deleteProperty",
+            "get",
+            "getOwnPropertyDescriptor",
+            "getPrototypeOf",
+            "has",
+            "isExtensible",
+            "ownKeys",
+            "preventExtensions",
+            "set",
+            "setPrototypeOf",
+        ] {
+            let method = match key {
+                "apply" => BuiltinFrame::ReflectApply,
+                "construct" => BuiltinFrame::ReflectConstruct {
+                    explicit_target: false,
+                },
+                _ => BuiltinFrame::Reflect(
+                    ReflectMethod::from_name(key).ok_or(ObjError::NotCallable)?,
+                ),
+            };
+            let value = self.dynamic_intrinsic(function, key, HostConstructor::Builtin(method))?;
+            define(reflect, key, value)?;
+        }
+        self.define_tag(reflect, "Reflect")?;
+        define(global, "Reflect", reflect)?;
+        Ok(reflect)
     }
 
     pub(super) fn install_builtin_methods(

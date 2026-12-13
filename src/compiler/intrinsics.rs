@@ -42,6 +42,48 @@ impl Compiler<'_> {
         let call = (0, 0);
         let (host, inputs) = match method {
             Object(method) => return self.object_frame(method),
+            Reflect(method) => return self.reflect_frame(method, false),
+            ReflectWithReceiver(method) => return self.reflect_frame(method, true),
+            ReflectApply => {
+                let target = self.emit_call(
+                    Callee::Host(Host::ReflectApply),
+                    &[first, first + 1, first + 2],
+                    call,
+                    false,
+                )?;
+                let args = self.snapshot_arguments(first + 2, call)?;
+                return Ok((
+                    self.emit_varargs(
+                        Callee::Register(target),
+                        first + 1,
+                        args,
+                        call,
+                        CallKind::Call,
+                    )?,
+                    3,
+                ));
+            }
+            ReflectConstruct { explicit_target } => {
+                let count = if explicit_target { 3 } else { 2 };
+                let inputs = [first, first + 1, first + 2];
+                let new_target = self.emit_call(
+                    Callee::Host(Host::ReflectConstruct),
+                    &inputs[..count],
+                    call,
+                    false,
+                )?;
+                let args = self.snapshot_arguments(first + 1, call)?;
+                return Ok((
+                    self.emit_varargs(
+                        Callee::Register(first),
+                        new_target,
+                        args,
+                        call,
+                        CallKind::Construct,
+                    )?,
+                    count,
+                ));
+            }
             ObjectGroupBy => {
                 return Ok((
                     self.group_by(GroupByKind::Object, &[first, first + 1], call)?,

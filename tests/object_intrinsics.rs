@@ -4,6 +4,53 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let list={get length(){print('length');return {valueOf(){print('convert');return 2}}},get 0(){print(0);gc();return {x:9}},get 1(){print(1);return 'x'}};
+         print(Reflect.get.apply(null,list));let get=Reflect.get;
+         try{get.apply(null,{length:2,get 0(){throw 'first'},get 1(){throw 'second'}})}catch(e){print(e)}
+         print((0,Object.keys)({p:1}).join(),Reflect.apply(Object.is,null,[0,-0]));
+         let d=new Proxy({value:6},{has(t,k){print('has',k);return k in t},get(t,k){print('get',k);return t[k]}});
+         let o={};print(Reflect.defineProperty(o,'a',d),o.a)",
+        "length\nconvert\n0\n1\n9\nfirst\np false\nhas enumerable\nhas configurable\nhas value\nget value\nhas writable\nhas get\nhas set\ntrue 6",
+    ),
+    (
+        "let R=Reflect,g=createGlobalObject(),G=g.Reflect;print(R===globalThis.Reflect,R!==G,Object.getPrototypeOf(R)===Object.prototype,Object.getPrototypeOf(G)===g.Object.prototype);
+         let a=[],ok=true;for(let k of R.ownKeys(R)){let d=Object.getOwnPropertyDescriptor(R,k);
+         if(typeof k==='symbol'){print(k===Symbol.toStringTag,d.value,d.writable,d.enumerable,d.configurable);continue}
+         let f=R[k];a.push(f.name+f.length);ok=ok&&f instanceof Function&&f===d.value&&d.writable&&!d.enumerable&&d.configurable&&G[k]!==f&&G[k] instanceof g.Function}
+         print(ok,a.join(),Object.keys(R).length,Object.prototype.toString.call(R));
+         let desc=Object.getOwnPropertyDescriptor(globalThis,'Reflect');print(desc.value===R,desc.writable,desc.enumerable,desc.configurable)",
+        "true true true true\ntrue Reflect false false true\ntrue apply3,construct2,defineProperty3,deleteProperty2,get2,getOwnPropertyDescriptor2,getPrototypeOf1,has2,isExtensible1,ownKeys1,preventExtensions1,set3,setPrototypeOf2 0 [object Reflect]\ntrue true false true",
+    ),
+    (
+        "let R=Reflect,{get,set,has,deleteProperty:del,getOwnPropertyDescriptor:desc,defineProperty:def}=R;
+         let k={[Symbol.toPrimitive](h){print(h);return 'x'}},t={get x(){'use strict';return this},set x(v){'use strict';print(this===undefined,v)}},r={};
+         print(get(t,k)===t,get.call(0,t,k,undefined)===undefined,get.apply(null,[t,k,r])===r);
+         print(set(t,'x',3),set(t,'x',4,undefined));
+         for(let f of [get,set,has,del,desc,def])try{f(null,k)}catch(e){print(e.name)}
+         print(def(r,k,{value:2,configurable:true}),desc(r,k).value,has(r,k),del(r,k),has(r,'x'))",
+        "string\nstring\nstring\ntrue true true\nfalse 3\ntrue 4\ntrue true\nTypeError\nTypeError\nTypeError\nTypeError\nTypeError\nTypeError\nstring\nstring\nstring\nstring\ntrue 2 true true false",
+    ),
+    (
+        "let R=Reflect,construct=R.construct,apply=R.apply;
+         function C(a,b){this.value=a+b;this.nt=new.target}function N(){}
+         let list={get length(){print('length');return {valueOf(){print('number');return 2}}},get 0(){print(0);gc();return 3},get 1(){print(1);return 4}};
+         let c=construct.call(null,C,list,N);print(c.value,c.nt===N,c instanceof N,c instanceof C);
+         print(apply.apply(null,[function(a,b){return this.n+a+b},{n:2},list]));
+         try{construct(C,list,undefined)}catch(e){print(e.name)}try{apply(0,null,list)}catch(e){print(e.name)}
+         let x=construct(C,[2,6]);print(x.nt===C,x.value);
+         let g=createGlobalObject();print(g.Reflect.ownKeys({}) instanceof g.Array,g.Reflect.getOwnPropertyDescriptor({x:2},'x') instanceof g.Object);
+         try{g.Reflect.get(3,'x')}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}",
+        "length\nnumber\n0\n1\n7 true true false\nlength\nnumber\n0\n1\n9\nTypeError\nTypeError\ntrue 8\ntrue true\ntrue false",
+    ),
+    (
+        "let R=Reflect,old=R.get;print(Reflect.get((Reflect.get=()=>5,{x:4}),'x'),Reflect.get(null));
+         Reflect={get:()=>7};print(globalThis.Reflect===Reflect,Reflect.get({}));delete globalThis.Reflect;print(typeof Reflect);
+         globalThis.Reflect=R;R.get=old;
+         let p=new Proxy({a:1},{get(t,k,r){print('get',k,r===p);return t[k]},set(t,k,v,r){print('set',r===p);t[k]=v;return true}});
+         print((0,Reflect.get)(p,'a'),Reflect['set'](...[p,'a',3]),R.get(p,'a'));try{new R.get()}catch(e){print(e.name)}",
+        "4 5\ntrue 7\nundefined\nget a true\nset true\nget a true\n1 true 3\nTypeError",
+    ),
+    (
         "let O=Object;print(O.getOwnPropertyNames(O).join());
          let names=[],ok=true;for(let k of O.getOwnPropertyNames(O)){
          let f=O[k];if(typeof f==='function'){let d=O.getOwnPropertyDescriptor(O,k);
@@ -105,6 +152,34 @@ fn output(source: &str) -> String {
 fn object_intrinsics() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn builtin_frames_share_limits() {
+    use jsc_rs::interpreter::Error;
+    let recursive = script(
+        "let get=Reflect.get,o={get a(){return get(o,'a')}};try{get(o,'a')}catch(e){e.name}",
+    );
+    assert!(matches!(
+        recursive.execute_value(180),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        recursive.execute_value(200_000).unwrap().to_string(),
+        "RangeError"
+    );
+    for source in [
+        "let f=Reflect.apply;f(Object.keys,null,{0:{},length:32})",
+        "let assign=Object.assign;assign.apply(null,{0:{},length:32})",
+        "let K=Reflect.construct;K(Object,{length:32})",
+    ] {
+        let code = script(source);
+        assert!(
+            matches!(code.execute_value(180), Err(Error::BudgetExceeded(_))),
+            "{source}"
+        );
+        code.execute_value(10_000).unwrap();
     }
 }
 

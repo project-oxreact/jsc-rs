@@ -42,6 +42,7 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 pub(super) struct Prototypes {
     pub(super) object: Value,
     object_constructor: Value,
+    reflect: Value,
     pub(super) global: Value,
     pub(super) array: Value,
     pub(super) array_constructor: Value,
@@ -93,6 +94,7 @@ impl Prototypes {
         [
             self.object,
             self.object_constructor,
+            self.reflect,
             self.global,
             self.array,
             self.array_constructor,
@@ -896,7 +898,9 @@ impl Realm {
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
         let object_constructor = self.install_object(global, object, function_prototype)?;
+        let reflect = self.install_reflect(global, object, function_prototype)?;
         let mut roots = Prototypes {
+            reflect,
             object_constructor,
             iterator,
             collection_constructors,

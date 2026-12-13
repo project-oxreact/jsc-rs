@@ -323,9 +323,11 @@ fn bytecode_and_budgets() {
 #[test]
 fn reflect_construct_bytecode_and_limits() {
     let code = script("function F(){}Reflect.construct(F,{length:128})");
+    // The ordinary call resolves the mutable Reflect.construct property.
+    // Its shared builtin frame snapshots the list and constructs the target.
     assert!(
         bytecode::instructions(&code.bytecode().bytes)
-            .any(|op| op.unwrap().opcode().name == "op_construct_varargs")
+            .any(|op| op.unwrap().opcode().name == "op_call")
     );
     assert!(matches!(
         code.execute_value(100),
@@ -336,11 +338,12 @@ fn reflect_construct_bytecode_and_limits() {
         oversized.execute_value(200).unwrap().to_string(),
         "RangeError"
     );
+    let coerced = script(
+        "function C(){this.n=arguments.length}
+        Reflect.construct(C,{length:{valueOf(){return 2}}}).n",
+    );
+    assert_eq!(coerced.execute_value(2000).unwrap().to_string(), "2");
     for (source, expected) in [
-        (
-            "function C(){}Reflect.construct(C,{length:{valueOf(){return 2}}})",
-            "op_call_varargs",
-        ),
         (
             "Reflect.construct(Error,[])",
             "Reflect.construct native constructor",

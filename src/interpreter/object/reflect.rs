@@ -17,7 +17,7 @@ use crate::interpreter::{Error, RuntimeValue as R, Word};
 use crate::property::PropertyKey;
 
 /// A function of the `Reflect` object that a script can call directly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ReflectMethod {
     Get,
     Has,
@@ -48,6 +48,16 @@ impl ReflectMethod {
             "defineProperty" => Self::DefineProperty,
             _ => return None,
         })
+    }
+
+    pub(crate) fn length(self) -> u32 {
+        match self {
+            Self::GetPrototypeOf | Self::IsExtensible | Self::PreventExtensions | Self::OwnKeys => {
+                1
+            }
+            Self::DefineProperty | Self::Set => 3,
+            _ => 2,
+        }
     }
 
     fn name(self) -> &'static str {
@@ -186,9 +196,16 @@ impl Runtime<'_> {
 }
 
 impl Runtime<'_> {
-    /// `Reflect.has`'s target check, before `ToPropertyKey` runs.
-    pub(crate) fn reflect_has_target(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
-        target(self, value, ReflectMethod::Has, site)?;
+    /// Reject invalid targets before a key hook can run.
+    pub(crate) fn reflect_key_target(
+        &self,
+        method: ReflectMethod,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if method != ReflectMethod::GetOwnPropertyDescriptor || !matches!(value, R::RegExp { .. }) {
+            target(self, value, method, site)?;
+        }
         Ok(UNDEFINED)
     }
 }
