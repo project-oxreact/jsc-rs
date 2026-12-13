@@ -70,6 +70,7 @@
 //! storage; see `interpreter::object::typed` for what they support.
 
 mod arguments;
+mod array_at;
 mod array_from;
 mod array_iteration;
 mod array_join;

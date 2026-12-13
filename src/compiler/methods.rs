@@ -9,6 +9,13 @@ use super::*;
 use crate::interpreter::WellKnown;
 use parser::Property;
 
+/// A virtual array method whose explicit `.call`/`.apply` form is lowered.
+#[derive(Clone, Copy)]
+enum Borrowed {
+    Slice,
+    At,
+}
+
 impl Compiler<'_> {
     pub(super) fn member_call(
         &mut self,
@@ -83,10 +90,21 @@ impl Compiler<'_> {
             let short = self.out.new_label();
             (short, self.optional_target.replace(short))
         });
-        // A virtual Array.prototype.slice has no function object on which
-        // to look up .call. A concrete replacement uses normal dispatch.
-        let slice = if !spread && matches!(host, Some(Host::Forward(false))) {
-            self.slice_shadow(p, *object, depth, call)?
+        // A virtual Array.prototype.slice or Array.prototype.at has no
+        // function object on which to look up .call/.apply. A concrete
+        // replacement uses normal dispatch.
+        let borrowed = if spread {
+            None
+        } else if matches!(host, Some(Host::Forward(false))) {
+            if let Some((shadow, args)) = self.slice_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Slice, shadow, args))
+            } else {
+                self.at_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::At, shadow, args))
+            }
+        } else if matches!(host, Some(Host::Forward(true))) {
+            self.at_shadow(p, *object, depth, call)?
+                .map(|(shadow, args)| (Borrowed::At, shadow, args))
         } else {
             None
         };
@@ -177,7 +195,7 @@ impl Compiler<'_> {
         } else {
             None
         };
-        if let Some((_, args)) = slice {
+        if let Some((_, _, args)) = borrowed {
             self.out.bind(args)?;
         }
         for &argument in arguments {
@@ -216,7 +234,7 @@ impl Compiler<'_> {
         }
         let script = self.out.new_label();
         let done = self.out.new_label();
-        let intrinsic = if let Some((shadow, _)) = slice {
+        let intrinsic = if let Some((_, shadow, _)) = borrowed {
             let intrinsic = self.out.new_label();
             self.out
                 .branch(opcode("op_jfalse"), &[Register(shadow)], intrinsic)?;
@@ -231,6 +249,26 @@ impl Compiler<'_> {
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
             Host::MapGetOrInsertComputed => self.map_get_or_insert_computed(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
+            Host::StringMethod(StringMethod::At) => {
+                // Arrays use the generic algorithm so a length getter or an
+                // object index conversion stays observable. Other receivers
+                // keep their string or host path.
+                let array =
+                    self.emit_call(Callee::Host(Host::IsArray), &[inputs[0]], call, false)?;
+                let generic = self.out.new_label();
+                let done = self.out.new_label();
+                let value = self.local()?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(array)], generic)?;
+                let intrinsic = self.emit_call(Callee::Host(host), &inputs, call, false)?;
+                self.mov(value, intrinsic)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(generic)?;
+                let at = self.borrowed_at(&inputs, false, call)?;
+                self.mov(value, at)?;
+                self.out.bind(done)?;
+                value
+            }
             Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
                 self.array_to_locale_string(&inputs, call)?
@@ -244,7 +282,13 @@ impl Compiler<'_> {
         if let Some(intrinsic) = intrinsic {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(intrinsic)?;
-            let copy = self.borrowed_slice(&inputs[1..], call)?;
+            let copy = match borrowed {
+                Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
+                Some((Borrowed::At, _, _)) => {
+                    self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
+                }
+                None => unreachable!("intrinsic path has a borrowed method"),
+            };
             self.mov(result, copy)?;
         }
         self.out.bind(done)?;

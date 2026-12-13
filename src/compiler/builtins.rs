@@ -139,6 +139,11 @@ pub(super) enum Host {
     ArrayLocaleString,
     /// Steps used by the bytecode lowering of `Array.prototype.join`.
     ArrayJoinLength,
+    /// Steps used by the bytecode lowering of `Array.prototype.at`'s
+    /// explicit `.call`/`.apply` forms.
+    ArrayAtReceiver,
+    ArrayAtLength,
+    ArrayAtIndex,
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
@@ -1182,6 +1187,9 @@ impl Builtin {
                     | Host::CheckLocaleStringMethod
                     | Host::ArrayLocaleString
                     | Host::ArrayJoinLength
+                    | Host::ArrayAtReceiver
+                    | Host::ArrayAtLength
+                    | Host::ArrayAtIndex
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1581,6 +1589,25 @@ impl Builtin {
                     return Err(Error::StringLimit);
                 }
                 Word::from_u32(length as u32)
+            }
+            Host::ArrayAtReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    return Err(runtime.throw_type_error(
+                        "Array.prototype.at requires that |this| not be null or undefined",
+                        site,
+                    ));
+                }
+                return Ok(first.clone());
+            }
+            Host::ArrayAtLength => {
+                let length = to_length(first.try_to_number()?);
+                Word::from_number_purified(length)
+            }
+            Host::ArrayAtIndex => {
+                let index = to_integer_or_infinity(argument(args, 0).try_to_number()?);
+                let length = argument(args, 1).try_to_number()?;
+                let relative = if index < 0.0 { length + index } else { index };
+                Word::from_number_purified(relative)
             }
             Host::ToStringSymbolCheck => {
                 if matches!(first, RuntimeValue::Symbol(_)) {
