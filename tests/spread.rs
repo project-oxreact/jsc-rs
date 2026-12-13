@@ -297,8 +297,6 @@ fn unsupported_spreads() {
         "Math.max(...[1])",
         "new Array(...[])",
         "new Set(...[[1]])",
-        "function C(){} new C(...{[Symbol.iterator](){throw 1}})",
-        "({m(){}}).m(...{[Symbol.iterator](){throw 1}})",
         "({...{a:1}})",
     ] {
         assert!(
@@ -330,6 +328,8 @@ fn unsupported_spreads() {
         );
     }
     for source in [
+        "function C(){} new C(...{[Symbol.iterator](){throw 1}})",
+        "({m(){}}).m(...{[Symbol.iterator](){throw 1}})",
         "let it=new Set().values();it.next=()=>({done:true});[...it]",
         "let it=[1].values();it.next=()=>{throw 1};({m(){}}).m(...it)",
         "let it=new Set([1]).values();it.next=()=>{throw 2};function C(){}new C(...it)",
