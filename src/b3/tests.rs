@@ -1679,3 +1679,70 @@ fn bitwise_folds_match_edge_cases() {
         .unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Clz through the SSA representation ----
+
+#[test]
+fn clz_validates_arity_type_and_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(800), 8);
+    let id = proc.add_clz(Origin::bytecode(801), a).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Clz);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Int32, "Clz keeps the Int32 result type");
+    assert_eq!(v.origin().bytecode_index(), Some(801));
+    // Int64 input gives Int64 result.
+    let a64 = proc.add_const64(Origin::NONE, 1);
+    let id = proc.add_clz(Origin::NONE, a64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Float child rejected (B3Validate: child type must be Int).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_clz(Origin::NONE, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::Clz,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn clz_folds_boundary_cases() {
+    let mut proc = Procedure::new();
+    // (value, expected clz) for Int32: zero -> 32, all-ones -> 0, powers of two.
+    let cases32: [(i32, i32); 8] = [
+        (0, 32),
+        (-1, 0),
+        (1, 31),
+        (i32::MIN, 0),
+        (0x0000_ffff, 16),
+        (0x00ff_ffff, 8),
+        (i32::MAX, 1),
+        (2, 30),
+    ];
+    for (v, expected) in cases32 {
+        let c = proc.add_const32(Origin::NONE, v);
+        let id = proc.add_clz(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I32(expected)),
+            "Clz32({v})"
+        );
+    }
+    // Int64 boundaries: zero -> 64, -1 -> 0, 1 -> 63, MIN -> 0.
+    let cases64: [(i64, i64); 5] = [(0, 64), (-1, 0), (1, 63), (i64::MIN, 0), (i64::MAX, 1)];
+    for (v, expected) in cases64 {
+        let c = proc.add_const64(Origin::NONE, v);
+        let id = proc.add_clz(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I64(expected)),
+            "Clz64({v})"
+        );
+    }
+    // Non-constant child: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_clz(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

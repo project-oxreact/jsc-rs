@@ -362,6 +362,12 @@ impl Procedure {
         self.add_binary(opcode, false, origin, left, right)
     }
 
+    /// Clz (count leading zeros): one Int child, result keeps the Int type
+    /// (pinned typeFor / B3Validate).
+    pub fn add_clz(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Clz), origin, vec![child], Payload::None)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -658,6 +664,21 @@ impl Procedure {
                     (Opcode::Trunc, Payload::Const64(a)) => Some(Folded::I32(a as i32)),
                     (Opcode::ZExt32, Payload::Const32(a)) => Some(Folded::I64((a as u32) as i64)),
                     (Opcode::SExt32, Payload::Const32(a)) => Some(Folded::I64(a as i64)),
+                    _ => None,
+                }
+            }
+            // Clz folds a constant child: count leading zeros of the bit
+            // pattern (32 for Int32, 64 for Int64; zero input gives the
+            // width, matching hardware CountLeadingZeros).
+            Opcode::Clz => {
+                let child = self.value(value.child(0));
+                match (child.payload(), value.ty()) {
+                    (Payload::Const32(a), Type::Int32) => {
+                        Some(Folded::I32((a as u32).leading_zeros() as i32))
+                    }
+                    (Payload::Const64(a), Type::Int64) => {
+                        Some(Folded::I64((a as u64).leading_zeros() as i64))
+                    }
                     _ => None,
                 }
             }
