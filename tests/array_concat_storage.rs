@@ -65,6 +65,66 @@ fn concat_of_a_large_sparse_array_keeps_holes_and_length() {
 }
 
 #[test]
+fn concat_reads_is_concat_spreadable_through_a_callable_proxy_getter() {
+    let code = script(
+        r"
+        let log = [];
+        let getter = new Proxy(function () { log.push('target'); return true; }, {
+            apply(target) { log.push('apply'); return target(); }
+        });
+        Object.prototype.__defineGetter__(Symbol.isConcatSpreadable, getter);
+        const a = new Array(3);
+        const r = a.concat(a, new Array(2));
+        delete Object.prototype[Symbol.isConcatSpreadable];
+        log.join(',') === 'apply,target,apply,target,apply,target' && r.length === 8
+        ",
+    );
+    assert_eq!(code.execute(10_000), Ok(Word::TRUE));
+}
+
+#[test]
+fn a_proxy_getter_exception_is_not_bypassed() {
+    let code = script(
+        r"
+        let log = [];
+        let getter = new Proxy(function () { return true; }, {
+            apply() { log.push('apply'); throw new RangeError('trap'); }
+        });
+        Object.prototype.__defineGetter__(Symbol.isConcatSpreadable, getter);
+        const a = new Array(3);
+        let read = false, concat = false;
+        try { a[Symbol.isConcatSpreadable]; }
+        catch (e) { read = e.name === 'RangeError' && e.message === 'trap'; }
+        try { a.concat(a); }
+        catch (e) { concat = e.name === 'RangeError' && e.message === 'trap'; }
+        delete Object.prototype[Symbol.isConcatSpreadable];
+        read && concat && log.join(',') === 'apply,apply'
+        ",
+    );
+    assert_eq!(code.execute(10_000), Ok(Word::TRUE));
+}
+
+#[test]
+fn a_bounded_recursive_proxy_getter_terminates() {
+    let code = script(
+        r"
+        let count = 0;
+        const a = new Array(10);
+        function step(value) {
+            if (count++ > 20) return;
+            try { Object.prototype.__defineGetter__(Symbol.isConcatSpreadable, value); }
+            catch (e) {}
+            a[Symbol.iterator] = a;
+            try { a.concat(a, new Array(10)); } catch (e) {}
+        }
+        for (let i = 0; i < 2; i++) step(new Proxy(step, []));
+        count > 20 && count < 100
+        ",
+    );
+    assert_eq!(code.execute(10_000_000), Ok(Word::TRUE));
+}
+
+#[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_concat_dense_and_sparse_edges() {
     use std::process::Command;

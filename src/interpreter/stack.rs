@@ -502,7 +502,7 @@ impl<'a, B: Copy> Stack<'a, B> {
 
     fn accessor(
         &mut self,
-        call: super::AccessorCall,
+        mut call: super::AccessorCall,
         functions: &[Code<'a, B>],
         realm: &std::rc::Rc<Realm>,
         available: &mut usize,
@@ -510,6 +510,22 @@ impl<'a, B: Copy> Stack<'a, B> {
     where
         B: ScriptHost,
     {
+        // A callable proxy used as an accessor runs its apply trap before the
+        // target. The pending accessor destination carries the result.
+        while call.function.is_proxy() {
+            let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
+            let args: Vec<_> = call.argument.iter().cloned().collect();
+            match call
+                .function
+                .proxy_call(false, &call.receiver, &args, &mut self.budget, offset)
+            {
+                Ok(target) => call.function = target,
+                Err(Error::Accessor(next)) => {
+                    return self.accessor(*next, functions, realm, available);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         // A bound descriptor or trap needs the complete register-call
         // dispatcher. Keep the pending trap on this forwarding frame so
         // validation runs after the actual target has returned.
