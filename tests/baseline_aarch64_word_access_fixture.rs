@@ -5,13 +5,15 @@
 //! runner. Kept in a separate, platform-gated test binary.
 
 use jsc_rs::baseline::aarch64::access::{
-    AccessDescriptor, AccessKind, TypedKind, TypedViewDescriptor, compile_plan,
+    AccessDescriptor, AccessKind, DenseArrayDescriptor, DenseKind, TypedKind, TypedViewDescriptor,
+    compile_plan,
 };
 use jsc_rs::baseline::aarch64::double::{Fpr, fcvt_s_to_d_word};
 use jsc_rs::baseline::aarch64::{
     Gpr, MemOp, MemSize, fp_load_store_unsigned_word_32, load_signed_unsigned_word,
     load_store_unsigned_word,
 };
+use jsc_rs::values::ValueBits;
 
 fn assemble_arm64(name: &str, assembly: &str) -> Vec<u32> {
     use std::fs;
@@ -109,4 +111,32 @@ fn float32_load_plan_matches_clang() {
     );
     assert_eq!(clang[0], load);
     assert_eq!(clang[1], convert);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires clang with ARM64 Mach-O support and llvm-otool"
+)]
+fn dense_int32_load_plan_matches_clang() {
+    let descriptor = AccessDescriptor::Dense(
+        DenseArrayDescriptor::new(
+            1,
+            2,
+            4,
+            DenseKind::Int32,
+            false,
+            ValueBits::from_i32(0x7fff).raw(),
+        )
+        .unwrap(),
+    );
+    let plan = compile_plan(descriptor, AccessKind::Load, 7, 1).unwrap();
+    let word = load_store_unsigned_word(MemSize::W, MemOp::Load, Gpr::X0, Gpr::X12, 0)
+        .expect("dense Int32 load word");
+    assert!(plan.words.contains(&word));
+    let clang = assemble_arm64(
+        "dense_int32_load",
+        ".text\n.globl _f\n_f:\n  ldr w0, [x12]\n  ret\n",
+    );
+    assert_eq!(clang[0], word);
 }

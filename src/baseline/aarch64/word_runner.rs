@@ -11,17 +11,22 @@
 //! dispatch. Indexed accesses use the checked access-plan words, with a
 //! reference fallback for declined guards.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use crate::bytecode::{FIRST_CONSTANT_REGISTER, Value};
+use crate::bytecode::FIRST_CONSTANT_REGISTER;
 use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
 
-use super::access::{AccessError, AccessGuard, AccessKind, AccessOutcome, StableDescriptorCache};
+use super::Gpr;
+use super::access::{
+    AccessDescriptor, AccessError, AccessGuard, AccessKind, AccessOutcome, StableDescriptorCache,
+};
 use super::runner::{ObjectId, RunnerConfig, RunnerError, RuntimeObjects, descriptor_tag};
 use super::script::{
-    BlockClass, CompiledScriptBlock, OsrEntry, ScriptError, ScriptSlowExitKind, TypedStackValue,
-    compile_block,
+    BlockClass, CompiledScriptBlock, OsrEntry, ScriptError, ScriptHome, ScriptSlowExitKind,
+    TypedStackValue, compile_block,
 };
 
 fn word_at(bytes: &[u8], offset: usize) -> u32 {
@@ -44,6 +49,8 @@ pub struct WordConfig {
     pub budget: u64,
     pub max_call_depth: usize,
     pub max_nested_steps: usize,
+    pub max_shadow_frames: usize,
+    pub max_shadow_bytes: usize,
     pub safepoint_interval: Option<usize>,
 }
 
@@ -54,6 +61,8 @@ impl Default for WordConfig {
             budget: 1 << 20,
             max_call_depth: 8,
             max_nested_steps: 4096,
+            max_shadow_frames: 16,
+            max_shadow_bytes: 1 << 16,
             safepoint_interval: None,
         }
     }
@@ -85,6 +94,79 @@ pub struct WordCounters {
     pub safepoints: usize,
     pub collections: usize,
     pub guard_failures: usize,
+    pub shadow_pushes: usize,
+    pub shadow_pops: usize,
+    pub callee_saved_saves: usize,
+    pub max_shadow_depth: usize,
+    pub shadow_bytes_peak: usize,
+    pub returns: usize,
+    pub revoked_targets: usize,
+    pub hook_throws: usize,
+    pub invalidations: usize,
+    pub hook_events: usize,
+    pub snippet_loads: usize,
+    pub snippet_steps: usize,
+}
+
+/// One explicit call argument derived from the bytecode's argument temporaries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallArgument {
+    pub register: i32,
+    pub home: Option<super::script::ScriptHome>,
+    pub constant_index: Option<u32>,
+}
+
+/// Explicit per-call descriptor with verified argument homes and resume map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallDescriptor {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub callee: i32,
+    pub receiver: i32,
+    pub arguments: Vec<CallArgument>,
+    pub dst_home: Option<super::script::ScriptHome>,
+    pub resume_map: Vec<TypedStackValue>,
+}
+
+/// A call/safepoint event delivered to an effectful boundary hook.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WordEvent {
+    Safepoint,
+    Call {
+        pc: usize,
+        resume_pc: usize,
+        callee: u64,
+        receiver: u64,
+        arguments: Vec<u64>,
+    },
+    Return {
+        pc: usize,
+        resume_pc: usize,
+        value: u64,
+    },
+}
+
+/// What the runner should do after an effectful boundary hook.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WordHookAction {
+    Continue,
+    Collect,
+    Revoke(u64),
+    Throw(WordError),
+}
+
+/// One bounded shadow frame pushed around a linked call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowFrame {
+    pub call_pc: usize,
+    pub resume_pc: usize,
+    pub callee: u64,
+    pub receiver: u64,
+    pub arguments: Vec<u64>,
+    pub dst_home: Option<ScriptHome>,
+    pub saved_callee: Vec<(Gpr, u64)>,
+    pub caller_sp: u64,
+    pub bytes: usize,
 }
 
 /// One pre-restore side exit with exact bytecode PC and live register state.
@@ -114,6 +196,28 @@ pub struct WordAccessSlow {
     pub slow_offset: usize,
 }
 
+/// One linked dense-load plan snippet and its actual decoded word PCs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordAccessSnippet {
+    pub pc: usize,
+    pub slow_offset: usize,
+    pub decoder_pcs: Vec<usize>,
+    pub steps: usize,
+    pub loaded: bool,
+}
+
+/// One linked call with its resume metadata and returned value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordCallTrace {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub receiver: u64,
+    pub arguments: Vec<u64>,
+    pub resume_live: usize,
+    pub dst_home: Option<ScriptHome>,
+    pub return_value: Option<u64>,
+}
+
 /// Architectural state after a bounded decoded run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WordState {
@@ -133,6 +237,8 @@ pub struct WordOutcome {
     pub state: WordState,
     pub side_exit: Option<WordSideExit>,
     pub access_slows: Vec<WordAccessSlow>,
+    pub access_snippets: Vec<WordAccessSnippet>,
+    pub call_traces: Vec<WordCallTrace>,
 }
 
 /// Failure from decoding or executing generated words.
@@ -161,6 +267,9 @@ pub enum WordError {
         reason: &'static str,
     },
     AccessDeclined {
+        pc: usize,
+    },
+    InvalidatedCode {
         pc: usize,
     },
 }
@@ -198,6 +307,7 @@ pub struct WordRunner<'a> {
     constants: Vec<RuntimeValue>,
     config: WordConfig,
     leaves: BTreeMap<u64, Leaf<'a>>,
+    call_descriptors: BTreeMap<usize, CallDescriptor>,
     caches: BTreeMap<(usize, u64), StableDescriptorCache>,
     counters: WordCounters,
     access_branch: Option<usize>,
@@ -205,6 +315,12 @@ pub struct WordRunner<'a> {
     slow_branch: Option<usize>,
     abi_args: [u64; 8],
     access_slows: Vec<WordAccessSlow>,
+    access_snippets: Vec<WordAccessSnippet>,
+    call_traces: Vec<WordCallTrace>,
+    shadow: Vec<ShadowFrame>,
+    call_depth: usize,
+    shared_nested: Rc<Cell<usize>>,
+    shared_shadow_bytes: Rc<Cell<usize>>,
 }
 
 impl<'a> WordRunner<'a> {
@@ -215,6 +331,57 @@ impl<'a> WordRunner<'a> {
     ) -> Result<Self, WordError> {
         let compiled = compile_block(block, class)?;
         Self::from_compiled(block, compiled, class, config)
+    }
+
+    fn build_call_descriptors(compiled: &CompiledScriptBlock) -> BTreeMap<usize, CallDescriptor> {
+        let mut descriptors = BTreeMap::new();
+        for site in &compiled.call_handoffs {
+            if site.argc == 0 {
+                continue;
+            }
+            let mut arguments = Vec::with_capacity(site.argc.saturating_sub(1) as usize);
+            let mut valid = true;
+            for index in 1..site.argc {
+                let register = 5 - site.argv as i32 + index as i32;
+                let home = compiled.homes.get(&register).copied();
+                let constant_index = (register >= FIRST_CONSTANT_REGISTER)
+                    .then(|| (register - FIRST_CONSTANT_REGISTER) as u32);
+                if home.is_none() && constant_index.is_none() {
+                    valid = false;
+                }
+                arguments.push(CallArgument {
+                    register,
+                    home,
+                    constant_index,
+                });
+            }
+            if !valid {
+                continue;
+            }
+            let receiver = 5 - site.argv as i32;
+            let resume_map = compiled
+                .call_resume(site)
+                .map(|resume| resume.live)
+                .unwrap_or_default();
+            descriptors.insert(
+                site.pc,
+                CallDescriptor {
+                    pc: site.pc,
+                    resume_pc: site.resume_pc,
+                    callee: site.callee,
+                    receiver,
+                    arguments,
+                    dst_home: site.dst_home,
+                    resume_map,
+                },
+            );
+        }
+        descriptors
+    }
+
+    #[must_use]
+    pub fn call_descriptors(&self) -> &BTreeMap<usize, CallDescriptor> {
+        &self.call_descriptors
     }
 
     fn from_compiled(
@@ -239,6 +406,7 @@ impl<'a> WordRunner<'a> {
             });
         }
         let constants = block.constants().to_vec();
+        let call_descriptors = Self::build_call_descriptors(&compiled);
         Ok(Self {
             block,
             compiled,
@@ -246,6 +414,7 @@ impl<'a> WordRunner<'a> {
             constants,
             config,
             leaves: BTreeMap::new(),
+            call_descriptors,
             caches: BTreeMap::new(),
             counters: WordCounters::default(),
             access_branch: None,
@@ -253,6 +422,12 @@ impl<'a> WordRunner<'a> {
             slow_branch: None,
             abi_args: [0; 8],
             access_slows: Vec::new(),
+            access_snippets: Vec::new(),
+            call_traces: Vec::new(),
+            shadow: Vec::new(),
+            call_depth: 0,
+            shared_nested: Rc::new(Cell::new(config.max_nested_steps)),
+            shared_shadow_bytes: Rc::new(Cell::new(0)),
         })
     }
 
@@ -307,12 +482,6 @@ impl<'a> WordRunner<'a> {
         class: BlockClass,
     ) -> Result<(), WordError> {
         let compiled = compile_block(block, class)?;
-        if !compiled.access_handoffs.is_empty() || !compiled.call_handoffs.is_empty() {
-            return Err(WordError::CallDeclined {
-                pc: 0,
-                reason: "leaf has effects",
-            });
-        }
         self.leaves.insert(
             handle,
             Leaf {
@@ -379,7 +548,13 @@ impl<'a> WordRunner<'a> {
         arguments: &[WordArg],
         objects: &mut RuntimeObjects,
     ) -> Result<WordOutcome, WordError> {
-        self.run_with_safepoint_hook(arguments, objects, &mut |_| Ok(()))
+        self.run_with_events(arguments, objects, &mut |event, _| {
+            if matches!(event, WordEvent::Safepoint) {
+                Ok(WordHookAction::Collect)
+            } else {
+                Ok(WordHookAction::Continue)
+            }
+        })
     }
 
     pub fn run_with_safepoint_hook<F>(
@@ -391,9 +566,31 @@ impl<'a> WordRunner<'a> {
     where
         F: FnMut(&mut RuntimeObjects) -> Result<(), WordError>,
     {
+        self.run_with_events(arguments, objects, &mut |event, objects| {
+            if matches!(event, WordEvent::Safepoint) {
+                hook(objects)?;
+                Ok(WordHookAction::Collect)
+            } else {
+                Ok(WordHookAction::Continue)
+            }
+        })
+    }
+
+    pub fn run_with_events<F>(
+        &mut self,
+        arguments: &[WordArg],
+        objects: &mut RuntimeObjects,
+        hook: &mut F,
+    ) -> Result<WordOutcome, WordError>
+    where
+        F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
+    {
         self.counters = WordCounters::default();
         self.access_slows.clear();
+        self.access_snippets.clear();
+        self.call_traces.clear();
         self.abi_args = [0; 8];
+        self.shadow.clear();
         let mut state = WordState {
             x: [0; 32],
             fpr: [0.0; 32],
@@ -419,7 +616,7 @@ impl<'a> WordRunner<'a> {
             self.abi_args[index] = value;
             state.x[index] = value;
         }
-        self.execute(state, 0, 0, objects, hook)
+        self.execute(state, 0, objects, hook)
     }
 
     pub fn resume_osr(
@@ -430,19 +627,24 @@ impl<'a> WordRunner<'a> {
     ) -> Result<WordOutcome, WordError> {
         state.x[28] = self.config.budget;
         self.counters.osr_resumes += 1;
-        self.execute(state, osr.code_offset, 0, objects, &mut |_| Ok(()))
+        self.execute(state, osr.code_offset, objects, &mut |event, _| {
+            if matches!(event, WordEvent::Safepoint) {
+                Ok(WordHookAction::Collect)
+            } else {
+                Ok(WordHookAction::Continue)
+            }
+        })
     }
 
     fn execute<F>(
         &mut self,
         mut state: WordState,
         start_pc: usize,
-        depth: usize,
         objects: &mut RuntimeObjects,
         hook: &mut F,
     ) -> Result<WordOutcome, WordError>
     where
-        F: FnMut(&mut RuntimeObjects) -> Result<(), WordError>,
+        F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
     {
         let bytes = self.compiled.linked.bytes().to_vec();
         let code_size = self.compiled.linked.code_size;
@@ -500,7 +702,7 @@ impl<'a> WordRunner<'a> {
                         pc,
                         reason: "missing call site",
                     })?;
-                self.service_call(site, &mut state, depth, objects)?;
+                self.service_call(site, &mut state, objects, hook)?;
                 pc = self
                     .compiled
                     .resume_entry(site.resume_pc)
@@ -543,19 +745,30 @@ impl<'a> WordRunner<'a> {
                         state: self.snapshot(&state),
                     }),
                     access_slows: self.access_slows.clone(),
+                    access_snippets: self.access_snippets.clone(),
+                    call_traces: self.call_traces.clone(),
                 });
             }
 
+            if self.call_depth > 0 {
+                let remaining = self.shared_nested.get();
+                if remaining == 0 {
+                    return Err(WordError::Limit {
+                        what: "nested-steps",
+                        limit: self.config.max_nested_steps,
+                        actual: self.config.max_nested_steps + 1,
+                    });
+                }
+                self.shared_nested.set(remaining - 1);
+            }
             if let Some(interval) = self.config.safepoint_interval
                 && interval > 0
                 && steps > 0
                 && steps.is_multiple_of(interval)
             {
-                objects.collector_safepoint();
-                self.caches.clear();
                 self.counters.safepoints += 1;
-                self.counters.collections += 1;
-                hook(objects)?;
+                let action = hook(&WordEvent::Safepoint, objects)?;
+                self.apply_hook_action(action, objects, pc)?;
             }
             let word = word_at(&bytes, pc);
             steps += 1;
@@ -568,6 +781,8 @@ impl<'a> WordRunner<'a> {
                     state: self.snapshot(&state),
                     side_exit: None,
                     access_slows: self.access_slows.clone(),
+                    access_snippets: self.access_snippets.clone(),
+                    call_traces: self.call_traces.clone(),
                 });
             }
             if word == 0xD503201F {
@@ -845,6 +1060,33 @@ impl<'a> WordRunner<'a> {
         }
     }
 
+    fn apply_hook_action(
+        &mut self,
+        action: WordHookAction,
+        objects: &mut RuntimeObjects,
+        pc: usize,
+    ) -> Result<(), WordError> {
+        match action {
+            WordHookAction::Continue => Ok(()),
+            WordHookAction::Collect => {
+                objects.collector_safepoint();
+                self.caches.clear();
+                self.counters.collections += 1;
+                Ok(())
+            }
+            WordHookAction::Revoke(handle) => {
+                self.leaves.remove(&handle);
+                self.counters.revoked_targets += 1;
+                Ok(())
+            }
+            WordHookAction::Throw(error) => {
+                self.counters.hook_throws += 1;
+                let _ = pc;
+                Err(error)
+            }
+        }
+    }
+
     fn service_access(
         &mut self,
         site: super::script::AccessHandoffSite,
@@ -875,7 +1117,33 @@ impl<'a> WordRunner<'a> {
                 cache.refresh(descriptor);
                 self.counters.refreshes += 1;
             }
-            let outcome = cache.execute(site.kind, site.pc, &context, 64);
+            let dense_load =
+                matches!(descriptor, AccessDescriptor::Dense(_)) && site.kind == AccessKind::Load;
+            let outcome = if dense_load {
+                match cache.plan(site.kind, site.pc) {
+                    Ok(plan) => {
+                        let (outcome, decoder_pcs) = plan.execute_with_trace(&context, 64);
+                        let loaded = matches!(outcome, AccessOutcome::Loaded { .. });
+                        self.counters.snippet_steps += decoder_pcs.len();
+                        if loaded {
+                            self.counters.snippet_loads += 1;
+                        }
+                        if self.access_snippets.len() < self.config.runner.max_slow_events {
+                            self.access_snippets.push(WordAccessSnippet {
+                                pc: site.pc,
+                                slow_offset: plan.slow_offset,
+                                steps: decoder_pcs.len(),
+                                decoder_pcs,
+                                loaded,
+                            });
+                        }
+                        outcome
+                    }
+                    Err(_) => cache.execute(site.kind, site.pc, &context, 64),
+                }
+            } else {
+                cache.execute(site.kind, site.pc, &context, 64)
+            };
             match outcome {
                 AccessOutcome::Loaded { value, .. } => {
                     self.counters.hot_loads += 1;
@@ -935,80 +1203,35 @@ impl<'a> WordRunner<'a> {
         Ok(())
     }
 
-    fn output_register(opcode: u8, operands: &[Value]) -> Option<i32> {
-        match opcode {
-            72 | 73 | 74 | 77 | 80 | 81 | 82 | 83 | 94 | 107 | 117 | 135 | 27 | 28 | 40 | 41
-            | 38 | 46 | 63 => None,
-            _ => operands.first().and_then(|value| match value {
-                Value::Register(register) => Some(*register),
-                _ => None,
-            }),
-        }
-    }
-
-    fn call_argument_registers(
-        &self,
-        site: super::script::CallHandoffSite,
-    ) -> Result<Vec<i32>, WordError> {
-        let count = site.argc.saturating_sub(1) as usize;
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut decoded = Vec::new();
-        for instruction in crate::bytecode::instructions(&self.block.bytecode().bytes) {
-            let instruction = instruction.map_err(|_| WordError::Declined {
-                pc: site.pc,
-                reason: "call argument decode",
-            })?;
-            if instruction.offset() >= site.pc {
-                break;
-            }
-            decoded.push(instruction);
-        }
-        let mut registers = Vec::new();
-        for instruction in decoded.iter().rev() {
-            let operands: Vec<Value> = instruction
-                .operands()
-                .map(|operand| operand.value)
-                .collect();
-            let Some(destination) = Self::output_register(instruction.opcode().id, &operands)
-            else {
-                continue;
-            };
-            if destination == site.callee
-                || destination == 5
-                || destination >= FIRST_CONSTANT_REGISTER
-                || registers.contains(&destination)
-            {
-                continue;
-            }
-            registers.push(destination);
-            if registers.len() == count {
-                break;
-            }
-        }
-        if registers.len() != count {
-            return Err(WordError::CallDeclined {
-                pc: site.pc,
-                reason: "call argument temporaries not found",
-            });
-        }
-        registers.reverse();
-        Ok(registers)
-    }
-
-    fn service_call(
+    fn service_call<F>(
         &mut self,
         site: super::script::CallHandoffSite,
         state: &mut WordState,
-        depth: usize,
         objects: &mut RuntimeObjects,
-    ) -> Result<(), WordError> {
-        if depth >= self.config.max_call_depth {
+        hook: &mut F,
+    ) -> Result<(), WordError>
+    where
+        F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
+    {
+        let descriptor =
+            self.call_descriptors
+                .get(&site.pc)
+                .cloned()
+                .ok_or(WordError::CallDeclined {
+                    pc: site.pc,
+                    reason: "no verified call descriptor",
+                })?;
+        if descriptor.arguments.len() != site.argc.saturating_sub(1) as usize {
+            return Err(WordError::CallDeclined {
+                pc: site.pc,
+                reason: "call descriptor arity mismatch",
+            });
+        }
+        if self.call_depth >= self.config.max_call_depth {
             return Err(WordError::Limit {
                 what: "call-depth",
                 limit: self.config.max_call_depth,
-                actual: depth + 1,
+                actual: self.call_depth + 1,
             });
         }
         let handle = self.raw(site.callee, state);
@@ -1020,42 +1243,174 @@ impl<'a> WordRunner<'a> {
                 pc: site.pc,
                 reason: "callee is not a registered numeric leaf",
             })?;
-        if site.argc == 0 {
-            return Err(WordError::CallDeclined {
-                pc: site.pc,
-                reason: "call has no receiver argument",
-            });
-        }
-        let count = site.argc.saturating_sub(1) as usize;
-        if count > 8 {
-            return Err(WordError::Limit {
-                what: "call-arguments",
-                limit: 8,
-                actual: count,
-            });
-        }
-        let argument_registers = self.call_argument_registers(site)?;
-        let mut arguments = Vec::with_capacity(count);
-        for register in argument_registers {
-            if !self.compiled.homes.contains_key(&register) && (register < FIRST_CONSTANT_REGISTER)
-            {
+        let receiver = self
+            .compiled
+            .homes
+            .get(&descriptor.receiver)
+            .copied()
+            .map(|home| self.read_home(state, home))
+            .unwrap_or(ValueBits::UNDEFINED.raw());
+        let mut argument_values = Vec::with_capacity(descriptor.arguments.len());
+        for argument in &descriptor.arguments {
+            let value = if let Some(home) = argument.home {
+                self.read_home(state, home)
+            } else if let Some(index) = argument.constant_index {
+                match self.constants.get(index as usize) {
+                    Some(RuntimeValue::Scalar(bits)) => bits.raw(),
+                    _ => {
+                        return Err(WordError::CallDeclined {
+                            pc: site.pc,
+                            reason: "call constant is not scalar",
+                        });
+                    }
+                }
+            } else {
                 return Err(WordError::CallDeclined {
                     pc: site.pc,
-                    reason: "call argument has no validated home",
+                    reason: "call argument has no verified value",
                 });
-            }
-            arguments.push(WordArg::Number(self.raw(register, state)));
+            };
+            argument_values.push(value);
         }
+        let trace_index = if self.call_traces.len() < self.config.runner.max_slow_events {
+            let index = self.call_traces.len();
+            self.call_traces.push(WordCallTrace {
+                pc: site.pc,
+                resume_pc: site.resume_pc,
+                receiver,
+                arguments: argument_values.clone(),
+                resume_live: descriptor.resume_map.len(),
+                dst_home: descriptor.dst_home,
+                return_value: None,
+            });
+            Some(index)
+        } else {
+            None
+        };
+        self.counters.hook_events += 1;
+        let action = hook(
+            &WordEvent::Call {
+                pc: site.pc,
+                resume_pc: site.resume_pc,
+                callee: handle,
+                receiver,
+                arguments: argument_values.clone(),
+            },
+            objects,
+        )?;
+        self.apply_hook_action(action, objects, site.pc)?;
+        if !self.leaves.contains_key(&handle) {
+            self.counters.invalidations += 1;
+            return Err(WordError::InvalidatedCode { pc: site.pc });
+        }
+        let saved_callee: Vec<(Gpr, u64)> = self
+            .compiled
+            .saved_gprs
+            .iter()
+            .map(|register| (*register, state.x[register.code() as usize]))
+            .collect();
+        let frame_bytes = 64 + argument_values.len() * 8 + saved_callee.len() * 8;
+        let total_shadow_bytes = self.shared_shadow_bytes.get();
+        if self.call_depth + 1 > self.config.max_shadow_frames
+            || total_shadow_bytes + frame_bytes > self.config.max_shadow_bytes
+        {
+            return Err(WordError::Limit {
+                what: "shadow-stack",
+                limit: self.config.max_shadow_frames,
+                actual: self.shadow.len() + 1,
+            });
+        }
+        self.shadow.push(ShadowFrame {
+            call_pc: site.pc,
+            resume_pc: site.resume_pc,
+            callee: handle,
+            receiver,
+            arguments: argument_values.clone(),
+            dst_home: descriptor.dst_home,
+            saved_callee: saved_callee.clone(),
+            caller_sp: state.sp,
+            bytes: frame_bytes,
+        });
+        self.shared_shadow_bytes
+            .set(total_shadow_bytes + frame_bytes);
+        self.counters.shadow_bytes_peak = self
+            .counters
+            .shadow_bytes_peak
+            .max(total_shadow_bytes + frame_bytes);
+        self.counters.shadow_pushes += 1;
+        self.counters.callee_saved_saves += saved_callee.len();
+        self.counters.max_shadow_depth = self.counters.max_shadow_depth.max(self.shadow.len());
+
         let mut nested_config = self.config;
         nested_config.runner.max_steps = self.config.max_nested_steps;
         let mut leaf_runner =
             WordRunner::from_compiled(leaf.block, leaf.compiled, leaf.class, nested_config)?;
-        let outcome = leaf_runner.run(&arguments, objects)?;
-        self.counters.nested_steps += outcome.steps;
-        self.counters.calls += 1;
-        if let Some(home) = site.dst_home {
+        leaf_runner.leaves = self.leaves.clone();
+        leaf_runner.call_depth = self.call_depth + 1;
+        leaf_runner.shared_nested = self.shared_nested.clone();
+        leaf_runner.shared_shadow_bytes = self.shared_shadow_bytes.clone();
+        let outcome = leaf_runner.run_with_events(
+            &argument_values
+                .iter()
+                .map(|value| WordArg::Number(*value))
+                .collect::<Vec<_>>(),
+            objects,
+            hook,
+        )?;
+        self.counters.nested_steps += outcome.steps + outcome.counters.nested_steps;
+        self.counters.calls += 1 + outcome.counters.calls;
+        self.counters.shadow_pushes += outcome.counters.shadow_pushes;
+        self.counters.shadow_pops += outcome.counters.shadow_pops;
+        self.counters.callee_saved_saves += outcome.counters.callee_saved_saves;
+        self.counters.guard_failures += outcome.counters.guard_failures;
+        self.counters.hook_events += outcome.counters.hook_events;
+        self.counters.hook_throws += outcome.counters.hook_throws;
+        self.counters.revoked_targets += outcome.counters.revoked_targets;
+        self.counters.invalidations += outcome.counters.invalidations;
+        self.counters.returns += outcome.counters.returns;
+        self.counters.max_shadow_depth = self
+            .counters
+            .max_shadow_depth
+            .max(self.shadow.len() + outcome.counters.max_shadow_depth);
+        self.counters.shadow_bytes_peak = self
+            .counters
+            .shadow_bytes_peak
+            .max(outcome.counters.shadow_bytes_peak);
+        for trace in &outcome.call_traces {
+            if self.call_traces.len() >= self.config.runner.max_slow_events {
+                break;
+            }
+            self.call_traces.push(trace.clone());
+        }
+        if let Some(index) = trace_index {
+            self.call_traces[index].return_value = Some(outcome.value);
+        }
+        let frame = self.shadow.pop().expect("shadow frame");
+        self.shared_shadow_bytes
+            .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
+        // A linked callee may clobber every caller-saved register. The compiler
+        // keeps cross-call values in saved callee registers or spill slots.
+        for register in 0..=15 {
+            state.x[register] = 0xDEAD_BEEF_0000_0000 | register as u64;
+        }
+        for (register, value) in frame.saved_callee {
+            state.x[register.code() as usize] = value;
+        }
+        self.counters.shadow_pops += 1;
+        if let Some(home) = descriptor.dst_home {
             self.write_home(state, home, outcome.value);
         }
+        self.counters.returns += 1;
+        self.counters.hook_events += 1;
+        let action = hook(
+            &WordEvent::Return {
+                pc: site.pc,
+                resume_pc: site.resume_pc,
+                value: outcome.value,
+            },
+            objects,
+        )?;
+        self.apply_hook_action(action, objects, site.pc)?;
         Ok(())
     }
 

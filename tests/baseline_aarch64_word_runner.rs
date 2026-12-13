@@ -6,7 +6,9 @@
 use jsc_rs::baseline::aarch64::access::TypedKind;
 use jsc_rs::baseline::aarch64::runner::{RunnerArg, RunnerConfig, RuntimeObjects, ScriptRunner};
 use jsc_rs::baseline::aarch64::script::{BlockClass, ScriptSlowExitKind};
-use jsc_rs::baseline::aarch64::word_runner::{WordArg, WordConfig, WordError, WordRunner};
+use jsc_rs::baseline::aarch64::word_runner::{
+    WordArg, WordConfig, WordError, WordEvent, WordHookAction, WordRunner,
+};
 use jsc_rs::baseline::aarch64::{AddOp, DataSize, Gpr, add_sub_imm_word};
 use jsc_rs::compiler::{Script, compile};
 use jsc_rs::values::ValueBits;
@@ -355,6 +357,8 @@ fn word_runner_callee_save_pressure_keeps_parent_locals() {
         .unwrap();
     assert_eq!(outcome.value, int(58));
     assert_eq!(outcome.counters.calls, 1);
+    assert!(outcome.counters.callee_saved_saves > 0);
+    assert_eq!(outcome.counters.max_shadow_depth, 1);
 }
 
 #[test]
@@ -524,4 +528,437 @@ fn word_runner_propagates_thrown_callback() {
             ..
         })
     ));
+}
+
+#[test]
+fn word_runner_call_descriptor_handles_control_flow_merges() {
+    let script = compile_source(
+        "function h(x){ return x+1; } function f(g,a,b){ var x; if (b) { x=a+1; } else { x=a+2; } return g(x); } f(h,2,1);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    let descriptors = runner.call_descriptors();
+    assert_eq!(descriptors.len(), 1);
+    let descriptor = descriptors.values().next().unwrap();
+    assert_eq!(descriptor.arguments.len(), 1);
+    assert!(descriptor.arguments[0].home.is_some());
+    assert!(!descriptor.resume_map.is_empty());
+    let call_pc = descriptor.pc;
+    let resume_pc = descriptor.resume_pc;
+
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[
+                WordArg::Function(0xF000),
+                WordArg::Number(int(2)),
+                WordArg::Number(int(1)),
+            ],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(4));
+    assert_eq!(
+        runner.call_descriptors().values().next().unwrap().pc,
+        call_pc
+    );
+    assert_eq!(
+        runner.call_descriptors().values().next().unwrap().resume_pc,
+        resume_pc
+    );
+
+    let outcome = runner
+        .run(
+            &[
+                WordArg::Function(0xF000),
+                WordArg::Number(int(2)),
+                WordArg::Number(int(0)),
+            ],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(5));
+}
+
+#[test]
+fn word_runner_shadow_stack_self_recursion_and_limits() {
+    let script =
+        compile_source("function f(g,n){ if (n <= 0) return 0; return g(g,n-1); } f(f,3);");
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 0, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(0));
+    assert_eq!(outcome.counters.calls, 3);
+    assert_eq!(outcome.counters.max_shadow_depth, 3);
+    assert_eq!(outcome.counters.shadow_pushes, 3);
+    assert_eq!(outcome.counters.shadow_pops, 3);
+
+    let mut shallow = config;
+    shallow.max_call_depth = 2;
+    let mut limited = word_runner(&script, 0, shallow);
+    limited
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    assert!(matches!(
+        limited.run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+            &mut objects
+        ),
+        Err(WordError::Limit {
+            what: "call-depth",
+            ..
+        })
+    ));
+
+    let mut frames = config;
+    frames.max_shadow_frames = 2;
+    let mut bounded = word_runner(&script, 0, frames);
+    bounded
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    assert!(matches!(
+        bounded.run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+            &mut objects
+        ),
+        Err(WordError::Limit {
+            what: "shadow-stack",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn word_runner_mutual_recursion_uses_linked_leaves() {
+    let script = compile_source(
+        "function ping(pong,n){ if (n <= 0) return 1; return pong(pong,n-1); } function pong(ping,n){ if (n <= 0) return 2; return ping(ping,n-1); } ping(pong,3);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 0, config);
+    runner
+        .add_leaf(
+            0xF001,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    runner
+        .add_leaf(
+            0xF002,
+            script.function_block(1).unwrap(),
+            BlockClass::Function(1),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[WordArg::Function(0xF002), WordArg::Number(int(3))],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(2));
+    assert_eq!(outcome.counters.calls, 3);
+    assert_eq!(outcome.counters.max_shadow_depth, 3);
+}
+
+#[test]
+fn word_runner_effectful_hook_orders_calls_and_returns_once() {
+    let script = compile_source(
+        "function h(x){ return x+1; } function f(g,a){ var b=g(a); return g(b); } f(h,2);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    let descriptors = runner.call_descriptors().clone();
+    let mut call_pcs: Vec<usize> = descriptors.keys().copied().collect();
+    call_pcs.sort_unstable();
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let array = objects.add_dense(vec![Some(int(7))], 1, 2).unwrap();
+    let mut events = Vec::new();
+    let mut collections = 0;
+    let outcome = runner
+        .run_with_events(
+            &[WordArg::Function(0xF000), WordArg::Number(int(2))],
+            &mut objects,
+            &mut |event, objects| match event {
+                WordEvent::Call {
+                    pc,
+                    resume_pc,
+                    receiver,
+                    arguments,
+                    ..
+                } => {
+                    assert_eq!(
+                        descriptors.get(pc).unwrap().resume_pc,
+                        *resume_pc,
+                        "resume map per call site"
+                    );
+                    assert_eq!(*receiver, ValueBits::UNDEFINED.raw());
+                    events.push(("call", *pc, arguments[0]));
+                    objects.mutate_dense(array, 0, Some(int(7)))?;
+                    collections += 1;
+                    Ok(WordHookAction::Collect)
+                }
+                WordEvent::Return {
+                    pc,
+                    resume_pc,
+                    value,
+                } => {
+                    assert_eq!(descriptors.get(pc).unwrap().resume_pc, *resume_pc);
+                    events.push(("return", *pc, *value));
+                    Ok(WordHookAction::Continue)
+                }
+                WordEvent::Safepoint => Ok(WordHookAction::Continue),
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(4));
+    assert_eq!(collections, 2);
+    assert_eq!(outcome.counters.calls, 2);
+    assert_eq!(outcome.counters.returns, 2);
+    assert_eq!(outcome.counters.hook_events, 4);
+    assert_eq!(outcome.counters.collections, 2);
+    assert_eq!(
+        events,
+        vec![
+            ("call", call_pcs[0], int(2)),
+            ("return", call_pcs[0], int(3)),
+            ("call", call_pcs[1], int(3)),
+            ("return", call_pcs[1], int(4)),
+        ]
+    );
+}
+
+#[test]
+fn word_runner_hook_can_revoke_and_throw() {
+    let script =
+        compile_source("function h(x){ return x+1; } function f(g,a){ return g(a); } f(h,2);");
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let mut revoked = 0;
+    let result = runner.run_with_events(
+        &[WordArg::Function(0xF000), WordArg::Number(int(2))],
+        &mut objects,
+        &mut |event, _| match event {
+            WordEvent::Call { callee, .. } => {
+                revoked += 1;
+                Ok(WordHookAction::Revoke(*callee))
+            }
+            _ => Ok(WordHookAction::Continue),
+        },
+    );
+    assert!(matches!(result, Err(WordError::InvalidatedCode { .. })));
+    assert_eq!(revoked, 1);
+    assert_eq!(runner.counters().calls, 0);
+    let counters = runner.counters();
+    assert_eq!(counters.revoked_targets, 1);
+    assert_eq!(counters.invalidations, 1);
+
+    let mut throwing = word_runner(&script, 1, config);
+    throwing
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let result = throwing.run_with_events(
+        &[WordArg::Function(0xF000), WordArg::Number(int(2))],
+        &mut objects,
+        &mut |event, _| match event {
+            WordEvent::Call { .. } => Ok(WordHookAction::Throw(WordError::Declined {
+                pc: 0,
+                reason: "effectful hook threw",
+            })),
+            _ => Ok(WordHookAction::Continue),
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(WordError::Declined {
+            reason: "effectful hook threw",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn word_runner_dense_load_snippet_reports_decoder_pcs() {
+    let script = compile_source("function f(a){ return a[0]; } f(0);");
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 0, config);
+    let mut objects = RuntimeObjects::new(config.runner);
+    let array = objects.add_dense(vec![Some(int(3))], 1, 2).unwrap();
+    let outcome = runner.run(&[WordArg::Object(array)], &mut objects).unwrap();
+    assert_eq!(outcome.value, int(3));
+    assert_eq!(outcome.access_snippets.len(), 1);
+    let snippet = &outcome.access_snippets[0];
+    assert!(snippet.loaded);
+    assert_eq!(snippet.steps, snippet.decoder_pcs.len());
+    assert_eq!(snippet.decoder_pcs[0], 0);
+    assert!(snippet.decoder_pcs.iter().all(|pc| pc % 4 == 0));
+    assert!(snippet.slow_offset > 0);
+    assert!(!snippet.decoder_pcs.contains(&snippet.slow_offset));
+    assert_eq!(outcome.counters.snippet_loads, 1);
+    assert_eq!(outcome.counters.snippet_steps, snippet.steps);
+
+    let hole_script = compile_source("function f(a){ return a[1]; } f(0);");
+    let mut hole_runner = word_runner(&hole_script, 0, config);
+    let hole_array = objects.add_dense(vec![Some(int(3))], 1, 1).unwrap();
+    let outcome = hole_runner
+        .run(&[WordArg::Object(hole_array)], &mut objects)
+        .unwrap();
+    assert_eq!(outcome.value, ValueBits::UNDEFINED.raw());
+    assert_eq!(outcome.access_snippets.len(), 1);
+    let snippet = &outcome.access_snippets[0];
+    assert!(!snippet.loaded);
+    assert!(snippet.steps > 1);
+    assert!(!snippet.decoder_pcs.contains(&snippet.slow_offset));
+    assert_eq!(outcome.counters.snippet_loads, 0);
+    assert_eq!(outcome.counters.guard_failures, 1);
+}
+
+#[test]
+fn word_runner_shadow_byte_budget_tracks_peak() {
+    let script =
+        compile_source("function f(g,n){ if (n <= 0) return 0; return g(g,n-1); } f(f,3);");
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 0, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+            &mut objects,
+        )
+        .unwrap();
+    let peak = outcome.counters.shadow_bytes_peak;
+    assert!(peak >= outcome.counters.max_shadow_depth * 64);
+    assert!(peak <= config.max_shadow_bytes);
+
+    let mut exact = config;
+    exact.max_shadow_bytes = peak;
+    let mut exact_runner = word_runner(&script, 0, exact);
+    exact_runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    assert!(
+        exact_runner
+            .run(
+                &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+                &mut objects
+            )
+            .is_ok()
+    );
+
+    let mut tight = config;
+    tight.max_shadow_bytes = peak - 1;
+    let mut tight_runner = word_runner(&script, 0, tight);
+    tight_runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    assert!(matches!(
+        tight_runner.run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+            &mut objects
+        ),
+        Err(WordError::Limit {
+            what: "shadow-stack",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn word_runner_call_traces_capture_resume_and_return() {
+    let script = compile_source(
+        "function h(x){ return x+1; } function f(g,a){ var b=g(a); return g(b); } f(h,2);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[WordArg::Function(0xF000), WordArg::Number(int(2))],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(4));
+    assert_eq!(outcome.call_traces.len(), 2);
+    assert_eq!(outcome.call_traces[0].arguments, vec![int(2)]);
+    assert_eq!(outcome.call_traces[1].arguments, vec![int(3)]);
+    assert_eq!(outcome.call_traces[0].return_value, Some(int(3)));
+    assert_eq!(outcome.call_traces[1].return_value, Some(int(4)));
+    for trace in &outcome.call_traces {
+        assert_eq!(trace.receiver, ValueBits::UNDEFINED.raw());
+        assert!(trace.resume_live > 0);
+        assert!(runner.call_descriptors().contains_key(&trace.pc));
+        assert_eq!(
+            runner.call_descriptors()[&trace.pc].resume_pc,
+            trace.resume_pc
+        );
+    }
 }

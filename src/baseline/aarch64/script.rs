@@ -1043,6 +1043,24 @@ pub fn analyze_block(
 
 type LiveSets = Vec<BTreeSet<i32>>;
 
+// The five-register call header precedes the receiver and argument window.
+// Reject unsupported frames before expanding a bytecode count into a live set.
+fn call_window(argc: u32, argv: u32, offset: usize) -> Result<std::ops::Range<i32>, ScriptError> {
+    const MAX_CALL_SLOTS: u32 = 4096;
+    // A host handoff with no argument bank has no live receiver either.
+    if argc == 0 && argv == 0 {
+        return Ok(0..0);
+    }
+    if argc == 0 || argc > MAX_CALL_SLOTS || argv > i32::MAX as u32 || argv < 5 + argc {
+        return Err(ScriptError::UnsupportedValue {
+            offset,
+            reason: "invalid or oversized call window",
+        });
+    }
+    let receiver = 5 - argv as i32;
+    Ok(receiver..receiver + argc as i32)
+}
+
 /// Liveness over virtual registers, precise across the block CFG.
 fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets), ScriptError> {
     let count = ops.len();
@@ -1054,7 +1072,7 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
         index_of.insert(op.offset, index);
     }
 
-    let uses_defs = |op: &DecodedOp| -> (BTreeSet<i32>, BTreeSet<i32>) {
+    let uses_defs = |op: &DecodedOp| -> Result<_, ScriptError> {
         let mut uses = BTreeSet::new();
         let mut defs = BTreeSet::new();
         let mut use_operand = |value: Value| {
@@ -1098,18 +1116,19 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
                     }
                 }
             }
-            OP_CALL => {
-                if let Some(dst) = register(&op.operands, 0) {
+            OP_CALL | OP_CALL_IGNORE_RESULT => {
+                let callee_index = usize::from(op.opcode == OP_CALL);
+                if op.opcode == OP_CALL
+                    && let Some(dst) = register(&op.operands, 0)
+                {
                     defs.insert(dst);
                 }
-                if let Some(callee) = op.operands.get(1).copied() {
+                if let Some(callee) = op.operands.get(callee_index).copied() {
                     use_operand(callee);
                 }
-            }
-            OP_CALL_IGNORE_RESULT => {
-                if let Some(callee) = op.operands.first().copied() {
-                    use_operand(callee);
-                }
+                let argc = unsigned(&op.operands, callee_index + 1).unwrap_or(0);
+                let argv = unsigned(&op.operands, callee_index + 2).unwrap_or(0);
+                uses.extend(call_window(argc, argv, op.offset)?);
             }
             OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ
             | OP_EQ | OP_NEQ | OP_BITAND | OP_BITOR | OP_BITXOR | OP_LSHIFT | OP_RSHIFT
@@ -1179,13 +1198,13 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets, LiveSets),
             }
             _ => {}
         }
-        (uses, defs)
+        Ok((uses, defs))
     };
 
     let mut op_uses = Vec::with_capacity(count);
     let mut op_defs = Vec::with_capacity(count);
     for op in ops {
-        let (uses, defs) = uses_defs(op);
+        let (uses, defs) = uses_defs(op)?;
         op_uses.push(uses);
         op_defs.push(defs);
     }
@@ -4452,4 +4471,16 @@ pub fn compile_function(
             reason: "function index out of bounds",
         })?;
     compile_block(block, BlockClass::Function(index as u32))
+}
+
+#[test]
+fn call_liveness_bounds_the_receiver_and_all_argument_slots() {
+    assert!(call_window(0, 0, 9).unwrap().is_empty());
+    assert_eq!(call_window(3, 8, 9).unwrap(), -3..0);
+    for (argc, argv) in [(0, 6), (2, 6), (4097, 5000), (1, u32::MAX), (u32::MAX, 7)] {
+        assert!(matches!(
+            call_window(argc, argv, 9),
+            Err(ScriptError::UnsupportedValue { offset: 9, .. })
+        ));
+    }
 }

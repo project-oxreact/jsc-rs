@@ -1487,6 +1487,26 @@ fn fp_flags(left: f64, right: f64) -> (bool, bool, bool, bool) {
 impl AccessPlan {
     /// Execute the emitted words in a bounded software model.
     pub fn execute(&self, context: &AccessContext, budget: usize) -> AccessOutcome {
+        self.execute_inner(context, budget, &mut Vec::new())
+    }
+
+    /// Execute the emitted words and return the exact plan-word PC trace.
+    pub fn execute_with_trace(
+        &self,
+        context: &AccessContext,
+        budget: usize,
+    ) -> (AccessOutcome, Vec<usize>) {
+        let mut trace = Vec::new();
+        let outcome = self.execute_inner(context, budget, &mut trace);
+        (outcome, trace)
+    }
+
+    fn execute_inner(
+        &self,
+        context: &AccessContext,
+        budget: usize,
+        trace: &mut Vec<usize>,
+    ) -> AccessOutcome {
         if !self.is_valid(context.epoch) {
             return AccessOutcome::Fallback {
                 pc: self.bytecode_pc,
@@ -1525,6 +1545,7 @@ impl AccessPlan {
                 };
             }
             steps += 1;
+            trace.push(pc);
             let word = self.words[pc / 4];
             let next = pc + 4;
             if word == ret_word(Gpr::LR) {
