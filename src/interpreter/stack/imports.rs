@@ -40,7 +40,8 @@ impl<'a, B: Copy> Stack<'a, B> {
             }
             Err(error) => {
                 let class = match error {
-                    LinkError::MissingModule { .. } | LinkError::InvalidSpecifier(_) => "TypeError",
+                    LinkError::MissingModule { .. } => "Error",
+                    LinkError::InvalidSpecifier(_) => "TypeError",
                     _ => "SyntaxError",
                 };
                 let reason = realm.exception(class, RuntimeValue::text(&error.to_string()))?;

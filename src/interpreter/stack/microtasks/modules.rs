@@ -275,7 +275,7 @@ impl Tasks {
                 && let Ok(text) = String::from_utf16(&specifier.try_string_units(4096)?)
                 && let Ok(key) = crate::modules::resolve(Some(&referrer), &text)
             {
-                self.queue.push_back(Job::Import(key, promise.clone()));
+                self.imports.push_back(Job::Import(key, promise.clone()));
                 return Ok(promise);
             }
             realm.exception("TypeError", R::text("Invalid module specifier"))?

@@ -13,7 +13,14 @@ pub fn native(i: usize, files: &[(&str, &str)]) -> std::process::Output {
     fs::create_dir(&root).unwrap();
     let dir = Fixture(root);
     for &(name, text) in files {
-        fs::write(dir.0.join(name), text).unwrap();
+        let path = std::path::Path::new(name);
+        assert!(
+            path.components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+        );
+        let file = dir.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
     }
     Command::new("timeout")
         .arg("20s")

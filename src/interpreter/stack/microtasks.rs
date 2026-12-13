@@ -89,6 +89,7 @@ pub(super) struct Tasks {
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
     queue: VecDeque<Job>,
+    imports: VecDeque<Job>,
     next: Option<Step>,
     after: Vec<After>,
 }
@@ -114,7 +115,7 @@ impl Tasks {
         self.next.is_some() || self.loading.is_some()
     }
     pub(super) fn idle(&self) -> bool {
-        !self.busy() && self.queue.is_empty()
+        !self.busy() && self.queue.is_empty() && self.imports.is_empty()
     }
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
@@ -125,7 +126,7 @@ impl Tasks {
         for (_, target) in self.loading.iter().chain(&self.installing) {
             mark(target);
         }
-        for job in &self.queue {
+        for job in self.queue.iter().chain(&self.imports) {
             match job {
                 Job::Import(_, target) => mark(target),
                 Job::Publish(target, Ok(value) | Err(value)) => {
@@ -837,6 +838,11 @@ impl<'a, B: Copy> Stack<'a, B> {
         print: impl FnOnce(&[R]) -> Result<R, Error>,
     ) -> Result<(), Error> {
         let Some(step) = self.tasks.next.take() else {
+            // Start a FIFO batch of host requests after the current JS
+            // reactions drain. A request made by a body joins the next batch.
+            if self.tasks.queue.is_empty() {
+                std::mem::swap(&mut self.tasks.queue, &mut self.tasks.imports);
+            }
             let job = self.tasks.queue.pop_front().ok_or(Error::Heap)?;
             self.tasks.after.push(After::Job);
             return self.tasks.run_job(realm, job);

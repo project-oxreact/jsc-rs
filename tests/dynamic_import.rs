@@ -86,14 +86,20 @@ fn run(files: Files) -> (Evaluation, String) {
     (result, lines.join("\n"))
 }
 
-const META:Files=&[
-    ("main","import {meta, get} from './lib';
+const META: Files = &[
+    (
+        "main",
+        "import {meta, get} from './lib';
         print(import.meta===import.meta,meta===get(),meta===import.meta);
         print(Object.getPrototypeOf(meta)===null,Object.isExtensible(meta),meta.url===meta.filename);
         const d=Object.getOwnPropertyDescriptor(meta,'url');
         print(d.enumerable,d.writable,d.configurable);
-        meta.url='changed';gc();print(get().url);"),
-    ("lib","export const meta=import.meta; export function get(){return import.meta}"),
+        meta.url='changed';gc();print(get().url);",
+    ),
+    (
+        "lib",
+        "export const meta=import.meta; export function get(){return import.meta}",
+    ),
 ];
 
 #[test]
@@ -173,56 +179,174 @@ fn concurrent_requests_share_one_evaluation() {
     assert_eq!(log, "false\ndep\ntrue 1\n2");
 }
 
-#[test]
-fn relative_to_closure_and_shared_with_static_imports() {
-    let (state, log) = run(&[
-        (
-            "main",
-            "import * as state from './state';import {load} from './pkg/load';
+const RELATIVE: Files = &[
+    (
+        "main",
+        "import * as state from './state';import {load} from './pkg/load';
            const ns=await load('entry'); print(ns.ref===state,ns.n); state.inc();print(ns.n);
            print((await import('./pkg/../state'))===state);",
-        ),
-        (
-            "state",
-            "print('once');export let n=3; export function inc(){n++}",
-        ),
-        (
-            "pkg/load",
-            "import.meta.url='other';export function load(name){return import('./'+name)}",
-        ),
-        (
-            "pkg/entry",
-            "import * as ref from '../state';export {ref};export * from '../state'",
-        ),
-        ("unused", "this is not valid source"),
-    ]);
+    ),
+    (
+        "state",
+        "print('once');export let n=3; export function inc(){n++}",
+    ),
+    (
+        "pkg/load",
+        "import.meta.url='other';export function load(name){return import('./'+name)}",
+    ),
+    (
+        "pkg/entry",
+        "import * as ref from '../state';export {ref};export * from '../state'",
+    ),
+    ("unused", "this is not valid source"),
+];
+
+#[test]
+fn relative_to_closure_and_shared_with_static_imports() {
+    let (state, log) = run(RELATIVE);
     assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
     assert_eq!(log, "once\ntrue 3\n4\ntrue");
 }
 
-#[test]
-fn errors_reject_and_do_not_poison_the_entry() {
-    let (state, log) = run(&[
-        (
-            "main",
-            "for (const key of ['missing','invalid','broken','failed','failed']) {
+const ERRORS: Files = &[
+    (
+        "main",
+        "for (const key of ['missing','invalid','broken','failed','failed']) {
              try{await import('./'+key)}catch(e){print(e.name)}
         } print('done')",
-        ),
-        ("invalid", "export const = 2"),
-        (
-            "broken",
-            "import {missing} from './ok'; print('unreachable')",
-        ),
-        ("ok", "print('not evaluated'); export const x=1"),
-        (
-            "failed",
-            "print('once');await 1;throw new RangeError('failed')",
-        ),
-    ]);
+    ),
+    ("invalid", "export const = 2"),
+    (
+        "broken",
+        "import {missing} from './ok'; print('unreachable')",
+    ),
+    ("ok", "print('not evaluated'); export const x=1"),
+    (
+        "failed",
+        "print('once');await 1;throw new RangeError('failed')",
+    ),
+];
+
+#[test]
+fn errors_reject_and_do_not_poison_the_entry() {
+    let (state, log) = run(ERRORS);
     assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
     assert_eq!(
         log,
-        "TypeError\nSyntaxError\nSyntaxError\nonce\nRangeError\nRangeError\ndone"
+        "Error\nSyntaxError\nSyntaxError\nonce\nRangeError\nRangeError\ndone"
     );
+}
+
+const CYCLE: Files = &[
+    (
+        "main",
+        "const a=await import('./a'); const b=await import('./b');print(a.x,b.read(),a.other===b)",
+    ),
+    (
+        "a",
+        "import * as other from './b';export {other}; export function inc(n){return n+1} export let x=await inc(other.v);",
+    ),
+    (
+        "b",
+        "import {x,inc} from './a';try{print(x)}catch(e){print(e.name)} export const v=await inc(1);export function read(){return x}",
+    ),
+];
+const OVERLAP: Files = &[
+    (
+        "main",
+        "const a=import('./a');const b=import('./b');const both=await Promise.all([a,b]);print(both[0].ns===both[1].ns,both[0].ns.n)",
+    ),
+    ("a", "export * as ns from './shared'"),
+    ("b", "import * as ns from './shared';export {ns}"),
+    ("shared", "print('shared');gc();export const n=await 7;"),
+];
+const PENDING: Files = &[
+    (
+        "main",
+        "const p=import('./back');print('waiting');await p;print('unreachable')",
+    ),
+    ("back", "import './main';print('unreachable')"),
+];
+const ORDER: Files = &[
+    (
+        "main",
+        "let p=import({toString(){print('convert');return './dep'}});print('sync');Promise.resolve().then(()=>print('tick'));print((await p).x);",
+    ),
+    ("dep", "print('dep');export const x=42"),
+];
+const NESTED: Files = &[
+    (
+        "main",
+        "const a=await import('./dir/a');gc();const b=await a.load();print(a.x,b.value);",
+    ),
+    (
+        "dir/a",
+        "const key='./b';export const x=(await import(key)).value;export const load=()=>import(key);",
+    ),
+    ("dir/b", "print('once');export const value=await 22"),
+];
+const THEN: Files = &[
+    (
+        "main",
+        "print(await import('./thenable'));print(await import('./thenable'))",
+    ),
+    (
+        "thenable",
+        "print('loaded');export function then(resolve){resolve(19)}",
+    ),
+];
+
+#[test]
+fn cycles_nested_requests_and_shared_static_dependencies() {
+    for (input, expected) in [
+        (ORDER, "convert\nsync\ntick\ndep\n42"),
+        (CYCLE, "ReferenceError\n3 3 true"),
+        (OVERLAP, "shared\ntrue 7"),
+        (NESTED, "once\n22 22"),
+        (THEN, "loaded\n19\n19"),
+    ] {
+        let (state, log) = run(input);
+        assert!(matches!(state, Evaluation::Fulfilled(_)), "{state:?} {log}");
+        assert_eq!(log, expected);
+    }
+    let (state, log) = run(PENDING);
+    assert!(matches!(state, Evaluation::Pending));
+    assert_eq!(log, "waiting");
+}
+
+#[path = "modules/fixture.rs"]
+mod fixture;
+
+#[test]
+#[ignore = "requires NATIVE_JSC and timeout"]
+fn native_dynamic_modules() {
+    let mut diffs = Vec::new();
+    for (id, (label, files)) in [
+        ("meta", META),
+        ("cache", CACHE),
+        ("relative", RELATIVE),
+        ("cycle", CYCLE),
+        ("overlap", OVERLAP),
+        ("nested", NESTED),
+        ("then", THEN),
+        ("pending", PENDING),
+        ("order", ORDER),
+        ("errors", ERRORS),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let native = fixture::native(id, files);
+        assert!(native.status.success(), "{label}: {native:?}");
+        let text = String::from_utf8(native.stdout).unwrap();
+        let (state, log) = run(files);
+        assert!(
+            !matches!(state, Evaluation::Rejected(_)),
+            "{label}: {state:?}"
+        );
+        if text.trim_end() != log {
+            diffs.push((label, text, log));
+        }
+    }
+    assert!(diffs.is_empty(), "native vs rust {diffs:?}");
 }
