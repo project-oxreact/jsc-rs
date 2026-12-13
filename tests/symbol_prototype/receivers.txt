@@ -1,0 +1,25 @@
+sloppy assign undefined
+strict assign TypeError: Attempted to assign to readonly property.
+strict assign description TypeError: Attempted to assign to readonly property.
+sloppy assign description d
+strict assign toString TypeError: Attempted to assign to readonly property.
+strict assign symbol key TypeError: Attempted to assign to readonly property.
+strict assign index TypeError: Attempted to assign to readonly property.
+wrapper strict assign description TypeError: Attempted to assign to readonly property.
+wrapper sloppy assign description d
+wrapper own properties x,y{"x":1,"y":2}x,y
+prototype property 5 5 true undefined
+prototype writable function
+replaced toString Symbol(d) X X
+replaced valueOf 42 42
+sloppy this object
+strict this symbol
+strict this identity true
+call this object symbol
+call this boxes anew false true true true
+apply this object
+frozen prototype undefined true true
+non-extensible wrapper undefined false
+wrapper without a prototype undefined undefined
+deleted member true
+wrapper in true true false

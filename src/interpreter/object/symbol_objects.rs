@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause. The error messages and the members of
+// `Symbol.prototype` are adapted from WebKit Source/JavaScriptCore/runtime/
+// SymbolPrototype.cpp. See ../WEBKIT-LICENSES.
+//! `Symbol.prototype` and symbol wrapper objects.
+//!
+//! `Symbol.prototype` is a real object that every symbol primitive reads its
+//! members from, with `description` (a getter), `toString`, `valueOf`,
+//! `constructor`, `Symbol.toPrimitive` and `Symbol.toStringTag`, with the
+//! standard's attributes. `Symbol.prototype` is also the `prototype` of the
+//! `Symbol` function, so `Symbol() instanceof Symbol` is false and
+//! `Object(symbol) instanceof Symbol` is true.
+//!
+//! `Object(symbol)`, `new Object(symbol)` and a sloppy function's `this` make a
+//! wrapper: an ordinary extensible object whose prototype is
+//! `Symbol.prototype` and that holds its symbol in one hidden property. The
+//! property is keyed by an engine-private key, so scripts cannot name or list
+//! it, and it is immutable. It is a real edge, so the heap keeps the symbol
+//! alive for as long as the wrapper is. A wrapper is a new object each time,
+//! and two wrappers of one symbol are not equal.
+//!
+//! The methods are function values. Each one takes its symbol from the
+//! receiver, which is a symbol or a wrapper (`thisSymbolValue`) and is a
+//! `TypeError` for anything else. A replacement of one of them by a script
+//! function is called like any other script method on a symbol receiver; the
+//! conversions that would need the call without a script frame (`+wrapper`,
+//! `String(wrapper)`, a wrapper as a property key) read the intrinsic
+//! `Symbol.toPrimitive` and refuse a replacement as unsupported.
+
+use super::{CollectionFunction, Error, ObjectRef, PropertyKey, R, Realm, Root, Runtime, Site};
+use crate::handles::Value;
+use crate::interpreter::WellKnown;
+use crate::objects::ObjError;
+use crate::property::{Descriptor, Property};
+use std::rc::Rc;
+
+const DESCRIPTION_ERROR: &str =
+    "Symbol.prototype.description requires that |this| be a symbol or a symbol object";
+const TO_STRING_ERROR: &str =
+    "Symbol.prototype.toString requires that |this| be a symbol or a symbol object";
+const VALUE_OF_ERROR: &str =
+    "Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object";
+
+/// The function members of `Symbol.prototype`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SymbolPrototypeMethod {
+    ToString,
+    ValueOf,
+    /// `Symbol.prototype[Symbol.toPrimitive]`, which is `valueOf` under
+    /// another name, error message included.
+    ToPrimitive,
+}
+
+/// What an object's `Symbol.toPrimitive` is, for the conversions that cannot
+/// run a script function.
+#[derive(Debug)]
+pub(crate) enum PrimitiveHook {
+    /// There is none, so the ordinary conversion applies.
+    Absent,
+    /// The built-in method, and the symbol it gives for this receiver.
+    Symbol(ObjectRef),
+    /// A script function.
+    Custom,
+}
+
+impl Realm {
+    /// The key of the hidden property that holds a wrapper's symbol.
+    fn wrapper_key(&self) -> PropertyKey {
+        self.wrapper_key
+            .get_or_init(|| PropertyKey::symbol(self.space.new_symbol()))
+            .clone()
+    }
+
+    /// A new wrapper object for `symbol`.
+    pub(super) fn symbol_wrapper(self: &Rc<Self>, symbol: &ObjectRef) -> Result<R, Error> {
+        self.collect()?;
+        let prototype = self.prototypes()?.symbol_prototype;
+        let id = self
+            .space
+            .new_object(Some(prototype))
+            .map_err(|_| Error::Heap)?;
+        self.space
+            .define_own_property(
+                id,
+                &self.wrapper_key(),
+                &Descriptor::data(Some(symbol.0.id), Some(false), Some(false), Some(false)),
+            )
+            .map_err(|_| Error::Heap)?;
+        Ok(R::Object(self.root(id)?))
+    }
+
+    /// The symbol cell inside the wrapper `id`, if `id` is one.
+    pub(super) fn wrapped_cell(&self, id: Value) -> Option<Value> {
+        let key = self.wrapper_key.get()?;
+        match self.space.get_own_property(id, key).ok()?? {
+            Property::Data { value, .. } if self.symbol_id(value).is_some() => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The `this` of a symbol method: the symbol cell of a symbol or a
+    /// wrapper.
+    fn this_symbol_cell(&self, this: Value) -> Option<Value> {
+        if self.symbol_id(this).is_some() {
+            return Some(this);
+        }
+        self.wrapped_cell(this)
+    }
+
+    /// The members of `Symbol.prototype`, defined on `prototype`. `symbol` is
+    /// the `Symbol` function, `object` is `Object.prototype`.
+    pub(super) fn init_symbol_prototype(
+        self: &Rc<Self>,
+        prototype: Value,
+        symbol: Value,
+        object: Value,
+    ) -> Result<(), ObjError> {
+        let space = &self.space;
+        let weak = Rc::downgrade(self);
+        let description = space.new_function(
+            Rc::new(move |_space, call| {
+                let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                let cell = realm
+                    .this_symbol_cell(call.this)
+                    .ok_or(ObjError::TypeError(DESCRIPTION_ERROR))?;
+                let id = realm.symbol_id(cell).ok_or(ObjError::NotAnObject)?;
+                match realm.symbol_description_of(id) {
+                    Some(units) => {
+                        // The cell keeps the units, unpaired surrogates included.
+                        let cell = realm.space.new_object(None)?;
+                        realm
+                            .strings
+                            .borrow_mut()
+                            .insert(cell, super::StoredString::Flat(units));
+                        Ok(cell)
+                    }
+                    None => Ok(Value::UNDEFINED),
+                }
+            }),
+            vec![],
+        )?;
+        space.define_own_property(
+            prototype,
+            &"description".into(),
+            &Descriptor::accessor(Some(description), None, Some(false), Some(true)),
+        )?;
+        let mut functions = [Value::NULL; 3];
+        for (slot, (name, method)) in [
+            ("toString", SymbolPrototypeMethod::ToString),
+            ("valueOf", SymbolPrototypeMethod::ValueOf),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let function = space.new_object(Some(object))?;
+            self.collection_functions.borrow_mut().insert(
+                function,
+                (
+                    super::CollectionKind::Map,
+                    CollectionFunction::SymbolPrototype(method),
+                ),
+            );
+            space.define_own_property(
+                prototype,
+                &name.into(),
+                &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
+            )?;
+            functions[slot] = function;
+        }
+        space.define_own_property(
+            prototype,
+            &"constructor".into(),
+            &Descriptor::data(Some(symbol), Some(true), Some(false), Some(true)),
+        )?;
+        let to_primitive = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            to_primitive,
+            (
+                super::CollectionKind::Map,
+                CollectionFunction::SymbolPrototype(SymbolPrototypeMethod::ToPrimitive),
+            ),
+        );
+        space.define_own_property(
+            prototype,
+            &self.well_known_key(WellKnown::ToPrimitive)?,
+            &Descriptor::data(Some(to_primitive), Some(false), Some(false), Some(true)),
+        )?;
+        self.define_tag(prototype, "Symbol")?;
+        space.define_own_property(
+            symbol,
+            &"prototype".into(),
+            &Descriptor::data(Some(prototype), Some(false), Some(false), Some(false)),
+        )?;
+        Ok(())
+    }
+
+    /// The text of the description of the symbol with identity `id`.
+    fn symbol_description_of(
+        &self,
+        id: crate::property::SymbolId,
+    ) -> Option<std::sync::Arc<[u16]>> {
+        self.symbols.description(id)
+    }
+
+    /// Reads `key` of a symbol primitive from `Symbol.prototype`, with the
+    /// symbol as the receiver of a getter.
+    pub(super) fn symbol_property(
+        self: &Rc<Self>,
+        symbol: &ObjectRef,
+        key: &PropertyKey,
+    ) -> Result<R, Error> {
+        let prototype = self.prototypes()?.symbol_prototype;
+        if self.is_legacy_proto_read(prototype, key)? {
+            return self.load(prototype);
+        }
+        let value = self
+            .space
+            .get(prototype, key, symbol.0.id)
+            .map_err(|error| self.object_failure(error))?;
+        self.load(value)
+    }
+
+    /// Assigns `key` of a symbol primitive. A setter on `Symbol.prototype`
+    /// runs with the symbol as its receiver. Nothing else can be stored on a
+    /// primitive, which strict code reports. Returns whether the assignment
+    /// took effect.
+    pub(super) fn symbol_assign(
+        self: &Rc<Self>,
+        symbol: &ObjectRef,
+        key: &PropertyKey,
+        value: R,
+    ) -> Result<bool, Error> {
+        let mut cursor = Some(self.prototypes()?.symbol_prototype);
+        while let Some(id) = cursor {
+            match self
+                .space
+                .get_own_property(id, key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Accessor { set, .. }) => {
+                    if set == Value::UNDEFINED {
+                        return Ok(false);
+                    }
+                    let argument = self.store(value)?;
+                    self.space
+                        .call(set, symbol.0.id, &[argument])
+                        .map_err(|error| self.object_failure(error))?;
+                    return Ok(true);
+                }
+                Some(Property::Data { .. }) => return Ok(false),
+                None => cursor = self.space.get_prototype_of(id).map_err(|_| Error::Heap)?,
+            }
+        }
+        Ok(false)
+    }
+
+    /// An object-space failure as the error the interpreter reports: a
+    /// getter's `TypeError` is a recorded refusal, a script function the
+    /// space cannot call is unsupported.
+    pub(super) fn object_failure(&self, error: ObjError) -> Error {
+        match error {
+            ObjError::TypeError(message) => {
+                self.refuse("TypeError", message);
+                Error::Property
+            }
+            ObjError::NotCallable => Error::Unsupported {
+                offset: 0,
+                opcode: "accessor",
+            },
+            _ => Error::Heap,
+        }
+    }
+}
+
+impl R {
+    /// `thisSymbolValue`: the symbol of a symbol primitive or of a wrapper.
+    pub(crate) fn this_symbol(&self) -> Option<ObjectRef> {
+        match self {
+            R::Symbol(symbol) => Some(symbol.clone()),
+            R::Object(object) => object.wrapped_symbol(),
+            _ => None,
+        }
+    }
+}
+
+impl ObjectRef {
+    /// `ToObject` of this symbol: a new wrapper.
+    pub(crate) fn to_wrapper(&self) -> Result<R, Error> {
+        self.0.realm.symbol_wrapper(self)
+    }
+
+    /// Assigns `key` of this symbol primitive; whether it took effect.
+    pub(crate) fn assign_property(&self, key: &PropertyKey, value: R) -> Result<bool, Error> {
+        self.0.realm.symbol_assign(self, key, value)
+    }
+
+    /// The symbol this wrapper object holds.
+    pub(crate) fn wrapped_symbol(&self) -> Option<ObjectRef> {
+        let Root { realm, id, .. } = &*self.0;
+        let cell = realm.wrapped_cell(*id)?;
+        realm.root(cell).ok()
+    }
+
+    /// Whether this object is a symbol wrapper.
+    pub(crate) fn is_symbol_wrapper(&self) -> bool {
+        let Root { realm, id, .. } = &*self.0;
+        realm.wrapped_cell(*id).is_some()
+    }
+
+    /// For a symbol wrapper, the symbol `ToPrimitive` of it gives, which is the
+    /// built-in `Symbol.prototype[Symbol.toPrimitive]`. `None` for any other
+    /// object. A wrapper whose conversion script has replaced or removed is
+    /// unsupported, as calling it needs a script call.
+    pub(crate) fn wrapper_primitive(&self) -> Result<Option<ObjectRef>, Error> {
+        if !self.is_symbol_wrapper() {
+            return Ok(None);
+        }
+        self.conversion_primitive()
+    }
+
+    /// Like [`Self::wrapper_primitive`], for a conversion that must also see
+    /// the built-in `Symbol.toPrimitive` on an object that is not a wrapper:
+    /// that method throws for any receiver but a symbol. An object with a
+    /// script `Symbol.toPrimitive`, or a wrapper without the built-in one, is
+    /// unsupported; any other object has no hook and gives `None`.
+    pub(crate) fn conversion_primitive(&self) -> Result<Option<ObjectRef>, Error> {
+        let unsupported = Error::Unsupported {
+            offset: 0,
+            opcode: "Symbol.toPrimitive",
+        };
+        match self.primitive_hook()? {
+            PrimitiveHook::Symbol(symbol) => Ok(Some(symbol)),
+            PrimitiveHook::Custom => Err(unsupported),
+            PrimitiveHook::Absent if self.wrapped_symbol().is_some() => Err(unsupported),
+            PrimitiveHook::Absent => Ok(None),
+        }
+    }
+
+    /// What this object's `Symbol.toPrimitive` is. The built-in method of a
+    /// wrapper gives its symbol, and the same method on any other receiver
+    /// throws, as it does natively. A script function is not run here.
+    pub(crate) fn primitive_hook(&self) -> Result<PrimitiveHook, Error> {
+        let Root { realm, id, .. } = &*self.0;
+        let key = realm
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        let mut cursor = Some(*id);
+        while let Some(step) = cursor {
+            match realm
+                .space
+                .get_own_property(step, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => {
+                    let intrinsic = realm.collection_functions.borrow().get(&value).copied();
+                    return match intrinsic {
+                        Some((
+                            _,
+                            CollectionFunction::SymbolPrototype(SymbolPrototypeMethod::ToPrimitive),
+                        )) => match self.wrapped_symbol() {
+                            Some(symbol) => Ok(PrimitiveHook::Symbol(symbol)),
+                            None => Err(Error::SymbolType(VALUE_OF_ERROR)),
+                        },
+                        _ => Ok(PrimitiveHook::Custom),
+                    };
+                }
+                Some(Property::Accessor { .. }) => return Ok(PrimitiveHook::Custom),
+                None => {
+                    cursor = realm
+                        .space
+                        .get_prototype_of(step)
+                        .map_err(|_| Error::Heap)?
+                }
+            }
+        }
+        Ok(PrimitiveHook::Absent)
+    }
+}
+
+impl Runtime<'_> {
+    /// `Symbol.prototype.toString`, `valueOf` and `[Symbol.toPrimitive]`.
+    pub(crate) fn symbol_prototype_method(
+        &self,
+        method: SymbolPrototypeMethod,
+        receiver: &R,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let Some(symbol) = receiver.this_symbol() else {
+            let message = match method {
+                SymbolPrototypeMethod::ToString => TO_STRING_ERROR,
+                SymbolPrototypeMethod::ValueOf | SymbolPrototypeMethod::ToPrimitive => {
+                    VALUE_OF_ERROR
+                }
+            };
+            return Err(self.throw_type_error(message, Site { offset, text: &[] }));
+        };
+        Ok(match method {
+            SymbolPrototypeMethod::ToString => R::String(symbol.symbol_text()),
+            SymbolPrototypeMethod::ValueOf | SymbolPrototypeMethod::ToPrimitive => {
+                R::Symbol(symbol)
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interpreter::RuntimeValue;
+
+    fn text(value: &str) -> std::sync::Arc<[u16]> {
+        value.encode_utf16().collect()
+    }
+
+    fn symbol_of(value: &R) -> ObjectRef {
+        match value {
+            R::Symbol(symbol) => symbol.clone(),
+            other => panic!("not a symbol: {other:?}"),
+        }
+    }
+
+    // A wrapper is a new object each time, holds its symbol across
+    // collections, and gives it back through `thisSymbolValue`.
+    #[test]
+    fn a_wrapper_holds_its_symbol_and_is_a_new_object_each_time() {
+        let realm = Rc::new(Realm::default());
+        let value = realm.new_symbol(Some(text("held")), None).unwrap();
+        let symbol = symbol_of(&value);
+        let first = symbol.to_wrapper().unwrap();
+        let second = symbol.to_wrapper().unwrap();
+        assert_ne!(first, second);
+        let (R::Object(a), R::Object(b)) = (&first, &second) else {
+            panic!("wrappers are objects");
+        };
+        assert!(a.is_symbol_wrapper() && b.is_symbol_wrapper());
+        drop(value);
+        drop(symbol);
+        for _ in 0..40_000 {
+            realm.new_symbol(Some(text("junk")), None).unwrap();
+        }
+        let held = a.wrapped_symbol().expect("the wrapper keeps its symbol");
+        assert_eq!(held.symbol_description().as_deref(), Some(&*text("held")));
+        assert_eq!(
+            first.this_symbol().unwrap().symbol_text(),
+            text("Symbol(held)")
+        );
+        // The private key is a property of the wrapper that no script sees.
+        let keys = a.own_keys().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(realm.script_keys(keys).is_empty());
+    }
+
+    // Only a symbol or a wrapper has a symbol value.
+    #[test]
+    fn only_symbols_and_wrappers_have_a_symbol_value() {
+        let realm = Rc::new(Realm::default());
+        let plain = realm.create(None).unwrap();
+        assert!(plain.this_symbol().is_none());
+        assert!(RuntimeValue::text("x").this_symbol().is_none());
+        let value = realm.new_symbol(None, None).unwrap();
+        assert!(value.this_symbol().is_some());
+    }
+}

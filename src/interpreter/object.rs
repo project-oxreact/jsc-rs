@@ -25,6 +25,7 @@ mod regex_replace;
 mod regexp_escape;
 mod set_algebra;
 mod string_split;
+mod symbol_objects;
 mod symbols;
 mod typed;
 mod wasm;
@@ -75,6 +76,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     RegExpProtoFlag(Flags, &'static str),
     RegExpProtoSource,
     RegExpProtoFlags,
+    /// `toString`, `valueOf` and `[Symbol.toPrimitive]` of `Symbol.prototype`.
+    SymbolPrototype(symbol_objects::SymbolPrototypeMethod),
     /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
     /// but there are no string iterator objects, so calling it is unsupported.
     StringIterator,
@@ -105,6 +108,8 @@ pub(super) struct Realm {
     // behind `Symbol.for`.
     symbols: symbols::SymbolStore,
     well_known: Cell<Option<symbols::WellKnownCells>>,
+    // The private key of the property that holds a symbol wrapper's symbol.
+    wrapper_key: std::cell::OnceCell<PropertyKey>,
     // The error name and message of the property operation that just failed,
     // for the exception the interpreter throws in its place.
     refusal: Cell<Option<(&'static str, &'static str)>>,
@@ -625,6 +630,9 @@ impl R {
 
     pub(super) fn key(&self) -> Result<PropertyKey, Error> {
         match self {
+            R::Object(o) if let Some(symbol) = o.wrapper_primitive()? => {
+                symbol.symbol_id().map(PropertyKey::symbol)
+            }
             R::Object(o) if o.typed_text_too_long() => Err(Error::StringLimit),
             R::Object(o)
                 if o.date_value().is_none()
@@ -664,6 +672,9 @@ impl R {
             }
             R::Scalar(_) | R::BigInt(_) => Ok(PropertyKey::from(self.to_string())),
             R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
+            R::Object(object) if let Some(symbol) = object.wrapper_primitive()? => {
+                symbol.symbol_id().map(PropertyKey::symbol)
+            }
             R::Object(object) => {
                 if object.date_value().is_some() || object.has_conversion_hook()? {
                     return Err(Error::Unsupported {
@@ -694,8 +705,13 @@ impl R {
 
     pub(super) fn get(&self, property: &R) -> Result<R, Error> {
         let key = property.key()?;
-        // A primitive reads a symbol-keyed member from its prototype, which
-        // only the symbol itself can name the realm of.
+        // A symbol reads every member from `Symbol.prototype`, with itself as
+        // the receiver of a getter.
+        if let R::Symbol(symbol) = self {
+            return symbol.0.realm.symbol_property(symbol, &key);
+        }
+        // Another primitive reads a symbol-keyed member from its prototype,
+        // which only the symbol itself can name the realm of.
         if let (R::Symbol(symbol), PropertyKey::Symbol(_)) = (property, &key)
             && !matches!(self, R::Object(_))
             && !self.as_scalar().is_some_and(Word::is_undefined_or_null)
@@ -714,10 +730,7 @@ impl R {
                 Some(name) => o.get(name),
                 None => o.get_symbol(&key),
             },
-            R::Symbol(symbol) if key == PropertyKey::from("description") => Ok(symbol
-                .symbol_description()
-                .map_or_else(|| Word::UNDEFINED.into(), R::String)),
-            R::Symbol(_) => Ok(Word::UNDEFINED.into()),
+            R::Symbol(_) => unreachable!("a symbol is read through Symbol.prototype"),
             R::String(s) if key == PropertyKey::from("length") => {
                 Ok(Word::from_u32(s.len() as u32).into())
             }

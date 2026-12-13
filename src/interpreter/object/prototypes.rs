@@ -55,6 +55,8 @@ pub(super) struct Prototypes {
     pub(super) set_iterator: Value,
     pub(super) array_iterator: Value,
     pub(super) symbol: Value,
+    /// `Symbol.prototype`, the prototype of every symbol and wrapper.
+    pub(super) symbol_prototype: Value,
     pub(super) errors: [Value; super::ERROR_KIND_COUNT],
     pub(super) error_constructors: [Value; super::ERROR_KIND_COUNT],
 }
@@ -77,6 +79,7 @@ impl Prototypes {
             self.set_iterator,
             self.array_iterator,
             self.symbol,
+            self.symbol_prototype,
         ]
         .into_iter()
         .chain(self.errors)
@@ -625,6 +628,8 @@ impl Realm {
                 &Descriptor::data(Some(function), Some(true), Some(false), Some(true)),
             )?;
         }
+        let symbol_prototype = space.new_object(Some(object))?;
+        self.init_symbol_prototype(symbol_prototype, symbol, object)?;
         let roots = Prototypes {
             object,
             global,
@@ -643,6 +648,7 @@ impl Realm {
             errors,
             error_constructors,
             symbol,
+            symbol_prototype,
         };
         for id in roots.roots() {
             space.vm().protect(id)?;
@@ -652,7 +658,7 @@ impl Realm {
 
     /// `holder[Symbol.toStringTag] = text`, as the standard defines it for the
     /// built-in prototypes: not writable, not enumerable, configurable.
-    fn define_tag(&self, holder: Value, text: &str) -> Result<(), ObjError> {
+    pub(super) fn define_tag(&self, holder: Value, text: &str) -> Result<(), ObjError> {
         let cell = self.space.new_object(None)?;
         self.strings
             .borrow_mut()
@@ -689,10 +695,37 @@ impl Realm {
             R::Scalar(w) if w.is_boolean() => Ok(roots.boolean),
             R::Scalar(w) if w.is_number() => Ok(roots.number),
             R::BigInt(_) => Ok(roots.bigint),
-            // Symbol.prototype has no members of its own here.
-            R::Symbol(_) => Ok(roots.object),
+            R::Symbol(_) => Ok(roots.symbol_prototype),
             _ => Err(Error::Property),
         }
+    }
+
+    /// Whether reading `key` of a primitive whose prototype is `prototype`
+    /// reaches the inherited `__proto__` accessor of `Object.prototype`, which
+    /// answers with that prototype.
+    pub(super) fn is_legacy_proto_read(
+        &self,
+        prototype: Value,
+        key: &PropertyKey,
+    ) -> Result<bool, Error> {
+        let Some(roots) = self.prototypes.get() else {
+            return Ok(false);
+        };
+        Ok(*key == PropertyKey::from("__proto__")
+            && !self
+                .space
+                .has_own_property(prototype, key)
+                .map_err(|_| Error::Heap)?
+            && self
+                .space
+                .get_prototype_of(prototype)
+                .map_err(|_| Error::Heap)?
+                == Some(roots.object)
+            && self
+                .space
+                .get_own_property(roots.object, key)
+                .map_err(|_| Error::Heap)?
+                .is_some_and(|p| p.value().is_none()))
     }
 
     pub(in crate::interpreter) fn read_property(
@@ -700,7 +733,7 @@ impl Realm {
         base: &R,
         property: &R,
     ) -> Result<R, Error> {
-        if matches!(base, R::Object(_)) {
+        if matches!(base, R::Object(_) | R::Symbol(_)) {
             return base.get(property);
         }
         let own = base.get(property)?;
@@ -710,23 +743,7 @@ impl Realm {
         let prototype = self.primitive_prototype(base)?;
         let key = property.key()?;
         // The legacy getter returns the prototype of the boxed receiver.
-        if key == PropertyKey::from("__proto__")
-            && let Some(roots) = self.prototypes.get()
-            && !self
-                .space
-                .has_own_property(prototype, &key)
-                .map_err(|_| Error::Heap)?
-            && self
-                .space
-                .get_prototype_of(prototype)
-                .map_err(|_| Error::Heap)?
-                == Some(roots.object)
-            && self
-                .space
-                .get_own_property(roots.object, &key)
-                .map_err(|_| Error::Heap)?
-                .is_some_and(|p| p.value().is_none())
-        {
+        if self.is_legacy_proto_read(prototype, &key)? {
             return self.load(prototype);
         }
         self.load(

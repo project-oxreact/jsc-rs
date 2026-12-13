@@ -315,12 +315,6 @@ fn untouched_objects_keep_their_ordinary_conversions() {
 }
 
 #[test]
-fn symbol_prototype_is_refused_by_name() {
-    let error = eval("Symbol.prototype").unwrap_err();
-    assert!(error.contains("Symbol.prototype"), "{error}");
-}
-
-#[test]
 fn a_shadowed_symbol_is_the_users_binding() {
     let source = r#"
         var seen = [];

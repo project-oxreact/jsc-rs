@@ -592,6 +592,10 @@ where
                             RuntimeValue::Scalar(w) if w.is_undefined_or_null() => {
                                 self.write(reg(0)?, realm.global_this()?)?;
                             }
+                            // A symbol receiver of a sloppy function is boxed.
+                            RuntimeValue::Symbol(symbol) => {
+                                self.write(reg(0)?, symbol.to_wrapper()?)?;
+                            }
                             _ => return Err(unsupported),
                         }
                     }
@@ -890,6 +894,17 @@ where
                                 let value = read(2)?;
                                 if let RuntimeValue::Object(object) = base {
                                     object.put(key, value, op == "put_by_val_direct", strict())?;
+                                } else if let RuntimeValue::Symbol(symbol) = &base {
+                                    // A setter on Symbol.prototype runs with the symbol
+                                    // as its receiver. Nothing can be stored on it.
+                                    let assigned = symbol.assign_property(&key, value)?;
+                                    if !assigned && strict() {
+                                        realm.refuse(
+                                            "TypeError",
+                                            "Attempted to assign to readonly property.",
+                                        );
+                                        return Err(Error::Property);
+                                    }
                                 } else if strict()
                                     || base.as_scalar().is_some_and(Word::is_undefined_or_null)
                                 {

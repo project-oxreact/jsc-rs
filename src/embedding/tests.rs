@@ -264,6 +264,10 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
         "new Map([[1,2]]).keys()",
         "[new Set([3]).entries()]",
         "[()=>1]",
+        "Object(Symbol('a'))",
+        "({wrapped: Object(Symbol.iterator)})",
+        "Symbol.prototype",
+        "Map.prototype",
     ] {
         let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {
             panic!("{text} threw");

@@ -1,0 +1,29 @@
+string TypeError: Cannot convert a symbol to a string
+template TypeError: Cannot convert a symbol to a string
+concat TypeError: Cannot convert a symbol to a string
+concat method TypeError: Cannot convert a symbol to a string
+plus TypeError: Cannot convert a symbol to a number
+negate TypeError: Cannot convert a symbol to a number
+plus one TypeError: Cannot convert a symbol to a number
+plus object TypeError: Cannot convert a symbol to a string
+plus symbol TypeError: Cannot convert a symbol to a number
+plus wrapper TypeError: Cannot convert a symbol to a number
+multiply TypeError: Cannot convert a symbol to a number
+number TypeError: Cannot convert a symbol to a number
+less TypeError: Cannot convert a symbol to a number
+less string TypeError: Cannot convert a symbol to a number
+less wrapper TypeError: Cannot convert a symbol to a number
+math TypeError: Cannot convert a symbol to a number
+isNaN TypeError: Cannot convert a symbol to a number
+parseInt TypeError: Cannot convert a symbol to a string
+join TypeError: Cannot convert a symbol to a string
+join separator TypeError: Cannot convert a symbol to a string
+bigint TypeError: Invalid argument type in ToBigInt operation
+bigint compare false
+bigint less TypeError: Cannot convert a symbol to a number
+bigint add TypeError: Cannot convert a symbol to a number
+increment TypeError: Cannot convert a symbol to a number
+switch same
+symbol string Symbol(d) Symbol(d) d
+plain string [object Object] 1,2 null
+plain number NaN false 4

@@ -38,15 +38,28 @@
 //! subclassed built-ins, `with`, async iteration or `using`, so they are only
 //! symbols.
 //!
+//! # Symbol.prototype and wrappers
+//!
+//! `Symbol.prototype` is a real object (`symbol_objects.rs`): every symbol
+//! reads its members from it, with the symbol as the receiver of a getter, and
+//! `Object(symbol)` or a sloppy function's `this` makes a wrapper object that
+//! holds the symbol. A conversion of a wrapper gives its symbol, so it is
+//! rejected wherever the symbol is.
+//!
 //! # Limits
 //!
-//! `Symbol.prototype` is not an object: naming it is unsupported, and a
-//! symbol's own members read as `undefined`. A string conversion that is
-//! not routed through the intrinsic string form (a property key, `join`,
-//! `concat`) ignores a `Symbol.toPrimitive` method, as it ignores a script
-//! `toString`. The iterator helper members of `%IteratorPrototype%` and its
-//! `Symbol.toStringTag` accessor are absent. A typed array's `Symbol.iterator`
-//! reads as `undefined`, like its other methods.
+//! A `Symbol.toPrimitive` method that a script wrote or left in place of the
+//! built-in one is refused as unsupported, as a script call from inside a
+//! conversion is not available. A string conversion that is not routed
+//! through the intrinsic string form (`join`, `concat`) also ignores a script
+//! `toString`. The `description` accessor and the functions of
+//! `Symbol.prototype` have no script-visible descriptor, `name` or `length`,
+//! and a symbol keeps the members of `Object.prototype` only through the
+//! prototype chain: `Object.prototype.toString` has no function value.
+//! Wrappers exist for symbols only. The iterator helper members of
+//! `%IteratorPrototype%` and its `Symbol.toStringTag` accessor are absent. A
+//! typed array's `Symbol.iterator` reads as `undefined`, like its other
+//! methods.
 
 use super::{Error, ObjectRef, Realm, Root, Runtime, Site};
 use crate::handles::Value;
@@ -155,6 +168,12 @@ impl SymbolStore {
         self.registry
             .borrow_mut()
             .retain(|_, id| entries.contains_key(id));
+    }
+
+    /// The description of the symbol with identity `id`, or `None` for
+    /// `Symbol()` and for a symbol the realm no longer knows.
+    pub(super) fn description(&self, id: SymbolId) -> Option<Arc<[u16]>> {
+        self.entries.borrow().get(&id)?.description.clone()
     }
 
     pub(super) fn is_empty(&self) -> bool {

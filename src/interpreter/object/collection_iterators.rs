@@ -438,6 +438,9 @@ impl Runtime<'_> {
                     .map_err(|error| self.fail(error, Site { offset, text: &[] }))?;
                 return self.realm().load(value).map_err(|_| Error::Heap);
             }
+            CollectionFunction::SymbolPrototype(method) => {
+                return self.symbol_prototype_method(method, receiver, offset);
+            }
             CollectionFunction::StringIterator => {
                 return Err(Error::Unsupported {
                     offset,
@@ -503,6 +506,7 @@ impl Runtime<'_> {
             | CollectionFunction::RegExpProtoFlag(_, _)
             | CollectionFunction::RegExpProtoSource
             | CollectionFunction::RegExpProtoFlags
+            | CollectionFunction::SymbolPrototype(_)
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))

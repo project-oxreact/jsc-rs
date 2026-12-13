@@ -1,0 +1,22 @@
+object object false true true Symbol(d) d true
+new Object object true
+constructor true
+identity false false true
+same wrapper true true true
+symbol and wrapper true true false false false
+other symbol false false
+loose against others false false false false false
+well-known Symbol.iterator Symbol(Symbol.iterator) true
+tag Symbol Symbol(d)
+extensible true 0
+hidden 0 0 0 {}
+assign 0 0
+for in 0
+keys x [{}]{"a":{}}
+boolean true 1 symbol
+array false
+map 1 undefined false 2
+includes false -1 false
+property key 1 1 1 {}
+property key operators true true 3 true false
+distinct wrappers undefined 1

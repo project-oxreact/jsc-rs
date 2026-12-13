@@ -183,14 +183,11 @@ fn spread_preserves_symbol_identity_and_computed_keys() {
 #[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // `Symbol` is a value, but its prototype is not.
-        "Symbol.prototype",
+        // The functions of `Symbol` have no name or length here.
         "typeof Symbol.keyFor.name",
-        // A wrapper object around a symbol, and user conversions of a description.
-        "Object(Symbol('a'))",
+        // User conversions of a description, and other primitives' wrappers.
         "Symbol({toString: 1})",
-        // Methods of the prototype read as values.
-        "Symbol.prototype.toString.call(Symbol('a'))",
+        "Object(1)",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

@@ -393,6 +393,9 @@ impl ObjectRef {
                     return Err(Error::StringLimit);
                 }
                 R::Symbol(_) => return Err(super::symbol_string_error()),
+                R::Object(object) if object.wrapper_primitive()?.is_some() => {
+                    return Err(super::symbol_string_error());
+                }
                 _ if value.as_scalar().is_some_and(Word::is_undefined_or_null) => R::text(""),
                 _ => value.to_js_string(),
             };
@@ -577,6 +580,9 @@ impl R {
             Some(R::Scalar(word)) if word.is_undefined() => R::text(","),
             Some(value) if value.is_array() => value.array_join(&[])?,
             Some(R::Symbol(_)) => return Err(super::symbol_string_error()),
+            Some(R::Object(object)) if object.wrapper_primitive()?.is_some() => {
+                return Err(super::symbol_string_error());
+            }
             Some(value) => value.to_js_string(),
         };
         let mut visited = HashSet::new();

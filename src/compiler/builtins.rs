@@ -1479,11 +1479,16 @@ impl Builtin {
                 };
             }
             Host::StringMethod(method) => {
-                // A symbol has these two, and no other method of a string.
-                if let RuntimeValue::Symbol(symbol) = first {
+                // A symbol reaches here only when `Symbol.prototype` no longer
+                // has its own `toString` or `valueOf`: the call is then
+                // `Object.prototype`'s, on a boxed receiver, which has no
+                // function value to call.
+                if let RuntimeValue::Symbol(_) = first {
                     return match method {
-                        StringMethod::ToString => Ok(RuntimeValue::String(symbol.symbol_text())),
-                        StringMethod::ValueOf => Ok(first.clone()),
+                        StringMethod::ToString | StringMethod::ValueOf => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
                         _ => Err(number_receiver_error(first, &runtime, site)),
                     };
                 }
@@ -1704,6 +1709,26 @@ fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<Runtim
 }
 
 fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
+    // A symbol wrapper converts as the symbol it holds.
+    let mut converted = Vec::new();
+    let args = if args
+        .iter()
+        .any(|arg| matches!(arg, RuntimeValue::Object(object) if object.is_symbol_wrapper()))
+    {
+        for arg in args {
+            converted.push(match arg {
+                RuntimeValue::Object(object) => match object.wrapper_primitive() {
+                    Ok(Some(symbol)) => RuntimeValue::Symbol(symbol),
+                    Ok(None) => arg.clone(),
+                    Err(error) => return Some(error),
+                },
+                _ => arg.clone(),
+            });
+        }
+        &converted[..]
+    } else {
+        args
+    };
     let symbol = |index: usize| matches!(args.get(index), Some(RuntimeValue::Symbol(_)));
     let number = || Some(crate::interpreter::symbol_number_error());
     let string = || Some(crate::interpreter::symbol_string_error());

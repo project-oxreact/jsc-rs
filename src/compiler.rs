@@ -909,17 +909,6 @@ impl<'a> Compiler<'a> {
                         false,
                     );
                 }
-                if matches!(&p.expr(*object).kind, ExprKind::Identifier(name) if name == "Symbol")
-                    && matches!(property, parser::Property::Named(name) if name == "prototype")
-                    && self.binding("Symbol").is_none()
-                {
-                    // The `Symbol` function has no `prototype` here: a symbol's
-                    // methods are resolved when the call is compiled.
-                    return Err(Error::Unsupported {
-                        offset,
-                        feature: "Symbol.prototype",
-                    });
-                }
                 if let Some(kind) = self.well_known_symbol(p, *object, property) {
                     return self.emit_call(
                         Callee::Host(Host::WellKnownSymbol(kind)),

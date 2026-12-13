@@ -60,9 +60,9 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-with-json.js", Passes),
     ("typeof-symbol.js", Passes),
     // Well-known symbols that are read, keyed and defined now run. These stop at
-    // what stays unsupported: an iterator replaced by a script function,
-    // `Symbol.prototype`, `Object(symbol)`, and the bindings and calls the
-    // script needs besides.
+    // what stays unsupported: an iterator replaced by a script function, a
+    // replaced `Symbol.prototype[Symbol.toPrimitive]`, accessor descriptors,
+    // and the bindings and calls the script needs besides.
     (
         "array-from-map-iterator-symbol-iterator-override.js",
         Fails("opcode: \"op_iterator_open\""),
@@ -87,36 +87,27 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
         Fails("opcode: \"op_iterator_open\""),
     ),
-    (
-        "object-constructor-symbol-edge.js",
-        Fails("opcode: \"op_call\""),
-    ),
+    ("object-constructor-symbol-edge.js", Passes),
     (
         "set-iterator-fast-iterator-proto-symbol-iterator-overridden.js",
         Fails("opcode: \"op_iterator_open\""),
     ),
     ("string-symbol-customization.js", Fails("Symbol.search")),
     ("symbol-and-string-constructor.js", Passes),
-    (
-        "symbol-array-from.js",
-        Fails("Unsupported Symbol.prototype"),
-    ),
+    ("symbol-array-from.js", Fails("Unsupported call target")),
     ("symbol-define-property.js", Passes),
     (
         "symbol-description.js",
-        Fails("Unsupported Symbol.prototype"),
+        Fails("Execution error: Unsupported { offset: 1481, opcode: \"op_call\" }"),
     ),
-    (
-        "symbol-get-own-property.js",
-        Fails("Unsupported Symbol.prototype"),
-    ),
+    ("symbol-get-own-property.js", Passes),
     (
         "symbol-hasinstance-error.js",
         Fails("Invalid or unsupported binding Atomics"),
     ),
     (
         "symbol-object-ordinary-toprimitive.js",
-        Fails("Unsupported Symbol.prototype"),
+        Fails("opcode: \"Symbol.toPrimitive\""),
     ),
     (
         "symbol-registry.js",
@@ -131,7 +122,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-toprimitive.js",
         Fails("Invalid or unsupported binding i"),
     ),
-    ("to-this-symbol.js", Fails("Unsupported Symbol.prototype")),
+    ("to-this-symbol.js", Fails("Unsupported call target")),
     // Subclasses and private elements.
     (
         "array-symbol-species-lazy-watchpoints.js",
@@ -224,10 +215,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Unsupported call target"),
     ),
     ("symbol-equality-over-gc.js", Passes),
-    (
-        "symbol-error-messages.js",
-        Fails("Unsupported Symbol.prototype"),
-    ),
+    ("symbol-error-messages.js", Passes),
     (
         "symbol-tostringtag.js",
         Fails("Invalid or unsupported binding foo"),
@@ -288,7 +276,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-instanceof.js", Passes),
     (
         "symbol-prototype-to-string-intrinsic.js",
-        Fails("Unsupported Symbol.prototype"),
+        Fails("Execution error: Unsupported { offset: 24, opcode: \"op_call\" }"),
     ),
     ("symbol-toprimitive-errors.js", Fails("Symbol.toPrimitive")),
     // The property helper reaches a virtual call with spread arguments.

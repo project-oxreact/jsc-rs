@@ -340,6 +340,9 @@ pub(crate) fn to_bigint(value: &R) -> Result<BigInt, Error> {
             Ok(BigInt::from_u64(u64::from(word.as_bool() == Some(true))))
         }
         R::Scalar(_) | R::Symbol(_) => Err(Error::BigIntType(TO_BIGINT_MESSAGE)),
+        R::Object(object) if object.wrapper_primitive()?.is_some() => {
+            Err(Error::BigIntType(TO_BIGINT_MESSAGE))
+        }
         R::Object(object) => {
             if let Some(primitive) = object.wasm_primitive()? {
                 return to_bigint(&primitive);

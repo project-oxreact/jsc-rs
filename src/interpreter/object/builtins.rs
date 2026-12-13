@@ -191,6 +191,7 @@ impl Runtime<'_> {
             None => self.realm.create(None),
             Some(value) if is_nullish(value) => self.realm.create(None),
             Some(value @ R::Object(_)) => Ok(value.clone()),
+            Some(R::Symbol(symbol)) => self.realm.symbol_wrapper(symbol),
             // Boxed primitive objects need their own internal slots.
             _ => Err(Error::Unsupported {
                 offset,

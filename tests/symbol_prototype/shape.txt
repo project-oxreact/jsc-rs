@@ -1,0 +1,31 @@
+typeof object true true true
+Symbol.prototype object/false/false/false true
+names description,toString,valueOf,constructor
+symbols Symbol(Symbol.toPrimitive),Symbol(Symbol.toStringTag)
+constructor function/true/false/true
+methods function/true/false/true function/true/false/true
+tag string/false/false/true Symbol
+toPrimitive function/false/false/true function
+not enumerable 0 {}
+symbol methods Symbol(d) true d true true
+call Symbol(d) true true
+call with a wrapper Symbol(d) true true
+toString receiver TypeError: Symbol.prototype.toString requires that |this| be a symbol or a symbol object
+valueOf receiver TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+toPrimitive receiver TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+toString on null TypeError: Symbol.prototype.toString requires that |this| be a symbol or a symbol object
+description of the prototype TypeError: Symbol.prototype.description requires that |this| be a symbol or a symbol object
+toString of the prototype TypeError: Symbol.prototype.toString requires that |this| be a symbol or a symbol object
+valueOf of the prototype TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+string of the prototype TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+description of an inheritor TypeError: Symbol.prototype.description requires that |this| be a symbol or a symbol object
+toString of an inheritor TypeError: Symbol.prototype.toString requires that |this| be a symbol or a symbol object
+valueOf of an inheritor TypeError: Symbol.prototype.valueOf requires that |this| be a symbol or a symbol object
+descriptions undefined 0 a b Symbol.iterator k
+tostring Symbol()Symbol()Symbol(x)Symbol(Symbol.iterator)
+own members of a symbol false false true
+members as values undefined function function function true
+proto of a symbol true true true
+symbol is not an instance false true true
+new Symbol TypeError: function is not a constructor (evaluating 'new Symbol()')
+keyFor wrapper TypeError: Symbol.keyFor requires that the first argument be a symbol
