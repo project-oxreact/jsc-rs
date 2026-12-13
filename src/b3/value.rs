@@ -123,6 +123,7 @@ pub enum Opcode {
     IToD,
     IToF,
     BitwiseCast,
+    PurifyNaN,
     Return,
 }
 
@@ -478,7 +479,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::DoubleToFloat
         | Opcode::IToD
         | Opcode::IToF
-        | Opcode::BitwiseCast => num_args == 1,
+        | Opcode::BitwiseCast
+        | Opcode::PurifyNaN => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -790,6 +792,18 @@ pub(crate) fn type_for(
                     });
                 }
             }
+        }
+        // PurifyNaN: pinned typeFor returns firstChild->type(); B3Validate
+        // requires a float (Float/Double) child whose type equals the result.
+        Opcode::PurifyNaN => {
+            let child = children[0].ty;
+            if child != Type::Float && child != Type::Double {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "PurifyNaN requires a Float or Double child",
+                });
+            }
+            child
         }
         Opcode::Return => Type::Void,
     };

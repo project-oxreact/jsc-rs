@@ -2622,3 +2622,107 @@ fn bitwise_cast_folds_exact_bit_patterns() {
     let id = proc.add_bitwise_cast(Origin::NONE, arg).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- PurifyNaN through the SSA representation ----
+
+#[test]
+fn purify_nan_validates_float_only_type_and_origin() {
+    let mut proc = Procedure::new();
+    let d = proc.add_const_double(Origin::bytecode(2600), f64::NAN);
+    let id = proc.add_purify_nan(Origin::bytecode(2601), d).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::PurifyNaN);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Double);
+    assert_eq!(v.origin().bytecode_index(), Some(2601));
+    let f = proc.add_const_float(Origin::NONE, f32::NAN);
+    let id = proc.add_purify_nan(Origin::NONE, f).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Float);
+    // Int child rejected (B3Validate: type must be float).
+    let i = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        proc.add_purify_nan(Origin::NONE, i),
+        Err(ValueError::BadType {
+            opcode: Opcode::PurifyNaN,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn purify_nan_builder_rejects_wrong_opcode_in_all_builds() {
+    // Specialized builder with a non-PurifyNaN opcode is rejected in every build
+    // (release-check analogue of the pinned constructor).
+    let mut proc = Procedure::new();
+    let c = proc.add_const_double(Origin::NONE, f64::NAN);
+    assert!(matches!(
+        proc.add_purify_nan_opcode(Opcode::Neg, Origin::NONE, c),
+        Err(ValueError::BadType {
+            opcode: Opcode::Neg,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_purify_nan_opcode(Opcode::Abs, Origin::NONE, c),
+        Err(ValueError::BadType {
+            opcode: Opcode::Abs,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn purify_nan_folds_nan_to_pure_nan_and_passes_through_rest() {
+    let mut proc = Procedure::new();
+    // Double: any NaN (incl. payload/signaling variants) -> PNaN 0x7ff8000000000000.
+    let nan_cases: [u64; 4] = [
+        0x7ff8_0000_0000_0000,
+        0x7ff0_0000_0000_0001, // signaling NaN payload
+        0xfff8_0000_0000_0001, // negative NaN payload
+        0xffff_ffff_ffff_ffff, // impure NaN (all mantissa bits)
+    ];
+    for bits in nan_cases {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(bits));
+        let id = proc.add_purify_nan(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("purify folds") {
+            Folded::F64(x) => {
+                assert_eq!(x.to_bits(), super::P_NAN_BITS, "PurifyNaN64({bits:016x})")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // Non-NaN values pass through bit-exact: +0, -0, ±Inf, ordinary.
+    let pass_cases: [u64; 5] = [
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x3ff0_0000_0000_0000,
+    ];
+    for bits in pass_cases {
+        let c = proc.add_const_double(Origin::NONE, f64::from_bits(bits));
+        let id = proc.add_purify_nan(Origin::NONE, c).unwrap();
+        match proc.fold_binary(id).expect("purify folds") {
+            Folded::F64(x) => assert_eq!(x.to_bits(), bits, "PurifyNaN64 passthrough({bits:016x})"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Float: NaN -> 0x7fc00000; passthrough for -0 etc.
+    let c = proc.add_const_float(Origin::NONE, f32::from_bits(0xffc0_0001));
+    let id = proc.add_purify_nan(Origin::NONE, c).unwrap();
+    match proc.fold_binary(id).unwrap() {
+        Folded::F32(x) => assert_eq!(x.to_bits(), 0x7fc0_0000),
+        other => panic!("{other:?}"),
+    }
+    let c = proc.add_const_float(Origin::NONE, -0.0f32);
+    let id = proc.add_purify_nan(Origin::NONE, c).unwrap();
+    match proc.fold_binary(id).unwrap() {
+        Folded::F32(x) => assert_eq!(x.to_bits(), (-0.0f32).to_bits(), "-0 preserved"),
+        other => panic!("{other:?}"),
+    }
+    // Non-constant child: no fold.
+    let cd = proc.add_const_double(Origin::NONE, f64::NAN);
+    let idd = proc.add_identity(Origin::NONE, cd);
+    let id = proc.add_purify_nan(Origin::NONE, idd).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

@@ -565,6 +565,33 @@ impl Procedure {
         )
     }
 
+    /// PurifyNaN: one Float/Double child, result keeps the child type,
+    /// origin preserved. The specialized builder rejects any non-PurifyNaN
+    /// opcode in every build (pinned constructor's release opcode check
+    /// analogue).
+    pub fn add_purify_nan(
+        &mut self,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_purify_nan_opcode(Opcode::PurifyNaN, origin, child)
+    }
+
+    pub(crate) fn add_purify_nan_opcode(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        if opcode != Opcode::PurifyNaN {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "add_purify_nan only accepts PurifyNaN",
+            });
+        }
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -1035,6 +1062,22 @@ impl Procedure {
                         Some(Folded::F32(f32::from_bits(a as u32)))
                     }
                     (Type::Int32, Payload::ConstFloat(a)) => Some(Folded::I32(a.to_bits() as i32)),
+                    _ => None,
+                }
+            }
+            // PurifyNaN folds a constant child via the landed purifyNaN folds:
+            // any NaN becomes the pure NaN (PNaN 0x7ff8000000000000 for Double,
+            // 0x7fc00000 for Float); other values pass through unchanged,
+            // including signed zeros and infinities.
+            Opcode::PurifyNaN => {
+                let child = self.value(value.child(0));
+                match (child.payload(), value.ty()) {
+                    (Payload::ConstFloat(a), Type::Float) => {
+                        Some(Folded::F32(ConstFloat::new(a).purify_nan().value()))
+                    }
+                    (Payload::ConstDouble(a), Type::Double) => {
+                        Some(Folded::F64(ConstDouble::new(a).purify_nan().value()))
+                    }
                     _ => None,
                 }
             }
