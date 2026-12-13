@@ -183,6 +183,7 @@ const GROUP3_OP_NEG: u8 = 3;
 const GROUP3_OP_DIV: u8 = 6;
 const GROUP3_OP_IDIV: u8 = 7;
 const GROUP5_OP_DEC: u8 = 1;
+const GROUP5_OP_INC: u8 = 0;
 const GROUP11_MOV: u8 = 0;
 
 const MOD_RM_MEMORY_NO_DISP: u8 = 0b00 << 6;
@@ -1556,6 +1557,11 @@ impl X86_64Encoder {
     /// Emit `decq dst` (`OP_GROUP5_Ev /1`, `X86Assembler::decq_r`).
     pub fn decq_r(&mut self, dst: Gpr) {
         self.one_byte_op64_rr(OP_GROUP5_EV, GROUP5_OP_DEC, dst);
+    }
+
+    /// Emit `incq [base + disp]` (`OP_GROUP5_Ev /0`, `X86Assembler::incq_m`).
+    pub fn incq_m(&mut self, disp: i32, base: Gpr) {
+        self.one_byte_op64_mr(OP_GROUP5_EV, GROUP5_OP_INC, base, disp);
     }
 
     /// Emit `cmpl src, dst` (`OP_CMP_EvGv = 0x39`, computing `dst - src`, `X86Assembler::cmpl_rr`).

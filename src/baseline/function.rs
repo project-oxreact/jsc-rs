@@ -14,18 +14,21 @@
 
 pub(super) mod active;
 use super::array_frame::{ArrayPlan, NativeArrayStats};
+use super::is_valid_js_scalar;
 use super::numeric::math::{self, ConstPowExp, CpuFeatures, MathIntrinsic};
 use super::platform::{
     CTX_ARGS_PTR_OFFSET, CTX_BUDGET_OFFSET, CTX_CONSTANTS_PTR_OFFSET, CTX_EXIT_KIND_OFFSET,
     CTX_EXIT_PC_OFFSET, CTX_EXIT_REASON_OFFSET, CTX_GLOBAL_SCOPE_MASK_OFFSET,
     CTX_GLOBAL_THIS_OFFSET, CTX_INLINED_CALLS_OFFSET, CTX_LOCALS_PTR_OFFSET, CTX_MATH_HITS_OFFSET,
     CTX_MATH_LOOKUP_HITS_OFFSET, CTX_MATH_METHODS_PTR_OFFSET, CTX_MATH_OBJ_OFFSET,
-    CTX_MATH_SCOPE_FALLBACKS_OFFSET, CTX_MATH_SCOPE_HITS_OFFSET, EXIT_KIND_BUDGET_EXCEEDED,
-    EXIT_KIND_CALL_HANDOFF, EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SCOPE_HANDOFF,
-    EXIT_KIND_SLOW_EXIT, ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError,
-    VerifiedCode,
+    CTX_MATH_SCOPE_FALLBACKS_OFFSET, CTX_MATH_SCOPE_HITS_OFFSET, CTX_PROPERTY_BASES_PTR_OFFSET,
+    CTX_PROPERTY_HITS_OFFSET, CTX_PROPERTY_LOG_CURSOR_OFFSET, CTX_PROPERTY_LOG_END_OFFSET,
+    CTX_PROPERTY_VALUES_PTR_OFFSET, EXIT_KIND_BUDGET_EXCEEDED, EXIT_KIND_CALL_HANDOFF,
+    EXIT_KIND_PROPERTY_HANDOFF, EXIT_KIND_RETURN, EXIT_KIND_SCOPE_HANDOFF, EXIT_KIND_SLOW_EXIT,
+    ExecutableBuffer, MAX_CODE_BYTES, NativeFrameContext, PlatformError, VerifiedCode,
 };
 use super::profile::BinaryArithProfile;
+use super::property_fast::{FastPropertySite, MAX_FAST_PROPERTY_SITES, MAX_FAST_STORE_LOG};
 use super::runtime::{CELL_CALLABLE_BIT, CELL_OBJECT_BIT, FrameScratch, Incoming};
 use super::string_emit::{
     StringCompareKind, const_string_length_key, const_string_method_slot,
@@ -47,8 +50,9 @@ use super::{
     SlowPathEntry, VirtualRegister, lower_op_add_instruction, lower_op_sub_instruction,
 };
 use crate::bytecode::{DecodeError, Instruction, Opcode, Value, instructions, validate_branches};
-use crate::compiler::{BaselineCandidate, BlockView, LoopLivenessError, Script};
+use crate::compiler::{ArrayCall, BaselineCandidate, BlockView, LoopLivenessError, Script};
 use crate::interpreter::{Realm, RuntimeValue};
+use crate::property::PropertyKey;
 use crate::tiering::Event;
 use crate::values::{
     NOT_CELL_MASK, UNDEFINED_TAG, VALUE_FALSE, VALUE_NULL, VALUE_TRUE, VALUE_UNDEFINED, ValueBits,
@@ -280,6 +284,7 @@ pub(crate) struct PropertySite {
     pub direct: bool,
     pub strict: bool,
     pub resume_pc: usize,
+    pub fast_index: Option<u32>,
 }
 
 /// Outcome of invoking a compiled Baseline block natively.
@@ -357,6 +362,8 @@ pub enum ExecError {
         exit_reason: u64,
     },
     NonScalarTableOverflow,
+    /// A native scalar store's validated own-slot plan no longer matched.
+    StorePlanStale,
 }
 
 impl fmt::Display for ExecError {
@@ -422,6 +429,7 @@ impl fmt::Display for ExecError {
             Self::NonScalarTableOverflow => {
                 f.write_str("non-scalar handle table exceeded synthetic cell capacity")
             }
+            Self::StorePlanStale => f.write_str("native scalar store plan is stale"),
         }
     }
 }
@@ -456,6 +464,10 @@ pub struct CompiledBaselineBlock {
     property_resume_entries: BTreeMap<usize, usize>,
     property_sites: BTreeMap<usize, PropertySite>,
     pub(super) string_sites: BTreeMap<usize, StringHandoffSite>,
+    fast_property_sites: Vec<FastPropertySite>,
+    fast_property_slot_count: usize,
+    fast_base_locals: Vec<u32>,
+    fast_base_args: Vec<u32>,
     scope_resume_entries: BTreeMap<usize, usize>,
     scope_sites: BTreeMap<usize, ScopeSite>,
     slow_resume_targets: BTreeMap<usize, usize>,
@@ -607,6 +619,22 @@ impl CompiledBaselineBlock {
     #[allow(dead_code)]
     pub(crate) fn property_site(&self, pc: usize) -> Option<&PropertySite> {
         self.property_sites.get(&pc)
+    }
+
+    pub(crate) fn fast_property_sites(&self) -> &[FastPropertySite] {
+        &self.fast_property_sites
+    }
+
+    pub(crate) fn fast_property_slot_count(&self) -> usize {
+        self.fast_property_slot_count
+    }
+
+    pub(crate) fn fast_base_locals(&self) -> &[u32] {
+        &self.fast_base_locals
+    }
+
+    pub(crate) fn fast_base_args(&self) -> &[u32] {
+        &self.fast_base_args
     }
 
     /// Sorted bytecode offsets of compiled post-scope continuation entries.
@@ -1029,6 +1057,74 @@ impl CompiledBaselineBlock {
         }
 
         let arguments = incoming.recover(locals, scratch);
+        let publications = std::mem::take(&mut scratch.publications);
+        let locals_len = locals.len();
+        let args_len = arguments.len();
+        let slots = self.fast_property_slot_count;
+        scratch.property_bases.clear();
+        scratch.property_bases.resize(slots, 0);
+        // A bytecode move can reload a local from a different register
+        // holding the same receiver. Canonicalize live aliases when a
+        // receiver is published. Preserve the original slot map for
+        // writeback, and leave per-position array handles untouched.
+        if publications.iter().any(Option::is_some) {
+            let mut seen = Vec::new();
+            for (i, value) in locals.iter().chain(arguments).take(128).enumerate() {
+                let RuntimeValue::Object(obj) = value else {
+                    continue;
+                };
+                if obj.has_array_storage() {
+                    continue;
+                }
+                if let Some((_, word)) = seen.iter().find(|(prior, _)| *prior == obj) {
+                    scratch.words[i] = *word;
+                } else {
+                    seen.push((obj, scratch.words[i]));
+                }
+            }
+        }
+        scratch.property_values.clear();
+        scratch.property_values.resize(slots, 0);
+        scratch.property_store_plans.clear();
+        scratch.property_store_plans.resize(slots, None);
+        for publication in publications.iter().flatten() {
+            let word = match publication.base {
+                VirtualRegister::Local(index) => scratch.words.get(index as usize).copied(),
+                VirtualRegister::Argument(offset) => {
+                    scratch.words.get(locals_len + offset as usize).copied()
+                }
+                VirtualRegister::Constant(index) => scratch
+                    .words
+                    .get(locals_len + args_len + index as usize)
+                    .copied(),
+            };
+            let Some(word) = word else {
+                continue;
+            };
+            scratch.property_bases[publication.index] = word;
+            if let Some(store) = &publication.store {
+                scratch.property_store_plans[publication.index] = Some(store.clone());
+            } else {
+                scratch.property_values[publication.index] =
+                    scratch.publish(publication.value.clone())?;
+            }
+        }
+        scratch.property_log.clear();
+        let has_stores = publications
+            .iter()
+            .flatten()
+            .any(|publication| publication.store.is_some());
+        if has_stores {
+            // The native log writes into these initialized slots; the length
+            // stays bounded and no raw-pointer slice is constructed in Rust.
+            scratch.property_log.resize(MAX_FAST_STORE_LOG * 2, 0);
+        }
+        let log_start = scratch.property_log.as_mut_ptr();
+        let log_end = if has_stores {
+            log_start.wrapping_add(MAX_FAST_STORE_LOG * 2)
+        } else {
+            log_start
+        };
         let mut window = window;
         if let Some(active) = window.as_mut() {
             active.bind(locals, arguments, &scratch.words);
@@ -1068,6 +1164,11 @@ impl CompiledBaselineBlock {
             args_len: arg_words.len(),
             constants_ptr: const_words.as_ptr(),
             constants_len: const_words.len(),
+            property_bases_ptr: scratch.property_bases.as_ptr(),
+            property_values_ptr: scratch.property_values.as_ptr(),
+            property_hits: 0,
+            property_log_cursor: log_start,
+            property_log_end: log_end,
             remaining_budget: budget as u64,
             exit_kind: u64::MAX,
             exit_pc: 0,
@@ -1134,6 +1235,35 @@ impl CompiledBaselineBlock {
         scratch.math_scope_hits = ctx.math_scope_hits;
         scratch.math_scope_fallbacks = ctx.math_scope_fallbacks;
         let raw_return = called?;
+        scratch.native_hits = ctx.property_hits;
+        let log_len = (ctx.property_log_cursor as usize).saturating_sub(log_start as usize)
+            / (2 * std::mem::size_of::<u64>());
+        if log_len > 0 {
+            let Some(realm) = realm else {
+                return Err(ExecError::StorePlanStale);
+            };
+            let mut replayed = 0u64;
+            for entry in scratch.property_log.as_chunks::<2>().0.iter().take(log_len) {
+                let site_index = entry[0] as usize;
+                let value_word = entry[1];
+                let Some(Some(plan)) = scratch.property_store_plans.get(site_index) else {
+                    return Err(ExecError::StorePlanStale);
+                };
+                let bits = ValueBits::from_raw(value_word);
+                if !is_valid_js_scalar(bits) {
+                    return Err(ExecError::InvalidScalarBits(value_word));
+                }
+                let value = RuntimeValue::Scalar(bits);
+                let wrote = realm
+                    .own_receiver_put(&plan.base, plan.hit, value)
+                    .map_err(|_| ExecError::StorePlanStale)?;
+                if !wrote {
+                    return Err(ExecError::StorePlanStale);
+                }
+                replayed += 1;
+            }
+            scratch.store_replays = replayed;
+        }
 
         let returned = scratch.materialize(
             locals,
@@ -1367,6 +1497,7 @@ pub(super) fn compile_baseline_candidate_in(
                         | "op_call_varargs"
                         | "op_construct_varargs"
                         | "op_new_object"
+                        | "op_to_string"
                         | "op_new_array_with_size"
                         | "op_new_func"
                         | "op_new_func_exp"
@@ -1527,6 +1658,34 @@ fn compile_validated_block(
     check_disp_bound(arg_limit)?;
     check_disp_bound(block.constants().len())?;
 
+    // A native scalar store must not race a fast read of the same key in the
+    // same non-reentrant block. Collect every constant read key first.
+    let mut fast_read_keys: Vec<PropertyKey> = Vec::new();
+    for item in instructions(bytes) {
+        let Ok(inst) = item else { break };
+        let key_index = match inst.opcode().name {
+            "op_get_by_id" => match inst.operands().nth(2).map(|op| op.value) {
+                Some(Value::Unsigned(index)) => Some(index),
+                _ => None,
+            },
+            "op_get_by_val" => expect_source(inst, 2, locals, arg_limit, block.constants().len())
+                .ok()
+                .and_then(VirtualRegister::constant_index),
+            _ => None,
+        };
+        if let Some(index) = key_index
+            && let Some(key) = block
+                .constants()
+                .get(index as usize)
+                .and_then(RuntimeValue::as_utf16)
+        {
+            let key = PropertyKey::string(key.to_vec());
+            if !fast_read_keys.contains(&key) {
+                fast_read_keys.push(key);
+            }
+        }
+    }
+
     // Build lowering context and snapshot arithmetic profiles (same cold/warm rules as add.rs).
     let base_ctx = LoweringContext::try_for_block(block)
         .map_err(|e| CompileError::Refused(RefusalReason::Lowering(e)))?;
@@ -1564,6 +1723,7 @@ fn compile_validated_block(
     let mut pending_properties: Vec<PendingProperty> = Vec::new();
     let mut string_sites = BTreeMap::new();
     let mut property_sites: BTreeMap<usize, PropertySite> = BTreeMap::new();
+    let mut fast_property_sites: Vec<FastPropertySite> = Vec::new();
     let mut pending_scopes: Vec<PendingScope> = Vec::new();
     let mut scope_sites: BTreeMap<usize, ScopeSite> = BTreeMap::new();
     let mut needs_string_tables = false;
@@ -1582,6 +1742,8 @@ fn compile_validated_block(
     let mut typed_plan = TypedPlan::default();
     let mut array_plan = ArrayPlan::default();
     let mut register_moves: Vec<(VirtualRegister, VirtualRegister)> = Vec::new();
+    // The register moves just before the instruction, which a call's argument window is made of.
+    let mut move_run: Vec<(VirtualRegister, VirtualRegister)> = Vec::new();
 
     // Pre-plan eligible pure scalar leaf inline sites so every entry/exit stub uses one
     // consistent 16-byte-aligned scratch frame for inlined callee locals.
@@ -1679,6 +1841,11 @@ fn compile_validated_block(
 
         let slow_before = pending_slows.len();
         let opcode = inst.opcode();
+        let preceding_moves = if opcode.name == "op_mov" {
+            Vec::new()
+        } else {
+            std::mem::take(&mut move_run)
+        };
         match opcode.name {
             "op_enter" => {
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
@@ -1740,6 +1907,7 @@ fn compile_validated_block(
                 emit_load_vreg(&mut enc, src, Gpr::Rax)?;
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
                 register_moves.push((VirtualRegister::Local(dst), src));
+                move_run.push((VirtualRegister::Local(dst), src));
             }
             "op_add" | "op_sub" => {
                 let double_op = if opcode.name == "op_add" {
@@ -4071,6 +4239,7 @@ fn compile_validated_block(
                         direct: false,
                         strict: false,
                         resume_pc,
+                        fast_index: None,
                     },
                 );
                 pending_properties.push(PendingProperty {
@@ -4096,6 +4265,14 @@ fn compile_validated_block(
                     }));
                 }
                 let resume_pc = pc + inst.size();
+                let fast_index = fast_get_site(
+                    &mut fast_property_sites,
+                    block.constants(),
+                    pc,
+                    base,
+                    dst,
+                    prop_idx,
+                );
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 known_math_local.remove(&dst);
                 let hoisted = emit_hoisted_math_property_get(
@@ -4108,7 +4285,11 @@ fn compile_validated_block(
                     &mut math_lookup_mask,
                     &mut known_math_local,
                 )?;
-                let site = enc.jmp_rel32();
+                let site = if let Some(index) = fast_index {
+                    emit_fast_property_get(&mut enc, &fast_property_sites[index as usize])?
+                } else {
+                    enc.jmp_rel32()
+                };
                 property_sites.insert(
                     pc,
                     PropertySite {
@@ -4121,6 +4302,7 @@ fn compile_validated_block(
                         direct: false,
                         strict: false,
                         resume_pc,
+                        fast_index,
                     },
                 );
                 pending_properties.push(PendingProperty {
@@ -4159,6 +4341,19 @@ fn compile_validated_block(
                     }));
                 };
                 let resume_pc = pc + inst.size();
+                let fast_index = if direct {
+                    None
+                } else {
+                    fast_store_site(
+                        &mut fast_property_sites,
+                        &fast_read_keys,
+                        block.constants(),
+                        pc,
+                        base,
+                        value,
+                        prop_idx,
+                    )
+                };
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 // `array.length = n` that shortens an array copied into the frame is done in
                 // the copy. Every other store, and the direct form, is the host's.
@@ -4180,7 +4375,11 @@ fn compile_validated_block(
                     None
                 };
                 let handoff_at = enc.len();
-                let site = enc.jmp_rel32();
+                let sites = if let Some(index) = fast_index {
+                    emit_fast_property_store(&mut enc, &fast_property_sites[index as usize])?
+                } else {
+                    vec![enc.jmp_rel32()]
+                };
                 if let Some(array) = array {
                     let after = enc.len();
                     super::array_native::link_branches(&mut enc, array, handoff_at, after)?;
@@ -4198,19 +4397,36 @@ fn compile_validated_block(
                         direct,
                         strict,
                         resume_pc,
+                        fast_index,
                     },
                 );
-                pending_properties.push(PendingProperty {
-                    site,
-                    pc,
-                    resume_pc,
-                });
+                for site in sites {
+                    pending_properties.push(PendingProperty {
+                        site,
+                        pc,
+                        resume_pc,
+                    });
+                }
             }
             "op_get_by_val" | "op_in_by_val" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let base = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let key = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
                 let resume_pc = pc + inst.size();
+                let fast_index = if opcode.name == "op_get_by_val" {
+                    key.constant_index().and_then(|key_index| {
+                        fast_get_site(
+                            &mut fast_property_sites,
+                            block.constants(),
+                            pc,
+                            base,
+                            dst,
+                            key_index,
+                        )
+                    })
+                } else {
+                    None
+                };
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 known_math_local.remove(&dst);
                 let hoisted = if opcode.name == "op_get_by_val" {
@@ -4362,7 +4578,11 @@ fn compile_validated_block(
                     false
                 };
                 if !string_handled && sites.is_empty() {
-                    sites.push(enc.jmp_rel32());
+                    sites.push(if let Some(index) = fast_index {
+                        emit_fast_property_get(&mut enc, &fast_property_sites[index as usize])?
+                    } else {
+                        enc.jmp_rel32()
+                    });
                 }
                 if let Some(array) = array {
                     let after = enc.len();
@@ -4385,6 +4605,7 @@ fn compile_validated_block(
                         direct: false,
                         strict: false,
                         resume_pc,
+                        fast_index,
                     },
                 );
                 for site in sites {
@@ -4413,6 +4634,21 @@ fn compile_validated_block(
                 let direct = opcode.name == "op_put_by_val_direct";
                 let strict = ecma_raw == 0;
                 let resume_pc = pc + inst.size();
+                let fast_index = if direct {
+                    None
+                } else {
+                    key.constant_index().and_then(|key_index| {
+                        fast_store_site(
+                            &mut fast_property_sites,
+                            &fast_read_keys,
+                            block.constants(),
+                            pc,
+                            base,
+                            value,
+                            key_index,
+                        )
+                    })
+                };
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 // An element store into an array copied into the frame is done in the copy
                 // before the typed array path is tried. A direct store defines, and is the host's.
@@ -4453,7 +4689,14 @@ fn compile_validated_block(
                     )?
                 };
                 if sites.is_empty() {
-                    sites.push(enc.jmp_rel32());
+                    if let Some(index) = fast_index {
+                        sites.extend(emit_fast_property_store(
+                            &mut enc,
+                            &fast_property_sites[index as usize],
+                        )?);
+                    } else {
+                        sites.push(enc.jmp_rel32());
+                    }
                 }
                 if let Some(array) = array {
                     let after = enc.len();
@@ -4476,6 +4719,7 @@ fn compile_validated_block(
                         direct,
                         strict,
                         resume_pc,
+                        fast_index,
                     },
                 );
                 for site in sites {
@@ -4707,7 +4951,7 @@ fn compile_validated_block(
                     reason: SlowExitReason::VmHelper,
                 });
             }
-            "op_new_array_with_size" => {
+            "op_to_string" | "op_new_array_with_size" => {
                 let _dst = expect_local(inst, 0, locals)?;
                 let _len = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
@@ -4911,6 +5155,17 @@ fn compile_validated_block(
                                 let after_call = enc.len();
                                 enc.patch_rel32(done, after_call)
                                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                                if let Some(bits) = fold_math_call_constant(
+                                    intrinsic,
+                                    argc,
+                                    end,
+                                    block.constants(),
+                                    &known_const_local,
+                                ) {
+                                    known_const_local.insert(dst, bits);
+                                } else {
+                                    known_const_local.remove(&dst);
+                                }
                                 continue;
                             }
                         }
@@ -5052,11 +5307,56 @@ fn compile_validated_block(
                                 if let Some(site) = string_done {
                                     enc.patch_rel32(site, enc.len()).map_err(link)?;
                                 }
+                                if let VirtualRegister::Local(local_idx) = callee
+                                    && let Some(intrinsic) =
+                                        known_math_local.get(&local_idx).copied()
+                                    && let Some(bits) = fold_math_call_constant(
+                                        intrinsic,
+                                        argc,
+                                        end,
+                                        block.constants(),
+                                        &known_const_local,
+                                    )
+                                {
+                                    known_const_local.insert(dst, bits);
+                                } else {
+                                    known_const_local.remove(&dst);
+                                }
                                 continue;
                             }
                         }
                         _ => {}
                     }
+                    // The string and array paths share the HasMethod host call.
+                    // Select the copied array only for a proved push/pop key.
+                    let method =
+                        if block.array_call(pc) == Some(ArrayCall::HasMethod) && count_usize == 3 {
+                            let moved = |to: VirtualRegister| {
+                                preceding_moves
+                                    .iter()
+                                    .rev()
+                                    .find(|(dst, _)| *dst == to)
+                                    .map(|&(_, src)| src)
+                            };
+                            let named = end
+                                .checked_sub(1)
+                                .map(|idx| VirtualRegister::Local(idx as u32))
+                                .and_then(moved)
+                                .and_then(|src| src.constant_index())
+                                .and_then(|index| block.constants().get(index as usize))
+                                .and_then(RuntimeValue::as_utf16);
+                            named.and_then(|units| {
+                                if units.iter().copied().eq("push".encode_utf16()) {
+                                    Some(true)
+                                } else if units.iter().copied().eq("pop".encode_utf16()) {
+                                    Some(false)
+                                } else {
+                                    None
+                                }
+                            })
+                        } else {
+                            None
+                        };
                     if kind == CallSiteKind::Call
                         && block.is_check_method_call(pc)
                         && count_usize >= 2
@@ -5073,6 +5373,7 @@ fn compile_validated_block(
                             &mut pending_calls,
                         )?;
                     } else if kind == CallSiteKind::Call
+                        && method.is_none()
                         && block.is_shared_has_method_call(pc)
                         && count_usize >= 3
                     {
@@ -5138,7 +5439,62 @@ fn compile_validated_block(
                         )?;
                     } else {
                         emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                        // `push` and `pop` of an array held in the frame, and the question whether they
+                        // are functions of script, are answered in the copy when it was found to have the
+                        // original methods. The window holds the arguments from `end - 1` down. Anything
+                        // else leaves before anything is written and takes the call handoff below.
+                        let array = if kind == CallSiteKind::Call {
+                            let constants = block.constants().len();
+                            let window = |back: usize| {
+                                end.checked_sub(back)
+                                    .map(|index| VirtualRegister::Local(index as u32))
+                            };
+                            match (block.array_call(pc), count_usize) {
+                                (Some(ArrayCall::HasMethod), 3) => match (method, window(2)) {
+                                    (Some(push), Some(receiver)) => Some((
+                                        super::array_native::emit_method_check(
+                                            &mut enc, constants, dst, receiver, push,
+                                        )?,
+                                        receiver,
+                                        push,
+                                    )),
+                                    _ => None,
+                                },
+                                (Some(ArrayCall::Push), 3) => match (window(1), window(2)) {
+                                    (Some(receiver), Some(value)) => Some((
+                                        super::array_native::emit_push(
+                                            &mut enc, constants, dst, receiver, value,
+                                        )?,
+                                        receiver,
+                                        true,
+                                    )),
+                                    _ => None,
+                                },
+                                (Some(ArrayCall::Pop), 2) => match window(1) {
+                                    Some(receiver) => Some((
+                                        super::array_native::emit_pop(
+                                            &mut enc, constants, dst, receiver,
+                                        )?,
+                                        receiver,
+                                        false,
+                                    )),
+                                    None => None,
+                                },
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let handoff_at = enc.len();
                         let site = enc.jmp_rel32();
+                        if let Some((branches, receiver, push)) = array {
+                            let after = enc.len();
+                            super::array_native::link_branches(
+                                &mut enc, branches, handoff_at, after,
+                            )?;
+                            array_plan.use_base(receiver);
+                            array_plan.use_method(push);
+                        }
                         pending_calls.push(PendingCall {
                             site,
                             pc,
@@ -5562,6 +5918,29 @@ fn compile_validated_block(
     array_plan.close(&register_moves);
 
     let constants = block.constants().to_vec();
+    let fast_property_slot_count = fast_property_sites
+        .iter()
+        .map(|site| site.index + 1)
+        .max()
+        .unwrap_or(0);
+    let mut fast_base_locals: Vec<u32> = fast_property_sites
+        .iter()
+        .filter_map(|site| match site.base {
+            VirtualRegister::Local(index) => Some(index),
+            _ => None,
+        })
+        .collect();
+    fast_base_locals.sort_unstable();
+    fast_base_locals.dedup();
+    let mut fast_base_args: Vec<u32> = fast_property_sites
+        .iter()
+        .filter_map(|site| match site.base {
+            VirtualRegister::Argument(offset) => Some(offset),
+            _ => None,
+        })
+        .collect();
+    fast_base_args.sort_unstable();
+    fast_base_args.dedup();
     Ok(CompiledBaselineBlock {
         function_index,
         locals,
@@ -5577,6 +5956,10 @@ fn compile_validated_block(
         property_resume_entries,
         property_sites,
         string_sites,
+        fast_property_sites,
+        fast_property_slot_count,
+        fast_base_locals,
+        fast_base_args,
         scope_resume_entries,
         scope_sites,
         slow_resume_targets,
@@ -5632,6 +6015,7 @@ fn is_linear_slow_resumable_opcode(name: &str) -> bool {
             | "op_stricteq"
             | "op_nstricteq"
             | "op_new_object"
+            | "op_to_string"
             | "op_new_array_with_size"
             | "op_new_func"
             | "op_new_func_exp"
@@ -6627,6 +7011,133 @@ fn emit_init_locals_undefined(enc: &mut X86_64Encoder, locals: usize) -> Result<
     Ok(())
 }
 
+fn fast_store_site(
+    fast_sites: &mut Vec<FastPropertySite>,
+    read_keys: &[PropertyKey],
+    constants: &[RuntimeValue],
+    pc: usize,
+    base: VirtualRegister,
+    value: VirtualRegister,
+    key_index: u32,
+) -> Option<u32> {
+    if fast_sites.len() >= MAX_FAST_PROPERTY_SITES
+        || !matches!(
+            base,
+            VirtualRegister::Local(_) | VirtualRegister::Argument(_)
+        )
+    {
+        return None;
+    }
+    let key = constants.get(key_index as usize)?.as_utf16()?;
+    let key = PropertyKey::string(key.to_vec());
+    if read_keys.iter().any(|read| read == &key) {
+        return None;
+    }
+    let index = fast_sites.len();
+    fast_sites.push(FastPropertySite {
+        index,
+        pc,
+        base,
+        dst_local: 0,
+        key,
+        store: Some(super::property_fast::FastStoreSite { value }),
+    });
+    Some(index as u32)
+}
+
+fn emit_fast_property_store(
+    enc: &mut X86_64Encoder,
+    site: &FastPropertySite,
+) -> Result<Vec<BranchSite>, CompileError> {
+    let Some(store) = &site.store else {
+        return Ok(vec![enc.jmp_rel32()]);
+    };
+    emit_load_vreg(enc, site.base, Gpr::Rsi)?;
+    enc.movq_mr(CTX_PROPERTY_BASES_PTR_OFFSET, Gpr::R15, Gpr::Rax);
+    let disp = slot_disp(site.index)?;
+    enc.movq_mr(disp, Gpr::Rax, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rsi);
+    let base_fallback = enc.jne_rel32();
+    emit_load_vreg(enc, store.value, Gpr::Rax)?;
+    enc.movq_i64r(NOT_CELL_MASK, Gpr::Rdx);
+    enc.testq_rr(Gpr::Rdx, Gpr::Rax);
+    let cell_fallback = enc.je_rel32();
+    enc.movq_mr(CTX_PROPERTY_LOG_CURSOR_OFFSET, Gpr::R15, Gpr::Rdx);
+    enc.movq_mr(CTX_PROPERTY_LOG_END_OFFSET, Gpr::R15, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rdx);
+    let full_fallback = enc.jae_rel32();
+    enc.decq_r(Gpr::R13);
+    enc.movq_i64r(site.index as u64, Gpr::R8);
+    enc.movq_rm(Gpr::R8, 0, Gpr::Rdx);
+    enc.movq_rm(Gpr::Rax, 8, Gpr::Rdx);
+    enc.addq_ir(16, Gpr::Rdx);
+    enc.movq_rm(Gpr::Rdx, CTX_PROPERTY_LOG_CURSOR_OFFSET, Gpr::R15);
+    Ok(vec![base_fallback, cell_fallback, full_fallback])
+}
+
+fn fast_get_site(
+    fast_sites: &mut Vec<FastPropertySite>,
+    constants: &[RuntimeValue],
+    pc: usize,
+    base: VirtualRegister,
+    dst_local: u32,
+    key_index: u32,
+) -> Option<u32> {
+    if fast_sites.len() >= MAX_FAST_PROPERTY_SITES
+        || !matches!(
+            base,
+            VirtualRegister::Local(_) | VirtualRegister::Argument(_)
+        )
+    {
+        return None;
+    }
+    let key = constants.get(key_index as usize)?.as_utf16()?;
+    let key = PropertyKey::string(key.to_vec());
+    if let Some(existing) = fast_sites
+        .iter()
+        .find(|site| site.base == base && site.key == key && site.store.is_none())
+    {
+        let index = existing.index as u32;
+        fast_sites.push(FastPropertySite {
+            index: index as usize,
+            pc,
+            base,
+            dst_local,
+            key,
+            store: None,
+        });
+        return Some((fast_sites.len() - 1) as u32);
+    }
+    let index = fast_sites.len();
+    fast_sites.push(FastPropertySite {
+        index,
+        pc,
+        base,
+        dst_local,
+        key,
+        store: None,
+    });
+    Some(index as u32)
+}
+
+fn emit_fast_property_get(
+    enc: &mut X86_64Encoder,
+    site: &FastPropertySite,
+) -> Result<BranchSite, CompileError> {
+    emit_load_vreg(enc, site.base, Gpr::Rsi)?;
+    enc.movq_mr(CTX_PROPERTY_BASES_PTR_OFFSET, Gpr::R15, Gpr::Rax);
+    let disp = slot_disp(site.index)?;
+    enc.movq_mr(disp, Gpr::Rax, Gpr::Rcx);
+    enc.cmpq_rr(Gpr::Rcx, Gpr::Rsi);
+    let fallback = enc.jne_rel32();
+    enc.decq_r(Gpr::R13);
+    enc.movq_mr(CTX_PROPERTY_VALUES_PTR_OFFSET, Gpr::R15, Gpr::Rax);
+    enc.movq_mr(disp, Gpr::Rax, Gpr::Rax);
+    emit_store_local(enc, Gpr::Rax, site.dst_local)?;
+    enc.incq_m(CTX_PROPERTY_HITS_OFFSET, Gpr::R15);
+    Ok(fallback)
+}
+
 pub(super) fn emit_load_vreg(
     enc: &mut X86_64Encoder,
     vreg: VirtualRegister,
@@ -6778,14 +7289,7 @@ fn emit_inline_math_intrinsic(
     let link = |e| CompileError::Refused(RefusalReason::Link(e));
     let arg_reg = |index: usize| VirtualRegister::Local((end - 1 - index) as u32);
     match intrinsic {
-        MathIntrinsic::Abs
-        | MathIntrinsic::Sqrt
-        | MathIntrinsic::Fround
-        | MathIntrinsic::Floor
-        | MathIntrinsic::Ceil
-        | MathIntrinsic::Trunc
-        | MathIntrinsic::Round
-        | MathIntrinsic::Sign => {
+        MathIntrinsic::Sqrt | MathIntrinsic::Fround => {
             emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
             fallbacks.push(
                 enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
@@ -6803,6 +7307,104 @@ fn emit_inline_math_intrinsic(
             .map_err(link)?;
             enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
                 .map_err(link)?;
+        }
+        MathIntrinsic::Floor
+        | MathIntrinsic::Ceil
+        | MathIntrinsic::Trunc
+        | MathIntrinsic::Round => {
+            // An Int32 value is already integral and signed-zero free, so these
+            // unary intrinsics return the same tagged word without touching SSE.
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+            enc.movq_rr(Gpr::Rsi, Gpr::Rax);
+            let done = enc.jmp_rel32();
+            let float_path = enc.len();
+            enc.patch_rel32(not_int, float_path).map_err(link)?;
+            fallbacks.push(
+                enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                    .map_err(link)?,
+            );
+            math::emit_unary_float(
+                enc,
+                intrinsic,
+                Xmm::Xmm0,
+                Xmm::Xmm1,
+                Xmm::Xmm2,
+                Xmm::Xmm3,
+                Gpr::Rcx,
+            )
+            .map_err(link)?;
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                .map_err(link)?;
+            let after = enc.len();
+            enc.patch_rel32(done, after).map_err(link)?;
+        }
+        MathIntrinsic::Abs => {
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+            enc.movl_rr(Gpr::Rsi, Gpr::Rax);
+            enc.testl_rr(Gpr::Rax, Gpr::Rax);
+            let positive = enc.jns_rel32();
+            enc.negl_r(Gpr::Rax);
+            let overflow = enc.jo_rel32();
+            let int_done = enc.len();
+            enc.patch_rel32(positive, int_done).map_err(link)?;
+            enc.orq_rr(Gpr::R14, Gpr::Rax);
+            let done = enc.jmp_rel32();
+            let float_path = enc.len();
+            enc.patch_rel32(not_int, float_path).map_err(link)?;
+            enc.patch_rel32(overflow, float_path).map_err(link)?;
+            fallbacks.push(
+                enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                    .map_err(link)?,
+            );
+            math::emit_unary_float(
+                enc,
+                intrinsic,
+                Xmm::Xmm0,
+                Xmm::Xmm1,
+                Xmm::Xmm2,
+                Xmm::Xmm3,
+                Gpr::Rcx,
+            )
+            .map_err(link)?;
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                .map_err(link)?;
+            let after = enc.len();
+            enc.patch_rel32(done, after).map_err(link)?;
+        }
+        MathIntrinsic::Sign => {
+            // Int32 sign is exactly (-1, 0, 1) and never -0.0.
+            emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
+            let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+            enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+            enc.setcc_r(Condition::Greater, Gpr::Rax);
+            enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+            enc.setcc_r(Condition::Less, Gpr::Rcx);
+            enc.movzbl_rr(Gpr::Rcx, Gpr::Rcx);
+            enc.subl_rr(Gpr::Rcx, Gpr::Rax);
+            enc.orq_rr(Gpr::R14, Gpr::Rax);
+            let done = enc.jmp_rel32();
+            let float_path = enc.len();
+            enc.patch_rel32(not_int, float_path).map_err(link)?;
+            fallbacks.push(
+                enc.extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
+                    .map_err(link)?,
+            );
+            math::emit_unary_float(
+                enc,
+                intrinsic,
+                Xmm::Xmm0,
+                Xmm::Xmm1,
+                Xmm::Xmm2,
+                Xmm::Xmm3,
+                Gpr::Rcx,
+            )
+            .map_err(link)?;
+            enc.box_number_purified(Xmm::Xmm0, Xmm::Xmm1, Gpr::Rax, Gpr::Rcx, Gpr::R14)
+                .map_err(link)?;
+            let after = enc.len();
+            enc.patch_rel32(done, after).map_err(link)?;
         }
         MathIntrinsic::Clz32 => {
             emit_load_vreg(enc, arg_reg(0), Gpr::Rsi)?;
@@ -7645,6 +8247,26 @@ fn record_unary_constant(
             known.remove(&dst);
         }
     }
+}
+
+/// Fold a Math call whose arguments are all compile-time numeric constants.
+/// The result is only a downstream hint (constant exponents re-check the
+/// runtime word), so an inexact reference cannot change observable behavior.
+fn fold_math_call_constant(
+    intrinsic: MathIntrinsic,
+    argc: usize,
+    end: usize,
+    constants: &[RuntimeValue],
+    known: &HashMap<u32, ValueBits>,
+) -> Option<ValueBits> {
+    let mut values = Vec::with_capacity(argc);
+    for index in 0..argc {
+        let reg = VirtualRegister::Local((end - 1 - index) as u32);
+        values.push(known_number(reg, constants, known)?.as_number()?);
+    }
+    Some(ValueBits::from_number_purified(
+        intrinsic.apply_slice(&values),
+    ))
 }
 
 fn const_int32(vreg: VirtualRegister, constants: &[RuntimeValue]) -> Option<i32> {

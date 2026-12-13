@@ -316,6 +316,13 @@ impl CachedOutcome {
     }
 }
 
+/// One revalidated own-data receiver slot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MonoReceiverHit {
+    pub(crate) guard: ShapeGuard,
+    pub(crate) offset: PropertyOffset,
+}
+
 #[derive(Clone, Debug)]
 struct AccessCase {
     receiver: ShapeGuard,
@@ -355,6 +362,8 @@ pub struct PropertyInlineCache {
     cases: Vec<AccessCase>,
     megamorphic: bool,
     invalidated: bool,
+    /// Native or guarded own-slot hits served without a chain walk.
+    fast_hits: u64,
 }
 
 impl PropertyInlineCache {
@@ -373,6 +382,7 @@ impl PropertyInlineCache {
             cases: Vec::new(),
             megamorphic: false,
             invalidated: false,
+            fast_hits: 0,
         }
     }
 
@@ -416,6 +426,49 @@ impl PropertyInlineCache {
     /// check.
     pub fn take_invalidated(&mut self) -> bool {
         std::mem::take(&mut self.invalidated)
+    }
+
+    /// Returns the number of own-slot hits served without a chain walk.
+    #[cfg_attr(not(feature = "baseline-jit"), allow(dead_code))]
+    pub(crate) fn fast_hits(&self) -> u64 {
+        self.fast_hits
+    }
+
+    /// Records one guarded own-slot hit.
+    pub(crate) fn record_fast_hit(&mut self) {
+        self.fast_hits = self.fast_hits.saturating_add(1);
+    }
+
+    /// The one recorded own-data receiver case, when the site is monomorphic.
+    pub(crate) fn monomorphic_receiver_hit(&self) -> Option<MonoReceiverHit> {
+        if self.megamorphic || self.invalidated || self.cases.len() != 1 {
+            return None;
+        }
+        self.own_receiver_hits().next()
+    }
+
+    /// Every recorded own-data receiver case, in learning order.
+    ///
+    /// A caller that already holds one receiver can revalidate each hit
+    /// against that receiver's live shape and use the one that matches. The
+    /// cases are bounded by the cache capacity and megamorphic or invalidated
+    /// caches yield nothing.
+    pub(crate) fn own_receiver_hits(&self) -> impl Iterator<Item = MonoReceiverHit> + '_ {
+        self.cases.iter().filter_map(move |case| {
+            if self.megamorphic || self.invalidated {
+                return None;
+            }
+            match case.outcome {
+                CachedOutcome::Hit {
+                    holder: Holder::Receiver,
+                    offset,
+                } => Some(MonoReceiverHit {
+                    guard: case.receiver,
+                    offset,
+                }),
+                _ => None,
+            }
+        })
     }
 
     /// Decides the access described by `chain`.

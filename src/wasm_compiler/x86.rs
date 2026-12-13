@@ -157,6 +157,7 @@ struct Handoff<'a> {
     leave_rax: bool,
 }
 struct Body {
+    traps: bool,
     enc: X86_64Encoder,
     slots: usize,
     reuses: usize,
@@ -177,6 +178,7 @@ impl Leaf {
             return None;
         }
         let Body {
+            traps,
             enc: body,
             slots: slot,
             reuses,
@@ -190,12 +192,7 @@ impl Leaf {
         enc.append_raw_verified_fast_path(body.bytes());
         // Trapping arithmetic must return at its own origin. Restrict
         // repetition to infallible straight-line bodies with no effects.
-        let repeat = self_edge
-            && outputs.len() == inputs
-            && !ids.iter().any(|&id| {
-                let v = proc.value(id);
-                matches!(v.opcode(), Div | Mod | UDiv | UMod) && v.ty().is_int()
-            });
+        let repeat = self_edge && outputs.len() == inputs && !traps;
         if repeat && branch {
             repeat_edge(&mut enc, header, start, slot, outputs)?;
         }
@@ -240,6 +237,7 @@ impl Leaf {
         // The sole result must be the very last instruction before return.
         let places = locations(proc, ids, if handoff.leave_rax { &[] } else { outputs })?;
         let mut reuses = 0;
+        let mut traps = false;
         let start = ids.first()?.index();
         let mut enc = X86_64Encoder::new();
         for (slot, &id) in ids.iter().enumerate() {
@@ -423,9 +421,11 @@ impl Leaf {
                             enc.movq_xmm_gpr(Xmm0, Rax);
                         }
                         (Type::Int32, op @ (Div | Mod)) => {
+                            traps = true;
                             checked_div(&mut enc, v.origin().bytecode_index()?, op == Mod)?
                         }
                         (width @ (Type::Int32 | Type::Int64), op @ (UDiv | UMod)) => {
+                            traps = true;
                             let pc = v.origin().bytecode_index()?;
                             let fault = i32::try_from(pc.checked_mul(4)?).ok()? | 2;
                             if width == Type::Int64 {
@@ -502,6 +502,7 @@ impl Leaf {
                         enc.movl_i32r(0, Rax);
                     }
                     return Some(Body {
+                        traps,
                         enc,
                         slots: slot,
                         reuses,
@@ -542,6 +543,11 @@ impl Leaf {
             args_len: args.len(),
             constants_ptr: std::ptr::null(),
             constants_len: 0,
+            property_bases_ptr: std::ptr::null(),
+            property_values_ptr: std::ptr::null(),
+            property_hits: 0,
+            property_log_cursor: std::ptr::null_mut(),
+            property_log_end: std::ptr::null_mut(),
             remaining_budget: allowance,
             exit_kind: 0,
             exit_pc: 0,
@@ -698,6 +704,11 @@ impl Leaf {
             args_len: args.len(),
             constants_ptr: std::ptr::null(),
             constants_len: 0,
+            property_bases_ptr: std::ptr::null(),
+            property_values_ptr: std::ptr::null(),
+            property_hits: 0,
+            property_log_cursor: std::ptr::null_mut(),
+            property_log_end: std::ptr::null_mut(),
             remaining_budget: 0,
             exit_kind: 0,
             exit_pc: 0,

@@ -282,6 +282,7 @@ pub(super) fn native_index_key(
 /// - `Rcx` holds the 32-bit UTF-16 length
 ///
 /// Any non-cell, misaligned, out-of-range, or non-string handle jumps to `guards`.
+/// Clobbers `Rcx`, `Rdx`, `Rsi`, `R8` and `R9`; `Rax` is preserved.
 pub(super) fn emit_guard_string_cell(enc: &mut X86_64Encoder, guards: &mut Vec<BranchSite>) {
     // Reject immediates, empty/deleted words, and misaligned patterns.
     enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
@@ -2020,10 +2021,12 @@ fn emit_string_concat_body(
     commit_jumps: &mut Vec<BranchSite>,
     deferred_handoffs: &mut Vec<BranchSite>,
 ) -> Result<(), CompileError> {
-    // Guard receiver is a primitive flat string or rope (`R8 = receiver_len`).
+    // Guard receiver is a primitive flat string or rope (`R11 = receiver_len`).
+    // The guard clobbers `R8`/`R9`, so keep every length in a register the
+    // following guards preserve.
     emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::Rax)?;
     emit_guard_string_cell(enc, guards);
-    enc.movl_rr(Gpr::Rcx, Gpr::R8);
+    enc.movl_rr(Gpr::Rcx, Gpr::R11);
 
     let Some(a0_local) = arg0_local else {
         // 0-arg `s.concat()` -> return receiver unchanged.
@@ -2032,19 +2035,20 @@ fn emit_string_concat_body(
         return Ok(());
     };
 
-    // Guard arg0 is a primitive string/rope (`R11 = arg0_len`).
+    // Guard arg0 is a primitive string/rope (`R10 = arg0_len`).
     emit_load_vreg(enc, VirtualRegister::Local(a0_local), Gpr::Rax)?;
     emit_guard_string_cell(enc, guards);
-    enc.movl_rr(Gpr::Rcx, Gpr::R11);
+    enc.movl_rr(Gpr::Rcx, Gpr::R10);
 
     if let Some(a1_local) = arg1_local {
-        // 2-arg `s.concat(a0, a1)`: guard arg1 is primitive string/rope (`Rdx = arg1_len`).
+        // 2-arg `s.concat(a0, a1)`: guard arg1 is primitive string/rope
+        // (`Rdx = arg1_len`, safe because no further guard follows).
         emit_load_vreg(enc, VirtualRegister::Local(a1_local), Gpr::Rax)?;
         emit_guard_string_cell(enc, guards);
         enc.movl_rr(Gpr::Rcx, Gpr::Rdx);
 
         // If `arg0_len == 0 && arg1_len == 0`, return receiver natively.
-        enc.movl_rr(Gpr::R11, Gpr::Rax);
+        enc.movl_rr(Gpr::R10, Gpr::Rax);
         enc.orl_rr(Gpr::Rdx, Gpr::Rax);
         let non_empty_args = enc.jne_rel32();
         emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::R10)?;
@@ -2055,10 +2059,10 @@ fn emit_string_concat_body(
             .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
 
         // Check `receiver_len + arg0_len + arg1_len <= i32::MAX` (64-bit unsigned).
-        enc.addq_rr(Gpr::R11, Gpr::R8);
-        enc.addq_rr(Gpr::Rdx, Gpr::R8);
+        enc.addq_rr(Gpr::R10, Gpr::R11);
+        enc.addq_rr(Gpr::Rdx, Gpr::R11);
         enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
-        enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+        enc.cmpq_rr(Gpr::Rax, Gpr::R11);
         guards.push(enc.ja_rel32());
         deferred_handoffs.push(enc.jmp_rel32());
         return Ok(());
@@ -2066,7 +2070,7 @@ fn emit_string_concat_body(
 
     // 1-arg `s.concat(a0)`:
     // If `arg0_len == 0` -> return receiver natively.
-    enc.testl_rr(Gpr::R11, Gpr::R11);
+    enc.testl_rr(Gpr::R10, Gpr::R10);
     let a0_nonempty = enc.jne_rel32();
     emit_load_vreg(enc, VirtualRegister::Local(receiver_local), Gpr::R10)?;
     commit_jumps.push(enc.jmp_rel32());
@@ -2075,7 +2079,7 @@ fn emit_string_concat_body(
     enc.patch_rel32(a0_nonempty, a0_nonempty_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     // If `receiver_len == 0` -> return arg0 natively.
-    enc.testl_rr(Gpr::R8, Gpr::R8);
+    enc.testl_rr(Gpr::R11, Gpr::R11);
     let recv_nonempty = enc.jne_rel32();
     emit_load_vreg(enc, VirtualRegister::Local(a0_local), Gpr::R10)?;
     commit_jumps.push(enc.jmp_rel32());
@@ -2084,9 +2088,9 @@ fn emit_string_concat_body(
     enc.patch_rel32(recv_nonempty, recv_nonempty_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     // Check `receiver_len + arg0_len <= i32::MAX`.
-    enc.addq_rr(Gpr::R11, Gpr::R8);
+    enc.addq_rr(Gpr::R10, Gpr::R11);
     enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
-    enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+    enc.cmpq_rr(Gpr::Rax, Gpr::R11);
     guards.push(enc.ja_rel32());
     deferred_handoffs.push(enc.jmp_rel32());
     Ok(())
@@ -2117,18 +2121,20 @@ pub(super) fn emit_string_add_fast_path(
     let mut guards = Vec::new();
     let mut commit_jumps = Vec::new();
 
-    // Guard lhs is a primitive flat string or rope (`R8 = lhs_len`).
+    // Guard lhs is a primitive flat string or rope (`R11 = lhs_len`). The guard
+    // clobbers `R8`/`R9`, so keep the lhs length in a register it preserves
+    // across the rhs guard below.
     emit_load_vreg(enc, lhs, Gpr::Rax)?;
-    emit_guard_string_cell(enc, &mut guards);
-    enc.movl_rr(Gpr::Rcx, Gpr::R8);
-
-    // Guard rhs is a primitive flat string or rope (`R11 = rhs_len`).
-    emit_load_vreg(enc, rhs, Gpr::Rax)?;
     emit_guard_string_cell(enc, &mut guards);
     enc.movl_rr(Gpr::Rcx, Gpr::R11);
 
+    // Guard rhs is a primitive flat string or rope (`R10 = rhs_len`).
+    emit_load_vreg(enc, rhs, Gpr::Rax)?;
+    emit_guard_string_cell(enc, &mut guards);
+    enc.movl_rr(Gpr::Rcx, Gpr::R10);
+
     // Empty lhs -> return rhs natively.
-    enc.testl_rr(Gpr::R8, Gpr::R8);
+    enc.testl_rr(Gpr::R11, Gpr::R11);
     let lhs_nonempty = enc.jne_rel32();
     emit_load_vreg(enc, rhs, Gpr::R10)?;
     commit_jumps.push(enc.jmp_rel32());
@@ -2137,7 +2143,7 @@ pub(super) fn emit_string_add_fast_path(
     enc.patch_rel32(lhs_nonempty, lhs_nonempty_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     // Empty rhs -> return lhs natively.
-    enc.testl_rr(Gpr::R11, Gpr::R11);
+    enc.testl_rr(Gpr::R10, Gpr::R10);
     let rhs_nonempty = enc.jne_rel32();
     emit_load_vreg(enc, lhs, Gpr::R10)?;
     commit_jumps.push(enc.jmp_rel32());
@@ -2146,9 +2152,9 @@ pub(super) fn emit_string_add_fast_path(
     enc.patch_rel32(rhs_nonempty, rhs_nonempty_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     // Verify combined length `<= i32::MAX` (64-bit unsigned add).
-    enc.addq_rr(Gpr::R11, Gpr::R8);
+    enc.addq_rr(Gpr::R10, Gpr::R11);
     enc.movq_i64r(i32::MAX as u64, Gpr::Rax);
-    enc.cmpq_rr(Gpr::Rax, Gpr::R8);
+    enc.cmpq_rr(Gpr::Rax, Gpr::R11);
     guards.push(enc.ja_rel32());
 
     // Validated non-empty string concat -> defer materialization to StringHandoff.
@@ -2214,6 +2220,8 @@ pub(super) fn emit_shared_has_method_fast_path(
         (b'u' as u64) | ((b'd' as u64) << 16) | ((b'e' as u64) << 32) | ((b's' as u64) << 48);
     const INDE_W0: u64 =
         (b'i' as u64) | ((b'n' as u64) << 16) | ((b'd' as u64) << 32) | ((b'e' as u64) << 48);
+    const CONC_W0: u64 =
+        (b'c' as u64) | ((b'o' as u64) << 16) | ((b'n' as u64) << 32) | ((b'c' as u64) << 48);
 
     emit_budget_check(enc, pc, pending_budgets);
     let mut guards = Vec::new();
@@ -2248,7 +2256,7 @@ pub(super) fn emit_shared_has_method_fast_path(
     enc.patch_rel32(check_index_of, check_idx_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     enc.cmpl_ir(7, Gpr::Rcx);
-    guards.push(enc.jne_rel32());
+    let check_concat = enc.jne_rel32();
     enc.movq_mr(0, Gpr::R11, Gpr::Rax);
     enc.movq_i64r(INDE_W0, Gpr::Rdx);
     enc.cmpq_rr(Gpr::Rdx, Gpr::Rax);
@@ -2262,9 +2270,28 @@ pub(super) fn emit_shared_has_method_fast_path(
     enc.movzwl_mr(12, Gpr::R11, Gpr::Rax);
     enc.cmpl_ir(b'f' as i32, Gpr::Rax);
     guards.push(enc.jne_rel32());
+    let key_matched_index_of = enc.jmp_rel32();
+
+    let check_concat_off = enc.len();
+    enc.patch_rel32(check_concat, check_concat_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.cmpl_ir(6, Gpr::Rcx);
+    guards.push(enc.jne_rel32());
+    enc.movq_mr(0, Gpr::R11, Gpr::Rax);
+    enc.movq_i64r(CONC_W0, Gpr::Rdx);
+    enc.cmpq_rr(Gpr::Rdx, Gpr::Rax);
+    guards.push(enc.jne_rel32());
+    enc.movzwl_mr(8, Gpr::R11, Gpr::Rax);
+    enc.cmpl_ir(b'a' as i32, Gpr::Rax);
+    guards.push(enc.jne_rel32());
+    enc.movzwl_mr(10, Gpr::R11, Gpr::Rax);
+    enc.cmpl_ir(b't' as i32, Gpr::Rax);
+    guards.push(enc.jne_rel32());
 
     let matched_off = enc.len();
     enc.patch_rel32(key_matched_inc, matched_off)
+        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+    enc.patch_rel32(key_matched_index_of, matched_off)
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     enc.decq_r(Gpr::R13);
     enc.movl_i32r(VALUE_TRUE as i32, Gpr::R10);

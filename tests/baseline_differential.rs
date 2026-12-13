@@ -1681,7 +1681,9 @@ const CASES: &[DifferentialCase] = &[
         ",
         budget: 4_500_000,
         expect_osr: false,
-        expect_slow_exit: true,
+        // Primitive-string `+` now defers to a `ConcatAdd` handoff and resumes
+        // natively instead of slow-exiting to the interpreter.
+        expect_slow_exit: false,
         expect_refusal: false,
     },
     DifferentialCase {
@@ -3491,4 +3493,76 @@ fn baseline_call_chaining_and_inlining_timing_evidence() {
     eprintln!(
         "TIMING_32x128: interp={interp_us}us direct_chain={chain_us}us inlined={jit_us}us (res={jit_val}, chained={delta_chained}, inlined={delta_inlined})"
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+fn property_kernel_polymorphism_and_prototype_churn_matches_pinned_native_jsc() {
+    let native_jsc = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let body = "
+        function hot(o, n) {
+            let x = 0;
+            for (let i = 0; i < n; i++) x = (x + o.a + i + o.b) & 65535;
+            return x;
+        }
+        let obj = { a: 7, b: 13 };
+        let sum = 0;
+        for (let r = 0; r < 8; r++) sum += hot(obj, 32);
+        delete obj.b;
+        sum += hot(obj, 8);
+        obj.b = 13;
+        sum += hot(obj, 8);
+        delete obj.b;
+        Object.setPrototypeOf(obj, { b: 99 });
+        sum += hot(obj, 8);
+        let shapes = [{ a: 1, b: 2 }, { c: 0, a: 3, b: 4 }, { d: 0, a: 5, b: 6 }];
+        for (let r = 0; r < 8; r++) {
+            for (let s = 0; s < shapes.length; s++) sum += hot(shapes[s], 8);
+        }
+        __emit('sum', sum);
+        sum;
+    ";
+    let source = format!("{FORMAT_PRELUDE}{body}");
+    let utf16: Vec<u16> = source.encode_utf16().collect();
+
+    let interp_script = compile(&utf16).expect("compile interpreter script");
+    let mut interp_out = String::new();
+    let interp_value = interp_script
+        .execute_value_with_output(500_000, |args| {
+            interp_out.push_str(&format_print_line(args));
+        })
+        .expect("interpreter execution");
+
+    let jit_script = compile(&utf16).expect("compile baseline script");
+    let mut jit_out = String::new();
+    let mut tier = BaselineTier::new(&jit_script);
+    let jit_value = tier
+        .execute_value_with_output(500_000, |args| {
+            jit_out.push_str(&format_print_line(args));
+        })
+        .expect("baseline execution");
+    let stats = tier.stats().clone();
+    assert_values_bit_identical("property_kernel", &interp_value, &jit_value);
+    assert_eq!(
+        jit_out, interp_out,
+        "interpreter and Baseline outputs differ"
+    );
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.property_cache_fast_hits >= 100, "{stats:?}");
+
+    let output = Command::new(&native_jsc)
+        .args(["-e", &source])
+        .output()
+        .expect("launch native JSC through the bounded wrapper");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "native JSC failed: {output:?}"
+    );
+    let native_out = String::from_utf8(output.stdout).expect("utf-8 native JSC output");
+    assert_eq!(
+        interp_out, native_out,
+        "interpreter diverged from native JSC"
+    );
+    assert_eq!(jit_out, native_out, "Baseline diverged from native JSC");
 }

@@ -73,6 +73,8 @@ impl BaselineTier<'_> {
             frame.locals.len(),
             frame.arguments,
             frame.captured,
+            compiled.fast_base_locals(),
+            compiled.fast_base_args(),
         );
         let scratch = &mut self.scratch;
         scratch.phase = Phase::Native;

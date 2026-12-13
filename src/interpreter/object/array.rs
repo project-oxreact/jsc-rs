@@ -352,6 +352,13 @@ impl ObjectRef {
     /// prototypes are ordinary objects without an indexed property, the array is extensible
     /// and its length can change. The host `push` and `pop` are exact for such an array.
     pub(crate) fn plain_push_pop(&self, push: bool) -> Result<bool, Error> {
+        Ok(self.plain_push_pop_shape(push)? && self.has_ordinary_prototypes()?)
+    }
+
+    /// The part of [`Self::plain_push_pop`] that looks at the array itself and not at its
+    /// prototypes: it is extensible and has room in its length, its length can change and the
+    /// last element is not an accessor.
+    pub(super) fn plain_push_pop_shape(&self, push: bool) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let space = &realm.space;
         let fail = |_| Error::Property;
@@ -389,7 +396,7 @@ impl ObjectRef {
                 return Ok(false);
             }
         }
-        self.has_ordinary_prototypes()
+        Ok(true)
     }
 
     /// Whether `shift` or `unshift` of this array, with the host method, can run no script and
@@ -429,7 +436,7 @@ impl ObjectRef {
     }
 
     /// Every prototype is an ordinary object or an array, with no indexed property of its own.
-    fn has_ordinary_prototypes(&self) -> Result<bool, Error> {
+    pub(super) fn has_ordinary_prototypes(&self) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let space = &realm.space;
         let fail = |_| Error::Property;

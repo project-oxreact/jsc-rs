@@ -4853,6 +4853,18 @@ fn profiled_direct_graphs_charge_until_the_failing_body_and_commit_global_writes
     let r = hot.b3_report();
     assert!(r.graph_entries > before.graph_entries);
     assert!(r.native_traps > before.native_traps);
+    // A fault in the middle call reaches the first edge of the last
+    // iteration but never forwards its missing quotient to the final step.
+    hot.set_fuel(20);
+    assert_eq!(
+        hot.call("run", &[Value::I32(4)]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    let final_report = hot.b3_report();
+    assert_eq!(final_report.graph_calls - r.graph_calls, 11);
+    assert_eq!(final_report.forwarded_results - r.forwarded_results, 5);
+    assert_eq!(final_report.register_results - r.register_results, 5);
+    assert_eq!(hot.fuel_left(), 6);
     for occupied in [(0, 1), (1, 0)] {
         let hot_error = hot.begin_bounded(run, &[Value::I32(4)], 20, occupied).err();
         let cold_error = cold

@@ -94,7 +94,8 @@ use crate::array::{ElementAttributes, Error as ArrayError};
 use crate::handles::{Thrown, Vm, VmError};
 use crate::heap::{Handle, Trace, Tracer};
 use crate::inline_cache::{
-    ChainSnapshot, Decision, Holder, PropertyInlineCache, PrototypeGuard, ShapeGuard, SlowReason,
+    ChainSnapshot, Decision, Holder, MonoReceiverHit, PropertyInlineCache, PrototypeGuard,
+    ShapeGuard, SlowReason,
 };
 use crate::property::{DefineError, Descriptor, DescriptorError, Property, PropertyKey, SymbolId};
 use crate::shapes::PropertyOffset;
@@ -1479,6 +1480,91 @@ impl ObjectSpace {
         Ok(self
             .vm
             .write(object, |o| o.cached_element_put(index, value))?)
+    }
+
+    /// Revalidates and reads one guarded own data slot.
+    pub(crate) fn monomorphic_receiver_get(
+        &self,
+        object: Value,
+        hit: MonoReceiverHit,
+    ) -> Result<Option<Value>, ObjError> {
+        let Ok(index) = usize::try_from(hit.offset) else {
+            return Ok(None);
+        };
+        self.object(object)?;
+        let shapes = self.shapes.borrow();
+        Ok(self.vm.read(object, |o| {
+            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+                return None;
+            }
+            match o.props.get_by_offset(index) {
+                Some(Property::Data { value, .. }) => Some(*value),
+                _ => None,
+            }
+        })?)
+    }
+
+    /// Revalidates and writes one guarded own data slot.
+    pub(crate) fn monomorphic_receiver_put(
+        &self,
+        object: Value,
+        hit: MonoReceiverHit,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        let Ok(index) = usize::try_from(hit.offset) else {
+            return Ok(false);
+        };
+        self.require_live(value)?;
+        let shapes = self.shapes.borrow();
+        Ok(self.vm.write(object, |o| {
+            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+                return false;
+            }
+            o.props.write_data_by_offset(index, value)
+        })?)
+    }
+
+    /// Revalidates one guarded own slot and reports whether it is an own
+    /// writable data property. Accessors and read-only data are not provable.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn monomorphic_receiver_writable(
+        &self,
+        object: Value,
+        hit: MonoReceiverHit,
+    ) -> Result<Option<bool>, ObjError> {
+        let Ok(index) = usize::try_from(hit.offset) else {
+            return Ok(None);
+        };
+        self.object(object)?;
+        let shapes = self.shapes.borrow();
+        Ok(self.vm.read(object, |o| {
+            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+                return None;
+            }
+            Some(matches!(
+                o.props.get_by_offset(index),
+                Some(Property::Data { writable: true, .. })
+            ))
+        })?)
+    }
+
+    /// Revalidates one guarded own slot for a presence check.
+    pub(crate) fn monomorphic_receiver_present(
+        &self,
+        object: Value,
+        hit: MonoReceiverHit,
+    ) -> Result<Option<bool>, ObjError> {
+        let Ok(index) = usize::try_from(hit.offset) else {
+            return Ok(None);
+        };
+        self.object(object)?;
+        let shapes = self.shapes.borrow();
+        Ok(self.vm.read(object, |o| {
+            if o.shape != hit.guard.shape() || !hit.guard.is_valid(&shapes) {
+                return None;
+            }
+            Some(o.props.get_by_offset(index).is_some())
+        })?)
     }
 
     /// Safe cached read of an ordinary data property slot at `offset` via `Vm::read`.

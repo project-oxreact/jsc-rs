@@ -850,3 +850,400 @@ fn native_array_cost_report() {
         );
     }
 }
+
+/// `push` and `pop` calls done in the copy of an array.
+mod calls {
+    use super::*;
+
+    #[test]
+    fn hot_push_and_pop_loops_are_native_from_the_method_check_to_the_result() {
+        let stats = check(
+            "
+            function run(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) { a.push(i); a.push(i + 0.5); s += a.pop(); if (a.length > 40) { a.length = 3; } }
+                return s + a.length;
+            }
+            let a = [1, 2, 3];
+            print(run(a, 700), a.length, a.join().length);
+            a.length;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.pushes >= 350, "{array:?}");
+        assert!(array.pops >= 150, "{array:?}");
+        assert!(array.method_checks >= 500, "{array:?}");
+        assert_eq!(array.write_failures, 0, "{array:?}");
+        assert!(stats.native_call_handoffs <= 5, "{stats:?}");
+    }
+
+    #[test]
+    fn results_are_the_new_length_the_popped_number_and_undefined_for_an_empty_array() {
+        let stats = check(
+            "
+            function run(a, n) {
+                let t = 0, u = 0;
+                for (let i = 0; i < n; i++) {
+                    t += a.push(i * 0.25 - 3);
+                    const v = a.pop();
+                    u += v;
+                    if (a.pop() === undefined) { u += 1000; }
+                    a.push(-0); a.push(NaN);
+                    a.pop(); a.pop();
+                }
+                return t + u + a.length;
+            }
+            let a = [], b = [7];
+            print(run(a, 300), run(b, 300), a.length, b.length, Object.is(b.pop(), 7), 1 / [-0].pop());
+            a.length;
+            ",
+        );
+        assert!(stats.array_native.pops >= 400, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn two_registers_holding_one_array_push_and_pop_through_each_other() {
+        let stats = check(
+            "
+            function run(a, b, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    a.push(i);
+                    s += b.length;
+                    b.push(i + 1);
+                    s += a.pop() + b.pop();
+                    a[a.length] = 5; s += b[b.length - 1]; b.pop();
+                }
+                return s;
+            }
+            let x = [1, 2], y = [3];
+            print(run(x, x, 200), run(x, y, 200), run(y, x, 200), x.join(), y.join());
+            x.length;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 200, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn growth_past_the_room_and_shrinking_to_nothing_fall_back_and_come_back() {
+        let stats = check(
+            "
+            function grow(a, n) { for (let i = 0; i < n; i++) { a.push(i); } return a.length; }
+            function drain(a) { let s = 0; while (a.length > 0) { s += a.pop(); } return s + (a.pop() === undefined ? 1 : 0); }
+            let a = [], t = 0;
+            for (let r = 0; r < 3; r++) { t += grow(a, 250) + drain(a); }
+            t += grow(a, 100);
+            print(t, a.length, a[99]);
+            t;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.pushes >= 300 && array.pops >= 200, "{array:?}");
+    }
+
+    /// An override, a deletion or a getter of the method is seen by the call that follows it,
+    /// whether it was made before the loop, in the middle or by another array.
+    #[test]
+    fn replacing_the_method_statically_or_per_array_is_seen_by_the_next_call() {
+        let stats = check(
+            "
+            let log = 0;
+            const push = Array.prototype.push, pop = Array.prototype.pop;
+            const doublePush = function (v) { log++; return push.call(this, v * 2); };
+            const loudPop = function () { log += 100; return pop.call(this); };
+            const ownPush = function (v) { log += 10000; return 0; };
+            function restorePop() { delete Array.prototype.pop; Array.prototype.pop = pop; }
+            function dropOwn(a) { delete a.push; }
+            function run(a, n, swap) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    if (i === swap) { Array.prototype.push = doublePush; }
+                    if (i === swap + 40) { Array.prototype.push = push; }
+                    if (i === swap + 60) { Array.prototype.pop = loudPop; }
+                    if (i === swap + 90) { restorePop(); }
+                    if (i === swap + 110) { a.push = ownPush; }
+                    if (i === swap + 120) { dropOwn(a); }
+                    a.push(i); s += a.pop(); a.push(i);
+                    if (a.length > 30) { a.length = 5; }
+                }
+                return s;
+            }
+            let a = [1, 2, 3];
+            for (let warm = 0; warm < 24; warm++) run([1, 2, 3], 12, 100);
+            print(run(a, 300, 100), run(a, 300, 150), a.length, log, a.join());
+            log;
+            ",
+        );
+        let array = stats.array_native;
+        assert!(array.method_checks + array.pops >= 3, "{array:?}");
+    }
+
+    #[test]
+    fn a_getter_or_an_indexed_setter_on_a_prototype_is_called_as_the_script_it_is() {
+        let stats = check(
+            "
+            let log = 0;
+            const push = Array.prototype.push;
+            function run(a, n) { let s = 0; for (let i = 0; i < n; i++) { a.push(i); s += a.length; if (a.length > 20) { a.length = 4; } } return s; }
+            let a = [1, 2, 3, 4], out = [run(a, 200)];
+            Object.defineProperty(Array.prototype, 'push', { get() { log++; return push; }, configurable: true });
+            out.push(run(a, 100), log);
+            Object.defineProperty(Array.prototype, 'push', { value: push, writable: true, configurable: true });
+            Object.defineProperty(Array.prototype, 4, { set(v) { log += 1000; }, configurable: true });
+            out.push(run(a, 100), log, a.length);
+            delete Array.prototype[4];
+            out.push(run(a, 200), a.join());
+            print(out.join());
+            out.length;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 150, "{:?}", stats.array_native);
+    }
+
+    /// Arrays push and pop cannot treat as plain take the host step with its errors, in strict
+    /// and sloppy code alike.
+    /// An indexed property on Object.prototype or on the prototype of a subclass is found by the
+    /// store at the end like one on Array.prototype is.
+    #[test]
+    fn an_indexed_setter_or_read_only_property_beyond_array_prototype_stops_native_appends() {
+        let stats = check(
+            "
+            let log = 0;
+            function grow(a, n) { for (let i = 0; i < n; i++) { a[a.length] = i; a.push(i); if (a.length > 12) { a.length = 2; } } return a.length; }
+            let a = [1, 2], out = [grow(a, 150)];
+            Object.defineProperty(Object.prototype, 2, { set(v) { log += 1; }, get() { return 'g'; }, configurable: true });
+            a.length = 2; out.push(grow(a, 150), log, a.join());
+            delete Object.prototype[2];
+            Object.defineProperty(Object.prototype, 3, { value: 'ro', writable: false, configurable: true });
+            a.length = 2; try { out.push(grow(a, 150), log, a.join()); } catch (e) { out.push(e.message, a.join()); }
+            delete Object.prototype[3];
+            class Sub extends Array {}
+            Sub.prototype[2] = 'sub';
+            const s = new Sub(); s.push(1, 2); out.push(grow(s, 150), s.join());
+            a.length = 2; out.push(grow(a, 150), a.join());
+            print(out.join('|'));
+            out.length;
+            ",
+        );
+        assert!(
+            stats.array_native.pushes + stats.array_native.appends >= 100,
+            "{:?}",
+            stats.array_native
+        );
+    }
+
+    #[test]
+    fn frozen_sealed_non_extensible_and_read_only_length_arrays_keep_their_errors() {
+        let stats = check(
+            "
+            function pushes(a, n) { let c = 0; for (let i = 0; i < n; i++) { try { a.push(i); c++; a.pop(); } catch (e) { c += 1000; } } return c; }
+            function pops(a, n) { let c = 0; for (let i = 0; i < n; i++) { try { c += a.pop() | 0; c++; } catch (e) { c += 1000; } } return c; }
+            function sloppy(a, n) { let c = 0; for (let i = 0; i < n; i++) { try { c += a.push(i); } catch (e) { c += 7; } } return c; }
+            function strict(a, n) { 'use strict'; let c = 0; for (let i = 0; i < n; i++) { try { c += a.push(i); } catch (e) { c += 7; } } return c; }
+            let plain = [1, 2, 3, 4], frozen = Object.freeze([1, 2, 3, 4]), sealed = Object.seal([1, 2, 3, 4]);
+            let fixed = Object.preventExtensions([1, 2, 3, 4]), ro = [1, 2, 3, 4]; Object.defineProperty(ro, 'length', { writable: false });
+            let r = [];
+            r.push(pushes(plain, 500) + ':' + plain.length, pops(plain, 50) + ':' + plain.length);
+            for (const a of [plain, frozen, sealed, fixed, ro]) { r.push(pushes(a, 60) + ':' + a.join()); r.push(pops(a, 50) + ':' + a.join()); r.push(sloppy(a, 40), strict(a, 40)); }
+            print(r.join('|'));
+            r.length;
+            ",
+        );
+        assert!(
+            stats.array_native.pushes + stats.array_native.pops >= 100,
+            "{:?}",
+            stats.array_native
+        );
+    }
+
+    /// An array that was sparse, or held other values, and then becomes dense numbers is
+    /// copied from then on and left alone before.
+    #[test]
+    fn arrays_that_turn_from_sparse_or_mixed_to_dense_numbers_start_to_take_native_calls() {
+        let stats = check(
+            "
+            function work(a, n) { let s = 0; for (let i = 0; i < n; i++) { a.push(i); s += a.pop(); a.push(s & 7); } return s + a.length; }
+            let a = []; a[40] = 1.5;
+            let out = [work(a, 120)];
+            for (let i = 0; i < 41; i++) { a[i] = i; }
+            out.push(work(a, 200), a.length);
+            let m = [1, 'x', 3]; out.push(work(m, 100));
+            m[1] = 2; out.push(work(m, 200), m.length);
+            let h = [1, , 3]; out.push(work(h, 60)); h[1] = 9; out.push(work(h, 150), h.length);
+            print(out.join());
+            out.length;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 300, "{:?}", stats.array_native);
+    }
+
+    /// Native calls and the calls and handoffs between them leave the array as the interpreter
+    /// would at every point where something else looks at it.
+    #[test]
+    fn writes_are_staged_for_every_exit_a_call_a_throw_and_a_budget_end() {
+        let stats = check(
+            "
+            let seen = '';
+            function peek(a) { seen += a.length + ',' + a[a.length - 1] + ';'; return a.length; }
+            function run(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    a.push(i); a.push(i * 2); s += a.pop() + a.pop();
+                    if ((i & 63) === 63) { s += peek(a); }
+                    if (i === n - 4) { throw new Error('stop ' + a.join()); }
+                }
+                return s;
+            }
+            let a = [0, 0], msg = '';
+            try { run(a, 1500); } catch (e) { msg = e.message; }
+            print(msg.length, a.length, seen);
+            a.length;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 200, "{:?}", stats.array_native);
+        assert!(
+            stats.array_native.write_backs >= 2,
+            "{:?}",
+            stats.array_native
+        );
+    }
+
+    #[test]
+    fn collections_between_native_calls_do_not_disturb_the_copies() {
+        let stats = check(
+            "
+            function churn(n) { let keep = []; for (let i = 0; i < n; i++) { keep[i & 15] = { v: i, w: [i, i] }; } return keep.length; }
+            function run(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    a.push(i); s += a.pop() + a.length;
+                    if ((i & 127) === 127) { s += churn(40); }
+                }
+                return s;
+            }
+            let a = [1, 2, 3], t = 0;
+            for (let k = 0; k < 3; k++) { t += run(a, 400); a.push(k); }
+            print(t, a.join());
+            t;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 600, "{:?}", stats.array_native);
+    }
+
+    #[test]
+    fn proxies_typed_arrays_subclasses_and_other_realms_are_called_as_before() {
+        let stats = check(
+            "
+            function run(a, n) { let s = 0; for (let i = 0; i < n; i++) { try { a.push(i); s += a.pop(); } catch (e) { s += 1000; } } return s; }
+            class Sub extends Array {}
+            let log = 0;
+            let p = new Proxy([1, 2], { set(t, k, v, r) { log++; return Reflect.set(t, k, v, r); } });
+            let other = createGlobalObject();
+            let foreign = other.Array(1, 2, 3), sub = Sub.from([1, 2, 3]), ta = new Float64Array(4);
+            print(run(p, 100), log, run(ta, 100), run(foreign, 200), foreign.length, run(sub, 200), sub.length, run([1, 2], 200));
+            log;
+            ",
+        );
+        assert!(stats.array_native.pushes >= 100, "{:?}", stats.array_native);
+    }
+
+    /// Calls that are not exactly `push(x)` and `pop()` on an array are the host's.
+    #[test]
+    fn other_argument_counts_methods_and_receivers_are_the_hosts() {
+        let stats = check(
+            "
+            function spread(a) { return a.push(...[1, 2]); }
+            function run(a, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += a.push(); s += a.push(i, i); s += a.pop(1); a.shift(); a.unshift(i);
+                    s += spread(a); a.pop(); a.pop(); a.pop();
+                    a.push('s'); a.pop(); a.push(undefined); a.pop(); a.push(i); s += a.pop();
+                }
+                return s + a.length;
+            }
+            let a = [1, 2, 3];
+            print(run(a, 150), a.length);
+            a.length;
+            ",
+        );
+        assert!(
+            stats.array_native.method_checks >= 50,
+            "{:?}",
+            stats.array_native
+        );
+    }
+}
+
+/// Cost of `push` and `pop` calls done in the copy of an array against the same calls through
+/// the call handoff, as the slope between two loop sizes of one program so that start-up,
+/// compilation and entry cost cancel; and the cost of an entry that does few calls. Run with
+/// `--ignored --nocapture`; it measures, it does not assert a speed.
+#[test]
+#[ignore = "timing report"]
+fn native_push_pop_cost_report() {
+    use std::time::Instant;
+
+    let time = |source: &str| -> f64 {
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let script = compile_js(source);
+            let mut tier = BaselineTier::new(&script);
+            let begin = Instant::now();
+            tier.execute_value_with_output(BIG, |_| {}).unwrap();
+            samples.push(begin.elapsed().as_secs_f64());
+        }
+        samples.sort_by(f64::total_cmp);
+        samples[10]
+    };
+    // One element is a string, so the array is refused and each call takes the handoff.
+    let arrays = ["[1.5, 2.5, 3.5]", "[1.5, 2.5, 'x']"];
+    let programs = [
+        (
+            "one loop: push + pop",
+            "function run(a, n) { for (let i = 0; i < n; i++) { a.push(i); a.pop(); } return a.length; } let a = ARRAY; run(a, N);",
+            (500, 2000),
+        ),
+        (
+            "one loop: push, push, pop, pop, length",
+            "function run(a, n) { let s = 0; for (let i = 0; i < n; i++) { a.push(i); a.push(1.5); s += a.pop() + a.pop() + a.length; } return s; } let a = ARRAY; run(a, N);",
+            (500, 2000),
+        ),
+        (
+            "many entries: call with push + pop",
+            "function one(a, i) { a.push(i); return a.pop(); } let a = ARRAY, t = 0; for (let i = 0; i < N; i++) { t += one(a, i); } t;",
+            (500, 2000),
+        ),
+        (
+            "many entries: call that reads the length only",
+            "function one(a, i) { return a.length + i; } let a = ARRAY, t = 0; for (let i = 0; i < N; i++) { t += one(a, i); } t;",
+            (500, 2000),
+        ),
+        (
+            "many entries: call that touches no array",
+            "function one(a, i) { return i + 1; } let a = ARRAY, t = 0; for (let i = 0; i < N; i++) { t += one(a, i); } t;",
+            (500, 2000),
+        ),
+        (
+            "many entries: call with one push",
+            "function one(a, i) { return a.push(i); } let a = ARRAY, t = 0; for (let i = 0; i < N; i++) { t += one(a, i & 3); a.length = 3; } t;",
+            (500, 2000),
+        ),
+    ];
+    for (name, template, (small, large)) in programs {
+        let mut per_iteration = [0.0f64; 2];
+        for (slot, array) in arrays.into_iter().enumerate() {
+            let source = |n: usize| {
+                template
+                    .replace("ARRAY", array)
+                    .replace("N", &n.to_string())
+            };
+            let (low, high) = (time(&source(small)), time(&source(large)));
+            per_iteration[slot] = (high - low) / (large - small) as f64 * 1e9;
+        }
+        eprintln!(
+            "{name}: copy {:.1} ns/iter, handoff {:.1} ns/iter",
+            per_iteration[0], per_iteration[1]
+        );
+    }
+}

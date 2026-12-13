@@ -338,13 +338,14 @@ impl LoopCode {
             } else {
                 enc.patch_rel32(tests[index], enc.len()).ok()?;
             }
-            let counter = ((counts + index) * 8) as i32;
-            // Preserve RAX from the previous return through admission
-            // accounting and zero initialization of any extra locals.
-            enc.movq_mr(counter, R9, Rcx);
-            enc.addq_ir(1, Rcx);
-            enc.movq_rm(Rcx, counter, R9);
-            enc.movq_i32m(index as i32, ((counts + 4) * 8) as i32, R9);
+            // Only a selector needs a dynamic tally. A direct edge
+            // traverses every callee in order until a trapping instruction.
+            if !direct {
+                let counter = ((counts + index) * 8) as i32;
+                enc.movq_mr(counter, R9, Rcx);
+                enc.addq_ir(1, Rcx);
+                enc.movq_rm(Rcx, counter, R9);
+            }
             if diamond.is_none() && (!direct || index == 0) {
                 for (i, src) in args.iter().enumerate() {
                     let dst = if i < saved {
@@ -367,7 +368,7 @@ impl LoopCode {
             }
             let mut labels = BTreeMap::new();
             link.covered = arm.blocks.keys().copied().collect();
-            let before = joins.len();
+            let mut returns = false;
             for (&start, b) in arm.blocks {
                 let handoff = Handoff {
                     sources: if start == 0 {
@@ -382,6 +383,10 @@ impl LoopCode {
                 let (part, sources) = super::bridge::body_forwarded(arm.proc, b, handoff)?;
                 reuses += part.reuses;
                 labels.insert(start, link.enc.len());
+                if part.traps {
+                    link.enc
+                        .movq_i32m(index as i32, ((counts + 4) * 8) as i32, R9);
+                }
                 link.enc.append_raw_verified_fast_path(part.enc.bytes());
                 if let Some(transfers) = &b.transfers {
                     link.transfer(transfers, b, part.slots, part.branch, arm.blocks)?;
@@ -428,10 +433,14 @@ impl LoopCode {
                         enc.movq_mr((*src * 8) as i32, R9, Rax);
                         enc.movq_rm(Rax, ((restore + i) * 8) as i32, R8);
                     }
-                    joins.push(enc.jmp_rel32());
+                    returns = true;
+                    // A final return can fall directly into its successor.
+                    if !direct || start != *arm.blocks.last_key_value()?.0 {
+                        joins.push(enc.jmp_rel32());
+                    }
                 }
             }
-            if !link.exits.is_empty() || joins.len() == before {
+            if !link.exits.is_empty() || !returns {
                 return None;
             }
             for (jump, dest) in link.jumps.drain(..) {
@@ -547,10 +556,6 @@ impl LoopCode {
         let edges = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
         let miss = status == 4;
         let calls = edges + u64::from(!miss);
-        let hits: [u64; 4] = words[self.counts..self.counts + 4]
-            .try_into()
-            .map_err(|_| Trap::Inconsistent)?;
-
         let fault = if status & 2 != 0 {
             let arm = words[self.counts + 4] as usize;
             if arm >= self.arms {
@@ -567,6 +572,25 @@ impl LoopCode {
             ))
         } else {
             None
+        };
+        // Taken backedges prove one full traversal apiece. Charge the
+        // final iteration only through its faulting arm, inclusive.
+        let hits: [u64; 4] = if self.direct {
+            if miss {
+                return Err(Trap::Inconsistent);
+            }
+            let last = fault.map_or(self.arms, |(i, _, _)| i + 1);
+            std::array::from_fn(|i| {
+                if i >= self.arms {
+                    0
+                } else {
+                    edges + u64::from(i < last)
+                }
+            })
+        } else {
+            words[self.counts..self.counts + 4]
+                .try_into()
+                .map_err(|_| Trap::Inconsistent)?
         };
         if self.direct && self.arms > 1 {
             let mut reused = 0;
@@ -586,13 +610,7 @@ impl LoopCode {
             self.copied.set(self.copied.get().saturating_add(copied));
         }
         let entered = hits.iter().sum::<u64>();
-        let expected = if self.direct {
-            let last = fault.map_or(self.arms, |(index, _, _)| index + 1);
-            edges * self.arms as u64 + last as u64
-        } else {
-            calls
-        };
-        if entered != expected || self.direct && miss {
+        if !self.direct && entered != calls {
             return Err(Trap::Inconsistent);
         }
         let wrappers = if self.direct {

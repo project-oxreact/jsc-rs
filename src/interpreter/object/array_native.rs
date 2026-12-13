@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Copies of the numbers in ordinary arrays, for native code of the opt-in Baseline tier.
 
-use super::ObjectRef;
+use super::{Error, ObjectRef, PropertyKey};
 use crate::objects::array_native::{Snapshot, WriteBack};
 
 impl ObjectRef {
@@ -41,5 +41,46 @@ impl ObjectRef {
             .space
             .array_write_back(self.0.id, back)
             .map_err(|_| super::Error::Heap)
+    }
+
+    /// Whether calls of `push` and `pop` on this array find the original functions of its realm
+    /// and the array is one that the host step handles exactly, so that the call can do nothing
+    /// a copy of the array cannot do: the answers, in that order, for the two that are `wanted`.
+    /// This is the question the compiled call asks with its method check. A method that is the
+    /// original function of another realm is not taken for one here, so a `true` is always a
+    /// `true` of the check, and the other way round for the realm's own functions.
+    pub(crate) fn baseline_plain_mutators(&self, wanted: [bool; 2]) -> Result<[bool; 2], Error> {
+        thread_local! {
+            static KEYS: [PropertyKey; 2] = [PropertyKey::from("push"), PropertyKey::from("pop")];
+        }
+        let realm = &self.0.realm;
+        let (push, pop) = realm.array_mutator_originals()?;
+        let originals = [push, pop];
+        let mut original = [false; 2];
+        for which in (0..2).filter(|&which| wanted[which]) {
+            let mut cursor = Some(self.0.id);
+            while let Some(step) = cursor {
+                let found = KEYS.with(|keys| realm.space.get_own_property(step, &keys[which]));
+                if let Some(property) = found.map_err(|_| Error::Property)? {
+                    original[which] = property.value() == Some(&originals[which]);
+                    break;
+                }
+                cursor = realm
+                    .space
+                    .get_prototype_of(step)
+                    .map_err(|_| Error::Property)?;
+            }
+        }
+        let mut plain = [false; 2];
+        let mut ordinary = None;
+        for which in (0..2).filter(|&which| original[which]) {
+            if self.plain_push_pop_shape(which == 0)? {
+                if ordinary.is_none() {
+                    ordinary = Some(self.has_ordinary_prototypes()?);
+                }
+                plain[which] = ordinary == Some(true);
+            }
+        }
+        Ok(plain)
     }
 }

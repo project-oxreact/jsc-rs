@@ -94,6 +94,7 @@ impl Maps {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn enter<'a>(
         &'a mut self,
         id: Id,
@@ -101,6 +102,8 @@ impl Maps {
         locals: usize,
         args: &'a mut [RuntimeValue],
         captured: &'a [usize],
+        keep_locals: &'a [u32],
+        keep_args: &'a [u32],
     ) -> Incoming<'a> {
         let (pc, counter) = match entry {
             EntryKind::FunctionEntry => return Incoming::Direct(args),
@@ -125,15 +128,20 @@ impl Maps {
             captured,
             map,
             stats: &mut self.stats,
+            keep_locals,
+            keep_args,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn exit(
         &mut self,
         id: Id,
         exit: &NativeExecution,
         frame: &mut Frame<'_>,
         scratch: &FrameScratch,
+        keep_locals: &[u32],
+        keep_args: &[u32],
     ) {
         let (pc, counter) = match *exit {
             NativeExecution::CallHandoff { pc, .. }
@@ -160,6 +168,8 @@ impl Maps {
             &scratch.cells,
             None,
             &mut self.stats,
+            keep_locals,
+            keep_args,
         );
     }
 }
@@ -173,6 +183,8 @@ pub(in crate::baseline) enum Incoming<'a> {
         captured: &'a [usize],
         map: &'a RootMap,
         stats: &'a mut RootStats,
+        keep_locals: &'a [u32],
+        keep_args: &'a [u32],
     },
 }
 
@@ -196,6 +208,8 @@ impl<'a> Incoming<'a> {
                 captured,
                 map,
                 stats,
+                keep_locals,
+                keep_args,
             } => {
                 recover(
                     map,
@@ -205,6 +219,8 @@ impl<'a> Incoming<'a> {
                     &scratch.cells,
                     Some(&mut scratch.words),
                     stats,
+                    keep_locals,
+                    keep_args,
                 );
                 args
             }
@@ -212,6 +228,7 @@ impl<'a> Incoming<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn recover(
     map: &RootMap,
     locals: &mut [RuntimeValue],
@@ -220,6 +237,8 @@ fn recover(
     cells: &bridge::Cells,
     mut words: Option<&mut [u64]>,
     stats: &mut RootStats,
+    keep_locals: &[u32],
+    keep_args: &[u32],
 ) {
     let n = locals.len();
     stats.mapped_slots += n + map.argument_slots();
@@ -237,7 +256,12 @@ fn recover(
         if !matches!(value, RuntimeValue::Object(_) | RuntimeValue::Symbol(_)) {
             continue;
         }
-        if map.contains(slot) || captured.binary_search(&i).is_ok() {
+        let kept_by_fast_path = if i < n {
+            keep_locals.binary_search(&(i as u32)).is_ok()
+        } else {
+            keep_args.binary_search(&((i - n) as u32)).is_ok()
+        };
+        if map.contains(slot) || captured.binary_search(&i).is_ok() || kept_by_fast_path {
             stats.live_cell_slots += 1;
         } else {
             *value = RuntimeValue::Scalar(ValueBits::UNDEFINED);

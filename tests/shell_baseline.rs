@@ -525,6 +525,23 @@ mod linux_x86_64 {
                 ",
             ),
             (
+                "native_push_pop_calls",
+                "
+                function churn(a, n) { let s = 0; for (let i = 0; i < n; i++) { a.push(i); a.push(i + 0.5); s += a.pop(); if (a.length > 30) { a.length = 4; } } return s + a.length; }
+                function drain(a) { let s = 0; while (a.length > 0) { s += a.pop(); } return s + (a.pop() === undefined ? 1 : 0); }
+                function guarded(a, n) { let c = 0; for (let i = 0; i < n; i++) { try { c += a.push(i); a.pop(); } catch (e) { c += 1000; } } return c; }
+                const push = Array.prototype.push, wrapped = function (v) { return push.call(this, v + 1); };
+                let a = [1, 2, 3], rows = [];
+                rows.push(churn(a, 600), a.length, drain(a), a.length, churn(a, 300));
+                rows.push(guarded(Object.freeze([1, 2]), 20), guarded(Object.seal([1, 2]), 20), guarded(Object.preventExtensions([1, 2]), 20), guarded([1, 2], 300));
+                Array.prototype.push = wrapped; rows.push(churn(a, 200), a.join()); Array.prototype.push = push;
+                const own = [5, 6]; own.pop = function () { return 'own'; }; let k = 0; for (let i = 0; i < 5; i++) { k += own.pop() === 'own' ? 1 : 0; } rows.push(k, own.join(), drain(own.slice()));
+                const sparse = []; sparse[30] = 1.5; rows.push(churn(sparse, 100), sparse.length);
+                const mixed = [1, 'x', 3]; rows.push(churn(mixed, 100), mixed.join());
+                print('native_push_pop', rows.join('|'));
+                ",
+            ),
+            (
                 "hot_arith_double_osr_and_calls",
                 "
                 function leaf(a, b) { return a * 3 + b - 0.5; }

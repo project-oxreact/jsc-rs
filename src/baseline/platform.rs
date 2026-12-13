@@ -47,6 +47,11 @@ pub(super) struct NativeFrameContext {
     pub args_len: usize,
     pub constants_ptr: *const u64,
     pub constants_len: usize,
+    pub property_bases_ptr: *const u64,
+    pub property_values_ptr: *const u64,
+    pub property_hits: u64,
+    pub property_log_cursor: *mut u64,
+    pub property_log_end: *mut u64,
     pub remaining_budget: u64,
     pub exit_kind: u64,
     pub exit_pc: u64,
@@ -94,6 +99,16 @@ pub(super) const CTX_LOCALS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, loc
 pub(super) const CTX_ARGS_PTR_OFFSET: i32 = offset_of!(NativeFrameContext, args_ptr) as i32;
 pub(super) const CTX_CONSTANTS_PTR_OFFSET: i32 =
     offset_of!(NativeFrameContext, constants_ptr) as i32;
+pub(super) const CTX_PROPERTY_BASES_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, property_bases_ptr) as i32;
+pub(super) const CTX_PROPERTY_VALUES_PTR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, property_values_ptr) as i32;
+pub(super) const CTX_PROPERTY_HITS_OFFSET: i32 =
+    offset_of!(NativeFrameContext, property_hits) as i32;
+pub(super) const CTX_PROPERTY_LOG_CURSOR_OFFSET: i32 =
+    offset_of!(NativeFrameContext, property_log_cursor) as i32;
+pub(super) const CTX_PROPERTY_LOG_END_OFFSET: i32 =
+    offset_of!(NativeFrameContext, property_log_end) as i32;
 pub(super) const CTX_BUDGET_OFFSET: i32 = offset_of!(NativeFrameContext, remaining_budget) as i32;
 pub(super) const CTX_EXIT_KIND_OFFSET: i32 = offset_of!(NativeFrameContext, exit_kind) as i32;
 pub(super) const CTX_EXIT_PC_OFFSET: i32 = offset_of!(NativeFrameContext, exit_pc) as i32;

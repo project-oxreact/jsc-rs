@@ -1263,3 +1263,71 @@ fn captured_alias_scope_provenance_keeps_exact_budget_parity() {
         CpuFeatures::detect(),
     );
 }
+
+#[test]
+fn int32_rounding_extrema_and_math_reduction_chains_stay_native() {
+    let source = r#"
+        function hot(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                acc = (acc + Math.trunc(i)) | 0;
+                acc = (acc + Math.round(i)) | 0;
+                acc = (acc + Math.floor(i)) | 0;
+                acc = (acc + Math.ceil(i)) | 0;
+                acc = (acc + Math.abs(-i)) | 0;
+                acc = (acc + Math.sign(i - 20)) | 0;
+                acc = (acc + Math.min(i, 30, 20)) | 0;
+                acc = (acc + Math.max(i, -5, 7)) | 0;
+                acc = (acc + Math.imul(i, 3)) | 0;
+                let e = Math.min(3, 1, 2);
+                acc = (acc + Math.pow(2, e)) | 0;
+            }
+            return acc;
+        }
+        let total = 0;
+        for (let k = 0; k < 25; k++) total = (total + hot(40)) | 0;
+        total;
+    "#;
+    let (_, stats) = run_both(source, 3_000_000);
+    assert!(
+        stats.native_entries + stats.native_osr_entries >= 1,
+        "{stats:?}"
+    );
+    assert!(stats.math_intrinsic_hits > 0, "{stats:?}");
+    let acceptable_slow = stats.slow_exits == 0
+        || matches!(
+            stats.last_slow_exit.map(|(_, _, reason)| reason),
+            Some(jsc_rs::baseline::SlowExitReason::DirectSlowCall)
+        );
+    assert!(acceptable_slow, "{stats:?}");
+}
+
+#[test]
+fn multi_argument_min_max_and_int32_unary_edges_match_interpreter() {
+    let source = r#"
+        function tag(v) {
+            if (Number.isNaN(v)) return "NaN";
+            if (Object.is(v, -0)) return "-0";
+            return String(v);
+        }
+        let xs = [0, -0, -1, 1, 2.5, -2.5, Infinity, -Infinity, NaN];
+        let out = [];
+        for (let i = 0; i < xs.length; i++) {
+            let a = xs[i];
+            out.push(tag(Math.min(a, 3, 2, 1, 0)) + ":" +
+                     tag(Math.max(a, -3, -2, -1, 0)) + ":" +
+                     tag(Math.abs(a)) + ":" + tag(Math.sign(a)) + ":" +
+                     tag(Math.trunc(a)) + ":" + tag(Math.round(a)));
+        }
+        for (let k = 0; k < 40; k++) {
+            Math.min(1, 2, 3, 4, 5, 6);
+            Math.max(1, 2, 3, 4, 5, 6);
+        }
+        out.join("|");
+    "#;
+    let (_, stats) = run_both(source, 3_000_000);
+    assert!(
+        stats.native_entries + stats.native_osr_entries >= 1,
+        "{stats:?}"
+    );
+}

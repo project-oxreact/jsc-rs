@@ -39,6 +39,8 @@ fn wide_locations_match_a_full_scan_and_rebuild_after_vm_writes() {
                     captured: &captured,
                     map: &map,
                     stats: &mut stats,
+                    keep_locals: &[],
+                    keep_args: &[],
                 };
                 let values = input.recover(&mut locals, &mut scratch);
                 assert_eq!(locals, expected);
@@ -70,7 +72,7 @@ fn absent_pc_or_incompatible_shape_does_not_prune() {
     let mut args = vec![RuntimeValue::text("keep"); 8];
     for (pc, n) in [(usize::MAX, block.locals()), (0, block.locals() + 1)] {
         assert!(matches!(
-            maps.enter(Some(0), EntryKind::OsrLoop(pc), n, &mut args, &[]),
+            maps.enter(Some(0), EntryKind::OsrLoop(pc), n, &mut args, &[], &[], &[]),
             Incoming::Direct(_)
         ));
     }

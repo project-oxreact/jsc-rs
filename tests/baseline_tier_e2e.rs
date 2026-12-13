@@ -148,7 +148,10 @@ fn polymorphic_calls_exit_only_for_non_numbers() {
     assert_eq!(jit_out, interp_out);
     assert!(run.stats.compiled_blocks >= 2);
     assert!(run.stats.native_entries > 0);
-    assert_eq!(run.stats.slow_exits, 4);
+    // `'a' + 'b'` now stays native through the guarded primitive-string
+    // `op_add` handoff. `10 + 'px'` (numeric lhs), `true + null` and
+    // `undefined + 1` still exit to the interpreter.
+    assert_eq!(run.stats.slow_exits, 3);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2530,7 +2533,8 @@ fn per_block_transition_counters_jettison_recompilation_and_retirement_preserve_
     assert_eq!(b0.recompilations, 0);
     assert_eq!(b0.jettisons, 0);
     assert!(b0.entries + b0.osr_entries >= 1);
-    assert!(b0.array_index_hits >= 100);
+    // Dense loads completed natively never reach the host index cache.
+    assert!(b0.array_index_hits + tier.stats().array_native.gets >= 100);
     assert!(b0.property_cache_hits >= 100);
 
     // Aggregate BaselineStats equals the sum of per-block counters.
@@ -4411,4 +4415,211 @@ fn profile_weight_orders_hot_candidates_hottest_first() {
         hot_pos < cold_pos,
         "more strongly profiled function must be promoted first: {stats:?}"
     );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_deferred_slicing_concat_and_rope_search_stress() {
+    use jsc_rs::interpreter::{reset_string_fast_path_counters, string_fast_path_counters};
+
+    // 1. Hot native loop combining multi-unit validated slicing (`Node::Slice`),
+    //    deferred `op_add` / `s.concat`, and multi-leaf split-surrogate rope
+    //    `indexOf` / `includes` (<= 2048 total iterations).
+    let hot_source = r#"
+        function runLoop(flat, rope, reps) {
+            var acc = "";
+            var score = 0;
+            for (var i = 0; i < reps; i++) {
+                var off = i & 3;
+                var sl = flat.substring(off + 1, off + 13);
+                var sr = flat.substr(off + 2, 10);
+                var rsl = rope.substring(off + 2, off + 14);
+                score = score + sl.length + sr.length + rsl.length + sl.charCodeAt(2);
+                if (sl === sr) score = score + 1;
+                if (flat.startsWith(sl, off + 1)) score = score + 2;
+                if (rope.includes("\uD83D\uDE0089", 0)) score = score + 4;
+                score = score + rope.indexOf("\uD83D\uDE0089", 2);
+                score = score + rope.indexOf("Z", 0);
+                acc = acc + sl;
+                acc = acc.concat("", sr);
+                var id = "" + sl;
+                score = score + id.length;
+            }
+            return acc.length + score;
+        }
+        var flat = "A\u0141-alpha-\u03B1\uD83D\uDE00-beta-gamma-delta";
+        var partA = "012345\uD83D";
+        var partB = "\uDE0089abcd";
+        var rope = partA + partB;
+        for (var d = 0; d < 4; d++) rope = rope + rope;
+        rope = rope + "-Z-end";
+        var total = 0;
+        for (var k = 0; k < 24; k++) {
+            total = total + runLoop(flat, rope, 24);
+        }
+        total;
+    "#;
+    let jit_script = compile_js(hot_source);
+    let expected = compile_js(hot_source).execute_value(4_000_000).unwrap();
+    reset_string_fast_path_counters();
+    let run = execute_script_with_baseline(&jit_script, 4_000_000).unwrap();
+    let counters = string_fast_path_counters();
+    assert_eq!(run.value, expected);
+    assert!(run.stats.compiled_blocks >= 1, "{:?}", run.stats);
+    assert_eq!(run.stats.native_call_handoffs, 0, "{:?}", run.stats);
+    assert_eq!(run.stats.slow_exits, 0, "{:?}", run.stats);
+    assert!(
+        run.stats.string_slice_handoffs > 0,
+        "expected validated slice handoffs: {:?}",
+        run.stats
+    );
+    assert!(
+        run.stats.string_concat_handoffs > 0,
+        "expected deferred concat handoffs: {:?}",
+        run.stats
+    );
+    assert_eq!(
+        run.stats.native_property_resumes, run.stats.native_property_handoffs,
+        "every string handoff must resume natively: {:?}",
+        run.stats
+    );
+    assert_eq!(run.stats.string_guarded_hit_rate(), 1.0, "{:?}", run.stats);
+    assert!(
+        counters.slice_deferred_hits > 0 && counters.concat_deferred_hits > 0,
+        "expected deferred slice & concat counter hits: {counters:?}"
+    );
+
+    // 2. Aliases, changed prototype getters/overrides, exceptions (Symbol, RegExp,
+    //    throwing hooks, catchable overflow RangeError), closures, repeated
+    //    polymorphic calls, and GC pressure.
+    let stress_source = r##"
+        function addOp(a, b) { return a + b; }
+        function catOp(a, b, c) { return a.concat(b, c); }
+        function subOp(s, a, b) { return s.substring(a, b); }
+        function findRope(r, n, p) { return r.indexOf(n, p) + (r.includes(n, p) ? 100 : 0); }
+
+        // Warm all 4 helpers on primitive strings & multi-leaf rope.
+        var rBase = ("ab\uD83D" + "\uDE00cd") + ("ef\u03B1" + "gh");
+        var warm = 0;
+        for (var i = 0; i < 65; i++) {
+            warm = warm + addOp("xy", "zw").length;
+            warm = warm + catOp("ab", "cd", "ef").length;
+            warm = warm + subOp("abcdefgh", 1, 5).length;
+            warm = warm + findRope(rBase, "\uD83D\uDE00cd", 0);
+        }
+
+        // Closures capturing zero-copy slices & deferred ropes across repeated calls + GC.
+        function makeWindow(seed) {
+            var buf = seed;
+            return function step(piece, cut) {
+                var garbage = { x: [1, 2, 3], s: "tmp" + cut };
+                buf = addOp(buf, piece);
+                var view = subOp(buf, cut, cut + 6);
+                return view.length + ":" + view.charCodeAt(0) + ":" + garbage.x.length;
+            };
+        }
+        var win = makeWindow("0123456789");
+        var closureOut = "";
+        for (var c = 0; c < 12; c++) {
+            var stepRes = win("abcdef\u03B1\uD83D\uDE00", c * 2);
+            if (c === 0 || c === 11) closureOut = closureOut + stepRes + ";";
+        }
+
+        // Polymorphic transitions on warmed `addOp`: num+num, str+num, obj+str, back to str+str.
+        var obsLog = "";
+        var obsObj = { valueOf() { var g = [1, 2]; obsLog = obsLog + "V;"; return "OBJ"; } };
+        var poly = addOp(7, 8) + "|" + addOp("n=", 42) + "|" + addOp(obsObj, "!") + "|" + addOp("ok", "!");
+
+        // Exceptions: Symbol TypeError on `+` and `.concat`, throwing hooks, catchable overflow RangeError.
+        var errLog = "";
+        try { addOp("a", Symbol("s")); errLog = errLog + "no;"; } catch (e) { errLog = errLog + e.name + ";"; }
+        try { catOp("a", Symbol("s"), "b"); errLog = errLog + "no;"; } catch (e) { errLog = errLog + e.name + ";"; }
+        var throwArg = { toString() { throw new TypeError("boom-arg"); } };
+        try { catOp("a", throwArg, "b"); errLog = errLog + "no;"; } catch (e) { errLog = errLog + e.message + ";"; }
+        try { subOp("abcd", { valueOf() { throw new RangeError("boom-sub"); } }, 2); } catch (e) { errLog = errLog + e.message + ";"; }
+
+        // Catchable string length overflow (> 2^31 - 1) on warmed addOp and catOp.
+        var huge = "x";
+        for (var h = 0; h < 30; h++) huge = addOp(huge, huge);
+        try { addOp(huge, huge); errLog = errLog + "no-add-ov;"; } catch (e) { errLog = errLog + "add:" + e.name + ";"; }
+        try { catOp(huge, huge, ""); errLog = errLog + "no-cat-ov;"; } catch (e) { errLog = errLog + "cat:" + e.name + ";"; }
+
+        // Detached call aliases & changed prototype getters / overrides + restore.
+        var dSub = String.prototype.substring;
+        var dCat = String.prototype.concat;
+        var origSub = String.prototype.substring;
+        var origCat = String.prototype.concat;
+        var unboundErr = "";
+        try { dSub(1, 2); } catch (e) { unboundErr = e.name; }
+
+        // Throwing getter on wrapper + function override + delete/shadow on primitive.
+        var w = new String("abcdef");
+        Object.defineProperty(w, "substring", {
+            configurable: true,
+            get() { throw new TypeError("wrap-getter"); }
+        });
+        var getterErr = "";
+        try { subOp(w, 1, 3); } catch (e) { getterErr = e.message; }
+
+        String.prototype.substring = function () { return "mut-sub"; };
+        delete String.prototype.concat;
+        Object.prototype.concat = function () { return "proto-cat"; };
+        var mutOut = subOp("abcdef", 1, 4) + "|" + catOp("a", "b", "c")
+            + "|" + dSub.call("abcdef", 1, 4) + "|" + dCat.call("a", "b", "c");
+
+        delete Object.prototype.concat;
+        String.prototype.substring = origSub;
+        Object.defineProperty(String.prototype, "concat", {
+            value: origCat, writable: true, enumerable: false, configurable: true
+        });
+        var restored = subOp("abcdef", 1, 4) + "|" + catOp("a", "b", "c");
+
+        warm + "|" + closureOut + "|" + poly + "|" + obsLog + "|" + errLog
+            + "|" + unboundErr + ":" + getterErr + "|" + mutOut + "|" + restored;
+    "##;
+    let expected_s = compile_js(stress_source).execute_value(4_000_000).unwrap();
+    let run_s = execute_script_with_baseline(&compile_js(stress_source), 4_000_000).unwrap();
+    assert_eq!(run_s.value, expected_s);
+    assert!(run_s.stats.compiled_blocks >= 4, "{:?}", run_s.stats);
+
+    // 3. Cancellation / exact instruction-budget parity sweep across deferred
+    //    slicing, op_add, s.concat, and multi-leaf rope search.
+    let budget_source = r#"
+        function probe(flat, rope, i) {
+            var s = flat.substring(i, i + 4);
+            var joined = (s + "-").concat(rope.substring(1, 5));
+            var pos = rope.indexOf("\uD83D\uDE00c", 0);
+            return joined.length + pos;
+        }
+        var rope = ("01\uD83D" + "\uDE00cd") + "efgh";
+        var acc = 0;
+        for (var k = 0; k < 65; k++) acc = acc + probe("abcdefghij", rope, k & 3);
+        acc;
+    "#;
+    let mut low = 0usize;
+    let mut high = 400_000usize;
+    let expected_b = compile_js(budget_source).execute_value(high).unwrap();
+    while high - low > 1 {
+        let mid = (low + high) / 2;
+        match compile_js(budget_source).execute_value(mid) {
+            Ok(_) => high = mid,
+            Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    for budget in high.saturating_sub(40)..=high {
+        let interp = compile_js(budget_source).execute_value(budget);
+        let jit = execute_script_with_baseline(&compile_js(budget_source), budget);
+        match (interp, jit) {
+            (
+                Err(interpreter::Error::BudgetExceeded(a)),
+                Err(interpreter::Error::BudgetExceeded(b)),
+            ) => assert_eq!(a, b, "budget {budget}"),
+            (Ok(a), Ok(run)) => {
+                assert_eq!(run.value, a, "budget {budget}");
+                assert_eq!(a, expected_b, "budget {budget}");
+            }
+            (e, a) => panic!("budget {budget}: interp={e:?}, baseline={a:?}"),
+        }
+    }
 }

@@ -113,6 +113,7 @@ pub struct BlockTransitionCounters {
     pub property_cache_hits: usize,
     pub property_cache_misses: usize,
     pub property_cache_invalidations: usize,
+    pub property_cache_fast_hits: usize,
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
@@ -199,6 +200,15 @@ pub struct BaselineStats {
     pub property_cache_hits: usize,
     pub property_cache_misses: usize,
     pub property_cache_invalidations: usize,
+    pub property_cache_fast_hits: usize,
+    pub property_publication_sites: usize,
+    pub property_publication_hits: usize,
+    pub property_publication_misses: usize,
+    pub property_publication_skips: usize,
+    pub property_store_sites: usize,
+    pub property_store_hits: usize,
+    pub property_store_misses: usize,
+    pub property_store_replays: usize,
     pub array_index_hits: usize,
     pub array_index_misses: usize,
     pub array_index_invalidations: usize,
@@ -805,6 +815,97 @@ impl<'a> BaselineTier<'a> {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct PublicationOutcome {
+    sites: usize,
+    hits: usize,
+    misses: usize,
+    skips: usize,
+    store_sites: usize,
+    store_hits: usize,
+    store_misses: usize,
+}
+
+impl BaselineTier<'_> {
+    /// Reads the already validated own-slot values for every inlinable site
+    /// against the current receiver and current site cache. Nothing is learned
+    /// or mutated, and a site that no longer matches simply does not publish.
+    fn fast_property_publications(
+        &self,
+        block_id: Option<usize>,
+        locals: &[RuntimeValue],
+        arguments: &[RuntimeValue],
+        compiled: &CompiledBaselineBlock,
+        realm: &std::rc::Rc<Realm>,
+    ) -> (
+        Vec<Option<super::property_fast::FastPropertyPublication>>,
+        PublicationOutcome,
+    ) {
+        let sites = compiled.fast_property_sites();
+        let slots = compiled.fast_property_slot_count();
+        let mut result = vec![None; slots];
+        let mut seen = vec![false; slots];
+        let mut outcome = PublicationOutcome::default();
+        for site in sites {
+            if seen[site.index] {
+                continue;
+            }
+            seen[site.index] = true;
+            outcome.sites += 1;
+            let Some(base) = read_vreg(site.base, locals, arguments, &[]) else {
+                outcome.skips += 1;
+                continue;
+            };
+            let Some(cache) = self.property_caches.get(&(block_id, site.pc)) else {
+                outcome.skips += 1;
+                continue;
+            };
+            if site.store.is_some() {
+                outcome.store_sites += 1;
+                if cache.kind() != AccessKind::Put || cache.key() != &site.key {
+                    outcome.skips += 1;
+                    continue;
+                }
+                let plan = realm.own_receiver_store_plan(base, cache).ok().flatten();
+                if let Some(hit) = plan {
+                    outcome.hits += 1;
+                    outcome.store_hits += 1;
+                    result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                        index: site.index,
+                        base: site.base,
+                        value: RuntimeValue::Scalar(crate::values::ValueBits::UNDEFINED),
+                        store: Some(super::property_fast::FastStoreProof {
+                            base: base.clone(),
+                            hit,
+                        }),
+                    });
+                } else {
+                    outcome.misses += 1;
+                    outcome.store_misses += 1;
+                }
+                continue;
+            }
+            if cache.kind() != AccessKind::Get || cache.key() != &site.key {
+                outcome.skips += 1;
+                continue;
+            }
+            let value = realm.own_receiver_snapshot(base, cache).ok().flatten();
+            if let Some(value) = value {
+                outcome.hits += 1;
+                result[site.index] = Some(super::property_fast::FastPropertyPublication {
+                    index: site.index,
+                    base: site.base,
+                    value,
+                    store: None,
+                });
+            } else {
+                outcome.misses += 1;
+            }
+        }
+        (result, outcome)
+    }
+}
+
 impl BaselineTier<'_> {
     #[allow(clippy::too_many_arguments)]
     fn run_frame(
@@ -904,6 +1005,20 @@ impl BaselineTier<'_> {
         } else {
             // A straight-line single-site caller cannot call again after
             // this resume. Avoid rebuilding a batch just to return once.
+            self.scratch.native_hits = 0;
+            self.scratch.store_replays = 0;
+            let (publications, outcome) = realm
+                .map(|r| {
+                    self.fast_property_publications(
+                        block_id,
+                        frame.locals,
+                        frame.arguments,
+                        compiled,
+                        r,
+                    )
+                })
+                .unwrap_or_default();
+            self.scratch.publications = publications;
             let mut window = if matches!(entry, EntryKind::CallResume(_))
                 && compiled.osr_bytecode_offset().is_none()
                 && compiled.single_call().is_some()
@@ -938,6 +1053,20 @@ impl BaselineTier<'_> {
             self.stats.math_scope_fallbacks = self.stats.math_scope_fallbacks.saturating_add(
                 usize::try_from(self.scratch.math_scope_fallbacks).unwrap_or(usize::MAX),
             );
+            self.stats.property_publication_sites += outcome.sites;
+            self.stats.property_publication_hits += outcome.hits;
+            self.stats.property_publication_misses += outcome.misses;
+            self.stats.property_publication_skips += outcome.skips;
+            self.stats.property_store_sites += outcome.store_sites;
+            self.stats.property_store_hits += outcome.store_hits;
+            self.stats.property_store_misses += outcome.store_misses;
+            self.stats.property_store_replays += self.scratch.store_replays as usize;
+            if self.scratch.native_hits > 0 {
+                let hits = self.scratch.native_hits as usize;
+                self.stats.property_cache_hits += hits;
+                self.stats.property_cache_fast_hits += hits;
+                self.counters_mut(block_id).property_cache_hits += hits;
+            }
             if let Some(active) = window {
                 *parked = self.finish_window(block_id, active);
             }
@@ -956,7 +1085,14 @@ impl BaselineTier<'_> {
         }
         self.stats.array_native.absorb(compiled.take_array_stats());
         if let Ok(exit) = &result {
-            self.roots.exit(block_id, exit, &mut frame, &self.scratch);
+            self.roots.exit(
+                block_id,
+                exit,
+                &mut frame,
+                &self.scratch,
+                compiled.fast_base_locals(),
+                compiled.fast_base_args(),
+            );
         }
         match entry {
             EntryKind::FunctionEntry => {
@@ -1732,6 +1868,7 @@ impl BaselineHook for BaselineTier<'_> {
                 PropertyInlineCache::new(access_kind, PropertyKey::string(key_units))
             });
 
+        let fast_before = cache.fast_hits();
         let (hit_ok, invalidated) = match access_kind {
             AccessKind::Get => {
                 let (hit, invalidated) = realm.try_cached_get(base, cache, roots)?;
@@ -1758,6 +1895,8 @@ impl BaselineHook for BaselineTier<'_> {
             }
             AccessKind::In => unreachable!(),
         };
+        let fast_hits = cache.fast_hits().saturating_sub(fast_before) as usize;
+        self.stats.property_cache_fast_hits += fast_hits;
 
         if invalidated {
             self.stats.property_cache_invalidations += 1;

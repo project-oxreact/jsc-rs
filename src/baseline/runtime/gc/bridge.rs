@@ -90,6 +90,15 @@ pub(in crate::baseline) struct FrameScratch {
     pub(super) cells: Cells,
     pub(in crate::baseline) words: Vec<u64>,
     pub(in crate::baseline) non_scalars: Vec<Source>,
+    pub(in crate::baseline) publications:
+        Vec<Option<crate::baseline::property_fast::FastPropertyPublication>>,
+    pub(in crate::baseline) native_hits: u64,
+    pub(in crate::baseline) store_replays: u64,
+    pub(in crate::baseline) property_bases: Vec<u64>,
+    pub(in crate::baseline) property_values: Vec<u64>,
+    pub(in crate::baseline) property_log: Vec<u64>,
+    pub(in crate::baseline) property_store_plans:
+        Vec<Option<crate::baseline::property_fast::FastStoreProof>>,
     pub(in crate::baseline) growths: usize,
     pub(in crate::baseline) borrowed_inputs: usize,
     pub(in crate::baseline) output_clones: usize,
@@ -126,6 +135,11 @@ impl FrameScratch {
         self.cells.wide.capacity() * size_of::<u16>()
             + self.words.capacity() * size_of::<u64>()
             + self.non_scalars.capacity() * size_of::<Source>()
+            + self.property_bases.capacity() * size_of::<u64>()
+            + self.property_values.capacity() * size_of::<u64>()
+            + self.property_log.capacity() * size_of::<u64>()
+            + self.property_store_plans.capacity()
+                * size_of::<Option<crate::baseline::property_fast::FastStoreProof>>()
     }
 
     /// The handle word of the register at `position` of the marshaled frame (locals, then
@@ -167,6 +181,11 @@ impl FrameScratch {
         }
         clear(&mut self.words);
         clear(&mut self.non_scalars);
+        clear(&mut self.property_bases);
+        clear(&mut self.property_values);
+        clear(&mut self.property_log);
+        clear(&mut self.property_store_plans);
+        clear(&mut self.publications);
     }
 
     pub(in crate::baseline) fn marshal(
@@ -177,7 +196,14 @@ impl FrameScratch {
     ) -> Result<(), ExecError> {
         self.cells.first = 0;
         self.cells.wide.clear();
-        debug_assert!(self.words.is_empty() && self.non_scalars.is_empty());
+        debug_assert!(
+            self.words.is_empty()
+                && self.non_scalars.is_empty()
+                && self.property_bases.is_empty()
+                && self.property_values.is_empty()
+                && self.property_log.is_empty()
+                && self.property_store_plans.is_empty()
+        );
         let n = locals.len() + args.len() + constants.len();
         self.growths += usize::from(n > self.words.capacity());
         self.words.reserve(n);
@@ -201,6 +227,22 @@ impl FrameScratch {
         }
         self.borrowed_inputs += self.non_scalars.len();
         Ok(())
+    }
+
+    /// Publishes one value for a guarded own-slot load and returns its
+    /// synthetic handle word. The value lives only for this entry.
+    pub(in crate::baseline) fn publish(&mut self, value: RuntimeValue) -> Result<u64, ExecError> {
+        if let RuntimeValue::Scalar(bits) = value {
+            if !is_valid_js_scalar(bits) {
+                return Err(ExecError::InvalidScalarBits(bits.raw()));
+            }
+            return Ok(bits.raw());
+        }
+        let handle = Self::token(self.non_scalars.len())? | cell_flags(&value);
+        self.growths += usize::from(self.non_scalars.len() == self.non_scalars.capacity());
+        self.non_scalars.push(Source::Moved(value));
+        self.borrowed_inputs += 1;
+        Ok(handle)
     }
 
     fn decode(

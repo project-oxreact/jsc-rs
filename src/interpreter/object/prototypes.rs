@@ -265,6 +265,13 @@ impl Realm {
         Ok(roots)
     }
 
+    /// The identities of the original `Array.prototype.push` and `pop` of this realm.
+    #[cfg(feature = "baseline-jit")]
+    pub(super) fn array_mutator_originals(self: &Rc<Self>) -> Result<(Value, Value), Error> {
+        let roots = self.prototypes()?;
+        Ok((roots.array_push, roots.array_pop))
+    }
+
     /// The realm's real prototype identity for an unshadowed global.
     pub(super) fn prototype_value(self: &Rc<Self>, kind: PrototypeKind) -> Result<R, Error> {
         let roots = self.prototypes()?;

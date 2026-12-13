@@ -2150,7 +2150,8 @@ fn native_property_handoff_and_continuation_preserve_state_and_budgets() {
     );
     let bump = compile_script_function(&script, 0).expect("compile bump with property ops");
     let bytes = &script.function_block(0).unwrap().bytecode().bytes;
-    assert_eq!(bump.property_resume_offsets().len(), 3);
+    // Three property operations and two possible string-add materializations.
+    assert_eq!(bump.property_resume_offsets().len(), 5);
 
     let args = [str_val("obj-handle"), i32_val(5)];
     let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); bump.locals()];

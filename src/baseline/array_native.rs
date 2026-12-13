@@ -31,12 +31,13 @@
 //! and `r9`.
 
 use super::array_frame::{
-    APPEND_HITS, FLAG_SHRINKABLE, FLAG_WRITABLE, GET_HITS, LENGTH_HITS, R_CAPACITY, R_DIRTY_HI,
-    R_DIRTY_LO, R_FLAGS, R_LENGTH, R_MIN_LENGTH, R_OFFSET, SHRINK_HITS, SLOT_BASE, SLOT_WORDS,
-    SLOTS, STORE_HITS,
+    APPEND_HITS, FLAG_POP, FLAG_PUSH, FLAG_SHRINKABLE, FLAG_WRITABLE, GET_HITS, LENGTH_HITS,
+    METHOD_HITS, POP_HITS, PUSH_HITS, R_CAPACITY, R_DIRTY_HI, R_DIRTY_LO, R_FLAGS, R_LENGTH,
+    R_MIN_LENGTH, R_OFFSET, SHRINK_HITS, SLOT_BASE, SLOT_WORDS, SLOTS, STORE_HITS,
 };
 use super::x86_64::{BranchSite, Gpr, X86_64Encoder};
 use super::{CompileError, RefusalReason, VirtualRegister};
+use crate::values::{VALUE_FALSE, VALUE_UNDEFINED};
 
 type Result<T> = std::result::Result<T, CompileError>;
 
@@ -291,4 +292,105 @@ pub(super) fn link_branches(
         link(enc, site, typed)?;
     }
     link(enc, branches.done, after)
+}
+
+/// The answer `false` to the question whether `push` or `pop` is a function of script, for a
+/// receiver whose copy was found to have the original method, or a branch to the slow list.
+pub(super) fn emit_method_check(
+    enc: &mut X86_64Encoder,
+    constants: usize,
+    dst: u32,
+    receiver: VirtualRegister,
+    push: bool,
+) -> Result<Branches> {
+    let mut slow = Vec::new();
+    load_vreg(enc, receiver, Gpr::Rsi)?;
+    emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    emit_require_flag(enc, if push { FLAG_PUSH } else { FLAG_POP }, &mut slow)?;
+    enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
+    enc.decq_r(Gpr::R13);
+    enc.movq_rm(Gpr::Rax, slot_disp(dst as usize)?, Gpr::Rbx);
+    emit_count(enc, constants, METHOD_HITS)?;
+    let done = enc.jmp_rel32();
+    Ok(Branches { slow, done })
+}
+
+/// Branch to the slow list unless the record in `r9` has `flag`. Clobbers `rax`.
+fn emit_require_flag(enc: &mut X86_64Encoder, flag: u64, slow: &mut Vec<BranchSite>) -> Result<()> {
+    enc.movq_mr(field(R_FLAGS)?, Gpr::R9, Gpr::Rax);
+    enc.andl_ir(flag as i32, Gpr::Rax);
+    slow.push(enc.je_rel32());
+    Ok(())
+}
+
+/// `dst = receiver.push(value)` in a copy that has room for one more number, or a branch to
+/// the slow list before anything is written. The result is the new length.
+pub(super) fn emit_push(
+    enc: &mut X86_64Encoder,
+    constants: usize,
+    dst: u32,
+    receiver: VirtualRegister,
+    value: VirtualRegister,
+) -> Result<Branches> {
+    let mut slow = Vec::new();
+    load_vreg(enc, receiver, Gpr::Rsi)?;
+    load_vreg(enc, value, Gpr::R8)?;
+    slow.push(enc.branch_if_not_number(Gpr::R8, Gpr::R14));
+    emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    emit_require_flag(enc, FLAG_PUSH, &mut slow)?;
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
+    enc.movq_mr(field(R_CAPACITY)?, Gpr::R9, Gpr::Rax);
+    enc.cmpl_rr(Gpr::Rax, Gpr::Rcx);
+    slow.push(enc.jae_rel32());
+    enc.movq_rr(Gpr::Rcx, Gpr::Rdi);
+    emit_element_address(enc)?;
+    enc.movq_rm(Gpr::R8, 0, Gpr::Rdx);
+    enc.addq_ir(1, Gpr::Rcx);
+    enc.movq_rm(Gpr::Rcx, field(R_LENGTH)?, Gpr::R9);
+    emit_note_store(enc)?;
+    // Noting the store used `rcx`: the new length is read back from the record.
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
+    enc.box_int32(Gpr::Rcx, Gpr::Rax, Gpr::R14);
+    enc.decq_r(Gpr::R13);
+    enc.movq_rm(Gpr::Rax, slot_disp(dst as usize)?, Gpr::Rbx);
+    emit_count(enc, constants, PUSH_HITS)?;
+    let done = enc.jmp_rel32();
+    Ok(Branches { slow, done })
+}
+
+/// `dst = receiver.pop()` in a copy whose elements can all be deleted, or a branch to the slow
+/// list before anything is written. An empty array answers `undefined` and stays as it is.
+pub(super) fn emit_pop(
+    enc: &mut X86_64Encoder,
+    constants: usize,
+    dst: u32,
+    receiver: VirtualRegister,
+) -> Result<Branches> {
+    let mut slow = Vec::new();
+    load_vreg(enc, receiver, Gpr::Rsi)?;
+    emit_lookup(enc, constants, Gpr::Rsi, &mut slow)?;
+    emit_require_flag(enc, FLAG_POP, &mut slow)?;
+    emit_require_flag(enc, FLAG_SHRINKABLE, &mut slow)?;
+    enc.movq_mr(field(R_LENGTH)?, Gpr::R9, Gpr::Rcx);
+    enc.movl_i32r(VALUE_UNDEFINED as i32, Gpr::Rax);
+    enc.testq_rr(Gpr::Rcx, Gpr::Rcx);
+    let empty = enc.je_rel32();
+    enc.subq_ir(1, Gpr::Rcx);
+    enc.movq_rr(Gpr::Rcx, Gpr::Rdi);
+    emit_element_address(enc)?;
+    enc.movq_mr(0, Gpr::Rdx, Gpr::Rax);
+    enc.movq_rm(Gpr::Rcx, field(R_LENGTH)?, Gpr::R9);
+    enc.movq_mr(field(R_MIN_LENGTH)?, Gpr::R9, Gpr::Rdx);
+    enc.cmpq_rr(Gpr::Rdx, Gpr::Rcx);
+    let kept = enc.jae_rel32();
+    enc.movq_rm(Gpr::Rcx, field(R_MIN_LENGTH)?, Gpr::R9);
+    let after = enc.len();
+    link(enc, kept, after)?;
+    let here = enc.len();
+    link(enc, empty, here)?;
+    enc.decq_r(Gpr::R13);
+    enc.movq_rm(Gpr::Rax, slot_disp(dst as usize)?, Gpr::Rbx);
+    emit_count(enc, constants, POP_HITS)?;
+    let done = enc.jmp_rel32();
+    Ok(Branches { slow, done })
 }

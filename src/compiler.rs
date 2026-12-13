@@ -300,6 +300,20 @@ impl std::fmt::Debug for BlockView<'_> {
     }
 }
 
+#[cfg(feature = "baseline-jit")]
+/// A call of a block that native code may answer itself on an array it holds a copy of, when
+/// the array and its prototypes are such that the call would find the original method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayCall {
+    /// The question whether `push` or `pop` is a function of script: the first argument is the
+    /// name, the second the receiver.
+    HasMethod,
+    /// The step that appends its argument to the receiver, the first argument.
+    Push,
+    /// The step that removes the last element of the receiver, the first argument.
+    Pop,
+}
+
 impl<'a> BlockView<'a> {
     /// Construct a read-only block view from explicit parts.
     #[must_use]
@@ -395,6 +409,27 @@ impl<'a> BlockView<'a> {
         match self.calls.and_then(|map| map.get(&pc)) {
             None | Some((_, Callee::Register(_))) => true,
             Some(_) => false,
+        }
+    }
+    #[cfg(feature = "baseline-jit")]
+    /// What the call instruction at `offset` calls, when it is one of the array methods that
+    /// native code can do itself. A view made by [`BlockView::new`] knows no calls.
+    #[must_use]
+    pub fn array_call(self, offset: usize) -> Option<ArrayCall> {
+        let (_, Callee::Host(call)) = self.calls?.get(&offset)? else {
+            return None;
+        };
+        if call.construct {
+            return None;
+        }
+        match call.host {
+            Host::ArrayMethod(builtins::ArrayMethod::Push) => Some(ArrayCall::Push),
+            Host::ArrayMethod(builtins::ArrayMethod::Pop) => Some(ArrayCall::Pop),
+            Host::HasMethod {
+                home: Some(interpreter::PrototypeKind::Array),
+                optional: false,
+            } => Some(ArrayCall::HasMethod),
+            _ => None,
         }
     }
 

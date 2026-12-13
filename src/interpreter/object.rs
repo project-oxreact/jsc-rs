@@ -1498,6 +1498,114 @@ impl Realm {
         Some(object)
     }
 
+    /// Revalidates any recorded own-data receiver case against `base` and
+    /// returns the slot value for the one case whose shape is current.
+    ///
+    /// At most one case can match one receiver shape, and the cases are
+    /// bounded by the site's polymorphic capacity. The caller still performs
+    /// the access itself, so this only reads ordinary data slots.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn own_receiver_snapshot(
+        self: &Rc<Self>,
+        base: &R,
+        cache: &crate::inline_cache::PropertyInlineCache,
+    ) -> Result<Option<R>, Error> {
+        if Self::ordinary_for_cache(base).is_none() {
+            return Ok(None);
+        }
+        for hit in cache.own_receiver_hits() {
+            if let Some(value) = self.monomorphic_get(base, hit)? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Revalidates a receiver and proves its slot is an own writable data
+    /// property. Returns the hit to replay a store, never a value or pointer.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn own_receiver_store_plan(
+        self: &Rc<Self>,
+        base: &R,
+        cache: &crate::inline_cache::PropertyInlineCache,
+    ) -> Result<Option<crate::inline_cache::MonoReceiverHit>, Error> {
+        if Self::ordinary_for_cache(base).is_none() {
+            return Ok(None);
+        }
+        let R::Object(object) = base else {
+            return Ok(None);
+        };
+        for hit in cache.own_receiver_hits() {
+            if let Some(true) = self
+                .space
+                .monomorphic_receiver_writable(object.identity(), hit)
+                .map_err(|_| Error::Heap)?
+            {
+                return Ok(Some(hit));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Replays one scalar store through the validated own-slot path.
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn own_receiver_put(
+        self: &Rc<Self>,
+        base: &R,
+        hit: crate::inline_cache::MonoReceiverHit,
+        value: R,
+    ) -> Result<bool, Error> {
+        Ok(self.monomorphic_put(base, hit, value)?.unwrap_or(false))
+    }
+
+    fn monomorphic_get(
+        self: &Rc<Self>,
+        base: &R,
+        hit: crate::inline_cache::MonoReceiverHit,
+    ) -> Result<Option<R>, Error> {
+        let R::Object(object) = base else {
+            return Ok(None);
+        };
+        let Some(value) = self
+            .space
+            .monomorphic_receiver_get(object.identity(), hit)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.load(value)?))
+    }
+
+    fn monomorphic_put(
+        self: &Rc<Self>,
+        base: &R,
+        hit: crate::inline_cache::MonoReceiverHit,
+        value: R,
+    ) -> Result<Option<bool>, Error> {
+        let R::Object(object) = base else {
+            return Ok(None);
+        };
+        let cell = self.store(value)?;
+        let wrote = self
+            .space
+            .monomorphic_receiver_put(object.identity(), hit, cell)
+            .map_err(|_| Error::Heap)?;
+        Ok(Some(wrote))
+    }
+
+    fn monomorphic_in(
+        self: &Rc<Self>,
+        base: &R,
+        hit: crate::inline_cache::MonoReceiverHit,
+    ) -> Result<Option<bool>, Error> {
+        let R::Object(object) = base else {
+            return Ok(None);
+        };
+        self.space
+            .monomorphic_receiver_present(object.identity(), hit)
+            .map_err(|_| Error::Heap)
+    }
+
     /// Guarded ordinary-object property read via [`crate::inline_cache::PropertyInlineCache`]
     /// and [`crate::objects::ObjectSpace`]'s live [`crate::shapes::ShapeGraph`].
     ///
@@ -1516,6 +1624,19 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedGet::Ineligible, false));
         };
+        if cache.key() == key
+            && let Some(hit) = cache.monomorphic_receiver_hit()
+            && let Some(value) = self.monomorphic_get(base, hit)?
+        {
+            cache.record_fast_hit();
+            return Ok((
+                CachedGet::Value {
+                    holder: crate::inline_cache::Holder::Receiver,
+                    value,
+                },
+                false,
+            ));
+        }
         if let Some(index) = key.array_index()
             && object.is_array()?
         {
@@ -1596,6 +1717,16 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedIn::Ineligible, false));
         };
+        if cache.key() == key
+            && let Some(hit) = cache.monomorphic_receiver_hit()
+            && let Some(true) = self.monomorphic_in(base, hit)?
+        {
+            cache.record_fast_hit();
+            return Ok((
+                CachedIn::Present(crate::inline_cache::Holder::Receiver),
+                false,
+            ));
+        }
         if let Some(index) = key.array_index()
             && object.is_array()?
         {
@@ -1674,6 +1805,13 @@ impl Realm {
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedPut::Ineligible, false));
         };
+        if cache.key() == key
+            && let Some(hit) = cache.monomorphic_receiver_hit()
+            && let Some(true) = self.monomorphic_put(base, hit, value.clone())?
+        {
+            cache.record_fast_hit();
+            return Ok((CachedPut::Wrote, false));
+        }
         if let Some(index) = key.array_index()
             && object.is_array()?
         {

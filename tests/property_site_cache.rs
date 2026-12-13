@@ -826,3 +826,480 @@ fn cached_and_uncached_scripts_match_the_native_shell() {
     );
     assert_eq!(rust.stdout, expected.stdout);
 }
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_inlines_monomorphic_own_loads_across_mutation_gc_and_throws() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // The hot loop itself has no calls, so the block compiles and its two
+    // constant-key own loads execute on the native fast path. Every later
+    // section mutates the receiver, runs GC, swaps in an accessor, a proxy or
+    // a prototype-backed key, and must still match the interpreter exactly.
+    let source = "
+        function hot(o, n) {
+            let x = 0;
+            for (let i = 0; i < n; i++) x = (x + o.a + i + o.b) & 65535;
+            return x;
+        }
+        let obj = { a: 7, b: 13 };
+        let sum = 0;
+        for (let r = 0; r < 64; r++) sum += hot(obj, 32);
+        gc();
+        fullGC();
+        sum += hot(obj, 32);
+        delete obj.b;
+        sum += hot(obj, 32);
+        obj.b = 13;
+        sum += hot(obj, 32);
+        let bCalls = 0;
+        Object.defineProperty(obj, 'b', {
+            get() { bCalls++; return 17; }, configurable: true
+        });
+        sum += hot(obj, 32);
+        let err = '';
+        let thrower = { b: 3, get a() { throw new Error('boom'); } };
+        try { hot(thrower, 4); } catch (e) { err = e.name; }
+        let traps = 0;
+        let proxy = new Proxy({ a: 1, b: 2 }, {
+            get(t, k) { traps++; return t[k]; }
+        });
+        sum += hot(proxy, 8);
+        delete obj.b;
+        Object.setPrototypeOf(obj, { b: 99 });
+        sum += hot(obj, 32);
+        print(sum, bCalls, err, traps, obj.a);
+        sum + bCalls + traps;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    let stats = &run.stats;
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.property_cache_fast_hits >= 500, "{stats:?}");
+    assert!(stats.property_cache_hits >= 500, "{stats:?}");
+    assert!(stats.native_property_handoffs < 400, "{stats:?}");
+    assert!(stats.property_cache_misses >= 1, "{stats:?}");
+
+    // The native fast path charges one unit per inlined load, so a tight
+    // budget must run out at exactly the same point as the interpreter.
+    let budget_source = "
+        function hot(o, n) {
+            let x = 0;
+            for (let i = 0; i < n; i++) x = (x + o.a + i + o.b) & 65535;
+            return x;
+        }
+        let obj = { a: 7, b: 13 };
+        let s = 0;
+        for (var r = 0; r < 24; r++) s = (s + hot(obj, 8)) & 65535;
+        gc();
+        s = (s + hot(obj, 8)) & 65535;
+        s;
+    ";
+    let budget_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 100_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if budget_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 200 && min_budget < 100_000);
+    let mut budgets: Vec<usize> = (0..=140).collect();
+    let mid_start = min_budget.saturating_sub(300);
+    budgets.extend(mid_start..=min_budget + 5);
+    for step_b in (140..mid_start).step_by(41) {
+        budgets.push(step_b);
+    }
+    for budget in budgets {
+        let interp = budget_script.execute_value(budget);
+        let jit =
+            jsc_rs::baseline::execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit, interp,
+            "exact budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_inlines_polymorphic_own_loads_within_the_cache_bound() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // Four receiver shapes stay inside the property cache's polymorphic
+    // capacity, so the published table can revalidate the live shape at each
+    // entry. A fifth shape overflows to the megamorphic fallback, and both
+    // paths must still agree with the interpreter.
+    let source = "
+        function readK(o) {
+            let x = 0;
+            for (let i = 0; i < 16; i++) x = (x + o.k) & 65535;
+            return x;
+        }
+        let shapes = [{ k: 1 }, { a: 0, k: 2 }, { b: 0, k: 3 }, { c: 0, k: 4 }];
+        let sum = 0;
+        for (let r = 0; r < 40; r++) {
+            for (let s = 0; s < shapes.length; s++) sum += readK(shapes[s]);
+        }
+        let extra = { d: 0, e: 0, k: 5 };
+        sum += readK(extra);
+        sum += readK(extra);
+        print(sum);
+        sum;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    let stats = &run.stats;
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.property_cache_fast_hits >= 1000, "{stats:?}");
+    assert!(
+        stats.native_property_handoffs < stats.property_cache_fast_hits / 8,
+        "polymorphic reads must stay inlined: {stats:?}"
+    );
+    assert!(stats.property_cache_invalidations >= 1, "{stats:?}");
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_publication_hit_rate_and_repeated_loads() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // One receiver publication per native entry must serve every repeated
+    // loop load. The block has two constant-key reads of the same key; the
+    // per-entry hit count stays small while the inline hit count grows with
+    // the loop trip count.
+    let source = "
+        function hot(o, n) {
+            let x = 0;
+            for (let i = 0; i < n; i++) x = (x + o.a + o.a) & 65535;
+            return x;
+        }
+        let obj = { a: 3 };
+        let sum = 0;
+        for (let r = 0; r < 32; r++) sum += hot(obj, 32);
+        print(sum);
+        sum;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    let stats = &run.stats;
+    assert!(stats.property_publication_sites >= 1, "{stats:?}");
+    assert!(stats.property_publication_hits >= 1, "{stats:?}");
+    assert!(stats.property_cache_fast_hits >= 100, "{stats:?}");
+    assert!(
+        stats.property_cache_fast_hits > stats.property_publication_hits * 4,
+        "one publication must serve repeated loads: {stats:?}"
+    );
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_native_scalar_stores_replay_before_exits() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // A write-only hot loop has no same-key fast read, so the store plan is
+    // provable. The ordered log is bounded and replays before the handoff
+    // that occurs when it fills and before the function returns.
+    let source = "
+        function setX(o, n, v) {
+            for (let i = 0; i < n; i++) o.x = v;
+            return 0;
+        }
+        let obj = { x: 0 };
+        for (let r = 0; r < 32; r++) setX(obj, 32, r);
+        gc();
+        setX(obj, 32, 77);
+        print(obj.x);
+        obj.x;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    let stats = &run.stats;
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert!(stats.property_store_sites >= 1, "{stats:?}");
+    assert!(stats.property_store_hits >= 1, "{stats:?}");
+    assert!(stats.property_store_replays >= 1, "{stats:?}");
+    assert!(stats.property_cache_fast_hits >= 1, "{stats:?}");
+    assert!(
+        stats.native_property_handoffs < 400,
+        "the bounded log must amortize handoffs: {stats:?}"
+    );
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_store_falls_back_for_accessors_proxies_and_read_only() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    let source = "
+        let setterCalls = 0;
+        let acc = { backing: 0, get x() { return this.backing; },
+                    set x(v) { setterCalls++; this.backing = v; } };
+        function put(o, v) { o.x = v; return 0; }
+        for (let i = 0; i < 32; i++) put(acc, i);
+        let traps = 0;
+        let proxy = new Proxy({ x: 0 }, {
+            set(t, k, v) { traps++; t[k] = v; return true; }
+        });
+        for (let i = 0; i < 32; i++) put(proxy, i);
+        let ro = {};
+        Object.defineProperty(ro, 'x', { value: 1, writable: false });
+        let err = '';
+        try { put(ro, 9); } catch (e) { err = e.name; }
+        gc();
+        print(setterCalls, traps, acc.backing, proxy.x, err);
+        setterCalls + traps + acc.backing + proxy.x;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_store_alias_guard_keeps_same_key_reads_and_writes_on_handoff() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // The block reads and writes the same key. A native store could not
+    // prove the read was not an alias, so the store stays on the host path.
+    let source = "
+        function inc(o, n) {
+            for (let i = 0; i < n; i++) o.x = o.x + 1;
+            return o.x;
+        }
+        let obj = { x: 0 };
+        for (let r = 0; r < 32; r++) inc(obj, 32);
+        print(obj.x);
+        obj.x;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    let stats = &run.stats;
+    assert!(stats.compiled_blocks >= 1, "{stats:?}");
+    assert_eq!(stats.property_store_sites, 0, "{stats:?}");
+    assert_eq!(stats.property_store_replays, 0, "{stats:?}");
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_store_order_across_callbacks_gc_and_shape_changes() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // A pending native store must be replayed before the call handoff so the
+    // callback observes it. The final store is replayed before the return.
+    let source = "
+        let seen = '';
+        function observe(o) { seen = seen + o.x + ','; }
+        function step(o, n) {
+            for (let i = 0; i < n; i++) {
+                o.x = i;
+                if ((i & 15) === 0) observe(o);
+            }
+        }
+        let obj = { x: 0 };
+        for (let r = 0; r < 64; r++) { seen = ''; step(obj, 16); }
+        seen = '';
+        step(obj, 64);
+        let order = seen;
+        gc();
+        obj.y = 99;
+        obj.x = 5;
+        print(order, obj.x, obj.y);
+        order + obj.x + obj.y;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    assert!(run.stats.compiled_blocks >= 1, "{:?}", run.stats);
+    assert!(
+        run.stats.property_store_replays >= 1,
+        "store callbacks must observe replayed values: {:?}",
+        run.stats
+    );
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_store_revocation_and_budget_sweep() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    let source = "
+        function put(o, v) { o.x = v; }
+        let revocable = Proxy.revocable({ x: 0 }, {
+            set(t, k, v) { t[k] = v; return true; }
+        });
+        for (let i = 0; i < 16; i++) put(revocable.proxy, i);
+        revocable.revoke();
+        let err = '';
+        try { put(revocable.proxy, 1); } catch (e) { err = e.name; }
+        let obj = { x: 0 };
+        for (let i = 0; i < 16; i++) put(obj, i);
+        obj.y = 1;
+        for (let i = 0; i < 16; i++) put(obj, i + 10);
+        print(err, obj.x, obj.y);
+        err.length + obj.x + obj.y;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+
+    let budget_source = "
+        function setX(o, n, v) { for (let i = 0; i < n; i++) o.x = v; return 0; }
+        let o = { x: 0 };
+        for (var r = 0; r < 8; r++) setX(o, 80, r);
+        o.x;
+    ";
+    let budget_script = compile_js(budget_source);
+    let mut low = 0usize;
+    let mut high = 200_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if budget_script.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 200 && min_budget < 200_000);
+    let mut budgets: Vec<usize> = (0..=120).collect();
+    budgets.extend(min_budget.saturating_sub(300)..=min_budget + 5);
+    for budget in budgets {
+        let interp = budget_script.execute_value(budget);
+        let jit =
+            jsc_rs::baseline::execute_script_with_baseline(&budget_script, budget).map(|r| r.value);
+        assert_eq!(
+            jit, interp,
+            "store budget mismatch at budget={budget} (min={min_budget})"
+        );
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_store_survives_abrupt_completion() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+
+    // The native store is replayed before the call that throws, so the
+    // catch block observes the written value and the exception still wins.
+    let source = "
+        let err = new Error('stop');
+        let caught = '';
+        function boom() { throw err; }
+        function fill(o, n) {
+            for (let i = 0; i < n; i++) {
+                o.x = i;
+                if (i === n - 1) boom();
+            }
+        }
+        let obj = { x: 0 };
+        for (let r = 0; r < 64; r++) {
+            try { fill(obj, 16); } catch (e) { caught = e.message; }
+        }
+        print(obj.x, caught);
+        obj.x + caught.length;
+    ";
+    let interp_script = compile_js(source);
+    let mut interp_out = Vec::new();
+    let expected = interp_script
+        .execute_value_with_output(2_500_000, |args| interp_out.push(args.to_vec()))
+        .unwrap();
+    let jit_script = compile_js(source);
+    let mut jit_out = Vec::new();
+    let run = execute_script_with_baseline_and_output(&jit_script, 2_500_000, |args| {
+        jit_out.push(args.to_vec())
+    })
+    .unwrap();
+    assert_eq!(run.value, expected);
+    assert_eq!(jit_out, interp_out);
+    assert!(run.stats.compiled_blocks >= 1, "{:?}", run.stats);
+}

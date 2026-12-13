@@ -103,15 +103,22 @@ const MAX_PITCH: u64 = 1 << 20;
 /// The fewest runs a window of runs has. Fewer answer too few accesses for the handoff that
 /// ends them, and the host does those loads itself.
 const MIN_RUNS: usize = 16;
-/// What the tier's measured costs are, in nanoseconds: an entry (leaving to the host and
-/// coming back), a byte of a dense copy, one run of a gather (a copy of its own and the loop
-/// around it), and the division a window of runs makes at each access. They only choose between
-/// windows, which cannot change what code computes, and `bytes_copied` and the window counters
-/// show what a choice cost.
+/// What the tier's measured costs are, in nanoseconds: an entry (building the windows, running
+/// generated code until it leaves and giving the images back), a byte of a dense copy, one run
+/// of a gather (a copy of its own and the loop around it), and the division a window of runs
+/// makes at each access. They only choose between windows, which cannot change what code
+/// computes, and `bytes_copied` and the window counters show what a choice cost.
+///
+/// The copy and the run were timed as `Vec` copies (a dense 1 to 32 KiB copy at 0.017 ns a byte,
+/// 8 to 16 bytes gathered from 56 to 64 bytes apart at 1.8 ns a run). The division is a 32-bit
+/// `div`: 0.75 ns when divisions overlap and 4.3 ns when each waits for the last, and the
+/// accesses of different iterations overlap, so it is priced between them. The entry is the
+/// cost of a fill and a leave, the host answering an access that misses being about a
+/// microsecond by itself.
 const COST_ENTRY_NS: f64 = 4000.0;
 const COST_COPY_BYTE_NS: f64 = 0.017;
 const COST_RUN_NS: f64 = 1.8;
-const COST_DIVISION_NS: f64 = 4.0;
+const COST_DIVISION_NS: f64 = 2.0;
 /// A window of runs must be this much cheaper per access than the dense one to be chosen, so
 /// that an estimate off by a little keeps the window that has the simpler guard.
 const RUNS_MARGIN: f64 = 1.25;
@@ -227,6 +234,11 @@ pub struct NativeTypedStats {
     pub runs_windows: usize,
     pub runs_images: usize,
     pub runs_demoted: usize,
+    /// Runs read by gather, and runs of images that began as the bytes the last entry kept, which
+    /// no gather read. `bytes_copied` counts the bytes of the gathered ones; the cost of the
+    /// gathers beyond those bytes is a fixed amount for each run.
+    pub runs_gathered: usize,
+    pub runs_kept: usize,
 }
 
 impl NativeTypedStats {
@@ -243,6 +255,8 @@ impl NativeTypedStats {
         self.runs_windows += other.runs_windows;
         self.runs_images += other.runs_images;
         self.runs_demoted += other.runs_demoted;
+        self.runs_gathered += other.runs_gathered;
+        self.runs_kept += other.runs_kept;
         self.write_backs += other.write_backs;
         self.bytes_written += other.bytes_written;
         self.descriptors += other.descriptors;
@@ -419,32 +433,48 @@ impl Hulls {
         bytes: &std::ops::Range<usize>,
     ) -> bool {
         let mut merged = bytes.clone();
-        let mut kept: Vec<(crate::buffers::ArrayBuffer, std::ops::Range<usize>)> = Vec::new();
-        let mut changed = true;
-        let mut rest: Vec<_> = self.ranges.clone();
-        // Merging can make a range meet one it did not meet before, so go on until none moves.
-        while changed {
-            changed = false;
-            kept.clear();
-            for (known, range) in rest.drain(..) {
-                if known.is_same_buffer(buffer)
+        // The ranges the new one absorbs, by position (there are never more than a few). Merging
+        // can make it meet a range it did not meet before, so go on until none more is absorbed.
+        let mut absorbed = 0u32;
+        loop {
+            let mut grew = false;
+            for (at, (known, range)) in self.ranges.iter().enumerate() {
+                if absorbed & (1 << at) == 0
+                    && known.is_same_buffer(buffer)
                     && range.start <= merged.end
                     && merged.start <= range.end
                 {
                     merged = merged.start.min(range.start)..merged.end.max(range.end);
-                    changed = true;
-                } else {
-                    kept.push((known, range));
+                    absorbed |= 1 << at;
+                    grew = true;
                 }
             }
-            rest = std::mem::take(&mut kept);
+            if !grew {
+                break;
+            }
         }
-        rest.push((buffer.clone(), merged.clone()));
-        let total: usize = rest.iter().map(|(_, range)| range.len()).sum();
-        if merged.len() > MAX_IMAGE_BYTES || total > MAX_TOTAL_BYTES || rest.len() > MAX_IMAGES {
+        let others: usize = self
+            .ranges
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| absorbed & (1 << at) == 0)
+            .map(|(_, (_, range))| range.len())
+            .sum();
+        let kept = self.ranges.len() - absorbed.count_ones() as usize;
+        if merged.len() > MAX_IMAGE_BYTES
+            || others + merged.len() > MAX_TOTAL_BYTES
+            || kept + 1 > MAX_IMAGES
+        {
             return false;
         }
-        self.ranges = rest;
+        if absorbed != 0 {
+            let mut at = 0u32;
+            self.ranges.retain(|_| {
+                at += 1;
+                absorbed & (1 << (at - 1)) == 0
+            });
+        }
+        self.ranges.push((buffer.clone(), merged));
         true
     }
 
@@ -726,11 +756,24 @@ impl TypedPlan {
             candidates.push(candidate);
         }
 
+        // Most loops have no stride, and then none of what follows is done.
+        let strided_loop = candidates.iter().any(|candidate| {
+            let stream = &self.streams[candidate.pos];
+            stream.placed.get() && stream.pitch.get() >= 2
+        });
+
         // The runs of a view are decided once, from the word of it the loop used last, and given
         // to every word of the view: they are then one window, one image and one set of bytes,
         // however many words name it.
-        let mut led: Vec<Option<Option<Runs>>> = vec![None; distinct];
+        let mut led: Vec<Option<Option<Runs>>> = if strided_loop {
+            vec![None; distinct]
+        } else {
+            Vec::new()
+        };
         for at in 0..candidates.len() {
+            if !strided_loop {
+                break;
+            }
             let ordinal = candidates[at].ordinal;
             if led[ordinal].is_none() {
                 let lead = candidates
@@ -760,9 +803,16 @@ impl TypedPlan {
         // one byte are each right until one of them is stored to. Where one does reach, the
         // window of runs gives way to a dense window, which merges with what it meets, unless
         // what it meets is a word nothing has used yet, which then gives way instead.
-        let mut dropped = vec![false; candidates.len()];
+        let mut dropped = if strided_loop {
+            vec![false; candidates.len()]
+        } else {
+            Vec::new()
+        };
         let mut demoted = 0usize;
         loop {
+            if !strided_loop {
+                break;
+            }
             let mut changed = false;
             for i in 0..candidates.len() {
                 if dropped[i] || candidates[i].runs.is_none() {
@@ -803,10 +853,10 @@ impl TypedPlan {
             }
         }
 
-        let mut admitted: Vec<Candidate> = Vec::new();
+        let mut admitted: Vec<Candidate> = Vec::with_capacity(candidates.len());
         let mut strided: Vec<Candidate> = Vec::new();
-        for (candidate, dropped) in candidates.into_iter().zip(dropped) {
-            if dropped {
+        for (at, candidate) in candidates.into_iter().enumerate() {
+            if dropped.get(at).copied().unwrap_or(false) {
                 continue;
             }
             if candidate.runs.is_some() {
@@ -852,6 +902,7 @@ impl TypedPlan {
         let mut entered: Vec<Option<u64>> = Vec::with_capacity(wanted);
         let mut read_bytes: Vec<usize> = Vec::with_capacity(wanted);
         let (mut reused, mut bytes_reused) = (0usize, 0usize);
+        let (mut runs_gathered, mut runs_kept) = (0usize, 0usize);
         for (buffer, range) in &hulls.ranges {
             let epoch = buffer.mutation_epoch();
             entered.push(epoch);
@@ -918,12 +969,17 @@ impl TypedPlan {
                 Some(image) => {
                     reused += 1;
                     bytes_reused += image.len();
+                    runs_kept += shape.blocks;
                     read_bytes.push(0);
                     images.push(Some(image));
                 }
                 None => {
+                    let image = BufferImage::read_runs(buffer, *shape);
+                    if image.is_some() {
+                        runs_gathered += shape.blocks;
+                    }
                     read_bytes.push(shape.blocks * shape.width);
-                    images.push(BufferImage::read_runs(buffer, *shape));
+                    images.push(image);
                 }
             }
         }
@@ -1023,6 +1079,8 @@ impl TypedPlan {
             stats.runs_windows += described.iter().filter(|window| window.pitch != 0).count();
             stats.runs_images += sparse.len();
             stats.runs_demoted += demoted;
+            stats.runs_gathered += runs_gathered;
+            stats.runs_kept += runs_kept;
         });
         Some(Windows {
             table,
@@ -1485,7 +1543,7 @@ mod tests {
         let (dense, runs) = (4096, 2048);
         // A stride of a few elements wastes little of a dense window, which has no division to
         // make at each access.
-        for pitch in [2, 3, 4, 7] {
+        for pitch in [2, 3, 4] {
             assert!(!runs_pay(pitch, 8, dense, runs, false, false), "{pitch}");
         }
         // A stride a dense window is mostly waste for is runs.
@@ -1496,7 +1554,7 @@ mod tests {
         let first = (2..4096)
             .find(|&pitch| runs_pay(pitch, 8, dense, runs, false, false))
             .unwrap();
-        assert!((8..=16).contains(&first), "{first}");
+        assert!((4..=16).contains(&first), "{first}");
         assert!((first..4096).all(|pitch| runs_pay(pitch, 8, dense, runs, false, false)));
         // Bytes are smaller, so a dense copy of them costs less per element and the cutover is
         // a longer stride.

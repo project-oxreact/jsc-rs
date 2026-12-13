@@ -87,6 +87,8 @@ mod numeric;
 mod platform;
 mod profile;
 #[cfg(feature = "baseline-jit")]
+mod property_fast;
+#[cfg(feature = "baseline-jit")]
 mod runtime;
 pub mod safepoint;
 #[cfg(feature = "baseline-jit")]

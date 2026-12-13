@@ -58,6 +58,9 @@ pub(super) const LENGTH_HITS: usize = 1;
 pub(super) const STORE_HITS: usize = 2;
 pub(super) const APPEND_HITS: usize = 3;
 pub(super) const SHRINK_HITS: usize = 4;
+pub(super) const PUSH_HITS: usize = 5;
+pub(super) const POP_HITS: usize = 6;
+pub(super) const METHOD_HITS: usize = 7;
 /// Index in the descriptor of the first handle slot, and words of a slot: the handle word and
 /// the byte offset of its record from the first constant.
 pub(super) const SLOT_BASE: usize = 8;
@@ -78,6 +81,10 @@ pub(super) const R_MIN_LENGTH: usize = 6;
 /// Flags of a record.
 pub(super) const FLAG_WRITABLE: u64 = 1;
 pub(super) const FLAG_SHRINKABLE: u64 = 2;
+/// A call of `push` (or `pop`) on the array finds the original function and is one the host
+/// handles exactly: the same answer the compiled method check gets.
+pub(super) const FLAG_PUSH: u64 = 4;
+pub(super) const FLAG_POP: u64 = 8;
 /// Words of the descriptor.
 pub(super) const WORDS: usize = RECORD_BASE + SLOTS * RECORD_WORDS;
 /// Most elements copied for all arrays of one entry.
@@ -125,6 +132,10 @@ pub struct NativeArrayStats {
     pub stores: usize,
     pub appends: usize,
     pub shrinks: usize,
+    /// Calls of `push` and `pop` done in a copy, and method checks answered there.
+    pub pushes: usize,
+    pub pops: usize,
+    pub method_checks: usize,
     /// Arrays copied into the frame of an entry.
     pub admitted: usize,
     /// Words of elements copied.
@@ -148,6 +159,9 @@ impl NativeArrayStats {
         self.stores += other.stores;
         self.appends += other.appends;
         self.shrinks += other.shrinks;
+        self.pushes += other.pushes;
+        self.pops += other.pops;
+        self.method_checks += other.method_checks;
         self.admitted += other.admitted;
         self.words_copied += other.words_copied;
         self.skipped += other.skipped;
@@ -212,6 +226,9 @@ pub(super) struct ArrayPlan {
     bases: Vec<VirtualRegister>,
     policy: Cell<Policy>,
     pending: Cell<NativeArrayStats>,
+    /// Which of `push` and `pop` the block calls natively, so that the copies of its arrays
+    /// are checked for the original methods.
+    methods: Cell<u8>,
 }
 
 /// An array an entry copied, and where its words are.
@@ -242,6 +259,12 @@ impl ArrayPlan {
     /// Whether any site of the block reads or writes arrays natively.
     pub(super) fn reads(&self) -> bool {
         !self.bases.is_empty()
+    }
+
+    /// Note that the block calls `push` or `pop` natively.
+    pub(super) fn use_method(&self, push: bool) {
+        self.methods
+            .set(self.methods.get() | if push { 1 } else { 2 });
     }
 
     /// Note a register a site takes its array from.
@@ -353,8 +376,17 @@ impl ArrayPlan {
                             words[base + R_LENGTH] = u64::from(length);
                             words[base + R_OFFSET] = (start - first_constant) as u64 * 8;
                             words[base + R_CAPACITY] = u64::from(capacity);
+                            let methods = self.methods.get();
+                            let wanted = [methods & 1 != 0, methods & 2 != 0];
+                            let plain = if wanted[0] || wanted[1] {
+                                object.baseline_plain_mutators(wanted).unwrap_or([false; 2])
+                            } else {
+                                [false; 2]
+                            };
                             words[base + R_FLAGS] = if writable { FLAG_WRITABLE } else { 0 }
-                                | if shrinkable { FLAG_SHRINKABLE } else { 0 };
+                                | if shrinkable { FLAG_SHRINKABLE } else { 0 }
+                                | if plain[0] { FLAG_PUSH } else { 0 }
+                                | if plain[1] { FLAG_POP } else { 0 };
                             words[base + R_DIRTY_LO] = u64::MAX;
                             words[base + R_DIRTY_HI] = 0;
                             words[base + R_MIN_LENGTH] = u64::from(length);
@@ -427,15 +459,19 @@ impl ArrayPlan {
             counted(APPEND_HITS),
             counted(SHRINK_HITS),
         );
+        let (pushes, pops, checks) = (counted(PUSH_HITS), counted(POP_HITS), counted(METHOD_HITS));
         self.note(|stats| {
             stats.gets += gets;
             stats.lengths += lengths;
             stats.stores += stores;
             stats.appends += appends;
             stats.shrinks += shrinks;
+            stats.pushes += pushes;
+            stats.pops += pops;
+            stats.method_checks += checks;
         });
         let mut outcome = Ok(());
-        if stores + appends + shrinks > 0 {
+        if stores + appends + shrinks + pushes + pops > 0 {
             for (record, copied) in admission.records.iter().enumerate() {
                 let Some(copied) = copied else { continue };
                 let base = at + RECORD_BASE + record * RECORD_WORDS;
@@ -471,7 +507,7 @@ impl ArrayPlan {
             let mut policy = self.policy.get();
             policy.learn(
                 admission.copied,
-                (gets + lengths + stores + appends + shrinks) as u64,
+                (gets + lengths + stores + appends + shrinks + pushes + pops + checks) as u64,
                 admission.futile,
             );
             self.policy.set(policy);
