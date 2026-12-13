@@ -1,0 +1,69 @@
+missing callback TypeError: First argument is not a JS function
+non function callbacks TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function
+string code is not evaluated TypeError: First argument is not a JS function
+callable objects ok | ok | ok | ok | ok | ok | ok | ok
+bound and revoker ok | ok | ok | ok
+
+native functions ok | ok | ok | ok | ok | ok | ok | ok | ok
+
+number string boolean ok | ok | ok
+internal constructors TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function
+function prototype and proxies TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function
+prototype of a callable TypeError: First argument is not a JS function | TypeError: First argument is not a JS function | TypeError: First argument is not a JS function
+validation happens before the delay TypeError
+return value undefined,undefined,undefined
+property attributes true,false,true,function,-1
+function properties 2,false,false,true | setTimeout,false,false,true
+function shape true,false,function,[object Function],true
+not a constructor TypeError
+reflect construct TypeError
+call apply bind queued
+call
+apply
+bind
+reflect
+call with a receiver queued
+object
+number
+string
+bound setTimeout keeps the delay queued
+later
+later
+later
+method of another object queued
+o
+f
+spread and optional call queued
+optional
+global optional
+spread
+through a property of the global queued
+b
+c
+a
+mine 3
+mine 4
+override with a function minemine
+override on the global object gundefined
+back
+override with a data property number
+delete and restore undefined ReferenceError function
+var declaration keeps the function undefined
+local shadows local
+parameter shadows 3
+function declaration shadows declared
+let at top level is a global lexical function
+typeof of the name functionfunctionfunctionfunction
+callbacks keep their own arguments queued
+0
+undefined
+callback with default parameters queued
+default
+body
+throwing getter on the callback getter
+callback from the arguments object queued
+viaArguments
+typed array and array lengths 2,true,false
+name is configurable renamed43
+function to string function setTimeout() { [native code] }
+shell functions are not on the prototype false,false,true,true

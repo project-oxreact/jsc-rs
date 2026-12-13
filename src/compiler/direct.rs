@@ -316,12 +316,14 @@ impl Compiler<'_> {
                 }
                 None if name == "Promise"
                     || (self.shell
-                        && (matches!(name.as_str(), "drainMicrotasks" | "createGlobalObject")
-                            || (self.argument_references.dynamic
-                                && matches!(
-                                    name.as_str(),
-                                    "parseInt" | "parseFloat" | "isNaN" | "isFinite"
-                                )))) =>
+                        && (matches!(
+                            name.as_str(),
+                            "drainMicrotasks" | "createGlobalObject" | "setTimeout"
+                        ) || (self.argument_references.dynamic
+                            && matches!(
+                                name.as_str(),
+                                "parseInt" | "parseFloat" | "isNaN" | "isFinite"
+                            )))) =>
                 {
                     Callee::Register(self.identifier(name, offset)?)
                 }

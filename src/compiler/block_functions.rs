@@ -120,6 +120,7 @@ impl Compiler<'_> {
                         | "$"
                         | "drainMicrotasks"
                         | "createGlobalObject"
+                        | "setTimeout"
                         | "testLoopCount"
                         | "noInline"
                         | "neverInlineFunction"

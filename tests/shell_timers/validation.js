@@ -1,0 +1,44 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+function p(name) { return function () { print(name); }; }
+function accepted(f) { try { return setTimeout(f, 0) === undefined ? "ok" : "returned"; } catch (e) { return e.name + ": " + e.message; } }
+show("missing callback", function () { return setTimeout(); });
+show("non function callbacks", function () { return [undefined, null, 1, "x", true, {}, [], Symbol(), 1n, new Number(1), /x/, new Date(0), new Map(), function () {}.prototype].map(accepted).join(" | "); });
+show("string code is not evaluated", function () { return accepted("print('x')"); });
+show("callable objects", function () { return [function () {}, () => 1, async () => 1, async function () {}, function* () {}, async function* () {}, ({m() {}}).m, ({get g() { return 1; }, set g(v) {}}).__lookupGetter__("g")].map(accepted).join(" | "); });
+show("bound and revoker", function () { return [function () {}.bind(null), (function () {}).bind(null).bind(null), Proxy.revocable({}, {}).revoke, print.bind(null)].map(accepted).join(" | "); });
+show("native functions", function () { return [Math.max, parseInt, isNaN, print, drainMicrotasks, Number.isNaN, Symbol.for, Math.random, Date.now].map(accepted).join(" | "); });
+show("number string boolean", function () { return [Number, String, Boolean].map(accepted).join(" | "); });
+show("internal constructors", function () { return [Array, Object, Date, Symbol, Map, Set, WeakMap, WeakSet, Error, TypeError, RangeError, AggregateError, ArrayBuffer, DataView, Uint8Array, Float64Array, RegExp, Function, BigInt, Proxy].map(accepted).join(" | "); });
+show("function prototype and proxies", function () { return [Function.prototype, new Proxy(function () {}, {}), new Proxy(class {}, {})].map(accepted).join(" | "); });
+show("prototype of a callable", function () { return [Object.getPrototypeOf(function* () {}), Object.getPrototypeOf(async function () {}), Object.getPrototypeOf(function () {}) === Function.prototype].map(accepted).join(" | "); });
+show("validation happens before the delay", function () { var log = []; try { setTimeout(1, {valueOf: function () { log.push("delay"); return 1; }}); } catch (e) { log.push(e.name); } return log.join(); });
+show("return value", function () { return [setTimeout(function () {}, 0), setTimeout(function () {}), setTimeout(function () {}, -5)].map(String).join(); });
+show("property attributes", function () { var d = Object.getOwnPropertyDescriptor(globalThis, "setTimeout"); return [d.writable, d.enumerable, d.configurable, typeof d.value, Object.keys(globalThis).indexOf("setTimeout")].join(); });
+show("function properties", function () { return ["length", "name"].map(function (k) { var d = Object.getOwnPropertyDescriptor(setTimeout, k); return [d.value, d.writable, d.enumerable, d.configurable].join(); }).join(" | "); });
+show("function shape", function () { return [Object.getPrototypeOf(setTimeout) === Function.prototype, setTimeout.hasOwnProperty("prototype"), typeof setTimeout, Object.prototype.toString.call(setTimeout), setTimeout === globalThis.setTimeout].join(); });
+show("not a constructor", function () { try { new setTimeout(function () {}); } catch (e) { return e.name; } return "constructed"; });
+show("reflect construct", function () { try { Reflect.construct(setTimeout, [function () {}]); } catch (e) { return e.name; } return "constructed"; });
+show("call apply bind", function () { setTimeout.call(null, p("call"), 0); setTimeout.apply(undefined, [p("apply"), 0]); setTimeout.bind(null, p("bind"))(0); Reflect.apply(setTimeout, null, [p("reflect"), 0]); return "queued"; });
+show("call with a receiver", function () { setTimeout.call({}, p("object"), 0); setTimeout.call(5, p("number"), 0); setTimeout.call("x", p("string"), 0); return "queued"; });
+show("bound setTimeout keeps the delay", function () { var later = setTimeout.bind(null, p("later")); later(2); later(1); later(); return "queued"; });
+show("method of another object", function () { var o = {st: setTimeout}; o.st(p("o"), 0); var f = o.st; f(p("f"), 0); return "queued"; });
+show("spread and optional call", function () { setTimeout(...[p("spread"), 1]); setTimeout?.(p("optional"), 0); globalThis.setTimeout?.(p("global optional"), 0); return "queued"; });
+show("through a property of the global", function () { globalThis.setTimeout(p("a"), 1); globalThis["setTimeout"](p("b"), 0); this.setTimeout(p("c"), 0); return "queued"; });
+show("override with a function", function () { var old = setTimeout; setTimeout = function (f, d) { print("mine", d); return "mine"; }; var r = setTimeout(p("x"), 3) + globalThis.setTimeout(p("y"), 4); setTimeout = old; return r; });
+show("override on the global object", function () { var old = globalThis.setTimeout; globalThis.setTimeout = function () { return "g"; }; var r = setTimeout(p("x"), 3); globalThis.setTimeout = old; return r + setTimeout(p("back"), 0); });
+show("override with a data property", function () { var old = setTimeout; Object.defineProperty(globalThis, "setTimeout", {value: 5, writable: true, configurable: true}); var r = typeof setTimeout; setTimeout = old; return r; });
+show("delete and restore", function () { var old = setTimeout; delete globalThis.setTimeout; var r = typeof setTimeout; try { setTimeout(p("x"), 0); } catch (e) { r += " " + e.name; } globalThis.setTimeout = old; return r + " " + typeof setTimeout; });
+show("var declaration keeps the function", function () { return eval("var setTimeout; typeof setTimeout"); });
+show("local shadows", function () { var setTimeout = function () { return "local"; }; return setTimeout(p("x"), 0); });
+show("parameter shadows", function () { function f(setTimeout) { return setTimeout(1, 2); } return f(function (a, b) { return a + b; }); });
+show("function declaration shadows", function () { function setTimeout() { return "declared"; } return setTimeout(p("x"), 0); });
+show("let at top level is a global lexical", function () { return eval("let q = typeof setTimeout; q"); });
+show("typeof of the name", function () { return typeof setTimeout + typeof globalThis.setTimeout + typeof eval("setTimeout") + typeof new Function("return setTimeout")(); });
+show("callbacks keep their own arguments", function () { var args; setTimeout(function () { print(arguments.length); }, 0); setTimeout(function (a) { print(a); }, 0, 1); return "queued"; });
+show("callback with default parameters", function () { setTimeout(function (a = print("default")) { print("body"); }, 0); return "queued"; });
+show("throwing getter on the callback", function () { var o = {get f() { throw new Error("getter"); }}; try { setTimeout(o.f, 0); } catch (e) { return e.message; } });
+show("callback from the arguments object", function () { function f() { setTimeout(arguments[0], arguments[1]); } f(p("viaArguments"), 2); return "queued"; });
+show("typed array and array lengths", function () { setTimeout.length = 5; return [setTimeout.length, Object.isExtensible(setTimeout), Object.isFrozen(setTimeout)].join(); });
+show("name is configurable", function () { Object.defineProperty(setTimeout, "name", {value: "renamed"}); return setTimeout.name + String(setTimeout).length; });
+show("function to string", function () { return Function.prototype.toString.call(setTimeout).replace(/\s+/g, " "); });
+show("shell functions are not on the prototype", function () { return [Object.prototype.hasOwnProperty.call(Object.prototype, "setTimeout"), "setTimeout" in {}, "setTimeout" in globalThis, Reflect.has(globalThis, "setTimeout")].join(); });

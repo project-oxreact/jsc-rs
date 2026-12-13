@@ -78,7 +78,7 @@ impl Realm {
         )
     }
 
-    fn promise_function(
+    pub(super) fn promise_function(
         self: &Rc<Self>,
         proto: Value,
         function: Function,

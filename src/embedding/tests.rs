@@ -1045,3 +1045,19 @@ fn global_creation_is_shell_only() {
         );
     }
 }
+
+#[test]
+fn timers_are_shell_only() {
+    for script in [
+        "typeof setTimeout === 'undefined'",
+        "typeof globalThis.setTimeout === 'undefined'",
+        "eval('typeof setTimeout') === 'undefined'",
+        "Function('return typeof globalThis.setTimeout')() === 'undefined'",
+    ] {
+        assert_eq!(
+            evaluate(&source(script), 10_000),
+            Ok(Completion::Normal(ValueBits::TRUE.into())),
+            "{script}"
+        );
+    }
+}

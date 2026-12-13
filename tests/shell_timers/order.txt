@@ -1,0 +1,231 @@
+basics function,2,setTimeout,,function setTimeout() {
+    [native code]
+}
+fired
+script
+runs after the script end
+timer
+script
+runs after microtasks end
+micro
+timer
+microtask queued before the timer end
+micro
+timer
+equal delays are fifo end
+t0
+t1
+t2
+t3
+t4
+t5
+t6
+t7
+zero delays are fifo end
+t0
+t1
+t2
+t3
+t4
+t5
+t6
+t7
+no delay is zero end
+a
+b
+c
+shorter delay first end
+d0
+d1
+d2
+d3
+d4
+d5
+same delay after shorter end
+b1
+d1
+a2
+c2
+fractions of a millisecond end
+d0.25
+b0.5
+a1
+c1.5
+e2
+negative delay is zero end
+a0
+b-1
+c-1e9
+d-0
+e1
+negative delay does not jump the queue end
+b-5
+c0
+a1
+only a number is a delay end
+string 7
+null
+true
+array
+bigint
+symbol
+number
+delay hooks are not called end
+a
+b
+c
+nan delay runs last end
+b0
+c10
+a40
+nan
+nan2
+nested timer with zero delay end
+outer
+sibling
+inner
+nested timer runs after due siblings end
+a
+a-in-0
+b1
+c2
+a-in-5
+d10
+nested delays add up end
+a2
+b4
+a2+3
+c6
+d8
+a2+3+4
+tick 0
+nested chain end
+tick 1
+tick 2
+tick 3
+tick 4
+tick 0
+chain beside a longer timer end
+tick 1
+tick 2
+long
+tick 3
+tick 4
+tick 5
+a0
+b0
+two chains interleave end
+a1
+b1
+a2
+b2
+a3
+timer from a microtask end
+micro
+first
+timer
+microtasks drain after each timer end
+a
+a-micro
+b
+b-micro
+c
+nested microtasks drain fully end
+a
+m1
+m2
+m3
+b
+await in a timer end
+a1
+a2
+b
+a3
+resolve a promise from a timer end
+t1
+resolving
+then v
+t3
+start
+async function sleeping end
+t2
+after 3
+t3.5
+after 4
+promise all of timers end
+race y
+a,b,c
+micro
+after drain
+drainMicrotasks does not fire timers end
+timer
+drainMicrotasks inside a timer end
+m
+drained
+next
+drained
+after
+timer queued while draining end
+timer
+timer in a timer in a microtask end
+a
+b
+callback this and arguments end
+true 0
+true 0
+object
+extra arguments are ignored end
+undefined undefined
+return value of the callback is ignored end
+after
+callback thrown and caught inside end
+caught in
+next
+rejection in a timer is not fatal end
+a
+b
+same function twice end
+f
+f
+f
+many timers end
+total 200
+many nested timers end
+done 300
+timer order with ids end
+0,4,8,1,5,9,2,6,10,3,7,11
+callback is a native function end
+
+after
+callback is bound end
+bound
+f
+args object
+callback is async or a generator end
+async
+arrow
+callback is a method and a getter end
+m true
+set from a function called later end
+mid
+late
+end
+recursion in a callback end
+level 0
+level 1
+level 2
+level 3
+setTimeout in eval and new Function end
+function
+indirect
+eval
+class and generator callbacks end
+static
+instance true
+timers keep their closures alive end
+50 49
+gc between timers end
+20 x19 0
+gc inside the callback end
+3
+second

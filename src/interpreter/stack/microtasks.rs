@@ -1,4 +1,33 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
+//
+// Original jsc-rs code is BSD 3-Clause (see LICENSE). The behavior of the
+// shell's `setTimeout` (the callback check and its message, that only a number
+// is a delay, and that each task is followed by a microtask drain) is adapted
+// from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//
+//   Source/JavaScriptCore/jsc.cpp
+//   Source/JavaScriptCore/runtime/DeferredWorkTimer.cpp
+//
+// jsc.cpp is available under the GNU Lesser General Public License, version 2
+// or later. See COPYING.LIB in this repository.
+//
+// Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+// Copyright (C) 2004-2025 Apple Inc. All rights reserved.
+// Copyright (C) 2006 Bjoern Graf (bjoern.graf@gmail.com)
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 //! Script checkpoints use VM frames and the instruction budget. Unlike the
 //! stand-alone jobs module, queued handlers can capture live lexical frames.
 //! Keep calls and completions iterative, including nested thenable getters.
@@ -17,10 +46,64 @@ use capability::Purpose;
 use iteration::{Iteration, Phase};
 pub(super) use modules::Modules;
 use species::{Chain, Chaining};
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::Cell,
+    cmp::{Ordering, Reverse},
+    collections::{BinaryHeap, VecDeque},
+    rc::Rc,
+};
 
 type Outcome = Result<R, R>;
 const UNDEFINED: R = R::Scalar(Word::UNDEFINED);
+
+/// The most calls of the shell's `setTimeout` that may wait at once. A script
+/// that queues more stops with a RangeError instead of growing without bound.
+const MAX_TIMERS: usize = 1 << 18;
+
+/// A call of the shell's `setTimeout` waiting for its turn of the event loop.
+///
+/// Time is virtual: nothing sleeps, and a callback takes no time. A timer is
+/// due at the time of the task that queued it plus its delay in milliseconds,
+/// and the timer that is due first runs first. Timers that are due at the same
+/// time run in the order they were queued.
+struct Timer {
+    /// A NaN delay is the one the native event loop runs after every timer
+    /// with a number for a delay, however large.
+    late: bool,
+    due: f64,
+    sequence: u64,
+    callback: R,
+}
+
+impl Timer {
+    fn key(&self) -> (bool, f64, u64) {
+        (self.late, self.due, self.sequence)
+    }
+}
+
+impl PartialEq for Timer {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Timer {}
+
+impl PartialOrd for Timer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Timer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (late, due, sequence) = self.key();
+        let (other_late, other_due, other_sequence) = other.key();
+        late.cmp(&other_late)
+            .then(due.total_cmp(&other_due))
+            .then(sequence.cmp(&other_sequence))
+    }
+}
 
 enum Job {
     Import(String, R),
@@ -68,6 +151,8 @@ enum After {
     },
     Script,
     Job,
+    /// A timer's callback, run by the event loop with nobody to catch it.
+    Timer,
     Drain,
     Return(R),
     Executor {
@@ -96,6 +181,14 @@ pub(super) struct Tasks {
     /// The calls of `WebAssembly.compile` and `instantiate` whose tasks have
     /// yet to run, each a turn of the event loop of its own.
     wasm: VecDeque<Box<DeferredWasm>>,
+    /// The calls of `setTimeout` whose callbacks have yet to run, the one
+    /// that is due first on top.
+    timers: BinaryHeap<Reverse<Timer>>,
+    /// The time of the timer that ran last, in milliseconds.
+    clock: f64,
+    timer_count: u64,
+    /// What a timer's callback threw. The event loop ends with it.
+    pub(super) uncaught: Option<R>,
     next: Option<Step>,
     after: Vec<After>,
 }
@@ -121,7 +214,27 @@ impl Tasks {
         self.next.is_some() || self.loading.is_some()
     }
     pub(super) fn idle(&self) -> bool {
-        !self.busy() && self.queue.is_empty() && self.imports.is_empty() && self.wasm.is_empty()
+        !self.busy()
+            && self.queue.is_empty()
+            && self.imports.is_empty()
+            && self.wasm.is_empty()
+            && self.timers.is_empty()
+    }
+
+    /// Forget the work that waits for a turn of the event loop: after an
+    /// uncaught exception the shell runs no timer, though a microtask
+    /// checkpoint still drains the jobs that are queued.
+    pub(super) fn drop_timers(&mut self) {
+        self.timers.clear();
+    }
+
+    /// An uncaught exception of a timer ends the shell at once: no job, task
+    /// or timer runs after it.
+    pub(super) fn abandon(&mut self) {
+        self.queue.clear();
+        self.imports.clear();
+        self.wasm.clear();
+        self.timers.clear();
     }
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
@@ -133,6 +246,12 @@ impl Tasks {
             mark(target);
         }
         self.wasm.iter().for_each(|task| task.trace(&mut mark));
+        for Reverse(timer) in &self.timers {
+            mark(&timer.callback);
+        }
+        if let Some(value) = &self.uncaught {
+            mark(value);
+        }
         for job in self.queue.iter().chain(&self.imports) {
             match job {
                 Job::Import(_, target) => mark(target),
@@ -197,6 +316,7 @@ impl Tasks {
                 | After::Module(_)
                 | After::Script
                 | After::Job
+                | After::Timer
                 | After::Drain => {}
             }
         }
@@ -667,8 +787,51 @@ impl Tasks {
                 self.next = Some(Step::Drain);
                 Ok(())
             }
+            Function::SetTimeout => {
+                if !first.object().is_ok_and(|o| o.is_js_function()) {
+                    return self.fail(realm, "First argument is not a JS function");
+                }
+                self.set_timeout(realm, first, argument(args, 1))
+            }
             Function::Print => unreachable!(),
         }
+    }
+
+    /// `setTimeout(callback, delay)`: only a number is a delay, and any other
+    /// value is none. A negative delay is none either. A delay that is not
+    /// a number at all (NaN) runs after the timers that have one. Infinity
+    /// never comes due.
+    fn set_timeout(&mut self, realm: &Rc<Realm>, callback: R, delay: R) -> Result<(), Error> {
+        let milliseconds = match delay {
+            R::Scalar(word) => word.as_number().unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let late = milliseconds.is_nan();
+        let due = self.clock + milliseconds.max(0.0);
+        if due.is_finite() || late {
+            if self.timers.len() >= MAX_TIMERS {
+                return self.finish_error(realm, "RangeError", "Too many pending timers");
+            }
+            self.timer_count += 1;
+            self.timers.push(Reverse(Timer {
+                late,
+                due: if late { 0.0 } else { due },
+                sequence: self.timer_count,
+                callback,
+            }));
+        }
+        self.finish(Ok(UNDEFINED));
+        Ok(())
+    }
+
+    fn finish_error(
+        &mut self,
+        realm: &Rc<Realm>,
+        name: &'static str,
+        message: &str,
+    ) -> Result<(), Error> {
+        self.finish(Err(realm.exception(name, R::text(message))?));
+        Ok(())
     }
 
     fn run_job(&mut self, realm: &Rc<Realm>, job: Job) -> Result<(), Error> {
@@ -831,6 +994,13 @@ impl Tasks {
                 Ok(())
             }
             After::Job => Ok(()),
+            After::Timer => {
+                if let Err(reason) = result {
+                    self.uncaught = Some(reason);
+                }
+                self.finish(Ok(UNDEFINED));
+                Ok(())
+            }
             After::Drain => {
                 self.next = Some(Step::Drain);
                 Ok(())
@@ -892,9 +1062,24 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 // A task of the event loop starts once the microtasks and the
                 // requests of modules have drained, and drains them in turn
                 // before the next one.
-                let task = self.tasks.wasm.pop_front().ok_or(Error::Heap)?;
-                let (promise, outcome) = task.run()?;
-                return self.tasks.complete(realm, After::Handler(promise), outcome);
+                if let Some(task) = self.tasks.wasm.pop_front() {
+                    let (promise, outcome) = task.run()?;
+                    return self.tasks.complete(realm, After::Handler(promise), outcome);
+                }
+                // The timer that is due first runs next, and the clock moves
+                // to its time with no wait.
+                let Reverse(timer) = self.tasks.timers.pop().ok_or(Error::Heap)?;
+                if !timer.late {
+                    self.tasks.clock = self.tasks.clock.max(timer.due);
+                }
+                self.tasks.after.push(After::Timer);
+                self.tasks.next = Some(Step::Call {
+                    function: timer.callback,
+                    receiver: UNDEFINED,
+                    args: Vec::new(),
+                    construct: false,
+                });
+                return Ok(());
             };
             return self.tasks.run_job(realm, job);
         };
@@ -1047,6 +1232,8 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         runtime.call_collection_function(method, &receiver, &args, site)
                     } else if object.is_wasm_function() {
                         runtime.call_wasm_function(object, &args, site)
+                    } else if !construct && object.is_revoker() {
+                        object.revoke().map(|()| UNDEFINED)
                     } else if !construct && let Some(builtin) = object.host_constructor() {
                         builtin.invoke(runtime, &function, &receiver, &args, CallKind::Call, site)
                     } else {

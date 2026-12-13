@@ -1403,6 +1403,11 @@ fn execute_script_inner<B: ScriptHost>(
         if stack.retired_words >= MAX_STACK_WORDS / 16 {
             stack.reclaim(&realm, &mut available, None)?;
         }
+        // A script that threw ended the shell's run: its timers never run,
+        // though the jobs that are queued still drain.
+        if matches!(stack.completion, Some(Err(_))) {
+            stack.tasks.drop_timers();
+        }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
                 realm.clear_kept_objects()?;
@@ -1427,6 +1432,12 @@ fn execute_script_inner<B: ScriptHost>(
             stack.step(&functions, script_source, &realm, &mut available, |args| {
                 host(print, args, Runtime::new(&realm), script_source)
             })?;
+            // What a timer's callback threw ends the run, like the exception
+            // of the script, and nothing queued runs after it.
+            if let Some(value) = stack.tasks.uncaught.take() {
+                stack.tasks.abandon();
+                stack.completion = Some(Err(Error::Thrown { offset: 0, value }));
+            }
             continue;
         }
         let id = *stack.live.last().ok_or(Error::Heap)?;

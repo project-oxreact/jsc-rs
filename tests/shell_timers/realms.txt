@@ -1,0 +1,83 @@
+distinct functions false,function,setTimeout,2,true,false
+descriptor in the other realm true,false,true
+the other realm runs timers too queued
+far
+near
+one queue for every realm queued
+d0
+b1
+c2
+a3
+e3
+equal delays are fifo across realms queued
+a
+b
+c
+d
+a timer queued from the other realm's code queued
+near
+from eval
+late
+a callback of this realm in the other function queued
+true false
+a callback of the other realm in this function queued
+true
+true
+strict callbacks across realms queued
+undefined
+undefined
+callback global is the callback's realm queued
+function true
+true true
+globals used by the callback queued
+other
+this
+nested timers in the other realm queued
+a
+b
+a2
+c
+promises of the other realm queued
+far micro
+near micro
+far timer
+near timer
+async function in the other realm queued
+t1
+slept
+t3
+validation in the other realm true/false false/true true/false
+validation from the other realm's code true First argument is not a JS function
+internal constructors of the other realm TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,ok,ok,ok
+functions of the other realm ok,ok,ok,ok,ok,ok,ok,ok
+
+print of the other realm as callback queued
+
+
+drainMicrotasks of the other realm queued
+micro
+timer
+overriding in the other realm far undefined
+kept
+a function borrowed from the other realm queued
+borrowed
+bound
+a third realm functionfalse
+first
+third
+second
+realm functions as timers keep the global queued
+undefined 1
+gc with timers in several realms queued
+far 0
+near 0
+far 1
+near 1
+far 2
+near 2
+far 3
+near 3
+far 4
+near 4
+far 5
+near 5

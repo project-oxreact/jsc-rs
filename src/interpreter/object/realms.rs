@@ -145,10 +145,19 @@ impl Realm {
                 name,
                 HostConstructor::CreateGlobalObject,
             )?;
+            // `setTimeout` is a function of each shell global, owned by it
+            // like `print`: a second realm has its own, with its own identity.
+            let timeout = self.promise_function(
+                roots.function_prototype,
+                crate::objects::promise::Function::SetTimeout,
+                "setTimeout",
+                2,
+            )?;
             for (key, value) in [
                 (name, function),
                 ("print", roots.print),
                 ("drainMicrotasks", roots.drain),
+                ("setTimeout", timeout),
             ] {
                 self.space.define_own_property(
                     roots.global,

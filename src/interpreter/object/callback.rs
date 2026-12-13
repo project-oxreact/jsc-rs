@@ -109,6 +109,41 @@ impl ObjectRef {
             || self.promise_function().is_some()
     }
 
+    /// Whether the shell's `setTimeout` takes the object for a callback: what
+    /// the native shell takes for a `JSFunction`. That is a script function,
+    /// a bound function and a native function, but not a proxy, and not
+    /// the constructors the native engine builds as internal functions, such as
+    /// `Array`, `Object`, `Date`, `Symbol` and the constructors of collections,
+    /// errors, typed arrays and WebAssembly objects, or `Function.prototype`.
+    /// `Number`, `String`, `Boolean` and `Promise` are ordinary functions.
+    pub(crate) fn is_js_function(&self) -> bool {
+        use super::wasm::WasmFunction as Wasm;
+        if self.is_proxy() || !self.is_callable().unwrap_or(false) {
+            return false;
+        }
+        match self.host_constructor() {
+            Some(HostConstructor::Wasm(function)) => !matches!(
+                function,
+                Wasm::Module | Wasm::Instance | Wasm::Memory | Wasm::Table | Wasm::Global
+            ),
+            Some(
+                HostConstructor::Number
+                | HostConstructor::Boolean
+                | HostConstructor::String
+                | HostConstructor::Eval
+                | HostConstructor::IsView
+                | HostConstructor::CreateGlobalObject
+                | HostConstructor::ProxyRevocable
+                | HostConstructor::Builtin(_),
+            ) => true,
+            Some(_) => false,
+            None => !matches!(
+                self.collection_function(),
+                Some((_, CollectionFunction::Symbol(SymbolMethod::Create)))
+            ),
+        }
+    }
+
     /// Whether the object is callable in this model, including native functions
     /// represented only by an object-space callback.
     pub(crate) fn is_callable(&self) -> Result<bool, Error> {
