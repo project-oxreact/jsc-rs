@@ -43,7 +43,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! `sort` and `toSorted` of a typed array with a comparator that is a function.
+//! `sort` and `toSorted` of a typed array or an array with a comparator that is a function.
 //!
 //! The comparator is script code, so the compiler emits the loop that calls it
 //! (`Compiler::typed_sort`) and the steps here are what that loop asks of the heap:
@@ -66,19 +66,43 @@
 //! The snapshot and the working set are reserved against the realm like a buffer of twice
 //! the size, and given back when the sort commits or its object is collected. A realm that
 //! cannot spare them refuses the call, as it refuses a buffer.
+//!
+//! An array takes the same steps. What differs is in `array::comparator`: the elements are
+//! read from the array's slots, the sort is `crate::comparator_sort`, which works on
+//! positions, and the sort's object points to a hidden array that holds the receiver and the
+//! elements, so that the collector sees them while the comparator runs.
 
 use super::*;
 use crate::buffers::{TypedArray, Value as ElementValue};
 use crate::typed_sort::{Sorter, Step, goes_first};
 
+use super::super::array::ArraySort;
+
 /// A sort with a comparator in progress.
 pub(in crate::interpreter::object) struct SortJob {
-    sorter: Sorter,
-    /// The view the sorted elements are written to: the receiver, or the copy of `toSorted`.
-    target: TypedArray,
+    kind: Kind,
     /// Whether a comparison was asked for and its answer is due.
     waiting: bool,
     done: bool,
+}
+
+enum Kind {
+    Typed {
+        sorter: Sorter,
+        /// The view the sorted elements are written to: the receiver, or the copy of
+        /// `toSorted`.
+        target: TypedArray,
+    },
+    Array(ArraySort),
+}
+
+impl SortJob {
+    fn advance(&mut self, answer: Option<bool>) -> Step {
+        match &mut self.kind {
+            Kind::Typed { sorter, .. } => sorter.advance(answer),
+            Kind::Array(sort) => sort.sort_mut().advance(answer),
+        }
+    }
 }
 
 /// The `Number` or `BigInt` a comparator is called with for an element.
@@ -113,9 +137,6 @@ impl Runtime<'_> {
         else {
             return Ok(UNDEFINED);
         };
-        let Some(Slot::View(view)) = receiver.typed_slot() else {
-            return Ok(UNDEFINED);
-        };
         // Anything but a function is the method's own business: undefined sorts by value
         // and the rest is a TypeError that is thrown before the view is looked at.
         if !matches!(comparator, R::Object(object) if object.is_callback()) {
@@ -123,6 +144,12 @@ impl Runtime<'_> {
         }
         let copies = matches!(copies, R::Scalar(word) if *word == Word::TRUE);
         let name = if copies { "toSorted" } else { "sort" };
+        let Some(Slot::View(view)) = receiver.typed_slot() else {
+            if !receiver.has_array_storage() || receiver.defines_method(name)? {
+                return Ok(UNDEFINED);
+            }
+            return self.array_sort_begin(receiver, copies, site);
+        };
         // A property the script gave the view is the callee instead.
         if receiver.defines_method(name)? {
             return Ok(UNDEFINED);
@@ -151,14 +178,45 @@ impl Runtime<'_> {
             return Err(self.unsupported(site));
         };
         let job = Rc::new(RefCell::new(SortJob {
-            sorter,
-            target,
+            kind: Kind::Typed { sorter, target },
             waiting: false,
             done: false,
         }));
         // The hidden edge keeps the sorted view alive for as long as the sort is.
         self.realm()
             .new_view_cell(result_object, Slot::Sort { job, reserved })
+            .inspect_err(|_| self.realm().unreserve(reserved))
+    }
+
+    /// The start of the sort of an array, whose comparator is a function. Answers `undefined`
+    /// when the method itself must run: there is nothing to sort, or the elements would run
+    /// script.
+    fn array_sort_begin(
+        &self,
+        receiver: &ObjectRef,
+        copies: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let Some(plan) = receiver.array_sort_plan(copies)? else {
+            return Ok(UNDEFINED);
+        };
+        let reserved = ArraySort::reserved_bytes(&plan).ok_or_else(|| self.unsupported(site))?;
+        let reserved = self.allocate(reserved, site)?;
+        let started = receiver
+            .array_sort_start(plan, copies)
+            .inspect_err(|_| self.realm().unreserve(reserved))?;
+        let Some((sort, holder)) = started else {
+            self.realm().unreserve(reserved);
+            return Err(self.unsupported(site));
+        };
+        let job = Rc::new(RefCell::new(SortJob {
+            kind: Kind::Array(sort),
+            waiting: false,
+            done: false,
+        }));
+        // The hidden edge keeps the receiver and the elements alive as long as the sort is.
+        self.realm()
+            .new_view_cell(&holder, Slot::Sort { job, reserved })
             .inspect_err(|_| self.realm().unreserve(reserved))
     }
 
@@ -183,7 +241,7 @@ impl Runtime<'_> {
         if job.done {
             return Ok(Word::FALSE.into());
         }
-        match job.sorter.advance(answer) {
+        match job.advance(answer) {
             Step::Compare => {
                 job.waiting = true;
                 Ok(Word::TRUE.into())
@@ -200,9 +258,24 @@ impl Runtime<'_> {
         let job = self.sort_job(args.first(), site)?;
         let job = job.borrow();
         let which = element_number(args.get(1).unwrap_or(&UNDEFINED))?;
-        let (first, second) = job.sorter.operands().ok_or(Error::Heap)?;
-        let item = if which == 0.0 { first } else { second };
-        Ok(operand_value(job.target.element_type(), item))
+        match &job.kind {
+            Kind::Typed { sorter, target } => {
+                let (first, second) = sorter.operands().ok_or(Error::Heap)?;
+                let item = if which == 0.0 { first } else { second };
+                Ok(operand_value(target.element_type(), item))
+            }
+            Kind::Array(sort) => {
+                let (first, second) = sort.sort().operands().ok_or(Error::Heap)?;
+                let position = if which == 0.0 { first } else { second };
+                let Some(R::Object(state)) = args.first() else {
+                    return Err(self.unsupported(site));
+                };
+                let R::Object(holder) = self.realm().buffer_object_of(state.0.id)? else {
+                    return Err(Error::Heap);
+                };
+                ArraySort::element(&holder, position)
+            }
+        }
     }
 
     /// Writes the sorted elements back and answers the sorted view. `args` are the sort.
@@ -217,17 +290,25 @@ impl Runtime<'_> {
         if !job.done {
             return Err(Error::Heap);
         }
-        let target = &job.target;
+        let (sorter, target) = match &job.kind {
+            Kind::Typed { sorter, target } => (sorter, target),
+            Kind::Array(sort) => {
+                let R::Object(holder) = &result else {
+                    return Err(Error::Heap);
+                };
+                return sort.commit(holder);
+            }
+        };
         // A detached view keeps what it has. Otherwise the view may have changed size while
         // the comparator ran, and as much of the result as it holds is written.
         if target.is_detached() {
             return Ok(result);
         }
         let size = target.element_type().size();
-        let count = target.length().min(job.sorter.len());
+        let count = target.length().min(sorter.len());
         if count > 0 {
             target
-                .write_raw_bytes(0, &job.sorter.elements()[..count * size])
+                .write_raw_bytes(0, &sorter.elements()[..count * size])
                 .map_err(|error| self.buffer_error(error, site))?;
         }
         Ok(result)

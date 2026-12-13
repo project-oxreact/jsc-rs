@@ -88,16 +88,17 @@ pub(crate) enum TypedStep {
     Capture,
     /// `(scratch, count)`: the first `count` captured elements.
     Finish,
-    /// `(view, comparator, copies)`: starts the sort of `sort` or `toSorted` with a comparator
-    /// that is a function, and returns the sort in progress. Any other receiver or comparator
-    /// answers `undefined`, which sends the call to the method itself.
+    /// `(receiver, comparator, copies)`: starts the sort of `sort` or `toSorted` of a typed array
+    /// or an array with a comparator that is a function, and returns the sort in progress. Any
+    /// other receiver or comparator answers `undefined`, which sends the call to the method
+    /// itself.
     SortBegin,
     /// `(sort, result)`: the answer to the last comparison, which is ignored for the first
     /// call. Answers whether another comparison is wanted.
     SortNext,
     /// `(sort, which)`: the first (0) or the second (1) element of the comparison wanted.
     SortOperand,
-    /// `(sort)`: commits the sorted elements to the view and returns the sorted view.
+    /// `(sort)`: commits the sorted elements and returns the sorted view or array.
     SortFinish,
 }
 

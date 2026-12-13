@@ -80,9 +80,9 @@
 //! has at most 65 entries.
 
 /// `extendRunCutoff`: a run shorter than this is extended by insertion sort.
-const EXTEND_RUN_CUTOFF: usize = 8;
+pub(crate) const EXTEND_RUN_CUTOFF: usize = 8;
 /// `forceRunLength`: how far insertion sort extends a short run.
-const FORCE_RUN_LENGTH: usize = 64;
+pub(crate) const FORCE_RUN_LENGTH: usize = 64;
 
 /// An element: its first `width` bytes, in the byte order of the view it came from.
 pub type Item = [u8; 8];
@@ -255,6 +255,20 @@ pub fn goes_first(result: f64) -> bool {
     result < 0.0
 }
 
+/// `power` of `arrayStableSort` for an input of `n` elements: how deep in the merge tree the
+/// boundary between the runs `left..middle` and `middle..=right` falls. A run with a smaller
+/// power is merged later.
+pub(crate) fn power(n: usize, left: usize, middle: usize, right: usize) -> u32 {
+    let n = n as u128;
+    let n1 = (middle - left) as u128;
+    let n2 = (right - middle + 1) as u128;
+    let a = ((left as u128) * 2 + n1) << 62;
+    let b = ((middle as u128) * 2 + n2) << 62;
+    let differing = (a / n) ^ (b / n);
+    debug_assert!(differing >> 64 == 0);
+    (differing as u64).leading_zeros()
+}
+
 impl Sorter {
     /// A sorter for the `width`-byte elements in `elements`, or `None` when the bytes are not
     /// a whole number of elements, `width` is not 1 to 8, or the working set cannot be had.
@@ -347,17 +361,8 @@ impl Sorter {
         }
     }
 
-    /// `power` of `arrayStableSort`: how deep in the merge tree the boundary between the runs
-    /// `left..middle` and `middle..=right` falls. A run with a smaller power is merged later.
     fn power(&self, left: usize, middle: usize, right: usize) -> u32 {
-        let n = self.length as u128;
-        let n1 = (middle - left) as u128;
-        let n2 = (right - middle + 1) as u128;
-        let a = ((left as u128) * 2 + n1) << 62;
-        let b = ((middle as u128) * 2 + n2) << 62;
-        let differing = (a / n) ^ (b / n);
-        debug_assert!(differing >> 64 == 0);
-        (differing as u64).leading_zeros()
+        power(self.length, left, middle, right)
     }
 
     /// Runs until the next comparison or the end. `answer` is the result of the comparison

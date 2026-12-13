@@ -174,13 +174,17 @@ fn sort_orders_strings_undefined_holes_and_inherited_indexes() {
 
 #[test]
 fn sort_rejects_unsupported_inputs_and_bounds_cached_keys() {
-    for source in ["[3,1,2].sort(null);", "[3,1,2].sort(0);"] {
-        let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
-        assert!(!output.status.success(), "{source}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
-            "{source}: {:?}",
-            String::from_utf8_lossy(&output.stderr)
+    // A comparator that is neither a function nor undefined is the TypeError it is natively.
+    for comparator in ["null", "0", "'f'", "{}"] {
+        let source = format!(
+            "try {{ [3,1,2].sort({comparator}); }} catch (e) {{ print(e.name + '|' + e.message); }}"
+        );
+        let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &source);
+        assert_success("rust", &output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "TypeError|Array.prototype.sort requires the comparator argument to be a function or undefined\n",
+            "{comparator}"
         );
     }
 

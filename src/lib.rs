@@ -12,6 +12,7 @@ pub mod buffers;
 pub mod bytecode;
 pub mod calendar;
 pub mod collections;
+pub mod comparator_sort;
 pub mod compiler;
 pub mod date_legacy;
 pub mod date_parse;

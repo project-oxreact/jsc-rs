@@ -413,12 +413,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// `sort(comparator)` and `toSorted(comparator)`. A typed array with a comparator that is a
-    /// function is sorted by a loop that asks the sort for the next comparison, calls the
-    /// comparator with its two elements (and an undefined `this`) and hands the result back,
-    /// until the sort is done; the sorted view is committed and returned after. Any other
-    /// receiver or comparator takes the method itself, which is what `SortBegin` signals with
-    /// `undefined`.
+    /// `sort(comparator)` and `toSorted(comparator)`. A typed array or an array with a
+    /// comparator that is a function is sorted by a loop that asks the sort for the next
+    /// comparison, calls the comparator with its two elements (and an undefined `this`) and
+    /// hands the result back, until the sort is done; the sorted elements are committed and the
+    /// result returned after. Any other receiver or comparator takes the method itself, which is
+    /// what `SortBegin` signals with `undefined`.
     pub(super) fn typed_sort(
         &mut self,
         method: ArrayMethod,

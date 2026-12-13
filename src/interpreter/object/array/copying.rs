@@ -158,14 +158,16 @@ impl R {
     /// `Array.prototype.toSorted` with the default UTF-16 comparison.
     pub(crate) fn array_to_sorted(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;
-        if !is_undefined(argument(args, 0)) {
-            array.0.realm.refuse(
-                "TypeError",
-                "Array.prototype.toSorted requires the comparator argument to be a function or undefined",
-            );
-            return Err(Error::Property);
-        }
+        let comparator = argument(args, 0);
+        array.check_comparator(comparator, "toSorted")?;
         let length = array.array_length()?;
+        // A function reaches here only when the compiled loop did not take the call.
+        if !is_undefined(comparator) && length >= 2 {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "op_call",
+            });
+        }
         check_length(length)?;
 
         let mut snapshot = Array::with_length_dense(u64::from(length)).map_err(|_| Error::Heap)?;
@@ -197,7 +199,7 @@ fn check_length(length: u32) -> Result<(), Error> {
     Ok(())
 }
 
-fn new_result(array: &ObjectRef, length: u32) -> Result<ObjectRef, Error> {
+pub(super) fn new_result(array: &ObjectRef, length: u32) -> Result<ObjectRef, Error> {
     let R::Object(result) = array.0.realm.create_dense_array(length)? else {
         unreachable!("array creation yields an object")
     };

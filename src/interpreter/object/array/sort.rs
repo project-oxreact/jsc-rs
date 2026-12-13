@@ -45,7 +45,8 @@
  *
  */
 
-//! Bounded `Array.prototype.sort` with the default UTF-16 string order.
+//! Bounded `Array.prototype.sort` with the default UTF-16 string order. A comparator that is
+//! a function is run by the loop the compiler emits, with the steps in `comparator`.
 
 use super::*;
 use crate::array::Array;
@@ -54,7 +55,7 @@ use crate::interpreter::HOST_STRING_LIMIT;
 
 // Bound the number of elements and cached comparison keys. A sparse array may
 // still have a huge length: only present slots are visited.
-const MAX_SORT_ELEMENTS: usize = 1 << 20;
+pub(super) const MAX_SORT_ELEMENTS: usize = 1 << 20;
 const MAX_SORT_KEY_UNITS: usize = 16 << 20;
 
 impl R {
@@ -67,37 +68,18 @@ impl R {
     /// frozen, sealed or read-only receivers throw after any earlier writes.
     pub(crate) fn array_sort(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;
-        if !is_undefined(argument(args, 0)) {
-            return Err(unsupported());
-        }
+        let comparator = argument(args, 0);
+        array.check_comparator(comparator, "sort")?;
         let length = array.array_length()?;
         if length < 2 {
             return Ok(R::Object(array.clone()));
         }
+        // A function reaches here only when the compiled loop did not take the call.
+        if !is_undefined(comparator) {
+            return Err(unsupported());
+        }
 
-        let own_count = array
-            .0
-            .realm
-            .space
-            .array_present_count(array.0.id)
-            .map_err(|_| Error::Property)?
-            .unwrap_or(0);
-        if own_count > MAX_SORT_ELEMENTS {
-            return Err(Error::StringLimit);
-        }
-        // A dense array without indexed prototype properties needs no
-        // deduplication, so use its own-index vector instead of a tree.
-        let indices = if array.has_inherited_indexed_properties()? {
-            array
-                .array_indices_with_inherited_below(length)?
-                .into_iter()
-                .collect::<Vec<_>>()
-        } else {
-            array.array_indices()?
-        };
-        if indices.len() > MAX_SORT_ELEMENTS {
-            return Err(Error::StringLimit);
-        }
+        let indices = array.sort_indices(length)?;
         let present = indices.len() as u32;
 
         let mut values = Vec::with_capacity(indices.len());
@@ -135,6 +117,60 @@ impl R {
             }
         }
         Ok(R::Object(array.clone()))
+    }
+}
+
+impl ObjectRef {
+    /// The indexes below `length` that `sort` reads, in order: the present slots, inherited
+    /// ones included. Holes are skipped. A sparse array may have a huge length, so only
+    /// present slots are visited, and more than [`MAX_SORT_ELEMENTS`] of them are refused.
+    pub(super) fn sort_indices(&self, length: u32) -> Result<Vec<u32>, Error> {
+        let own_count = self
+            .0
+            .realm
+            .space
+            .array_present_count(self.0.id)
+            .map_err(|_| Error::Property)?
+            .unwrap_or(0);
+        if own_count > MAX_SORT_ELEMENTS {
+            return Err(Error::StringLimit);
+        }
+        // A dense array without indexed prototype properties needs no
+        // deduplication, so use its own-index vector instead of a tree.
+        let indices = if self.has_inherited_indexed_properties()? {
+            self.array_indices_with_inherited_below(length)?
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            self.array_indices()?
+        };
+        if indices.len() > MAX_SORT_ELEMENTS {
+            return Err(Error::StringLimit);
+        }
+        Ok(indices)
+    }
+
+    /// The TypeError for a comparator that is neither a function nor `undefined`, which
+    /// JavaScriptCore throws before it looks at the receiver. `method` is `sort` or
+    /// `toSorted`.
+    pub(super) fn check_comparator(&self, comparator: &R, method: &str) -> Result<(), Error> {
+        if is_undefined(comparator) {
+            return Ok(());
+        }
+        if let R::Object(object) = comparator
+            && object.is_callable()?
+        {
+            return Ok(());
+        }
+        self.0.realm.refuse(
+            "TypeError",
+            if method == "sort" {
+                "Array.prototype.sort requires the comparator argument to be a function or undefined"
+            } else {
+                "Array.prototype.toSorted requires the comparator argument to be a function or undefined"
+            },
+        );
+        Err(Error::Property)
     }
 }
 
