@@ -722,3 +722,43 @@ fn script_comparison_sequence_matches_clang() {
     }
     assert_eq!(words, expected);
 }
+
+#[test]
+fn script_compiles_and_runs_int_multiply() {
+    let script = compile_source("function f(a,b){ return a*b; } f(3,4);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[(Gpr::X0, int(3)), (Gpr::X1, int(4))], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(12));
+
+    let overflow = run_script_block(
+        &block,
+        &[(Gpr::X0, int(i32::MAX)), (Gpr::X1, int(2))],
+        0x1000,
+    );
+    assert!(overflow.exited);
+}
+
+#[test]
+fn script_compiles_and_runs_double_multiply_and_compare() {
+    let script = compile_source("function f(){ let x=1.5; let y=2.5; return x*y; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(decode_double_bits(outcome.x0), 3.75);
+
+    let script = compile_source("function f(){ let x=1.5; let y=2.5; return x<y; } f();");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, ValueBits::TRUE.raw());
+}
+
+#[test]
+fn script_compiles_and_runs_equality_branch() {
+    let script = compile_source("let x=5; if (x===5) { 7 } else { 9 }");
+    let block = compile_entry(&script).unwrap();
+    let outcome = run_script_block(&block, &[], 0x1000);
+    assert!(!outcome.exited);
+    assert_eq!(outcome.x0, int(7));
+}

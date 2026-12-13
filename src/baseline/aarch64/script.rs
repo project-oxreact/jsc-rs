@@ -54,11 +54,15 @@ const OP_GREATER: u8 = 154;
 const OP_GREATEREQ: u8 = 155;
 const OP_EQ: u8 = 148;
 const OP_NEQ: u8 = 149;
+const OP_STRICTEQ: u8 = 150;
+const OP_NSTRICTEQ: u8 = 151;
 const OP_JMP: u8 = 72;
 const OP_JTRUE: u8 = 73;
 const OP_JFALSE: u8 = 74;
 const OP_JEQ: u8 = 80;
 const OP_JNEQ: u8 = 82;
+const OP_JSTRICTEQ: u8 = 81;
+const OP_JNSTRICTEQ: u8 = 83;
 const OP_RET: u8 = 107;
 const OP_LOOP_HINT: u8 = 94;
 const OP_CHECK_TRAPS: u8 = 125;
@@ -374,11 +378,15 @@ fn is_supported(opcode: u8) -> bool {
             | OP_GREATEREQ
             | OP_EQ
             | OP_NEQ
+            | OP_STRICTEQ
+            | OP_NSTRICTEQ
             | OP_JMP
             | OP_JTRUE
             | OP_JFALSE
             | OP_JEQ
             | OP_JNEQ
+            | OP_JSTRICTEQ
+            | OP_JNSTRICTEQ
             | OP_RET
             | OP_LOOP_HINT
     )
@@ -460,6 +468,7 @@ fn comparison_kind(left: ValueKind, right: ValueKind) -> ValueKind {
     match (left, right) {
         (ValueKind::Int32, ValueKind::Int32) => ValueKind::Boolean,
         (ValueKind::Double, ValueKind::Double) => ValueKind::Boolean,
+        (ValueKind::Boolean, ValueKind::Boolean) => ValueKind::Boolean,
         (ValueKind::Int32, ValueKind::Unknown)
         | (ValueKind::Unknown, ValueKind::Int32)
         | (ValueKind::Unknown, ValueKind::Unknown) => ValueKind::Boolean,
@@ -468,7 +477,10 @@ fn comparison_kind(left: ValueKind, right: ValueKind) -> ValueKind {
 }
 
 fn is_branch(opcode: u8) -> bool {
-    matches!(opcode, OP_JMP | OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ)
+    matches!(
+        opcode,
+        OP_JMP | OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ
+    )
 }
 
 fn is_terminator(opcode: u8) -> bool {
@@ -536,7 +548,8 @@ pub fn analyze_block(
                         operand_kind(block, &kinds, rhs)?,
                     )
                 }
-                OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ => {
+                OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ | OP_STRICTEQ
+                | OP_NSTRICTEQ => {
                     let (Some(lhs), Some(rhs)) =
                         (op.operands.get(1).copied(), op.operands.get(2).copied())
                     else {
@@ -616,7 +629,7 @@ pub fn analyze_block(
                     });
                 }
             }
-            OP_JEQ | OP_JNEQ => {
+            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
                 let left = op
                     .operands
                     .first()
@@ -761,7 +774,7 @@ fn compute_liveness(
                     use_operand(value);
                 }
             }
-            OP_JEQ | OP_JNEQ => {
+            OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
                 if let Some(lhs) = op.operands.first().copied() {
                     use_operand(lhs);
                 }
@@ -825,7 +838,7 @@ fn compute_liveness(
                     successors[block_index].push(block_of[target_index]);
                 }
             }
-            OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ => {
+            OP_JTRUE | OP_JFALSE | OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
                 if let Some(target) = op.branch_target
                     && let Some(&target_index) = index_of.get(&target)
                 {
@@ -1482,12 +1495,19 @@ impl<'a> ScriptCompiler<'a> {
             OP_LESSEQ => Condition::Ls,
             OP_GREATER => Condition::Gt,
             OP_GREATEREQ => Condition::Ge,
-            OP_EQ => Condition::Eq,
-            OP_NEQ => Condition::Ne,
+            OP_EQ | OP_STRICTEQ => Condition::Eq,
+            OP_NEQ | OP_NSTRICTEQ => Condition::Ne,
             _ => unreachable!("comparison opcode"),
         };
 
-        if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+        if left_kind == ValueKind::Boolean && right_kind == ValueKind::Boolean {
+            self.load_operand(lhs, SCRATCH_A)?;
+            self.load_operand(rhs, SCRATCH_B)?;
+            let word =
+                compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+                    .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+        } else if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
             self.load_operand(lhs, SCRATCH_A)?;
             self.load_operand(rhs, SCRATCH_B)?;
             self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
@@ -1725,7 +1745,14 @@ impl<'a> ScriptCompiler<'a> {
         } else {
             Condition::Ne
         };
-        if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
+        if left_kind == ValueKind::Boolean && right_kind == ValueKind::Boolean {
+            self.load_operand(lhs, SCRATCH_A)?;
+            self.load_operand(rhs, SCRATCH_B)?;
+            let word =
+                compare_reg_word(DataSize::X, AddOp::Sub, SCRATCH_A, SCRATCH_B, Shift::Lsl, 0)
+                    .map_err(ScriptError::Encode)?;
+            self.builder.encoder_mut().emit_instruction_word(word);
+        } else if left_kind == ValueKind::Double && right_kind == ValueKind::Double {
             self.load_operand(lhs, SCRATCH_A)?;
             self.load_operand(rhs, SCRATCH_B)?;
             self.materialize(DOUBLE_OFFSET, SCRATCH_C)?;
@@ -1881,7 +1908,8 @@ impl<'a> ScriptCompiler<'a> {
                             let home = self.home(dst)?;
                             self.store_home(home, SCRATCH_A)?;
                         }
-                        OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ => {
+                        OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ | OP_NEQ
+                        | OP_STRICTEQ | OP_NSTRICTEQ => {
                             let dst =
                                 register(&operands, 0).ok_or(ScriptError::InvalidRegister {
                                     offset,
@@ -1919,7 +1947,7 @@ impl<'a> ScriptCompiler<'a> {
                             let label = self.label_for_offset(target)?;
                             self.emit_truthiness_branch(index, value, label, opcode == OP_JTRUE)?;
                         }
-                        OP_JEQ | OP_JNEQ => {
+                        OP_JEQ | OP_JNEQ | OP_JSTRICTEQ | OP_JNSTRICTEQ => {
                             let lhs = *operands.first().ok_or(ScriptError::UnsupportedValue {
                                 offset,
                                 reason: "missing lhs",
