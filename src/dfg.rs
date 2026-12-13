@@ -47,6 +47,7 @@
 //! the original does when `binaryArithProfileForBytecodeIndex` returns null.
 
 mod arith_mode;
+mod cfg;
 mod graph;
 mod node_flags;
 mod predict;
@@ -59,6 +60,7 @@ pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
     should_check_overflow, subsumes as arith_mode_subsumes,
 };
+pub use cfg::{Cfg, CfgBlock, CfgError, build_cfg, discover_blocks, from_analysis, validate};
 pub use graph::{
     CodeOrigin, DfgGraph, GraphError, Node, NodeKind, Prediction, build_function_graph,
     build_graph, build_script_graph,
