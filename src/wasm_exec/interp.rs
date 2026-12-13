@@ -371,24 +371,7 @@ impl State {
     /// again, on the native stack: the nesting is bounded by
     /// [`MAX_HOST_DEPTH`].
     fn call_function(&mut self, host: &HostFunction) -> Result<Option<Request>, Stop> {
-        let nested = Nested::enter()?;
-        self.tick()?;
-        let base = self
-            .stack
-            .len()
-            .checked_sub(host.params.len())
-            .ok_or(Trap::Inconsistent)?;
-        let mut args = Vec::with_capacity(host.params.len());
-        for (&bits, &ty) in self
-            .stack
-            .get(base..)
-            .ok_or(Trap::Inconsistent)?
-            .iter()
-            .zip(&host.params)
-        {
-            args.push(Value::from_bits(ty, bits).ok_or(Trap::Inconsistent)?);
-        }
-        self.stack.truncate(base);
+        let (nested, args) = self.stage_args(&host.params)?;
         let slot = host.vm_slot();
         Ok(Some(Request {
             native: if slot.is_none() {
@@ -401,6 +384,44 @@ impl State {
             slot: slot.unwrap_or(0),
             args,
             results: host.results.clone(),
+        }))
+    }
+
+    fn stage_args(
+        &mut self,
+        params: &[crate::wasm_module::ValueType],
+    ) -> Result<(Nested, Vec<Value>), Stop> {
+        let nested = Nested::enter()?;
+        self.tick()?;
+        let base = self
+            .stack
+            .len()
+            .checked_sub(params.len())
+            .ok_or(Trap::Inconsistent)?;
+        let mut args = Vec::with_capacity(params.len());
+        for (&bits, &ty) in self
+            .stack
+            .get(base..)
+            .ok_or(Trap::Inconsistent)?
+            .iter()
+            .zip(params)
+        {
+            args.push(Value::from_bits(ty, bits).ok_or(Trap::Inconsistent)?);
+        }
+        self.stack.truncate(base);
+
+        Ok((nested, args))
+    }
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    fn stage_vm(&mut self, recipe: super::transition::Recipe) -> Result<Option<Request>, Stop> {
+        let (_nested, args) = self.stage_args(recipe.params())?;
+        Ok(Some(Request {
+            native: None,
+            raise: None,
+            access: None,
+            slot: recipe.slot,
+            args,
+            results: recipe.results().to_vec(),
         }))
     }
 
@@ -1007,21 +1028,33 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     pc,
                     funcs,
                     func,
-                    imported,
-                    state
-                        .max_slots
-                        .checked_sub(base)
-                        .ok_or(Trap::Inconsistent)?,
+                    super::transition::Space(linked),
+                    (
+                        state
+                            .max_slots
+                            .checked_sub(base)
+                            .ok_or(Trap::Inconsistent)?,
+                        state.max_depth - state.frames.len() - 1,
+                    ),
                 )
                 .map(|guard| {
-                    guard.run(
-                        pc,
-                        base,
-                        &mut state.stack,
-                        &mut scratch,
-                        &mut state.site,
-                        &mut state.fuel,
-                    )
+                    guard
+                        .run(
+                            pc,
+                            base,
+                            &mut state.stack,
+                            &mut scratch,
+                            &mut state.site,
+                            &mut state.fuel,
+                        )
+                        .inspect_err(|_| {
+                            if let Some(index) = scratch.fault_function.take() {
+                                state.running = index;
+                                if let Some(h) = &func.hot {
+                                    h.cool();
+                                }
+                            }
+                        })
                 })
                 .transpose()?
             } else {
@@ -1160,6 +1193,14 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                 params,
             } => {
                 let operand = state.pop()?;
+                // This native prefix already verified the table publication,
+                // exact signature and live foreign ordinal. Still perform normal
+                // admission, argument publication and the full VM handoff.
+                #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+                if let Some(recipe) = scratch.handoff.take() {
+                    host!(state.stage_vm(recipe));
+                    continue;
+                }
                 let entry = match table {
                     Some(table) => state
                         .tables

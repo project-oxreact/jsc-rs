@@ -79,7 +79,7 @@ impl Plan {
     ) -> Result<(), Trap> {
         self.ir_entries.set(self.ir_entries.get().saturating_add(1));
         let start = ids[0].index();
-        let super::Scratch { words, args } = scratch;
+        let super::Scratch { words, args, .. } = scratch;
         words.clear();
         words.reserve(ids.len());
         for &id in ids {

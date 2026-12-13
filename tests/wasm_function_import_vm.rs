@@ -185,6 +185,53 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 #[test]
+fn javascript_fused_effects() {
+    // Signed byte reads, wrapping i32 indices, and the last published
+    // stores before the first invalid address, as printed by pinned JSC.
+    let indexed = r#"var b=mod(typesec([[[I32,I32],[I32]]]),funcs([0,0]),tabs([[FUN,1]]),sec(5,vec([lim(1,1)])),exports([exp("m",2,0),exp("run",0,1)]),sec(9,vec([[0,65,0,11,1,0]])),code([body([32,0,32,1,58,0,1,32,0,44,0,1]),body([3,64,32,2,32,1,65,2,106,32,0,65,0,17,0,0,106,33,2,32,1,65,1,106,33,1,32,0,65,1,107,34,0,13,0,11,32,2],[1,1,I32])]));
+var q=inst(b).exports,a=new Uint8Array(q.m.buffer);
+print(q.run(130,20),a[23],a[152]);print(q.run(4,-2),a[1],a[4]);
+function check(k){try{q.run(6,k)}catch(e){print(e.name)}}
+check(-3);check(65530);print(a[65533],a[65534],a[65535])"#;
+    assert_eq!(
+        lines(&program(indexed)),
+        [
+            "7747 130 1",
+            "10 4 1",
+            "RuntimeError",
+            "RuntimeError",
+            "6 5 4"
+        ]
+    );
+
+    let body = r#"var b=mod(typesec([[[I32,I32],[I32]],[[I32,I32,I32],[I32]]]),sec(2,vec([imp("env","f",[0,0])])),funcs([0,0,1]),tabs([[FUN,4,6]]),sec(5,vec([lim(1,2)])),exports([exp("t",1,0),exp("m",2,0),exp("inc",0,1),exp("run",0,3)]),sec(9,vec([[0,65,0,11,3,1,2,0]])),code([body([32,0,32,0,45,0,0,65,1,106,58,0,0,32,0,45,0,1,32,1,109]),body([32,0,32,1,16,1]),body([32,0,32,1,32,2,17,0,0])]));
+var calls=0, q=c(b,function(x,y){calls++;var prev=q.m.buffer;q.m.grow(1);q.t.set(2,q.inc);q.t.set(3,p().div);gc();print(prev.byteLength,q.run(65535,y,2));return x+y});
+function probe(x,y,k){try{print(q.run(x,y,k))}catch(e){print(e.name)}}
+for(var j=0;j<24;j++){q.run(3,1,0);q.run(4,1,1)}
+probe(3,0,0);probe(3,0,1);probe(65535,1,0);probe(-1,1,1);
+var old=new Uint8Array(q.m.buffer);print(old[3],old[4],old[65535]);probe(5,1,2);probe(5,1,2);
+for(var j=0;j<16;j++)q.run(16,2,3);
+q.t.set(0,null);gc();probe(18,3,3);probe(1,0,3);probe(0,0,0);var view=new Uint8Array(q.m.buffer);print(calls,view[5],view[65535])"#;
+    assert_eq!(
+        lines(&program(body)),
+        [
+            "RuntimeError",
+            "RuntimeError",
+            "RuntimeError",
+            "RuntimeError",
+            "26 24 1",
+            "0 0",
+            "6",
+            "0",
+            "6",
+            "RuntimeError",
+            "RuntimeError",
+            "1 1 2"
+        ]
+    );
+}
+
+#[test]
 fn javascript_indirect_guards() {
     let cases: &[(&str, &[&str])] = &[
         // Observed in the bounded pinned shell. Keep a caller-owned externref

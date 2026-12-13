@@ -51,17 +51,18 @@ impl Base {
         }
         None
     }
-    fn address(self, args: &[u64]) -> Option<usize> {
+    fn address(self, args: &[u64], bias: u32) -> Option<usize> {
         let value = match self.slot {
             Some(i) => *args.get(i)? as u32,
             None => 0,
         };
-        Some(value.wrapping_add(self.add) as usize)
+        Some(value.wrapping_add(bias).wrapping_add(self.add) as usize)
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Span {
+    caller_add: u32,
     base: Base,
     max_add: u32,
     first: usize,
@@ -75,13 +76,35 @@ impl Span {
         b: &Block,
         immutable: u16,
     ) -> Option<(Self, usize)> {
+        Self::include_forwarded(old, proc, b, immutable, None)
+    }
+    pub(super) fn include_forwarded(
+        old: Option<Self>,
+        proc: &Procedure,
+        b: &Block,
+        immutable: u16,
+        previous: Option<&Block>,
+    ) -> Option<(Self, usize)> {
         let (store, width, _) = WordAccess::template(b.exit)?;
         let addr = *b
             .outputs
             .get(b.outputs.len().checked_sub(1 + usize::from(store))?)?;
-        let base = Base::fold(proc, addr, immutable)?;
+        let base = Base::fold(proc, addr, immutable).or_else(|| {
+            // A read-modify-write may carry a duplicate of its address
+            // under a load. Follow only a proven single predecessor and
+            // only the slots below its operands, never a loaded result.
+            let previous = previous?;
+            let carried = Base::fold(proc, addr, u16::MAX)?;
+            let (write, ..) = WordAccess::template(previous.exit)?;
+            let kept = previous.outputs.len().checked_sub(1 + usize::from(write))?;
+            let source = *previous.outputs.get(..kept)?.get(carried.slot?)?;
+            let mut base = Base::fold(proc, source, immutable)?;
+            base.add = base.add.wrapping_add(carried.add);
+            Some(base)
+        })?;
         let offset = offset(b.exit)?.checked_add(base.add as usize)?;
         let mut span = Self {
+            caller_add: 0,
             base,
             max_add: base.add,
             first: offset,
@@ -99,6 +122,25 @@ impl Span {
             span.writes |= prior.writes;
         }
         (span.end - span.first <= LIMIT).then_some((span, offset))
+    }
+    // The caller and callee perform separate wrapping i32 additions.
+    // Bind the current frame, and require a fresh window after each
+    // backedge if the base can change (including loop-carried operands).
+    pub(super) fn bind(
+        &mut self,
+        caller: &Procedure,
+        args: &[ValueId],
+        immutable: u16,
+    ) -> Option<bool> {
+        if let Some(i) = self.base.slot {
+            let base = Base::fold(caller, *args.get(i)?, u16::MAX)?;
+            self.caller_add = base.add;
+            self.base.slot = base.slot;
+            if let Some(slot) = base.slot {
+                return Some(immutable & 1u16.checked_shl(slot as u32)? != 0);
+            }
+        }
+        Some(true)
     }
     pub(super) fn words(self) -> usize {
         (self.end - self.first).div_ceil(8)
@@ -155,7 +197,7 @@ impl Window {
         run: impl FnOnce(&mut [u64]) -> T,
     ) -> Option<T> {
         self.checks.set(self.checks.get().saturating_add(1));
-        let base = self.span.base.address(args)?;
+        let base = self.span.base.address(args, self.span.caller_add)?;
         // Fold additions only if all i32 expressions lie on the same
         // side of the wrapping point. The memarg is added *after* that
         // check, and can independently carry beyond the end of memory.

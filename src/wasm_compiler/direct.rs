@@ -300,18 +300,18 @@ impl Plan {
         pc: usize,
         funcs: &'a [Func],
         caller: &'a Func,
-        imported: usize,
-        capacity: usize,
+        space: crate::wasm_exec::transition::Space<'a>,
+        capacity: (usize, usize),
     ) -> Option<Guard<'a>> {
         if let Some(site) = self.indirect.get(&pc)
             && self.native.contains_key(&pc)
         {
             return Some(Guard::Indirect(indirect::Dispatch::new(
-                self, site, funcs, caller, imported, capacity,
+                self, site, funcs, caller, space, capacity,
             )?));
         }
         let site = self.direct.get(&pc)?;
-        let callee = funcs.get(site.function.checked_sub(imported)?)?;
+        let callee = funcs.get(site.function.checked_sub(space.imported())?)?;
         if std::ptr::eq(caller, callee) || callee.plan.borrow().is_none() {
             return None;
         }
@@ -326,7 +326,7 @@ impl Plan {
                 .peak_before
                 .saturating_add(callee.locals as usize)
                 .saturating_add(callee.max_height as usize)
-                > capacity
+                > capacity.0
         {
             code.misses.set(code.misses.get().saturating_add(1));
             return None;

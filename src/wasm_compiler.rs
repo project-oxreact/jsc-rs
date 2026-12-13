@@ -17,6 +17,12 @@ mod execute;
 #[derive(Default)]
 pub(crate) struct Scratch {
     words: Vec<u64>,
+    // A fused numeric callee has no materialized frame. Publish its
+    // function index only on a terminating native fault, never on a yield.
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fault_function: Option<usize>,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) handoff: Option<crate::wasm_exec::transition::Recipe>,
     args: Vec<u64>,
 }
 
@@ -64,6 +70,8 @@ pub struct Report {
     pub indirect_sites: usize,
     pub indirect_guards: u64,
     pub indirect_evictions: u64,
+    pub indirect_vm_hits: u64,
+    pub indirect_vm_resolutions: u64,
     pub indirect_misses: u64,
     pub indirect_invalidations: u64,
     pub indirect_calls: u64,

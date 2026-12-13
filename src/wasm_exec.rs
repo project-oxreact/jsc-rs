@@ -402,6 +402,8 @@ pub(crate) use interp::{Raise, RefAccess};
 pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+pub(crate) mod transition;
 use interp::{State, Stop};
 
 /// Caps on what an instance may consume.
@@ -1683,6 +1685,9 @@ impl Instance {
     /// names one traps if it is called afterwards.
     pub fn release_functions(&self) {
         if let Ok(mut foreign) = self.linked.foreign.try_borrow_mut() {
+            // Reusing an ordinal after retirement must not revive the old
+            // VM calling convention, even when the table itself did not change.
+            foreign.epoch = foreign.epoch.saturating_add(1);
             foreign.entries.clear();
             foreign.origins.clear();
         }

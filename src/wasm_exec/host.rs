@@ -513,6 +513,7 @@ pub(super) struct Linked {
 /// The functions of other instances an instance's tables hold, each once.
 #[derive(Default)]
 pub(super) struct Foreign {
+    pub epoch: u64,
     /// Each function and the canonical id of its type in the instance that
     /// holds it (no id of the instance's own when it has no such type).
     pub entries: Vec<(HostFunction, u32)>,

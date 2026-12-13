@@ -368,7 +368,8 @@ impl Region {
             code: &self.code,
             window: self.window.as_ref(),
         }
-        .invoke(entry, inputs, words, allowance)?;
+        .invoke(entry, inputs, words, allowance)?
+        .ok_or(Trap::Inconsistent)?;
         let used = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
         *fuel -= used;
         self.calls.set(self.calls.get().saturating_add(1));
@@ -409,7 +410,7 @@ impl Mapping<'_> {
         inputs: &[u64],
         words: &mut [u64],
         allowance: u64,
-    ) -> Result<(u64, u64, u64), Trap> {
+    ) -> Result<Option<(u64, u64, u64)>, Trap> {
         let invoke = |words: &mut [u64], offset| -> Result<_, Trap> {
             let mut frame = NativeFrameContext {
                 locals_ptr: words.as_mut_ptr(),
@@ -448,7 +449,10 @@ impl Mapping<'_> {
         let (status, left, branches, accesses, narrow) = if let Some(window) = &self.window {
             match window.run(inputs, words, |words| invoke(words, entry.offset)) {
                 Some(result) => result?,
-                None => invoke(words, entry.cold.ok_or(Trap::Inconsistent)?)?,
+                None => match entry.cold {
+                    Some(off) => invoke(words, off)?,
+                    None => return Ok(None),
+                },
             }
         } else {
             invoke(words, entry.offset)?
@@ -456,6 +460,6 @@ impl Mapping<'_> {
         if let Some(window) = &self.window {
             window.record(accesses, narrow);
         }
-        Ok((status, left, branches))
+        Ok(Some((status, left, branches)))
     }
 }

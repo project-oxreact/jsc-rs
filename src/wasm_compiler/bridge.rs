@@ -8,6 +8,9 @@ use super::*;
 
 pub(crate) struct Route<'a> {
     pub caller: &'a Procedure,
+    pub nested: bool,
+    pub memory: &'a crate::wasm_exec::Memory,
+    pub immutable: (u16, u16),
     pub pc: usize,
     pub prefix: &'a Block,
     pub suffix: &'a Block,
@@ -20,6 +23,9 @@ pub(crate) struct Route<'a> {
 
 pub(crate) struct Bridge {
     code: ExecutableBuffer,
+    admissions: u64,
+    repeat_limit: u64,
+    window: Option<Window>,
     inputs: usize,
     words: usize,
     outputs: Box<[usize]>,
@@ -31,6 +37,7 @@ pub(crate) struct Bridge {
     entries: Cell<u64>,
     calls: Cell<u64>,
     branches: Cell<u64>,
+    faults: Cell<u64>,
 }
 
 fn body(proc: &Procedure, b: &Block) -> Option<(Body, Vec<usize>)> {
@@ -52,6 +59,9 @@ impl Bridge {
     pub(crate) fn compile(route: Route<'_>) -> Option<Self> {
         let Route {
             caller,
+            nested,
+            memory,
+            immutable,
             pc,
             prefix,
             suffix,
@@ -113,6 +123,44 @@ impl Bridge {
         if scratch > 512 || prefix.inputs > 16 {
             return None;
         }
+        let mut span = None;
+        let mut accesses = BTreeMap::new();
+        let linear = blocks
+            .values()
+            .all(|b| matches!(b.exit, Op::Load { .. } | Op::Store { .. } | Op::Return));
+        for (&start, b) in blocks {
+            if matches!(b.exit, Op::Load { .. } | Op::Store { .. }) {
+                if memory.is_shared() {
+                    return None;
+                }
+                let previous = if linear {
+                    blocks
+                        .range(..start)
+                        .next_back()
+                        .map(|(_, b)| b)
+                        .filter(|b| b.next == start)
+                } else {
+                    None
+                };
+                let (merged, pos) =
+                    Span::include_forwarded(span, callee, b, immutable.1, previous)?;
+                span = Some(merged);
+                accesses.insert(start, pos);
+            }
+        }
+        let mut repeat_limit = MAX_REPEATS;
+        if let Some(range) = &mut span
+            && !range.bind(
+                caller,
+                prefix.outputs.get(saved..saved + params)?,
+                immutable.0,
+            )?
+        {
+            repeat_limit = 0;
+        }
+        // [SSA | preserved prefix | next frame (16) | memory window]
+        let preserved = scratch;
+        let scratch = scratch + saved;
         let mut link = Linker {
             enc: X86_64Encoder::new(),
             scratch,
@@ -126,9 +174,13 @@ impl Bridge {
         let header = enc.len();
         enc.append_raw_verified_fast_path(head.enc.bytes());
         for (i, src) in args.into_iter().enumerate() {
-            let dst = if i < saved { 16 + i } else { i - saved };
+            let dst = if i < saved {
+                preserved + i
+            } else {
+                scratch + i - saved
+            };
             enc.movq_mr((src * 8) as i32, R9, Rax);
-            enc.movq_rm(Rax, ((scratch + dst) * 8) as i32, R9);
+            enc.movq_rm(Rax, (dst * 8) as i32, R9);
         }
         for i in params..frame {
             enc.movq_i32m(0, ((scratch + i) * 8) as i32, R9);
@@ -146,13 +198,15 @@ impl Bridge {
             link.enc.append_raw_verified_fast_path(part.enc.bytes());
             if let Some(edges) = &b.transfers {
                 link.transfer(edges, b, part.slots, part.branch, blocks)?;
+            } else if let Some(&offset) = accesses.get(&start) {
+                link.memory_edge(span?, offset, b, sources, part.slots, blocks)?;
             } else {
                 if !matches!(b.exit, Op::Return) || sources.len() != frame + results {
                     return None;
                 }
                 let enc = &mut link.enc;
                 for i in 0..saved {
-                    enc.movq_mr(((scratch + 16 + i) * 8) as i32, R9, Rax);
+                    enc.movq_mr(((preserved + i) * 8) as i32, R9, Rax);
                     enc.movq_rm(Rax, (i * 8) as i32, R8);
                 }
                 for (i, &src) in sources[frame..].iter().enumerate() {
@@ -187,7 +241,10 @@ impl Bridge {
         Some(Self {
             code: ExecutableBuffer::map(&verified).ok()?,
             inputs: prefix.inputs,
-            words: scratch + 16 + saved,
+            admissions: 1 + u64::from(nested),
+            repeat_limit,
+            words: scratch + 16 + span.map_or(0, Span::words),
+            window: span.map(|s| Window::new(s, memory)),
             outputs: outputs.into_boxed_slice(),
             next: suffix.next,
             fall,
@@ -197,11 +254,16 @@ impl Bridge {
             entries: Cell::new(0),
             calls: Cell::new(0),
             branches: Cell::new(0),
+            faults: Cell::new(0),
         })
     }
 
     pub(crate) fn report(&self, r: &mut Report) {
+        if let Some(w) = &self.window {
+            w.report(r);
+        }
         r.native_blocks += self.blocks;
+        r.native_traps = r.native_traps.saturating_add(self.faults.get());
         r.native_bytes += self.code.code_len();
         r.register_reuses += self.reuses;
         r.native_entries = r.native_entries.saturating_add(self.entries.get());
@@ -219,40 +281,63 @@ impl Bridge {
         stack: &mut Vec<u64>,
         words: &mut Vec<u64>,
         fuel: &mut u64,
-    ) -> Result<(usize, Op, u64), Trap> {
+        origin: &mut usize,
+    ) -> Result<Option<(usize, Op, u64)>, Trap> {
         let inputs = stack.get(base..).ok_or(Trap::Inconsistent)?;
         if inputs.len() != self.inputs || *fuel == 0 {
             return Err(Trap::Inconsistent);
         }
         words.resize(self.words, 0);
-        let budget = ((*fuel - 1) / 2).min(MAX_REPEATS);
+        // The first iteration requires all frame admissions. Each repeat
+        // additionally pays a backedge. Partial admission goes through
+        // the actual wrapper, preserving its depth, fuel and fault site.
+        if *fuel < self.admissions {
+            return Ok(None);
+        }
+        let budget = ((*fuel - self.admissions) / (self.admissions + 1)).min(self.repeat_limit);
         let entry = Entry {
             offset: 0,
             inputs: self.inputs,
             cold: None,
         };
-        let (status, left, branches) = Mapping {
+        let Some((status, left, branches)) = (Mapping {
             code: &self.code,
-            window: None,
+            window: self.window.as_ref(),
+        })
+        .invoke(&entry, inputs, words, budget)?
+        else {
+            return Ok(None);
+        };
+        let edges = budget.checked_sub(left).ok_or(Trap::Inconsistent)?;
+        let calls = edges + 1;
+        *fuel -= self.admissions * calls + edges;
+        self.entries.set(self.entries.get().saturating_add(1));
+        self.calls.set(self.calls.get().saturating_add(calls));
+        let fault = status & 2 != 0;
+        let completed = calls - u64::from(fault);
+        self.branches.set(
+            self.branches
+                .get()
+                .saturating_add(branches + if self.taken.is_some() { completed } else { 0 }),
+        );
+        // Prefix and continuation cannot trap. Even an incomplete call
+        // has consumed its admission tick. All prior iterations finished.
+        if fault {
+            *origin = (status >> 2) as usize;
+            self.faults.set(self.faults.get().saturating_add(1));
+            return Err(if status & 3 == 2 {
+                Trap::DivisionByZero
+            } else {
+                Trap::IntegerOverflow
+            });
         }
-        .invoke(&entry, inputs, words, budget)?;
         let action = match status {
             0 => self.fall,
             1 => self.taken.ok_or(Trap::Inconsistent)?,
             _ => return Err(Trap::Inconsistent),
         };
-        let edges = budget.checked_sub(left).ok_or(Trap::Inconsistent)?;
-        let calls = edges + 1;
-        *fuel -= calls + edges;
         stack.truncate(base);
         stack.extend(self.outputs.iter().map(|&i| words[i]));
-        self.entries.set(self.entries.get().saturating_add(1));
-        self.calls.set(self.calls.get().saturating_add(calls));
-        self.branches.set(
-            self.branches
-                .get()
-                .saturating_add(branches + if self.taken.is_some() { calls } else { 0 }),
-        );
-        Ok((self.next, action, edges))
+        Ok(Some((self.next, action, edges)))
     }
 }
