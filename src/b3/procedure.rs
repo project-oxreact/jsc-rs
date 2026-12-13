@@ -217,6 +217,38 @@ impl Procedure {
         self.add_binary(Opcode::Div, true, origin, left, right)
     }
 
+    /// `MulHigh`/`UMulHigh`: high half of the signed/unsigned product. Int-only,
+    /// no chill bit (B3Validate). Folding uses the mul_high/u_mul_high
+    /// constant folds (full-width intermediates).
+    pub(super) fn add_mul_high(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(opcode, Opcode::MulHigh | Opcode::UMulHigh));
+        self.add_binary(opcode, false, origin, left, right)
+    }
+
+    pub fn add_mulhigh(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_mul_high(Opcode::MulHigh, origin, left, right)
+    }
+
+    pub fn add_umulhigh(
+        &mut self,
+        origin: Origin,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        self.add_mul_high(Opcode::UMulHigh, origin, left, right)
+    }
+
     /// `UDiv`: unsigned division of the bit patterns (no chill bit —
     /// B3Validate forbids extra bits on UDiv). Construction validates types;
     /// folding uses chillUDiv semantics (zero divisor folds to 0, pinned
@@ -743,7 +775,9 @@ impl Procedure {
             | Opcode::Div
             | Opcode::Mod
             | Opcode::UDiv
-            | Opcode::UMod => {
+            | Opcode::UMod
+            | Opcode::MulHigh
+            | Opcode::UMulHigh => {
                 let (left, right) = (value.child(0), value.child(1));
                 let lv = self.value(left);
                 let rv = self.value(right);
@@ -758,6 +792,8 @@ impl Procedure {
                             Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
                             Opcode::UDiv => x.u_div(Some(y)),
                             Opcode::UMod => x.u_rem(Some(y)),
+                            Opcode::MulHigh => x.mul_high(Some(y)),
+                            Opcode::UMulHigh => x.u_mul_high(Some(y)),
                             _ => None,
                         };
                         folded.map(|c| Folded::I32(c.value()))
@@ -772,6 +808,8 @@ impl Procedure {
                             Opcode::Mod if value.kind().is_chill() => x.rem(Some(y)),
                             Opcode::UDiv => x.u_div(Some(y)),
                             Opcode::UMod => x.u_rem(Some(y)),
+                            Opcode::MulHigh => x.mul_high(Some(y)),
+                            Opcode::UMulHigh => x.u_mul_high(Some(y)),
                             _ => None,
                         };
                         folded.map(|c| Folded::I64(c.value()))

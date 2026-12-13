@@ -2945,3 +2945,87 @@ fn opaque_never_folds_through_its_child() {
     // ...but the inner node itself still folds on its own.
     assert_eq!(proc.fold_binary(sum), Some(Folded::I32(42)));
 }
+
+// ---- MulHigh / UMulHigh through the SSA representation ----
+
+#[test]
+fn mul_high_validates_int_types_and_never_chill() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(3400), -3);
+    let b = proc.add_const32(Origin::bytecode(3401), 7);
+    for op in [Opcode::MulHigh, Opcode::UMulHigh] {
+        let id = proc.add_mul_high(op, Origin::bytecode(3402), a, b).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 2);
+        assert_eq!(v.ty(), Type::Int32);
+        assert!(!v.kind().is_chill() && !v.kind().has_is_chill());
+        assert_eq!(v.origin().bytecode_index(), Some(3402));
+    }
+    // Int64 too.
+    let a64 = proc.add_const64(Origin::NONE, -3);
+    let b64 = proc.add_const64(Origin::NONE, 7);
+    let id = proc.add_mulhigh(Origin::NONE, a64, b64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Float operands rejected (Int-only).
+    let f = proc.add_const_float(Origin::NONE, 2.0);
+    assert!(matches!(
+        proc.add_mulhigh(Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::MulHigh,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_umulhigh(Origin::NONE, f, f),
+        Err(ValueError::BadType {
+            opcode: Opcode::UMulHigh,
+            ..
+        })
+    ));
+    // Chill on MulHigh panics like other non-Div/Mod opcodes.
+    assert!(std::panic::catch_unwind(|| super::value::Kind::chill(Opcode::MulHigh)).is_err());
+}
+
+#[test]
+fn mul_high_folds_signed_and_unsigned_halves() {
+    let mut proc = Procedure::new();
+    // (a, b, signed_high_i32, unsigned_high_u32) — high word of the 64-bit product.
+    let cases32: [(i32, i32, i32, u32); 6] = [
+        (i32::MIN, i32::MIN, 0x4000_0000, 0x4000_0000), // MIN*MIN = 2^62, high = 2^30
+        (i32::MIN, -1, 0, 0x7fff_ffff), // 0x80000000*0xffffffff = 0x7fffffff80000000
+        (-1, -1, 0, 0xffff_fffe),       // 0xffffffff^2 = 0xfffffffe00000001
+        (3, 7, 0, 0),                   // 21 < 2^32, both high words 0
+        (0x10000, 0x10000, 1, 1),       // 2^32, high 1
+        (i32::MAX, i32::MAX, 0x3fff_ffff, 0x3fff_ffff),
+    ];
+    for (a, b, sh, uh) in cases32 {
+        let ca = proc.add_const32(Origin::NONE, a);
+        let cb = proc.add_const32(Origin::NONE, b);
+        let idh = proc.add_mulhigh(Origin::NONE, ca, cb).unwrap();
+        let idu = proc.add_umulhigh(Origin::NONE, ca, cb).unwrap();
+        assert_eq!(
+            proc.fold_binary(idh),
+            Some(Folded::I32(sh)),
+            "MulHigh({a}, {b})"
+        );
+        assert_eq!(
+            proc.fold_binary(idu),
+            Some(Folded::I32(uh as i32)),
+            "UMulHigh({a}, {b})"
+        );
+    }
+    // Int64 corners.
+    let a = proc.add_const64(Origin::NONE, i64::MIN);
+    let b = proc.add_const64(Origin::NONE, -1);
+    let idh = proc.add_mulhigh(Origin::NONE, a, b).unwrap();
+    assert_eq!(proc.fold_binary(idh), Some(Folded::I64(0))); // 2^63 high word signed = 0
+    let idu = proc.add_umulhigh(Origin::NONE, a, b).unwrap();
+    // 2^63 * (2^64-1) = 2^127 - 2^63, high 64 bits = 0x7fffffffffffffff.
+    assert_eq!(proc.fold_binary(idu), Some(Folded::I64(i64::MAX)));
+    // Non-constant operand: no fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let c64 = proc.add_const64(Origin::NONE, 5);
+    let id = proc.add_mulhigh(Origin::NONE, arg, c64).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}
