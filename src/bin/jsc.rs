@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[path = "jsc/resources.rs"]
+mod resources;
 use jsc_rs::{bytecode, compiler, interpreter, modules};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -161,22 +163,26 @@ fn run() -> Result<(), String> {
     if !sources.is_empty() {
         return Err("--module-source requires -m or --module-file".into());
     }
-    let mut script =
-        compiler::compile(&source.encode_utf16().collect::<Vec<_>>()).map_err(|e| match e {
-            compiler::Error::Parse(e) => format!(
-                "SyntaxError at {}:{}: {}",
-                e.span.start.line,
-                e.span.start.column + 1,
-                e.message
-            ),
-            compiler::Error::Unsupported { offset, feature } => {
-                format!("Unsupported {feature} at UTF-16 offset {offset}")
-            }
-            compiler::Error::Binding { offset, name } => {
-                format!("Invalid or unsupported binding {name} at UTF-16 offset {offset}")
-            }
-            e => format!("Compilation error: {e:?}"),
-        })?;
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    let mut script = match source_url.as_deref().and_then(resources::directory) {
+        Some(loader) => compiler::compile_with_loader(&units, loader),
+        None => compiler::compile(&units),
+    }
+    .map_err(|e| match e {
+        compiler::Error::Parse(e) => format!(
+            "SyntaxError at {}:{}: {}",
+            e.span.start.line,
+            e.span.start.column + 1,
+            e.message
+        ),
+        compiler::Error::Unsupported { offset, feature } => {
+            format!("Unsupported {feature} at UTF-16 offset {offset}")
+        }
+        compiler::Error::Binding { offset, name } => {
+            format!("Invalid or unsupported binding {name} at UTF-16 offset {offset}")
+        }
+        e => format!("Compilation error: {e:?}"),
+    })?;
     if let Some(url) = source_url {
         script.set_source_url(&url);
     }

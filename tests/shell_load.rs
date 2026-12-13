@@ -108,3 +108,127 @@ fn shared_limits() {
         ));
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod files {
+    use std::{
+        fs,
+        io::Write,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    const CLI: &str = env!("CARGO_BIN_EXE_jsc");
+    struct Files(PathBuf);
+    impl Files {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("jsc-load-{}-{name}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let files = Self(dir);
+            fs::create_dir_all(files.0.join("root/sub")).unwrap();
+            files
+        }
+        fn put(&self, name: &str, body: &str) {
+            fs::write(self.0.join("root").join(name), body).unwrap()
+        }
+        fn run(&self, exe: &str) -> String {
+            let output = Command::new(exe)
+                .arg(self.0.join("root/main.js"))
+                .current_dir(&self.0)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+    }
+    impl Drop for Files {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap()
+        }
+    }
+    fn nested(name: &str) -> Files {
+        let files = Files::new(name);
+        files.put(
+            "main.js",
+            r#"
+            const mode='caller relative';
+            print(load("./sub/a.js",mode));
+            print(f(),eval("load('same.js',mode)"));
+            let g=createGlobalObject();
+            print(g.load('./sub/b.js',mode),g.value,typeof value);
+            fullGC();print(f());
+            Promise.resolve().then(f).then(x=>print(x));
+        "#,
+        );
+        files.put(
+            "sub/a.js",
+            r#"
+            function f(){return eval("load('same.js',mode)")}
+            load('../same.js',mode)
+        "#,
+        );
+        files.put("sub/b.js", "'use strict';var value=7; this.value");
+        files.put("sub/same.js", "'child'");
+        files.put("same.js", "'parent'");
+        files
+    }
+    #[test]
+    fn nested_origins() {
+        assert_eq!(
+            nested("nested").run(CLI),
+            "parent\nchild parent\n7 7 undefined\nchild\nchild\n"
+        );
+    }
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing to the bounded pinned shell"]
+    fn differential() {
+        let files = nested("native");
+        let native = std::env::var("NATIVE_JSC").unwrap();
+        assert_eq!(files.run(CLI), files.run(&native));
+    }
+    #[test]
+    fn restricted_directory() {
+        use std::os::unix::fs::symlink;
+        let files = Files::new("negative");
+        files.put("../secret.js", "print('escape')");
+        files.put("outside.js", "print('cwd')");
+        files.put("big.js", &" ".repeat(256 * 1024 + 1));
+        symlink("../secret.js", files.0.join("root/link.js")).unwrap();
+        symlink("..", files.0.join("root/link")).unwrap();
+        files.put("main.js",r#"
+            let n=0;
+            for(let name of ['../secret.js','sub/../../secret.js','link.js','link/secret.js','/etc/passwd','file:///etc/passwd','%2e%2e/secret.js','sub','big.js','missing.js']){
+                try{load(name,'caller relative')}catch(e){if(e.message==='Could not open file.') n++}
+            }
+            try{load('outside.js')}catch(e){n++}
+            print(n);
+        "#);
+        assert_eq!(files.run(CLI), "11\n");
+    }
+    #[test]
+    fn no_ambient_capability() {
+        let files = Files::new("boundaries");
+        let source = "print(typeof globalThis.load)";
+        files.put("main.js", source);
+        for args in [vec!["-e", source], vec!["-"], vec!["-m", "root/main.js"]] {
+            let mut child = Command::new(CLI)
+                .args(&args)
+                .current_dir(&files.0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            if args[0] == "-" {
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(source.as_bytes())
+                    .unwrap()
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"undefined\n");
+        }
+    }
+}
