@@ -363,6 +363,8 @@ mod host_differential;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod prepared_tests;
+#[cfg(test)]
 mod programs;
 #[cfg(test)]
 mod table_differential;
@@ -845,11 +847,32 @@ impl Instance {
         Instance::build(bytes, Some(imports), limits)
     }
 
+    /// Links the imports and makes the memory, tables and globals of the
+    /// module, which is all of instantiation that cannot run the module's own
+    /// code or write to what it imports: what an embedder reports at once.
+    /// [`Prepared::finish`] does the rest.
+    pub fn prepare(
+        bytes: &[u8],
+        imports: Imports,
+        limits: Limits,
+    ) -> Result<Prepared, InstantiateError> {
+        Instance::prepare_with(bytes, Some(imports), limits)
+    }
+
     fn build(
         bytes: &[u8],
         imports: Option<Imports>,
         limits: Limits,
     ) -> Result<Instance, InstantiateError> {
+        let fuel = limits.fuel;
+        Instance::prepare_with(bytes, imports, limits)?.finish(bytes, fuel)
+    }
+
+    fn prepare_with(
+        bytes: &[u8],
+        imports: Option<Imports>,
+        limits: Limits,
+    ) -> Result<Prepared, InstantiateError> {
         let module = wasm_module::parse(bytes).map_err(|error| match error.kind {
             wasm_module::ErrorKind::Unsupported => unsupported(&error.to_string()),
             wasm_module::ErrorKind::Malformed => {
@@ -969,6 +992,39 @@ impl Instance {
             );
         }
 
+        Ok(Prepared {
+            funcs,
+            linked,
+            state,
+            global_types,
+            function_count,
+        })
+    }
+}
+
+/// An instantiation that has linked its imports and made its memory, tables
+/// and globals, and has yet to apply the segments and run the start function.
+pub struct Prepared {
+    funcs: Vec<compile::Func>,
+    linked: Linked,
+    state: State,
+    global_types: Vec<GlobalType>,
+    function_count: usize,
+}
+
+impl Prepared {
+    /// Applies the element and data segments and runs the start function,
+    /// with `fuel` to run on, over the same `bytes` that were prepared.
+    pub fn finish(self, bytes: &[u8], fuel: u64) -> Result<Instance, InstantiateError> {
+        let Prepared {
+            funcs,
+            linked,
+            mut state,
+            global_types,
+            function_count,
+        } = self;
+        let module = wasm_module::parse(bytes).map_err(|_| inconsistent("module changed"))?;
+        state.fuel = fuel;
         // Element segments, then data segments, each checked as it is applied.
         // A segment's items are evaluated first, in order; an active segment
         // is then copied into its table and, like a declarative one, dropped.
@@ -1055,8 +1111,8 @@ impl Instance {
             global_types,
             exports,
             export_index,
-            fuel: limits.fuel,
-            left: Cell::new(limits.fuel),
+            fuel,
+            left: Cell::new(fuel),
         };
         if let Some(start) = module.start {
             instance
@@ -1068,7 +1124,9 @@ impl Instance {
         }
         Ok(instance)
     }
+}
 
+impl Instance {
     /// Runs function `index` of the function index space, imports first.
     ///
     /// Each call is an activation of its own, with its own stack, over the
