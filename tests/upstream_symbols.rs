@@ -103,7 +103,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-get-own-property.js", Passes),
     (
         "symbol-hasinstance-error.js",
-        Fails("Invalid or unsupported binding Atomics"),
+        Fails("Can't find variable: Atomics"),
     ),
     (
         "symbol-object-ordinary-toprimitive.js",
@@ -170,10 +170,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding v51"),
     ),
     // Accessors, private names and user-defined coercion.
-    (
-        "by-val-symbol-key-collected-in-slow-path.js",
-        Fails("Execution error: Unsupported { offset: 20, opcode: \"Proxy operation\" }"),
-    ),
+    ("by-val-symbol-key-collected-in-slow-path.js", Passes),
     (
         "dfg-put-by-val-string-or-symbol-should-check-direct.js",
         Passes,
@@ -201,10 +198,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "has-own-property-name-cache-symbol-keys.js",
         Fails("BudgetExceeded"),
     ),
-    (
-        "object-get-own-property-symbols.js",
-        Fails("Unsupported call target"),
-    ),
+    ("object-get-own-property-symbols.js", Passes),
     ("symbol-equality-over-gc.js", Passes),
     ("symbol-error-messages.js", Passes),
     (
@@ -227,7 +221,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
-        Fails("Unsupported call target"),
+        Fails("Can't find variable: createGlobalObject"),
     ),
     (
         "symbol-enumeration-order.js",
@@ -235,7 +229,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "symbol-hasInstance.js",
-        Fails("Invalid or unsupported binding foo"),
+        Fails("opcode: \"Symbol.hasInstance\""),
     ),
     ("symbol-tostringtag-watchpoints.js", Passes),
     // Generator functions.
