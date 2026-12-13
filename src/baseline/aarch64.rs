@@ -61,6 +61,7 @@
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
 
+pub mod double;
 pub mod integer;
 pub mod lower;
 
