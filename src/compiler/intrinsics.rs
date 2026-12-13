@@ -967,6 +967,10 @@ impl Compiler<'_> {
                 )?;
                 return Ok((self.builtin_exec_frame(first)?, 1));
             }
+            BigInt => {
+                let value = self.primitive(first, call, Hint::BigInt)?;
+                return Ok((self.forward_intrinsic(first - 1, &[value], false)?, 1));
+            }
             BigIntAsN { signed } => {
                 let host = if signed {
                     Host::BigIntAsIntN

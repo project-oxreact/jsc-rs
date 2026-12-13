@@ -372,11 +372,14 @@ impl Compiler<'_> {
                     }
                     // A spread has no fixed argument list for a host call, so
                     // the function value takes it and converts in its frame.
-                    Some(Host::ParseInt | Host::ParseFloat | Host::IsNaN | Host::IsFinite)
-                        if spread =>
-                    {
-                        Callee::Register(self.identifier(name, offset)?)
-                    }
+                    Some(
+                        Host::ParseInt
+                        | Host::ParseFloat
+                        | Host::IsNaN
+                        | Host::IsFinite
+                        | Host::Number
+                        | Host::BigInt,
+                    ) if spread => Callee::Register(self.identifier(name, offset)?),
                     // The function value converts its argument in its own frame, which
                     // is what a stack trace shows, and takes a spread or a replacement.
                     Some(Host::Uri(_)) => Callee::Register(self.identifier(name, offset)?),
@@ -440,6 +443,14 @@ impl Compiler<'_> {
             // ToNumeric runs the argument's conversion hooks in order before
             // the number, or the BigInt's number, is taken.
             *first = self.primitive(*first, call, conversion::Hint::Number)?;
+        }
+        if let Callee::Host(Host::BigInt) = callee
+            && !construct
+            && let Some(first) = inputs.first_mut()
+        {
+            // BigInt(value) runs ToPrimitive(value, number) before checking
+            // NumberToBigInt or ToBigInt; `new BigInt` rejects before coercion.
+            *first = self.primitive(*first, call, conversion::Hint::BigInt)?;
         }
         if let Callee::Host(host @ (Host::ParseInt | Host::ParseFloat)) = callee
             && !construct

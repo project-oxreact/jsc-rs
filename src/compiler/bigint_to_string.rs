@@ -50,10 +50,22 @@ impl Compiler<'_> {
             false,
         )?;
         let radix = inputs.get(1).copied().unwrap_or(undefined);
-        let radix = self.primitive(radix, call, super::conversion::Hint::Number)?;
+        // Only an argument that is `undefined` before conversion defaults to
+        // radix 10; an object whose hook returns `undefined` becomes NaN -> 0
+        // and throws RangeError.
+        let converted = self.snapshot(radix)?;
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(radix), Register(undefined)],
+            done,
+        )?;
+        let numeric = self.numeric_input(radix)?;
+        self.mov(converted, numeric)?;
+        self.out.bind(done)?;
         self.emit_call(
             Callee::Host(Host::BigIntToString),
-            &[receiver, radix],
+            &[receiver, converted],
             call,
             false,
         )

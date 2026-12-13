@@ -305,3 +305,123 @@ fn strict_code_cannot_store_on_a_bigint() {
     );
     assert_eq!(text("var b = 1n; b.x = 2; typeof b.x"), "undefined");
 }
+
+#[test]
+fn bigint_constructor_converts_objects_with_observable_hooks() {
+    assert_eq!(
+        text(
+            r#"
+            let hints = [];
+            let p = new Proxy({ valueOf() { return 123n; } }, {});
+            let nMut = new Number(42); nMut.valueOf = () => 99n;
+            let bMut = Object(42n); bMut.valueOf = () => 88;
+            let B = BigInt;
+            [
+                BigInt({ valueOf() { return 42n; } }),
+                BigInt({ valueOf() { return 42; } }),
+                BigInt({ valueOf() { return "0xff"; } }),
+                BigInt({ valueOf() { return true; } }),
+                BigInt({ valueOf() { return {}; }, toString() { return "99"; } }),
+                BigInt({ [Symbol.toPrimitive](h) { hints.push(h); return 77n; } }),
+                BigInt(p),
+                BigInt(nMut),
+                BigInt(bMut),
+                BigInt(new Date(5)),
+                BigInt([]),
+                BigInt([42]),
+                B({ valueOf() { return 55n; } }),
+                BigInt.call(null, { valueOf() { return 66n; } }),
+                BigInt.apply(null, [{ valueOf() { return 77n; } }]),
+                BigInt(...[{ valueOf() { return 88n; } }]),
+                hints.join(","),
+            ].join("|")
+            "#
+        ),
+        "42|42|255|1|99|77|123|99|88|5|0|42|55|66|77|88|number"
+    );
+
+    // Errors: fractional number from hook, Symbol/undefined from hook, bad
+    // Symbol.toPrimitive, null-prototype object, and `new BigInt(bomb)` before hooks.
+    assert_eq!(
+        text(
+            r#"
+            let bombRan = false;
+            let bomb = { valueOf() { bombRan = true; throw new RangeError("bomb"); } };
+            let errs = [];
+            for (let fn of [
+                () => BigInt({ valueOf() { return 42.5; } }),
+                () => BigInt({ valueOf() { return Symbol(); } }),
+                () => BigInt({ valueOf() { return undefined; } }),
+                () => BigInt({ [Symbol.toPrimitive]() { return {}; } }),
+                () => BigInt(Object.create(null)),
+                () => new BigInt(bomb),
+                () => { let B = BigInt; return new B(bomb); },
+            ]) {
+                try { fn(); errs.push("ok"); } catch (e) { errs.push(e.name); }
+            }
+            errs.join(",") + "|" + bombRan
+            "#
+        ),
+        "RangeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError|false"
+    );
+
+    // Foreign-realm BigInt throws callee-realm errors for object hooks and GC
+    // inside hooks keeps values rooted.
+    assert_eq!(
+        text(
+            r#"
+            let g = createGlobalObject();
+            let ok = true;
+            for (let [arg, ctor] of [
+                [{ valueOf() { return 1.5; } }, g.RangeError],
+                [{ valueOf() { return Symbol(); } }, g.TypeError],
+                [{ valueOf() { return "nope"; } }, g.SyntaxError],
+                [{ [Symbol.toPrimitive]() { return {}; } }, g.TypeError],
+            ]) {
+                let caught = null;
+                try { g.BigInt(arg); } catch (e) { caught = e; }
+                if (!(caught instanceof ctor)) ok = false;
+            }
+            let gcVal = g.BigInt({ valueOf() { gc(); fullGC(); return 321n; } });
+            ok + "|" + gcVal
+            "#
+        ),
+        "true|321"
+    );
+
+    // Budget exhaustion stops a looping conversion hook inside BigInt().
+    let code = compile(
+        &"BigInt({ valueOf() { while (true) {} } })"
+            .encode_utf16()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(matches!(
+        code.execute(300),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+}
+
+#[test]
+fn bigint_to_string_object_returning_undefined_throws_range_error() {
+    assert_eq!(
+        text(
+            r#"
+            let out = [];
+            for (let fn of [
+                () => (10n).toString(),
+                () => (10n).toString(undefined),
+                () => (10n).toString({ valueOf() { return undefined; } }),
+                () => BigInt.prototype.toString.call(10n, { valueOf() { return undefined; } }),
+                () => (255n).toString({ valueOf() { return 16; } }),
+                () => (10n).toString({ valueOf() { return 16n; } }),
+                () => (10n).toString({ valueOf() { return Symbol(); } }),
+            ]) {
+                try { out.push(fn()); } catch (e) { out.push(e.name + ":" + e.message); }
+            }
+            out.join("|")
+            "#
+        ),
+        "10|10|RangeError:toString() radix argument must be between 2 and 36|RangeError:toString() radix argument must be between 2 and 36|ff|TypeError:Conversion from 'BigInt' to 'number' is not allowed.|TypeError:Cannot convert a symbol to a number"
+    );
+}

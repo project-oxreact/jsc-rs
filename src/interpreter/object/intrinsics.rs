@@ -192,6 +192,7 @@ pub(crate) enum BuiltinFrame {
         pattern: bool,
         flags: bool,
     },
+    BigInt,
     BigIntAsN {
         signed: bool,
     },
@@ -405,6 +406,9 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::Number) if input_object => {
                 return Some(Self::Number { construct });
+            }
+            Some(HostConstructor::BigInt) if !construct && input_object => {
+                return Some(Self::BigInt);
             }
             Some(HostConstructor::String) if input_object => {
                 return Some(Self::String { construct });
