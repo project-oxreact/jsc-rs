@@ -193,14 +193,14 @@ impl Runtime<'_> {
         let typed = |value: &R| matches!(value,R::Object(o) if o.is_typed());
         // A DataView's prototype accessors are ordinary own properties of the
         // instance when script defines them, so the target check only refuses
-        // typed arrays' exotic index path and other typed objects.
+        // other typed objects' exotic paths.
         let ordinary_key = matches!(target,R::Object(o) if o.is_typed_array())
             && (matches!(property, R::Symbol(_))
                 || property
                     .as_utf16()
                     .is_some_and(|key| super::typed::canonical_numeric(key).is_none()));
         let target_refused = matches!(target,R::Object(o)
-            if o.is_typed() && !o.is_data_view() && !o.is_shared_buffer())
+            if o.is_typed() && !o.is_typed_array() && !o.is_data_view() && !o.is_shared_buffer())
             && !ordinary_key;
         if !reflect && (typed(property) || typed(descriptor) || target_refused) {
             return Err(self.unsupported(site));
@@ -740,6 +740,13 @@ fn define_one(
     } else {
         descriptor
     };
+    if let R::Object(object) = runtime.realm().load(target)?
+        && object.is_typed_array()
+        && let Some(units) = property.as_string()
+        && let Some(index) = super::typed::canonical_numeric(units)
+    {
+        return define_typed_element(runtime, &object, property, index, descriptor, site, reflect);
+    }
     let result = if descriptor.is_accessor() {
         // ToPropertyDescriptor has already checked that each present half is
         // undefined or a callable script value, which ObjectSpace cannot see.
@@ -753,6 +760,43 @@ fn define_one(
         Err(error) if reflect && error.is_rejection() => Ok(false),
         Err(error) => Err(fail(runtime, error, site)),
     }
+}
+
+fn define_typed_element(
+    runtime: &Runtime<'_>,
+    object: &super::ObjectRef,
+    property: &PropertyKey,
+    index: f64,
+    descriptor: &Descriptor<Value>,
+    site: Site<'_>,
+    reflect: bool,
+) -> Result<bool, Error> {
+    let length = usize::try_from(object.typed_array_length().unwrap_or(0)).unwrap_or(usize::MAX);
+    let refusal = if super::typed::valid_index(index, length).is_none() {
+        Some("out-of-bounds")
+    } else if descriptor.is_accessor() {
+        Some("accessor")
+    } else if descriptor.enumerable_state() == Some(false) {
+        Some("non-enumerable")
+    } else if descriptor.writable_state() == Some(false) {
+        Some("non-writable")
+    } else {
+        None
+    };
+    if let Some(kind) = refusal {
+        if reflect {
+            return Ok(false);
+        }
+        return Err(runtime.throw_type_error(
+            &format!("Attempting to store {kind} property on a typed array at index: {index}"),
+            site,
+        ));
+    }
+    if let Some(value) = descriptor.value() {
+        let value = runtime.realm().load(*value)?;
+        object.typed_put(property, &value, false)?;
+    }
+    Ok(true)
 }
 
 pub(super) fn define(runtime: &Runtime<'_>, args: &[R], site: Site<'_>) -> Result<R, Error> {

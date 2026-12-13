@@ -37,6 +37,7 @@ pub(super) struct LegacyRegExpState {
     last_match: Option<Span>,
     last_paren: Option<Span>,
     captures: [Option<Span>; 9],
+    multiline: bool,
 }
 
 impl Realm {
@@ -61,6 +62,14 @@ impl Realm {
 
     pub(super) fn set_legacy_input(&self, units: Vec<u16>) {
         self.legacy_regexp.borrow_mut().input_override = Some(units);
+    }
+
+    pub(super) fn legacy_multiline(&self) -> bool {
+        self.legacy_regexp.borrow().multiline
+    }
+
+    pub(super) fn set_legacy_multiline(&self, flag: bool) {
+        self.legacy_regexp.borrow_mut().multiline = flag;
     }
 
     /// Materializes one legacy static string from the stored input and ranges.

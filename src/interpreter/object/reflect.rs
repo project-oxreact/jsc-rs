@@ -303,6 +303,11 @@ pub(crate) fn call(
     match method {
         ReflectMethod::Get => {
             let property = key(argument(args, 1), site)?;
+            if let Some(units) = property.as_string()
+                && let Some(value) = object.typed_get(units)?
+            {
+                return Ok(value);
+            }
             let receiver = match args.get(2) {
                 Some(value) => realm.store(value.clone()).map_err(|_| Error::Heap)?,
                 None => object.0.id,
@@ -321,9 +326,7 @@ pub(crate) fn call(
         }
         ReflectMethod::Set => {
             let property = key(argument(args, 1), site)?;
-            let value = realm
-                .store(argument(args, 2).clone())
-                .map_err(|_| Error::Heap)?;
+            let value_arg = argument(args, 2).clone();
             // The stored argument may still be an unrooted string cell.
             let receiver_arg = args
                 .get(3)
@@ -331,6 +334,23 @@ pub(crate) fn call(
                 .unwrap_or_else(|| R::Object(object.clone()));
             let primitive_receiver = super::Realm::value_is_primitive_receiver(&receiver_arg);
             let receiver = realm.store_with(receiver_arg, false)?;
+            // Array length is the one indexed store whose ordinary value is
+            // converted before the descriptor write. Primitive strings can be
+            // converted without running user code; object hooks still need a
+            // VM continuation and stay explicitly unsupported.
+            let value_arg = if receiver == object.0.id
+                && object.is_array().map_err(|_| Error::Heap)?
+                && property == PropertyKey::from("length")
+                && !matches!(value_arg, R::Object(_) | R::RegExp { .. })
+            {
+                R::Scalar(Word::from_number_purified(value_arg.try_to_number()?))
+            } else {
+                value_arg
+            };
+            let value = realm.store(value_arg).map_err(|_| Error::Heap)?;
+            if receiver == object.0.id && object.typed_put(&property, &realm.load(value)?, false)? {
+                return Ok(boolean(true));
+            }
             if receiver == object.0.id
                 && let Some(stored) = object.set_past_string_characters(&property, value, false)?
             {

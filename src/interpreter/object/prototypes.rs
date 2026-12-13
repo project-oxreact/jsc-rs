@@ -1002,6 +1002,65 @@ impl Realm {
                 &Descriptor::accessor(Some(getter), setter, Some(false), Some(true)),
             )?;
         }
+        // Legacy `RegExp.multiline` is a constructor-only accessor. Its
+        // receiver must be this realm's RegExp constructor, and the setter
+        // stores ToBoolean of the value.
+        let multiline_getter = {
+            let weak = weak.clone();
+            let constructor = regexp_constructor;
+            space.new_function(
+                Rc::new(move |_space, call| {
+                    if call.this != constructor {
+                        return Err(ObjError::TypeError(
+                            "RegExp.multiline getter require RegExp constructor as |this|",
+                        ));
+                    }
+                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    let caller = realm.current_global();
+                    realm.enter_global(owner);
+                    let value = Value::Scalar(Word::from_bool(realm.legacy_multiline()));
+                    realm.enter_global(caller);
+                    Ok(value)
+                }),
+                vec![],
+            )?
+        };
+        let multiline_setter = {
+            let weak = weak.clone();
+            let constructor = regexp_constructor;
+            space.new_function(
+                Rc::new(move |_space, call| {
+                    if call.this != constructor {
+                        return Err(ObjError::TypeError(
+                            "RegExp.multiline setters require RegExp constructor as |this|",
+                        ));
+                    }
+                    let realm = weak.upgrade().ok_or(ObjError::NotAnObject)?;
+                    let value = call.args.first().copied().unwrap_or(Value::UNDEFINED);
+                    let value = realm.load(value).map_err(|_| ObjError::NotAnObject)?;
+                    let caller = realm.current_global();
+                    realm.enter_global(owner);
+                    realm.set_legacy_multiline(value.truthy());
+                    realm.enter_global(caller);
+                    Ok(Value::UNDEFINED)
+                }),
+                vec![],
+            )?
+        };
+        self.name_intrinsic(multiline_getter, function_prototype, "multiline", 0.)?;
+        self.name_intrinsic(multiline_setter, function_prototype, "multiline", 1.)?;
+        self.register_owner(multiline_getter);
+        self.register_owner(multiline_setter);
+        space.define_own_property(
+            regexp_constructor,
+            &"multiline".into(),
+            &Descriptor::accessor(
+                Some(multiline_getter),
+                Some(multiline_setter),
+                Some(false),
+                Some(true),
+            ),
+        )?;
         // `RegExp.escape` is a real static function value, not only a compiler
         // intrinsic, so it can be read, called through `.call` or `.apply`, and
         // inspected through property descriptors.
