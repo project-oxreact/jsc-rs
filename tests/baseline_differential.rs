@@ -1102,11 +1102,15 @@ fn differential_exact_budget_sweeps_across_mixed_calls_and_recursion() {
             ",
         ),
         (
+            // Reflect.get can expose a global constructor. Its presence
+            // makes add1 a dynamic lookup in apply, so keep the indirect
+            // getter call in a hot function whose inputs are all local.
             "polymorphic_getter_calls",
             "
             function add1(x) { return x + 1; }
+            function read(fn, obj, k) { return fn(obj, k); }
             function apply(fn, obj, k) {
-                var v = fn(obj, k);
+                var v = read(fn, obj, k);
                 return add1(v);
             }
             var n = 0;
