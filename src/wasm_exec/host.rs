@@ -31,9 +31,9 @@ use std::rc::Rc;
 
 use crate::wasm_module::{GlobalType, Limits, TableType, ValueType};
 
-use super::Value;
 use super::interp::PAGE_SIZE;
 use super::shared::{Global, Memory, Table};
+use super::{Trap, Value};
 
 /// Why a host function failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub enum HostErrorKind {
 pub struct HostError {
     kind: HostErrorKind,
     message: String,
+    trap: Option<Trap>,
 }
 
 impl HostError {
@@ -58,6 +59,19 @@ impl HostError {
         HostError {
             kind: HostErrorKind::Failed,
             message: message.into(),
+            trap: None,
+        }
+    }
+
+    /// A failure that is a trap of the code the host function ran, such as a
+    /// host function that calls another instance. The calling instance stops
+    /// with that same trap, as if its own code had raised it, rather than with
+    /// a host failure.
+    pub fn from_trap(trap: Trap) -> HostError {
+        HostError {
+            kind: HostErrorKind::Failed,
+            message: trap.message().to_string(),
+            trap: Some(trap),
         }
     }
 
@@ -65,7 +79,14 @@ impl HostError {
         HostError {
             kind: HostErrorKind::BadResults,
             message,
+            trap: None,
         }
+    }
+
+    /// The trap this failure stands for, if it was made by
+    /// [`from_trap`](HostError::from_trap).
+    pub fn trap(&self) -> Option<Trap> {
+        self.trap
     }
 
     /// Whether the host failed or returned the wrong results.
@@ -90,9 +111,23 @@ impl std::error::Error for HostError {}
 /// What a running host function can reach of the instance that called it.
 pub struct Caller<'a> {
     pub(super) memory: &'a Memory,
+    pub(super) fuel: &'a mut u64,
 }
 
 impl Caller<'_> {
+    /// The fuel the calling instance has left. A host function that runs
+    /// other WebAssembly code runs it on this budget, so the whole call stays
+    /// bounded by the one limit.
+    pub fn fuel(&self) -> u64 {
+        *self.fuel
+    }
+
+    /// Sets the fuel the calling instance has left, after the host function
+    /// spent some of it elsewhere. It can only be lowered.
+    pub fn set_fuel(&mut self, fuel: u64) {
+        *self.fuel = (*self.fuel).min(fuel);
+    }
+
     /// The instance's linear memory (an empty one when the module has none),
     /// whichever way the instance got it: it is the same object as the
     /// handle the host gave it, if it imported the memory.

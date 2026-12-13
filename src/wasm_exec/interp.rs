@@ -166,8 +166,12 @@ impl State {
         let results = {
             let mut caller = Caller {
                 memory: &self.memory,
+                fuel: &mut self.fuel,
             };
-            (host.call)(&mut caller, &args).map_err(Stop::Host)?
+            (host.call)(&mut caller, &args).map_err(|error| match error.trap() {
+                Some(trap) => Stop::Trap(trap),
+                None => Stop::Host(error),
+            })?
         };
         let matches = results.len() == host.results.len()
             && results

@@ -920,3 +920,139 @@ fn mutated_importing_modules_are_survived() {
     }
     assert!(runs > 1000, "{runs}");
 }
+
+// ----- a host function that runs another instance -----
+
+/// A host function of `params -> results` that calls function `index` of
+/// `callee`, on the fuel its caller has left and as the callee's trap if it
+/// traps: how a host imports a function another instance exports.
+fn into_instance(callee: &Rc<RefCell<Instance>>, index: u32) -> HostFunction {
+    let (params, results) = {
+        let guard = callee.borrow();
+        let ty = guard.function_type_at(index).unwrap();
+        (ty.params.clone(), ty.results.clone())
+    };
+    let callee = Rc::clone(callee);
+    HostFunction::new(&params, &results, move |caller, args| {
+        let mut guard = callee
+            .try_borrow_mut()
+            .map_err(|_| HostError::new("the callee is already running"))?;
+        guard.set_fuel(caller.fuel());
+        let outcome = guard.call_index(index, args);
+        caller.set_fuel(guard.fuel_left());
+        outcome.map_err(|error| match error {
+            CallError::Trap(trap) => HostError::from_trap(trap),
+            other => HostError::new(other.to_string()),
+        })
+    })
+}
+
+/// `div(a, b)` and `spin()` over `env.f`: the consumer calls what it imports.
+fn provider() -> Rc<RefCell<Instance>> {
+    let mut m = Module::new();
+    m.export_func(
+        "div",
+        &[I32, I32],
+        &[I32],
+        &[],
+        Code::new().get(0).get(1).op(op::I32_DIV_S),
+    );
+    m.export_func(
+        "spin",
+        &[],
+        &[],
+        &[],
+        Code::new().loop_(VOID, Code::new().br(0)),
+    );
+    Rc::new(RefCell::new(Instance::new(&m.build()).unwrap()))
+}
+
+fn consumer(provider: &Rc<RefCell<Instance>>, index: u32, fuel: u64) -> Instance {
+    let mut m = Module::new();
+    let (params, results) = {
+        let guard = provider.borrow();
+        let ty = guard.function_type_at(index).unwrap();
+        let byte = |t: &ValueType| match t {
+            ValueType::I32 => I32,
+            _ => unreachable!(),
+        };
+        (
+            ty.params.iter().map(byte).collect::<Vec<_>>(),
+            ty.results.iter().map(byte).collect::<Vec<_>>(),
+        )
+    };
+    let t = m.ty(&params, &results);
+    let import = m.import_func("env", "f", t);
+    let mut code = Code::new();
+    for position in 0..params.len() as u32 {
+        code = code.get(position);
+    }
+    m.export_func("call", &params, &results, &[], code.call(import));
+    let mut imports = Imports::new();
+    imports.function("env", "f", into_instance(provider, index));
+    let limits = Limits {
+        fuel,
+        ..Limits::default()
+    };
+    Instance::with_imports_and_limits(&m.build(), imports, limits).unwrap()
+}
+
+#[test]
+fn a_host_function_can_run_another_instance() {
+    let provider = provider();
+    let mut consumer = consumer(&provider, 0, u64::MAX);
+    assert_eq!(
+        consumer.call("call", &[Value::I32(7), Value::I32(2)]),
+        ok(&[Value::I32(3)])
+    );
+}
+
+#[test]
+fn a_trap_of_the_callee_is_a_trap_of_the_caller() {
+    let provider = provider();
+    let mut consumer = consumer(&provider, 0, u64::MAX);
+    assert_eq!(
+        consumer.call("call", &[Value::I32(1), Value::I32(0)]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    // Both instances are still usable.
+    assert_eq!(
+        consumer.call("call", &[Value::I32(9), Value::I32(3)]),
+        ok(&[Value::I32(3)])
+    );
+    assert_eq!(
+        provider
+            .borrow_mut()
+            .call("div", &[Value::I32(8), Value::I32(2)]),
+        ok(&[Value::I32(4)])
+    );
+}
+
+#[test]
+fn the_callee_runs_on_the_fuel_of_its_caller() {
+    let provider = provider();
+    // `spin` never ends: only the one budget stops it, and it ends the caller
+    // too, with nothing left.
+    let mut consumer = consumer(&provider, 1, 5_000);
+    assert_eq!(
+        consumer.call("call", &[]),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    );
+    assert_eq!(consumer.fuel_left(), 0);
+}
+
+#[test]
+fn a_callee_that_is_running_is_refused_not_re_entered() {
+    let provider = provider();
+    let mut consumer = consumer(&provider, 0, u64::MAX);
+    let held = provider.borrow_mut();
+    let outcome = consumer.call("call", &[Value::I32(1), Value::I32(1)]);
+    drop(held);
+    match outcome {
+        Err(CallError::Host(error)) => {
+            assert_eq!(error.kind(), HostErrorKind::Failed);
+            assert_eq!(error.trap(), None);
+        }
+        other => panic!("{other:?}"),
+    }
+}
