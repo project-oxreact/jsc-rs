@@ -991,7 +991,22 @@ impl ObjectSpace {
         value: Value,
         receiver: Value,
     ) -> Result<bool, ObjError> {
-        Ok(self.set_detailed(object, key, value, receiver)?.is_ok())
+        self.set_with_receiver(object, key, value, receiver, false)
+    }
+
+    /// `[[Set]]` where a string, symbol or BigInt receiver stays primitive
+    /// even though the heap stores it in a cell.
+    pub fn set_with_receiver(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+        primitive_receiver: bool,
+    ) -> Result<bool, ObjError> {
+        Ok(self
+            .set_detailed(object, key, value, receiver, primitive_receiver)?
+            .is_ok())
     }
 
     /// `[[Set]]` that says why a refused assignment was refused, using the
@@ -1002,6 +1017,7 @@ impl ObjectSpace {
         key: &PropertyKey,
         value: Value,
         receiver: Value,
+        primitive_receiver: bool,
     ) -> Result<Result<(), SetRefusal>, ObjError> {
         let mut cursor = Some(self.object(object)?);
         let mut found = None;
@@ -1040,6 +1056,9 @@ impl ObjectSpace {
                 })
             }
             Some(Property::Data { .. }) | None => {
+                if primitive_receiver {
+                    return refused(SetRefusal::ReadOnly);
+                }
                 let receiver = self.data_receiver(receiver)?;
                 let Some(target) = receiver.handle() else {
                     return refused(SetRefusal::ReadOnly);

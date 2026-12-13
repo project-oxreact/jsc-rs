@@ -264,13 +264,16 @@ impl ObjectRef {
         }
         // Converting a second primitive must not collect the first
         // temporary cell before the operation has consumed both.
+        let primitive_receiver = !matches!(receiver, R::Object(_) | R::RegExp { .. });
         let this = realm.store(receiver)?;
         if let Some(input) = write {
             let value = realm.store_with(input, false)?;
             let outcome = if strict {
-                space.set_or_throw(target, &key, value, this).map(|()| true)
+                space
+                    .set_or_throw_with_receiver(target, &key, value, this, primitive_receiver)
+                    .map(|()| true)
             } else {
-                space.set(target, &key, value, this)
+                space.set_with_receiver(target, &key, value, this, primitive_receiver)
             };
             return match outcome {
                 Err(ObjError::ProxyReceiver) => {

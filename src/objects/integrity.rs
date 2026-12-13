@@ -287,7 +287,19 @@ impl ObjectSpace {
         value: Value,
         receiver: Value,
     ) -> Result<(), ObjError> {
-        match self.set_detailed(object, key, value, receiver)? {
+        self.set_or_throw_with_receiver(object, key, value, receiver, false)
+    }
+
+    /// `[[Set]]` of a strict-mode assignment, preserving a primitive receiver.
+    pub fn set_or_throw_with_receiver(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+        primitive_receiver: bool,
+    ) -> Result<(), ObjError> {
+        match self.set_detailed(object, key, value, receiver, primitive_receiver)? {
             Ok(()) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(refusal.message())),
         }
@@ -303,7 +315,19 @@ impl ObjectSpace {
         value: Value,
         receiver: Value,
     ) -> Result<(), ObjError> {
-        match self.set_detailed(object, key, value, receiver)? {
+        self.assign_or_throw_with_receiver(object, key, value, receiver, false)
+    }
+
+    /// `[[Set]]` of a strict-mode assignment, preserving a primitive receiver.
+    pub fn assign_or_throw_with_receiver(
+        &self,
+        object: Value,
+        key: &PropertyKey,
+        value: Value,
+        receiver: Value,
+        primitive_receiver: bool,
+    ) -> Result<(), ObjError> {
+        match self.set_detailed(object, key, value, receiver, primitive_receiver)? {
             Ok(()) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
         }
@@ -342,7 +366,7 @@ impl ObjectSpace {
         key: &PropertyKey,
         value: Value,
     ) -> Result<(), ObjError> {
-        match self.set_detailed(target, key, value, target)? {
+        match self.set_detailed(target, key, value, target, false)? {
             Ok(()) => Ok(()),
             Err(refusal) => Err(ObjError::TypeError(assign_refusal_message(key, refusal))),
         }

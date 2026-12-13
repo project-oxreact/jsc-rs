@@ -456,6 +456,24 @@ impl Realm {
         self.root(id).map(R::Object)
     }
 
+    /// Whether a receiver value is a primitive. Strings, symbols and BigInts
+    /// also occupy heap cells, so the value's kind, not its handle, decides.
+    pub(crate) fn value_is_primitive_receiver(value: &R) -> bool {
+        !matches!(value, R::Object(_) | R::RegExp { .. })
+    }
+
+    /// The same test for a receiver already stored as a [`Value`].
+    pub(crate) fn stored_value_is_primitive_receiver(&self, value: Value) -> bool {
+        match value {
+            Value::Scalar(_) => true,
+            Value::Cell(_) => {
+                self.strings.borrow().contains_key(&value)
+                    || self.bigints.borrow().contains_key(&value)
+                    || self.symbol_id(value).is_some()
+            }
+        }
+    }
+
     /// A string cell created while the realm prototypes are being built.
     /// `init_prototypes` reports `ObjError`, before the general store path.
     pub(super) fn prototype_string(self: &Rc<Self>, text: &str) -> Result<Value, ObjError> {
@@ -776,10 +794,16 @@ impl ObjectRef {
         {
             return Ok(());
         }
+        let primitive_receiver = realm.stored_value_is_primitive_receiver(receiver);
         let result = if strict {
-            realm.space.assign_or_throw(*id, &key, cell, receiver)
+            realm
+                .space
+                .assign_or_throw_with_receiver(*id, &key, cell, receiver, primitive_receiver)
         } else {
-            realm.space.set(*id, &key, cell, receiver).map(|_| ())
+            realm
+                .space
+                .set_with_receiver(*id, &key, cell, receiver, primitive_receiver)
+                .map(|_| ())
         };
         match result {
             Ok(()) => Ok(()),

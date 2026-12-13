@@ -328,19 +328,32 @@ pub(crate) fn call(
                 .store(argument(args, 2).clone())
                 .map_err(|_| Error::Heap)?;
             // The stored argument may still be an unrooted string cell.
-            let receiver = match args.get(3) {
-                Some(value) => realm.store_with(value.clone(), false)?,
-                None => object.0.id,
-            };
+            let receiver_arg = args
+                .get(3)
+                .cloned()
+                .unwrap_or_else(|| R::Object(object.clone()));
+            let primitive_receiver = super::Realm::value_is_primitive_receiver(&receiver_arg);
+            let receiver = realm.store_with(receiver_arg, false)?;
             if receiver == object.0.id
                 && let Some(stored) = object.set_past_string_characters(&property, value, false)?
             {
                 return Ok(boolean(stored));
             }
-            match space.set(object.0.id, &property, value, receiver) {
-                Err(crate::objects::ObjError::ProxyReceiver) => realm
-                    .root(receiver)?
-                    .receiver_write(property, realm.load(value)?, false),
+            match space.set_with_receiver(
+                object.0.id,
+                &property,
+                value,
+                receiver,
+                primitive_receiver,
+            ) {
+                Err(crate::objects::ObjError::ProxyReceiver) => {
+                    if primitive_receiver {
+                        return Ok(boolean(false));
+                    }
+                    realm
+                        .root(receiver)?
+                        .receiver_write(property, realm.load(value)?, false)
+                }
                 other => Ok(boolean(other.map_err(access_error)?)),
             }
         }
