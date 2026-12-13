@@ -256,18 +256,30 @@ fn fixture_script(loader: &str, body: &str) -> String {
 }
 
 fn translated_fixture(body: &str, expected: &str) {
+    let mut output = vec![];
+    drive_fixture(body, |line| {
+        output.push(line);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(output.join("\n"), expected);
+}
+
+fn drive_fixture(
+    body: &str,
+    mut observe: impl FnMut(String) -> Result<(), crate::interpreter::Error>,
+) -> Result<(), crate::interpreter::Error> {
     let source = fixture_script(
         r#"function loadFixture(f,op,i){
-        var q=inst(f([0]),i).exports;
+        var q=inst(f([0],true),i).exports;
         print(q.x,Array.from(f(op)).join(','));
         return q
     }"#,
         body,
     );
-    let mut output = Vec::new();
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()
-        .execute_value_with_output(2_000_000, |args| {
+        .execute_value_with_output_result(2_000_000, |args| {
             if let Some(function) = args[0]
                 .object()
                 .ok()
@@ -284,16 +296,16 @@ fn translated_fixture(body: &str, expected: &str) {
                     .borrow_mut()
                     .install_fixture_body(&bytes);
             } else {
-                output.push(
+                observe(
                     args.iter()
                         .map(ToString::to_string)
                         .collect::<Vec<_>>()
                         .join(" "),
-                );
+                )?;
             }
-        })
-        .unwrap();
-    assert_eq!(output.join("\n"), expected);
+            Ok(())
+        })?;
+    Ok(())
 }
 
 fn native_fixture(body: &str, expected: &str) {
@@ -380,4 +392,64 @@ fn tail_references_resolve_live_targets() {
 #[ignore = "requires bounded NATIVE_JSC"]
 fn native_tail_references_resolve_live_targets() {
     native_fixture(TAIL_REFS, TAIL_RESULT);
+}
+
+const SAVED_EXCEPTION_REFERENCES: &str = r#"function tagged(op,stub){
+ return mod(typesec([[[],[]],[[111],[]],[[],[111]]]),
+ sec(2,vec([imp('env','f',[0,0]),imp('env','collect',[0,0])])),funcs([2]),sec(13,[1,0,1]),exports([exp('x',0,2),exp('tag',4,0)]),code([body(op,stub?[0]:[1,1,105])]))
+}
+var count=0,obj={n:41},q;
+function load(op){return loadFixture(tagged,op,{env:{
+ f:function(){throw new WebAssembly.Exception(q.tag,[obj])},
+ collect:function(){count++;gc()}
+}})}
+var save=[2,105,31,64,1,3,0,16,0,11,0,11,33,0,16,1,32,0,10];
+q=load(save);try{q.x()}catch(e){print(e.is(q.tag),e.getArg(q.tag,0)===obj,count)}
+q=load([2,111,31,64,1,0,0,0].concat(save,[11,0,11]));print(q.x()===obj,count);
+q=load([2,105,31,64,1,3,0,208,105,10,11,0,11,26,208,111]);
+try{q.x()}catch(e){print(e.name,e.message.split(' (evaluating')[0],count)}"#;
+const SAVED_EXCEPTION_REFERENCES_RESULT: &str = "true true 1
+true 2
+RuntimeError throw_ref on a null reference 2";
+
+#[test]
+fn saved_exception_references() {
+    translated_fixture(
+        SAVED_EXCEPTION_REFERENCES,
+        SAVED_EXCEPTION_REFERENCES_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_saved_exception_references() {
+    native_fixture(
+        SAVED_EXCEPTION_REFERENCES,
+        SAVED_EXCEPTION_REFERENCES_RESULT,
+    );
+}
+
+#[test]
+fn cancelled_exception_references_release_vm_roots() {
+    use crate::interpreter::Error;
+    let live = LIVE_INSTANCES.with(Cell::get);
+    let pins = PINNED.with(Cell::get);
+    let script = r#"function make(op){
+        return mod(typesec([[[],[]]]),sec(2,vec([imp('e','f',[0,0]),imp('e','g',[0,0])])),
+            funcs([0]),exports([exp('x',0,2)]),code([body(op)]))
+    }
+    loadFixture(make,[2,105,31,64,1,3,0,16,0,11,15,11,16,1,10],{e:{
+        f:function(){throw {n:17}},g:function(){gc();print('cancel')}
+    }}).x()"#;
+    let mut observed = false;
+    let result = drive_fixture(script, |line| {
+        assert_eq!(line, "cancel");
+        assert_eq!(PINNED.with(Cell::get), pins + 1);
+        observed = true;
+        Err(Error::BudgetExceeded(0))
+    });
+    assert!(observed);
+    assert!(matches!(result, Err(Error::BudgetExceeded(_))));
+    assert_eq!(PINNED.with(Cell::get), pins);
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), live);
 }

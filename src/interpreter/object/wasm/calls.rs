@@ -535,9 +535,11 @@ impl Invocation {
                     }));
                 }
                 Turn::Import(mut call) => {
-                    if let Some(raise) = call.request.raise.take() {
-                        // Exception delivery can allocate before resuming.
+                    if call.request.raise.is_some() {
+                        // The thrown operands have left the stack. Keep them
+                        // pinned too until exception delivery has finished.
                         self.pin_call(&call)?;
+                        let raise = call.request.raise.take().ok_or(Error::Heap)?;
                         let value = match raise {
                             wasm_exec::Raise::Reference(handle) => realm.extern_value(handle)?,
                             wasm_exec::Raise::Tag(index, bits) => {

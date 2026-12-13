@@ -1376,10 +1376,17 @@ impl Suspension {
     /// that JavaScript can overwrite before returning. Conservatively visit
     /// every slot that could encode a non-null handle.
     pub(crate) fn possible_handles(&self) -> impl Iterator<Item = u32> + '_ {
+        let (payload, reference): (&[u64], Option<u32>) = match &self.request.raise {
+            Some(Raise::Tag(_, bits)) => (bits, None),
+            Some(Raise::Reference(handle)) => (&[], Some(*handle)),
+            _ => (&[], None),
+        };
         self.state
             .stack
             .iter()
+            .chain(payload)
             .filter_map(|bits| u32::try_from(bits.checked_sub(1)?).ok())
+            .chain(reference)
     }
 }
 
