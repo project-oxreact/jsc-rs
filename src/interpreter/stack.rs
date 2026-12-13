@@ -29,6 +29,15 @@ enum Code<'a, B> {
     Eval(OwnedBlock<B>),
 }
 
+impl<B> Code<'_, B> {
+    fn source<'s>(&'s self, script: &'s [u16]) -> &'s [u16] {
+        match self {
+            Self::Script(_) => script,
+            Self::Eval(unit) => &unit.1,
+        }
+    }
+}
+
 impl<B> std::ops::Deref for Code<'_, B> {
     type Target = Block<B>;
     fn deref(&self) -> &Self::Target {
@@ -218,6 +227,29 @@ struct Activation<'a, B> {
 }
 
 impl<'a, B> Activation<'a, B> {
+    // Forwarding builtins can call another builtin (e.g. Reflect.apply
+    // invoking Reflect.construct). Keep the original expression across
+    // those frames, but still unwind at the active bytecode offset.
+    fn call_origin(&self, offset: usize) -> (Code<'a, B>, usize)
+    where
+        B: Copy,
+    {
+        self.builtin_origin
+            .clone()
+            .unwrap_or_else(|| (self.block.clone(), offset))
+    }
+
+    fn call_text<'s>(&'s self, offset: usize, script: &'s [u16]) -> &'s [u16] {
+        let (code, pc) = match &self.builtin_origin {
+            Some((code, pc)) => (code, *pc),
+            None => (&self.block, offset),
+        };
+        code.expression_spans
+            .get(&pc)
+            .and_then(|&(start, end)| code.source(script).get(start..end))
+            .unwrap_or_default()
+    }
+
     fn new(
         block: Code<'a, B>,
         args: &[RuntimeValue],
@@ -486,7 +518,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     self.activate(code, args, parent, Some(&call), realm, available)?
                 {
                     let caller = self.last_mut().ok_or(Error::Heap)?;
-                    child.builtin_origin = Some((caller.block.clone(), caller.call_site));
+                    child.builtin_origin = Some(caller.call_origin(caller.call_site));
                     child.registers[child.block.locals + FIRST_ARGUMENT - 1] = call.receiver;
                     child.registers[child.block.locals + CALLEE] =
                         RuntimeValue::Object(call.function);
@@ -739,7 +771,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         let parent = self.ancestor(0).ok_or(Error::Heap)?;
         if let Some(mut child) = self.activate(code, args, parent, None, realm, available)? {
             let caller = self.last_mut().ok_or(Error::Heap)?;
-            child.builtin_origin = Some((caller.block.clone(), caller.call_site));
+            child.builtin_origin = Some(caller.call_origin(caller.call_site));
             child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
             if let Some(function) = function {
                 child.registers[child.block.locals + CALLEE] = function;
@@ -963,10 +995,7 @@ fn execute_script_inner<B: ScriptHost>(
         let active = stack.last_mut().expect("script frame");
         realm.enter_global(active.global);
         let block = active.block.clone();
-        let source = match &block {
-            Code::Script(_) => script_source,
-            Code::Eval(unit) => unit.1.as_ref(),
-        };
+        let source = block.source(script_source);
         let field_site = active.field_site;
 
         #[cfg(feature = "baseline-jit")]
@@ -1573,11 +1602,7 @@ fn execute_script_inner<B: ScriptHost>(
                 };
                 let hosted = match (&wasm, target) {
                     (Some(function), _) => {
-                        let text = block
-                            .expression_spans
-                            .get(&offset)
-                            .and_then(|&(start, end)| source.get(start..end))
-                            .unwrap_or_default();
+                        let text = active.call_text(offset, script_source);
                         Some(Runtime::new(&realm).call_wasm_function(
                             function,
                             &args,
@@ -1588,22 +1613,14 @@ fn execute_script_inner<B: ScriptHost>(
                         let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin
                             && let Some(span) = caller.expression_spans.get(pc)
                         {
-                            let source = match caller {
-                                Code::Script(_) => script_source,
-                                Code::Eval(unit) => unit.1.as_ref(),
-                            };
-                            (builtin.at_call_site(*span), source)
+                            (builtin.at_call_site(*span), caller.source(script_source))
                         } else {
                             (builtin, source)
                         };
                         Some(host(builtin, &args, Runtime::new(&realm), source))
                     }
                     (None, Callee::Register(_)) if host_constructor.is_some() => {
-                        let text = block
-                            .expression_spans
-                            .get(&offset)
-                            .and_then(|&(start, end)| source.get(start..end))
-                            .unwrap_or_default();
+                        let text = active.call_text(offset, script_source);
                         let builtin = host_constructor.ok_or(Error::Heap)?;
                         Some(
                             if builtin == HostConstructor::CreateGlobalObject && !construct {
@@ -1756,11 +1773,7 @@ fn execute_script_inner<B: ScriptHost>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
-                                    let text = block
-                                        .expression_spans
-                                        .get(&offset)
-                                        .and_then(|&(start, end)| source.get(start..end))
-                                        .unwrap_or_default();
+                                    let text = active.call_text(offset, script_source);
                                     match Runtime::new(&realm).call_collection_function(
                                         method,
                                         &receiver,
@@ -1801,11 +1814,7 @@ fn execute_script_inner<B: ScriptHost>(
                                     .and_then(|obj| obj.callback_info())
                                     .filter(|info| !construct || info.constructible)
                                 else {
-                                    let text = block
-                                        .expression_spans
-                                        .get(&offset)
-                                        .and_then(|&(start, end)| source.get(start..end))
-                                        .unwrap_or_default();
+                                    let text = active.call_text(offset, script_source);
                                     let value = if construct {
                                         realm.not_constructor(
                                             &value,

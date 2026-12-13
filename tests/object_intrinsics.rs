@@ -4,6 +4,12 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "try{Reflect.apply(Object.keys,null,[null])}catch(e){print(e.message)}
+         let g=createGlobalObject();g.eval('try{Reflect.apply(Object.keys, null, [null])}catch(e){print(e.message)}');
+         try{Reflect.apply(Object.keys,undefined,[null])}catch(e){print(e.message)}",
+        "null is not an object (evaluating 'Reflect.apply(Object.keys,null,[null])')\nnull is not an object (evaluating 'Reflect.apply(Object.keys, null, [null])')\nnull is not an object (evaluating 'Reflect.apply(Object.keys,undefined,[null])')",
+    ),
+    (
         "let g=createGlobalObject(),keys=g.Object.keys,own=g.Reflect.ownKeys;
          Promise.resolve({foo:1}).then(keys).then(v=>print(v.join(),v instanceof g.Array));
          Promise.resolve({b:1}).then(own).then(v=>print(v.join(),v instanceof g.Array));
