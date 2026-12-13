@@ -189,12 +189,14 @@ fn collection_constructor_aliases_keep_their_identity() {
 }
 
 #[test]
+fn invalid_callback_throws_even_for_an_empty_map() {
+    let source = "var name; try { new Map().forEach(1) } catch (e) { name = e.name } name";
+    assert_eq!(eval(source).unwrap().to_string(), "TypeError");
+}
+
+#[test]
 fn unsupported_forms_are_rejected_not_faked() {
-    for source in [
-        "new Map().forEach(1)",
-        "new Set(...[[1]])",
-        "new WeakMap()",
-    ] {
+    for source in ["new Set(...[[1]])", "new WeakMap()"] {
         assert!(eval(source).is_err(), "{source}");
     }
 }
