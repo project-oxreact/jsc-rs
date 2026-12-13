@@ -1655,6 +1655,11 @@ fn typed_method(host: Host) -> Option<TypedMethod> {
         Host::ArrayMethod(ArrayMethod::Fill) => TypedMethod::Fill,
         Host::ArrayMethod(ArrayMethod::CopyWithin) => TypedMethod::CopyWithin,
         Host::StringMethod(StringMethod::Slice) => TypedMethod::Slice,
+        Host::StringMethod(StringMethod::At) => TypedMethod::At,
+        Host::StringMethod(StringMethod::Includes) => TypedMethod::Includes,
+        Host::StringMethod(StringMethod::IndexOf) => TypedMethod::IndexOf,
+        Host::StringMethod(StringMethod::LastIndexOf) => TypedMethod::LastIndexOf,
+        Host::ArrayMethod(ArrayMethod::Reverse) => TypedMethod::Reverse,
         Host::TypedSubarray => TypedMethod::Subarray,
         _ => return None,
     })

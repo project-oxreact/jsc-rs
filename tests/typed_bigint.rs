@@ -4,8 +4,8 @@
 //! BigInts of the script and the 64-bit elements. Values wrap to 64 bits as `ToBigInt64` and
 //! `ToBigUint64` do, a Number is refused as a BigInt element (and a BigInt as a Number element)
 //! with a TypeError, the views alias their buffers, and a shrinking resizable buffer leaves
-//! the elements it has taken away reading as `undefined`. The views have no methods yet: every
-//! method call is refused explicitly. All of it is compared with the pinned native shell. The
+//! the elements it has taken away reading as `undefined`. The methods are in
+//! `typed_bigint_methods.rs`; the ones neither file covers are refused explicitly. All of it is compared with the pinned native shell. The
 //! live tests need it:
 //!
 //! ```text
@@ -353,10 +353,10 @@ fn the_storage_limits_are_the_ones_of_the_other_typed_arrays() {
     );
 }
 
-/// A typed array method of any name is refused for a BigInt view, never answered with Numbers.
-/// `entries`, `keys`, `values`, `toString` and `valueOf` are not here because they run.
-const METHODS: [&str; 38] = [
-    "copyWithin(0, 1)",
+/// A typed array method that is still refused for a BigInt view, never answered with Numbers.
+/// `entries`, `keys`, `values`, `toString` and `valueOf` are not here because they run, and
+/// neither are the methods that work over any content (`tests/typed_bigint_methods.rs`).
+const METHODS: [&str; 22] = [
     "sort()",
     "sort(function (x, y) { return x < y ? -1 : 1 })",
     "every(function (x) { return x > 0n })",
@@ -370,26 +370,11 @@ const METHODS: [&str; 38] = [
     "findLastIndex(function (x) { return x > 1n })",
     "reduce(function (s, x) { return s + x })",
     "reduceRight(function (s, x) { return s + x }, 0n)",
-    "includes(1n)",
-    "indexOf(2n)",
-    "lastIndexOf(2n)",
     "join()",
     "join('-')",
-    "reverse()",
     "toReversed()",
     "toSorted()",
     "with(0, 9n)",
-    "at(0)",
-    "at(-1)",
-    "fill(7n)",
-    "fill(7n, 1)",
-    "set([1n, 2n])",
-    "set([1n], 1)",
-    "set(new BigInt64Array(1))",
-    "slice()",
-    "slice(1)",
-    "subarray(1)",
-    "subarray(0, 2)",
     "toLocaleString()",
     "toHex()",
     "toBase64()",
@@ -418,7 +403,7 @@ fn every_method_of_a_bigint_view_is_refused_explicitly() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 16] = [
+const REFUSED: [&str; 15] = [
     // A value that is an object converts through its own methods, which are user code.
     "try { print(new BigInt64Array([{}])) } catch (e) { print(e.name) }",
     "var a = new BigInt64Array(1); try { a[0] = { valueOf() { return 1n } }; print(a[0]) } catch (e) { print(e.name) }",
@@ -437,9 +422,8 @@ const REFUSED: [&str; 16] = [
     "print(new BigInt64Array(new ArrayBuffer((1 << 24) + 8)).length)",
     // A method taken off the view as a value cannot be called later.
     "print(typeof new BigInt64Array(1).fill)",
-    // The views of the other content type refuse as before, and the constructor is no value.
+    // The constructor is no value.
     "print(BigInt64Array.BYTES_PER_ELEMENT)",
-    "var a = new BigInt64Array(2); try { a.set(new Uint8Array(1)) } catch (e) { print(e.name) }",
 ];
 
 #[test]

@@ -3,8 +3,8 @@
 //! the native shell on output and status. The programs stay in the WebKit checkout; they are
 //! neither copied nor adapted.
 //!
-//! Most of them need features this engine does not have yet: the methods of the BigInt views
-//! (`fill`, `set`, `sort`, `indexOf`), `Atomics`, detaching, function values, `$vm`, or syntax.
+//! Most of them need features this engine does not have yet: the other methods of the BigInt
+//! views (`sort`, `with`, the callbacks), `Atomics`, detaching, function values, `$vm`, or syntax.
 //! The second test therefore runs every stress program that names the BigInt views and requires
 //! that this engine either prints what the native shell prints or refuses the program
 //! explicitly, never that it answers differently.
@@ -18,10 +18,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Stress programs under `JSTests/stress` that this engine runs to the end.
-const PROGRAMS: [&str; 9] = [
+const PROGRAMS: [&str; 13] = [
     "bigint-array-byte-offset.js",
+    "bigint-array-set.js",
     "bigint-typed-array-byte-offset.js",
     "bigint-typed-array-constructor-undefined.js",
+    "bigint-typed-array-fill.js",
+    "bigint-typed-array-lastIndexOf-exception-check.js",
+    "bigint-typed-array-search-compares-exact-values.js",
     "bigint64array-bytelength.js",
     "bigint64array-get-by-val.js",
     "date-set-time-purify-nan.js",

@@ -1,0 +1,936 @@
+3
+3
+-1
+-9223372036854775808
+undefined
+-9223372036854775808
+3
+undefined
+-1
+-9223372036854775808
+3
+undefined
+undefined
+2
+3
+-1
+3
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+undefined
+undefined
+3
+3
+18446744073709551615
+9223372036854775808
+undefined
+9223372036854775808
+3
+undefined
+18446744073709551615
+9223372036854775808
+3
+undefined
+undefined
+0
+3
+18446744073709551615
+3
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+undefined
+undefined
+3
+undefined
+undefined
+true|0|3
+true|1|1
+false|-1|-1
+true|2|2
+false|-1|-1
+true|4|4
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+true|0|3
+false|-1|-1
+true|2|2
+false|-1|-1
+true|4|4
+false|-1|-1
+true|1|1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+false|-1|-1
+true|0|0
+false|2|-1
+true|0|0
+false|2|-1
+true|3|0
+false|2|-1
+true|3|0
+false|2|2
+true|3|3
+false|-1|2
+false|-1|3
+false|-1|2
+false|-1|3
+false|-1|2
+false|-1|3
+false|-1|2
+false|-1|3
+false|-1|2
+false|-1|3
+false|-1|2
+true|3|3
+false|-1|2
+true|3|0
+false|2|-1
+true|0|0
+false|2|-1
+true|0|-1
+false|2|-1
+true|0|-1
+false|2|-1
+false|-1|3
+false|-1|2
+true|0|-1
+false|2|-1
+true|0|0
+false|2|-1
+true|3|0
+false|2|-1
+false|-1|3
+false|-1|2
+true|3|0
+false|2|-1
+false|-1|3
+false|-1|2
+true|0|0
+false|2|-1
+true|0|0
+false|2|-1
+true|3|0
+false|2|-1
+true|0|0
+true|-1|-1
+true|0|0
+true|-1|-1
+true|3|0
+true|-1|-1
+true|3|0
+true|-1|-1
+true|3|3
+false|-1|-1
+false|-1|3
+false|-1|-1
+false|-1|3
+false|-1|-1
+false|-1|3
+false|-1|-1
+false|-1|3
+false|-1|-1
+false|-1|3
+false|-1|-1
+true|3|3
+false|-1|-1
+true|3|0
+true|-1|-1
+true|0|0
+true|-1|-1
+true|0|-1
+true|-1|-1
+true|0|-1
+true|-1|-1
+false|-1|3
+false|-1|-1
+true|0|-1
+true|-1|-1
+true|0|0
+true|-1|-1
+true|3|0
+true|-1|-1
+false|-1|3
+false|-1|-1
+true|3|0
+true|-1|-1
+false|-1|3
+false|-1|-1
+true|0|0
+true|-1|-1
+true|0|0
+true|-1|-1
+true|3|0
+true|-1|-1
+0
+3
+0
+-1
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+false
+-1
+-1
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+false|-1|-1
+true|0|3|false|-1
+1|1|0|-1|true
+true|1|1|7|7
+-9223372036854775801|-1|1
+18446744073709551615|true|false|true|false
+0|1|9||9
+true||0
+true|-2|1
+true|-1,-2|2
+true|0,-1,-2|3
+true|1,0,-1,-2|4
+true|2,1,0,-1,-2|5
+2,18446744073709551615,1|2,18446744073709551615,1
+3|2|1|3,2,1
+1,3,2
+2,1,3|2|1
+true
+9223372036854775807,-9223372036854775808
+0,0,0,0,0
+7,7,7,7,7
+-1,-1,-1,-1,-1
+-9223372036854775808,-9223372036854775808,-9223372036854775808,-9223372036854775808,-9223372036854775808
+0,0,0,0,0
+5,5,5,5,5
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0
+0,0,0,0,0
+1,1,1,1,1
+0,0,0,0,0
+5,5,5,5,5
+16,16,16,16,16
+7,7,7,7,7
+-3,-3,-3,-3,-3
+0,0,0,0,0
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+9007199254740993,9007199254740993,9007199254740993,9007199254740993,9007199254740993
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+0,0,0,0,0
+7,7,7,7,7
+18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615,18446744073709551615
+9223372036854775808,9223372036854775808,9223372036854775808,9223372036854775808,9223372036854775808
+0,0,0,0,0
+5,5,5,5,5
+9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807,9223372036854775807
+0,0,0,0,0
+0,0,0,0,0
+1,1,1,1,1
+0,0,0,0,0
+5,5,5,5,5
+16,16,16,16,16
+7,7,7,7,7
+18446744073709551613,18446744073709551613,18446744073709551613,18446744073709551613,18446744073709551613
+0,0,0,0,0
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+9007199254740993,9007199254740993,9007199254740993,9007199254740993,9007199254740993
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+3,9,9,9,9
+3,9,9,3,-9223372036854775808
+3,-1,2,9,9
+3,-1,2,9,-9223372036854775808
+3,9,9,9,9
+9,9,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+9,9,2,3,-9223372036854775808
+9,9,9,9,9
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+9,9,9,9,9
+3,9,9,3,-9223372036854775808
+3,9,9,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Invalid argument type in ToBigInt operation
+3,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+0,0,0
+TypeError: Invalid argument type in ToBigInt operation
+true
+254|255|254|255|18446744073709551614,18446744073709551614
+255|255|0|0|-1,0
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Invalid argument type in ToBigInt operation
+0,0
+9,8,2,3,-9223372036854775808
+undefined
+9,8,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+0,-1,2,3,-9223372036854775808
+undefined
+1,2,2,3,-9223372036854775808
+undefined
+1,0,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,-1,2,3,-9223372036854775808
+SyntaxError: Failed to parse String to BigInt
+1,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,-1,2,3,-9223372036854775808
+undefined
+7,6,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,-1,2,3,-9223372036854775808
+undefined
+1,2,3,3,-9223372036854775808
+undefined
+1,2,2,3,-9223372036854775808
+undefined
+-1,-9223372036854775808,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+0,0,0,0,0
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+2,3,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+TypeError: undefined is not an object (evaluating 'a.set(undefined)')
+3,-1,2,3,-9223372036854775808
+TypeError: null is not an object (evaluating 'a.set(null)')
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+1,2,3,4,5
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+undefined
+9,8,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+0,18446744073709551615,0,3,9223372036854775808
+undefined
+1,2,0,3,9223372036854775808
+undefined
+1,0,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,18446744073709551615,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,18446744073709551615,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,18446744073709551615,0,3,9223372036854775808
+SyntaxError: Failed to parse String to BigInt
+1,18446744073709551615,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+1,18446744073709551615,0,3,9223372036854775808
+undefined
+7,6,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: Invalid argument type in ToBigInt operation
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+1,2,3,3,9223372036854775808
+undefined
+1,2,0,3,9223372036854775808
+undefined
+18446744073709551615,9223372036854775808,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+0,0,0,0,0
+RangeError: Range consisting of offset and length are out of bounds
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+2,3,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: undefined is not an object (evaluating 'a.set(undefined)')
+3,18446744073709551615,0,3,9223372036854775808
+TypeError: null is not an object (evaluating 'a.set(null)')
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+1,2,3,4,5
+RangeError: Range consisting of offset and length are out of bounds
+3,18446744073709551615,0,3,9223372036854775808
+undefined
+9,-1,2,3,-9223372036854775808
+undefined
+9,8,2,3,-9223372036854775808
+undefined
+7,6,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,9,2,3,-9223372036854775808
+undefined
+3,9,8,3,-9223372036854775808
+undefined
+3,7,6,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,9,-9223372036854775808
+undefined
+3,-1,2,9,8
+undefined
+3,-1,2,7,6
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,9
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Offset should not be negative
+3,-1,2,3,-9223372036854775808
+RangeError: Offset should not be negative
+3,-1,2,3,-9223372036854775808
+RangeError: Offset should not be negative
+3,-1,2,3,-9223372036854775808
+RangeError: Offset should not be negative
+3,-1,2,3,-9223372036854775808
+RangeError: Offset should not be negative
+3,-1,2,3,-9223372036854775808
+undefined
+3,9,2,3,-9223372036854775808
+undefined
+3,9,8,3,-9223372036854775808
+undefined
+3,7,6,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+3,9,2,3,-9223372036854775808
+undefined
+3,9,8,3,-9223372036854775808
+undefined
+3,7,6,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+9,-1,2,3,-9223372036854775808
+undefined
+9,8,2,3,-9223372036854775808
+undefined
+7,6,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+undefined
+9,-1,2,3,-9223372036854775808
+undefined
+9,8,2,3,-9223372036854775808
+undefined
+7,6,2,3,-9223372036854775808
+TypeError: Content types of source and destination typed arrays are different
+3,-1,2,3,-9223372036854775808
+undefined
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+RangeError: Range consisting of offset and length are out of bounds
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,-1,2,3,-9223372036854775808
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,-1,2,3,-9223372036854775808
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+TypeError: Expected at least one argument
+TypeError: undefined is not an object (evaluating 'a.set(undefined, 1)')
+RangeError: Offset should not be negative
+RangeError: Offset should not be negative
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Invalid argument type in ToBigInt operation
+1,-1,2,3,-9223372036854775808
+SyntaxError: Failed to parse String to BigInt
+7,8,2,3,-9223372036854775808
+1,2,1,2,3,4
+1,2,3,4,3,4
+18446744073709551615,18446744073709551614|-1,-2
+-1,-3
+RangeError: Range consisting of offset and length are out of bounds
+-6076574518398440533,-6076574518398440533
+TypeError: Content types of source and destination typed arrays are different
+171,171,171,171,171,171,171,171,171,171,171,171,171,171,171,171
+RangeError: Range consisting of offset and length are out of bounds
+RangeError: Range consisting of offset and length are out of bounds
+TypeError: Content types of source and destination typed arrays are different
+RangeError: Range consisting of offset and length are out of bounds
+RangeError: Range consisting of offset and length are out of bounds
+RangeError: Range consisting of offset and length are out of bounds
+RangeError: Range consisting of offset and length are out of bounds
+true
+-1,2,3,-9223372036854775808,-9223372036854775808
+2,3,-9223372036854775808,3,-9223372036854775808
+3,3,-1,2,3
+3,3,-1,3,-9223372036854775808
+3,-1,3,-1,-9223372036854775808
+3,-9223372036854775808,2,3,-9223372036854775808
+3,-1,2,3,-1
+3,-9223372036854775808,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-1
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,3,-1,2,3
+2,3,-9223372036854775808,3,-9223372036854775808
+-1,2,3,-9223372036854775808,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,3,-1,2,-9223372036854775808
+3,3,-1,2,3
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,3,-1,2,3
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+18446744073709551615,0,3,9223372036854775808,9223372036854775808
+0,3,9223372036854775808,3,9223372036854775808
+3,3,18446744073709551615,0,3
+3,3,18446744073709551615,3,9223372036854775808
+3,18446744073709551615,3,18446744073709551615,9223372036854775808
+3,9223372036854775808,0,3,9223372036854775808
+3,18446744073709551615,0,3,18446744073709551615
+3,9223372036854775808,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,18446744073709551615
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,3,18446744073709551615,0,3
+0,3,9223372036854775808,3,9223372036854775808
+18446744073709551615,0,3,9223372036854775808,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,3,18446744073709551615,0,9223372036854775808
+3,3,18446744073709551615,0,3
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,3,18446744073709551615,0,3
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+true
+1,1,2|1|1|2
+-1,2,-1
+3,-1,2,3,-9223372036854775808
+-1,2,3,-9223372036854775808
+-1,2
+3,-9223372036854775808
+2,3
+
+
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1
+-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+
+3,-1,2,3,-9223372036854775808
+-1,2,3,-9223372036854775808
+-1,2
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0
+3,9223372036854775808
+0,3
+
+
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615
+18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+
+3,18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+2|16|0|false|16
+3,-1,2,3,-9223372036854775808|99,2
+3,-1,55,3,-9223372036854775808|99,2
+1,18446744073709551615|false|false
+18446744073709551615,18446744073709551615|1,18446744073709551615
+0|0|false
+0,5
+3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+-1,2,3,-9223372036854775808
+-1,2
+3,-9223372036854775808
+2,3
+
+
+3,-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+3,-1
+-1,2,3,-9223372036854775808
+3,-1,2,3,-9223372036854775808
+
+3,-1,2,3,-9223372036854775808
+-1,2,3,-9223372036854775808
+-1,2
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+3,18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0
+3,9223372036854775808
+0,3
+
+
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615
+18446744073709551615,0,3,9223372036854775808
+3,18446744073709551615,0,3,9223372036854775808
+
+3,18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0,3,9223372036854775808
+18446744073709551615,0
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+2|16|8|true
+3,99,2,3,-9223372036854775808|99,2
+3,99,55,3,-9223372036854775808|99,55
+2|16|2,3
+3,-1,0,0,-9223372036854775808
+0|16|0
+false
+1,18446744073709551615,3|18446744073709551615,3
+2|
+1,2
+5|3
+1,2,3,0,0
+0|
+
+2|2
+1,2
+5|0
+1,2,3,0,0
+0|
+
+2|
+1,2
+5|0
+1,2,3,0,0
+0|
+
+2|false
+1,2
+5|true
+1,2,3,0,0
+0|false
+
+2|false
+1,2
+5|true
+1,2,3,0,0
+0|false
+
+2|-1
+1,2
+5|2
+1,2,3,0,0
+0|-1
+
+2|-1
+1,2
+5|3
+1,2,3,0,0
+0|-1
+
+2|-1
+1,2
+5|4
+1,2,3,0,0
+0|-1
+
+2|0
+1,2
+5|0
+1,2,3,0,0
+0|-1
+
+2|2,1
+2,1
+5|0,0,3,2,1
+0,0,3,2,1
+0|
+
+2|5,5
+5,5
+5|5,5,5,5,5
+5,5,5,5,5
+0|
+
+2|1,2
+1,2
+5|1,2,3,5,5
+1,2,3,5,5
+0|
+
+2|2,2
+2,2
+5|2,3,0,0,0
+2,3,0,0,0
+0|
+
+2|1,2
+1,2
+5|1,2,3,0,0
+1,2,3,0,0
+0|
+
+2|
+1,2
+5|3,0,0
+1,2,3,0,0
+0|
+
+2|
+1,2
+5|3,0,0
+1,2,3,0,0
+0|
+
+2|1
+1,2
+5|2
+1,2,3,0,0
+0|0
+
+2|undefined
+7,8
+5|undefined
+7,8,3,0,0
+RangeError: Range consisting of offset and length are out of bounds
+
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,false
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,-1
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,-1
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,0,0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,1,1
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,0,0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,0,0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+
+2,0,0
+
+0
+0
+2,1
+0
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+2,
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+0
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+1|0||false|-1|0
+4|0|3
+RangeError: Range consisting of offset and length are out of bounds
+RangeError: Range consisting of offset and length are out of bounds
+undefined
+undefined
+RangeError: Range consisting of offset and length are out of bounds
+false|true|-1|false|true|true|-1
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+1
+undefined
+2
+bigint
+number
+boolean
+object
+object
+object
+7|8|1,2
+true

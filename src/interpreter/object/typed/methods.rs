@@ -13,6 +13,13 @@
 //     genericTypedArrayViewProtoFuncFill
 //     genericTypedArrayViewProtoFuncSlice
 //     genericTypedArrayViewProtoFuncSubarray
+//     genericTypedArrayViewProtoFuncIncludes
+//     genericTypedArrayViewProtoFuncIndexOf
+//     genericTypedArrayViewProtoFuncLastIndexOf
+//     genericTypedArrayViewProtoFuncReverse
+//
+//   Source/JavaScriptCore/builtins/TypedArrayPrototype.js
+//     at
 //
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewInlines.h
 //     setFromArrayLike
@@ -47,13 +54,18 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 
-//! The prototype methods `set`, `fill`, `copyWithin`, `slice` and `subarray` of the numeric
-//! typed arrays.
+//! The prototype methods `set`, `fill`, `copyWithin`, `slice` and `subarray` of the typed
+//! arrays, and `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse` of the BigInt ones.
 //!
 //! The byte-level algorithms are in [`crate::typed_methods`]. This file converts the
 //! script's arguments the way JavaScriptCore does, in its order, and turns the results
 //! into heap objects: `slice` reserves and allocates a buffer of its own, and `subarray`
 //! shares the receiver's buffer and its hidden edge.
+//!
+//! The BigInt views take and give BigInts. A value they store goes through `ToBigInt` and
+//! wraps to 64 bits, a Number is a TypeError, and a search for anything but a BigInt finds
+//! nothing, as nothing is equal to an element but the BigInt of the same value. The
+//! numeric views have no `at`, `includes`, `indexOf`, `lastIndexOf` or `reverse` here yet.
 //!
 //! Conversions here run no user code. An argument that needs it (an object with its own
 //! `valueOf` or `toString`) is `Unsupported`, as everywhere else in this engine.
@@ -69,6 +81,11 @@ pub(crate) enum TypedMethod {
     CopyWithin,
     Slice,
     Subarray,
+    At,
+    Includes,
+    IndexOf,
+    LastIndexOf,
+    Reverse,
 }
 
 impl TypedMethod {
@@ -79,7 +96,20 @@ impl TypedMethod {
             Self::CopyWithin => "copyWithin",
             Self::Slice => "slice",
             Self::Subarray => "subarray",
+            Self::At => "at",
+            Self::Includes => "includes",
+            Self::IndexOf => "indexOf",
+            Self::LastIndexOf => "lastIndexOf",
+            Self::Reverse => "reverse",
         }
+    }
+
+    /// Whether only the BigInt views have the method here.
+    const fn bigint_only(self) -> bool {
+        matches!(
+            self,
+            Self::At | Self::Includes | Self::IndexOf | Self::LastIndexOf | Self::Reverse
+        )
     }
 }
 
@@ -93,6 +123,29 @@ fn integer_or_infinity(value: &R) -> Result<f64, Error> {
 /// infinities saturate, which clamps the same way.
 fn index_argument(value: &R) -> Result<i64, Error> {
     Ok(integer_or_infinity(value)? as i64)
+}
+
+/// A value to store in `view`: a Number converted for a numeric view, a BigInt wrapped to
+/// 64 bits for a BigInt view.
+fn element_value_of(view: &TypedArray, value: &R) -> Result<ElementValue, Error> {
+    if view.element_type().is_bigint() {
+        element_bigint(view.element_type(), value)
+    } else {
+        element_number(value).map(ElementValue::Number)
+    }
+}
+
+/// The element a search for `value` can find in `view`: a BigInt, and only if the element
+/// type can hold it. Nothing else is strictly equal to an element.
+fn search_target(view: &TypedArray, value: &R) -> Option<ElementValue> {
+    let R::BigInt(big) = value else {
+        return None;
+    };
+    if view.element_type() == ElementType::BigInt64 {
+        big.to_i64().map(ElementValue::BigInt64)
+    } else {
+        big.to_u64().map(ElementValue::BigUint64)
+    }
 }
 
 /// An omitted-or-undefined `end` argument is `None`.
@@ -126,8 +179,8 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
-        // These methods convert their values to Numbers; the BigInt views have none yet.
-        if view.element_type().is_bigint() {
+        let bigint = view.element_type().is_bigint();
+        if method.bigint_only() && !bigint {
             return Err(self.unsupported(site));
         }
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
@@ -138,10 +191,10 @@ impl Runtime<'_> {
             }
             TypedMethod::Fill => {
                 self.validate_view(&view, site)?;
-                let number = element_number(arg(0))?;
+                let value = element_value_of(&view, arg(0))?;
                 let start = index_argument(arg(1))?;
                 let end = end_argument(args.get(2))?;
-                view.fill(ElementValue::Number(number), start, end)
+                view.fill(value, start, end)
                     .map_err(|error| self.buffer_error(error, site))?;
                 Ok(R::Object(receiver.clone()))
             }
@@ -172,7 +225,87 @@ impl Runtime<'_> {
                 };
                 self.realm().new_view_object(&buffer, part)
             }
+            TypedMethod::At => self.typed_at(&view, arg(0), site),
+            TypedMethod::Includes | TypedMethod::IndexOf | TypedMethod::LastIndexOf => {
+                self.typed_search(method, &view, args, site)
+            }
+            TypedMethod::Reverse => {
+                self.validate_view(&view, site)?;
+                view.reverse()
+                    .map_err(|error| self.buffer_error(error, site))?;
+                Ok(R::Object(receiver.clone()))
+            }
         }
+    }
+
+    /// `at`: the element at a relative index, or `undefined` past either end.
+    fn typed_at(&self, view: &TypedArray, index: &R, site: Site<'_>) -> Result<R, Error> {
+        self.validate_view(view, site)?;
+        let length = view.length();
+        let relative = integer_or_infinity(index)?;
+        let absolute = if relative < 0.0 {
+            relative + length as f64
+        } else {
+            relative
+        };
+        if absolute < 0.0 || absolute >= length as f64 {
+            return Ok(UNDEFINED);
+        }
+        Ok(element_value(view, absolute as u64))
+    }
+
+    /// `includes`, `indexOf` and `lastIndexOf`: strict equality against the elements. An
+    /// empty view answers before its `fromIndex` is converted, as JavaScriptCore does.
+    fn typed_search(
+        &self,
+        method: TypedMethod,
+        view: &TypedArray,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.validate_view(view, site)?;
+        let length = view.length();
+        let missing = match method {
+            TypedMethod::Includes => Word::from_bool(false).into(),
+            _ => Word::from_number_purified(-1.0).into(),
+        };
+        if length == 0 {
+            return Ok(missing);
+        }
+        let from = match method {
+            TypedMethod::LastIndexOf => match args.get(1) {
+                Some(from) => {
+                    let from = integer_or_infinity(from)?;
+                    let from = if from < 0.0 {
+                        from + length as f64
+                    } else {
+                        from
+                    };
+                    if from < 0.0 {
+                        return Ok(missing);
+                    }
+                    (from.min((length - 1) as f64)) as usize
+                }
+                None => length - 1,
+            },
+            _ => clamp(index_argument(args.get(1).unwrap_or(&UNDEFINED))?, length),
+        };
+        // Only a BigInt of the element's range is equal to an element.
+        let Some(target) = search_target(view, args.first().unwrap_or(&UNDEFINED)) else {
+            return Ok(missing);
+        };
+        let found = if method == TypedMethod::LastIndexOf {
+            (0..=from)
+                .rev()
+                .find(|&at| view.get(at as u64) == Some(target))
+        } else {
+            (from..length).find(|&at| view.get(at as u64) == Some(target))
+        };
+        Ok(match (method, found) {
+            (TypedMethod::Includes, found) => Word::from_bool(found.is_some()).into(),
+            (_, Some(at)) => number(at),
+            (_, None) => missing,
+        })
     }
 
     /// `validateTypedArray`: a view over a buffer that no longer holds it is refused.
@@ -232,6 +365,11 @@ impl Runtime<'_> {
                     self.store_list(view, offset, length, site, |index| list_item(source, index))
                 }
             },
+            // Each character of the text is an item, and a BigInt view converts a character
+            // as a string, which this does not do yet.
+            text if text.is_string_like() && view.element_type().is_bigint() => {
+                Err(self.unsupported(site))
+            }
             text if text.is_string_like() => {
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 let digit = |index: u64| -> Result<R, Error> {
@@ -279,9 +417,9 @@ impl Runtime<'_> {
             return Err(self.throw_range_error(&error.to_string(), site));
         }
         for index in 0..length {
-            let number = element_number(&item(index)?)?;
+            let value = element_value_of(view, &item(index)?)?;
             // A conversion cannot shrink the buffer here, so the index stays valid.
-            view.set_number(offset as u64 + index, number)
+            view.set(offset as u64 + index, value)
                 .map_err(|error| self.buffer_error(error, site))?;
         }
         Ok(())
