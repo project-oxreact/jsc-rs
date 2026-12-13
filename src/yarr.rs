@@ -649,7 +649,10 @@ struct RepeatSpec {
 
 #[derive(Clone, Debug)]
 struct RepeatLevel {
+    // Consecutive plain groups directly inside this quantified group
+    // capture the same span on each iteration. They wrap any inner repeat.
     index: usize,
+    last_index: usize,
     min: usize,
     max: usize,
     greedy: bool,
@@ -695,16 +698,10 @@ fn materialize_captures(pending: &mut Vec<usize>, current: Option<usize>, body: 
     }
 }
 
-fn wrap_pending_captures(pending: &mut Vec<usize>, body: Node) -> Node {
-    materialize_captures(pending, None, body)
-}
-
 fn materialize_repeat_levels(levels: Vec<RepeatLevel>, mut body: Node) -> Node {
     for level in levels {
-        let group = Node::Group {
-            index: level.index,
-            body: Box::new(body),
-        };
+        let mut pending = (level.index + 1..=level.last_index).rev().collect();
+        let group = materialize_captures(&mut pending, Some(level.index), body);
         body = repeat_node(group, level.min, level.max, level.greedy);
     }
     body
@@ -715,8 +712,8 @@ fn build_nested_repeats(levels: Vec<RepeatLevel>, body: Node) -> Node {
     let mut span = capture_span(&body);
     for level in &mut levels {
         span = Some(match span {
-            Some((first, last)) => (first.min(level.index), last.max(level.index)),
-            None => (level.index, level.index),
+            Some((first, last)) => (first.min(level.index), last.max(level.last_index)),
+            None => (level.index, level.last_index),
         });
         level.captures = span;
     }
@@ -746,8 +743,8 @@ fn capture_span(node: &Node) -> Option<(usize, usize)> {
             let mut span = capture_span(body);
             for level in levels {
                 span = Some(match span {
-                    Some((first, last)) => (first.min(level.index), last.max(level.index)),
-                    None => (level.index, level.index),
+                    Some((first, last)) => (first.min(level.index), last.max(level.last_index)),
+                    None => (level.index, level.last_index),
                 });
             }
             span
@@ -1196,7 +1193,6 @@ impl<'a> Parser<'a> {
         let mut pending = Vec::new();
         let mut flat_levels: Vec<RepeatLevel> = Vec::new();
         let mut flat = true;
-        let mut has_quantifier = false;
         let mut complex_levels = 0usize;
 
         for level in (0..indices.len()).rev() {
@@ -1204,33 +1200,22 @@ impl<'a> Parser<'a> {
             let index = indices[level];
 
             if level == 0 {
-                if flat && has_quantifier {
-                    body = wrap_pending_captures(&mut pending, body);
-                    let inner = if flat_levels.is_empty() {
-                        body
-                    } else {
-                        if flat_levels.len() > MAX_NESTED_REPEAT_LEVELS {
-                            return Err(CompileError::Unsupported("nested repeat depth"));
-                        }
-                        build_nested_repeats(flat_levels, body)
-                    };
-                    return Ok((
-                        Node::Group {
-                            index,
-                            body: Box::new(inner),
-                        },
-                        false,
-                    ));
+                if !flat_levels.is_empty() {
+                    if flat_levels.len() > MAX_NESTED_REPEAT_LEVELS {
+                        return Err(CompileError::Unsupported("nested repeat depth"));
+                    }
+                    body = build_nested_repeats(flat_levels, body);
                 }
                 return Ok((materialize_captures(&mut pending, Some(index), body), false));
             }
 
             if let Some((min, max, greedy)) = self.take_quantifier(false)? {
-                has_quantifier = true;
                 if flat {
-                    body = wrap_pending_captures(&mut pending, body);
+                    let last_index = index + pending.len();
+                    pending.clear();
                     flat_levels.push(RepeatLevel {
                         index,
+                        last_index,
                         min,
                         max,
                         greedy,
@@ -1276,12 +1261,8 @@ impl<'a> Parser<'a> {
                 if self.depth + complex_levels > MAX_NESTING {
                     return Err(CompileError::Unsupported("regular expression nesting"));
                 }
-                body = wrap_pending_captures(&mut pending, body);
                 let inner = materialize_repeat_levels(std::mem::take(&mut flat_levels), body);
-                let node = Node::Group {
-                    index,
-                    body: Box::new(inner),
-                };
+                let node = materialize_captures(&mut pending, Some(index), inner);
                 flat = false;
                 body = self.parse_alternation_from(vec![node], true, false)?;
                 continue;
@@ -2902,11 +2883,11 @@ impl Program {
             if next == position && count >= spec.min {
                 return false;
             }
-            let previous = context.captures[spec.index];
-            context.captures[spec.index] = Some(match direction {
+            let span = match direction {
                 Direction::Forward => (position, next),
                 Direction::Backward => (next, position),
-            });
+            };
+            context.captures[spec.index..=spec.last_index].fill(Some(span));
             let matched = self.nested_repeat_step(
                 levels,
                 level,
@@ -2921,7 +2902,8 @@ impl Program {
             if matched {
                 return true;
             }
-            context.captures[spec.index] = previous;
+            // The whole level was cleared before entering the inner matcher.
+            context.captures[spec.index..=spec.last_index].fill(None);
             false
         };
         let matched = if level == 0 {
@@ -4087,6 +4069,26 @@ mod tests {
         assert_eq!((matched.start, matched.end), (0, 2));
         assert_eq!(matched.capture(1), Some((1, 2)));
         assert_eq!(matched.capture(DEPTH), Some((1, 2)));
+    }
+
+    #[test]
+    fn plain_captures_wrap_the_entire_inner_repeat() {
+        for pattern in [
+            "(((b){3}))",
+            "((((b){3})){1})",
+            "(((b){3})z)",
+            "((((b){3})){1}z)",
+        ] {
+            let matched = exec(pattern, "", "bbbz").unwrap();
+            let last = matched.captures.len() - 1;
+            assert_eq!(matched.capture(last), Some((2, 3)), "{pattern}");
+            for index in 2..last {
+                assert_eq!(matched.capture(index), Some((0, 3)), "{pattern}");
+            }
+        }
+        let matched = exec(r"((((a)+)){2})b", "", "aaab").unwrap();
+        assert_eq!(matched.capture(2), Some((2, 3)));
+        assert_eq!(matched.capture(3), Some((2, 3)));
     }
 
     #[test]

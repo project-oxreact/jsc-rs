@@ -159,14 +159,19 @@ fn pinned_paren_context_stack_exhaustion_script_matches_native() {
         std::env::var_os("WEBKIT_SOURCE")
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
     );
-    let path = root.join("JSTests/stress/regexp-paren-context-stack-exhaustion.js");
     let (native, lib) = native_shell();
-    let expected = run_file(&native, Some(&lib), &path);
-    let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
-    assert_success("native paren context stack", &expected);
-    assert_success("rust paren context stack", &actual);
-    assert_eq!(actual.stdout, expected.stdout);
-    assert_eq!(actual.stderr, expected.stderr);
+    for file in [
+        "regexp-paren-context-stack-exhaustion.js",
+        "yarr-jit-fixedcount-paren-context-free-on-skip.js",
+    ] {
+        let path = root.join("JSTests/stress").join(file);
+        let expected = run_file(&native, Some(&lib), &path);
+        let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
+        assert_success(file, &expected);
+        assert_success(file, &actual);
+        assert_eq!(actual.stdout, expected.stdout, "{file}");
+        assert_eq!(actual.stderr, expected.stderr, "{file}");
+    }
 }
 
 #[test]
