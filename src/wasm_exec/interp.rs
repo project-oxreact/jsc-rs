@@ -71,6 +71,7 @@ impl Request {
         };
         Self {
             access: Some(access),
+            native: None,
             raise: None,
             args: vec![],
             slot,
@@ -79,6 +80,7 @@ impl Request {
     }
     fn raise(event: Raise) -> Self {
         Self {
+            native: None,
             raise: Some(event),
             access: None,
             args: vec![],
@@ -90,6 +92,8 @@ impl Request {
 
 /// The call arguments have already been removed and charged against fuel.
 pub(crate) struct Request {
+    // Consumed outside dispatch, never exposed in a suspended VM request.
+    native: Option<Box<(HostFunction, Nested)>>,
     pub raise: Option<Raise>,
     pub access: Option<RefAccess>,
     pub slot: u32,
@@ -345,7 +349,7 @@ impl State {
     /// again, on the native stack: the nesting is bounded by
     /// [`MAX_HOST_DEPTH`].
     fn call_function(&mut self, host: &HostFunction) -> Result<Option<Request>, Stop> {
-        let _nested = Nested::enter()?;
+        let nested = Nested::enter()?;
         self.tick()?;
         let base = self
             .stack
@@ -363,27 +367,39 @@ impl State {
             args.push(Value::from_bits(ty, bits).ok_or(Trap::Inconsistent)?);
         }
         self.stack.truncate(base);
-        if let Some(slot) = host.vm_slot() {
-            return Ok(Some(Request {
-                raise: None,
-                access: None,
-                slot,
-                args,
-                results: host.results.clone(),
-            }));
-        }
-        let results = {
-            let mut caller = Caller {
-                memory: &self.memory,
-                fuel: &mut self.fuel,
-            };
-            host.invoke(&mut caller, &args)
-                .map_err(|error| match error.trap() {
-                    Some(trap) => Stop::Trap(trap),
-                    None => Stop::Host(error),
-                })?
+        let slot = host.vm_slot();
+        Ok(Some(Request {
+            native: if slot.is_none() {
+                Some(Box::new((host.clone(), nested)))
+            } else {
+                None
+            },
+            raise: None,
+            access: None,
+            slot: slot.unwrap_or(0),
+            args,
+            results: host.results.clone(),
+        }))
+    }
+
+    // A native host can reenter the engine. Run it only after the large
+    // instruction dispatch frame is gone, keeping the original nesting limit.
+    fn deliver(&mut self, mut request: Request) -> Result<Option<Request>, Stop> {
+        let Some(native) = request.native.take() else {
+            return Ok(Some(request));
         };
-        self.accept(&results, &host.results)?;
+        let mut caller = Caller {
+            memory: &self.memory,
+            fuel: &mut self.fuel,
+        };
+        let values = native
+            .0
+            .invoke(&mut caller, &request.args)
+            .map_err(|error| match error.trap() {
+                Some(trap) => Stop::Trap(trap),
+                None => Stop::Host(error),
+            })?;
+        self.accept(&values, &request.results)?;
         Ok(None)
     }
 
@@ -720,7 +736,10 @@ pub(super) fn run(
     state.frames.clear();
     state.stack.extend_from_slice(args);
     if function < imported {
-        return state.call_host(linked, function);
+        let request = state
+            .call_host(linked, function)?
+            .ok_or(Trap::Inconsistent)?;
+        return state.deliver(request);
     }
     let func = function - imported;
     let (base, sp0) = state.enter(funcs.get(func).ok_or(Trap::Inconsistent)?)?;
@@ -761,6 +780,15 @@ pub(super) fn drive(
     linked: &Linked,
     state: &mut State,
 ) -> Result<Option<Request>, Stop> {
+    while let Some(request) = dispatch(funcs, linked, state)? {
+        if let Some(vm) = state.deliver(request)? {
+            return Ok(Some(vm));
+        }
+    }
+    Ok(None)
+}
+
+fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option<Request>, Stop> {
     // An imported function called as the entry point has no caller.
     let Some(Frame {
         func: mut func_index,
