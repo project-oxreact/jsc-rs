@@ -2635,3 +2635,193 @@ fn guarded_monomorphic_script_calls_preserve_lexical_env_receiver_args_slow_exit
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_polymorphic_call_sites_megamorphic_invalidation_gc_and_exact_budgets() {
+    use jsc_rs::baseline::{CallSiteState, JettisonReason};
+
+    let source = "
+        'use strict';
+        let calls = 0;
+
+        function f1(x, y) { calls++; return x + (y === undefined ? 1 : y); }
+        function f2(x) { calls++; return x * 2 + 2; }
+        function f3(x, y) { calls++; return this.bias + x + y; }
+        function makeF4(k) {
+            let captured = k * 3;
+            return function f4(x) { calls++; return captured + x; };
+        }
+        function f5(x) { calls++; return x + 50; }
+        function f6(x) { calls++; return x + 60; }
+        function* excludedGen(x) { yield x + 100; }
+
+        // 4-way polymorphic method call site (stays Polymorphic and hits fast path).
+        function poly4(obj, x) {
+            return obj.invoke(x, 2);
+        }
+        // 3-target polymorphic closure/direct call site (with ephemeral closure instances).
+        function polyDispatch(fn, x) {
+            return fn(x);
+        }
+
+        // 5-way megamorphic call site (overflows to Megamorphic and falls back cleanly).
+        function megaDispatch(fn, x) {
+            return fn(x);
+        }
+
+        // Polymorphic site later invalidated by excluded callees (generator, Proxy, bound, non-callable).
+        function guardedSite(fn, x) {
+            let res = 0;
+            try {
+                let v = fn(x);
+                res = (v >= 0 || v < 0) ? v : 7;
+            } catch (e) {
+                res = 900;
+            } finally {
+                res += 1;
+            }
+            return res;
+        }
+
+        let o1 = { bias: 10, invoke: f1 };
+        let o2 = { bias: 20, invoke: f2 };
+        let o3 = { bias: 30, invoke: f3 };
+        let f4a = makeF4(4);
+        let f4b = makeF4(7);
+        let o4 = { bias: 40, invoke: f4a };
+        let objs = [o1, o2, o3, o4];
+        let fns4 = [f1, f2, f4a, f4b];
+        let fns5 = [f1, f2, f4a, f5, f6];
+
+        let total = 0;
+        // Warm poly4, polyDispatch, megaDispatch, and guardedSite.
+        for (let i = 0; i < 160; i++) {
+            // Allocate short-lived closures and objects to exercise GC rooting.
+            let ephemeral = makeF4(i % 5);
+            let o = objs[i % 4];
+            total += poly4(o, i % 7);
+            total += polyDispatch(fns4[i % 3], i % 9);
+            total += polyDispatch(ephemeral, i % 5);
+            total += megaDispatch(fns5[i % 5], i % 6);
+            total += guardedSite((i % 2 === 0) ? f2 : f5, i % 8);
+        }
+
+        // Trigger excluded-callee invalidations on `guardedSite`: generator, Proxy, bound, non-callable.
+        let proxyCalls = 0;
+        let proxyFn = new Proxy(f2, {
+            apply(target, thisArg, argList) {
+                proxyCalls++;
+                return target.apply(thisArg, argList);
+            }
+        });
+        let boundFn = f2.bind(null, 10);
+        total += guardedSite(excludedGen, 5);
+        total += guardedSite(proxyFn, 6);
+        total += guardedSite(boundFn, 7);
+        total += guardedSite(123, 8);
+        // After excluded fallbacks, normal script calls still re-link and work cleanly!
+        for (let i = 0; i < 20; i++) {
+            total += guardedSite((i % 2 === 0) ? f2 : f5, i);
+        }
+
+        '' + total + '|' + calls + '|' + proxyCalls;
+    ";
+
+    let interp_script = compile_js(source);
+    let expected = interp_script
+        .execute_value(6_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(6_000_000).expect("baseline ok");
+    assert_eq!(actual, expected);
+
+    let stats = tier.stats();
+    assert!(
+        stats.call_ic_polymorphic_hits >= 200,
+        "expected guarded polymorphic call hits: {stats:?}"
+    );
+    assert!(
+        stats.call_ic_invalidations >= 2,
+        "expected megamorphic + excluded-callee invalidations: {stats:?}"
+    );
+    assert!(
+        tier.all_call_site_feedback()
+            .values()
+            .any(|fb| fb.state == CallSiteState::Polymorphic && fb.polymorphic_hits >= 50),
+        "expected Polymorphic call-site feedback: {:?}",
+        tier.all_call_site_feedback()
+    );
+    assert!(
+        tier.all_call_site_feedback()
+            .values()
+            .any(|fb| fb.state == CallSiteState::Megamorphic),
+        "expected Megamorphic overflow on 5-way call site: {:?}",
+        tier.all_call_site_feedback()
+    );
+
+    // Jettison one target (`f2` = function 1) inside polymorphic sites and verify unlinking + rerun!
+    assert!(tier.invalidate_block(Some(1), JettisonReason::Explicit));
+    let inv_after = tier.stats().call_ic_invalidations;
+    assert!(
+        inv_after >= 3,
+        "expected polymorphic sites targeting f2 to unlink: {:?}",
+        tier.stats()
+    );
+    assert_eq!(tier.recompile_block(Some(1)), Ok(true));
+    let rerun = tier.execute_value(6_000_000).expect("rerun ok");
+    assert_eq!(rerun, expected);
+
+    // Exact instruction budget sweep across 4-way polymorphic call loop + try/catch/finally.
+    let budget_src = "
+        function a(x) { return x + 1; }
+        function b(x) { return x * 2; }
+        function c(x) { if (x === 3) throw 19; return x + 5; }
+        function d(x) { return x + 7; }
+        function run(fns, n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                try {
+                    s += fns[i % 4](i % 5);
+                } catch (e) {
+                    s += e;
+                }
+            }
+            return s;
+        }
+        let fns = [a, b, c, d];
+        let total = 0;
+        for (let r = 0; r < 18; r++) total += run(fns, 12);
+        total;
+    ";
+    let probe = compile_js(budget_src);
+    let mut low = 0usize;
+    let mut high = 300_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 300_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(budget_src);
+        let j_s = compile_js(budget_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "polymorphic call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

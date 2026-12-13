@@ -138,6 +138,7 @@ pub struct BaselineRunResult {
 }
 
 const SCOPE_CACHE_CAPACITY: usize = 4;
+const MAX_POLYMORPHIC_CALL_VARIANTS: usize = 4;
 const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 const MAX_BLOCK_RECOMPILATIONS: usize = 2;
 const JETTISON_COOLDOWN_ENTRIES: usize = 8;
@@ -659,6 +660,7 @@ impl BaselineHook for BaselineTier<'_> {
             return false;
         }
         let mut hit = false;
+        let mut polymorphic_hit = false;
         let mut invalidated_now = false;
         let (new_state, new_targets) = {
             let link = self.call_links.entry((block_id, pc)).or_default();
@@ -701,12 +703,40 @@ impl BaselineHook for BaselineTier<'_> {
                                 }
                                 hit = true;
                             } else {
+                                // Promote from monomorphic to guarded polymorphic dispatch
+                                // (mirrors `PolymorphicCallStubRoutine` variant expansion).
+                                link.state = CallSiteState::Polymorphic;
+                                link.variants.push(CallVariantEntry {
+                                    callee_index,
+                                    identity: observed_id,
+                                });
+                            }
+                        }
+                        CallSiteState::Polymorphic => {
+                            if let Some(variant) = link
+                                .variants
+                                .iter_mut()
+                                .find(|v| v.callee_index == callee_index)
+                            {
+                                if variant.identity.is_some() && variant.identity != observed_id {
+                                    variant.identity = None;
+                                }
+                                hit = true;
+                                polymorphic_hit = true;
+                            } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
+                                link.variants.push(CallVariantEntry {
+                                    callee_index,
+                                    identity: observed_id,
+                                });
+                            } else {
+                                // Exceeded polymorphic variant cap: transition to Megamorphic
+                                // and fall back cleanly to the VM call dispatcher.
                                 link.state = CallSiteState::Megamorphic;
                                 link.variants.clear();
                                 invalidated_now = true;
                             }
                         }
-                        CallSiteState::Polymorphic | CallSiteState::Megamorphic => {}
+                        CallSiteState::Megamorphic => {}
                     }
                 }
             }
@@ -724,6 +754,9 @@ impl BaselineHook for BaselineTier<'_> {
         }
         if hit {
             fb.hits += 1;
+            if polymorphic_hit {
+                fb.polymorphic_hits += 1;
+            }
         } else {
             fb.misses += 1;
         }
@@ -749,6 +782,10 @@ impl BaselineHook for BaselineTier<'_> {
         if hit {
             self.stats.call_ic_hits += 1;
             self.counters_mut(block_id).call_ic_hits += 1;
+            if polymorphic_hit {
+                self.stats.call_ic_polymorphic_hits += 1;
+                self.counters_mut(block_id).call_ic_polymorphic_hits += 1;
+            }
             true
         } else {
             self.stats.call_ic_misses += 1;
