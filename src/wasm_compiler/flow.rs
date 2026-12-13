@@ -77,6 +77,14 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
                     | Op::BrIf(_)
                     | Op::IfFalse(_)
                     | Op::Jump(_)
+                    | Op::Load { .. }
+                    | Op::Store { .. }
+                    | Op::MemoryGrow
+                    | Op::MemorySize
+                    | Op::MemoryCopy
+                    | Op::MemoryFill
+                    | Op::MemoryInit(_)
+                    | Op::DataDrop(_)
             ) {
                 break (op, at);
             }
@@ -128,7 +136,15 @@ pub(super) fn graph(f: &Func, sig: &crate::wasm_exec::Signature, input: Vec<Type
                 proc.add_branch(at, cond).ok()?;
                 proc.set_branch(id, yes, no).ok()?;
             }
-            _ => return None,
+            _ => {
+                effects::memory(exit, &mut layout)?;
+                if layout.len() < slots {
+                    return None;
+                }
+                let to = entries.edge(&mut proc, pc, layout)?;
+                proc.add_jump(at);
+                proc.set_jump(id, to).ok()?;
+            }
         }
         if proc.len() > MAX_NODES {
             return None;

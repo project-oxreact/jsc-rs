@@ -159,3 +159,95 @@ fn taken_edge_discards_middle_values_and_keeps_label_result() {
         );
     }
 }
+
+#[test]
+fn compiled_start_memory_grow_and_checked_accesses() {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("bytes", 2, 0);
+    let ty = m.ty(&[], &[]);
+    let init = m.func(ty, &[], Code::new().i32(0).i32(255).mem(0x3a, 0, 1));
+    m.start(init);
+    m.export_func(
+        "read",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().get(0).mem(0x2c, 0, 1),
+    );
+    m.export_func(
+        "extend",
+        &[],
+        &[I32, I32],
+        &[],
+        Code::new().i32(1).memory_grow().memory_size(),
+    );
+    m.export_func(
+        "write",
+        &[I32],
+        &[],
+        &[],
+        Code::new().get(0).i32(37).mem(0x36, 0, 0),
+    );
+    let bytes = m.build();
+    let mut p = Instance::prepare(&bytes, Imports::new(), Limits::default()).unwrap();
+    assert_eq!(p.enable_b3().compiled_functions, 4);
+    let mut i = p.finish(&bytes, 1).unwrap();
+    assert_eq!(i.b3_report().ir_entries, 2);
+    assert_eq!(i.call("read", &[Value::I32(0)]).unwrap(), [Value::I32(-1)]);
+    for address in [65535, -1] {
+        assert_eq!(
+            i.call("read", &[Value::I32(address)]),
+            Err(CallError::Trap(Trap::OutOfBoundsMemory))
+        );
+        assert_eq!(
+            i.call("write", &[Value::I32(address)]),
+            Err(CallError::Trap(Trap::OutOfBoundsMemory))
+        );
+    }
+    assert_eq!(i.memory("bytes").unwrap()[65535], 0);
+    assert_eq!(
+        i.call("extend", &[]).unwrap(),
+        [Value::I32(1), Value::I32(2)]
+    );
+    i.call("write", &[Value::I32(65536)]).unwrap();
+    assert_eq!(
+        i.call("read", &[Value::I32(65535)]).unwrap(),
+        [Value::I32(37)]
+    );
+    assert_eq!(
+        i.call("extend", &[]).unwrap(),
+        [Value::I32(-1), Value::I32(2)]
+    );
+}
+
+#[test]
+fn memory_is_never_replayed_after_a_later_trap() {
+    let mut m = Module::new();
+    m.memory(1, None);
+    m.export("bytes", 2, 0);
+    m.export_func(
+        "once",
+        &[],
+        &[],
+        &[],
+        Code::new()
+            .i32(0)
+            .i32(0)
+            .mem(0x28, 0, 0)
+            .i32(1)
+            .op(0x6a)
+            .mem(0x36, 0, 0)
+            .i32(1)
+            .i32(0)
+            .op(0x6d)
+            .op(0x1a),
+    );
+    let mut i = Instance::new(&m.build()).unwrap();
+    assert_eq!(i.enable_b3().blocks, 3);
+    assert_eq!(
+        i.call("once", &[]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    assert_eq!(i.memory("bytes").unwrap()[0], 1);
+}

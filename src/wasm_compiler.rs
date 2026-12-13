@@ -6,6 +6,7 @@
 //! The runtime keeps ownership of fuel, traps, memory and host transitions.
 //! Unsupported functions are declined before their first instruction.
 
+mod effects;
 mod execute;
 mod flow;
 mod scalar;
