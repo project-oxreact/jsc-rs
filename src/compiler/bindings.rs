@@ -265,8 +265,9 @@ impl Compiler<'_> {
             self.direct_function(p, id, Some(index), depth)?;
             return self.mark_initialized(name, offset);
         }
+        let inferred = if name == "*default*" { "default" } else { name };
         let value = match init {
-            Some(id) => self.expr_with_name(p, id, depth, InferredName::Binding(name))?,
+            Some(id) => self.expr_with_name(p, id, depth, InferredName::Binding(inferred))?,
             None => self.constant(Word::UNDEFINED)?,
         };
         self.initialize_name(kind, name, offset, value)

@@ -325,7 +325,7 @@ fn native_module_graphs() {
         }
     }
     let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
-    for (i, files) in [NAMESPACE, CYCLE].into_iter().enumerate() {
+    for (i, files) in [NAMESPACE, CYCLE, JOBS, DIAMOND].into_iter().enumerate() {
         let root = std::env::temp_dir().join(format!("jsc-modules-{}-{i}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let dir = Fixture(root);
@@ -346,4 +346,83 @@ fn native_module_graphs() {
             "fixture {i}"
         );
     }
+}
+
+const JOBS: &[(&str, &str)] = &[
+    (
+        "main",
+        "import {n, run} from './jobs.js'; import * as jobs from './jobs.js';
+        run().then(value=>print('done',value,n,jobs.n)); print('main',n);",
+    ),
+    (
+        "jobs.js",
+        "export let n=1; export async function run(){n+=await 2;gc();return n}
+        print('jobs',n);",
+    ),
+];
+
+const DIAMOND: &[(&str, &str)] = &[
+    (
+        "main",
+        "import * as ns from './barrel.js';
+        import d,{value,inc} from './state.js'; import twice from './utils.js';
+        print(Object.keys(ns).join(), d,value,ns.value,twice.name);
+        inc(); print(d,value,ns.value,twice(ns.value),ns.read(),typeof arguments);",
+    ),
+    (
+        "barrel.js",
+        "export * from './a.js'; export * from './b.js'",
+    ),
+    (
+        "a.js",
+        "export * from './state.js'; export const conflict=1",
+    ),
+    (
+        "b.js",
+        "export {value,inc,read} from './state.js'; export const conflict=2",
+    ),
+    (
+        "state.js",
+        "print('once'); export let {value}={value:2}; export default value;
+        export const inc=()=>value++; export function read(){return this.value}",
+    ),
+    ("utils.js", "export default x=>x*2"),
+];
+
+#[test]
+fn async_exports_share_the_job_queue_and_roots() {
+    assert_eq!(output(JOBS), "jobs 1\nmain 1\ndone 3 3 3");
+}
+
+#[test]
+fn diamond_executes_once_and_excludes_conflicts() {
+    assert_eq!(
+        output(DIAMOND),
+        "once\ninc,read,value 2 2 2 default\n2 3 3 6 3 undefined"
+    );
+}
+
+#[test]
+fn thrown_dependency_aborts_evaluation_and_shares_budget() {
+    use jsc_rs::interpreter::Error as VmError;
+    let mut files = HashMap::from([
+        ("main", "import './first'; import './second';print('main')"),
+        ("first", "print('start');throw 'failure'"),
+        ("second", "print('second')"),
+    ]);
+    let mut lines = Vec::new();
+    let result = modules::link("main", &files)
+        .unwrap()
+        .compile()
+        .unwrap()
+        .execute_value_with_output(10000, |args| lines.push(args[0].to_string()));
+    assert_eq!(lines, ["start"]);
+    assert!(matches!(result,Err(VmError::Thrown{value,..}) if value.to_string()=="failure"));
+    files.insert("first", "for(let i=0;i<32;i++){}");
+    let script = modules::link("main", &files).unwrap().compile().unwrap();
+    assert!(matches!(
+        script.execute_value(120),
+        Err(VmError::BudgetExceeded(_))
+    ));
+    script.execute_value(10000).unwrap();
 }

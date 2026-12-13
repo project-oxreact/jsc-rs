@@ -1390,6 +1390,16 @@ impl<'a> Compiler<'a> {
             ExprKind::NewTarget => self.identifier("new.target", offset),
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
                 let index = self.direct_function(p, *id, None, next)?;
+                // Top-level module declarations are observable through imports,
+                // including anonymous default expressions and arrow functions.
+                if self.level == 0
+                    && !self.is_script()
+                    && let InferredName::Binding(binding) = inferred_name
+                {
+                    let name = p.function(*id).name.as_deref().unwrap_or(binding);
+                    let key = self.constant(RuntimeValue::text(name))?;
+                    return self.named_function(p, Some(*id), index, key);
+                }
                 let value = self.function_value(index, false)?;
                 if (p.function(*id).is_async || p.function(*id).is_generator)
                     && p.function(*id).name.is_none()
