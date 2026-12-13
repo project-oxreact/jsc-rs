@@ -765,19 +765,7 @@ impl<'a> Compiler<'a> {
         // A function can expose a dynamic constructor via its prototype,
         // even when the script never mentions Function or eval by name.
         if self.base == 0
-            && (self.argument_references.dynamic
-                || p.functions.iter().any(|f| f.is_generator || f.is_async)
-                || p.expressions.iter().any(|e| {
-                    let ExprKind::Member {property, ..}=&e.kind else {return false};
-                    match property {
-                        parser::Property::Named(key)=> key=="constructor",
-                        parser::Property::Computed(key)=>matches!(
-                            &p.expr(*key).kind,
-                            ExprKind::String(units) if units.iter().copied().eq("constructor".encode_utf16())
-                        ),
-                        _=>false,
-                    }
-                }))
+            && (self.argument_references.dynamic || arguments::may_use_dynamic_constructor(p))
         {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.

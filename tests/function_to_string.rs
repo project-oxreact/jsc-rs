@@ -46,6 +46,10 @@ fn compare(cases: &[Case], live: bool) {
 
 const SCRIPT: &[Case] = &[
     (
+        r"let x=()=> ( 5  /*x*/ );let y=async n => ((n +1));return [x.toString(),y.toString(),(function \u0061(){}).toString()].join('|')",
+        r"()=> ( 5  /*x*/ )|async n => ((n +1))|function \u0061(){}",
+    ),
+    (
         "let f=()=>{};delete Function.prototype.toString;let n=0;Object.defineProperty(f,Symbol.toStringTag,{get(){return 'tag'+ ++n}});return [f.toString(),String(f),f+''].join('|')",
         "[object tag1]|[object tag2]|[object tag3]",
     ),
@@ -115,6 +119,18 @@ fn unpaired_surrogate_and_nul() {
 }
 
 const CLASSES: &[Case] = &[
+    (
+        "let key='con'+'structor',local=9;let f=(()=>{})[key]('return typeof local');return f.toString()+'|'+f()",
+        "function anonymous(\n) {\nreturn typeof local\n}|undefined",
+    ),
+    (
+        "let k='con'+'structor',s='to'+'String';function f(){}let a=(()=>{})[k]('return 7'),b=f.constructor('return 8');return [a[s](),b[s](),f[s](),(()=>9)[s]()].join('|')",
+        "function anonymous(\n) {\nreturn 7\n}|function anonymous(\n) {\nreturn 8\n}|function f(){}|()=>9",
+    ),
+    (
+        "let g=createGlobalObject();let f=new g.Function('a //p','return a //body');let h=Reflect.construct(Function,['a','return a']);gc();return [f instanceof g.Function,f(2),f.toString(),g.Function.prototype.toString.call(h)].join('|')",
+        "true|2|function anonymous(a //p\n) {\nreturn a //body\n}|function anonymous(a\n) {\nreturn a\n}",
+    ),
     (
         "let A=(async()=>{}).constructor;let G=(async function*(){}).constructor;let a=A('x','return await x');let g=new G('x','yield x');gc();return [A.name,G.name,a.toString(),g.toString(),G.toString()].join('|')",
         "AsyncFunction|AsyncGeneratorFunction|async function anonymous(x\n) {\nreturn await x\n}|async function* anonymous(x\n) {\nyield x\n}|function AsyncGeneratorFunction() {\n    [native code]\n}",

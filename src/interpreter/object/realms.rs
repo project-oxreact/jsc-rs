@@ -106,8 +106,9 @@ impl Realm {
                                 | CollectionFunction::PrimitivePrototype(_)
                         ))
                     );
-                if self.globals.shell.get()
-                    && value != roots.function_prototype
+                // A named callable already installed in a non-shell realm
+                // needs the same Function.prototype methods as in the shell.
+                if value != roots.function_prototype
                     && named
                     && self
                         .space

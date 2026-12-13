@@ -210,6 +210,28 @@ pub(super) fn references(p: &Program) -> References {
     }
 }
 
+// Function, GeneratorFunction and their async counterparts are also
+// reachable through the prototype chain, including computed keys. Plan
+// for the global lexical scope without treating these as direct eval.
+pub(super) fn may_use_dynamic_constructor(p: &Program) -> bool {
+    p.functions.iter().any(|f| f.is_generator || f.is_async)
+        || p.expressions.iter().any(|expr| match &expr.kind {
+            ExprKind::Member {
+                property: parser::Property::Named(key),
+                ..
+            } => key == "constructor",
+            ExprKind::Member {
+                property: parser::Property::Computed(key),
+                ..
+            } => match &p.expr(*key).kind {
+                ExprKind::String(units) => units.iter().copied().eq("constructor".encode_utf16()),
+                ExprKind::Number(_) => false,
+                _ => !p.functions.is_empty(),
+            },
+            _ => false,
+        })
+}
+
 fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
     match expr {
         ExprKind::Identifier(name)

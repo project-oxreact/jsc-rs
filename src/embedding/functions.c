@@ -149,6 +149,11 @@ static void source_text(JSObjectRef proto)
     JSStringRelease(src);
     assert(result && !ex);
     check_string(a, result, "x => /*\xc3\xa9*/ x");
+    src = JSStringCreateWithUTF8CString("Proxy.toString()");
+    result = JSEvaluateScript(b, src, NULL, NULL, 1, &ex);
+    JSStringRelease(src);
+    assert(result && !ex);
+    check_string(a, result, "function Proxy() {\n    [native code]\n}");
     JSValueUnprotect(a, method);
 }
 

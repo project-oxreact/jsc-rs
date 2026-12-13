@@ -208,6 +208,10 @@ fn script_function_source_preserves_method_identity_without_exporting_closures()
         };
         ctx.store_result(value)
     };
+    let proxy = snapshot("Proxy.toString()").unwrap();
+    assert!(
+        matches!(ctx.decode(proxy), Some(Value::String(units)) if *units == *source("function Proxy() {\n    [native code]\n}"))
+    );
     let method = snapshot("Function.prototype.toString").unwrap();
     assert_eq!(snapshot("(() => 1).toString"), Ok(method));
     let text = snapshot("(() => /*é*/ 1).toString()").unwrap();

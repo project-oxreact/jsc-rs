@@ -2224,8 +2224,17 @@ impl Compiler<'_> {
                     | "String"
                     | "BigInt"
             ),
-            ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
-            ExprKind::Function(_) | ExprKind::Arrow { .. } => true,
+            // Computed calls on function values can resolve a real
+            // toString or constructor. Preserve the receiver and use the
+            // ordinary VM lookup, including any shadowing accessor.
+            ExprKind::Identifier(name)
+                if matches!(self.binding(name), Some(Binding::Function(_))) =>
+            {
+                matches!(property, Property::Named(name) if name != "constructor")
+            }
+            ExprKind::Function(_) | ExprKind::Arrow { .. } => {
+                matches!(property, Property::Named(name) if name != "constructor")
+            }
             _ => false,
         }
     }
