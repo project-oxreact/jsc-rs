@@ -836,7 +836,9 @@ fn link_imports(
             .types
             .get(type_index)
             .ok_or_else(|| inconsistent("import type"))?;
-        if !numeric_only.get(type_index).copied().unwrap_or(false) {
+        if !numeric_only.get(type_index).copied().unwrap_or(false)
+            && !linker.vm_signature(position, ty.params.iter().chain(&ty.results))
+        {
             return Err(unsupported("imported functions with reference types"));
         }
         let slot = linker
@@ -1212,11 +1214,22 @@ pub(crate) enum Turn {
     Import(Box<Suspension>),
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Suspension {
     pub request: interp::Request,
     state: interp::State,
     results: Vec<ValueType>,
+}
+
+impl Suspension {
+    /// Untagged operands may include handles read from a table or global
+    /// that JavaScript can overwrite before returning. Conservatively visit
+    /// every slot that could encode a non-null handle.
+    pub(crate) fn possible_handles(&self) -> impl Iterator<Item = u32> + '_ {
+        self.state
+            .stack
+            .iter()
+            .filter_map(|bits| u32::try_from(bits.checked_sub(1)?).ok())
+    }
 }
 
 impl Instance {
@@ -1395,7 +1408,6 @@ impl Instance {
         self.turn(state, result_types, outcome)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn resume(
         &self,
         call: Suspension,

@@ -2,7 +2,7 @@
 //! WebAssembly functions imported from another instance: linking an exported function (also one a
 //! table holds and no export names), the signature check and its message, the same function
 //! object when the importer exports or tabulates it again, traps and the one budget across
-//! instances, and lifetime. Script functions as imports stay refused. The live tests compare the
+//! instances, and lifetime. JavaScript imports run on VM frames. The live tests compare the
 //! real shell with the pinned native one.
 //!
 //! ```text
@@ -10,7 +10,7 @@
 //!     cargo test --test wasm_function_import_vm -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, compile};
+use jsc_rs::compiler::compile;
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -31,19 +31,8 @@ fn lines(source: &str) -> Vec<String> {
                     .join(" "),
             );
         })
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{error:?}: {}", source.lines().last().unwrap_or("")));
     out
-}
-
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(100_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
 }
 
 /// The corpus up to its first test, which defines the modules and helpers.
@@ -195,15 +184,76 @@ fn the_budget_bounds_a_callee_through_importers() {
     }
 }
 
-/// What the engine runs natively and this one does not, refused explicitly: a script function as
-/// an import.
-const REFUSED: &[&str] =
-    &["var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(1)"];
+const SCRIPT: &[(&str, &[&str])] = &[
+    (
+        "var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(e.call(5))",
+        &["1"],
+    ),
+    (
+        "function f(x){'use strict';print(this===undefined,arguments.length,x);return x+0.75}
+      var d=c(CNEG,f); print(d.re===f,d.re===d.re2,d.tab.get(0)===d.re,d.re.name==='',d.re.length);
+      print(d.call(2.5),d.re(2.5,7)); var k=c(CNEG,d.re);print(k.re===d.re,k.call(3))",
+        &[
+            "false true true true 1",
+            "true 1 2",
+            "true 2 2.5",
+            "2 3.25",
+            "true 1 3",
+            "false 3",
+        ],
+    ),
+    (
+        "var calls=0;var d=c(CNEG,function(x){calls++;return x?d.call(x-1)+1:7});print(d.call(3),calls)",
+        &["10 4"],
+    ),
+    (
+        "var tag={};var d=c(CNEG,function(x){if(x)throw tag;return 5});try{d.call(1)}catch(e){print(e===tag)}print(d.call(0))",
+        &["true", "5"],
+    ),
+    (
+        "var tag={};var d=c(CNEG,function(x){return {valueOf:function(){if(!x)throw tag;return x+1}}});try{d.call(0)}catch(e){print(e===tag)}print(d.call({valueOf:function(){return 6}}))",
+        &["true", "7"],
+    ),
+    (
+        "var d=c(CI64,function(x){return {valueOf:function(){return x+2n}}});print(d.call(0x7fffffffffffffffn));try{c(CI64,function(){return 2}).call(1n)}catch(e){print(e.name)}",
+        &["-9223372036854775807", "TypeError"],
+    ),
+    (
+        "var d=c(CONS([F32,F64],[F32,F64]),function(x,y){return [x+1,y/2]});print(d.call(16777217,5).join(','));try{c(CONS([],[I32,I32]),function(){return [1]}).call()}catch(e){print(e.name)}",
+        &["16777216,2.5", "TypeError"],
+    ),
+    (
+        "var tag={};var d=c(CONS([111],[111]),function(x){gc();return x});print(d.call(tag)===tag,d.call(null)===null,d.call()===undefined)",
+        &["true true true"],
+    ),
+    (
+        "var d=c(CNEG,function(x){return x+1}); Promise.resolve(3).then(d.call).then(function(x){print(x)})",
+        &["4"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),tabs([[FUN,1]]),exports([exp('call',0,1)]),sec(9,vec([[0,65,0,11,1,0]])),code([body([32,0,65,0,17,0,0,65,2,106])]));print(c(b,function(x){return x*3}).call(4))",
+        &["14"],
+    ),
+];
 
 #[test]
-fn what_is_not_a_function_of_an_instance_is_refused() {
-    for &body in REFUSED {
-        assert!(refused(&program(body)), "{body}");
+fn javascript_imports() {
+    for &(body, expected) in SCRIPT {
+        assert_eq!(lines(&program(body)), expected, "{body}");
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_javascript_imports() {
+    let (shell, lib) = live_binaries();
+    for &(body, expected) in SCRIPT {
+        let source = program(body);
+        let file = program_file(&source);
+        let native = run_program(&shell, Some(&lib), &file, &[]);
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(native.lines().collect::<Vec<_>>(), expected, "{body}");
+        assert_eq!(lines(&source), expected, "{body}");
     }
 }
 
@@ -284,20 +334,4 @@ fn compare_with_native(program: &str) -> String {
 fn native_corpus() {
     let expected = compare_with_native(CORPUS);
     assert_eq!(expected, GOLDEN, "the recorded output is stale");
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for &body in REFUSED {
-        // The native shell runs the program to its end, whatever it throws.
-        let wrapped =
-            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
-        let file = program_file(&program(&wrapped));
-        let output = run_program(&native, Some(&library), &file, &[]);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
-    }
 }

@@ -168,7 +168,6 @@ pub struct HostFunction {
 }
 
 impl HostFunction {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn suspending(params: &[ValueType], results: &[ValueType], slot: u32) -> Self {
         Self {
             params: params.to_vec(),
@@ -278,6 +277,8 @@ enum GlobalSource {
 /// What the host provides to a module, by module and import name.
 #[derive(Debug, Default)]
 pub struct Imports {
+    // Each JS lookup is independent, including repeated module/name pairs.
+    pub(crate) vm_functions: HashMap<usize, HostFunction>,
     modules: HashMap<String, HashMap<String, Entry>>,
 }
 
@@ -510,6 +511,24 @@ pub(super) struct Linker {
 }
 
 impl Linker {
+    pub(super) fn vm_signature<'a>(
+        &self,
+        position: usize,
+        mut types: impl Iterator<Item = &'a ValueType>,
+    ) -> bool {
+        self.imports.vm_functions.contains_key(&position)
+            && types.all(|ty| {
+                matches!(
+                    ty,
+                    ValueType::I32
+                        | ValueType::I64
+                        | ValueType::F32
+                        | ValueType::F64
+                        | ValueType::Ref(crate::wasm_module::RefType::ExternRef)
+                )
+            })
+    }
+
     pub(super) fn new(imports: Imports) -> Linker {
         Linker {
             imports,
@@ -529,24 +548,29 @@ impl Linker {
         (params, results): (&[ValueType], &[ValueType]),
     ) -> Result<usize, LinkError> {
         let key = (module.to_string(), name.to_string());
-        let slot = match self.linked.get(&key) {
-            Some(&slot) => slot,
-            None => {
-                if !self.imports.has_module(module) {
-                    return Err(LinkError {
-                        kind: LinkErrorKind::MissingModule,
-                        message: format!("import {module}:{name} must be an object"),
-                    });
+        let slot = if let Some(function) = self.imports.vm_functions.remove(&position) {
+            self.hosts.push(function);
+            self.hosts.len() - 1
+        } else {
+            match self.linked.get(&key) {
+                Some(&slot) => slot,
+                None => {
+                    if !self.imports.has_module(module) {
+                        return Err(LinkError {
+                            kind: LinkErrorKind::MissingModule,
+                            message: format!("import {module}:{name} must be an object"),
+                        });
+                    }
+                    let Some(function) = self.imports.take_function(module, name) else {
+                        return Err(LinkError {
+                            kind: LinkErrorKind::MissingFunction,
+                            message: format!("import function {module}:{name} must be callable"),
+                        });
+                    };
+                    self.hosts.push(function);
+                    self.linked.insert(key, self.hosts.len() - 1);
+                    self.hosts.len() - 1
                 }
-                let Some(function) = self.imports.take_function(module, name) else {
-                    return Err(LinkError {
-                        kind: LinkErrorKind::MissingFunction,
-                        message: format!("import function {module}:{name} must be callable"),
-                    });
-                };
-                self.hosts.push(function);
-                self.linked.insert(key, self.hosts.len() - 1);
-                self.hosts.len() - 1
             }
         };
         match self.hosts.get(slot) {

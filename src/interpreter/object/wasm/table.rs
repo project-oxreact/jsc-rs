@@ -317,6 +317,33 @@ impl Realm {
         taken
     }
 
+    /// An operand can outlive the last global or table slot that stored it.
+    /// Pin only allocated handles and trace any callback's lexical parent.
+    pub(super) fn pin_operands(
+        self: &Rc<Self>,
+        handles: impl Iterator<Item = u32>,
+        pins: &mut Vec<(u32, Value)>,
+        roots: &mut Vec<R>,
+    ) -> Result<(), Error> {
+        let pool = &self.wasm.externs;
+        let mut seen = std::collections::HashSet::new();
+        for handle in handles {
+            let Some(value) = pool.values.borrow().get(handle as usize).copied().flatten() else {
+                continue;
+            };
+            if !seen.insert(handle) {
+                continue;
+            }
+            self.space.vm().protect(value).map_err(|_| Error::Heap)?;
+            pins.push((handle, value));
+            pool.pinned.borrow_mut().push((handle, value));
+            #[cfg(test)]
+            super::tests::PINNED.with(|n| n.set(n.get() + 1));
+            roots.push(self.load(value)?);
+        }
+        Ok(())
+    }
+
     /// Lets go of handles that [`Self::extern_pin`] kept.
     pub(super) fn extern_unpin(&self, pins: &[(u32, Value)]) {
         let pool = &self.wasm.externs;

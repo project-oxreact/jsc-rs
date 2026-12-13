@@ -10,6 +10,7 @@ use super::object::GeneratorState;
 
 use super::object::{
     ArrayBuiltin, BuiltinFrame, CallArguments, ClosureTrace, DeferredWasm, HostConstructor, Realm,
+    WasmStep, WasmWork,
 };
 use super::{
     CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, TypedMethod, Word,
@@ -420,6 +421,7 @@ pub(super) struct Link {
 }
 
 enum Destination {
+    Wasm,
     Register(i32),
     Discard,
     /// A fused compare and branch: the frame's truth value decides whether to
@@ -486,6 +488,7 @@ struct Activation<'a, B> {
     constructing: bool,
     trap: Option<Box<super::object::proxy::Trap>>,
     job_callback: bool,
+    wasm: Option<Box<WasmWork>>,
     // A running generator roots its iterator. While suspended the link
     // points the other way, from the iterator to this activation.
     generator: Option<RuntimeValue>,
@@ -564,6 +567,7 @@ impl<'a, B> Activation<'a, B> {
             constructing: false,
             trap: None,
             job_callback: false,
+            wasm: None,
             generator: None,
             suspension: None,
             async_promise: None,
@@ -608,6 +612,12 @@ impl<'a, B> Activation<'a, B> {
 
     fn receive(&mut self, value: RuntimeValue, realm: &std::rc::Rc<Realm>) -> Result<(), Error> {
         match self.dst {
+            Destination::Wasm => {
+                // The private drive frame returns its single input. Script
+                // bytecode still cannot write argument registers.
+                self.registers[self.block.locals + FIRST_ARGUMENT] = value;
+                Ok(())
+            }
             Destination::Register(dst) => self.frame().0.write(dst, value),
             Destination::ReflectSet(dst) => self.frame().0.write(dst, Word::TRUE.into()),
             Destination::ConstructorPrototype => {
@@ -1163,6 +1173,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             pending.extend(frame.parent.map(|link| link.frame));
             if let Some(trap) = &frame.trap {
                 trap.trace(&mut objects);
+            }
+            if let Some(work) = &frame.wasm {
+                work.trace(&mut objects);
             }
             if let Some(generator) = &frame.generator {
                 objects.register(generator);
@@ -2156,6 +2169,37 @@ fn execute_script_inner<B: ScriptHost>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
+                let value = if let Some(mut work) = active.wasm.take() {
+                    let site = Site {
+                        offset: 0,
+                        text: active.call_text(0, script_source),
+                    };
+                    match work.advance(value, site) {
+                        Ok(WasmStep::Done(result)) => result,
+                        Ok(WasmStep::Run(frame, receiver, args)) => {
+                            active.pc = 0;
+                            active.call_site = 0;
+                            active.dst = Destination::Wasm;
+                            active.wasm = Some(work);
+                            stack.enter_builtin(
+                                frame,
+                                receiver,
+                                None,
+                                &args,
+                                &realm,
+                                &mut available,
+                            )?;
+                            continue;
+                        }
+                        Err(error) => {
+                            let reason = realm.builtin_exception(error)?;
+                            stack.raise(&mut available, 0, reason)?;
+                            continue;
+                        }
+                    }
+                } else {
+                    value
+                };
                 if let Some(ModulePlan::Graph { bodies, .. }) = block.module_plan.as_deref() {
                     let importing = stack.tasks.installing.take();
                     let (frame, _) = stack.frames[id].as_mut().ok_or(Error::Heap)?.frame();
@@ -2705,16 +2749,36 @@ fn execute_script_inner<B: ScriptHost>(
                     }
                     _ => None,
                 };
-                let hosted = match (&wasm, target) {
-                    (Some(function), _) => {
-                        let text = active.call_text(offset, script_source);
-                        Some(Runtime::new(&realm).call_wasm_function(
-                            function,
-                            &args,
-                            Site { offset, text },
-                        ))
+                if let Some(function) = wasm {
+                    active.call_site = offset;
+                    active.dst = Destination::Register(dst);
+                    let work = match WasmWork::new(&realm, &function, args) {
+                        Ok(work) => work,
+                        Err(Error::StackOverflow) => {
+                            let value = realm.exception(
+                                "RangeError",
+                                RuntimeValue::text("Maximum call stack size exceeded."),
+                            )?;
+                            stack.raise(&mut available, offset, value)?;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let code = builtin_code(&mut stack.builtins, BuiltinFrame::WasmDrive)?;
+                    let parent = stack.ancestor(0).ok_or(Error::Heap)?;
+                    if let Some(mut child) =
+                        stack.activate(code, &[], parent, None, &realm, &mut available)?
+                    {
+                        child.builtin_origin =
+                            Some(stack.last_mut().ok_or(Error::Heap)?.call_origin(offset));
+                        child.global = work.global();
+                        child.wasm = Some(work);
+                        stack.push(child);
                     }
-                    (None, Callee::Host(builtin)) => {
+                    continue;
+                }
+                let hosted = match target {
+                    Callee::Host(builtin) => {
                         let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin
                             && let Some(span) = caller.expression_spans.get(pc)
                         {
@@ -2724,7 +2788,7 @@ fn execute_script_inner<B: ScriptHost>(
                         };
                         Some(host(builtin, &args, Runtime::new(&realm), source))
                     }
-                    (None, Callee::Register(_)) if host_constructor.is_some() => {
+                    Callee::Register(_) if host_constructor.is_some() => {
                         let text = active.call_text(offset, script_source);
                         let builtin = host_constructor.ok_or(Error::Heap)?;
                         Some(

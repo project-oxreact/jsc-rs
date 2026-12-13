@@ -17,7 +17,6 @@ use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
 /// The call arguments have already been removed and charged against fuel.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Request {
     pub slot: u32,
     pub args: Vec<Value>,

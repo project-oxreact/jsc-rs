@@ -59,7 +59,7 @@ mod symbols;
 pub(super) mod templates;
 mod typed;
 mod wasm;
-pub(super) use wasm::DeferredWasm;
+pub(super) use wasm::{DeferredWasm, WasmStep, WasmWork};
 mod weak_random;
 use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, date::DateSlots};
 use crate::{

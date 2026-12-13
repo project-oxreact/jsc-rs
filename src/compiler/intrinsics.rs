@@ -1040,6 +1040,33 @@ impl Compiler<'_> {
                 )?;
                 return Ok((value, 1));
             }
+            WasmDrive => return Ok((first, 1)),
+            WasmPrimitive => return Ok((self.primitive(first, call, Hint::Number)?, 1)),
+            WasmResults => {
+                // Consume the iterator before coercion. Retain at most one
+                // extra result to diagnose an incorrect count.
+                let array = self.local()?;
+                let zero = self.constant(Word::from_i32(0))?;
+                self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
+                let index = self.snapshot(zero)?;
+                let iter = self.open_iterator(first, true)?;
+                let step = self.out.new_label();
+                let stop = self.out.new_label();
+                self.out.bind(step)?;
+                self.iterator_next(&iter)?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(iter.done)], stop)?;
+                self.out.branch(
+                    opcode("op_jstricteq"),
+                    &[Register(index), Register(first + 1)],
+                    step,
+                )?;
+                self.set_member((array, index), iter.item, true)?;
+                self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+                self.out.branch(opcode("op_jmp"), &[], step)?;
+                self.out.bind(stop)?;
+                return Ok((array, 2));
+            }
             WasmCustomSections => {
                 // The module is checked before the name's hooks can run. The
                 // function is the one called, whatever the namespace names

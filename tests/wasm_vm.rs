@@ -197,6 +197,18 @@ fn oversized_modules_are_refused_not_truncated() {
 
 const EXPORTED_CALLS: &[(&str, &str)] = &[
     (
+        "function cb() { return 7 } var i = inst(IMPFUNC, { env: { cb: cb } }); print(i.exports.call())",
+        "7",
+    ),
+    (
+        "var i = inst(MATH); print(i.exports.add({ valueOf: function () { return 3 } }, 1))",
+        "4",
+    ),
+    (
+        "var i = inst(MATH); print(i.exports.f64({ toString: function () { return '3' } }))",
+        "3",
+    ),
+    (
         "var f=inst(MATH).exports.add; try { new f(1,2) } catch(e) { print(e.name) }",
         "TypeError",
     ),
@@ -279,9 +291,6 @@ fn exported_functions_work_with_member_calls_callbacks_and_bigints() {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    "function cb() { return 7 } var i = inst(IMPFUNC, { env: { cb: cb } }); print(i.exports.call())",
-    "var i = inst(MATH); print(i.exports.add({ valueOf: function () { return 3 } }, 1))",
-    "var i = inst(MATH); print(i.exports.f64({ toString: function () { return '3' } }))",
     "print(WebAssembly.validate(EMPTY, { builtins: ['js-string'] }))",
     "print(String(new WebAssembly.Module(EMPTY, { importedStringConstants: 's' })))",
     "print(Object.keys(WebAssembly))",

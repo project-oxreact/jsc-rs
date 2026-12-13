@@ -70,6 +70,8 @@ fn the_corpus_prints_what_the_native_shell_printed() {
 /// What the promises do, spelled out beside the corpus: the native shell prints the same, which
 /// the live test checks.
 const SPELLED_OUT: &[(&str, &[&str])] = &[
+("WebAssembly.instantiate(IMPFUNC, { env: { cb: function () { return 7 } } }).then(function (r) { print(r.instance.exports.call()) })",&["7"]),
+("WebAssembly.instantiate(new WebAssembly.Module(IMPFUNC), { env: { cb: function () { return 7 } } }).then(function (i) { print(i.exports.call()) })",&["7"]),
     // Native compilations can finish in either order. Number the completions
     // when they arrive and check the microtask checkpoint after each task.
     (
@@ -236,9 +238,6 @@ const REFUSED: &[&str] = &[
     // A getter of the script's runs where there is no activation for it.
     "WebAssembly.instantiate(IMPFUNC, { get env() { return { cb: 1 } } }).catch(function (e) { print(e.name) })",
     "WebAssembly.instantiate(new WebAssembly.Module(IMPFUNC), { get env() { return {} } }).catch(function (e) { print(e.name) })",
-    // A function of the script cannot be linked.
-    "WebAssembly.instantiate(IMPFUNC, { env: { cb: function () { return 7 } } }).then(function (r) { print(r.instance.exports.call()) })",
-    "WebAssembly.instantiate(new WebAssembly.Module(IMPFUNC), { env: { cb: function () { return 7 } } }).then(function (i) { print(i.exports.call()) })",
     // Compile options that name builtins or string constants.
     "WebAssembly.compile(EMPTY, { builtins: ['js-string'] }).then(function () { print(1) })",
     "WebAssembly.instantiate(EMPTY, undefined, { importedStringConstants: 's' }).then(function () { print(1) })",

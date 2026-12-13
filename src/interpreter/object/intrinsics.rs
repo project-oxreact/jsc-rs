@@ -217,6 +217,9 @@ pub(crate) enum BuiltinFrame {
     /// The setter of `WebAssembly.Global.prototype.value` with a value that
     /// is an object, whose conversion runs after the receiver is checked.
     WasmGlobalSet,
+    WasmDrive,
+    WasmPrimitive,
+    WasmResults,
 }
 
 impl BuiltinFrame {
