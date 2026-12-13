@@ -870,8 +870,6 @@ impl Compiler<'_> {
             "charCodeAt" => StringMethod::CharCodeAt,
             "codePointAt" => StringMethod::CodePointAt,
             "slice" => StringMethod::Slice,
-            "substr" => StringMethod::Substr,
-            "substring" => StringMethod::Substring,
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
@@ -880,7 +878,6 @@ impl Compiler<'_> {
             "trim" => StringMethod::Trim,
             "trimStart" | "trimLeft" => StringMethod::TrimStart,
             "trimEnd" | "trimRight" => StringMethod::TrimEnd,
-            "repeat" => StringMethod::Repeat,
             "toLowerCase" => StringMethod::ToLowerCase,
             "toUpperCase" => StringMethod::ToUpperCase,
             "normalize" => StringMethod::Normalize,
@@ -908,13 +905,12 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::ObjectPrototype(_) | Host::StringMethod(ToString | ValueOf) => true,
         Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
         Host::StringMethod(StringMethod::Concat) => receiver.is_array(),
+        Host::StringMethod(StringMethod::Slice) => typed,
         Host::StringMethod(method) => {
             receiver.is_string_like()
                 || object.is_some_and(|o| o.is_string_wrapper())
-                // `slice` and `concat` of an array are functions of `Array.prototype` to find.
-                || (matches!(method, At | IndexOf | LastIndexOf | Includes)
-                    && receiver.is_array())
-                || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
+                || (matches!(method, At | IndexOf | LastIndexOf | Includes) && receiver.is_array())
+                || (typed && matches!(method, At | IndexOf | LastIndexOf | Includes))
         }
         Host::ArrayMethod(method) => {
             // These methods of an array are functions to find, not virtual methods.
@@ -1305,9 +1301,6 @@ impl Builtin {
                 key.try_string_units(11)
                     .ok()
                     .and_then(|units| match *units {
-                        [115, 108, 105, 99, 101] => Some(0),
-                        [115, 117, 98, 115, 116, 114, 105, 110, 103] => Some(1),
-                        [115, 117, 98, 115, 116, 114] => Some(2),
                         [97, 116] => Some(3),
                         [99, 104, 97, 114, 65, 116] => Some(4),
                         [99, 104, 97, 114, 67, 111, 100, 101, 65, 116] => Some(5),
@@ -1317,7 +1310,6 @@ impl Builtin {
                         [115, 116, 97, 114, 116, 115, 87, 105, 116, 104] => Some(9),
                         [101, 110, 100, 115, 87, 105, 116, 104] => Some(10),
                         [105, 110, 99, 108, 117, 100, 101, 115] => Some(11),
-                        [114, 101, 112, 101, 97, 116] => Some(12),
                         [116, 114, 105, 109] => Some(13),
                         [116, 114, 105, 109, 83, 116, 97, 114, 116] => Some(14),
                         [116, 114, 105, 109, 69, 110, 100] => Some(15),
@@ -1364,9 +1356,12 @@ impl Builtin {
             }
             if let RuntimeValue::Object(object) = first
                 && object.is_string_wrapper()
-                && let Some(text) = object.boxed_primitive()?
             {
-                return Ok(text);
+                match object.boxed_primitive() {
+                    Ok(Some(text)) => return Ok(text),
+                    Ok(None) | Err(Error::Unsupported { .. }) => {}
+                    Err(error) => return Err(error),
+                }
             }
             return Ok(first.clone());
         }
@@ -1415,9 +1410,12 @@ impl Builtin {
             }
             if let RuntimeValue::Object(object) = first
                 && object.is_string_wrapper()
-                && let Some(text) = object.boxed_primitive()?
             {
-                return Ok(text);
+                match object.boxed_primitive() {
+                    Ok(Some(text)) => return Ok(text),
+                    Ok(None) | Err(Error::Unsupported { .. }) => {}
+                    Err(error) => return Err(error),
+                }
             }
             return Ok(first.clone());
         }
@@ -1551,6 +1549,33 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into()));
             }
             return Ok(RuntimeValue::Rope(combined));
+        }
+        // Slice ropes directly in O(log n) without flattening giant inputs.
+        if let Host::StringMethod(
+            method @ (StringMethod::Slice | StringMethod::Substring | StringMethod::Substr),
+        ) = self.host
+            && let RuntimeValue::Rope(rope) = first
+        {
+            let start = argument(args, 1).try_to_number()?;
+            let second = args
+                .get(2)
+                .filter(|v| v.as_scalar() != Some(Word::UNDEFINED))
+                .map(RuntimeValue::try_to_number)
+                .transpose()?;
+            let (from, to) = match method {
+                StringMethod::Slice => strings::slice_range(rope.len(), start, second),
+                StringMethod::Substring => strings::substring_range(rope.len(), start, second),
+                StringMethod::Substr => strings::substr_range(rope.len(), start, second),
+                _ => unreachable!(),
+            };
+            let sliced = rope.slice(from, to).unwrap_or_default();
+            if sliced.len() <= crate::interpreter::MAX_FLAT_STRING_LENGTH {
+                let units = sliced
+                    .flatten(sliced.len())
+                    .map_err(|_| Error::StringLimit)?;
+                return Ok(RuntimeValue::String(units.into()));
+            }
+            return Ok(RuntimeValue::Rope(sliced));
         }
         // The search value is compared by identity or code unit, without
         // flattening it. A fromIndex argument still needs numeric coercion.

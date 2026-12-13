@@ -11,6 +11,7 @@
 //! ```
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
+use jsc_rs::interpreter::Error;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -142,17 +143,132 @@ fn shadowing_wins_over_the_borrowed_method() {
 }
 
 #[test]
-fn descriptor_matches_the_other_virtual_string_methods() {
-    // slice reads as a virtual method value exactly like toUpperCase, and at
-    // still reports the reference's length 1 through the same path.
+fn first_class_descriptors_ropes_wrappers_cross_realm_and_budgets() {
+    // Real first-class descriptors for repeat, slice, substring, substr.
     assert_eq!(
-        value("typeof String.prototype.slice === typeof String.prototype.toUpperCase"),
-        truth(true)
+        value(
+            r#"[["repeat", 1], ["slice", 2], ["substring", 2], ["substr", 2]].map(function (entry) {
+                var d = Object.getOwnPropertyDescriptor(String.prototype, entry[0]);
+                return [
+                    d.writable, d.enumerable, d.configurable,
+                    typeof d.value, d.value.length === entry[1], d.value.name === entry[0],
+                    Object.getPrototypeOf(d.value) === Function.prototype
+                ].join(",");
+            }).join("|")"#
+        ),
+        text(
+            "true,false,true,function,true,true,true|true,false,true,function,true,true,true|true,false,true,function,true,true,true|true,false,true,function,true,true,true"
+        )
     );
+    for m in ["repeat", "slice", "substring", "substr"] {
+        assert_eq!(
+            caught(&format!("new String.prototype.{m}()")),
+            format!(
+                "TypeError: function is not a constructor (evaluating 'new String.prototype.{m}()')"
+            )
+        );
+    }
+    // Object whose valueOf returns undefined converts to NaN (0), not omitted end/length.
     assert_eq!(
-        value("String.prototype.at.length"),
-        jsc_rs::values::ValueBits::from_i32(1).into()
+        value(
+            r#"var u = { valueOf() { return undefined; } };
+               [
+                   "abcdef".slice(2, u),
+                   "abcdef".substring(2, u),
+                   "abcdef".substr(2, u),
+                   "abcdef".slice(2, undefined),
+                   "abcdef".substring(2, undefined),
+                   "abcdef".substr(2, undefined)
+               ].join("|")"#
+        ),
+        text("|ab||cdef|cdef|cdef")
     );
+    // Rope-aware slicing on large ropes without flattening, plus flat vs rope equivalence.
+    assert_eq!(
+        value(
+            r#"var big = "abcd".repeat(500000);
+               var head = big.slice(0, 6);
+               var tail = big.slice(-6);
+               var sub = big.substring(1999996, 2000000);
+               var str = big.substr(-5, 4);
+               var mid = big.slice(100000, 1900000);
+               var flat = "a\ud83d\ude00bcdef";
+               var rope = "a\ud83d".repeat(1) + "\ude00bcdef";
+               [
+                   head, tail, sub, str, mid.length, mid[0], mid[mid.length - 1],
+                   flat.slice(1, 3) === rope.slice(1, 3),
+                   flat.substring(4, 1) === rope.substring(4, 1),
+                   flat.substr(-5, 3) === rope.substr(-5, 3)
+               ].join("|")"#
+        ),
+        text("abcdab|cdabcd|abcd|dabc|1800000|a|d|true|true|true")
+    );
+    // Aliases, overridden wrappers, delete, cross-realm errors, GC and native stack frames.
+    assert_eq!(
+        value(
+            r#"var g = createGlobalObject();
+               var te = false, re = false, oom = false;
+               try { g.String.prototype.repeat.call(null, 1); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               try { g.String.prototype.repeat.call("a", -1); } catch (e) { re = e instanceof g.RangeError && !(e instanceof RangeError); }
+               try { g.String.prototype.repeat.call("ab", 1 << 30); } catch (e) { oom = e instanceof g.RangeError && !(e instanceof RangeError); }
+               var w = new g.String("raw");
+               w.toString = function () { gc(); return "abcdef"; };
+               var r1 = String.prototype.slice.call(w, { valueOf() { gc(); return 1; } }, { valueOf() { gc(); return -1; } });
+               var r2 = g.String.prototype.repeat.call(w, { valueOf() { gc(); return 2; } });
+               var r3 = Reflect.apply(String.prototype.substring, "abcdef", [4, 1]);
+               var r4 = String.prototype.substr.bind("abcdef", -3)(2);
+               [te, re, oom, r1, r2, r3, r4, "abcdef".slice(...[1, 4])].join("|")"#
+        ),
+        text("true|true|true|bcde|abcdefabcdef|bcd|de|bcd")
+    );
+    for (m, call) in [
+        ("repeat", r#""a".repeat(2)"#),
+        ("slice", r#""abc".slice(1)"#),
+        ("substring", r#""abc".substring(1)"#),
+        ("substr", r#""abc".substr(1)"#),
+    ] {
+        assert_eq!(
+            caught(&format!("delete String.prototype.{m}; {call}")),
+            format!(
+                "TypeError: {}.{} is not a function. (In '{call}', '{}.{}' is undefined)",
+                if m == "repeat" { "\"a\"" } else { "\"abc\"" },
+                m,
+                if m == "repeat" { "\"a\"" } else { "\"abc\"" },
+                m
+            )
+        );
+    }
+    for (m, call) in [
+        (
+            "repeat",
+            r#""a".repeat({ valueOf() { throw new Error("b"); } })"#,
+        ),
+        (
+            "slice",
+            r#""a".slice({ valueOf() { throw new Error("b"); } })"#,
+        ),
+        (
+            "substring",
+            r#""a".substring({ valueOf() { throw new Error("b"); } })"#,
+        ),
+        (
+            "substr",
+            r#""a".substr({ valueOf() { throw new Error("b"); } })"#,
+        ),
+    ] {
+        assert_eq!(
+            value(&format!(
+                "try {{ {call}; false }} catch (e) {{ e.stack.indexOf(\"{m}@[native code]\") >= 0 }}"
+            )),
+            truth(true),
+            "{m} stack frame"
+        );
+    }
+    assert!(matches!(
+        script(r#""abcdef".slice({ valueOf() { for (var i = 0; i < 1000; i++) {} return 1; } })"#)
+            .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
 }
 
 // ---------------------------------------------------------------------------------------

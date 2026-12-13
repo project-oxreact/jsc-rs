@@ -1286,6 +1286,10 @@ impl Realm {
         for (name, frame) in [
             ("padStart", BuiltinFrame::StringPadStart),
             ("padEnd", BuiltinFrame::StringPadEnd),
+            ("repeat", BuiltinFrame::StringRepeat),
+            ("slice", BuiltinFrame::StringSlice),
+            ("substring", BuiltinFrame::StringSubstring),
+            ("substr", BuiltinFrame::StringSubstr),
         ] {
             let method =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;

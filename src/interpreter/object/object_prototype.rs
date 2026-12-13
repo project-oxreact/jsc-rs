@@ -404,9 +404,9 @@ impl Runtime<'_> {
             Some(PrototypeKind::Object) => self.realm.prototypes()?.object,
             Some(PrototypeKind::Array) if receiver.is_array() => self.realm.prototypes()?.array,
             _ => {
-                // `String.prototype.concat` is a real property on String.prototype,
-                // never a virtual fallback when deleted on a string receiver.
-                if key == PropertyKey::from("concat")
+                // Real String.prototype methods shared by name with Array/TypedArray
+                // must never fall back to a virtual string method when deleted.
+                if (key == PropertyKey::from("concat") || key == PropertyKey::from("slice"))
                     && (receiver.is_string_like()
                         || matches!(receiver, R::Object(o) if o.is_string_wrapper()))
                 {

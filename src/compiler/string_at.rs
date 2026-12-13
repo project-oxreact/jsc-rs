@@ -124,92 +124,71 @@ impl Compiler<'_> {
         )
     }
 
-    /// `String.prototype.slice` / `substring` called explicitly. `inputs` is
-    /// `[receiver, start, end]` for `.call` or `[receiver, argumentList]` for
-    /// `.apply`. The
-    /// receiver converts with the same observable ToString as the other borrowed
-    /// string methods, then start and end convert with the number hint, in
-    /// order, before the extraction runs.
-    pub(super) fn borrowed_string_slice(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (start, end) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            (
-                self.emit_call(
-                    Callee::Host(Host::ApplyArgument),
-                    &[list, zero],
-                    call,
-                    false,
-                )?,
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
-            )
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        let start = self.primitive(start, call, Hint::Number)?;
-        let end = self.primitive(end, call, Hint::Number)?;
-        self.emit_call(
+    /// Frame of `String.prototype.slice`, `substring`, and `substr`.
+    /// Converts `this` with observable ToString, then `start` with ToNumber,
+    /// then an absent/undefined second argument stays undefined while any
+    /// other value converts with ToNumber (so `{ valueOf() { return undefined; } }`
+    /// becomes `NaN` rather than looking omitted).
+    pub(super) fn string_slice_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let start = self.primitive(first, call, Hint::Number)?;
+        let start = self.emit_call(Callee::Host(Host::ToNumber), &[start], call, false)?;
+        let second = self.string_position_value(first + 1, call)?;
+        let result = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
-            &[receiver, start, end],
+            &[receiver, start, second],
             call,
             false,
-        )
+        )?;
+        let name = match method {
+            StringMethod::Slice => "slice",
+            StringMethod::Substring => "substring",
+            StringMethod::Substr => "substr",
+            _ => unreachable!("only slice, substring and substr use string_slice_frame"),
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), name));
+        Ok((result, 2))
     }
 
-    /// `String.prototype.substr` called explicitly. Same borrowed shape as
-    /// slice/substring, but the second argument is a length: an explicit
-    /// `undefined` length selects the rest of the string, while any other
-    /// value converts with the number hint after start. The receiver
-    /// conversion runs first.
-    pub(super) fn borrowed_string_substr(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (start, length) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            (
-                self.emit_call(
-                    Callee::Host(Host::ApplyArgument),
-                    &[list, zero],
-                    call,
-                    false,
-                )?,
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
-            )
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        let start = self.primitive(start, call, Hint::Number)?;
-        // Only an absent or explicit undefined second argument keeps the
-        // default length; any other value converts with the number hint.
-        let length = self.string_position_value(length, call)?;
-        self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Substr)),
-            &[receiver, start, length],
+    /// Frame of `String.prototype.repeat`: checks nullish receiver with
+    /// repeat's message, converts receiver with observable ToString, converts
+    /// count with ToNumber, then repeats with rope support and catchable OOM.
+    pub(super) fn string_repeat_frame(&mut self) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.emit_call(
+            Callee::Host(Host::StringRepeatReceiver),
+            &[first - 1],
             call,
             false,
-        )
+        )?;
+        let receiver = self.string_coerce(receiver, call)?;
+        let count = self.primitive(first, call, Hint::Number)?;
+        let count = self.emit_call(Callee::Host(Host::ToNumber), &[count], call, false)?;
+        let result = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Repeat)),
+            &[receiver, count],
+            call,
+            false,
+        )?;
+        self.native_frames
+            .push((start_of_region..self.out.position(), "repeat"));
+        Ok((result, 1))
+    }
+
+    fn string_receiver_coerce(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+        let receiver = self.emit_call(
+            Callee::Host(Host::StringMethodReceiver),
+            &[value],
+            call,
+            false,
+        )?;
+        self.string_coerce(receiver, call)
     }
 
     /// Frame of `String.prototype.padStart` / `padEnd`, matching `padString`:
@@ -509,51 +488,6 @@ impl Compiler<'_> {
         self.mov(result, number)?;
         self.out.bind(done)?;
         Ok(result)
-    }
-
-    /// `repeat` uses its own nullish-receiver message, then the common
-    /// ToString and observable count conversion.
-    pub(super) fn borrowed_string_repeat(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let count = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            self.emit_call(
-                Callee::Host(Host::ApplyArgument),
-                &[list, zero],
-                call,
-                false,
-            )?
-        } else {
-            inputs.get(1).copied().unwrap_or(undefined)
-        };
-        let receiver = self.emit_call(
-            Callee::Host(Host::StringRepeatReceiver),
-            &[inputs.first().copied().unwrap_or(undefined)],
-            call,
-            false,
-        )?;
-        let receiver = self.primitive(receiver, call, Hint::String)?;
-        self.emit_call(
-            Callee::Host(Host::ToStringSymbolCheck),
-            &[receiver],
-            call,
-            false,
-        )?;
-        let receiver =
-            self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
-        let count = self.primitive(count, call, Hint::Number)?;
-        self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Repeat)),
-            &[receiver, count],
-            call,
-            false,
-        )
     }
 
     /// Trimming and well-formedness methods convert only the receiver.

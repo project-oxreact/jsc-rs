@@ -431,12 +431,9 @@ pub fn code_point_at(string: &[u16], index: f64) -> Option<u32> {
     Some(u32::from(unit))
 }
 
-/// `String.prototype.slice`: the code units from `start` up to `end`.
-///
-/// Negative bounds count from the end. `None` for `end` means `undefined`,
-/// which selects the end of the string; `Some(NaN)` instead means zero.
-pub fn slice(string: &[u16], start: f64, end: Option<f64>) -> Vec<u16> {
-    let length = string.len() as f64;
+/// Computes the clamped UTF-16 code-unit range for `String.prototype.slice`.
+pub fn slice_range(length: usize, start: f64, end: Option<f64>) -> (usize, usize) {
+    let length = length as f64;
     let start = to_integer_or_infinity(start);
     let end = end.map_or(length, to_integer_or_infinity);
 
@@ -450,23 +447,29 @@ pub fn slice(string: &[u16], start: f64, end: Option<f64>) -> Vec<u16> {
         if to > length {
             to = length;
         }
-        string[from as usize..to as usize].to_vec()
+        (from as usize, to as usize)
     } else {
-        Vec::new()
+        (0, 0)
     }
 }
 
-/// `String.prototype.substr`: `length` code units starting at `start`.
+/// `String.prototype.slice`: the code units from `start` up to `end`.
 ///
-/// A negative start counts from the end. `None` for `length` means
-/// `undefined`, which selects the rest of the string; `Some(NaN)` is zero.
-pub fn substr(string: &[u16], start: f64, length: Option<f64>) -> Vec<u16> {
-    let string_length = string.len() as f64;
+/// Negative bounds count from the end. `None` for `end` means `undefined`,
+/// which selects the end of the string; `Some(NaN)` instead means zero.
+pub fn slice(string: &[u16], start: f64, end: Option<f64>) -> Vec<u16> {
+    let (from, to) = slice_range(string.len(), start, end);
+    string[from..to].to_vec()
+}
+
+/// Computes the clamped UTF-16 code-unit range for `String.prototype.substr`.
+pub fn substr_range(string_length: usize, start: f64, length: Option<f64>) -> (usize, usize) {
+    let string_length = string_length as f64;
     let mut start = to_integer_or_infinity(start);
     let mut length = length.map_or(string_length, to_integer_or_infinity);
 
     if start >= string_length || length <= 0.0 {
-        return Vec::new();
+        return (0, 0);
     }
     if start < 0.0 {
         start += string_length;
@@ -480,7 +483,30 @@ pub fn substr(string: &[u16], start: f64, length: Option<f64>) -> Vec<u16> {
 
     let start = start as usize;
     let length = length as usize;
-    string[start..start + length].to_vec()
+    (start, start + length)
+}
+
+/// `String.prototype.substr`: `length` code units starting at `start`.
+///
+/// A negative start counts from the end. `None` for `length` means
+/// `undefined`, which selects the rest of the string; `Some(NaN)` is zero.
+pub fn substr(string: &[u16], start: f64, length: Option<f64>) -> Vec<u16> {
+    let (from, to) = substr_range(string.len(), start, length);
+    string[from..to].to_vec()
+}
+
+/// Computes the clamped UTF-16 code-unit range for `String.prototype.substring`.
+pub fn substring_range(length: usize, start: f64, end: Option<f64>) -> (usize, usize) {
+    let start = clamp_to_length(to_integer_or_infinity(start), length);
+    let end = end.map_or(length, |value| {
+        clamp_to_length(to_integer_or_infinity(value), length)
+    });
+
+    if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    }
 }
 
 /// `String.prototype.substring`: the code units between `start` and `end`.
@@ -489,17 +515,7 @@ pub fn substr(string: &[u16], start: f64, length: Option<f64>) -> Vec<u16> {
 /// zero, and the two bounds are swapped when `start` is greater than `end`.
 /// `None` for `end` means `undefined`, which selects the end of the string.
 pub fn substring(string: &[u16], start: f64, end: Option<f64>) -> Vec<u16> {
-    let length = string.len();
-    let start = clamp_to_length(to_integer_or_infinity(start), length);
-    let end = end.map_or(length, |value| {
-        clamp_to_length(to_integer_or_infinity(value), length)
-    });
-
-    let (from, to) = if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    };
+    let (from, to) = substring_range(string.len(), start, end);
     string[from..to].to_vec()
 }
 

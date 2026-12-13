@@ -1019,6 +1019,10 @@ impl Compiler<'_> {
             StringConcat(arity) => return self.string_concat_frame(arity),
             StringPadStart => return self.string_pad_frame(StringMethod::PadStart),
             StringPadEnd => return self.string_pad_frame(StringMethod::PadEnd),
+            StringRepeat => return self.string_repeat_frame(),
+            StringSlice => return self.string_slice_frame(StringMethod::Slice),
+            StringSubstring => return self.string_slice_frame(StringMethod::Substring),
+            StringSubstr => return self.string_slice_frame(StringMethod::Substr),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")

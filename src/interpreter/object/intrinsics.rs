@@ -211,6 +211,10 @@ pub(crate) enum BuiltinFrame {
     StringConcat(u8),
     StringPadStart,
     StringPadEnd,
+    StringRepeat,
+    StringSlice,
+    StringSubstring,
+    StringSubstr,
     StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
@@ -303,7 +307,11 @@ impl BuiltinFrame {
             | Self::ErrorToString
             | Self::TypedOf
             | Self::Math("random") => 0,
-            Self::ObjectDefineGetter | Self::ObjectDefineSetter => 2,
+            Self::ObjectDefineGetter
+            | Self::ObjectDefineSetter
+            | Self::StringSlice
+            | Self::StringSubstring
+            | Self::StringSubstr => 2,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             Self::WasmCustomSections => 2,
             _ => 1,
@@ -803,6 +811,10 @@ impl HostConstructor {
             Self::Builtin(BuiltinFrame::StringConcat(_)) => "concat",
             Self::Builtin(BuiltinFrame::StringPadStart) => "padStart",
             Self::Builtin(BuiltinFrame::StringPadEnd) => "padEnd",
+            Self::Builtin(BuiltinFrame::StringRepeat) => "repeat",
+            Self::Builtin(BuiltinFrame::StringSlice) => "slice",
+            Self::Builtin(BuiltinFrame::StringSubstring) => "substring",
+            Self::Builtin(BuiltinFrame::StringSubstr) => "substr",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
             Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",

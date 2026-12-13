@@ -45,15 +45,11 @@ enum Borrowed {
     StringStartsWith,
     StringEndsWith,
     StringIncludes,
-    StringRepeat,
     StringTrim,
     StringTrimStart,
     StringTrimEnd,
     StringIsWellFormed,
     StringToWellFormed,
-    StringSlice,
-    StringSubstring,
-    StringSubstr,
 }
 
 impl Compiler<'_> {
@@ -217,18 +213,6 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringIncludes, shadow, args))
             } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "slice")?
-            {
-                Some((Borrowed::StringSlice, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "substring")?
-            {
-                Some((Borrowed::StringSubstring, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "substr")?
-            {
-                Some((Borrowed::StringSubstr, shadow, args))
-            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -236,10 +220,6 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "toWellFormed")?
             {
                 Some((Borrowed::StringToWellFormed, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "repeat")?
-            {
-                Some((Borrowed::StringRepeat, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "trim")?
             {
@@ -263,18 +243,6 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "slice")?
-            {
-                Some((Borrowed::StringSlice, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "substring")?
-            {
-                Some((Borrowed::StringSubstring, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "substr")?
-            {
-                Some((Borrowed::StringSubstr, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -311,10 +279,6 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "includes")?
             {
                 Some((Borrowed::StringIncludes, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "repeat")?
-            {
-                Some((Borrowed::StringRepeat, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "trim")?
             {
@@ -747,11 +711,6 @@ impl Compiler<'_> {
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
-                Some((Borrowed::StringRepeat, _, _)) => self.borrowed_string_repeat(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::StringTrim, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::Trim, &inputs[1..], call)?
                 }
@@ -761,23 +720,6 @@ impl Compiler<'_> {
                 Some((Borrowed::StringTrimEnd, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::TrimEnd, &inputs[1..], call)?
                 }
-                Some((Borrowed::StringSlice, _, _)) => self.borrowed_string_slice(
-                    StringMethod::Slice,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringSubstring, _, _)) => self.borrowed_string_slice(
-                    StringMethod::Substring,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringSubstr, _, _)) => self.borrowed_string_substr(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::StringIsWellFormed, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::IsWellFormed, &inputs[1..], call)?
                 }
@@ -1657,16 +1599,23 @@ impl Compiler<'_> {
                             | "match"
                             | "split"
                             | "matchAll"
-                            | "padStart"
-                            | "padEnd"
                     )
                 ) =>
             {
                 false
             }
             ExprKind::String(_) => match property {
-                Property::Computed(key) => matches!(p.expr(*key).kind, ExprKind::String(_)),
-                _ => true,
+                Property::Computed(key) => {
+                    matches!(p.expr(*key).kind, ExprKind::String(_))
+                        && !matches!(
+                            Self::spelled_key(p, property).as_deref(),
+                            Some("padStart" | "padEnd" | "repeat" | "substring" | "substr")
+                        )
+                }
+                _ => !matches!(
+                    Self::spelled_key(p, property).as_deref(),
+                    Some("padStart" | "padEnd" | "repeat" | "substring" | "substr")
+                ),
             },
             // An unshadowed `RegExp` is a real constructor object with real
             // static properties, so a call such as `RegExp.escape(...)` can
