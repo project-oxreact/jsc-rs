@@ -411,6 +411,7 @@ fn usd_data() -> NumberFormatData {
         currency: Some(CurrencyData {
             code: String::from("USD"),
             symbol: String::from("$"),
+            formal_symbol: String::from("US$"),
             narrow_symbol: String::from("$"),
             name: String::from("US dollars"),
             digits: 2,

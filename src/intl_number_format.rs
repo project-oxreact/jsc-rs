@@ -177,8 +177,10 @@ pub enum TrailingZeroDisplay {
 pub enum CurrencyDisplay {
     Code,
     Symbol,
+    FormalSymbol,
     NarrowSymbol,
     Name,
+    Never,
 }
 
 /// Currency sign selection. Accounting replaces a negative sign with
@@ -201,6 +203,7 @@ pub enum CurrencyPosition {
 pub struct CurrencyData {
     pub code: String,
     pub symbol: String,
+    pub formal_symbol: String,
     pub narrow_symbol: String,
     pub name: String,
     pub digits: u8,
@@ -382,6 +385,7 @@ impl CurrencyData {
         }
         for text in [
             &self.symbol,
+            &self.formal_symbol,
             &self.narrow_symbol,
             &self.name,
             &self.accounting_prefix,
@@ -681,8 +685,10 @@ impl NumberFormatOptions {
             &[
                 ("code", CurrencyDisplay::Code),
                 ("symbol", CurrencyDisplay::Symbol),
+                ("formalSymbol", CurrencyDisplay::FormalSymbol),
                 ("narrowSymbol", CurrencyDisplay::NarrowSymbol),
                 ("name", CurrencyDisplay::Name),
+                ("never", CurrencyDisplay::Never),
             ],
         )?;
         let currency_sign = option_enum(
@@ -1464,6 +1470,8 @@ pub struct PluralOperands {
     pub f: String,
     pub t: String,
     pub c: i32,
+    /// CLDR exponent operand; equal to `c` for compact notation.
+    pub e: i32,
 }
 
 impl PluralOperands {
@@ -1516,6 +1524,7 @@ impl PluralOperands {
             f: fraction,
             t: trimmed,
             c: compact_exponent,
+            e: compact_exponent,
         })
     }
 }
@@ -2222,6 +2231,17 @@ fn select_pattern(sign_display: SignDisplay, category: SignCategory) -> PatternK
     }
 }
 
+fn currency_text(currency: &CurrencyData, display: CurrencyDisplay) -> Option<&str> {
+    match display {
+        CurrencyDisplay::Code => Some(&currency.code),
+        CurrencyDisplay::Symbol => Some(&currency.symbol),
+        CurrencyDisplay::FormalSymbol => Some(&currency.formal_symbol),
+        CurrencyDisplay::NarrowSymbol => Some(&currency.narrow_symbol),
+        CurrencyDisplay::Name => Some(&currency.name),
+        CurrencyDisplay::Never => None,
+    }
+}
+
 fn unit_text(unit: &UnitData, display: UnitDisplay) -> &str {
     match display {
         UnitDisplay::Short => &unit.short,
@@ -2467,17 +2487,13 @@ impl NumberFormat {
                 .ok_or(NumberFormatError::Unsupported(
                     "currency style requires explicit currency data",
                 ))?;
-            let text = match self.resolved.currency_display {
-                CurrencyDisplay::Code => &currency.code,
-                CurrencyDisplay::Symbol => &currency.symbol,
-                CurrencyDisplay::NarrowSymbol => &currency.narrow_symbol,
-                CurrencyDisplay::Name => &currency.name,
-            };
-            if currency.position == CurrencyPosition::Prefix {
-                parts.push(Part {
-                    kind: PartType::Currency,
-                    value: text.clone(),
-                });
+            if let Some(text) = currency_text(currency, self.resolved.currency_display) {
+                if currency.position == CurrencyPosition::Prefix {
+                    parts.push(Part {
+                        kind: PartType::Currency,
+                        value: text.to_owned(),
+                    });
+                }
             }
         }
         if self.resolved.style == Style::Unit {
@@ -2506,17 +2522,13 @@ impl NumberFormat {
                 .ok_or(NumberFormatError::Unsupported(
                     "currency style requires explicit currency data",
                 ))?;
-            let text = match self.resolved.currency_display {
-                CurrencyDisplay::Code => &currency.code,
-                CurrencyDisplay::Symbol => &currency.symbol,
-                CurrencyDisplay::NarrowSymbol => &currency.narrow_symbol,
-                CurrencyDisplay::Name => &currency.name,
-            };
-            if currency.position == CurrencyPosition::Suffix {
-                parts.push(Part {
-                    kind: PartType::Currency,
-                    value: text.clone(),
-                });
+            if let Some(text) = currency_text(currency, self.resolved.currency_display) {
+                if currency.position == CurrencyPosition::Suffix {
+                    parts.push(Part {
+                        kind: PartType::Currency,
+                        value: text.to_owned(),
+                    });
+                }
             }
         }
         if self.resolved.style == Style::Unit {
@@ -2885,6 +2897,7 @@ mod tests {
             currency: Some(CurrencyData {
                 code: String::from("USD"),
                 symbol: String::from("$"),
+                formal_symbol: String::from("US$"),
                 narrow_symbol: String::from("$"),
                 name: String::from("US dollars"),
                 digits: 2,
@@ -3450,6 +3463,7 @@ mod tests {
         CurrencyData {
             code: String::from("USD"),
             symbol: String::from("$"),
+            formal_symbol: String::from("US$"),
             narrow_symbol: String::from("$"),
             name: String::from("US dollars"),
             digits: 2,
@@ -3523,6 +3537,29 @@ mod tests {
         assert_eq!(
             name.format(NumberInput::Number(1.0)).unwrap(),
             "US dollars1.00"
+        );
+        let formal = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_display = Some(CurrencyDisplay::FormalSymbol);
+            }),
+            usd(),
+        );
+        assert_eq!(formal.format(NumberInput::Number(1.0)).unwrap(), "US$1.00");
+        let hidden = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_display = Some(CurrencyDisplay::Never);
+            }),
+            usd(),
+        );
+        assert_eq!(hidden.format(NumberInput::Number(1.0)).unwrap(), "1.00");
+        assert!(
+            hidden
+                .format_to_parts(NumberInput::Number(1.0))
+                .unwrap()
+                .iter()
+                .all(|part| part.kind != PartType::Currency)
         );
     }
 
@@ -3639,6 +3676,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prefixed.format(NumberInput::Number(5.0)).unwrap(), "kg 5");
+    }
+
+    #[test]
+    fn increment_trailing_zero_and_compact_interactions() {
+        let increment = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.rounding_increment = Some(5);
+            }),
+            usd(),
+        );
+        assert_eq!(
+            increment.format(NumberInput::Number(1.23)).unwrap(),
+            "$1.25"
+        );
+
+        let strip = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+            options.trailing_zero_display = Some(TrailingZeroDisplay::StripIfInteger);
+        }));
+        assert_eq!(strip.format(NumberInput::Number(1000.0)).unwrap(), "1K");
+
+        let keep = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        }));
+        assert_eq!(keep.format(NumberInput::Number(1000.0)).unwrap(), "1.00K");
     }
 
     #[test]
@@ -3810,6 +3877,7 @@ mod tests {
                 f: String::from("0"),
                 t: String::from("0"),
                 c: 0,
+                e: 0,
             }
         );
 
@@ -3831,6 +3899,7 @@ mod tests {
 
         let compact = PluralOperands::from_decimal_string("1.2", 3).unwrap();
         assert_eq!(compact.c, 3);
+        assert_eq!(compact.e, 3);
         assert_eq!(compact.n, "1.2");
 
         for bad in ["", ".", "1.2.3", "abc", "1e3"] {
