@@ -13,6 +13,7 @@ pub(in crate::interpreter) enum WasmStep {
 
 enum Phase {
     Caught,
+    CaughtRef,
     Enter,
     Forward,
     Forwarded,
@@ -364,7 +365,7 @@ impl Invocation {
         let realm = &owner;
         let runtime = Runtime::new(realm);
         match self.phase {
-            Phase::Caught => {}
+            Phase::Caught | Phase::CaughtRef => {}
             Phase::Forward => {
                 self.phase = Phase::Forwarded;
                 let args = std::mem::take(&mut self.inputs);
@@ -410,7 +411,10 @@ impl Invocation {
             let input = self.inputs.get(self.converted.len()).unwrap_or(&UNDEFINED);
             let converted = match ty {
                 ValueType::Ref(RefType::ExternRef) => {
-                    let handle = if input.as_scalar().is_some_and(Word::is_null) {
+                    // A thrown JS null is a non-null exception reference.
+                    let exception = matches!(self.phase, Phase::CaughtRef)
+                        && self.converted.len() + 1 == self.inputs.len();
+                    let handle = if !exception && input.as_scalar().is_some_and(Word::is_null) {
                         None
                     } else {
                         Some(
@@ -507,6 +511,7 @@ impl Invocation {
                         // Exception delivery can allocate before resuming.
                         self.pin_call(&call)?;
                         let value = match raise {
+                            wasm_exec::Raise::Reference(handle) => realm.extern_value(handle)?,
                             wasm_exec::Raise::Tag(index, bits) => {
                                 let tag = self
                                     .function
@@ -646,8 +651,18 @@ impl Invocation {
                     }
                     self.caught.insert(key, value.clone());
                 }
+                self.phase = if handler.by_ref {
+                    // Keep the original value after the payload, using the same
+                    // rooted handle pool as externrefs across VM transitions.
+                    self.inputs.push(value.clone());
+                    call.request
+                        .results
+                        .push(ValueType::Ref(RefType::ExternRef));
+                    Phase::CaughtRef
+                } else {
+                    Phase::Caught
+                };
                 self.call = Some(call);
-                self.phase = Phase::Caught;
                 return Ok(true);
             }
             let Some(parent) = self.callers.pop() else {

@@ -530,6 +530,8 @@ impl Value {
 pub enum Trap {
     /// `unreachable` was executed.
     Unreachable,
+    /// A null exception reference was thrown.
+    NullException,
     /// An integer division or remainder by zero.
     DivisionByZero,
     /// `i32.div_s` or `i64.div_s` of the minimum value by -1.
@@ -559,6 +561,7 @@ impl Trap {
     /// The text of the engine's error for this trap.
     pub fn message(self) -> &'static str {
         match self {
+            Trap::NullException => "throw_ref on a null reference",
             Trap::Unreachable => "Unreachable code should not be executed",
             Trap::DivisionByZero => "Division by zero",
             Trap::IntegerOverflow => "Integer overflow",
@@ -710,6 +713,30 @@ pub struct Instance {
     fuel: u64,
     /// The fuel the last call left.
     left: Cell<u64>,
+}
+
+#[cfg(test)]
+impl Instance {
+    // Exercise translated bodies independently of feature gates in validation.
+    // Only used with paired binary fixtures with identical declarations.
+    pub(crate) fn install_fixture_body(&mut self, bytes: &[u8]) {
+        let module = wasm_module::parse(bytes).unwrap();
+        assert_eq!(module.types, self.types);
+        assert_eq!(module.function_types, self.function_types);
+        assert_eq!(module.imported_function_count, self.linked.slots.len());
+        assert_eq!(self.funcs.len(), 1);
+        assert_eq!(module.function_bodies.len(), 1);
+        let canonical: Vec<_> = self
+            .types
+            .iter()
+            .map(|t| self.linked.signatures[&(t.params.clone(), t.results.clone())])
+            .collect();
+        let env = compile::Env {
+            module: &module,
+            canonical: &canonical,
+        };
+        self.funcs[0] = compile::compile(&env, bytes, 0).unwrap();
+    }
 }
 
 fn unsupported(what: &str) -> InstantiateError {

@@ -243,3 +243,97 @@ fn a_cancelled_callback_releases_the_suspended_operand_and_instance() {
     assert_eq!(PINNED.with(Cell::get), before);
     assert_eq!(LIVE_INSTANCES.with(Cell::get), live);
 }
+
+// Binary bodies for instructions gated in the validator. Run the very same
+// fixture on JSC, and in the VM replace only the stub body after linking.
+fn fixture_script(loader: &str, body: &str) -> String {
+    let helpers = include_str!("../../../../tests/wasm_function_import_vm/corpus.js")
+        .lines()
+        .take(36)
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{helpers}\n{loader}\n{body}")
+}
+
+fn translated_fixture(body: &str, expected: &str) {
+    let source = fixture_script(
+        r#"function loadFixture(f,op,i){
+        var q=inst(f([0]),i).exports;
+        print(q.x,Array.from(f(op)).join(','));
+        return q
+    }"#,
+        body,
+    );
+    let mut output = Vec::new();
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(2_000_000, |args| {
+            if let Some(function) = args[0]
+                .object()
+                .ok()
+                .and_then(super::ObjectRef::wasm_function)
+            {
+                let bytes = args[1]
+                    .to_string()
+                    .split(',')
+                    .map(|b| b.parse::<u8>().unwrap())
+                    .collect::<Vec<_>>();
+                function
+                    .instance
+                    .instance
+                    .borrow_mut()
+                    .install_fixture_body(&bytes);
+            } else {
+                output.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+        })
+        .unwrap();
+    assert_eq!(output.join("\n"), expected);
+}
+
+fn native_fixture(body: &str, expected: &str) {
+    let source = fixture_script(
+        "function loadFixture(f,op,i){return inst(f(op),i).exports}",
+        body,
+    );
+    let result = std::process::Command::new(std::env::var_os("NATIVE_JSC").unwrap())
+        .args(["-e", &source])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result);
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap().trim_end(),
+        expected
+    );
+}
+
+const EXCEPTION_REFS: &str = r#"function fixture(op){
+ return mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0]),imp('env','collect',[0,0])])),funcs([0]),sec(13,[1,0,0]),exports([exp('x',0,2),exp('tag',4,0)]),code([body(op)]))
+}
+function run(op,k){
+ var n=0, o, q=loadFixture(fixture,op,{env:{f:function(){throw o},collect:function(){n++;gc()}}});
+ o=k===1?null:k===2?new WebAssembly.Exception(q.tag,[]):{};
+ try{q.x();print('miss')}catch(e){print(n,e===o,e===o?'same':e.name+' '+e.message.split(' (evaluating')[0])}
+}
+var all=[2,105,31,64,1,3,0,16,0,11,15,11,16,1,10];
+run(all,0);run(all,1);
+run([2,105,31,64,1,1,0,0,16,0,11,15,11,16,1,10],2);
+run([208,105,10],0);
+run([2,105,31,64,1,3,0].concat(all,[11,15,11,16,1,10]),0);"#;
+const EXCEPTION_RESULT: &str = "1 true same\n1 true same\n1 true same\n0 false RuntimeError throw_ref on a null reference\n2 true same";
+
+#[test]
+fn exception_references_survive_resumption() {
+    translated_fixture(EXCEPTION_REFS, EXCEPTION_RESULT);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_exception_references_survive_resumption() {
+    native_fixture(EXCEPTION_REFS, EXCEPTION_RESULT);
+}

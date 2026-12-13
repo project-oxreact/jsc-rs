@@ -54,6 +54,7 @@ pub(super) enum Op {
     Call(u32),
     /// An imported function, by import index.
     CallHost(u32),
+    ThrowRef,
     Throw {
         tag: u32,
         count: u32,
@@ -115,6 +116,7 @@ pub(super) struct Handler {
     pub scope: usize,
     pub delegate: Option<usize>,
     pub rethrow: bool,
+    pub by_ref: bool,
     pub tag: Option<u32>,
     pub height: u32,
     pub target: usize,
@@ -171,7 +173,7 @@ struct Control {
     if_false: Option<usize>,
     try_end: Option<usize>,
     catch_entry: Option<usize>,
-    catches: Vec<(Option<u32>, u32)>,
+    catches: Vec<(Option<u32>, u32, bool)>,
 }
 
 fn inconsistent(what: &str) -> InstantiateError {
@@ -262,6 +264,21 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
     })
 }
 
+// A validated reference occupies a single slot, including the prefixed
+// (ref [null] heaptype) forms. Consume the heap type even in dead code.
+fn scalar_slot(reader: &mut Reader<'_>, ty: u8) -> Res<bool> {
+    Ok(match ty {
+        0x63 | 0x64 => matches!(
+            reader
+                .parse_var_int64()
+                .ok_or_else(|| inconsistent("heap type"))?,
+            -23 | -17 | -16 | -12 | 0..
+        ),
+        0x69 | 0x74 | 0x6f | 0x70 | 0x7c..=0x7f => true,
+        _ => false,
+    })
+}
+
 /// Reads the local declarations and returns the count of declared locals.
 fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
     let groups = reader
@@ -275,7 +292,7 @@ fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
         let ty = reader
             .parse_uint8()
             .ok_or_else(|| inconsistent("local declarations"))?;
-        if !matches!(ty, 0x6f | 0x70 | 0x7c..=0x7f) {
+        if !scalar_slot(reader, ty)? {
             return Err(unsupported("vector locals"));
         }
         total = total
@@ -362,6 +379,16 @@ impl Compiler<'_> {
     /// Reads a block type. In unreachable code only the encoding is skipped:
     /// nothing there is checked.
     fn block_type(&mut self) -> Res<(u32, u32)> {
+        if let Some(-29 | -28) = self.reader.peek_int7() {
+            let ty = self
+                .reader
+                .parse_uint8()
+                .ok_or_else(|| inconsistent("block ref"))?;
+            if !scalar_slot(&mut self.reader, ty)? {
+                return Err(unsupported("block ref"));
+            }
+            return Ok((0, 1));
+        }
         if !self.live {
             if let Some(-64 | -4..=-1 | -17 | -16) = self.reader.peek_int7() {
                 let _ = self.reader.parse_int7();
@@ -376,11 +403,7 @@ impl Compiler<'_> {
                     let _ = self.reader.parse_int7();
                     return Ok((0, 0));
                 }
-                -4..=-1 => {
-                    let _ = self.reader.parse_int7();
-                    return Ok((0, 1));
-                }
-                -17 | -16 => {
+                -4..=-1 | -17 | -16 | -23 | -12 => {
                     let _ = self.reader.parse_int7();
                     return Ok((0, 1));
                 }
@@ -466,9 +489,10 @@ impl Compiler<'_> {
                     self.nested_dead += 1;
                 }
                 for _ in 0..self.var_u32()? {
-                    let tag = match self.reader.parse_uint8() {
-                        Some(0) => Some(self.var_u32()?),
-                        Some(2) => None,
+                    let kind = self.reader.parse_uint8();
+                    let tag = match kind {
+                        Some(0 | 1) => Some(self.var_u32()?),
+                        Some(2 | 3) => None,
                         _ => return Err(unsupported("try_table catch kind")),
                     };
                     let depth = self.var_u32()?;
@@ -477,7 +501,7 @@ impl Compiler<'_> {
                             .last_mut()
                             .ok_or_else(|| inconsistent("try_table"))?
                             .catches
-                            .push((tag, depth));
+                            .push((tag, depth, matches!(kind, Some(1 | 3))));
                     }
                 }
             }
@@ -518,6 +542,12 @@ impl Compiler<'_> {
                     self.become_dead();
                 }
             }
+            0x0a => {
+                if self.live {
+                    self.emit(Op::ThrowRef, 1, 0)?;
+                    self.become_dead();
+                }
+            }
             0x09 => {
                 let depth = self.var_u32()? as usize;
                 if self.live {
@@ -554,6 +584,7 @@ impl Compiler<'_> {
                         scope,
                         delegate: Some(target),
                         rethrow: false,
+                        by_ref: false,
                         tag: None,
                         height: 0,
                         target: 0,
@@ -640,7 +671,7 @@ impl Compiler<'_> {
                         .reader
                         .parse_uint8()
                         .ok_or_else(|| inconsistent("select type"))?;
-                    if !matches!(ty, 0x6f | 0x70 | 0x7c..=0x7f) {
+                    if !scalar_slot(&mut self.reader, ty)? {
                         return Err(unsupported("select with a vector type"));
                     }
                 }
@@ -730,7 +761,7 @@ impl Compiler<'_> {
                     .parse_var_int32()
                     .ok_or_else(|| inconsistent("ref.null type"))?;
                 if self.live {
-                    if !matches!(heap_type, -17 | -16) {
+                    if !matches!(heap_type, -17 | -16 | -23 | -12 | 0..) {
                         return Err(inconsistent("ref.null type"));
                     }
                     self.emit(Op::Const(super::NULL_REF), 0, 1)?;
@@ -894,6 +925,7 @@ impl Compiler<'_> {
             scope,
             delegate: None,
             rethrow: false,
+            by_ref: false,
             tag,
             height: control.height,
             target,
@@ -957,13 +989,14 @@ impl Compiler<'_> {
         let here = self.here()?;
         self.patch(control.fixups, here)?;
         // Closing inside out preserves priority even for identical ranges.
-        for (tag, depth) in control.catches {
+        for (tag, depth, by_ref) in control.catches {
             let branch = self.branch(depth, Fixup::Handler(self.handlers.len()))?;
             self.handlers.push(Handler {
                 range: control.start..self.code.len(),
                 scope: self.controls.len(),
                 delegate: None,
                 rethrow: false,
+                by_ref,
                 tag,
                 height: branch.height,
                 target: branch.target as usize,

@@ -17,6 +17,7 @@ use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
 pub(crate) struct Caught {
+    pub by_ref: bool,
     pub slot: Option<usize>,
     pub tag: Option<u32>,
 }
@@ -54,6 +55,7 @@ pub(crate) enum TableAccess {
 }
 
 pub(crate) enum Raise {
+    Reference(u32),
     Tag(u32, Vec<u64>),
     Rethrow(usize),
 }
@@ -262,6 +264,7 @@ impl State {
                 frame.pc = handler.target;
                 self.frames.truncate(depth + 1);
                 return Ok(Some(Caught {
+                    by_ref: handler.by_ref,
                     slot: handler.rethrow.then_some(handler.scope),
                     tag: handler.tag,
                 }));
@@ -803,6 +806,14 @@ pub(super) fn drive(
                     .ok_or(Trap::Inconsistent)?;
                 let bits = state.stack.split_off(base);
                 host!(Ok::<_, Stop>(Some(Request::raise(Raise::Tag(tag, bits)))));
+            }
+            Op::ThrowRef => {
+                state.tick()?;
+                let bits = state.pop()?.checked_sub(1).ok_or(Trap::NullException)?;
+                let handle = u32::try_from(bits).map_err(|_| Trap::Inconsistent)?;
+                host!(Ok::<_, Stop>(Some(Request::raise(Raise::Reference(
+                    handle
+                )))));
             }
             Op::Rethrow(target) => {
                 state.tick()?;
