@@ -136,14 +136,10 @@ fn script_reports_unsupported_effects() {
             .any(|op| op.effect == UnsupportedEffect::Exception)
     );
 
+    // Calls are now supported as safe handoffs rather than rejected.
     let script = compile_source("function f(a){ return a+1; } f(1);");
-    let analysis = analyze_block(script.entry_block(), BlockClass::Entry).unwrap();
-    assert!(
-        analysis
-            .unsupported
-            .iter()
-            .any(|op| op.effect == UnsupportedEffect::Call)
-    );
+    let block = compile_entry(&script).unwrap();
+    assert_eq!(block.call_handoffs.len(), 1);
 
     // Non-scalar constants are rejected rather than miscompiled.
     let script = compile_source("let x = 'a'; x + 1;");
@@ -156,7 +152,8 @@ fn script_reports_unsupported_effects() {
 use jsc_rs::baseline::aarch64::Gpr;
 use jsc_rs::baseline::aarch64::double::decode_double_bits;
 use jsc_rs::baseline::aarch64::script::{
-    CompiledScriptBlock, compile_block, compile_entry, compile_function,
+    CompiledScriptBlock, ScriptHome, ScriptSlowExitKind, compile_block, compile_entry,
+    compile_function,
 };
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use jsc_rs::baseline::aarch64::{
@@ -173,10 +170,24 @@ struct Flags {
     v: bool,
 }
 
+#[derive(Clone)]
+struct MachineState {
+    x: [u64; 32],
+    fpr: [f64; 32],
+    memory: BTreeMap<u64, u64>,
+    flags: Flags,
+    sp: u64,
+}
+
 struct ModelOutcome {
     x0: u64,
     sp: u64,
     exited: bool,
+    slow: Option<ScriptSlowExitKind>,
+    slow_branch: Option<usize>,
+    call: Option<(usize, usize)>,
+    steps: usize,
+    state: MachineState,
 }
 
 fn word_at(bytes: &[u8], offset: usize) -> u32 {
@@ -293,11 +304,22 @@ fn fp_flags(left: f64, right: f64) -> Flags {
 fn run_script_block(
     block: &CompiledScriptBlock,
     arguments: &[(Gpr, u64)],
+    sp: u64,
+) -> ModelOutcome {
+    run_script_block_from(block, 0, arguments, sp, true, &[])
+}
+
+fn run_script_block_from(
+    block: &CompiledScriptBlock,
+    start_pc: usize,
+    arguments: &[(Gpr, u64)],
     mut sp: u64,
+    stop_at_call: bool,
+    presets: &[(ScriptHome, u64)],
 ) -> ModelOutcome {
     let bytes = block.linked.bytes();
     let code_size = block.linked.code_size;
-    let slow = block.slow_exits.first().map(|exit| exit.target_offset);
+    let slow_target = block.slow_exits.first().map(|exit| exit.target_offset);
     let mut x = [0u64; 32];
     let mut fpr = [0.0f64; 32];
     let mut memory: BTreeMap<u64, u64> = BTreeMap::new();
@@ -305,15 +327,51 @@ fn run_script_block(
     for &(reg, value) in arguments {
         x[reg.code() as usize] = value;
     }
+    for &(home, value) in presets {
+        match home {
+            ScriptHome::ArgReg(reg) | ScriptHome::Reg(reg) => x[reg.code() as usize] = value,
+            ScriptHome::Slot(slot) => {
+                memory.insert(sp + u64::from(slot) * 8, value);
+            }
+        }
+    }
     let mut flags = Flags::default();
-    let mut pc = 0usize;
+    let mut pc = start_pc;
     let mut steps = 0usize;
     let mut exited = false;
+    let mut slow_branch: Option<usize> = None;
+    let snapshot =
+        |x: &[u64; 32], fpr: &[f64; 32], memory: &BTreeMap<u64, u64>, flags: Flags, sp: u64| {
+            MachineState {
+                x: *x,
+                fpr: *fpr,
+                memory: memory.clone(),
+                flags,
+                sp,
+            }
+        };
 
     while pc < code_size {
         steps += 1;
         assert!(steps < 4096, "model exceeded its step bound");
-        if Some(pc) == slow {
+        if stop_at_call
+            && let Some(site) = block
+                .call_handoffs
+                .iter()
+                .find(|site| site.code_offset == pc)
+        {
+            return ModelOutcome {
+                x0: x[0],
+                sp,
+                exited: false,
+                slow: None,
+                slow_branch: None,
+                call: Some((site.pc, site.resume_pc)),
+                steps,
+                state: snapshot(&x, &fpr, &memory, flags, sp),
+            };
+        }
+        if Some(pc) == slow_target {
             exited = true;
             break;
         }
@@ -327,14 +385,22 @@ fn run_script_block(
         }
         if word & 0xFC00_0000 == 0x1400_0000 {
             let imm = sign_extend(word & 0x03ff_ffff, 26);
-            pc = (pc as i64 + imm * 4) as usize;
+            let target = (pc as i64 + imm * 4) as usize;
+            if Some(target) == slow_target {
+                slow_branch = Some(pc);
+            }
+            pc = target;
             continue;
         }
         if word & 0xFF00_0010 == 0x5400_0000 {
             let condition = word & 0xf;
             let imm = sign_extend((word >> 5) & 0x7ffff, 19);
             if eval_cond(condition, flags) {
-                pc = (pc as i64 + imm * 4) as usize;
+                let target = (pc as i64 + imm * 4) as usize;
+                if Some(target) == slow_target {
+                    slow_branch = Some(pc);
+                }
+                pc = target;
             } else {
                 pc += 4;
             }
@@ -530,10 +596,22 @@ fn run_script_block(
         panic!("unexpected instruction word {word:#010x} at {pc:#x}");
     }
 
+    let exit = slow_branch.and_then(|offset| {
+        block
+            .slow_exits
+            .iter()
+            .find(|exit| exit.byte_offset == offset)
+            .map(|exit| exit.kind)
+    });
     ModelOutcome {
         x0: x[0],
         sp,
         exited,
+        slow: exit,
+        slow_branch,
+        call: None,
+        steps,
+        state: snapshot(&x, &fpr, &memory, flags, sp),
     }
 }
 
@@ -763,4 +841,123 @@ fn script_compiles_and_runs_equality_branch() {
     let outcome = run_script_block(&block, &[], 0x1000);
     assert!(!outcome.exited);
     assert_eq!(outcome.x0, int(7));
+}
+
+#[test]
+fn script_call_handoff_and_resume() {
+    use jsc_rs::baseline::aarch64::ret_word;
+    use jsc_rs::baseline::aarch64::script::ScriptExecution;
+
+    let script = compile_source("function g(a){ return a+1; } function f(a){ return g(a); } f(2);");
+    let block = compile_function(&script, 1).unwrap();
+    assert_eq!(block.call_handoffs.len(), 1);
+    let first = run_script_block(&block, &[(Gpr::X0, int(2))], 0x1000);
+    let (pc, resume_pc) = first.call.expect("call handoff");
+    let site = block.call_handoffs[0];
+    assert_eq!(site.pc, pc);
+    assert_eq!(site.resume_pc, resume_pc);
+    assert_eq!(
+        block.call_handoff_outcome(&site, 100),
+        ScriptExecution::CallHandoff {
+            pc,
+            resume_pc,
+            remaining_budget: 100
+        }
+    );
+    assert_eq!(site.argc, 2);
+    assert_eq!(site.dst, Some(-5));
+
+    let entry = block.resume_entry(resume_pc).unwrap();
+    assert_eq!(entry, site.code_offset);
+    let home = site.dst_home.expect("call destination home");
+    let resumed = run_script_block_from(
+        &block,
+        entry,
+        &[(Gpr::X0, int(2))],
+        first.sp,
+        false,
+        &[(home, int(3))],
+    );
+    assert!(resumed.call.is_none());
+    assert_eq!(resumed.x0, int(3));
+
+    // The block's slow stub restores the frame using Apple-verified encoders.
+    let frame = block.linked.frame.frame_size;
+    let target = block.slow_exits.first().map(|exit| exit.target_offset);
+    if let Some(target) = target {
+        let expected = [
+            jsc_rs::baseline::aarch64::add_sub_imm_word(
+                DataSize::X,
+                AddOp::Add,
+                Gpr::SP,
+                Gpr::SP,
+                frame,
+                0,
+            )
+            .unwrap(),
+            ret_word(Gpr::LR),
+        ];
+        let mut bytes = Vec::new();
+        for word in expected {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        assert_eq!(&block.linked.bytes[target..target + 8], bytes.as_slice());
+    }
+}
+
+#[test]
+fn script_slow_exit_recovery_metadata() {
+    use jsc_rs::baseline::aarch64::script::ScriptExecution;
+
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let outcome = run_script_block(
+        &block,
+        &[(Gpr::X0, ValueBits::TRUE.raw()), (Gpr::X1, int(2))],
+        0x1000,
+    );
+    assert!(outcome.exited);
+    assert_eq!(outcome.slow, Some(ScriptSlowExitKind::LhsNotInt32));
+    let branch = outcome.slow_branch.expect("slow branch offset");
+    assert_eq!(
+        block.slow_exit_at(branch, 100),
+        Some(ScriptExecution::SlowExit {
+            pc: 13,
+            reason: ScriptSlowExitKind::LhsNotInt32,
+            remaining_budget: 100
+        })
+    );
+    assert!(block.resume_entry(13).is_some());
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn script_outcomes_map_to_native_execution_seam() {
+    use jsc_rs::baseline::{NativeExecution, SlowExitReason};
+
+    let script = compile_source("function g(a){ return a+1; } function f(a){ return g(a); } f(2);");
+    let block = compile_function(&script, 1).unwrap();
+    let site = block.call_handoffs[0];
+    let mapped: NativeExecution = block.call_handoff_outcome(&site, 7).into();
+    assert_eq!(
+        mapped,
+        NativeExecution::CallHandoff {
+            pc: site.pc,
+            resume_pc: site.resume_pc,
+            remaining_budget: 7
+        }
+    );
+
+    let script = compile_source("function f(a,b){ return a+b; } f(1,2);");
+    let block = compile_function(&script, 0).unwrap();
+    let exit = block.slow_exits[0];
+    let mapped: NativeExecution = block.slow_exit_outcome(&exit, 9).into();
+    assert_eq!(
+        mapped,
+        NativeExecution::SlowExit {
+            pc: exit.bytecode_offset,
+            reason: SlowExitReason::LhsNotInt32,
+            remaining_budget: 9
+        }
+    );
 }

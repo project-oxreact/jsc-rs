@@ -2,7 +2,7 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/bytecode/{PreciseJumpTargetsInlines.h,CodeBlock.cpp}
-//   Source/JavaScriptCore/jit/{JIT.cpp,JITArithmetic.cpp,AssemblyHelpers.h}
+//   Source/JavaScriptCore/jit/{JIT.cpp,JITCall.cpp,JITArithmetic.cpp,AssemblyHelpers.h}
 // See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
 
 //! End-to-end analysis and compilation of real frontend script blocks.
@@ -30,6 +30,16 @@
 //! spill slots for the remainder; independent move runs use parallel-move
 //! scheduling. Every slow exit records a stack map, a resume edge and a source
 //! PC. The linked block is data only and is never mapped executable.
+//!
+//! # Calls and recovery
+//!
+//! A supported `op_call`/`op_call_ignore_result` is a zero-length handoff marker
+//! in the linked block: [`CallHandoffSite`] records the source PC, the bytecode
+//! resume PC, the callee/argv/argc operands and the destination home. The
+//! dispatcher resumes the compiled block at [`CompiledScriptBlock::resume_entry`]
+//! after the VM completes the call. [`ScriptExecution`] mirrors the existing
+//! `NativeExecution` seam (`Return`, `SlowExit`, `CallHandoff`, `BudgetExceeded`)
+//! so slow exits and call handoffs can be recovered without native publication.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -66,6 +76,8 @@ const OP_JNSTRICTEQ: u8 = 83;
 const OP_RET: u8 = 107;
 const OP_LOOP_HINT: u8 = 94;
 const OP_CHECK_TRAPS: u8 = 125;
+const OP_CALL: u8 = 27;
+const OP_CALL_IGNORE_RESULT: u8 = 28;
 
 /// Which block of a compiled script is being analyzed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,6 +277,7 @@ struct DecodedOp {
     name: &'static str,
     operands: Vec<Value>,
     branch_target: Option<usize>,
+    size: usize,
 }
 
 fn decode_ops(block: BlockView<'_>) -> Result<Vec<DecodedOp>, ScriptError> {
@@ -294,6 +307,7 @@ fn decode_ops(block: BlockView<'_>) -> Result<Vec<DecodedOp>, ScriptError> {
             name: instruction.opcode().name,
             operands,
             branch_target,
+            size: instruction.size(),
         });
     }
     Ok(ops)
@@ -389,6 +403,8 @@ fn is_supported(opcode: u8) -> bool {
             | OP_JNSTRICTEQ
             | OP_RET
             | OP_LOOP_HINT
+            | OP_CALL
+            | OP_CALL_IGNORE_RESULT
     )
 }
 
@@ -536,7 +552,7 @@ pub fn analyze_block(
                     };
                     operand_kind(block, &kinds, src)?
                 }
-                OP_GET_ARGUMENT => ValueKind::Unknown,
+                OP_GET_ARGUMENT | OP_CALL => ValueKind::Unknown,
                 OP_ADD | OP_SUB | OP_MUL => {
                     let (Some(lhs), Some(rhs)) =
                         (op.operands.get(1).copied(), op.operands.get(2).copied())
@@ -753,6 +769,19 @@ fn compute_liveness(ops: &[DecodedOp]) -> Result<(LiveSets, LiveSets), ScriptErr
             OP_GET_ARGUMENT => {
                 if let Some(dst) = register(&op.operands, 0) {
                     defs.insert(dst);
+                }
+            }
+            OP_CALL => {
+                if let Some(dst) = register(&op.operands, 0) {
+                    defs.insert(dst);
+                }
+                if let Some(callee) = op.operands.get(1).copied() {
+                    use_operand(callee);
+                }
+            }
+            OP_CALL_IGNORE_RESULT => {
+                if let Some(callee) = op.operands.first().copied() {
+                    use_operand(callee);
                 }
             }
             OP_ADD | OP_SUB | OP_MUL | OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ | OP_EQ
@@ -998,6 +1027,54 @@ pub struct ScriptSlowExit {
     pub target_offset: usize,
 }
 
+/// A virtual register's physical home at a handoff site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptHome {
+    ArgReg(Gpr),
+    Reg(Gpr),
+    Slot(u32),
+}
+
+/// A supported `op_call`/`op_call_ignore_result` handoff marker.
+///
+/// The call emits no machine code: it is a zero-length marker at `code_offset`
+/// where the safe dispatcher hands the call to the VM and re-enters the compiled
+/// block at the same code offset with the destination value materialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallHandoffSite {
+    pub pc: usize,
+    pub resume_pc: usize,
+    pub code_offset: usize,
+    pub callee: i32,
+    pub argc: u32,
+    pub argv: u32,
+    pub dst: Option<i32>,
+    pub dst_home: Option<ScriptHome>,
+}
+
+/// A safe dispatcher outcome, mirroring the existing Baseline execution seam
+/// (`NativeExecution`) without executing native code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptExecution {
+    Return {
+        value: u64,
+        remaining_budget: usize,
+    },
+    SlowExit {
+        pc: usize,
+        reason: ScriptSlowExitKind,
+        remaining_budget: usize,
+    },
+    CallHandoff {
+        pc: usize,
+        resume_pc: usize,
+        remaining_budget: usize,
+    },
+    BudgetExceeded {
+        pc: usize,
+    },
+}
+
 /// A compiled, non-executable script block plus its analysis and slow exits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledScriptBlock {
@@ -1005,6 +1082,104 @@ pub struct CompiledScriptBlock {
     pub info: ScriptBlockInfo,
     pub analysis: ScriptAnalysis,
     pub slow_exits: Vec<ScriptSlowExit>,
+    pub call_handoffs: Vec<CallHandoffSite>,
+    pub resume_entries: BTreeMap<usize, usize>,
+}
+
+impl CompiledScriptBlock {
+    /// Code offset of the compiled resume entry for a bytecode offset.
+    #[must_use]
+    pub fn resume_entry(&self, bytecode_offset: usize) -> Option<usize> {
+        self.resume_entries.get(&bytecode_offset).copied()
+    }
+
+    /// Safe dispatcher outcome for a recorded slow exit.
+    #[must_use]
+    pub fn slow_exit_outcome(
+        &self,
+        exit: &ScriptSlowExit,
+        remaining_budget: usize,
+    ) -> ScriptExecution {
+        ScriptExecution::SlowExit {
+            pc: exit.bytecode_offset,
+            reason: exit.kind,
+            remaining_budget,
+        }
+    }
+
+    /// Safe dispatcher outcome for a recorded call handoff.
+    #[must_use]
+    pub fn call_handoff_outcome(
+        &self,
+        site: &CallHandoffSite,
+        remaining_budget: usize,
+    ) -> ScriptExecution {
+        ScriptExecution::CallHandoff {
+            pc: site.pc,
+            resume_pc: site.resume_pc,
+            remaining_budget,
+        }
+    }
+
+    /// Find the slow exit whose branch is at `byte_offset` and return its
+    /// dispatcher outcome.
+    #[must_use]
+    pub fn slow_exit_at(
+        &self,
+        byte_offset: usize,
+        remaining_budget: usize,
+    ) -> Option<ScriptExecution> {
+        self.slow_exits
+            .iter()
+            .find(|exit| exit.byte_offset == byte_offset)
+            .map(|exit| self.slow_exit_outcome(exit, remaining_budget))
+    }
+}
+
+/// Map a safe outcome onto the existing Baseline `NativeExecution` seam.
+#[cfg(feature = "baseline-jit")]
+impl From<ScriptExecution> for super::super::function::NativeExecution {
+    fn from(execution: ScriptExecution) -> Self {
+        use super::super::function::SlowExitReason;
+        match execution {
+            ScriptExecution::Return {
+                value,
+                remaining_budget,
+            } => Self::Return {
+                value: crate::interpreter::RuntimeValue::Scalar(
+                    crate::values::ValueBits::from_raw(value),
+                ),
+                remaining_budget,
+            },
+            ScriptExecution::SlowExit {
+                pc,
+                reason,
+                remaining_budget,
+            } => Self::SlowExit {
+                pc,
+                reason: match reason {
+                    ScriptSlowExitKind::LhsNotInt32 => SlowExitReason::LhsNotInt32,
+                    ScriptSlowExitKind::RhsNotInt32 => SlowExitReason::RhsNotInt32,
+                    ScriptSlowExitKind::Int32Overflow => SlowExitReason::Int32Overflow,
+                    ScriptSlowExitKind::UnsupportedTruthiness
+                    | ScriptSlowExitKind::UnsupportedEquality => {
+                        SlowExitReason::NonInt32OrBooleanCondition
+                    }
+                },
+                remaining_budget,
+            },
+            ScriptExecution::CallHandoff {
+                pc,
+                resume_pc,
+                remaining_budget,
+            } => Self::CallHandoff {
+                pc,
+                resume_pc,
+                remaining_budget,
+            },
+            ScriptExecution::BudgetExceeded { pc } => Self::BudgetExceeded { pc },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1106,6 +1281,8 @@ struct ScriptCompiler<'a> {
     next_exit_site: u32,
     offset_labels: BTreeMap<usize, LabelId>,
     branch_targets: BTreeSet<usize>,
+    call_handoffs: Vec<CallHandoffSite>,
+    resume_entries: BTreeMap<usize, usize>,
 }
 
 impl<'a> ScriptCompiler<'a> {
@@ -1139,6 +1316,8 @@ impl<'a> ScriptCompiler<'a> {
             next_exit_site,
             offset_labels,
             branch_targets,
+            call_handoffs: Vec::new(),
+            resume_entries: BTreeMap::new(),
         })
     }
 
@@ -1831,6 +2010,9 @@ impl<'a> ScriptCompiler<'a> {
         while index < self.ops.len() {
             let offset = self.ops[index].offset;
             self.bind_offset(offset)?;
+            self.resume_entries
+                .entry(offset)
+                .or_insert(self.builder.len());
             let opcode = self.ops[index].opcode;
             let operands = self.ops[index].operands.clone();
             let site = instruction_site(index);
@@ -1842,6 +2024,48 @@ impl<'a> ScriptCompiler<'a> {
                 OP_MOV => {
                     let consumed = self.emit_mov(index, site)?;
                     index += consumed;
+                }
+                OP_CALL | OP_CALL_IGNORE_RESULT => {
+                    let (callee, argc, argv, dst) = if opcode == OP_CALL {
+                        (
+                            register(&operands, 1),
+                            unsigned(&operands, 2),
+                            unsigned(&operands, 3),
+                            register(&operands, 0),
+                        )
+                    } else {
+                        (
+                            register(&operands, 0),
+                            unsigned(&operands, 1),
+                            unsigned(&operands, 2),
+                            None,
+                        )
+                    };
+                    let callee = callee.ok_or(ScriptError::UnsupportedValue {
+                        offset,
+                        reason: "call callee is not a virtual register",
+                    })?;
+                    let resume_pc = offset + self.ops[index].size;
+                    let code_offset = self.builder.len();
+                    let dst_home = dst.and_then(|register| {
+                        self.allocation
+                            .homes
+                            .get(&register)
+                            .copied()
+                            .map(public_home)
+                    });
+                    self.call_handoffs.push(CallHandoffSite {
+                        pc: offset,
+                        resume_pc,
+                        code_offset,
+                        callee,
+                        argc: argc.unwrap_or(0),
+                        argv: argv.unwrap_or(0),
+                        dst,
+                        dst_home,
+                    });
+                    self.resume_entries.insert(resume_pc, code_offset);
+                    index += 1;
                 }
                 _ => {
                     let emits_code = opcode != OP_ENTER;
@@ -2097,6 +2321,8 @@ impl<'a> ScriptCompiler<'a> {
             allocation,
             analysis,
             slow_exits,
+            call_handoffs,
+            resume_entries,
             ..
         } = self;
         let linked = builder.finish().map_err(ScriptError::Block)?;
@@ -2106,12 +2332,22 @@ impl<'a> ScriptCompiler<'a> {
             info: analysis.info.clone(),
             analysis,
             slow_exits,
+            call_handoffs,
+            resume_entries,
         })
     }
 }
 
 fn ops_branch_targets(ops: &[DecodedOp]) -> BTreeSet<usize> {
     ops.iter().filter_map(|op| op.branch_target).collect()
+}
+
+fn public_home(home: Home) -> ScriptHome {
+    match home {
+        Home::ArgReg(reg) => ScriptHome::ArgReg(reg),
+        Home::Reg(reg) => ScriptHome::Reg(reg),
+        Home::Slot(slot) => ScriptHome::Slot(slot),
+    }
 }
 
 fn error_text(error: super::integer::ParallelMoveError) -> &'static str {
