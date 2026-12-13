@@ -176,18 +176,12 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-enumeration-order.js",
         Fails("Execution error: Unsupported { offset: 0, opcode: \"Proxy operation\" }"),
     ),
-    (
-        "symbol-hasInstance.js",
-        Fails("opcode: \"Symbol.hasInstance\""),
-    ),
+    ("symbol-hasInstance.js", Passes),
     ("symbol-tostringtag-watchpoints.js", Passes),
     ("spread-set-own-symbol-iterator-side-effects.js", Passes),
     ("megamorphic-ic-symbol.js", Passes),
     // `instanceof`.
-    (
-        "instanceof-custom-hasinstancesymbol.js",
-        Fails("Invalid or unsupported binding x"),
-    ),
+    ("instanceof-custom-hasinstancesymbol.js", Passes),
     ("private-method-polymorphic-with-constant-symbol.js", Passes),
     ("symbol-instanceof.js", Passes),
     ("symbol-prototype-to-string-intrinsic.js", Passes),
