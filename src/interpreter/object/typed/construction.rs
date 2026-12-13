@@ -18,6 +18,7 @@ pub(crate) enum TypedOp {
     SetTyped,
     FillValue,
     CopyWithinTyped,
+    AtIndex,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -223,6 +224,11 @@ impl Runtime<'_> {
                     return Err(self.throw_range_error("Offset should not be negative", site));
                 }
                 Ok(Word::from_number_purified(integer.min(usize::MAX as f64)).into())
+            }
+            TypedOp::AtIndex => {
+                let number = args[0].try_to_number()?;
+                let integer = if number.is_nan() { 0.0 } else { number.trunc() };
+                Ok(Word::from_number_purified(integer).into())
             }
             TypedOp::CopyWithinTyped => {
                 let view = view_at(0)?;

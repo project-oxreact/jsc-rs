@@ -107,6 +107,9 @@ pub(crate) enum BuiltinFrame {
     /// `TypedArray.prototype.copyWithin` with observable target/start/end
     /// conversions and a live-length overlap-safe copy.
     TypedCopyWithinObservable,
+    /// `TypedArray.prototype.at` with an observable index: the index is
+    /// relative to the length captured before its conversion.
+    TypedAtObservable,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -187,6 +190,7 @@ impl BuiltinFrame {
             Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
             Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
+            Self::TypedAtObservable => 1,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0

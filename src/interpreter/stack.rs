@@ -114,6 +114,26 @@ fn typed_copy_within_observable(
             .any(|argument| matches!(argument, RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `at` with an object index, whose
+/// conversion must run in the VM. Primitive indices keep the native fast path.
+fn typed_at_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::At)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && matches!(args.first(), Some(RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -702,6 +722,12 @@ impl<'a, B: Copy> Stack<'a, B> {
                     typed_copy_within_observable(method, &call.receiver, args)
                 }) {
                     Some(BuiltinFrame::TypedCopyWithinObservable)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_at_observable(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedAtObservable)
                 } else {
                     match call.function.host_constructor() {
                         Some(HostConstructor::Collection(kind)) if construct => {
@@ -2183,6 +2209,8 @@ fn execute_script_inner<B: ScriptHost>(
                                             method, &receiver, &args,
                                         ) {
                                             Some(BuiltinFrame::TypedCopyWithinObservable)
+                                        } else if typed_at_observable(method, &receiver, &args) {
+                                            Some(BuiltinFrame::TypedAtObservable)
                                         } else {
                                             None
                                         };

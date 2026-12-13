@@ -207,6 +207,44 @@ impl Compiler<'_> {
         Ok((target, 3))
     }
 
+    /// `TypedArray.prototype.at` with an observable index. The view length is
+    /// captured before conversion; a negative index is offset from that
+    /// length, then the element is read through the live view bounds.
+    fn typed_at_observable_frame(&mut self) -> Result<(i32, usize)> {
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let raw = FIRST_ARGUMENT as i32;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let number = self.primitive(raw, (0, 0), Hint::Number)?;
+        let index = self.local()?;
+        let converted = self.typed_step(TypedOp::AtIndex, &[number])?;
+        self.mov(index, converted)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let positive = self.out.new_label();
+        let negative = self.binary(BinaryOp::Lt, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(negative)], positive)?;
+        let adjusted = self.binary(BinaryOp::Add, index, length, 0)?;
+        self.mov(index, adjusted)?;
+        self.out.bind(positive)?;
+        let result = self.local()?;
+        let miss = self.out.new_label();
+        let done = self.out.new_label();
+        let below = self.binary(BinaryOp::Lt, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(below)], miss)?;
+        let past = self.binary(BinaryOp::Ge, index, length, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(past)], miss)?;
+        let value = self.get_member((target, index))?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(miss)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.mov(result, undefined)?;
+        self.out.bind(done)?;
+        Ok((result, 1))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -443,6 +481,7 @@ impl Compiler<'_> {
             TypedSetTypedOffset => return self.typed_set_typed_offset_frame(),
             TypedFillObservable => return self.typed_fill_observable_frame(),
             TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
+            TypedAtObservable => return self.typed_at_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),
