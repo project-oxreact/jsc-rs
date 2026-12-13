@@ -98,8 +98,15 @@ Computed field names are evaluated once per class. Instance initializers run
 on each construction, after `super()` in derived classes. Methods can read,
 write and call inherited members through `super`. Calling a class without
 `new` throws a `TypeError`. `Reflect.construct` accepts script constructors
-and an optional new target. Private elements and subclassing builtins
-remain unsupported.
+and an optional new target. Instance and static private data fields support
+reads, writes and brand checks with `#field in object`. Each evaluation of
+a class creates distinct private names. Private methods and subclassing
+builtins remain unsupported.
+
+`new Proxy(target, handler)` supports ordinary object targets and scripted
+`get` and `set` traps, including symbol keys. The interpreter checks the
+target's immutable properties after a trap returns. Callable targets and
+the remaining proxy operations are incomplete.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
@@ -130,7 +137,9 @@ UTC date operations work in the default build. Local time requires the `system-i
 Scripts can escape literal pattern text with `RegExp.escape` and inspect
 `source`, `flags` and individual flag getters on `RegExp.prototype`.
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
-`search`, `split`, `replace` and `replaceAll`. Named captures are available
+`search`, `split`, `replace` and `replaceAll`. String `matchAll` returns a
+lazy iterator for global regular expressions and primitive patterns.
+The `d` flag exposes capture ranges in `match.indices`. Named captures are available
 through `match.groups`, named backreferences and `$<name>` replacement
 strings. Patterns can use positive and negative lookbehind and scoped
 modifiers such as `(?i:word)`. Legacy properties such as `RegExp.$1`
@@ -179,10 +188,17 @@ still reach it earlier. The plan identifies type checks, overflow
 handling and where execution would resume after a
 slow path. See the [function examples](tests/baseline_functions.rs).
 
-[Air](src/air.rs), the low-level representation used by the B3 backend,
-can compute which temporary values must remain live across instructions
-and control-flow edges. These compiler components do not yet generate
-machine code. All JavaScript execution still uses the interpreter.
+[`Script::baseline_candidates()`](src/compiler/hot_blocks.rs) selects
+blocks that crossed their threshold. At supported loop entries it can
+identify which locals must survive a transfer out of the interpreter.
+The [Linux x86-64 encoder](src/baseline/x86_64.rs) emits machine code
+for guarded 32-bit integer addition and subtraction, with exits for
+unexpected types and overflow. The engine still executes all JavaScript
+in the interpreter.
+
+The [DFG](src/dfg.rs) uses arithmetic profiles to predict addition results.
+[B3](src/b3.rs) can fold integer constants. [Air](src/air.rs) computes
+temporary liveness and identifies which values need separate registers.
 
 ### What the complete port includes
 
@@ -192,8 +208,8 @@ machine code. All JavaScript execution still uses the interpreter.
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
-| JavaScript execution | Rust interpreter, inline caches, arithmetic profiling and Baseline addition and subtraction plans | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
-| Machine code | Air temporary liveness analysis | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
+| JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, hot block selection and DFG addition predictions | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
+| Machine code | Baseline x86-64 integer arithmetic encoding, B3 integer folding and Air register interference | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
 | Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
