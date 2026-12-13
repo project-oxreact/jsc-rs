@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Temporary liveness for Air, the machine-level IR of the B3/FTL JIT.
+//!
+//! Blocks are a straight sequence and successors are indices into that
+//! sequence. The solver is the backward fixed point from WTF `Liveness`:
+//! a block's live-out is the union of its successors' live-ins plus late
+//! uses of its terminal, and live-in applies early/late uses and defs at
+//! instruction boundaries. GP and FP temporaries stay in separate banks
+//! unless the analysis is unified. This does not emit code or allocate
+//! executable memory.
+//!
+//! ```
+//! use jsc_rs::air::{analyze, Block, Code, Inst, Mention, Options, Role, Tmp};
+//! let tmp = Tmp::gp(0);
+//! let code = Code {
+//!     blocks: vec![
+//!         Block {
+//!             insts: vec![Inst::mentions([Mention::new(tmp, Role::Def)])],
+//!             successors: vec![1],
+//!         },
+//!         Block {
+//!             insts: vec![Inst::mentions([Mention::new(tmp, Role::Use)])],
+//!             successors: vec![],
+//!         },
+//!     ],
+//! };
+//! let live = analyze(&code, Options::default())?;
+//! assert!(live.blocks[0].live_in.is_empty());
+//! assert!(live.blocks[1].live_in.contains(&tmp));
+//! # Ok::<(), jsc_rs::air::Error>(())
+//! ```
+
+mod liveness;
+mod role;
+
+pub use liveness::{
+    BlockLiveness, Error, Liveness, MAX_BLOCKS, MAX_INSTS, MAX_OPERANDS, MAX_TMP_INDEX, Options,
+    Storage, analyze,
+};
+pub use role::{Bank, Role, Temperature};
+
+use std::collections::BTreeSet;
+
+/// One bank of Air's temporary space. The index is the caller's absolute
+/// index in that bank, covering fixed registers and unallocated temps alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Tmp {
+    pub bank: Bank,
+    pub index: u32,
+}
+
+impl Tmp {
+    pub const fn gp(index: u32) -> Self {
+        Self {
+            bank: Bank::Gp,
+            index,
+        }
+    }
+
+    pub const fn fp(index: u32) -> Self {
+        Self {
+            bank: Bank::Fp,
+            index,
+        }
+    }
+}
+
+impl std::fmt::Display for Tmp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self.bank {
+            Bank::Gp => "gp",
+            Bank::Fp => "fp",
+        };
+        write!(f, "{name}{}", self.index)
+    }
+}
+
+/// A temporary mentioned with an [`Role`]. Address forms are already lowered:
+/// a base or index temporary is a [`Role::Use`], which is what Air reports
+/// for the temporaries inside an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Mention {
+    pub tmp: Tmp,
+    pub role: Role,
+}
+
+impl Mention {
+    pub const fn new(tmp: Tmp, role: Role) -> Self {
+        Self { tmp, role }
+    }
+}
+
+/// One Air instruction, reduced to the roles liveness reads.
+///
+/// `early_clobbers` are `extraEarlyClobberedRegs` (early defs). `late_clobbers`
+/// are `extraClobberedRegs` (late defs). A clobber kills the whole temporary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inst {
+    pub mentions: Vec<Mention>,
+    pub early_clobbers: Vec<Tmp>,
+    pub late_clobbers: Vec<Tmp>,
+}
+
+impl Inst {
+    pub fn mentions(mentions: impl IntoIterator<Item = Mention>) -> Self {
+        Self {
+            mentions: mentions.into_iter().collect(),
+            early_clobbers: Vec::new(),
+            late_clobbers: Vec::new(),
+        }
+    }
+
+    pub fn pad() -> Self {
+        Self::mentions([])
+    }
+
+    pub fn with_early_clobbers(mut self, tmps: impl IntoIterator<Item = Tmp>) -> Self {
+        self.early_clobbers.extend(tmps);
+        self
+    }
+
+    pub fn with_late_clobbers(mut self, tmps: impl IntoIterator<Item = Tmp>) -> Self {
+        self.late_clobbers.extend(tmps);
+        self
+    }
+}
+
+/// A block id is the index of the block in [`Code::blocks`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub insts: Vec<Inst>,
+    pub successors: Vec<u32>,
+}
+
+impl Block {
+    pub fn new(
+        insts: impl IntoIterator<Item = Inst>,
+        successors: impl IntoIterator<Item = u32>,
+    ) -> Self {
+        Self {
+            insts: insts.into_iter().collect(),
+            successors: successors.into_iter().collect(),
+        }
+    }
+}
+
+/// The whole procedure. Every index in `blocks` is a real block, including
+/// blocks the entry cannot reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Code {
+    pub blocks: Vec<Block>,
+}
+
+impl Code {
+    pub fn new(blocks: impl IntoIterator<Item = Block>) -> Self {
+        Self {
+            blocks: blocks.into_iter().collect(),
+        }
+    }
+}
+
+/// Live temporaries at one instruction boundary.
+///
+/// Boundary `i` sits before instruction `i`. The last boundary sits after the
+/// terminal. `live` is the allocator's set at that point: uses recorded here
+/// are already included, and defs recorded here are not yet removed. Removing
+/// `boundaries[0].defs` from `boundaries[0].live` yields the block's live-in.
+///
+/// Air places the late roles of instruction `i` and the early roles of
+/// instruction `i + 1` on the same boundary, and a def hides a use of the
+/// same temporary there. `padInterference` inserts an empty instruction
+/// between a late use or def and a following early def so those roles stay
+/// ordered. [`Inst::pad`] is that separator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Boundary {
+    pub uses: BTreeSet<Tmp>,
+    pub defs: BTreeSet<Tmp>,
+    pub live: BTreeSet<Tmp>,
+}
+
+#[cfg(test)]
+mod tests;
