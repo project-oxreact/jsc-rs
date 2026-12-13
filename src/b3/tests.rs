@@ -3297,3 +3297,70 @@ fn equal_or_unordered_folds_nan_paths_and_signed_zero() {
         .unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- FramePointer and Nop through the SSA representation ----
+
+#[test]
+fn frame_pointer_is_childless_int64_symbolic_and_pure() {
+    let mut proc = Procedure::new();
+    let id = proc.add_frame_pointer(Origin::bytecode(1700));
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::FramePointer);
+    assert_eq!(v.num_children(), 0, "B3Validate: no children");
+    assert_eq!(v.ty(), Type::Int64, "typeFor returns pointerType()");
+    assert_eq!(v.origin().bytecode_index(), Some(1700));
+    assert!(!v.exits_sideways());
+    assert!(!v.is_free(), "pinned isFree() does not list FramePointer");
+    assert!(v.is_pure(), "reads nothing, writes nothing");
+    // Explicit non-folding: no constant exists to fold to.
+    assert_eq!(proc.fold_binary(id), None);
+    // A child is rejected by arity validation.
+    let c = proc.add_const32(Origin::NONE, 1);
+    assert!(matches!(
+        super::value::num_children_for_kind(Kind::new(Opcode::FramePointer), 1),
+        Err(ValueError::BadChildCount {
+            opcode: Opcode::FramePointer,
+            ..
+        })
+    ));
+    let _ = c;
+}
+
+#[test]
+fn nop_is_childless_void_free_and_never_folds() {
+    let mut proc = Procedure::new();
+    let id = proc.add_nop(Origin::bytecode(1710));
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Nop);
+    assert_eq!(v.num_children(), 0, "B3Validate: no children");
+    assert_eq!(v.ty(), Type::Void, "typeFor returns Void");
+    assert_eq!(v.origin().bytecode_index(), Some(1710));
+    assert!(!v.exits_sideways());
+    assert!(v.is_free(), "pinned isFree() lists Nop");
+    assert!(v.is_pure());
+    assert_eq!(proc.fold_binary(id), None, "Nop never constant-folds");
+    // A child is rejected by arity validation.
+    assert!(matches!(
+        super::value::num_children_for_kind(Kind::new(Opcode::Nop), 1),
+        Err(ValueError::BadChildCount {
+            opcode: Opcode::Nop,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn frame_pointer_and_nop_do_not_disturb_neighbors() {
+    let mut proc = Procedure::new();
+    // A FramePointer used as an Opaque child keeps Int64 and blocks folding.
+    let fp = proc.add_frame_pointer(Origin::NONE);
+    let op = proc.add_opaque(Origin::NONE, fp).unwrap();
+    assert_eq!(proc.value(op).ty(), Type::Int64);
+    assert_eq!(proc.fold_binary(op), None);
+    // Nop sits between foldable values without affecting them.
+    let a = proc.add_const32(Origin::NONE, 20);
+    let b = proc.add_const32(Origin::NONE, 22);
+    let _nop = proc.add_nop(Origin::NONE);
+    let sum = proc.add_add(Origin::NONE, a, b).unwrap();
+    assert_eq!(proc.fold_binary(sum), Some(Folded::I32(42)));
+}

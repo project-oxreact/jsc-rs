@@ -140,6 +140,27 @@ impl Procedure {
         .expect("ArgumentReg construction is always valid for a GPR")
     }
 
+    /// `proc.add<FramePointerValue>(origin)`: the symbolic frame pointer,
+    /// typed `pointerType()` = Int64 with no children (pinned typeFor /
+    /// B3Validate). No host address is ever materialized; the node only
+    /// denotes the frame pointer value, and it never constant-folds.
+    pub fn add_frame_pointer(&mut self, origin: Origin) -> ValueId {
+        self.add(
+            Kind::new(Opcode::FramePointer),
+            origin,
+            Vec::new(),
+            Payload::None,
+        )
+        .expect("FramePointer construction is always valid")
+    }
+
+    /// `proc.add<Value>(proc, Nop, origin)`: a no-op, Void result, no
+    /// children (pinned typeFor / B3Validate). It never constant-folds.
+    pub fn add_nop(&mut self, origin: Origin) -> ValueId {
+        self.add(Kind::new(Opcode::Nop), origin, Vec::new(), Payload::None)
+            .expect("Nop construction is always valid")
+    }
+
     /// `root->appendNew<Value>(proc, Identity, origin, child)`.
     pub fn add_identity(&mut self, origin: Origin, child: ValueId) -> ValueId {
         self.add(
@@ -925,6 +946,10 @@ impl Procedure {
             // ReduceStrength only collapses Opaque(Opaque(x)); the child is
             // otherwise opaque to every fold).
             Opcode::Opaque => None,
+            // FramePointer and Nop are explicit non-folding: the frame
+            // pointer is a symbolic register value (never a constant), and
+            // Nop has no payload to fold.
+            Opcode::FramePointer | Opcode::Nop => None,
             // Comparisons fold to a bool constant (Int32 0/1) through the
             // landed Const32/Const64 comparison folds, including the pinned
             // boundary shortcuts for Int32/Int64 and the unsigned Above/

@@ -83,6 +83,8 @@ pub enum Opcode {
     ConstDouble,
     ConstFloat,
     ArgumentReg,
+    FramePointer,
+    Nop,
     Identity,
     Opaque,
     Add,
@@ -294,6 +296,34 @@ impl Value {
         self.kind
     }
 
+    /// `Value::isFree()`: side-effect-free values that may be eliminated or
+    /// reordered freely. The pinned set includes Nop (and the constants,
+    /// Identity, Opaque); FramePointer is not free-listed upstream but is
+    /// pure — it reads no B3 state — so this port reports it as pure via
+    /// `is_pure` below while keeping `is_free` pinned-faithful.
+    pub const fn is_free(&self) -> bool {
+        matches!(
+            self.kind.opcode(),
+            Opcode::Const32
+                | Opcode::Const64
+                | Opcode::ConstDouble
+                | Opcode::ConstFloat
+                | Opcode::Identity
+                | Opcode::Opaque
+                | Opcode::Nop
+        )
+    }
+
+    /// Pure (no reads of B3 state, no writes, no exits): FramePointer and Nop
+    /// are pure in the pinned effects model — neither appears in any effect
+    /// set, and `Effects` treats values with no reads/writes as pure.
+    pub const fn is_pure(&self) -> bool {
+        matches!(
+            self.kind.opcode(),
+            Opcode::FramePointer | Opcode::Nop | Opcode::Const32
+        ) || self.is_free()
+    }
+
     /// Whether this value exits sideways: `Effects::forCheck()` sets
     /// `exitsSideways` for the Check* opcodes (the overflow exits).
     pub const fn exits_sideways(&self) -> bool {
@@ -465,7 +495,9 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::Const64
         | Opcode::ConstDouble
         | Opcode::ConstFloat
-        | Opcode::ArgumentReg => num_args == 0,
+        | Opcode::ArgumentReg
+        | Opcode::FramePointer
+        | Opcode::Nop => num_args == 0,
         Opcode::Identity | Opcode::Opaque => num_args == 1,
         Opcode::Add
         | Opcode::Sub
@@ -909,7 +941,12 @@ pub(crate) fn type_for(
             }
             Type::Int32
         }
-        Opcode::Return => Type::Void,
+        // FramePointer: no children, result is pointerType() == Int64
+        // (pinned typeFor / B3Validate). The value is a symbolic frame
+        // pointer; no host address is ever materialized.
+        Opcode::FramePointer => Type::pointer_type(),
+        // Nop: no children, result Void (pinned typeFor / B3Validate).
+        Opcode::Nop | Opcode::Return => Type::Void,
     };
     Ok(ty)
 }
