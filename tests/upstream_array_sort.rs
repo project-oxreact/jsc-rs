@@ -67,6 +67,7 @@ const REFUSALS: [&str; 6] = [
     "SyntaxError at",
 ];
 
+#[derive(Debug)]
 struct Run {
     success: bool,
     stdout: Vec<u8>,
@@ -127,6 +128,38 @@ fn ours(path: &Path) -> Run {
     }
 }
 
+/// Native jsc appends the exception and stack to stdout; this shell writes the
+/// exception to stderr. Compare the script output and the complete exception
+/// line before the native stack.
+fn assert_matching_exception(path: &Path, expected: &Run, actual: &Run) {
+    let diagnostic = expected
+        .stdout
+        .strip_prefix(actual.stdout.as_slice())
+        .unwrap_or_else(|| panic!("different script output: {}", path.display()));
+    let headline = diagnostic.split(|&b| b == b'\n').next().unwrap();
+    assert!(
+        headline.starts_with(b"Exception: "),
+        "{}: {expected:?}",
+        path.display()
+    );
+    assert_eq!(
+        actual
+            .stderr
+            .strip_suffix('\n')
+            .unwrap_or(&actual.stderr)
+            .as_bytes(),
+        headline,
+        "{}",
+        path.display()
+    );
+    assert!(
+        expected.stderr.is_empty(),
+        "{}: {}",
+        path.display(),
+        expected.stderr
+    );
+}
+
 #[test]
 #[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC, WEBKIT_RELEASE and timeout"]
 fn upstream_array_sort_programs_match_the_native_shell() {
@@ -145,6 +178,26 @@ fn upstream_array_sort_programs_match_the_native_shell() {
         assert!(actual.stderr.is_empty(), "{name}: {}", actual.stderr);
         assert_eq!(actual.stdout, expected.stdout, "{name}");
     }
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC, WEBKIT_RELEASE and timeout"]
+fn array_sort_inline_mixed_sizes_matches_native_reference_error() {
+    let path = stress_directory().join("array-sort-inline-mixed-sizes.js");
+    assert!(path.is_file(), "missing {}", path.display());
+    let expected = native(&path);
+    let actual = ours(&path);
+    assert!(!expected.success, "{}: native succeeded", path.display());
+    assert!(!actual.success, "{}: {}", path.display(), actual.stderr);
+    assert_matching_exception(&path, &expected, &actual);
+    assert!(
+        actual
+            .stderr
+            .contains("ReferenceError: Can't find variable: $vm"),
+        "{}: {}",
+        path.display(),
+        actual.stderr
+    );
 }
 
 #[test]
@@ -193,7 +246,7 @@ fn other_upstream_programs_match_or_are_refused_explicitly() {
         } else {
             // The program threw: the native shell must have thrown the same way.
             assert!(!expected.success, "{}: {}", path.display(), actual.stderr);
-            assert_eq!(actual.stdout, expected.stdout, "{}", path.display());
+            assert_matching_exception(path, &expected, &actual);
             threw += 1;
         }
     }

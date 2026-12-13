@@ -1303,6 +1303,10 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
+            // `$vm` is a pinned shell control that this shell does not
+            // install. Referencing it is a runtime ReferenceError, not a
+            // compile-time binding refusal.
+            "$vm" if self.shell => self.missing_in_default(name),
             _ if self.is_hidden_name(name) && self.builtin(name).is_none() => {
                 self.missing_in_default(name)
             }

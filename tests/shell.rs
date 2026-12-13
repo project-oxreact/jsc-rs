@@ -323,3 +323,21 @@ fn interpreter_intrinsics_match_native() {
     assert!(rust.status.success() && rust.stderr.is_empty(), "{rust:?}");
     assert_eq!(rust.stdout, native.stdout);
 }
+
+#[test]
+fn dollar_vm_is_a_runtime_reference_error() {
+    let caught = run("try{$vm.ftlTrue()}catch(e){print(e.name+'|'+e.message)}");
+    assert!(
+        caught.status.success() && caught.stderr.is_empty(),
+        "{caught:?}"
+    );
+    assert_eq!(caught.stdout, b"ReferenceError|Can't find variable: $vm\n");
+
+    let uncaught = run("print($vm)");
+    assert!(!uncaught.status.success());
+    assert!(uncaught.stdout.is_empty());
+    assert_eq!(
+        uncaught.stderr,
+        b"Exception: ReferenceError: Can't find variable: $vm\n"
+    );
+}
