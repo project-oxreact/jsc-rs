@@ -482,6 +482,12 @@ impl RuntimeValue {
         if objects && matches!(op, "eq" | "neq") {
             return Ok(None);
         }
+        // `null` and `undefined` are loosely equal to each other and to
+        // nothing else: an object is not converted to compare with them.
+        let nullish = |value: &Self| matches!(value, Self::Scalar(word) if word.is_null() || word.is_undefined());
+        if matches!(op, "eq" | "neq") && (nullish(self) || nullish(other)) {
+            return Ok(None);
+        }
         let primitive = |value: &Self| match value {
             Self::Object(object) => match object.wrapper_primitive()? {
                 Some(symbol) => Ok(Some(Self::Symbol(symbol))),

@@ -98,13 +98,27 @@
 //!   and a memory a script imports keeps its own cell, so `exports.m === m`.
 //!   Its `grow` is a method only when called as one (`m.grow(1)`): this engine
 //!   has no function values for built-ins, so reading `m.grow` is refused.
-//! * A **global** cell holds a [`wasm_exec::Global`] handle of a numeric type, the
-//!   same shared cell an instance that imports or exports the global runs over, so
-//!   a mutable global is one variable for scripts and instances alike. `value` is an
-//!   accessor of the prototype in the engine, answered here unless the script gave
-//!   the object a property of that name: it reads a Number (a BigInt for `i64`) and
-//!   writes by `ToInt32`, `ToBigInt64`, `ToFloat32` or `ToNumber`, throwing the
-//!   engine's `TypeError` for an immutable global before it converts anything. A
+//! * A **global** cell holds a [`wasm_exec::Global`] handle, the same shared cell an
+//!   instance that imports or exports the global runs over, so a mutable global is
+//!   one variable for scripts and instances alike. `value` is an accessor of the
+//!   prototype in the engine, answered here unless the script gave the object a
+//!   property of that name: for a number type it reads a Number (a BigInt for `i64`)
+//!   and writes by `ToInt32`, `ToBigInt64`, `ToFloat32` or `ToNumber`, throwing the
+//!   engine's `TypeError` for an immutable global before it converts anything.
+//!   An `externref` global holds any script value (`undefined` is the default and
+//!   `null` the null reference): the realm's pool keeps the value behind a handle
+//!   (see the `table` module), so reading gives the stored value itself and wasm
+//!   code moves the handle between globals and tables. A `funcref` (or `anyfunc`)
+//!   global holds `null` (the default) or an exported function, and reads give back
+//!   that function object; any other value is the engine's `TypeError` ("Argument
+//!   value did not match the reference type"). One the script made holds a handle on
+//!   the function object, as a table the script made does; one an instance exports
+//!   holds an index of the instance's functions, so that its code runs on it, and a
+//!   function of another instance written to it gets the next index past the
+//!   instance's own (see the `globals` module). Because the cell of a `funcref`
+//!   global means nothing to another instance, an immutable `funcref` import is a
+//!   copy that holds the function (the object it was given, if it is a global
+//!   object, is still the one exported again), and a mutable one is refused. A
 //!   global converts to a primitive as its `valueOf` says, so `g + 1`, `g < 2`,
 //!   `-g`, `Number(g)` and the like read the value, while `String(g)` and
 //!   template literals give `[object WebAssembly.Global]`; the hooks for that are
@@ -172,8 +186,7 @@
 //! What cannot run is refused with `Error::Unsupported`, not run differently:
 //! * Modules over the size bound, and modules the executor does not model
 //!   (SIMD, atomics, exceptions, tail calls, a second memory, and the like).
-//! * Exports that are not functions, memories, tables or globals of a numeric
-//!   type: globals of reference types have no object here.
+//! * Exports that are not functions, memories, tables or globals.
 //! * Tables: a function of one instance set into or grown into the table of
 //!   another instance (the table of an instance holds indices of its own
 //!   functions), importing a `funcref` table, 64-bit tables, growth past the
@@ -183,10 +196,13 @@
 //!   number of distinct values held by tables at once. `grow` of a table by
 //!   `table.grow` inside an instance fails with `-1` past the same room, where
 //!   the engine allows ten million entries.
-//! * Globals: `funcref`, `anyfunc` and `externref` globals (constructing,
-//!   importing and exporting them), reading `valueOf` as a value, `for-in` over
-//!   a global, and anything that needs the prototype object. A global the
-//!   script gave a `valueOf`, `toString` or symbol-keyed member of its own is
+//! * Globals: importing a mutable `funcref` global (the cell of a `funcref` global
+//!   is an index of one instance's functions, which another cannot share),
+//!   importing an immutable one that holds a function that takes or returns
+//!   references, more than a fixed number of distinct values held by globals
+//!   and tables at once, a script getter on a descriptor or on an import
+//!   object, `for-in` over a global, and anything that needs the prototype
+//!   object. A global the script gave a `valueOf`, `toString` or symbol-keyed member of its own is
 //!   refused where the conversion would run it, and an `i64` global is refused
 //!   as an argument of builtins that read their numbers without BigInt forms.
 //! * Imports of script functions, since a script function cannot be called
@@ -243,6 +259,7 @@
 //! way it does where it does.
 
 mod deferred;
+mod globals;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -260,7 +277,7 @@ use crate::wasm_exec::{
 use crate::wasm_module::{self, ExternalKind, ImportDesc, RefType, ValueType};
 use crate::wasm_validate::{self, ValidateError};
 use std::cell::{Cell, RefCell};
-use table::{ExternPool, TableData};
+use table::{ExternPool, MISMATCH, TableData};
 
 /// The largest module a script can create, in bytes.
 pub(crate) const MAX_MODULE_BYTES: usize = 1 << 20;
@@ -289,10 +306,15 @@ pub(super) enum Slot {
     Table(Rc<TableData>),
 }
 
-/// A `WebAssembly.Global` of a numeric type: a handle on the executor's global,
-/// which the instances that import or export it share.
+/// A `WebAssembly.Global`: a handle on the executor's global, which the
+/// instances that import or export it share.
 pub(super) struct GlobalData {
     global: wasm_exec::Global,
+    /// The instance whose function indices a `funcref` global holds, when the
+    /// instance made the global (or copied it from an import). A `funcref`
+    /// global the script made holds handles of the realm's pool, like a table
+    /// the script made, and has none.
+    owner: Option<Rc<InstanceData>>,
 }
 
 /// A `WebAssembly.Memory`: a handle on the executor's memory, which the
@@ -763,7 +785,7 @@ impl ObjectRef {
                 return Ok(None);
             }
             if name == "value" {
-                return Ok(Some(js_value(global.global.get())));
+                return self.0.realm.global_js(self, global).map(Some);
             }
             return Err(unsupported_read());
         }
@@ -843,9 +865,28 @@ impl ObjectRef {
                     self.0.realm.refuse("TypeError", IMMUTABLE_GLOBAL);
                     return Err(Error::Property);
                 }
-                let converted = global_argument(value, data.global.ty())
-                    .map_err(|error| self.0.realm.thrown(error))?;
-                data.global.set(converted).map_err(|_| Error::Heap)?;
+                let realm = &self.0.realm;
+                let outcome = match data.global.ty() {
+                    ValueType::Ref(element) => realm.global_reference(
+                        data.owner.as_ref().map(|owner| (owner, self)),
+                        element,
+                        value,
+                    ),
+                    ty => global_argument(value, ty)
+                        .map_err(|error| realm.thrown(error))
+                        .map(Some),
+                };
+                // The handle a write made is in the global now, which keeps
+                // it, or the write failed.
+                let result = outcome.and_then(|converted| match converted {
+                    Some(converted) => data.global.set(converted).map_err(|_| Error::Heap),
+                    None => {
+                        realm.refuse("TypeError", MISMATCH);
+                        Err(Error::Property)
+                    }
+                });
+                realm.extern_settle();
+                result?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -920,11 +961,25 @@ impl ObjectRef {
     /// member that would run instead (`valueOf`, `toString`, a symbol key) is
     /// refused, since the call cannot be made here.
     pub(crate) fn wasm_primitive(&self) -> Result<Option<R>, Error> {
+        let Some(value) = self.wasm_value_of()? else {
+            return Ok(None);
+        };
+        // `valueOf` returns the value, and an object is no primitive:
+        // conversion goes on to `toString`.
+        if matches!(value, R::Object(_)) {
+            return Ok(Some(R::text("[object WebAssembly.Global]")));
+        }
+        Ok(Some(value))
+    }
+
+    /// What `valueOf` of a `WebAssembly.Global` returns: the value itself,
+    /// an object if an `externref` holds one. `None` for any other object.
+    pub(crate) fn wasm_value_of(&self) -> Result<Option<R>, Error> {
         let Some(global) = self.wasm_global_data() else {
             return Ok(None);
         };
         self.wasm_global_untouched()?;
-        Ok(Some(js_value(global.global.get())))
+        self.0.realm.global_js(self, &global).map(Some)
     }
 
     /// The string form of a `WebAssembly.Global`, with the same refusal.
@@ -988,9 +1043,14 @@ struct Offered {
     /// identity.
     memory: Option<ObjectRef>,
     /// The `WebAssembly.Global` objects the import object gave the module's
-    /// global imports. An immutable one the instance exports again is the
-    /// same object, and so is a mutable one, which the instance shares.
-    globals: Vec<ObjectRef>,
+    /// global imports, with the index of each in the global index space. An
+    /// immutable one the instance exports again is the same object, and so is
+    /// a mutable one, which the instance shares.
+    globals: Vec<(u32, ObjectRef)>,
+    /// The exported functions that immutable `funcref` global imports hold,
+    /// each with its object: the instance gives them indices of its own, and
+    /// hands out the same objects for them.
+    held_functions: Vec<(Rc<FunctionData>, ObjectRef)>,
     /// The `WebAssembly.Table` objects the import object gave the module's
     /// table imports: the instance keeps them alive and exports them again
     /// under their own identity.
@@ -1524,6 +1584,17 @@ impl Runtime<'_> {
         construct: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        let result = self.construct_wasm_global_inner(args, construct, site);
+        self.realm().extern_settle();
+        result
+    }
+
+    fn construct_wasm_global_inner(
+        &self,
+        args: &[R],
+        construct: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
         self.requires_new_wasm("WebAssembly.Global", construct, site)?;
         let R::Object(descriptor) = args.first().unwrap_or(&UNDEFINED) else {
             return Err(self.throw_type_error(
@@ -1539,8 +1610,8 @@ impl Runtime<'_> {
             Some("i64") => ValueType::I64,
             Some("f32") => ValueType::F32,
             Some("f64") => ValueType::F64,
-            // Reference types hold script values that the executor has none for.
-            Some("anyfunc" | "funcref" | "externref") => return Err(self.wasm_refuse(site)),
+            Some("anyfunc" | "funcref") => ValueType::Ref(RefType::FuncRef),
+            Some("externref") => ValueType::Ref(RefType::ExternRef),
             _ => {
                 return Err(self.throw_type_error(
                     "WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'",
@@ -1549,24 +1620,51 @@ impl Runtime<'_> {
             }
         };
         let initial = args.get(1).unwrap_or(&UNDEFINED);
-        let value = if initial.as_scalar().is_some_and(Word::is_undefined) {
-            match ty {
+        let missing = initial.as_scalar().is_some_and(Word::is_undefined);
+        let realm = self.realm();
+        let value = match ty {
+            ValueType::Ref(element) => {
+                // An absent value is `undefined` for an `externref`, which is
+                // a value of its own, and `null` for a `funcref`.
+                let given = match (element, missing) {
+                    (RefType::FuncRef, true) => R::Scalar(Word::NULL),
+                    _ => initial.clone(),
+                };
+                match realm.global_reference(None, element, &given) {
+                    Ok(Some(value)) => value,
+                    Ok(None) => return Err(self.throw_type_error(MISMATCH, site)),
+                    // No more handles to give.
+                    Err(Error::Unsupported {
+                        opcode: "wasm_global",
+                        ..
+                    }) => return Err(self.wasm_refuse(site)),
+                    Err(error) => return Err(error),
+                }
+            }
+            _ if missing => match ty {
                 ValueType::I32 => wasm_exec::Value::I32(0),
                 ValueType::I64 => wasm_exec::Value::I64(0),
                 ValueType::F32 => wasm_exec::Value::F32(0.0),
                 _ => wasm_exec::Value::F64(0.0),
-            }
-        } else {
-            global_argument(initial, ty)?
+            },
+            _ => global_argument(initial, ty)?,
         };
-        let realm = self.realm();
+        let global = wasm_exec::Global::new(value, mutable);
         let roots = realm.prototypes()?;
+        let edges = realm.wasm.externs.global_edges(global.clone());
+        let is_reference = matches!(ty, ValueType::Ref(_));
         let slot = Slot::Global(Rc::new(GlobalData {
-            global: wasm_exec::Global::new(value, mutable),
+            global,
+            owner: None,
         }));
-        Ok(R::Object(
-            realm.new_wasm_cell(Some(slot), Some(roots.object))?,
-        ))
+        let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+        if is_reference {
+            realm
+                .space
+                .set_edge_source(cell.0.id, edges)
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(R::Object(cell))
     }
 
     /// `memory.grow(delta)`: `args` follows the receiver.
@@ -1640,6 +1738,7 @@ impl Runtime<'_> {
         &self,
         module: &wasm_module::Module<'_>,
         object: Option<&ObjectRef>,
+        site: Site<'_>,
     ) -> Result<(Imports, Offered), Error> {
         let mut imports = Imports::new();
         let mut offered = Offered {
@@ -1647,12 +1746,14 @@ impl Runtime<'_> {
             functions: Vec::new(),
             memory: None,
             globals: Vec::new(),
+            held_functions: Vec::new(),
             tables: Vec::new(),
         };
         let Some(object) = object else {
             return Ok((imports, offered));
         };
         let mut function_index = 0u32;
+        let mut global_index = 0u32;
         for (position, import) in module.imports.iter().enumerate() {
             let R::Object(provided) = object.get(&units(import.module))? else {
                 continue;
@@ -1686,13 +1787,91 @@ impl Runtime<'_> {
                     }
                 }
                 ImportDesc::Global(ty) => {
+                    let index = global_index;
+                    global_index += 1;
                     if let R::Object(object) = &value
                         && let Some(global) = object.wasm_global_data()
                     {
                         // The executor checks its type and mutability, in the
                         // engine's order and with its messages.
-                        imports.global(import.module, import.name, &global.global);
-                        offered.globals.push(object.clone());
+                        let funcref = ValueType::Ref(RefType::FuncRef);
+                        if ty.value == funcref
+                            && global.global.ty() == funcref
+                            && !ty.mutable
+                            && !global.global.is_mutable()
+                        {
+                            // The cell of a `funcref` global means nothing to
+                            // another instance: the module copies the function.
+                            let function = self
+                                .realm()
+                                .global_function(object, &global)?
+                                .map(|(function, cell)| {
+                                    self.wasm_imported_function(function, cell, site)
+                                })
+                                .transpose()?;
+                            if let Some((host, held)) = function {
+                                offered.held_functions.push(held);
+                                imports.global_funcref(
+                                    import.module,
+                                    import.name,
+                                    &global.global,
+                                    Some(host),
+                                );
+                            } else {
+                                imports.global_funcref(
+                                    import.module,
+                                    import.name,
+                                    &global.global,
+                                    None,
+                                );
+                            }
+                        } else {
+                            imports.global(import.module, import.name, &global.global);
+                        }
+                        offered.globals.push((index, object.clone()));
+                    } else if !ty.mutable
+                        && let ValueType::Ref(element) = ty.value
+                    {
+                        // A plain value of an immutable reference import: any
+                        // value for an `externref`, null or an exported
+                        // function for a `funcref`.
+                        let realm = self.realm();
+                        match (element, &value) {
+                            (RefType::ExternRef, _) => {
+                                let handle = if value.as_scalar().is_some_and(Word::is_null) {
+                                    None
+                                } else {
+                                    Some(
+                                        realm
+                                            .extern_alloc(value.clone())?
+                                            .ok_or_else(|| self.wasm_refuse(site))?,
+                                    )
+                                };
+                                imports.global_value(
+                                    import.module,
+                                    import.name,
+                                    wasm_exec::Value::ExternRef(handle),
+                                );
+                            }
+                            (RefType::FuncRef, _)
+                                if value.as_scalar().is_some_and(Word::is_null) =>
+                            {
+                                imports.global_value(
+                                    import.module,
+                                    import.name,
+                                    wasm_exec::Value::FuncRef(None),
+                                );
+                            }
+                            (RefType::FuncRef, R::Object(function)) => {
+                                if let Some(data) = function.wasm_function() {
+                                    let (host, held) =
+                                        self.wasm_imported_function(data, function.clone(), site)?;
+                                    offered.held_functions.push(held);
+                                    imports.global_function(import.module, import.name, host);
+                                }
+                            }
+                            _ => {}
+                        }
                     } else if !ty.mutable
                         && let Some(number) =
                             Self::wasm_import_number(&value, ty.value).or_else(|| {
@@ -1724,6 +1903,21 @@ impl Runtime<'_> {
             }
         }
         Ok((imports, offered))
+    }
+
+    /// The function `data` (object `cell`) as a host function for the copy of
+    /// a `funcref` global, and what the instance keeps for it. Only a function
+    /// of numbers can be called by another instance, so another is refused.
+    fn wasm_imported_function(
+        &self,
+        data: Rc<FunctionData>,
+        cell: ObjectRef,
+        site: Site<'_>,
+    ) -> Result<(HostFunction, (Rc<FunctionData>, ObjectRef)), Error> {
+        if !data.is_numeric() {
+            return Err(self.wasm_refuse(site));
+        }
+        Ok((data.host_function(), (data, cell)))
     }
 
     /// The exception for a trap, which is a `RangeError` for stack overflow.
@@ -1770,8 +1964,13 @@ impl Runtime<'_> {
                 ));
             }
         };
-        let linking = self.wasm_link(&module, import_object, site)?;
-        self.wasm_complete(&module, linking, site)
+        let result = self
+            .wasm_link(&module, import_object, site)
+            .and_then(|linking| self.wasm_complete(&module, linking, site));
+        // What the call made for the plain values of its imports is held by
+        // the instance, or not wanted.
+        self.realm().extern_settle();
+        result
     }
 
     /// Links the imports of `module` to what `import_object` offers and makes
@@ -1790,7 +1989,7 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        let (imports, offered) = self.wasm_imports(&parsed, import_object)?;
+        let (imports, offered) = self.wasm_imports(&parsed, import_object, site)?;
         // What the memory may grow to is reserved up front.
         // An imported memory is the importer's, and reserved by it.
         let imports_memory = parsed
@@ -2000,6 +2199,17 @@ impl Runtime<'_> {
             realm.wasm_register_function(&instance_cell, function.index, &function.cell)?;
             by_index.push((function.index, function.cell.clone()));
         }
+        // The functions that `funcref` globals it imports hold are among its
+        // own, past its functions, and it hands out the objects it was given.
+        for (function, cell) in &offered.held_functions {
+            let index = data
+                .instance
+                .borrow()
+                .function_of(function.origin())
+                .ok_or(Error::Heap)?;
+            realm.wasm_register_function(&instance_cell, index, cell)?;
+            by_index.push((index, cell.clone()));
+        }
         let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
         let mut global_cells: Vec<ObjectRef> = Vec::new();
         let mut table_cells: Vec<ObjectRef> = Vec::new();
@@ -2049,11 +2259,13 @@ impl Runtime<'_> {
                 continue;
             }
             if *kind == ExternalKind::Global {
-                let handle = data
-                    .instance
-                    .borrow()
-                    .exported_global(name)
-                    .ok_or(Error::Heap)?;
+                let (handle, index) = {
+                    let running = data.instance.borrow();
+                    (
+                        running.exported_global(name).ok_or(Error::Heap)?,
+                        running.exported_global_index(name).ok_or(Error::Heap)?,
+                    )
+                };
                 let same = |cell: &&ObjectRef| {
                     cell.wasm_global_data()
                         .is_some_and(|known| known.global.same(&handle))
@@ -2062,15 +2274,31 @@ impl Runtime<'_> {
                 // mutable global has one object, whatever names export it; an
                 // immutable one that no object was imported for gets one per
                 // export, as it does in the engine.
-                let cell = match offered.globals.iter().find(same) {
-                    Some(cell) => cell.clone(),
+                let cell = match offered.globals.iter().find(|(known, _)| *known == index) {
+                    Some((_, cell)) => cell.clone(),
                     None => match global_cells.iter().find(same) {
                         Some(cell) if handle.is_mutable() => cell.clone(),
                         _ => {
+                            // A `funcref` global holds indices of this
+                            // instance's functions.
+                            let funcref = handle.ty() == ValueType::Ref(RefType::FuncRef);
                             let slot = Slot::Global(Rc::new(GlobalData {
                                 global: handle.clone(),
+                                owner: funcref.then(|| Rc::clone(&data)),
                             }));
                             let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
+                            if matches!(handle.ty(), ValueType::Ref(_)) {
+                                realm
+                                    .space
+                                    .set_edge_source(
+                                        cell.0.id,
+                                        realm.wasm.externs.global_edges(handle.clone()),
+                                    )
+                                    .map_err(|_| Error::Heap)?;
+                            }
+                            if funcref {
+                                realm.hold(&cell, &instance_cell)?;
+                            }
                             global_cells.push(cell.clone());
                             cell
                         }
@@ -2137,10 +2365,12 @@ impl Runtime<'_> {
         }
         // A table of functions hands out the objects of the exports again, so
         // they are found by index.
-        if !table_cells.is_empty()
-            && table_cells
+        if table_cells
+            .iter()
+            .any(|cell| cell.wasm_table_data().is_some_and(|t| t.owner.is_some()))
+            || global_cells
                 .iter()
-                .any(|cell| cell.wasm_table_data().is_some_and(|t| t.owner.is_some()))
+                .any(|cell| cell.wasm_global_data().is_some_and(|g| g.owner.is_some()))
         {
             for (index, cell) in &by_index {
                 realm.wasm_register_function(&instance_cell, *index, cell)?;

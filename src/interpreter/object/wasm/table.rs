@@ -101,7 +101,7 @@ const SWEEP_FLOOR: usize = 4096;
 const MAX_HANDLES: usize = 1 << 17;
 
 const NOT_A_TABLE: &str = "expected |this| value to be an instance of WebAssembly.Table";
-const MISMATCH: &str = "Argument value did not match the reference type";
+pub(super) const MISMATCH: &str = "Argument value did not match the reference type";
 
 /// A `WebAssembly.Table`: a handle on the executor's table, which the
 /// instances that import or export it share.
@@ -147,6 +147,10 @@ pub(in crate::interpreter) struct ExternPool {
     /// nor may a sweep give the handles back. The cells among them are
     /// protected until the call settles.
     pending: RefCell<Vec<(u32, Value)>>,
+    /// Handles made by a call whose instantiation is not finished, which
+    /// wait for the event loop to finish it: the handle and its value stay in
+    /// use, as a pending one does, until the instantiation lets go of them.
+    pinned: RefCell<Vec<(u32, Value)>>,
 }
 
 impl ExternPool {
@@ -189,6 +193,59 @@ impl ExternPool {
                 }
             });
         })
+    }
+}
+
+impl ExternPool {
+    /// What the cell of a global reports to the collector: the value of the
+    /// handle in it, if the global holds the host's handle (see
+    /// [`wasm_exec::Global::visit_handle`]).
+    pub(super) fn global_edges(&self, global: wasm_exec::Global) -> crate::objects::EdgeSource {
+        let values = Rc::clone(&self.values);
+        Rc::new(move |visit| {
+            let Ok(values) = values.try_borrow() else {
+                return;
+            };
+            global.visit_handle(&mut |handle| {
+                if let Some(Some(value)) = values.get(handle as usize) {
+                    visit(*value);
+                }
+            });
+        })
+    }
+}
+
+impl Realm {
+    /// The index in the function index space of `owner`, the instance of the
+    /// object `holder` (which holds the instance's object), of `function`,
+    /// a function of another instance whose object is `object`: the import
+    /// or earlier entry it already is, or a new one, which the owner keeps the
+    /// object of, so that what holds the index hands out the very object it
+    /// was given. `None` when the owner holds all the foreign functions it
+    /// may.
+    pub(super) fn foreign_index(
+        self: &Rc<Self>,
+        owner: &Rc<InstanceData>,
+        holder: &ObjectRef,
+        function: &Rc<FunctionData>,
+        object: &ObjectRef,
+    ) -> Result<Option<u32>, Error> {
+        let R::Object(instance_cell) = self.held(holder.0.id)? else {
+            return Ok(None);
+        };
+        let Ok(instance) = owner.instance.try_borrow() else {
+            return Ok(None);
+        };
+        let origin = function.origin();
+        if let Some(index) = instance.function_of(origin) {
+            return Ok(Some(index));
+        }
+        let Some(index) = instance.add_function(function.host_function()) else {
+            return Ok(None);
+        };
+        drop(instance);
+        self.wasm_register_function(&instance_cell, index, object)?;
+        Ok(Some(index))
     }
 }
 
@@ -243,8 +300,41 @@ impl Realm {
         }
     }
 
+    /// Keeps the handles the running call made in use after the call settles,
+    /// until [`Self::extern_unpin`] lets go of them.
+    pub(super) fn extern_pin(&self) -> Vec<(u32, Value)> {
+        let pool = &self.wasm.externs;
+        let taken = pool.pending.borrow().clone();
+        pool.pinned.borrow_mut().extend(taken.iter().copied());
+        #[cfg(test)]
+        super::tests::PINNED.with(|pinned| pinned.set(pinned.get() + taken.len()));
+        // The protection of each stays with the pin: the pending list gives
+        // up its claim without unprotecting.
+        let vm = self.space.vm();
+        for &(_, value) in &taken {
+            let _ = vm.protect(value);
+        }
+        taken
+    }
+
+    /// Lets go of handles that [`Self::extern_pin`] kept.
+    pub(super) fn extern_unpin(&self, pins: &[(u32, Value)]) {
+        let pool = &self.wasm.externs;
+        let vm = self.space.vm();
+        for pin in pins {
+            let mut pinned = pool.pinned.borrow_mut();
+            if let Some(at) = pinned.iter().position(|held| held == pin) {
+                pinned.remove(at);
+                drop(pinned);
+                #[cfg(test)]
+                super::tests::PINNED.with(|pinned| pinned.set(pinned.get() - 1));
+                let _ = vm.unprotect(pin.1);
+            }
+        }
+    }
+
     /// The value behind `handle`.
-    fn extern_value(self: &Rc<Self>, handle: u32) -> Result<R, Error> {
+    pub(super) fn extern_value(self: &Rc<Self>, handle: u32) -> Result<R, Error> {
         let value = self
             .wasm
             .externs
@@ -270,7 +360,12 @@ impl Realm {
         }
         let mut used = vec![false; made];
         let mut scanned = 0usize;
-        for &(handle, _) in pool.pending.borrow().iter() {
+        for &(handle, _) in pool
+            .pending
+            .borrow()
+            .iter()
+            .chain(pool.pinned.borrow().iter())
+        {
             if let Some(used) = used.get_mut(handle as usize) {
                 *used = true;
             }
@@ -280,7 +375,9 @@ impl Realm {
             .slots
             .borrow()
             .iter()
-            .filter(|(_, slot)| matches!(slot, Slot::Table(_) | Slot::Instance(_)))
+            .filter(|(_, slot)| {
+                matches!(slot, Slot::Table(_) | Slot::Instance(_) | Slot::Global(_))
+            })
             .map(|(id, slot)| (*id, slot.clone()))
             .collect();
         let vm = self.space.vm();
@@ -296,6 +393,7 @@ impl Realm {
             };
             match slot {
                 Slot::Table(table) => table.table.visit_handles(&mut mark),
+                Slot::Global(global) => global.global.visit_handle(&mut mark),
                 Slot::Instance(instance) => match instance.instance.try_borrow() {
                     Ok(instance) => instance.visit_externrefs(&mut mark),
                     // Only while its code runs, which no script can be
@@ -452,24 +550,13 @@ impl Runtime<'_> {
         object: &R,
         site: Site<'_>,
     ) -> Result<u32, Error> {
-        let (R::Object(cell), R::Object(instance_cell)) = (object, self.realm().held(table.0.id)?)
-        else {
+        let R::Object(cell) = object else {
             return Err(self.wasm_refuse(site));
         };
-        let Ok(instance) = owner.instance.try_borrow() else {
-            return Err(self.wasm_refuse(site));
-        };
-        let origin = function.origin();
-        if let Some(index) = instance.function_of(origin) {
-            return Ok(index);
+        match self.realm().foreign_index(owner, table, function, cell)? {
+            Some(index) => Ok(index),
+            None => Err(self.wasm_refuse(site)),
         }
-        let Some(index) = instance.add_function(function.host_function()) else {
-            return Err(self.wasm_refuse(site));
-        };
-        drop(instance);
-        self.realm()
-            .wasm_register_function(&instance_cell, index, cell)?;
-        Ok(index)
     }
 
     /// The value a table of `element` is given when the call names none:

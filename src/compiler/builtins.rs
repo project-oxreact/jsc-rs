@@ -2915,7 +2915,7 @@ impl Builtin {
                 }
                 // A WebAssembly.Global's valueOf is its value.
                 if let (RuntimeValue::Object(global), StringMethod::ValueOf) = (first, method)
-                    && let Some(value) = global.wasm_primitive()?
+                    && let Some(value) = global.wasm_value_of()?
                 {
                     return Ok(value);
                 }

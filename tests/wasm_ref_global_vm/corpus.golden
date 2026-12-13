@@ -1,0 +1,237 @@
+ext default => undef
+ext default mutable => undef
+ext explicit undefined => undef
+ext null => null
+ext object identity => [true,true,1]
+ext array identity => [true,2]
+ext function identity => [true,5]
+ext number => 5
+ext zero and negative zero => [true,true]
+ext nan => true
+ext string => "hi"
+ext empty string => true
+ext boolean => [true,false]
+ext bigint => true
+ext symbol identity => true
+ext wasm global value => true
+ext mutable writes => [1,true,null,undef,"s",true]
+ext write returns => [7,7]
+ext compound write => 7
+ext immutable write !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+ext immutable write same !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+ext mutable truthy => 2
+ext mutable falsy !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+ext second argument ignored extra => 1
+ext value of => [true,3,"s",null,undef]
+ext to string => ["[object WebAssembly.Global]","[object WebAssembly.Global]","[object WebAssembly.Global]"]
+ext arithmetic number => [8,14,-7,true,true,false]
+ext arithmetic string => ["ab",false,true]
+ext arithmetic object => ["[object WebAssembly.Global]1",NaN,true]
+ext arithmetic null undefined => [1,NaN,false]
+ext arithmetic symbol !! TypeError: Cannot convert a symbol to a number
+ext arithmetic bigint => [6n,true]
+ext in math => [3,true]
+ext typeof value => ["number","object","undefined","object"]
+ext own keys => [0,0]
+ext as property key => ["[object WebAssembly.Global]"]
+ext json => "[1,{\"a\":2}]"
+ext in array => true
+func default => [null,null,null,null]
+func explicit => [null,null,null]
+func identity => [true,false,7,"function"]
+func identity anyfunc => true
+func other instance => [true,false,9]
+func from table => true
+func from global => [true,true]
+func js function !! TypeError: Argument value did not match the reference type
+func js arrow !! TypeError: Argument value did not match the reference type
+func number !! TypeError: Argument value did not match the reference type
+func zero !! TypeError: Argument value did not match the reference type
+func string !! TypeError: Argument value did not match the reference type
+func object !! TypeError: Argument value did not match the reference type
+func array !! TypeError: Argument value did not match the reference type
+func boolean !! TypeError: Argument value did not match the reference type
+func symbol !! TypeError: Argument value did not match the reference type
+func bigint !! TypeError: Argument value did not match the reference type
+func wasm global !! TypeError: Argument value did not match the reference type
+func mutable write => [null,true,true,null]
+func write undefined !! TypeError: Argument value did not match the reference type
+func write number !! TypeError: Argument value did not match the reference type
+func write js function !! TypeError: Argument value did not match the reference type
+func write object !! TypeError: Argument value did not match the reference type
+func write failed keeps => true
+func immutable write !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+func immutable write bad !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+func value of => [true,null]
+func to string => ["[object WebAssembly.Global]","[object WebAssembly.Global]"]
+func arithmetic => [1,false,0]
+func call result => [7,9]
+bad type eqref !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type anyref !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type externref case !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type funcref case !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+bad type nullfuncref !! TypeError: WebAssembly.Global expects its 'value' field to be the string 'i32', 'i64', 'f32', 'f64', 'anyfunc', 'funcref', or 'externref'
+defined externref exports => [5,null,5,true,false,false]
+defined externref exports object => [true,true,true]
+defined immutable one per name => [true,true,5]
+defined immutable write !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+defined mutable write from js => [0,true,undef,false]
+defined mutable write null => [0,1,null]
+defined mutable undefined not null => [0,undef]
+defined zero not null => [0,0]
+defined mutable write from wasm => [1,0,true]
+defined copy of import => [true,0,true]
+defined copy of null import => [null,1,1]
+defined copy of undefined import => [undef,0,0]
+select picks => [true,true]
+select null => [1,null]
+imports identity => [true,true,true,0,0]
+imports plain value exports => ["s",true,"s"]
+imports plain object => [true,0]
+imports plain null => [null,1]
+imports plain undefined => [undef,0]
+imports plain zero and empty string => [0,0]
+imports plain symbol and bigint => [true,3n]
+imports plain function => true
+imports plain wasm function => true
+imports wasm memory as value => true
+imports shared mutable => [0,0,5,5,6,1,1]
+imports mutable write from wasm => [true,true,0]
+imports mutable null from wasm => [null,1]
+imports mutable from table => [true,0]
+imports mutable to table => [true,null,2]
+imports table null entry => [1,null]
+imports table undefined entry => [null,1]
+imports table entry from global => [true,0]
+imports object kept by the global alone => [41,1,1]
+imports shared across three => [3,0,0]
+imports two globals same !! LinkError: imported global e:x must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports same global as immutable plain => [true,3,3]
+imports wrong type funcref !! LinkError: imported global e:x must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports wrong type i32 !! LinkError: imported global e:x must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports wrong type i64 !! LinkError: imported global e:x must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports wrong mutability immutable given !! LinkError: imported global e:m must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports wrong mutability mutable given !! LinkError: imported global e:x must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports mutable plain !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports mutable null !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports mutable undefined !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports mutable funcref given !! LinkError: imported global e:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports mutable i32 given !! LinkError: imported global e:m must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports missing !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports missing first => obj
+imports error order !! LinkError: imported global e:x must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports no module !! TypeError: import e:x must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+imports start function => [true,0,true]
+imports start function null => [null,1]
+imports start function failed link keeps => 4
+flows between instances => [true,9]
+flows through exported table => [true,true]
+func exports => [true,true,null,7,9]
+func exports identity => [true,false,true,true]
+func export immutable write !! TypeError: WebAssembly.Global.prototype.value attempts to modify immutable global value
+func set own function => [true,0]
+func set null => [0,1,null]
+func set other instance => [true,false,9,0]
+func set same other twice => [true,9]
+func set bad !! TypeError: Argument value did not match the reference type
+func set bad undefined !! TypeError: Argument value did not match the reference type
+func set bad js function !! TypeError: Argument value did not match the reference type
+func set bad keeps => true
+func wasm set => [true,0,7]
+func wasm copy => [true,true]
+func wasm nullify => [null,1]
+func global to table and call => [true,7]
+func global to table null => [null,2]
+func global to table and call foreign => [true,9,false]
+func foreign function runs in its instance => [true,true]
+func global then table set from js => [7,true,true]
+func function holders alive => [true,9,9]
+func host global holds => [9,"function"]
+func import null global => [1,true,null,null,1,true]
+func import null plain => [1,null,true,false,null]
+func import function plain => [0,true,true,9,0,false]
+func import function global => [0,true,true,true,true,true]
+func import instance global => [true,true,true,0]
+func import call through table => [true,9,2]
+func import call through table global => [7,true]
+func import call null !! RuntimeError: call_indirect to a signature that does not match (evaluating 'e.call()')
+func import many => "99999999999999999999"
+func import same function twice => [7,7,true]
+func import wrong plain js function !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong plain undefined !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong plain number !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong plain object !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong plain string !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong plain memory !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong missing !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong module !! TypeError: import e:f must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong type externref !! LinkError: imported global e:f must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong type i32 !! LinkError: imported global e:f must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import wrong mutability !! LinkError: imported global e:f must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import mutable wrong type !! LinkError: imported global e:mf must be a same type (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import mutable wrong mutability !! LinkError: imported global e:mf must be a same mutability (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import mutable plain null !! LinkError: imported global e:mf must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import mutable plain function !! LinkError: imported global e:mf must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+func import mutable missing !! LinkError: imported global e:mf must be a WebAssembly.Global object since it is mutable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+global frozen exports => "object"
+func global of an imported function => [true,true,true,9,3]
+func global of an imported function set => [true,3,true,7,true,true]
+func call null global entry !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.calltab()')
+func call wrong signature !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.calltab()')
+func call after set to null !! RuntimeError: call_indirect to a signature that does not match (evaluating 'a.calltab()')
+func table and global agree => [true,true]
+ext into table constructor => [true,true]
+ext table value into global => true
+func table value into global => [true,7]
+func global value into table => [true,9]
+func global value into instance table => [9,true]
+exports listing => "x,m,c,n,d,d2,tab,xnull,mnull,mx,mtab,tabm,mnullify,nnull,nm,nsel1,nsel0,t0null,t0d,dnull"
+gc global alone holds => 5
+gc global replaced value dropped holds new => 2
+gc instance alone holds => [7,7,8]
+gc instance global written by wasm => [3,3]
+gc table entry from global => 4
+gc cycle through global => true
+gc imported shared global outlives export => 9
+gc exports outlive global handle => [6,7]
+gc many globals => true
+gc handles are reused without aliasing => true
+gc many instances share one global => [435,1]
+gc function global keeps instance => 9
+gc function global in exported global keeps instance => [9,"1"]
+gc foreign function kept by importing instance => [9,9]
+gc foreign function kept by global of instance => [9,9]
+gc instances in a loop => [0,1]
+async bytes externref => [true,true,true,true,0,"module,instance"]
+async module externref => [true,true,0]
+async compile then instantiate => [true,true,true]
+async plain values => [undef,0]
+async plain null => [null,1]
+async plain symbol => true
+async start function bytes => [true,0]
+async start function module => [true,0]
+async link error type bytes !! LinkError: imported global e:x must be a same type
+async link error type module !! LinkError: imported global e:x must be a same type (evaluating 'WebAssembly.instantiate(new WebAssembly.Module(EXTM),{e:{x:G('funcref',false),m:G('externref',true)}})')
+async link error mutability !! LinkError: imported global e:x must be a same mutability
+async link error mutable plain !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable
+async link error missing !! LinkError: imported global e:m must be a WebAssembly.Global object since it is mutable (evaluating 'WebAssembly.instantiate(new WebAssembly.Module(EXTM),{e:{x:1}})')
+async funcref import => [9,true,true,0]
+async funcref import module => [7,true]
+async funcref import null => [1,null]
+async funcref import bad !! LinkError: imported global e:f must be a wasm exported function or null
+async funcref import bad module !! LinkError: imported global e:f must be a wasm exported function or null (evaluating 'WebAssembly.instantiate(new WebAssembly.Module(IMPF),{e:{f:1}})')
+async funcref import wrong type !! LinkError: imported global e:f must be a same type
+async funcref import mutable !! LinkError: imported global e:f must be a same mutability
+async funcref globals => [true,true,9,true]
+async funcref global set error !! TypeError: Argument value did not match the reference type
+async construct in callback => 3
+async imports read when => "second"
+async module imports read in call => "first"
+async module import kept alive by request => "kept"
+async module plain string import kept => "kept2"
+async bytes import kept alive by request => "kept"
+async sequential shares global => [true,0,true]
+async many requests pending => "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29"
+async many requests pending bytes => "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29"
+async rejected request releases => "LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError"
+async value after loop => 1

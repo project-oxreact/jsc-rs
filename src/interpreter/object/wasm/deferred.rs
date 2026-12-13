@@ -83,6 +83,9 @@ enum Work {
     Finish {
         module: Rc<ModuleData>,
         linking: Box<Linking>,
+        /// The handles the linking made for plain values of reference
+        /// imports, whose values no instance holds yet.
+        pins: Vec<(u32, Value)>,
     },
     /// The work has been taken.
     Done,
@@ -92,8 +95,9 @@ impl Drop for DeferredWasm {
     fn drop(&mut self) {
         let realm = &self.realm;
         realm.unreserve(self.reserved);
-        if let Work::Finish { linking, .. } = &self.work {
+        if let Work::Finish { linking, pins, .. } = &self.work {
             realm.unreserve(linking.reserved);
+            realm.extern_unpin(pins);
         }
         let store = &realm.wasm;
         store.deferred_count.set(store.deferred_count.get() - 1);
@@ -127,9 +131,20 @@ impl DeferredWasm {
         let result = match work {
             Work::Compile(bytes) => runtime.wasm_compile_module(bytes, site).map(R::Object),
             Work::Instantiate { bytes, imports } => {
-                runtime.wasm_instantiate_bytes(bytes, imports.as_ref(), site)
+                let result = runtime.wasm_instantiate_bytes(bytes, imports.as_ref(), site);
+                // What it made is held by its instance now, or not wanted.
+                realm.extern_settle();
+                result
             }
-            Work::Finish { module, linking } => runtime.wasm_complete(&module, *linking, site),
+            Work::Finish {
+                module,
+                linking,
+                pins,
+            } => {
+                let result = runtime.wasm_complete(&module, *linking, site);
+                realm.extern_unpin(&pins);
+                result
+            }
             Work::Done => return Err(Error::Heap),
         };
         let outcome = match result {
@@ -178,6 +193,11 @@ impl Runtime<'_> {
             || reserved > MAX_MODULE_BYTES
             || !realm.reserve(reserved)?
         {
+            // What a linked module holds goes back with the request.
+            if let Work::Finish { linking, pins, .. } = &work {
+                realm.unreserve(linking.reserved);
+                realm.extern_unpin(pins);
+            }
             return Err(self.wasm_refuse(site));
         }
         realm
@@ -231,10 +251,14 @@ impl Runtime<'_> {
     ) -> Result<R, Error> {
         self.wasm_not_constructor(construct, site)?;
         let promise = self.realm().new_promise()?;
-        match self.wasm_instantiate_request(args, site) {
+        let result = match self.wasm_instantiate_request(args, site) {
             Ok(work) => self.wasm_defer(promise, work, site),
             Err(error) => self.wasm_rejected(promise, error, site),
-        }
+        };
+        // What the call made for the plain values of its imports is pinned
+        // by the request if it keeps any, and not wanted otherwise.
+        self.realm().extern_settle();
+        result
     }
 
     /// The checks of the arguments of `instantiate`, in the engine's order,
@@ -259,7 +283,12 @@ impl Runtime<'_> {
         {
             let linking = self.wasm_link(&module, imports.as_ref(), site)?;
             let linking = Box::new(linking);
-            return Ok(Work::Finish { module, linking });
+            let pins = self.realm().extern_pin();
+            return Ok(Work::Finish {
+                module,
+                linking,
+                pins,
+            });
         }
         let bytes = self.wasm_source(first, site)?;
         Ok(Work::Instantiate { bytes, imports })

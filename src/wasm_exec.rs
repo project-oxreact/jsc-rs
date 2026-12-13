@@ -161,10 +161,10 @@
 //!
 //! [`Instance::new`] takes only import-free modules; a module with imports is
 //! refused unless it is instantiated with [`Instance::with_imports`], which
-//! links function, numeric global, memory and `externref` table imports (see
-//! Host functions and Shared memory, tables and globals below). An imported
-//! `funcref` table is refused either way, and so is an imported function or
-//! global whose type mentions a reference,
+//! links function, global, memory and `externref` table imports (see Host
+//! functions and Shared memory, tables and globals below). An imported
+//! `funcref` table is refused either way, and so is an imported function
+//! whose type mentions a reference, an imported mutable `funcref` global,
 //! and a module that both imports and defines a memory. Everything
 //! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, tail calls, GC, typed function
 //! references), fail
@@ -240,7 +240,20 @@
 //! order, with its messages. An immutable global accepts a global object of
 //! its type and mutability, or a plain value ([`Imports::global_value`]) which the
 //! module copies; a mutable one accepts only a global object of its type
-//! and mutability. A memory import needs a memory at least as large (now, not
+//! and mutability. The cell of an `externref` global is the host's handle
+//! (see [`Value::ExternRef`]), so one is shared as a numeric global is, and
+//! [`Global::visit_handle`] and [`Instance::visit_externrefs`] tell a host
+//! which handles are in use. The cell of a `funcref` global of an instance is
+//! an index into that instance's functions, which means nothing to another,
+//! so an immutable `funcref` import is a copy that holds the function the
+//! host gave ([`Imports::global_funcref`], [`Imports::global_function`]) as
+//! one of the instance's own functions (see [`Instance::add_function`]), and
+//! a mutable one, which would have to change in step with the instance that
+//! made it, is refused as unsupported (after the engine's checks). A
+//! `funcref` global the host makes ([`Global::new`]) holds the host's own
+//! numbers, as a host table does, and an exported one is the instance's own
+//! ([`Instance::exported_global_index`] says which global an export is, so a
+//! host can find the import it is again). A memory import needs a memory at least as large (now, not
 //! as first made) as the module's initial size and, if the module declares a
 //! maximum, one that has a maximum no larger. A table import needs the same of
 //! a table, and the same element type. A table is the entries of one type of
@@ -321,7 +334,7 @@
 //! Where the engine reports a `TypeError` for a missing module and a
 //! `LinkError` for everything else, [`LinkErrorKind`] says which. Memories of
 //! 64-bit address type, shared memories, imported `funcref` tables and imported
-//! globals of reference types are not supported, and neither is more than one
+//! mutable `funcref` globals are not supported, and neither is more than one
 //! memory.
 //!
 //! A host function returns exactly its declared result types. The engine
@@ -366,6 +379,8 @@ mod host_tests;
 mod prepared_tests;
 #[cfg(test)]
 mod programs;
+#[cfg(test)]
+mod ref_global_tests;
 #[cfg(test)]
 mod table_differential;
 #[cfg(test)]
@@ -703,6 +718,45 @@ fn inconsistent(what: &str) -> InstantiateError {
     InstantiateError::Inconsistent(what.to_string())
 }
 
+/// The index of the function with `origin` among the functions `linked`
+/// imports and holds as foreign.
+fn function_of(linked: &Linked, origin: Origin) -> Option<u32> {
+    let imported = linked
+        .slots
+        .iter()
+        .position(|&slot| linked.hosts.get(slot).and_then(|host| host.origin) == Some(origin));
+    if let Some(index) = imported {
+        return u32::try_from(index).ok();
+    }
+    let foreign = linked.foreign.try_borrow().ok()?;
+    foreign.origins.get(&origin).copied()
+}
+
+/// Gives `function` the next index past the `own` functions of an instance
+/// (or the one it has), as [`Instance::add_function`] does.
+fn add_foreign(linked: &Linked, own: usize, function: HostFunction) -> Option<u32> {
+    if let Some(origin) = function.origin
+        && let Some(index) = function_of(linked, origin)
+    {
+        return Some(index);
+    }
+    let id = linked
+        .signatures
+        .get(&(function.params.clone(), function.results.clone()))
+        .copied()
+        .unwrap_or(u32::MAX);
+    let mut foreign = linked.foreign.try_borrow_mut().ok()?;
+    if foreign.entries.len() >= MAX_FOREIGN_FUNCTIONS {
+        return None;
+    }
+    let index = u32::try_from(own + foreign.entries.len()).ok()?;
+    if let Some(origin) = function.origin {
+        foreign.origins.insert(origin, index);
+    }
+    foreign.entries.push((function, id));
+    Some(index)
+}
+
 /// The bits of a constant expression.
 fn evaluate(
     expr: ConstExpr,
@@ -735,6 +789,7 @@ fn link_imports(
     let mut slots = Vec::new();
     let mut type_ids = Vec::new();
     let mut globals = Vec::new();
+    let mut func_globals = Vec::new();
     let mut memory = None;
     let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
@@ -759,14 +814,20 @@ fn link_imports(
                 continue;
             }
             ImportDesc::Global(ty) => {
-                if !compile::is_numeric(ty.value) {
-                    return Err(unsupported("imported globals with reference types"));
+                let (cell, function) = linker
+                    .link_global(import.module, import.name, ty)
+                    .map_err(InstantiateError::Link)?;
+                // The cell of a `funcref` global is an index into the
+                // functions of the instance that made it, which means
+                // nothing here, and a mutable one would have to change in
+                // step with the instance it was made by.
+                if ty.mutable && ty.value == ValueType::Ref(RefType::FuncRef) {
+                    return Err(unsupported("imported mutable funcref globals"));
                 }
-                globals.push(
-                    linker
-                        .link_global(import.module, import.name, ty)
-                        .map_err(InstantiateError::Link)?,
-                );
+                if let Some(function) = function {
+                    func_globals.push((Rc::clone(&cell), function));
+                }
+                globals.push(cell);
                 continue;
             }
         };
@@ -798,6 +859,7 @@ fn link_imports(
         slots,
         type_ids,
         globals,
+        func_globals,
         memory,
         tables,
         foreign: Default::default(),
@@ -829,11 +891,11 @@ impl Instance {
     ///
     /// The imports are linked in the module's order, before anything else, so
     /// the first one that cannot be linked is the one reported. Functions,
-    /// numeric globals, `externref` tables and one linear memory can be
-    /// imported; a module that imports a `funcref` table is refused as
-    /// unsupported, and so is an imported function or global whose type
-    /// mentions a reference type. Entries of `imports` that the module does
-    /// not import are ignored.
+    /// globals, `externref` tables and one linear memory can be imported; a
+    /// module that imports a `funcref` table is refused as unsupported, and
+    /// so is an imported function whose type mentions a reference type and an
+    /// imported mutable `funcref` global. Entries of `imports` that the module
+    /// does not import are ignored.
     ///
     /// An imported memory, table or global is the host's object, not a copy.
     /// What the instantiation did to it before it failed (data segments
@@ -937,6 +999,13 @@ impl Instance {
 
         // Globals, in order, so that an initialiser can read an earlier one.
         let function_count = linked.slots.len() + funcs.len();
+        // An imported `funcref` global that holds a function of another
+        // instance holds it as one of this instance's foreign functions.
+        for (cell, function) in std::mem::take(&mut linked.func_globals) {
+            let index = add_foreign(&linked, function_count, function)
+                .ok_or_else(|| unsupported("more foreign functions than an instance may hold"))?;
+            cell.set(function_reference(index));
+        }
         // The imported ones come first and are the host's objects.
         state.globals.extend(linked.globals.iter().cloned());
         let mut global_types = Vec::with_capacity(module.globals.len());
@@ -1209,14 +1278,7 @@ impl Instance {
     /// origin, if the instance imports it or a table of it holds it: its own
     /// functions have none.
     pub fn function_of(&self, origin: Origin) -> Option<u32> {
-        let imported = self.linked.slots.iter().position(|&slot| {
-            self.linked.hosts.get(slot).and_then(|host| host.origin) == Some(origin)
-        });
-        if let Some(index) = imported {
-            return u32::try_from(index).ok();
-        }
-        let foreign = self.linked.foreign.try_borrow().ok()?;
-        foreign.origins.get(&origin).copied()
+        function_of(&self.linked, origin)
     }
 
     /// Lets the instance's tables hold `function`, a function of another
@@ -1226,27 +1288,7 @@ impl Instance {
     /// function's signature is the type the call names. Returns the index,
     /// or `None` when the instance holds [`MAX_FOREIGN_FUNCTIONS`] already.
     pub fn add_function(&self, function: HostFunction) -> Option<u32> {
-        if let Some(origin) = function.origin
-            && let Some(index) = self.function_of(origin)
-        {
-            return Some(index);
-        }
-        let id = self
-            .linked
-            .signatures
-            .get(&(function.params.clone(), function.results.clone()))
-            .copied()
-            .unwrap_or(u32::MAX);
-        let mut foreign = self.linked.foreign.try_borrow_mut().ok()?;
-        if foreign.entries.len() >= MAX_FOREIGN_FUNCTIONS {
-            return None;
-        }
-        let index = u32::try_from(self.function_types.len() + foreign.entries.len()).ok()?;
-        if let Some(origin) = function.origin {
-            foreign.origins.insert(origin, index);
-        }
-        foreign.entries.push((function, id));
-        Some(index)
+        add_foreign(&self.linked, self.function_types.len(), function)
     }
 
     /// Lets go of the functions of other instances its tables hold, which
@@ -1353,19 +1395,24 @@ impl Instance {
         Value::from_bits(ty.value, bits)
     }
 
+    /// The index in the global index space of the exported global `name`
+    /// (imports first), which says which import an export is again.
+    pub fn exported_global_index(&self, name: &str) -> Option<u32> {
+        let entry = self.entry(name)?;
+        (entry.kind == ExternalKind::Global).then_some(entry.index)
+    }
+
     /// The exported global `name` as a shared object: the instance and the
     /// handle see each other's changes, and the handle can be imported by
-    /// another module. `None` if it is not an exported global of a numeric
-    /// type.
+    /// another module (if it is not a `funcref` one, whose cell is an index
+    /// into this instance's functions). `None` if the name is not an exported
+    /// global.
     pub fn exported_global(&self, name: &str) -> Option<Global> {
         let entry = self.entry(name)?;
         if entry.kind != ExternalKind::Global {
             return None;
         }
         let ty = self.global_types.get(entry.index as usize)?;
-        if !compile::is_numeric(ty.value) {
-            return None;
-        }
         let cell = self.state.globals.get(entry.index as usize)?;
         Some(Global::from_cell(ty.value, ty.mutable, Rc::clone(cell)))
     }

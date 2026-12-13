@@ -29,11 +29,11 @@ use std::fmt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::wasm_module::{GlobalType, Limits, TableType, ValueType};
+use crate::wasm_module::{GlobalType, Limits, RefType, TableType, ValueType};
 
 use super::interp::PAGE_SIZE;
 use super::shared::{Global, Memory, Table};
-use super::{Trap, Value};
+use super::{NULL_REF, Trap, Value};
 
 /// Why a host function failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +246,12 @@ enum Entry {
 enum GlobalSource {
     Object(Global),
     Value(Value),
+    /// A `funcref` global object, with the function it holds: the module
+    /// gets a copy that holds the function as one of its own foreign
+    /// functions.
+    Function(Global, Option<HostFunction>),
+    /// A function as the plain value of an immutable `funcref` import.
+    Plain(HostFunction),
 }
 
 /// What the host provides to a module, by module and import name.
@@ -294,9 +300,43 @@ impl Imports {
 
     /// Provides the plain `value` as `module.name`, which satisfies an
     /// immutable import of its type; the module gets its own copy. (A
-    /// JavaScript number or `BigInt` does the same.)
+    /// JavaScript number or `BigInt` does the same.) For a reference type the
+    /// value is `externref` (any handle) or the null `funcref`.
     pub fn global_value(&mut self, module: &str, name: &str, value: Value) -> &mut Imports {
         self.entry(module, name, Entry::Global(GlobalSource::Value(value)))
+    }
+
+    /// Provides the `funcref` `global` as `module.name`, which holds
+    /// `function` (or null): it satisfies an import of the same type and
+    /// mutability like [`Imports::global`], but the cell of a `funcref`
+    /// global means nothing to another instance, so an immutable import gets
+    /// a copy that holds `function` as a function of its own (see
+    /// [`Instance::add_function`](super::Instance::add_function)), and an
+    /// import of a mutable one is refused as unsupported.
+    pub fn global_funcref(
+        &mut self,
+        module: &str,
+        name: &str,
+        global: &Global,
+        function: Option<HostFunction>,
+    ) -> &mut Imports {
+        self.entry(
+            module,
+            name,
+            Entry::Global(GlobalSource::Function(global.clone(), function)),
+        )
+    }
+
+    /// Provides `function` as the plain value of `module.name`, which
+    /// satisfies an immutable `funcref` import: the module's copy holds it as
+    /// a function of its own.
+    pub fn global_function(
+        &mut self,
+        module: &str,
+        name: &str,
+        function: HostFunction,
+    ) -> &mut Imports {
+        self.entry(module, name, Entry::Global(GlobalSource::Plain(function)))
     }
 
     /// Provides `memory` as `module.name`: the module shares it.
@@ -387,6 +427,10 @@ pub(super) struct Linked {
     pub type_ids: Vec<u32>,
     /// The cells of the imported globals, in import order.
     pub globals: Vec<Rc<Cell<u64>>>,
+    /// The cells of the imported `funcref` globals that hold a function of
+    /// another instance, with the function: each cell is given the function's
+    /// index once the instance's own functions are counted.
+    pub func_globals: Vec<(Rc<Cell<u64>>, HostFunction)>,
     /// The imported memory.
     pub memory: Option<Memory>,
     /// The imported tables, in import order.
@@ -416,6 +460,7 @@ impl Linked {
             slots: Vec::new(),
             type_ids: Vec::new(),
             globals: Vec::new(),
+            func_globals: Vec::new(),
             memory: None,
             tables: Vec::new(),
             foreign: RefCell::new(Foreign::default()),
@@ -534,22 +579,31 @@ impl Linker {
     }
 
     /// Links the global import `module.name` of type `ty` and returns the
-    /// cell that holds it. The checks and their order are the engine's.
+    /// cell that holds it, and the function an immutable `funcref` import
+    /// holds, which the instance has to give an index. The checks and their
+    /// order are the engine's.
     pub(super) fn link_global(
         &self,
         module: &str,
         name: &str,
         ty: GlobalType,
-    ) -> Result<Rc<Cell<u64>>, LinkError> {
+    ) -> Result<(Rc<Cell<u64>>, Option<HostFunction>), LinkError> {
         self.module_exists(module, name)?;
         let entry = self.imports.get(module, name);
+        let funcref = ty.value == ValueType::Ref(RefType::FuncRef);
         if ty.mutable {
-            let Some(Entry::Global(GlobalSource::Object(global))) = entry else {
-                return Err(global_error(
-                    module,
-                    name,
-                    "must be a WebAssembly.Global object since it is mutable",
-                ));
+            let (global, function) = match entry {
+                Some(Entry::Global(GlobalSource::Object(global))) => (global, None),
+                Some(Entry::Global(GlobalSource::Function(global, function))) => {
+                    (global, function.clone())
+                }
+                _ => {
+                    return Err(global_error(
+                        module,
+                        name,
+                        "must be a WebAssembly.Global object since it is mutable",
+                    ));
+                }
             };
             if global.ty() != ty.value {
                 return Err(global_error(module, name, "must be a same type"));
@@ -557,7 +611,7 @@ impl Linker {
             if !global.is_mutable() {
                 return Err(global_error(module, name, "must be a same mutability"));
             }
-            return Ok(Rc::clone(global.cell()));
+            return Ok((Rc::clone(global.cell()), function));
         }
         match entry {
             Some(Entry::Global(GlobalSource::Object(global))) => {
@@ -567,8 +621,33 @@ impl Linker {
                 if global.is_mutable() {
                     return Err(global_error(module, name, "must be a same mutability"));
                 }
-                Ok(Rc::clone(global.cell()))
+                Ok((Rc::clone(global.cell()), None))
             }
+            Some(Entry::Global(GlobalSource::Function(global, function))) => {
+                if global.ty() != ty.value {
+                    return Err(global_error(module, name, "must be a same type"));
+                }
+                if global.is_mutable() {
+                    return Err(global_error(module, name, "must be a same mutability"));
+                }
+                Ok((Rc::new(Cell::new(NULL_REF)), function.clone()))
+            }
+            Some(Entry::Global(GlobalSource::Plain(function))) if funcref => {
+                Ok((Rc::new(Cell::new(NULL_REF)), Some(function.clone())))
+            }
+            Some(Entry::Global(GlobalSource::Value(value)))
+                if matches!(ty.value, ValueType::Ref(_)) =>
+            {
+                if value.ty() != ty.value {
+                    return Err(global_error(module, name, "must be a same type"));
+                }
+                Ok((Rc::new(Cell::new(value.bits())), None))
+            }
+            _ if funcref => Err(global_error(
+                module,
+                name,
+                "must be a wasm exported function or null",
+            )),
             Some(Entry::Global(GlobalSource::Value(value))) => {
                 let wants_bigint = ty.value == ValueType::I64;
                 let is_bigint = matches!(value, Value::I64(_));
@@ -581,7 +660,7 @@ impl Linker {
                 if value.ty() != ty.value {
                     return Err(global_error(module, name, "must be a same type"));
                 }
-                Ok(Rc::new(Cell::new(value.bits())))
+                Ok((Rc::new(Cell::new(value.bits())), None))
             }
             _ if ty.value == ValueType::I64 => Err(global_error(module, name, "must be a BigInt")),
             _ => Err(global_error(module, name, "must be a number")),

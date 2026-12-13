@@ -247,26 +247,63 @@ impl fmt::Display for GlobalError {
 
 impl std::error::Error for GlobalError {}
 
-/// A global variable of a numeric type.
+/// A global variable.
+///
+/// A global of a numeric type, or of `externref`, can be shared by the host
+/// and any number of instances: the cell is the value, or the handle the host
+/// made up for an `externref` (see [`Value::ExternRef`]). A `funcref` cell of
+/// an instance holds an index into that instance's functions, which means
+/// nothing to another: so a `funcref` global the host makes ([`Global::new`])
+/// holds the host's own numbers, as a host table does (see [`Table`]), and
+/// the global an instance exports is the instance's own, whose number is one
+/// of its functions.
 #[derive(Clone, Debug)]
 pub struct Global {
     ty: ValueType,
     mutable: bool,
+    /// Whether the host made the global, so that a reference in it is the
+    /// host's handle whatever the type.
+    host: bool,
     cell: Rc<Cell<u64>>,
 }
 
 impl Global {
-    /// A global holding `value`, of the value's type.
+    /// A global holding `value`, of the value's type, which the host made:
+    /// a reference in it is the host's own handle.
     pub fn new(value: Value, mutable: bool) -> Global {
         Global {
             ty: value.ty(),
             mutable,
+            host: true,
             cell: Rc::new(Cell::new(value.bits())),
         }
     }
 
     pub(super) fn from_cell(ty: ValueType, mutable: bool, cell: Rc<Cell<u64>>) -> Global {
-        Global { ty, mutable, cell }
+        Global {
+            ty,
+            mutable,
+            host: false,
+            cell,
+        }
+    }
+
+    /// Calls `visit` with the handle the global holds, if it is a non-null
+    /// one of the host's: an `externref`, or any reference of a global the
+    /// host made. A host that keeps the values behind its handles uses this
+    /// to find the ones still in use. Nothing is visited for the `funcref`
+    /// global of an instance, whose number is a function index.
+    pub fn visit_handle(&self, visit: &mut dyn FnMut(u32)) {
+        if self.ty != ValueType::Ref(RefType::ExternRef) && !self.host {
+            return;
+        }
+        let bits = self.cell.get();
+        if matches!(self.ty, ValueType::Ref(_))
+            && bits != NULL_REF
+            && let Ok(handle) = u32::try_from(bits - 1)
+        {
+            visit(handle);
+        }
     }
 
     pub(super) fn cell(&self) -> &Rc<Cell<u64>> {

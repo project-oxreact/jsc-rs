@@ -5,7 +5,7 @@
 // functions that read and write them; GIMPI32, GIMPI64, GIMPF32, GIMPF64: import env.c (immutable)
 // and env.m (mutable) of that type and export both again, twice; GIMPC, GIMPM: only one of them;
 // GINIT: a mutable global initialised from an imported one, changed by a start function;
-// GTWO: two mutable imports; GREF, GEXT: a funcref import and an externref export (refused here).
+// GTWO: two mutable imports; GREF, GEXT: a funcref import and an externref export (see wasm_ref_global_vm).
 function t(l,f){try{print(l,'=>',''+f());}catch(e){print(l,'!!',e.name+': '+e.message);}}
 function inst(b,i){ return new WebAssembly.Instance(new WebAssembly.Module(b), i) }
 function G(v,m,a){ return new WebAssembly.Global({value:v,mutable:m},a) }

@@ -247,16 +247,17 @@ fn a_plain_value_of_another_numeric_type_is_refused() {
 }
 
 #[test]
-fn imported_globals_with_reference_types_are_refused() {
+fn an_imported_funcref_global_the_host_does_not_give_is_a_link_error() {
     let mut m = Module::new();
     m.import_global("env", "g", 0x70, false);
     m.export_func("f", &[], &[], &[], Code::new());
     let mut imports = Imports::new();
     imports.module("env");
-    match Instance::with_imports(&m.build(), imports) {
-        Err(InstantiateError::Unsupported(what)) => assert!(what.contains("reference"), "{what}"),
-        other => panic!("{:?}", other.err()),
-    }
+    let e = link_error(Instance::with_imports(&m.build(), imports));
+    assert_eq!(
+        e.message,
+        "imported global env:g must be a wasm exported function or null"
+    );
 }
 
 #[test]

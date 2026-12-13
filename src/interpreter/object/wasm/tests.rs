@@ -9,6 +9,9 @@ use crate::compiler::compile;
 thread_local! {
     /// The `InstanceData`s alive on this thread.
     pub(super) static LIVE_INSTANCES: Cell<usize> = const { Cell::new(0) };
+    /// The handles of plain import values that requests of `instantiate` keep
+    /// in use until they finish, on this thread.
+    pub(super) static PINNED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// An owner whose table can hold the functions of other instances, and a
@@ -100,4 +103,82 @@ fn instances_made_by_promises_are_freed() {
     );
     assert_eq!(printed, "30");
     assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
+}
+
+/// An instance with a mutable `funcref` global and a function, as a script
+/// would build them (with the helpers of `MODULES`), and a module that imports
+/// `externref` globals.
+const REFERENCES: &str = r#"
+var HOLDER=mod(sec(1,vec([[0x60,0,1,0x7f]])),sec(3,vec([[0]])),sec(6,vec([[0x70,1,0xd0,0x70,0x0b]])),
+  sec(7,vec([nm('g').concat([3,0]),nm('f').concat([0,0])])),sec(10,vec([body([0x41,1])])));
+var TAKER=mod(sec(2,vec([nm('e').concat(nm('x'),[3,0x6f,0]),nm('e').concat(nm('m'),[3,0x6f,1])])),
+  sec(7,vec([nm('x').concat([3,0])])));
+function holder(){return new WebAssembly.Instance(new WebAssembly.Module(HOLDER)).exports}
+function cycle(){var a=holder(),b=holder();a.g.value=b.f;b.g.value=a.f;return a.g.value()+b.g.value()}
+"#;
+
+fn run_references(body: &str) -> String {
+    run(&format!("{REFERENCES}{body}"))
+}
+
+/// Two instances whose `funcref` globals hold the other's function hold each
+/// other, as instances do through tables, and are freed as they are.
+#[test]
+fn instances_that_hold_each_other_through_funcref_globals_are_freed() {
+    let before = LIVE_INSTANCES.with(Cell::get);
+    let printed = run_references("var n = 0; for (var i = 0; i < 6; i++) n += cycle(); print(n)");
+    assert_eq!(printed, "12");
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
+}
+
+#[test]
+fn such_instances_are_freed_when_the_script_lets_go_of_them_too() {
+    let before = LIVE_INSTANCES.with(Cell::get);
+    let printed = run_references(
+        "for (var i = 0; i < 6; i++) cycle();
+         for (var i = 0; i < 20; i++) new WebAssembly.Table({ element: 'externref', initial: 1000000 });
+         print('done')",
+    );
+    assert_eq!(printed, "done");
+    assert_eq!(LIVE_INSTANCES.with(Cell::get), before);
+}
+
+/// A request to instantiate a module that was linked in the call pins the handles it made for
+/// plain import values until it finishes, and lets go of them however it ends: finished or failed.
+#[test]
+fn requests_let_go_of_the_handles_they_pinned() {
+    let before = PINNED.with(Cell::get);
+    let printed = run_references(
+        "var taker = new WebAssembly.Module(TAKER), shared = new WebAssembly.Global({ value: 'externref', mutable: true });
+         var done = 0;
+         WebAssembly.instantiate(taker, { e: { x: 'finished', m: shared } }).then(function () { done++ });
+         WebAssembly.instantiate(taker, { e: { x: 'also', m: shared } }).then(function () { done++ });
+         // The link fails before anything is pinned.
+         WebAssembly.instantiate(taker, { e: { x: 'failed', m: 1 } }).then(function () {}, function () { done++ });
+         Promise.resolve().then(function () {}).then(function () {}).then(function () { print(done) });
+         // Requests no one waits for, which finish after the script's microtasks.
+         for (var i = 0; i < 20; i++) WebAssembly.instantiate(taker, { e: { x: 'pending' + i, m: shared } });",
+    );
+    // Only the failed link has settled by the time the microtasks run.
+    assert_eq!(printed, "1");
+    assert_eq!(PINNED.with(Cell::get), before);
+}
+
+/// Past the bound on pending requests the call is refused, with what it pinned given back.
+#[test]
+fn a_request_refused_for_the_bound_lets_go_of_what_it_pinned() {
+    let before = PINNED.with(Cell::get);
+    let source = format!(
+        "{MODULES}{REFERENCES}
+         var taker = new WebAssembly.Module(TAKER), shared = new WebAssembly.Global({{ value: 'externref', mutable: true }});
+         for (var i = 0; i < 4200; i++) WebAssembly.instantiate(taker, {{ e: {{ x: 'pending' + i, m: shared }} }});"
+    );
+    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(100_000_000, |_| {});
+    assert!(
+        matches!(result, Err(crate::interpreter::Error::Unsupported { .. })),
+        "{result:?}"
+    );
+    assert_eq!(PINNED.with(Cell::get), before);
 }

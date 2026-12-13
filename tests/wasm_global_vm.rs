@@ -252,12 +252,6 @@ fn globals_and_instances_keep_each_other_alive_and_are_collected() {
 
 /// Programs that run natively and require an unsupported interface here.
 const REFUSED: &[&str] = &[
-    // Globals of reference types hold script values the executor has none for.
-    "new WebAssembly.Global({ value: 'funcref' })",
-    "new WebAssembly.Global({ value: 'anyfunc' }, null)",
-    "new WebAssembly.Global({ value: 'externref', mutable: true }, 5)",
-    "print(inst(GEXT).exports.x.value)",
-    "inst(GREF, { env: { r: null } })",
     // The prototype members are not function values here.
     "var g = new WebAssembly.Global({ value: 'i32' }); print(typeof g.valueOf)",
     "var g = new WebAssembly.Global({ value: 'i32' }, 4); var f = g.valueOf; print(f.call(g))",
