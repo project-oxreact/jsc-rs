@@ -840,6 +840,10 @@ impl<'a> Compiler<'a> {
     fn hoist_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         let scope = self.scopes.len() - 1;
         for (name, offset, init) in Self::var_bindings(p, body) {
+            // A script var declaration reuses the existing global property.
+            if self.base == 0 && !self.eval && !self.module_body && name == "Array" {
+                continue;
+            }
             if matches!(
                 self.scopes[scope].get(name).map(|entry| entry.binding),
                 Some(Binding::Local { .. })
@@ -965,6 +969,13 @@ impl<'a> Compiler<'a> {
         )
     }
 
+    fn global_object(&mut self) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = self.snapshot(undefined)?;
+        self.convert_receiver(receiver)?;
+        Ok(receiver)
+    }
+
     fn identifier(&mut self, name: &str, offset: usize) -> Result<i32> {
         if self.dynamic_name(name) {
             let object = self.resolve_object(name)?;
@@ -986,12 +997,7 @@ impl<'a> Compiler<'a> {
             None => {}
         }
         match name {
-            "globalThis" | "this" => {
-                let undefined = self.constant(Word::UNDEFINED)?;
-                let receiver = self.snapshot(undefined)?;
-                self.convert_receiver(receiver)?;
-                Ok(receiver)
-            }
+            "globalThis" | "this" => self.global_object(),
             "undefined" => self.constant(Word::UNDEFINED),
             "Promise" => self.emit_call(
                 Callee::Host(Host::PromiseValue),
@@ -1015,12 +1021,10 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            "Proxy" | "Array" | "Object" | "Map" | "Set" | "createGlobalObject"
-                if self.shell || matches!(name, "Proxy" | "Array") =>
+            "Proxy" | "Object" | "Map" | "Set" | "createGlobalObject"
+                if self.shell || name == "Proxy" =>
             {
-                let undefined = self.constant(Word::UNDEFINED)?;
-                let global = self.snapshot(undefined)?;
-                self.convert_receiver(global)?;
+                let global = self.global_object()?;
                 let key = self.constant(RuntimeValue::text(name))?;
                 self.get_member((global, key))
             }
@@ -1273,7 +1277,6 @@ impl<'a> Compiler<'a> {
                             Some("function")
                         }
                         Some(_) => None,
-                        None if name == "Array" => None,
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),

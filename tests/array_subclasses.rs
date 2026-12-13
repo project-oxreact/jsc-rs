@@ -4,6 +4,25 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let A=Array;var Array;eval('Array = class Other {}');print(new Array() instanceof globalThis.Array,[] instanceof A,[] instanceof Array);
+         let r=Array;delete globalThis.Array;try{(function(){'use strict';Array=r})()}catch(e){print(e.name)}
+         print(typeof Array,A.isArray([]))",
+        "true true false\nReferenceError\nundefined true",
+    ),
+    (
+        "let A=Array;Array=class Other{};gc();print(new Array() instanceof globalThis.Array,[] instanceof Array,[] instanceof A);
+         print([1].slice().constructor===A,[2].map(x=>x).constructor===A);
+         delete globalThis.Array;print(typeof Array);try{print(Array)}catch(e){print(e.name)}
+         Array=A;print(Array===globalThis.Array,Array===Array.prototype.constructor)",
+        "true false true\ntrue true\nundefined\nReferenceError\ntrue true",
+    ),
+    (
+        "var Array;let A=Array;function f(){return Array}
+         var Array=function(){};print(A!==Array,Array===globalThis.Array,f()===Array,new A() instanceof A);
+         Array=A;let a=Array(Array=class D{});print(a[0]===Array,a instanceof A,Array!==A)",
+        "true true true true\ntrue true true",
+    ),
+    (
         "let v=[0];let c=v.slice(v);print(c!==v,c.length,c[0],v.indexOf(c,0));
          let a=[0,1,2,3];for(let k of [1,'1',[1],[[1]],[[[2]]],[-2],[],[1,2],[null],[undefined]])
          print(a.slice(k).join(),Array.prototype.slice.call(a,k).join());
@@ -240,6 +259,14 @@ fn array_subclasses() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
     }
+}
+
+#[test]
+fn array_constructor_is_distinct_per_realm() {
+    let code = script("Array");
+    let first = code.execute_value(100).unwrap();
+    let second = code.execute_value(100).unwrap();
+    assert_ne!(first, second);
 }
 
 #[test]

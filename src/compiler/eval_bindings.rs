@@ -85,7 +85,7 @@ impl Compiler<'_> {
             if self.scopes[scope].contains_key(name) {
                 continue;
             }
-            if matches!(name, "eval" | "Function") && scope == 0 {
+            if matches!(name, "eval" | "Function" | "Array") && scope == 0 {
                 continue;
             }
             if self.host_global(name) && !matches!(name, "eval" | "Function") {
@@ -160,6 +160,11 @@ impl Compiler<'_> {
     }
 
     pub(super) fn dynamic_name(&self, name: &str) -> bool {
+        // The configurable global Array binding can be replaced or deleted
+        // independently of the realm's intrinsic, even without eval.
+        if name == "Array" && self.binding(name).is_none() {
+            return true;
+        }
         (self.functions.base.is_some() || self.argument_references.dynamic)
             && name != "this"
             && !name.contains('.')
@@ -189,6 +194,17 @@ impl Compiler<'_> {
             self.mov(result, object)?;
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(next)?;
+        }
+        if name == "Array" && !self.scopes[0].contains_key(VAR_OBJECT) {
+            let global = self.global_object()?;
+            let has = self.local()?;
+            self.emit(
+                "op_in_by_val",
+                &[Register(has), Register(global), Register(key)],
+            )?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(has)], done)?;
+            self.mov(result, global)?;
         }
         self.out.bind(done)?;
         Ok(result)
@@ -261,6 +277,10 @@ impl Compiler<'_> {
             }
             _ if self.strict => {
                 self.missing_in_default(name)?;
+            }
+            _ if name == "Array" => {
+                let global = self.global_object()?;
+                self.set_member((global, key), value, false)?;
             }
             _ => {
                 let Binding::Local { slot, .. } = self.scopes[0][VAR_OBJECT].binding else {
