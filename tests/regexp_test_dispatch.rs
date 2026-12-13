@@ -47,6 +47,29 @@ show("getter-order", () => {
     return [v, log.join(",")];
 });
 show("argument-coercion", () => [ /undefined/.test(), /null/.test(null), /12/.test(12), /a,b/.test(["a","b"]) ]);
+show("arg-toString", () => { let log=[]; let arg={toString(){log.push("toString");return "a"}}; return [/a/.test(arg), log.join(",")]; });
+show("arg-toPrimitive", () => { let log=[]; let arg={[Symbol.toPrimitive](hint){log.push(hint);return "a"}}; return [/a/.test(arg), log.join(",")]; });
+show("arg-valueOf", () => { let log=[]; let arg={toString(){log.push("toString");return {}},valueOf(){log.push("valueOf");return "a"}}; return [/a/.test(arg), log.join(",")]; });
+show("arg-toString-throws", () => { let arg={toString(){throw new RangeError("arg boom")}}; return /a/.test(arg); });
+show("arg-order", () => {
+    let log=[];
+    let arg={toString(){log.push("toString");return "a"}};
+    let r=/a/;
+    r.exec=function(s){log.push("exec:"+s);return null};
+    return [r.test(arg), log.join(",")];
+});
+show("arg-throws-before-exec", () => {
+    let log=[];
+    let arg={toString(){log.push("toString");throw new RangeError("arg boom")}};
+    let r=/a/;
+    r.exec=function(){log.push("exec");return null};
+    try { r.test(arg); } catch (e) {}
+    return log.join(",");
+});
+show("arg-symbol", () => /a/.test(Symbol("s")));
+show("arg-boxed-symbol", () => /a/.test(Object(Symbol("s"))));
+show("arg-custom-array", () => { let a=["x"]; a.toString=function(){return "a"}; return [/a/.test(a), /x/.test(a)]; });
+show("arg-custom-typed", () => { let a=new Uint8Array([9]); a.toString=function(){return "a"}; return [/a/.test(a), /9/.test(a)]; });
 "#;
 
 const EXPECTED: &str = r#"own-null:[false,1]
@@ -62,6 +85,16 @@ prototype-receiver:TypeError:Builtin RegExp exec can only be called on a RegExp 
 proto-exec:false
 getter-order:[false,"argument,get,call"]
 argument-coercion:[true,true,true,true]
+arg-toString:[true,"toString"]
+arg-toPrimitive:[true,"string"]
+arg-valueOf:[true,"toString,valueOf"]
+arg-toString-throws:RangeError:arg boom
+arg-order:[false,"toString,exec:a"]
+arg-throws-before-exec:"toString"
+arg-symbol:TypeError:Cannot convert a symbol to a string
+arg-boxed-symbol:TypeError:Cannot convert a symbol to a string
+arg-custom-array:[true,false]
+arg-custom-typed:[true,false]
 "#;
 
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {
@@ -131,6 +164,15 @@ fn test_dispatch_prints_what_the_native_shell_printed() {
 
 #[test]
 #[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn fixed_test_dispatch_matches_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), SCRIPT);
+    let actual = run_script(rust_shell(), None, SCRIPT);
+    assert_same_output("fixed test dispatch", &expected, &actual);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
 fn generated_test_dispatch_corpus_matches_native() {
     let script = r#"
 function show(label, f) {
@@ -146,10 +188,18 @@ const behaviors = [
     ["symbol", function () { return Symbol(); }],
     ["throw", function () { throw new RangeError("boom"); }],
 ];
-const arguments_ = ["a", undefined, null, 12, ["a"], true];
+const arguments_ = [
+    "a", undefined, null, 12, ["a"], true,
+    { toString() { return "a"; } },
+    { [Symbol.toPrimitive](hint) { return hint; } },
+    { toString() { return {}; }, valueOf() { return "a"; } },
+    { toString() { throw new RangeError("arg"); } },
+    Symbol("s"),
+];
 for (const [name, behavior] of behaviors) {
-    for (const argument of arguments_) {
-        show(name + ":" + String(argument), function () {
+    for (let index = 0; index < arguments_.length; index++) {
+        let argument = arguments_[index];
+        show(name + ":" + index, function () {
             let r = /a/;
             let calls = 0;
             let thisValue = null;

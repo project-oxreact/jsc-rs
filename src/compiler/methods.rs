@@ -787,10 +787,11 @@ impl Compiler<'_> {
     }
 
     // ToString of a Symbol.search/Symbol.match/Symbol.matchAll/Symbol.split/
-    // Symbol.replace argument: ToPrimitive with the string hint, then the
-    // intrinsic string conversion. The ordinary path falls back to
-    // `String(value)` for the virtual Object.prototype.toString.
-    fn symbol_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
+    // Symbol.replace argument or a RegExp.prototype.test argument that needs a
+    // script conversion: ToPrimitive with the string hint, then the intrinsic
+    // string conversion. The ordinary path falls back to `String(value)` for
+    // the virtual Object.prototype.toString.
+    pub(super) fn symbol_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();
         let key = self.emit_call(

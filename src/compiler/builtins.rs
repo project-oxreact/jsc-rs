@@ -164,6 +164,8 @@ pub(super) enum Host {
     RegExpValue,
     /// Steps used by the bytecode lowering of `RegExp.prototype.test`.
     RegExpTestReceiver,
+    /// Whether the argument's ToString must run an observable script conversion.
+    RegExpTestNeedsConversion,
     RegExpTestInput,
     RegExpTestResult,
     RegExpTestBuiltin,
@@ -1867,6 +1869,25 @@ impl Builtin {
                     return Err(regex_receiver_error(&runtime, site));
                 }
                 Word::UNDEFINED
+            }
+            Host::RegExpTestNeedsConversion => {
+                let needs = match &first {
+                    RuntimeValue::Object(object) if object.is_typed() => {
+                        object.has_to_primitive()? || object.defines_method("toString")?
+                    }
+                    RuntimeValue::Object(object) => match first.intrinsic_string() {
+                        // A script Symbol.toPrimitive is observable.
+                        Err(Error::Unsupported {
+                            opcode: "Symbol.toPrimitive",
+                            ..
+                        }) => true,
+                        Err(error) => return Err(error),
+                        Ok(Some(_)) => false,
+                        Ok(None) => object.has_conversion_hook()?,
+                    },
+                    _ => false,
+                };
+                return Ok(Word::from_bool(needs).into());
             }
             Host::RegExpTestInput => {
                 let text = runtime.regexp_string(first, site)?;

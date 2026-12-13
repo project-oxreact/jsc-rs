@@ -32,6 +32,11 @@
 //! `exec` is read. A callable `exec` runs with the receiver and string; its
 //! result must be null or an object. A non-callable `exec` falls back to the
 //! built-in matcher, which requires a real RegExp receiver.
+//!
+//! A conversion that only the script can observe (`toString`, `valueOf` or
+//! `Symbol.toPrimitive` on the argument) runs through ordinary bytecode so its
+//! getter order and exceptions match the native engine. Other arguments keep
+//! the intrinsic conversion, including dates, arrays and typed arrays.
 
 use super::*;
 
@@ -47,12 +52,22 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let input = self.emit_call(
-            Callee::Host(Host::RegExpTestInput),
+        let input = self.local()?;
+        self.mov(input, argument)?;
+        let needs = self.emit_call(
+            Callee::Host(Host::RegExpTestNeedsConversion),
             &[argument],
             call,
             false,
         )?;
+        let after_conversion = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
+        let text = self.symbol_to_string(argument, call)?;
+        self.mov(input, text)?;
+        self.out.bind(after_conversion)?;
+        // Normalize to a string and reject symbols before `exec` is read.
+        let input = self.emit_call(Callee::Host(Host::RegExpTestInput), &[input], call, false)?;
 
         let key = self.constant(RuntimeValue::text("exec"))?;
         let exec = self.get_member((receiver, key))?;
