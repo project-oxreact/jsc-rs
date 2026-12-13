@@ -712,13 +712,10 @@ impl Compiler<'_> {
                 // A shell lets a script replace any property of Number, so the
                 // call reads the property and calls what it finds.
                 "Number" if self.shell => return None,
-                "String"
-                    if self.shell
-                        && self.argument_references.dynamic
-                        && matches!(key, "fromCharCode" | "fromCodePoint") =>
-                {
-                    return None;
-                }
+                // These convert every argument with ToNumber, which can run
+                // script hooks. The generic builtin frame performs that
+                // conversion in the VM; this host has no way to suspend.
+                "String" => return None,
                 "Number" => {
                     return Some(match key {
                         "parseInt" => Host::ParseInt,
@@ -727,13 +724,6 @@ impl Compiler<'_> {
                         "isFinite" => Host::NumberIsFinite,
                         "isInteger" => Host::NumberIsInteger,
                         "isSafeInteger" => Host::NumberIsSafeInteger,
-                        _ => return None,
-                    });
-                }
-                "String" => {
-                    return Some(match key {
-                        "fromCharCode" => Host::StringFromCharCode,
-                        "fromCodePoint" => Host::StringFromCodePoint,
                         _ => return None,
                     });
                 }
