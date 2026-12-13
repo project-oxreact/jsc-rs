@@ -31,6 +31,42 @@ pub(super) fn declarations<'p>(p: &'p Program, body: &[StmtId]) -> Vec<&'p str> 
 }
 
 impl Compiler<'_> {
+    // Later scripts can introduce lexicals visible even to functions
+    // compiled before the load. Resolve these via the realm, keeping block
+    // and eval declarations local. Validate before publishing any names.
+    pub(super) fn prepare_script_environment(
+        &mut self,
+        p: &Program,
+        body: &[StmtId],
+    ) -> Result<()> {
+        self.reserve_lexicals(p, body)?;
+        let mut names: Vec<_> = self.scopes.pop().unwrap().into_keys().collect();
+        names.sort_unstable();
+        self.scopes.push(Scope::new());
+        let mut keys = Vec::new();
+        for name in names {
+            let conflict = self.scopes[0].get(&name).is_some_and(|e| e.lexical);
+            let key = self.constant(RuntimeValue::text(&name))?;
+            self.emit_call(
+                Callee::Host(Host::ValidateLexical(conflict)),
+                &[key],
+                (0, 0),
+                false,
+            )?;
+            keys.push(key);
+        }
+        self.prepare_vars(p, body)?;
+        for key in keys {
+            self.emit_call(
+                Callee::Host(Host::DefineLexical(true)),
+                &[key],
+                (0, 0),
+                false,
+            )?;
+        }
+        Ok(())
+    }
+
     // The pinned engine creates a function variable object after parameter
     // evaluation. Default expressions still see the enclosing variable object.
     pub(super) fn enter_var_object(&mut self) -> Result<()> {
@@ -402,6 +438,13 @@ impl Compiler<'_> {
             if with && index < self.base {
                 self.scopes[index].get_mut(WITH_OBJECT).unwrap().captured = true;
             }
+            if index == 0 && !with && self.functions.loadable {
+                let lexical =
+                    self.emit_call(Callee::Host(Host::ScriptBinding), &[key], (0, 0), false)?;
+                self.mov(result, lexical)?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(result)], done)?;
+            }
             let object = self.load(slot)?;
             let has = self.local()?;
             self.emit(
@@ -487,6 +530,14 @@ impl Compiler<'_> {
             self.missing_in_default(name)?;
             self.out.bind(found)?;
         }
+        if self.functions.loadable {
+            self.emit_call(
+                Callee::Host(Host::CheckScriptBinding(false)),
+                &[object, key],
+                (0, 0),
+                false,
+            )?;
+        }
         let result = self.get_member((object, key))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -523,6 +574,14 @@ impl Compiler<'_> {
                 self.missing_in_default(name)?;
                 self.out.bind(found)?;
             }
+        }
+        if self.functions.loadable {
+            self.emit_call(
+                Callee::Host(Host::CheckScriptBinding(true)),
+                &[object, key],
+                (0, 0),
+                false,
+            )?;
         }
         self.set_member((object, key), value, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;

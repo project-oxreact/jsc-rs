@@ -48,6 +48,10 @@ pub(super) struct Builtin {
 #[derive(Clone, Copy)]
 pub(super) enum Host {
     WebAssembly(super::wasm_builtins::WasmHost),
+    ScriptBinding,
+    CheckScriptBinding(bool),
+    ValidateLexical(bool),
+    DefineLexical(bool),
     GlobalDeclaration {
         function: bool,
         annex: bool,
@@ -1761,6 +1765,16 @@ impl Builtin {
             Host::ObjectValue => return runtime.construct_object(args.first(), self.offset),
             Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::FinishNamespace => return runtime.finish_namespace(first),
+            Host::ScriptBinding => return runtime.script_binding(first),
+            Host::CheckScriptBinding(write) => {
+                return runtime.check_script_binding(first, argument(args, 1), write, site);
+            }
+            Host::ValidateLexical(conflict) => {
+                return runtime.validate_lexical(first, conflict, site);
+            }
+            Host::DefineLexical(mutable) => {
+                return runtime.define_lexical(first, args.get(1), mutable);
+            }
             Host::GlobalDeclaration { function, annex } => {
                 return runtime.global_declaration(first, function, annex, site);
             }

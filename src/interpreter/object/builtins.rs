@@ -198,6 +198,16 @@ impl Runtime<'_> {
         annex: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        if self.script_loader_enabled() && matches!(self.script_binding(name)?, R::Object(_)) {
+            if annex {
+                return Ok(Word::FALSE.into());
+            }
+            return Err(self.throw_error(
+                "SyntaxError",
+                &format!("Can't create duplicate variable: '{name}'"),
+                site,
+            ));
+        }
         let global = self.realm.prototypes()?.global;
         let space = &self.realm.space;
         let property = space

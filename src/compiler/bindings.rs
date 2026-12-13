@@ -260,6 +260,7 @@ impl Compiler<'_> {
             return Ok(());
         }
         if kind == DeclKind::Const
+            && !(self.loaded && self.scopes.len() == self.base + 1)
             && let Binding::Function(index) = self.scopes.last().unwrap()[name].binding
         {
             let invalid = || Error::Binding {
@@ -316,6 +317,19 @@ impl Compiler<'_> {
                 return Err(invalid());
             };
             return self.store(slot, value);
+        }
+        if self.loaded && self.scopes.len() == self.base + 1 {
+            let key = self.constant(RuntimeValue::text(name))?;
+            self.emit_call(
+                Callee::Host(Host::DefineLexical(kind == DeclKind::Let)),
+                &[key, value],
+                (offset, offset),
+                false,
+            )?;
+            if kind.is_resource() {
+                self.register_resource(value, offset, kind == DeclKind::AwaitUsing)?;
+            }
+            return Ok(());
         }
         let Binding::Local { slot, .. } = self.scopes.last().unwrap()[name].binding else {
             return Err(invalid());

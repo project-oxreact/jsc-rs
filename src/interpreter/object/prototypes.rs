@@ -71,6 +71,7 @@ pub(super) struct Prototypes {
     array_iteration: [Value; 5],
     reflect: Value,
     pub(super) global: Value,
+    pub(super) script_lexicals: Option<Value>,
     pub(super) array: Value,
     pub(super) array_constructor: Value,
     pub(super) string: Value,
@@ -187,6 +188,7 @@ impl Prototypes {
                 .into_iter()
                 .flat_map(typed::BufferPrototypes::roots),
         )
+        .chain(self.script_lexicals)
         .chain(self.wasm.into_iter().flat_map(wasm::Roots::values))
         .chain([self.weak_ref])
         .chain(self.disposable_prototypes)
@@ -1175,6 +1177,7 @@ impl Realm {
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
         let mut roots = Prototypes {
+            script_lexicals: None,
             date,
             date_constructor,
             proto_accessors: (getter, setter),

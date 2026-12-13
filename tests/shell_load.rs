@@ -20,6 +20,11 @@ impl ScriptLoader for Resources {
             }
             ("child", "leaf", true) => "++result",
             (_, "other", _) => "var owned=this; function next(){return owned}; owned",
+            (_, "lex", _) => "let x=40; const [y]=[1]; class Box{} function step(){++x}",
+            (_, "conflict", _) => "var untouched=3; let x",
+            (_, "entry-conflict", _) => "let outer",
+            (_, "var-conflict", _) => "var y",
+            (_, "abrupt", _) => "let seen=1; throw 7; let later",
             (_, "throw", _) => "throw marker",
             (_, "bad", _) => "let broken = ;",
             (_, "repeat", _) => "var n=(n||0)+1; n",
@@ -231,4 +236,29 @@ mod files {
             assert_eq!(output.stdout, b"undefined\n");
         }
     }
+}
+
+#[test]
+fn lexical_bindings_are_live_and_private() {
+    assert_eq!(
+        execute(
+            r#"
+let outer=1;
+function read(){return x+y}
+load("lex"); fullGC(); step();
+print(read(),this.x,typeof Box,eval("x"),delete x);
+try{y=2}catch(e){print(e instanceof TypeError)}
+for(const name of ['conflict','entry-conflict','var-conflict']){
+    try{load(name)}catch(e){print(e instanceof SyntaxError)}
+}
+print(typeof untouched);
+try{load('abrupt')}catch(e){print(e,seen)}
+try{print(typeof later)}catch(e){print(e instanceof ReferenceError)}
+let g=createGlobalObject();g.load("lex");g.step();print(g.eval('x'),g.x);
+"#,
+            1_000_000
+        )
+        .unwrap(),
+        "42 undefined function 41 false\ntrue\ntrue\ntrue\ntrue\nundefined\n7 1\ntrue\n41 undefined\n"
+    );
 }

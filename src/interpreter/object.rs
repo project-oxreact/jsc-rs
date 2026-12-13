@@ -45,6 +45,7 @@ mod regex_legacy;
 mod regex_match_all;
 mod regex_replace;
 mod regexp_escape;
+mod script_lexicals;
 mod set_algebra;
 mod string_objects;
 mod string_split;

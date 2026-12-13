@@ -828,8 +828,12 @@ impl<'a> Compiler<'a> {
                 || self.argument_references.dynamic
                 || self.observes_globals(p, body);
         }
-        self.prepare_vars(p, body)?;
-        self.reserve_lexicals(p, body)?;
+        if self.loaded {
+            self.prepare_script_environment(p, body)?;
+        } else {
+            self.prepare_vars(p, body)?;
+            self.reserve_lexicals(p, body)?;
+        }
         let mut aliases = self.reserve_hoists(p, owner)?;
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;

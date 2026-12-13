@@ -219,7 +219,7 @@ impl Context {
             }
         }
         let unit = self
-            .lower(&tree, base, goal)
+            .lower(&tree, base, goal, runtime.script_loader_enabled())
             .map_err(|error| VmError::Unsupported {
                 offset,
                 opcode: match error {
@@ -234,13 +234,20 @@ impl Context {
         Ok(unit)
     }
 
-    fn lower(&self, tree: &Program, base: usize, goal: Goal) -> Result<DynamicCode<Builtin>> {
+    fn lower(
+        &self,
+        tree: &Program,
+        base: usize,
+        goal: Goal,
+        loadable: bool,
+    ) -> Result<DynamicCode<Builtin>> {
         let mut scopes = self.scopes.clone();
         if scopes.is_empty() {
             scopes.push(Scope::new());
         }
         let mut functions = FunctionTable {
             base: Some(base),
+            loadable,
             ..Default::default()
         };
         let references = arguments::references(tree);

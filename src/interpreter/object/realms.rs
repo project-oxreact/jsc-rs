@@ -132,6 +132,7 @@ impl Realm {
             self.install_atomics(roots)?;
             roots.wasm = Some(self.install_wasm_namespace(roots)?);
             if self.globals.loadable.get() {
+                roots.script_lexicals = Some(self.space.new_object(None)?);
                 let load = self.dynamic_intrinsic(
                     roots.function_prototype,
                     "load",
