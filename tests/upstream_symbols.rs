@@ -122,7 +122,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-toprimitive.js",
         Fails("Invalid or unsupported binding i"),
     ),
-    ("to-this-symbol.js", Fails("Unsupported call target")),
+    ("to-this-symbol.js", Passes),
     // Subclasses and private elements.
     (
         "array-symbol-species-lazy-watchpoints.js",
