@@ -14,9 +14,10 @@
 use jsc_rs::intl_number_format::{
     CompactData, CompactDisplay, CompactRecord, CurrencyData, CurrencyDisplay, CurrencyPosition,
     CurrencySign, Notation, NumberFormat, NumberFormatData, NumberFormatOptions, NumberInput,
-    NumberSymbols, PartType, PluralCategory, PluralFixture, PluralRuleRecord, PluralType,
-    RangeSource, RoundingMode, RoundingPriority, SignDisplay, Style, TrailingZeroDisplay, UnitData,
-    UnitDisplay, UnitPosition, UseGrouping,
+    NumberSymbols, OptionKey, OptionSource, OptionValue, PartType, PluralCategory, PluralFixture,
+    PluralRangeRecord, PluralRuleRecord, PluralRules, PluralType, RangeSource, RoundingMode,
+    RoundingPriority, SignDisplay, Style, TrailingZeroDisplay, UnitData, UnitDisplay, UnitPosition,
+    UseGrouping,
 };
 
 #[derive(Clone)]
@@ -559,6 +560,190 @@ fn plural_operand_and_category_corpus() {
         .unwrap();
     assert_eq!(result.category, PluralCategory::Many);
     assert_eq!(result.operands.unwrap().c, 3);
+}
+
+struct Source {
+    values: Vec<(OptionKey, OptionValue)>,
+    log: Vec<OptionKey>,
+    fail_at: Option<OptionKey>,
+}
+
+impl Source {
+    fn new(values: Vec<(OptionKey, OptionValue)>) -> Self {
+        Self {
+            values,
+            log: Vec::new(),
+            fail_at: None,
+        }
+    }
+}
+
+impl OptionSource for Source {
+    fn get(
+        &mut self,
+        key: OptionKey,
+    ) -> Result<Option<OptionValue>, jsc_rs::intl_number_format::NumberFormatError> {
+        self.log.push(key);
+        if self.fail_at == Some(key) {
+            return Err(jsc_rs::intl_number_format::NumberFormatError::InvalidInput(
+                "callback failed",
+            ));
+        }
+        Ok(self
+            .values
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, value)| value.clone()))
+    }
+}
+
+#[test]
+fn option_source_runs_end_to_end_with_data_fallback() {
+    let data = usd_data();
+
+    let mut decimal = Source::new(vec![]);
+    let format =
+        NumberFormat::from_source(&mut decimal, NumberSymbols::en_us(), data.clone()).unwrap();
+    assert_eq!(decimal.log.len(), 18);
+    assert_eq!(decimal.log.first(), Some(&OptionKey::Style));
+    assert_eq!(decimal.log.last(), Some(&OptionKey::SignDisplay));
+    assert!(!decimal.log.contains(&OptionKey::Currency));
+    assert_eq!(format.resolved().currency, None);
+    assert_eq!(format.format(NumberInput::Number(1.5)).unwrap(), "1.5");
+
+    let mut currency = Source::new(vec![
+        (
+            OptionKey::Style,
+            OptionValue::String(String::from("currency")),
+        ),
+        (
+            OptionKey::CurrencySign,
+            OptionValue::String(String::from("accounting")),
+        ),
+    ]);
+    let format =
+        NumberFormat::from_source(&mut currency, NumberSymbols::en_us(), data.clone()).unwrap();
+    assert_eq!(format.resolved().currency.as_deref(), Some("USD"));
+    assert_eq!(format.format(NumberInput::Number(-1.5)).unwrap(), "($1.50)");
+
+    let mut unit = Source::new(vec![(
+        OptionKey::Style,
+        OptionValue::String(String::from("unit")),
+    )]);
+    let format = NumberFormat::from_source(&mut unit, NumberSymbols::en_us(), data).unwrap();
+    assert_eq!(format.resolved().unit.as_deref(), Some("meter-per-second"));
+    assert_eq!(format.format(NumberInput::Number(5.0)).unwrap(), "5 m/s");
+
+    let mut failing = Source::new(vec![]);
+    failing.fail_at = Some(OptionKey::RoundingMode);
+    assert!(
+        NumberFormat::from_source(
+            &mut failing,
+            NumberSymbols::en_us(),
+            NumberFormatData::default()
+        )
+        .is_err()
+    );
+    assert_eq!(failing.log.last(), Some(&OptionKey::RoundingMode));
+}
+
+fn plural_rules_fixture() -> PluralRules {
+    PluralRules {
+        cardinal: PluralFixture {
+            records: vec![
+                PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: String::from("1"),
+                    c: 0,
+                    category: PluralCategory::One,
+                },
+                PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: String::from("1"),
+                    c: 3,
+                    category: PluralCategory::Many,
+                },
+            ],
+            default: PluralCategory::Other,
+        },
+        ordinal: PluralFixture {
+            records: vec![PluralRuleRecord {
+                plural_type: PluralType::Ordinal,
+                n: String::from("1"),
+                c: 0,
+                category: PluralCategory::Two,
+            }],
+            default: PluralCategory::Other,
+        },
+        ranges: vec![
+            PluralRangeRecord {
+                plural_type: PluralType::Cardinal,
+                start: PluralCategory::One,
+                end: PluralCategory::Other,
+                category: PluralCategory::Few,
+            },
+            PluralRangeRecord {
+                plural_type: PluralType::Ordinal,
+                start: PluralCategory::Two,
+                end: PluralCategory::Other,
+                category: PluralCategory::Many,
+            },
+        ],
+        range_default: PluralCategory::Other,
+    }
+}
+
+#[test]
+fn plural_rules_run_end_to_end() {
+    let rules = plural_rules_fixture();
+    rules.validate().unwrap();
+    let format = NumberFormat::new(base()).unwrap();
+
+    let single = format
+        .resolve_plural(
+            NumberInput::Number(1.0),
+            PluralType::Cardinal,
+            rules.fixture(PluralType::Cardinal),
+        )
+        .unwrap();
+    assert_eq!(single.category, PluralCategory::One);
+
+    let ordinal = format
+        .resolve_plural(
+            NumberInput::Number(1.0),
+            PluralType::Ordinal,
+            rules.fixture(PluralType::Ordinal),
+        )
+        .unwrap();
+    assert_eq!(ordinal.category, PluralCategory::Two);
+
+    let range = format
+        .resolve_plural_range(
+            NumberInput::Number(1.0),
+            NumberInput::Number(2.0),
+            PluralType::Cardinal,
+            &rules,
+        )
+        .unwrap();
+    assert_eq!(range.category, PluralCategory::Few);
+    assert_eq!(range.start.category, PluralCategory::One);
+    assert_eq!(range.end.category, PluralCategory::Other);
+
+    let compact = NumberFormat::with_data(
+        options(|options| options.notation = Some(Notation::Compact)),
+        NumberSymbols::en_us(),
+        usd_data(),
+    )
+    .unwrap();
+    let compact_result = compact
+        .resolve_plural(
+            NumberInput::Number(1000.0),
+            PluralType::Cardinal,
+            rules.fixture(PluralType::Cardinal),
+        )
+        .unwrap();
+    assert_eq!(compact_result.category, PluralCategory::Many);
+    assert_eq!(compact_result.operands.unwrap().c, 3);
 }
 
 #[test]
