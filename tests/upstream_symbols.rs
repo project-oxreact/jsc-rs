@@ -233,11 +233,11 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Generator functions.
     (
         "dfg-get-by-val-constant-symbol-key.js",
-        Fails("expected an identifier"),
+        Fails("Unsupported generator execution"),
     ),
     (
         "spread-set-own-symbol-iterator-side-effects.js",
-        Fails("expected an identifier"),
+        Fails("Unsupported generator execution"),
     ),
     // Generator methods.
     (

@@ -211,7 +211,7 @@ fn dynamic_execution_limits() {
         ("eval(' '.repeat(17000))", "eval source limit"),
         ("Function(' '.repeat(17000))", "eval source limit"),
         ("eval('with({x:1}){x}')", "eval syntax"),
-        ("eval('function* gen(){}')", "eval syntax"),
+        ("eval('function* gen(){}')", "generator execution"),
         ("eval('('.repeat(70)+'1'+')'.repeat(70))", "eval syntax"),
         (
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
