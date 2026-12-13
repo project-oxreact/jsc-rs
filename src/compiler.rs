@@ -849,7 +849,7 @@ impl<'a> Compiler<'a> {
             if self.base == 0
                 && !self.eval
                 && !self.module_body
-                && matches!(name, "Array" | "Map" | "Set" | "Iterator")
+                && matches!(name, "Array" | "Map" | "Set" | "Iterator" | "Object")
             {
                 continue;
             }
@@ -1034,8 +1034,7 @@ impl<'a> Compiler<'a> {
                 || self.shell
                     && (matches!(
                         name,
-                        "Object"
-                            | "createGlobalObject"
+                        "createGlobalObject"
                             | "Math"
                             | "parseInt"
                             | "parseFloat"
@@ -1211,6 +1210,7 @@ impl<'a> Compiler<'a> {
                     && !matches!(
                         kind,
                         interpreter::PrototypeKind::Array
+                            | interpreter::PrototypeKind::Object
                             | interpreter::PrototypeKind::Map
                             | interpreter::PrototypeKind::Set
                     )
@@ -1483,7 +1483,7 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Object" | "RegExp" | "BigInt" | "Symbol"
+                    if (matches!(name.as_str(), "RegExp" | "BigInt" | "Symbol"
                         | "Number" | "Boolean" | "String"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")

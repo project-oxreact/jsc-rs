@@ -104,6 +104,7 @@ impl Compiler<'_> {
                         | "Boolean"
                         | "Promise"
                         | "Array"
+                        | "Object"
                         | "Iterator"
                         | "Map"
                         | "Set"

@@ -36,6 +36,19 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            DerivedObject => {
+                let target = first - 1;
+                let prototype = self.iterator_member(target, "prototype")?;
+                return Ok((
+                    self.emit_call(
+                        Callee::Host(Host::DerivedObject),
+                        &[target, prototype],
+                        call,
+                        false,
+                    )?,
+                    0,
+                ));
+            }
             Iterator(method) => return self.iterator_frame(method),
             Array(method) => return self.array_frame(method),
             TypedConstruct => return Ok((self.typed_construct()?, 3)),

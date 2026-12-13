@@ -441,16 +441,7 @@ impl Runtime<'_> {
         let proto = match prototype {
             R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
             R::Object(o) => o.identity(),
-            _ => {
-                // GetFunctionRealm follows a proxy target without invoking another trap.
-                let object = target.object()?;
-                let roots = if object.is_proxy() {
-                    realm.constructor_roots(&realm.load(object.live_slots()?.0)?)?
-                } else {
-                    realm.constructor_roots(target)?
-                };
-                collection_prototype(roots, kind)
-            }
+            _ => collection_prototype(realm.constructor_roots(target)?, kind),
         };
         realm.create_collection_with_prototype(kind, proto)
     }

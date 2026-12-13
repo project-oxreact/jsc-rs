@@ -128,7 +128,8 @@ impl Runtime<'_> {
                     || matches!(
                         object.host_constructor(),
                         Some(
-                            super::HostConstructor::Collection(_)
+                            super::HostConstructor::Object
+                                | super::HostConstructor::Collection(_)
                                 | super::HostConstructor::Iterator
                                 | super::HostConstructor::TypedArray(_)
                         )
@@ -146,7 +147,6 @@ impl Runtime<'_> {
                         super::HostConstructor::ArrayBuffer
                             | super::HostConstructor::DataView
                             | super::HostConstructor::RegExp
-                            | super::HostConstructor::Object
                     )
                 ) || object.error_constructor_kind().is_some()
                 {

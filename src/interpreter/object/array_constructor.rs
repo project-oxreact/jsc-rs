@@ -186,7 +186,11 @@ impl Runtime<'_> {
                 || o.error_constructor_kind().is_some()
                 || matches!(
                     o.host_constructor(),
-                    Some(HostConstructor::RegExp | HostConstructor::Collection(_))
+                    Some(
+                        HostConstructor::Object
+                            | HostConstructor::RegExp
+                            | HostConstructor::Collection(_)
+                    )
                 )
             {
                 return Ok(true);

@@ -116,7 +116,7 @@ pub(super) enum Host {
     /// explicit `.call`/`.apply` on the prototype object: the first argument is
     /// the receiver. Resolved from `String.prototype.<name>` member reads.
     StringPrototypeCall(StringMethod),
-    NewObject,
+    DerivedObject,
     LiteralPrototype,
     FinishNamespace,
     NumberMethod(NumberMethod),
@@ -524,7 +524,6 @@ impl Compiler<'_> {
             "String" => Host::String,
             "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
-            "Object" => Host::NewObject,
             "RegExp" => Host::RegExpConstructor,
             "ArrayBuffer" => Host::ArrayBuffer,
             "DataView" => Host::DataView,
@@ -1827,7 +1826,7 @@ impl Builtin {
             Host::ObjectPrototype(method) => {
                 return runtime.object_prototype_method(method, args, site);
             }
-            Host::NewObject => return runtime.construct_object(args.first(), self.offset),
+            Host::DerivedObject => return runtime.derived_object(first, argument(args, 1)),
             Host::FinishNamespace => return runtime.finish_namespace(first),
             Host::LiteralPrototype => {
                 let proto = argument(args, 1);

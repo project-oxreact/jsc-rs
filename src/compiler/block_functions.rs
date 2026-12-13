@@ -67,6 +67,7 @@ impl Compiler<'_> {
                     | "Date"
                     | "Math"
                     | "JSON"
+                    | "Object"
                     | "Reflect"
                     | "Symbol"
                     | "Intl"

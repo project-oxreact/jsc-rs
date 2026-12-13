@@ -1001,7 +1001,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                         Some(info.parent),
                     )
                 } else if !construct
-                    && let Some(method) = BuiltinFrame::for_call(object, &args, false)
+                    && let Some(method) = BuiltinFrame::for_call(object, &args, None)
                 {
                     // A job can run after the outermost script returned.
                     // Builtin frames capture no script lexical environment.

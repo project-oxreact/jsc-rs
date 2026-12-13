@@ -9,6 +9,7 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    DerivedObject,
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     TypedConstruct,
@@ -46,12 +47,19 @@ impl BuiltinFrame {
     pub(in crate::interpreter) fn for_call(
         object: &ObjectRef,
         args: &[R],
-        construct: bool,
+        new_target: Option<&R>,
     ) -> Option<Self> {
+        let construct = new_target.is_some();
         let input_object = matches!(args.first(), Some(R::Object(_)));
         match object.host_constructor() {
             Some(HostConstructor::TypedArray(Some(_))) if construct => {
                 return Some(Self::TypedConstruct);
+            }
+            // Ordinary Object calls and new Object(value) perform ToObject.
+            // With a distinct new.target, even an object argument is ignored.
+            Some(HostConstructor::Object) if matches!(new_target,Some(R::Object(target)) if target.identity()!=object.identity()) =>
+            {
+                return Some(Self::DerivedObject);
             }
             Some(HostConstructor::Number) if input_object => {
                 return Some(Self::Number { construct });
@@ -97,6 +105,52 @@ impl BuiltinFrame {
 }
 
 impl Realm {
+    pub(super) fn install_object(
+        self: &Rc<Self>,
+        global: Value,
+        object: Value,
+        function_prototype: Value,
+    ) -> Result<Value, ObjError> {
+        let define = |owner: Value, name: &str, value: Value, mutable: bool| {
+            self.space.define_own_property(
+                owner,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
+            )
+        };
+        let function =
+            self.dynamic_intrinsic(function_prototype, "Object", HostConstructor::Object)?;
+        define(global, "Object", function, true)?;
+        define(function, "prototype", object, false)?;
+        define(object, "constructor", function, true)?;
+        for key in [
+            "getPrototypeOf",
+            "setPrototypeOf",
+            "create",
+            "keys",
+            "getOwnPropertyNames",
+            "getOwnPropertySymbols",
+            "getOwnPropertyDescriptor",
+            "hasOwn",
+            "is",
+            "freeze",
+            "seal",
+            "preventExtensions",
+            "isFrozen",
+            "isSealed",
+            "isExtensible",
+        ] {
+            let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
+            let value = self.dynamic_intrinsic(
+                function_prototype,
+                key,
+                HostConstructor::ObjectMethod(method),
+            )?;
+            define(function, key, value, true)?;
+        }
+        Ok(function)
+    }
+
     pub(super) fn install_builtin_methods(
         self: &Rc<Self>,
         roots: &Prototypes,

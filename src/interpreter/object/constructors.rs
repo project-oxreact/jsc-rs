@@ -96,6 +96,12 @@ impl Runtime<'_> {
         self.realm().load(id)
     }
 
+    pub(crate) fn derived_object(&self, target: &R, prototype: &R) -> Result<R, Error> {
+        self.realm.collect()?;
+        self.realm
+            .receiver_from_prototype(prototype.clone(), target)
+    }
+
     // Both targets are fresh and unreachable from the heritage expression.
     // Capture both prototype links before evaluating any computed method keys.
     pub(crate) fn class_heritage(
@@ -119,7 +125,8 @@ impl Runtime<'_> {
                     || matches!(
                         o.host_constructor(),
                         Some(
-                            HostConstructor::Collection(_)
+                            HostConstructor::Object
+                                | HostConstructor::Collection(_)
                                 | HostConstructor::Iterator
                                 | HostConstructor::TypedArray(_)
                         )

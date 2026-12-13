@@ -1354,7 +1354,9 @@ fn execute_script_inner<B: ScriptHost>(
                 {
                     Some(BuiltinFrame::Array(ArrayBuiltin::Construct))
                 } else {
-                    object.and_then(|o| BuiltinFrame::for_call(o, &args, construct))
+                    object.and_then(|o| {
+                        BuiltinFrame::for_call(o, &args, construct.then_some(&receiver))
+                    })
                 };
                 if let Some(method) = builtin {
                     active.call_site = offset;

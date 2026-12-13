@@ -89,7 +89,7 @@ impl Compiler<'_> {
             }
             if matches!(
                 name,
-                "eval" | "Function" | "Array" | "Map" | "Set" | "Iterator"
+                "eval" | "Function" | "Array" | "Map" | "Set" | "Iterator" | "Object"
             ) && scope == 0
             {
                 continue;
@@ -172,7 +172,9 @@ impl Compiler<'_> {
     pub(super) fn dynamic_name(&self, name: &str) -> bool {
         // Configurable constructor bindings can be replaced or deleted
         // independently of the realm's intrinsics, even without eval.
-        if matches!(name, "Array" | "Map" | "Set" | "Iterator") && self.binding(name).is_none() {
+        if matches!(name, "Array" | "Map" | "Set" | "Iterator" | "Object")
+            && self.binding(name).is_none()
+        {
             return true;
         }
         (self.functions.base.is_some()
@@ -207,7 +209,7 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(next)?;
         }
-        if matches!(name, "Array" | "Map" | "Set" | "Iterator")
+        if matches!(name, "Array" | "Map" | "Set" | "Iterator" | "Object")
             && !self.scopes[0].contains_key(VAR_OBJECT)
         {
             let global = self.global_object()?;
@@ -292,7 +294,7 @@ impl Compiler<'_> {
             _ if self.strict => {
                 self.missing_in_default(name)?;
             }
-            _ if matches!(name, "Array" | "Map" | "Set" | "Iterator") => {
+            _ if matches!(name, "Array" | "Map" | "Set" | "Iterator" | "Object") => {
                 let global = self.global_object()?;
                 self.set_member((global, key), value, false)?;
             }

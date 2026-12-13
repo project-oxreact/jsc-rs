@@ -69,36 +69,6 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(mutable), Some(false), Some(mutable)),
             )
         };
-        let function =
-            self.dynamic_intrinsic(roots.function_prototype, "Object", HostConstructor::Object)?;
-        define(roots.global, "Object", function, true)?;
-        define(function, "prototype", roots.object, false)?;
-        define(roots.object, "constructor", function, true)?;
-        for key in [
-            "getPrototypeOf",
-            "setPrototypeOf",
-            "create",
-            "keys",
-            "getOwnPropertyNames",
-            "getOwnPropertySymbols",
-            "getOwnPropertyDescriptor",
-            "hasOwn",
-            "is",
-            "freeze",
-            "seal",
-            "preventExtensions",
-            "isFrozen",
-            "isSealed",
-            "isExtensible",
-        ] {
-            let method = ObjectMethod::from_name(key).ok_or(ObjError::NotCallable)?;
-            let value = self.dynamic_intrinsic(
-                roots.function_prototype,
-                key,
-                HostConstructor::ObjectMethod(method),
-            )?;
-            define(function, key, value, true)?;
-        }
         define(roots.global, "Symbol", roots.symbol, true)?;
         for (index, name) in ERROR_NAMES.into_iter().enumerate() {
             let constructor = roots.error_constructors[index];
@@ -216,8 +186,16 @@ impl Realm {
 
     // When new.target.prototype is not an object, GetPrototypeFromConstructor
     // falls back to the intrinsic in new.target's realm, even under Reflect.
-    pub(super) fn constructor_roots(&self, target: &R) -> Result<Prototypes, Error> {
+    pub(super) fn constructor_roots(self: &Rc<Self>, target: &R) -> Result<Prototypes, Error> {
         let object = target.object()?;
+        // GetFunctionRealm follows the forwarding target without a second Get.
+        let forwarded;
+        let object = if object.is_proxy() {
+            forwarded = self.root(object.live_slots()?.0)?;
+            &forwarded
+        } else {
+            object
+        };
         let owner = object
             .callback_info()
             .map(|c| c.global)

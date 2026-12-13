@@ -377,12 +377,6 @@ fn unsupported_constructor_protocols() {
             ..
         })
     ));
-
-    let source = "class C extends Object{}new C()";
-    assert!(matches!(
-        compile(&source.encode_utf16().collect::<Vec<_>>()),
-        Err(compiler::Error::Unsupported { .. } | compiler::Error::Binding { .. })
-    ));
 }
 
 fn compare(args: &[&OsStr]) -> Vec<u8> {

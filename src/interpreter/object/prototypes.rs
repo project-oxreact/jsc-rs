@@ -41,6 +41,7 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
+    object_constructor: Value,
     pub(super) global: Value,
     pub(super) array: Value,
     pub(super) array_constructor: Value,
@@ -91,6 +92,7 @@ impl Prototypes {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
         [
             self.object,
+            self.object_constructor,
             self.global,
             self.array,
             self.array_constructor,
@@ -873,7 +875,9 @@ impl Realm {
         )?;
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
+        let object_constructor = self.install_object(global, object, function_prototype)?;
         let mut roots = Prototypes {
+            object_constructor,
             iterator,
             collection_constructors,
             array_constructor,
