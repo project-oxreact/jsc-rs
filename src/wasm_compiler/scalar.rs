@@ -98,11 +98,14 @@ fn binary(ty: Type) -> [(u8, &'static [Opcode]); 2] {
         Type::Int64 => [(0x51, CMP), (0x7c, INT)],
         Type::Float => [(0x5b, FCMP), (0x92, FLOAT)],
         Type::Double => [(0x61, FCMP), (0xa0, FLOAT)],
-        Type::Void => [(0, &[]), (0, &[])],
+        Type::Void | Type::Tuple(_) => [(0, &[]), (0, &[])],
     }
 }
 
 pub(super) fn semantics(op: Opcode, ty: Type) -> Option<u8> {
+    if matches!(ty, Type::Void | Type::Tuple(_)) {
+        return None;
+    }
     for (start, ops) in binary(ty) {
         if let Some(i) = ops.iter().position(|&o| o == op) {
             return Some(start + i as u8);
@@ -229,7 +232,7 @@ fn numeric(p: &mut Procedure, v: &mut Vec<ValueId>, n: u8, at: Origin) -> Option
         0xbc..=0xbf => p.add_bitwise_cast(at, b),
         0xc0 => p.add_sext8(at, b),
         0xc1 => p.add_sext16(at, b),
-        0xc2 | 0xc3 | 0xc4 => {
+        0xc2..=0xc4 => {
             let word = p.add_trunc(at, b).ok()?;
             match n {
                 0xc2 => p.add_sext8_to64(at, word),
@@ -255,4 +258,17 @@ fn numeric(p: &mut Procedure, v: &mut Vec<ValueId>, n: u8, at: Origin) -> Option
         }
     }
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_scalars_have_no_numeric_semantics() {
+        for ty in [Type::Void, Type::Tuple(0)] {
+            assert_eq!(semantics(Add, ty), None);
+            assert_eq!(semantics(Clz, ty), None);
+        }
+    }
 }
