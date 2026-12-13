@@ -51,7 +51,7 @@ pub(crate) struct Unit {
 }
 
 /// Re-exports name the original binding, including through import aliases.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Local(usize, String),
     Namespace(usize),

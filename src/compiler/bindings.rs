@@ -16,6 +16,7 @@ pub(super) struct Slot {
     // For a mapped formal, reg holds the private arguments object. The
     // visible arguments binding may be reassigned independently.
     argument: Option<u32>,
+    module_cell: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,15 @@ pub(super) struct Entry {
 pub(super) type Scope = HashMap<String, Entry>;
 
 impl Entry {
+    // Namespace descriptors and compiled reads share one private heap cell.
+    pub(super) fn module_cell(&mut self) -> (i32, bool) {
+        let Binding::Local { slot, .. } = &mut self.binding else {
+            unreachable!()
+        };
+        slot.module_cell = true;
+        (slot.reg, self.ready.is_none())
+    }
+
     pub(super) fn parameter(level: u32, reg: i32) -> Self {
         Self {
             parameter: true,
@@ -56,6 +66,7 @@ impl Entry {
                     level,
                     reg,
                     argument: None,
+                    module_cell: false,
                 },
                 mutable,
             },
@@ -87,6 +98,7 @@ impl Entry {
                     level,
                     reg: object,
                     argument: Some(index),
+                    module_cell: false,
                 },
                 mutable: true,
             },
@@ -205,6 +217,7 @@ impl Compiler<'_> {
             level: self.level,
             reg: ready,
             argument: None,
+            module_cell: false,
         });
         self.scopes
             .last_mut()
@@ -289,7 +302,7 @@ impl Compiler<'_> {
         let Binding::Local { slot, .. } = self.scopes.last().unwrap()[name].binding else {
             return Err(invalid());
         };
-        self.mov(slot.reg, value)?;
+        self.store(slot, value)?;
         self.mark_initialized(name, offset)
     }
 
@@ -300,6 +313,7 @@ impl Compiler<'_> {
             level: self.level,
             reg: self.local()?,
             argument: None,
+            module_cell: false,
         });
         self.scopes[self.base].insert(name.into(), entry);
         Ok(())
@@ -551,7 +565,7 @@ impl Compiler<'_> {
 
     // A nested call first follows lexical links to the private object.
     // Its own arguments (if any) belong to a different activation.
-    fn arguments_register(&mut self, slot: Slot) -> Result<i32> {
+    fn object_register(&mut self, slot: Slot) -> Result<i32> {
         if self.level == slot.level {
             return Ok(slot.reg);
         }
@@ -561,8 +575,13 @@ impl Compiler<'_> {
     }
 
     pub(super) fn load(&mut self, slot: Slot) -> Result<i32> {
+        if slot.module_cell {
+            let object = self.object_register(slot)?;
+            let key = self.constant(RuntimeValue::text("value"))?;
+            return self.get_member((object, key));
+        }
         if let Some(index) = slot.argument {
-            let object = self.arguments_register(slot)?;
+            let object = self.object_register(slot)?;
             let dst = self.local()?;
             self.emit(
                 "op_get_from_arguments",
@@ -584,8 +603,13 @@ impl Compiler<'_> {
     }
 
     pub(super) fn store(&mut self, slot: Slot, value: i32) -> Result<()> {
+        if slot.module_cell {
+            let object = self.object_register(slot)?;
+            let key = self.constant(RuntimeValue::text("value"))?;
+            return self.set_member((object, key), value, true);
+        }
         if let Some(index) = slot.argument {
-            let object = self.arguments_register(slot)?;
+            let object = self.object_register(slot)?;
             self.emit(
                 "op_put_to_arguments",
                 &[Register(object), Unsigned(index), Register(value)],

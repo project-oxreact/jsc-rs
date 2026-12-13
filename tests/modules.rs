@@ -245,3 +245,105 @@ fn exported_generators_read_live_bindings_after_resumption() {
                   export default function* () { yield n*2; return n*2 }";
     assert_eq!(output(&[("main", main), ("stream", stream)]), "6 3\n8 4");
 }
+
+const NAMESPACE: &[(&str,&str)] = &[
+    ("main", "import * as ns from './lib.js'; import {wrapped} from './api.js';
+       print(ns===wrapped, Object.getPrototypeOf(ns)===null, Object.isExtensible(ns), ns[Symbol.toStringTag]);
+       print(Object.keys(ns).join(), Object.isSealed(ns), Object.isFrozen(ns));
+       let d=Object.getOwnPropertyDescriptor(ns,'x');
+       ns.inc(); print(d.value,ns.x,ns.alias,d.writable,d.configurable,d.enumerable);
+       print(Reflect.set(ns,'x',4), Reflect.deleteProperty(ns,'x'), Reflect.defineProperty(ns,'x',{value:2}), Reflect.defineProperty(ns,'x',{value:5}));
+       print(Reflect.defineProperty(ns,'s',{value:'abc'}),Reflect.defineProperty(ns,'x',{writable:false}));
+       try{ns.x=9}catch(e){print(e.name, ns.x)}
+       try{Object.freeze(ns)}catch(e){print(e.name)}
+       export {ns}"),
+    ("lib.js","export const s='abc'; export let x=1; export {x as alias,x as '2',x as '10'}; export function inc(){eval('x++')}"),
+    ("api.js","export * as wrapped from './lib.js'")
+];
+
+#[test]
+fn namespace_is_live_and_read_only() {
+    assert_eq!(
+        output(NAMESPACE),
+        "true true false Module\n10,2,alias,inc,s,x true false\n1 2 2 true false true\nfalse false true false\ntrue false\nTypeError 2\nTypeError"
+    );
+}
+
+const CYCLE: &[(&str, &str)] = &[
+    (
+        "main",
+        "import './dep.js'; export let n=1;export function get(){return this.n}",
+    ),
+    (
+        "dep.js",
+        "import * as ns from './main'; print('n' in ns); try{print(ns.n)}catch(e){print(e.name)}
+       try{Object.getOwnPropertyDescriptor(ns,'n')}catch(e){print(e.name)}
+       try{ns.get()}catch(e){print(e.name)}",
+    ),
+];
+
+#[test]
+fn namespace_checks_tdz_in_cycles() {
+    assert_eq!(
+        output(CYCLE),
+        "true\nReferenceError\nReferenceError\nReferenceError"
+    );
+}
+
+#[test]
+fn host_can_read_entry_exports() {
+    use jsc_rs::interpreter::RuntimeValue;
+    let files = HashMap::from([
+        (
+            "main",
+            "export {v as result} from 'dep';import {add} from 'dep';add();",
+        ),
+        ("dep", "export let v=40;export function add(){v+=2}"),
+    ]);
+    let script = modules::link("main", &files).unwrap().compile().unwrap();
+    for _ in 0..2 {
+        let RuntimeValue::Object(ns) = script.execute_value(10000).unwrap() else {
+            panic!("expected a namespace")
+        };
+        assert_eq!(
+            ns.get(&"result".encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and timeout"]
+fn native_module_graphs() {
+    use std::{fs, path::PathBuf, process::Command};
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove module fixture");
+        }
+    }
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
+    for (i, files) in [NAMESPACE, CYCLE].into_iter().enumerate() {
+        let root = std::env::temp_dir().join(format!("jsc-modules-{}-{i}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = Fixture(root);
+        for &(name, text) in files {
+            fs::write(dir.0.join(name), text).unwrap();
+        }
+        let result = Command::new("timeout")
+            .arg("20s")
+            .arg(&native)
+            .arg("-m")
+            .arg(dir.0.join("main"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "fixture {i}: {result:?}");
+        assert_eq!(
+            output(files),
+            String::from_utf8(result.stdout).unwrap().trim_end(),
+            "fixture {i}"
+        );
+    }
+}

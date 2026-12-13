@@ -139,6 +139,8 @@ pub enum ObjError {
     UnsupportedProxy,
     /// A writable data property requires descriptor dispatch on a proxy receiver.
     ProxyReceiver,
+    /// An exported lexical is still in its temporal dead zone.
+    UninitializedExport,
     /// A callable was required.
     NotCallable,
     /// A script accessor must run on its interpreter's activation stack.
@@ -171,6 +173,7 @@ impl fmt::Display for ObjError {
             Self::Array(error) => error.fmt(f),
             Self::ObjectToNumber => f.write_str("an object cannot be converted to a number"),
             Self::Descriptor(error) => error.fmt(f),
+            Self::UninitializedExport => f.write_str("Cannot access uninitialized variable."),
             Self::ProxyReceiver => f.write_str("proxy receiver requires VM dispatch"),
             Self::UnsupportedProxy => f.write_str("unsupported Proxy operation"),
             Self::NotAnObject => f.write_str("an object is required"),
@@ -261,6 +264,7 @@ pub struct Object {
     // The VM installs a placeholder for an anonymous class's name. A
     // computed key can replace it only until script observes that slot.
     function_name: StdCell<FunctionName>,
+    module_namespace: bool,
     props: PropertyMap,
     // Private names never enter the property map. Allocate storage only
     // on receivers that actually acquire a private field.
@@ -388,6 +392,7 @@ pub struct ObjectSpace {
     vm: Vm<Object>,
     next_symbol: StdCell<u64>,
     has_proxies: StdCell<bool>,
+    has_namespaces: StdCell<bool>,
     max_call_depth: usize,
 }
 
@@ -411,6 +416,7 @@ impl ObjectSpace {
             vm: Vm::new(),
             next_symbol: StdCell::new(0),
             has_proxies: StdCell::new(false),
+            has_namespaces: StdCell::new(false),
             max_call_depth: depth,
         }
     }
@@ -564,6 +570,7 @@ impl ObjectSpace {
             proto,
             extensible: true,
             function_name: StdCell::new(FunctionName::Unset),
+            module_namespace: false,
             props: PropertyMap::default(),
             private_fields: None,
             proxy: None,
@@ -659,10 +666,37 @@ impl ObjectSpace {
     }
 
     fn own(&self, object: Handle, key: &PropertyKey) -> Result<Option<Property<Value>>, ObjError> {
-        Ok(self.vm.read(Value::Cell(object), |o| {
+        let (namespace, mut own) = self.vm.read(Value::Cell(object), |o| {
             o.observe_key(key);
-            o.get_own(key)
-        })?)
+            (o.module_namespace, o.get_own(key))
+        })?;
+        // The ordinary property map traces the private cells. Expose only
+        // the current value, never the cell, even to descriptor consumers.
+        if namespace
+            && key.as_string().is_some()
+            && let Some(Property::Data { value, .. }) = &mut own
+        {
+            let Some(Property::Data { value: binding, .. }) =
+                self.vm.read(*value, |cell| cell.get_own(&"value".into()))?
+            else {
+                return Err(ObjError::UninitializedExport);
+            };
+            *value = binding;
+        }
+        Ok(own)
+    }
+
+    pub(crate) fn finish_module_namespace(&self, object: Value) -> Result<(), ObjError> {
+        self.has_namespaces.set(true);
+        self.vm.write(object, |o| {
+            o.extensible = false;
+            o.module_namespace = true;
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn is_module_namespace(&self, object: Value) -> Result<bool, ObjError> {
+        Ok(self.has_namespaces.get() && self.vm.read(object, |o| o.module_namespace)?)
     }
 
     fn proto_of(&self, object: Handle) -> Result<Option<Handle>, ObjError> {
@@ -799,6 +833,25 @@ impl ObjectSpace {
         {
             self.require_live(*value)?;
         }
+        if key.as_string().is_some() && self.is_module_namespace(object)? {
+            let Some(Property::Data { value, .. }) = self.get_own_property(object, key)? else {
+                return Err(ObjError::Define(DefineError::NotExtensible));
+            };
+            let rejection = if descriptor.is_accessor() {
+                DefineError::ChangeAccessMechanism
+            } else if descriptor.configurable() {
+                DefineError::ChangeConfigurable
+            } else if descriptor.enumerable_present() && !descriptor.enumerable() {
+                DefineError::ChangeEnumerable
+            } else if descriptor.writable_present() && !descriptor.writable() {
+                DefineError::ChangeWritable
+            } else if descriptor.value().is_some_and(|v| !same_value(v, &value)) {
+                DefineError::ChangeReadonlyValue
+            } else {
+                return Ok(());
+            };
+            return Err(ObjError::Define(rejection));
+        }
         self.vm.write(object, |o| {
             o.observe_key(key);
             o.define_own(key, descriptor)
@@ -830,7 +883,11 @@ impl ObjectSpace {
     pub fn has_property(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
         let mut cursor = Some(self.object(object)?);
         while let Some(step) = cursor {
-            if self.own(step, key)?.is_some() {
+            // HasProperty only checks existence, even for an uninitialized export.
+            if self.vm.read(Value::Cell(step), |o| {
+                o.observe_key(key);
+                o.get_own(key).is_some()
+            })? {
                 return Ok(true);
             }
             cursor = self.proto_of(step)?;
@@ -889,6 +946,9 @@ impl ObjectSpace {
         let mut found = None;
         let mut found_on = None;
         while let Some(step) = cursor {
+            if self.is_module_namespace(Value::Cell(step))? {
+                return Ok(Err(SetRefusal::ReadOnly));
+            }
             found = self.own(step, key)?;
             if found.is_some() {
                 found_on = Some(step);

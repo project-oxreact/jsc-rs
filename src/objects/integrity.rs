@@ -63,6 +63,10 @@ impl Object {
             let Some(current) = self.get_own(&key) else {
                 continue;
             };
+            if self.module_namespace && key.as_string().is_some() && level == IntegrityLevel::Frozen
+            {
+                return Err(ObjError::TypeError("Cannot freeze module namespace"));
+            }
             let descriptor = match (&current, level) {
                 (Property::Data { .. }, IntegrityLevel::Frozen) => {
                     Descriptor::data(None, Some(false), None, Some(false))

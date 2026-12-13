@@ -136,6 +136,26 @@ fn index_key(index: usize) -> PropertyKey {
 }
 
 impl Runtime<'_> {
+    pub(crate) fn finish_namespace(&self, value: &R) -> Result<R, Error> {
+        let id = value.object()?.0.id;
+        let key = self
+            .realm
+            .well_known_key(super::WellKnown::ToStringTag)
+            .map_err(|_| Error::Heap)?;
+        let tag = self.realm.store(R::text("Module"))?;
+        let descriptor =
+            crate::property::Descriptor::data(Some(tag), Some(false), Some(false), Some(false));
+        self.realm
+            .space
+            .define_own_property(id, &key, &descriptor)
+            .map_err(|_| Error::Heap)?;
+        self.realm
+            .space
+            .finish_module_namespace(id)
+            .map_err(|_| Error::Heap)?;
+        Ok(value.clone())
+    }
+
     /// The realm's real prototype object for an unshadowed global.
     pub(crate) fn prototype_object(&self, kind: PrototypeKind) -> Result<R, Error> {
         self.realm.prototype_value(kind)
@@ -630,6 +650,7 @@ impl Runtime<'_> {
     /// the interpreter reports.
     pub(super) fn fail(&self, error: ObjError, site: Site<'_>) -> Error {
         match error {
+            ObjError::UninitializedExport => self.throw("ReferenceError", &error.to_string(), site),
             ObjError::TypeError(message) => self.throw("TypeError", message, site),
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)

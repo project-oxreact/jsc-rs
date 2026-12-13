@@ -95,6 +95,7 @@ pub(super) enum Host {
     Prototype(PrototypeKind),
     NewObject,
     LiteralPrototype,
+    FinishNamespace,
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     StringMethod(StringMethod),
@@ -1360,6 +1361,7 @@ impl Builtin {
                 return runtime.object_prototype_method(method, args, site);
             }
             Host::NewObject => return runtime.construct_object(args.first(), self.offset),
+            Host::FinishNamespace => return runtime.finish_namespace(first),
             Host::LiteralPrototype => {
                 let proto = argument(args, 1);
                 if matches!(proto, RuntimeValue::Object(_))

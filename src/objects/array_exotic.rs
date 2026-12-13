@@ -260,7 +260,10 @@ impl Object {
             keys.push(length_key());
         }
         keys.extend(self.props.iter().map(|(key, _)| key.clone()));
-        order_own_keys(&mut keys);
+        // Namespace strings were inserted in UTF-16 order, including indices.
+        if !self.module_namespace {
+            order_own_keys(&mut keys);
+        }
         keys
     }
 }

@@ -523,6 +523,10 @@ impl ObjectRef {
             .map_err(|error| match error {
                 ObjError::UnsupportedProxy => proxy::unsupported(),
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
+                ObjError::UninitializedExport => {
+                    realm.refuse("ReferenceError", "Cannot access uninitialized variable.");
+                    Error::Property
+                }
                 // A getter on a prototype rejected its receiver.
                 ObjError::TypeError(message) => {
                     realm.refuse("TypeError", message);

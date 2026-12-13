@@ -43,6 +43,7 @@ fn key(value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
 
 pub(super) fn fail(runtime: &Runtime<'_>, error: ObjError, site: Site<'_>) -> Error {
     match error {
+        ObjError::UninitializedExport => runtime.fail(error, site),
         ObjError::Define(error) => runtime.throw_type_error(error.message(), site),
         ObjError::Descriptor(error) => runtime.throw_type_error(error.message(), site),
         ObjError::TypeError(message) => runtime.throw_type_error(message, site),
@@ -614,6 +615,28 @@ fn define_one(
     reflect: bool,
 ) -> Result<bool, Error> {
     let space = &runtime.realm().space;
+    // Equal string and BigInt primitives may have different heap handles.
+    // Preserve the existing handle for a SameValue namespace redefinition.
+    let normalized;
+    let descriptor = if let Some(&requested @ Value::Cell(_)) = descriptor.value()
+        && space
+            .is_module_namespace(target)
+            .map_err(|e| fail(runtime, e, site))?
+        && let Some(Property::Data { value, .. }) = space
+            .get_own_property(target, property)
+            .map_err(|e| fail(runtime, e, site))?
+        && runtime.realm().load(requested)? == runtime.realm().load(value)?
+    {
+        normalized = Descriptor::data(
+            Some(value),
+            descriptor.writable_state(),
+            descriptor.enumerable_state(),
+            descriptor.configurable_state(),
+        );
+        &normalized
+    } else {
+        descriptor
+    };
     let result = if descriptor.is_accessor() {
         // ToPropertyDescriptor has already checked that each present half is
         // undefined or a callable script value, which ObjectSpace cannot see.

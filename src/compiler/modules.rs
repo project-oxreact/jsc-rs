@@ -6,6 +6,11 @@
 use super::*;
 use crate::modules::{Error as ModuleError, Graph, Target, Unit};
 
+struct Namespace {
+    object: i32,
+    cell: i32,
+}
+
 struct Plan<'a> {
     tree: &'a Program,
     references: arguments::References,
@@ -16,6 +21,7 @@ struct Plan<'a> {
 impl Graph {
     /// Compile a linked graph into a single execution with a shared budget,
     /// global object and job queue. Each run starts with fresh bindings.
+    /// The return value of the script is the entry module namespace.
     pub fn compile(&self) -> std::result::Result<Script, ModuleError> {
         let mut source = Vec::new();
         let mut plans = Vec::new();
@@ -61,9 +67,51 @@ impl Graph {
                 root.reserve_module(plan.tree)?;
                 environments.push(std::mem::take(&mut root.scopes[1]));
             }
+            let mut namespaces = Vec::new();
+            let mut cells = HashMap::new();
             for (index, unit) in self.units.iter().enumerate() {
                 current = index;
-                bind_imports(unit, index, &mut environments)?;
+                namespaces.push(root.namespace()?);
+                let key = root.constant(RuntimeValue::text("value"))?;
+                for (_, target) in &unit.exports {
+                    if let Target::Local(owner, name) = target
+                        && *owner == index
+                        && let std::collections::hash_map::Entry::Vacant(item) = cells.entry(target)
+                    {
+                        let (reg, initialized) = environments[index]
+                            .get_mut(name)
+                            .ok_or_else(|| Error::Binding {
+                                offset: 0,
+                                name: name.clone(),
+                            })?
+                            .module_cell();
+                        root.empty_object(reg)?;
+                        if initialized {
+                            let undefined = root.constant(Word::UNDEFINED)?;
+                            root.set_member((reg, key), undefined, true)?;
+                        }
+                        item.insert(reg);
+                    }
+                }
+            }
+            for (index, unit) in self.units.iter().enumerate() {
+                current = index;
+                bind_imports(unit, index, &mut environments, &namespaces);
+                let object = namespaces[index].object;
+                for (name, target) in &unit.exports {
+                    let cell = match target {
+                        Target::Namespace(owner) => namespaces[*owner].cell,
+                        Target::Local(..) => cells[target],
+                    };
+                    let key = root.constant(RuntimeValue::text(name))?;
+                    root.define_data(object, key, cell, interpreter::GLOBAL_VAR_ATTRIBUTES)?;
+                }
+                root.emit_call(
+                    Callee::Host(Host::FinishNamespace),
+                    &[object],
+                    (0, 0),
+                    false,
+                )?;
             }
 
             // Declaration instantiation precedes the first body, even when
@@ -93,7 +141,7 @@ impl Graph {
                     std::mem::swap(&mut root.scopes[1], &mut environments[index]);
                 }
             }
-            let result = root.constant(Word::UNDEFINED)?;
+            let result = namespaces[0].object;
             root.emit("op_ret", &[Register(result)])?;
             root.finish(0, FunctionKind::Callable)
         })()
@@ -118,15 +166,12 @@ enum Phase {
     Evaluate,
 }
 
-fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope]) -> Result<()> {
+fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope], namespaces: &[Namespace]) {
     for (local, origin) in &unit.imports {
-        let Target::Local(owner, name) = origin else {
-            return Err(Error::Unsupported {
-                offset: 0,
-                feature: "module namespace",
-            });
+        let mut entry = match origin {
+            Target::Namespace(owner) => Entry::local(0, namespaces[*owner].object, false),
+            Target::Local(owner, name) => scopes[*owner][name],
         };
-        let mut entry = scopes[*owner][name];
         let Binding::Local { mutable, .. } = &mut entry.binding else {
             unreachable!()
         };
@@ -134,10 +179,33 @@ fn bind_imports(unit: &Unit, index: usize, scopes: &mut [Scope]) -> Result<()> {
         entry.lexical = true;
         scopes[index].insert(local.clone(), entry);
     }
-    Ok(())
 }
 
 impl Compiler<'_> {
+    // Allocate every identity before populating re-exports, even when
+    // namespaces refer back to each other.
+    fn namespace(&mut self) -> Result<Namespace> {
+        let object = self.local()?;
+        self.empty_object(object)?;
+        let cell = self.local()?;
+        self.empty_object(cell)?;
+        let key = self.constant(RuntimeValue::text("value"))?;
+        self.set_member((cell, key), object, true)?;
+        Ok(Namespace { object, cell })
+    }
+
+    fn empty_object(&mut self, reg: i32) -> Result<()> {
+        self.emit("op_new_object", &[Register(reg), Unsigned(0)])?;
+        let null = self.constant(Word::NULL)?;
+        self.emit_call(
+            Callee::Host(Host::LiteralPrototype),
+            &[reg, null],
+            (0, 0),
+            false,
+        )?;
+        Ok(())
+    }
+
     fn reserve_module(&mut self, tree: &Program) -> Result<()> {
         let this = self.local()?;
         self.scopes[1].insert("this".into(), Entry::local(0, this, false));
