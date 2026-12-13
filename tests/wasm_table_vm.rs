@@ -89,6 +89,23 @@ fn the_funcref_corpus_prints_what_the_native_shell_printed() {
 
 /// Programs over the funcref corpus modules and what the native shell printed for each.
 const FUNCREF_PROGRAMS: &[(&str, &[&str])] = &[
+    // A function of one instance in the table of another, however it gets there.
+    (
+        "var a = E(), b = E(); a.tab.set(3, b.seven); print(a.callind(3), a.tab.get(3) === b.seven)",
+        &["7 true"],
+    ),
+    (
+        "var a = E(), b = E(); a.tab.grow(1, b.seven); print(a.tab.length, a.tab.get(4) === b.seven)",
+        &["5 true"],
+    ),
+    (
+        "var a = E(), b = E(); b.tab.set(0, a.tab.get(2)); print(b.tab.get(0) === a.tab.get(2), b.callind(0))",
+        &["true 5"],
+    ),
+    (
+        "var a = E(), b = E(); var h = FT(1); h.set(0, b.seven); a.tab.set(0, h.get(0)); print(a.callind(0), a.tab.get(0) === b.seven)",
+        &["7 true"],
+    ),
     (
         r#"var T = FT(4);
 (function () { for (var i = 0; i < 4; i++) { var e = E(); T.set(i, e.tab.get(i % 3)); } })();
@@ -151,19 +168,14 @@ fn functions_move_between_tables_of_the_same_instance_and_the_scripts() {
     check_funcref(3);
 }
 
-/// What the engine runs and this one refuses: a function of one instance in the table of another,
-/// whose entries are indices of its own functions.
+/// What the engine runs and this one refuses: a table of functions that an instance imports.
 const FUNCREF_REFUSED: &[&str] = &[
-    "var a = E(), b = E(); a.tab.set(3, b.seven); print(a.callind(3))",
-    "var a = E(), b = E(); a.tab.grow(1, b.seven); print(a.tab.length)",
-    "var a = E(), b = E(); b.tab.set(0, a.tab.get(2)); print(b.tab.get(0) === a.tab.get(2))",
-    "var a = E(), b = E(); var h = FT(1); h.set(0, b.seven); a.tab.set(0, h.get(0)); print(a.callind(0))",
     "var b = E(); print(inst(IMPF, { env: { t: b.tab } }) !== null)",
     "print(inst(IMPF, { env: { t: FT(2) } }) !== null)",
 ];
 
 #[test]
-fn a_function_of_another_instance_is_refused_in_an_instances_table() {
+fn an_imported_table_of_functions_is_refused() {
     for &body in FUNCREF_REFUSED {
         assert!(refused(&funcref_program(body)), "{body}");
     }
