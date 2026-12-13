@@ -57,6 +57,13 @@ impl Compiler<'_> {
                 self.iteration_frame(array_iteration::Iteration::FindLastIndex)?,
                 2,
             ),
+            ArrayBuiltin::Some => (self.iteration_frame(array_iteration::Iteration::Any)?, 2),
+            ArrayBuiltin::Every => (self.iteration_frame(array_iteration::Iteration::Every)?, 2),
+            ArrayBuiltin::Reduce => (self.reduce_frame(array_iteration::Iteration::Reduce)?, 2),
+            ArrayBuiltin::ReduceRight => (
+                self.reduce_frame(array_iteration::Iteration::ReduceRight)?,
+                2,
+            ),
             ArrayBuiltin::SortRead => (self.sort_read(first - 1, first)?, 1),
             ArrayBuiltin::SortWrite => (self.sort_write(first - 1, first)?, 1),
             ArrayBuiltin::SortClone => (self.sort_clone(first - 1)?, 0),

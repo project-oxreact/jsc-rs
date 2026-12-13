@@ -35,15 +35,11 @@ enum Borrowed {
     Includes,
     IndexOf,
     LastIndexOf,
-    Some,
-    Every,
     RegExpToString,
     ObjectToString,
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
-    Reduce,
-    ReduceRight,
     StringAt,
     StringCharAt,
     StringCharCodeAt,
@@ -213,20 +209,10 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Some, shadow, args))
-            } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Every, shadow, args))
             } else if let Some((shadow, args)) =
                 self.regexp_to_string_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::RegExpToString, shadow, args))
-            } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Reduce, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.reduce_right_shadow(p, *object, depth, call)?
-            {
-                Some((Borrowed::ReduceRight, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -318,16 +304,6 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Some, shadow, args))
-            } else if let Some((shadow, args)) = self.every_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Every, shadow, args))
-            } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
-                Some((Borrowed::Reduce, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.reduce_right_shadow(p, *object, depth, call)?
-            {
-                Some((Borrowed::ReduceRight, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "slice")?
             {
@@ -772,12 +748,6 @@ impl Compiler<'_> {
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
-                Some((Borrowed::Some, _, _)) => {
-                    self.borrowed_some(&inputs[1..], matches!(host, Host::Forward(true)), call)?
-                }
-                Some((Borrowed::Every, _, _)) => {
-                    self.borrowed_every(&inputs[1..], matches!(host, Host::Forward(true)), call)?
-                }
                 Some((Borrowed::RegExpToString, _, _)) => {
                     self.regexp_to_string_generic(&inputs[1..], call)?
                 }
@@ -798,14 +768,6 @@ impl Compiler<'_> {
                         &inputs[1..],
                         call,
                     )?,
-                Some((Borrowed::Reduce, _, _)) => {
-                    self.borrowed_reduce(&inputs[1..], matches!(host, Host::Forward(true)), call)?
-                }
-                Some((Borrowed::ReduceRight, _, _)) => self.borrowed_reduce_right(
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::StringAt, _, _)) => self.borrowed_string_at(
                     StringMethod::At,
                     &inputs[1..],

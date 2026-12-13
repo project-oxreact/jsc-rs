@@ -45,9 +45,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! The frame of `Array.prototype.forEach`, `find`, `findIndex`, `findLast` and
-//! `findLastIndex`, and the lowering of the explicit `Array.prototype.some.call`/
-//! `.every.call` and `.reduce.call`/`.reduceRight.call` forms for array-like receivers. The
+//! The frames of `Array.prototype.forEach`, `some`, `every`, `find`, `findIndex`, `findLast`,
+//! `findLastIndex`, `reduce` and `reduceRight`, which are functions of the realm. The
 //! receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
@@ -66,39 +65,8 @@ use super::conversion::Hint;
 use super::*;
 
 impl Compiler<'_> {
-    fn predicate_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-        name: &str,
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.array_method_shadow(p, object, depth, call, name)
-    }
-
-    pub(super) fn some_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "some")
-    }
-
-    pub(super) fn every_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "every")
-    }
-
-    /// The frame of `Array.prototype.forEach`, `find`, `findIndex`, `findLast` and
-    /// `findLastIndex`, with `this`, the callback and `thisArg` in its first three registers.
+    /// The frame of `Array.prototype.forEach`, `some`, `every`, `find`, `findIndex`, `findLast`
+    /// and `findLastIndex`, with `this`, the callback and `thisArg` in its first three registers.
     /// The receiver is converted, its length read and the callback checked in the order of
     /// the pinned engine, and then every index is read and offered to the callback in the
     /// loop shared with the other iteration methods. A throw from a getter, a trap or the
@@ -113,111 +81,30 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    pub(super) fn reduce_right_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "reduceRight")
-    }
-
-    pub(super) fn reduce_shadow(
-        &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
-        call: (usize, usize),
-    ) -> Result<Option<(methods::MethodLookup, Label)>> {
-        self.predicate_shadow(p, object, depth, call, "reduce")
-    }
-
-    pub(super) fn borrowed_some(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::Any, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_every(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_iteration(Iteration::Every, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_reduce(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_reduce_with(Iteration::Reduce, inputs, apply, call)
-    }
-
-    pub(super) fn borrowed_reduce_right(
-        &mut self,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        self.borrowed_reduce_with(Iteration::ReduceRight, inputs, apply, call)
-    }
-
-    fn borrowed_reduce_with(
-        &mut self,
-        method: Iteration,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (callback, initial, missing) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            let callback = self.emit_call(
-                Callee::Host(Host::ApplyArgument),
-                &[list, zero],
-                call,
-                false,
-            )?;
-            let initial =
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?;
-            let present = self.emit_call(
-                Callee::Host(Host::ApplyArgumentPresent),
-                &[list, one],
-                call,
-                false,
-            )?;
-            let missing = self.conversion_test("op_not", present)?;
-            (callback, initial, missing)
-        } else {
-            let callback = inputs.get(1).copied().unwrap_or(undefined);
-            let initial = inputs.get(2).copied().unwrap_or(undefined);
-            let missing = self.constant(Word::from_bool(inputs.len() < 3))?;
-            (callback, initial, missing)
-        };
-
-        let receiver_value = inputs.first().copied().unwrap_or(undefined);
-        let (receiver, length) = self.prepare_callback(method, receiver_value, callback, call)?;
+    /// The frame of `Array.prototype.reduce` and `reduceRight`, with `this`, the callback and
+    /// the initial value in its first three registers. Whether an initial value was passed
+    /// is read from the number of arguments, since `undefined` passed is not the same as
+    /// nothing passed. The receiver, its length and the callback are checked in the order of
+    /// the pinned engine; without an initial value the first (or last) present element
+    /// starts the fold, and an array with none of them is a `TypeError` before any callback
+    /// runs. A throw from a getter, a trap or the callback shows the native function in its
+    /// stack.
+    pub(super) fn reduce_frame(&mut self, method: Iteration) -> Result<i32> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start = self.out.position();
+        let rest = self.local()?;
+        self.emit("op_create_rest", &[Register(rest), Unsigned(1)])?;
+        let passed = self.iterator_member(rest, "length")?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let missing = self.binary(BinaryOp::StrictEq, passed, zero, call.0)?;
+        let (receiver, length) = self.prepare_callback(method, first - 1, first, call)?;
         let result = self.local()?;
         let stop = self.out.new_label();
-        let iteration_inputs = [receiver, callback, initial];
-        self.indexed_iteration(
-            method,
-            &iteration_inputs,
-            call,
-            length,
-            result,
-            stop,
-            Some(missing),
-        )?;
+        let inputs = [receiver, first, first + 1];
+        self.indexed_iteration(method, &inputs, call, length, result, stop, Some(missing))?;
+        self.native_frames
+            .push((start..self.out.position(), method.name()));
         Ok(result)
     }
 

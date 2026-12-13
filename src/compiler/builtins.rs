@@ -916,15 +916,12 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                     ))
         }
         Host::ArrayIteration(method) => {
-            // `forEach` and the `find` family are functions of `Array.prototype` to find.
+            // Only `map`, `filter` and `flatMap` are still virtual methods of an array. The
+            // other iteration methods are functions of `Array.prototype` to find.
             (receiver.is_array()
-                && !matches!(
+                && matches!(
                     method,
-                    Iteration::ForEach
-                        | Iteration::Find
-                        | Iteration::FindIndex
-                        | Iteration::FindLast
-                        | Iteration::FindLastIndex
+                    Iteration::Map | Iteration::Filter | Iteration::FlatMap
                 ))
                 || (typed && method != Iteration::FlatMap)
         }

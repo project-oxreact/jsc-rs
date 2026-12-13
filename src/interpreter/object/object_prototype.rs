@@ -240,6 +240,10 @@ impl Runtime<'_> {
                 "findIndex",
                 "findLast",
                 "findLastIndex",
+                "some",
+                "every",
+                "reduce",
+                "reduceRight",
             ]
             .iter()
             .any(|name| key == PropertyKey::from(*name))
