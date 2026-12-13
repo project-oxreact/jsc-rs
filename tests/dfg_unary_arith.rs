@@ -295,17 +295,21 @@ fn negate_rejects_malformed_result_type_and_constant_dst() {
         (Width::Wide32, 0x0001_007eu32),
     ] {
         let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
-        let neg = encode(
+        let mut neg = encode(
             opcode_id("op_negate").unwrap(),
             &[
                 Value::Register(-1),
                 Value::Register(6),
                 Value::Unsigned(0),
-                Value::Unsigned(bad_rt),
+                Value::Unsigned(0x7e),
             ],
             width,
         )
         .unwrap();
+        // The emitter rejects values wider than a byte even for wide instructions.
+        // Corrupt the final resultType slot after encoding to exercise both DFG readers.
+        let start = neg.len() - width as usize;
+        neg[start..].copy_from_slice(&bad_rt.to_le_bytes()[..width as usize]);
         let ret = encode(
             opcode_id("op_ret").unwrap(),
             &[Value::Register(-1)],
