@@ -172,6 +172,193 @@ pub enum TrailingZeroDisplay {
     StripIfInteger,
 }
 
+/// Currency display selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrencyDisplay {
+    Code,
+    Symbol,
+    NarrowSymbol,
+    Name,
+}
+
+/// Currency sign selection. Accounting replaces a negative sign with
+/// parentheses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrencySign {
+    Standard,
+    Accounting,
+}
+
+/// Whether the currency text precedes or follows the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurrencyPosition {
+    Prefix,
+    Suffix,
+}
+
+/// Explicitly supplied currency data. No currency data is built in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrencyData {
+    pub code: String,
+    pub symbol: String,
+    pub narrow_symbol: String,
+    pub name: String,
+    pub digits: u8,
+    pub position: CurrencyPosition,
+    /// Explicit accounting-negative wrappers, for example `(` and `)`.
+    pub accounting_prefix: String,
+    pub accounting_suffix: String,
+}
+
+/// Unit display selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitDisplay {
+    Short,
+    Narrow,
+    Long,
+}
+
+/// Whether the unit text precedes or follows the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitPosition {
+    Prefix,
+    Suffix,
+}
+
+/// Explicitly supplied unit data. Display strings are used verbatim; this core
+/// does not select plural unit forms or CLDR unit names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitData {
+    pub numerator: String,
+    pub denominator: Option<String>,
+    pub short: String,
+    pub narrow: String,
+    pub long: String,
+    pub position: UnitPosition,
+}
+
+/// Explicitly supplied locale data. Every record is caller-owned; nothing is
+/// inferred from a locale tag.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NumberFormatData {
+    pub currency: Option<CurrencyData>,
+    pub unit: Option<UnitData>,
+}
+
+/// Longest symbol or data string accepted from explicit records.
+pub const MAX_DATA_STRING_LEN: usize = 256;
+
+fn valid_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+impl CurrencyData {
+    /// Validates the explicit currency record.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        if self.code.len() != 3 || !self.code.bytes().all(|byte| byte.is_ascii_uppercase()) {
+            return Err(NumberFormatError::InvalidInput(
+                "currency code must be three uppercase ASCII letters",
+            ));
+        }
+        if self.digits > 100 {
+            return Err(NumberFormatError::InvalidInput(
+                "currency digits is out of range",
+            ));
+        }
+        for text in [
+            &self.symbol,
+            &self.narrow_symbol,
+            &self.name,
+            &self.accounting_prefix,
+            &self.accounting_suffix,
+        ] {
+            if text.is_empty() || text.len() > MAX_DATA_STRING_LEN {
+                return Err(NumberFormatError::InvalidInput(
+                    "currency display string is empty or too long",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl UnitData {
+    /// Validates the explicit unit record. Identifiers are checked for shape,
+    /// not against any CLDR sanctioned-unit list.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        if !valid_identifier(&self.numerator) {
+            return Err(NumberFormatError::InvalidInput(
+                "unit numerator is not a well-formed identifier",
+            ));
+        }
+        if let Some(denominator) = &self.denominator {
+            if !valid_identifier(denominator) {
+                return Err(NumberFormatError::InvalidInput(
+                    "unit denominator is not a well-formed identifier",
+                ));
+            }
+        }
+        for text in [&self.short, &self.narrow, &self.long] {
+            if text.is_empty() || text.len() > MAX_DATA_STRING_LEN {
+                return Err(NumberFormatError::InvalidInput(
+                    "unit display string is empty or too long",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NumberFormatData {
+    /// Validates every supplied explicit record.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        if let Some(currency) = &self.currency {
+            currency.validate()?;
+        }
+        if let Some(unit) = &self.unit {
+            unit.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl NumberSymbols {
+    /// Validates that the explicitly supplied symbols are usable and bounded.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        for text in [
+            &self.decimal,
+            &self.group,
+            &self.minus_sign,
+            &self.plus_sign,
+            &self.percent_sign,
+            &self.nan,
+            &self.infinity,
+            &self.exponent_separator,
+            &self.exponent_minus_sign,
+            &self.approximately_sign,
+            &self.range_separator,
+        ] {
+            if text.len() > MAX_DATA_STRING_LEN {
+                return Err(NumberFormatError::InvalidInput("symbol is too long"));
+            }
+        }
+        for text in [&self.decimal, &self.minus_sign, &self.nan, &self.infinity] {
+            if text.is_empty() {
+                return Err(NumberFormatError::InvalidInput("required symbol is empty"));
+            }
+        }
+        for digit in &self.digits {
+            if digit.is_empty() || digit.len() > MAX_DATA_STRING_LEN {
+                return Err(NumberFormatError::InvalidInput("digit symbol is invalid"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The effective rounding type derived during option resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoundingType {
@@ -226,6 +413,9 @@ pub struct NumberFormatOptions {
     pub trailing_zero_display: Option<TrailingZeroDisplay>,
     pub sign_display: Option<SignDisplay>,
     pub use_grouping: Option<UseGrouping>,
+    pub currency_display: Option<CurrencyDisplay>,
+    pub currency_sign: Option<CurrencySign>,
+    pub unit_display: Option<UnitDisplay>,
 }
 
 /// The validated and defaulted digit, notation and display options.
@@ -245,6 +435,9 @@ pub struct ResolvedNumberFormat {
     pub trailing_zero_display: TrailingZeroDisplay,
     pub sign_display: SignDisplay,
     pub use_grouping: UseGrouping,
+    pub currency_display: CurrencyDisplay,
+    pub currency_sign: CurrencySign,
+    pub unit_display: UnitDisplay,
 }
 
 const ROUNDING_INCREMENTS: [u32; 15] = [
@@ -414,6 +607,7 @@ impl DecimalQuantity {
 pub struct NumberFormat {
     resolved: ResolvedNumberFormat,
     symbols: NumberSymbols,
+    data: NumberFormatData,
 }
 
 impl NumberFormat {
@@ -427,9 +621,21 @@ impl NumberFormat {
         options: NumberFormatOptions,
         symbols: NumberSymbols,
     ) -> Result<Self, NumberFormatError> {
+        Self::with_data(options, symbols, NumberFormatData::default())
+    }
+
+    /// Validates options, symbols and explicit locale data.
+    pub fn with_data(
+        options: NumberFormatOptions,
+        symbols: NumberSymbols,
+        data: NumberFormatData,
+    ) -> Result<Self, NumberFormatError> {
+        symbols.validate()?;
+        data.validate()?;
         Ok(Self {
-            resolved: resolve_options(&options)?,
+            resolved: resolve_options_with_data(&options, Some(&data))?,
             symbols,
+            data,
         })
     }
 
@@ -440,19 +646,39 @@ impl NumberFormat {
     pub fn symbols(&self) -> &NumberSymbols {
         &self.symbols
     }
+
+    pub fn data(&self) -> &NumberFormatData {
+        &self.data
+    }
 }
 
-/// Applies the ECMA-402 digit-option defaults and validation rules.
+/// Applies the ECMA-402 digit-option defaults and validation rules without
+/// locale data. Currency, unit and compact styles are therefore unsupported.
 pub fn resolve_options(
     options: &NumberFormatOptions,
 ) -> Result<ResolvedNumberFormat, NumberFormatError> {
+    resolve_options_with_data(options, None)
+}
+
+/// Applies the digit-option rules with optional explicit locale data.
+pub fn resolve_options_with_data(
+    options: &NumberFormatOptions,
+    data: Option<&NumberFormatData>,
+) -> Result<ResolvedNumberFormat, NumberFormatError> {
     let style = options.style.unwrap_or(Style::Decimal);
-    if matches!(style, Style::Currency | Style::Unit) {
+    let notation = options.notation.unwrap_or(Notation::Standard);
+    let currency = data.and_then(|data| data.currency.as_ref());
+    let unit = data.and_then(|data| data.unit.as_ref());
+    if style == Style::Currency && currency.is_none() {
         return Err(NumberFormatError::Unsupported(
-            "currency and unit styles require locale data",
+            "currency style requires explicit currency data",
         ));
     }
-    let notation = options.notation.unwrap_or(Notation::Standard);
+    if style == Style::Unit && unit.is_none() {
+        return Err(NumberFormatError::Unsupported(
+            "unit style requires explicit unit data",
+        ));
+    }
     if notation == Notation::Compact {
         return Err(NumberFormatError::Unsupported(
             "compact notation requires locale data",
@@ -482,8 +708,18 @@ pub fn resolve_options(
     let sign_display = options.sign_display.unwrap_or(SignDisplay::Auto);
     let use_grouping = options.use_grouping.unwrap_or(UseGrouping::Auto);
 
-    let minimum_fraction_digits_default = 0_u8;
-    let mut maximum_fraction_digits_default = if style == Style::Percent { 0 } else { 3 };
+    let (minimum_fraction_digits_default, mut maximum_fraction_digits_default) =
+        if style == Style::Currency && notation == Notation::Standard {
+            let digits = currency.map(|currency| currency.digits).unwrap_or(2);
+            if digits > 100 {
+                return Err(NumberFormatError::InvalidInput(
+                    "currency digits is out of range",
+                ));
+            }
+            (digits, digits)
+        } else {
+            (0, if style == Style::Percent { 0 } else { 3 })
+        };
     if rounding_increment != 1 {
         maximum_fraction_digits_default = minimum_fraction_digits_default;
     }
@@ -618,6 +854,9 @@ pub fn resolve_options(
         trailing_zero_display,
         sign_display,
         use_grouping,
+        currency_display: options.currency_display.unwrap_or(CurrencyDisplay::Symbol),
+        currency_sign: options.currency_sign.unwrap_or(CurrencySign::Standard),
+        unit_display: options.unit_display.unwrap_or(UnitDisplay::Short),
     })
 }
 
@@ -636,6 +875,8 @@ pub enum PartType {
     ExponentInteger,
     ApproximatelySign,
     Literal,
+    Currency,
+    Unit,
     Nan,
     Infinity,
 }
@@ -1197,6 +1438,14 @@ fn select_pattern(sign_display: SignDisplay, category: SignCategory) -> PatternK
     }
 }
 
+fn unit_text(unit: &UnitData, display: UnitDisplay) -> &str {
+    match display {
+        UnitDisplay::Short => &unit.short,
+        UnitDisplay::Narrow => &unit.narrow,
+        UnitDisplay::Long => &unit.long,
+    }
+}
+
 fn localize_digits(text: &str, symbols: &NumberSymbols) -> String {
     let mut localized = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -1331,45 +1580,154 @@ impl NumberFormat {
             }
         };
 
-        match select_pattern(self.resolved.sign_display, category) {
-            PatternKind::Positive => parts.push(Part {
-                kind: PartType::PlusSign,
-                value: self.symbols.plus_sign.clone(),
-            }),
-            PatternKind::Negative => parts.push(Part {
-                kind: PartType::MinusSign,
-                value: self.symbols.minus_sign.clone(),
-            }),
-            PatternKind::Zero => {}
-        }
-        parts.extend(number);
+        let pattern = select_pattern(self.resolved.sign_display, category);
+        let mut numeric = number;
         if finite
             && matches!(
                 self.resolved.notation,
                 Notation::Scientific | Notation::Engineering
             )
         {
-            parts.push(Part {
+            numeric.push(Part {
                 kind: PartType::ExponentSeparator,
                 value: self.symbols.exponent_separator.clone(),
             });
             let mut magnitude = exponent;
             if magnitude < 0 {
-                parts.push(Part {
+                numeric.push(Part {
                     kind: PartType::ExponentMinusSign,
                     value: self.symbols.exponent_minus_sign.clone(),
                 });
                 magnitude = -magnitude;
             }
-            parts.push(Part {
+            numeric.push(Part {
                 kind: PartType::ExponentInteger,
                 value: localize_digits(&magnitude.to_string(), &self.symbols),
             });
         }
         if self.resolved.style == Style::Percent {
-            parts.push(Part {
+            numeric.push(Part {
                 kind: PartType::PercentSign,
                 value: self.symbols.percent_sign.clone(),
+            });
+        }
+
+        let accounting_negative = self.resolved.style == Style::Currency
+            && self.resolved.currency_sign == CurrencySign::Accounting
+            && pattern == PatternKind::Negative;
+
+        if accounting_negative {
+            let currency = self
+                .data
+                .currency
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "currency style requires explicit currency data",
+                ))?;
+            parts.push(Part {
+                kind: PartType::Literal,
+                value: currency.accounting_prefix.clone(),
+            });
+        } else {
+            match pattern {
+                PatternKind::Positive => parts.push(Part {
+                    kind: PartType::PlusSign,
+                    value: self.symbols.plus_sign.clone(),
+                }),
+                PatternKind::Negative => parts.push(Part {
+                    kind: PartType::MinusSign,
+                    value: self.symbols.minus_sign.clone(),
+                }),
+                PatternKind::Zero => {}
+            }
+        }
+
+        if self.resolved.style == Style::Currency {
+            let currency = self
+                .data
+                .currency
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "currency style requires explicit currency data",
+                ))?;
+            let text = match self.resolved.currency_display {
+                CurrencyDisplay::Code => &currency.code,
+                CurrencyDisplay::Symbol => &currency.symbol,
+                CurrencyDisplay::NarrowSymbol => &currency.narrow_symbol,
+                CurrencyDisplay::Name => &currency.name,
+            };
+            if currency.position == CurrencyPosition::Prefix {
+                parts.push(Part {
+                    kind: PartType::Currency,
+                    value: text.clone(),
+                });
+            }
+        }
+        if self.resolved.style == Style::Unit {
+            let unit = self
+                .data
+                .unit
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "unit style requires explicit unit data",
+                ))?;
+            if unit.position == UnitPosition::Prefix {
+                parts.push(Part {
+                    kind: PartType::Unit,
+                    value: unit_text(unit, self.resolved.unit_display).to_owned(),
+                });
+            }
+        }
+
+        parts.extend(numeric);
+
+        if self.resolved.style == Style::Currency {
+            let currency = self
+                .data
+                .currency
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "currency style requires explicit currency data",
+                ))?;
+            let text = match self.resolved.currency_display {
+                CurrencyDisplay::Code => &currency.code,
+                CurrencyDisplay::Symbol => &currency.symbol,
+                CurrencyDisplay::NarrowSymbol => &currency.narrow_symbol,
+                CurrencyDisplay::Name => &currency.name,
+            };
+            if currency.position == CurrencyPosition::Suffix {
+                parts.push(Part {
+                    kind: PartType::Currency,
+                    value: text.clone(),
+                });
+            }
+        }
+        if self.resolved.style == Style::Unit {
+            let unit = self
+                .data
+                .unit
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "unit style requires explicit unit data",
+                ))?;
+            if unit.position == UnitPosition::Suffix {
+                parts.push(Part {
+                    kind: PartType::Unit,
+                    value: unit_text(unit, self.resolved.unit_display).to_owned(),
+                });
+            }
+        }
+        if accounting_negative {
+            let currency = self
+                .data
+                .currency
+                .as_ref()
+                .ok_or(NumberFormatError::Unsupported(
+                    "currency style requires explicit currency data",
+                ))?;
+            parts.push(Part {
+                kind: PartType::Literal,
+                value: currency.accounting_suffix.clone(),
             });
         }
         Ok(parts)
@@ -1978,6 +2336,241 @@ mod tests {
             ),
             "NaN%"
         );
+    }
+
+    fn usd() -> CurrencyData {
+        CurrencyData {
+            code: String::from("USD"),
+            symbol: String::from("$"),
+            narrow_symbol: String::from("$"),
+            name: String::from("US dollars"),
+            digits: 2,
+            position: CurrencyPosition::Prefix,
+            accounting_prefix: String::from("("),
+            accounting_suffix: String::from(")"),
+        }
+    }
+
+    fn currency_format(options: NumberFormatOptions, currency: CurrencyData) -> NumberFormat {
+        NumberFormat::with_data(
+            options,
+            NumberSymbols::en_us(),
+            NumberFormatData {
+                currency: Some(currency),
+                unit: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn currency_style_uses_explicit_data_and_digits() {
+        let format = currency_format(
+            options_with(|options| options.style = Some(Style::Currency)),
+            usd(),
+        );
+        assert_eq!(
+            format.format(NumberInput::Number(1234.5)).unwrap(),
+            "$1,234.50"
+        );
+        assert_eq!(
+            format.format(NumberInput::Number(-1234.5)).unwrap(),
+            "-$1,234.50"
+        );
+        assert_eq!(
+            format
+                .format(NumberInput::Number(1234.5))
+                .unwrap()
+                .contains("$"),
+            true
+        );
+
+        let rounded = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.maximum_fraction_digits = Some(0);
+            }),
+            usd(),
+        );
+        assert_eq!(
+            rounded.format(NumberInput::Number(1234.5)).unwrap(),
+            "$1,235"
+        );
+
+        let code = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_display = Some(CurrencyDisplay::Code);
+            }),
+            usd(),
+        );
+        assert_eq!(code.format(NumberInput::Number(1.0)).unwrap(), "USD1.00");
+        let name = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_display = Some(CurrencyDisplay::Name);
+            }),
+            usd(),
+        );
+        assert_eq!(
+            name.format(NumberInput::Number(1.0)).unwrap(),
+            "US dollars1.00"
+        );
+    }
+
+    #[test]
+    fn currency_accounting_and_suffix_positions() {
+        let accounting = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_sign = Some(CurrencySign::Accounting);
+            }),
+            usd(),
+        );
+        assert_eq!(
+            accounting.format(NumberInput::Number(-1234.5)).unwrap(),
+            "($1,234.50)"
+        );
+        assert_eq!(
+            accounting.format(NumberInput::Number(1234.5)).unwrap(),
+            "$1,234.50"
+        );
+
+        let always = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.sign_display = Some(SignDisplay::Always);
+            }),
+            usd(),
+        );
+        assert_eq!(always.format(NumberInput::Number(1.0)).unwrap(), "+$1.00");
+
+        let mut suffix = usd();
+        suffix.position = CurrencyPosition::Suffix;
+        let suffix = currency_format(
+            options_with(|options| options.style = Some(Style::Currency)),
+            suffix,
+        );
+        assert_eq!(suffix.format(NumberInput::Number(1.0)).unwrap(), "1.00$");
+
+        let parts = currency_format(
+            options_with(|options| {
+                options.style = Some(Style::Currency);
+                options.currency_sign = Some(CurrencySign::Accounting);
+            }),
+            usd(),
+        )
+        .format_to_parts(NumberInput::Number(-1.0))
+        .unwrap();
+        assert_eq!(parts.first().unwrap().kind, PartType::Literal);
+        assert_eq!(parts.last().unwrap().kind, PartType::Literal);
+        assert!(parts.iter().any(|part| part.kind == PartType::Currency));
+    }
+
+    fn meter_per_second() -> UnitData {
+        UnitData {
+            numerator: String::from("meter"),
+            denominator: Some(String::from("second")),
+            short: String::from(" m/s"),
+            narrow: String::from(" m/s"),
+            long: String::from(" meters per second"),
+            position: UnitPosition::Suffix,
+        }
+    }
+
+    #[test]
+    fn unit_style_uses_explicit_display_strings() {
+        let format = NumberFormat::with_data(
+            options_with(|options| options.style = Some(Style::Unit)),
+            NumberSymbols::en_us(),
+            NumberFormatData {
+                currency: None,
+                unit: Some(meter_per_second()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            format.format(NumberInput::Number(299_792_458.0)).unwrap(),
+            "299,792,458 m/s"
+        );
+
+        let long = NumberFormat::with_data(
+            options_with(|options| {
+                options.style = Some(Style::Unit);
+                options.unit_display = Some(UnitDisplay::Long);
+            }),
+            NumberSymbols::en_us(),
+            NumberFormatData {
+                currency: None,
+                unit: Some(meter_per_second()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            long.format(NumberInput::Number(1.0)).unwrap(),
+            "1 meters per second"
+        );
+
+        let mut prefix = meter_per_second();
+        prefix.numerator = String::from("kilogram");
+        prefix.denominator = None;
+        prefix.short = String::from("kg ");
+        prefix.narrow = String::from("kg ");
+        prefix.long = String::from("kilograms ");
+        prefix.position = UnitPosition::Prefix;
+        let prefixed = NumberFormat::with_data(
+            options_with(|options| options.style = Some(Style::Unit)),
+            NumberSymbols::en_us(),
+            NumberFormatData {
+                currency: None,
+                unit: Some(prefix),
+            },
+        )
+        .unwrap();
+        assert_eq!(prefixed.format(NumberInput::Number(5.0)).unwrap(), "kg 5");
+    }
+
+    #[test]
+    fn explicit_data_validation_rejects_bad_records() {
+        let mut bad_currency = usd();
+        bad_currency.code = String::from("us");
+        assert!(matches!(
+            bad_currency.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let mut bad_digits = usd();
+        bad_digits.digits = 101;
+        assert!(matches!(
+            bad_digits.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let mut bad_unit = meter_per_second();
+        bad_unit.numerator = String::from("meter per second");
+        assert!(matches!(
+            bad_unit.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let mut long_symbols = NumberSymbols::en_us();
+        long_symbols.decimal = "x".repeat(MAX_DATA_STRING_LEN + 1);
+        assert!(matches!(
+            long_symbols.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        assert!(matches!(
+            NumberFormat::with_data(
+                options_with(|options| options.style = Some(Style::Currency)),
+                NumberSymbols::en_us(),
+                NumberFormatData {
+                    currency: Some(bad_digits),
+                    unit: None,
+                },
+            ),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
     }
 
     #[test]
