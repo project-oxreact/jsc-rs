@@ -100,3 +100,139 @@ fn double_truthiness() {
         );
     }
 }
+
+#[test]
+fn arithmetic_and_ordered_comparisons() {
+    for op in [
+        "+", "-", "*", "/", "===", "!==", "==", "!=", "<", ">", "<=", ">=",
+    ] {
+        let f = function(&format!("return a{op}b"), &[D, D]);
+        for (x, y) in [
+            (0., -0.),
+            (0., 0.),
+            (4., -0.),
+            (-1.25, 2.75),
+            (2.75, -1.25),
+            (f64::MAX, 2.),
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, 0.),
+            (f64::NAN, 0.),
+            (0., f64::NAN),
+            (f64::NAN, f64::NAN),
+        ] {
+            let r = verify(&f, [double(x), double(y)]);
+            assert!(matches!(r.completion, Completion::Return(_)));
+        }
+        for sig in [[D, I], [I, D]] {
+            let f = function(&format!("return a{op}b"), &sig);
+            assert!(
+                f.lowered()
+                    .procedure()
+                    .values()
+                    .iter()
+                    .any(|v| v.opcode() == jsc_rs::b3::Opcode::IToD)
+            );
+            for (x, y) in [(0., i32::MIN), (-0., 0), (-1.25, i32::MAX), (f64::NAN, -1)] {
+                let args = if sig[0] == D {
+                    [double(x), int(y)]
+                } else {
+                    [int(y), double(x)]
+                };
+                verify(&f, args);
+            }
+        }
+    }
+    let f = function("return -a", &[D, I]);
+    for x in [0., -0., 1.25, f64::INFINITY, f64::NAN] {
+        assert_eq!(
+            verify(&f, [double(x), int(1)]).completion,
+            Completion::Return(Scalar::double(-x))
+        );
+    }
+}
+
+#[test]
+fn int_double_and_boolean_variants_do_not_coerce() {
+    let (value, stats) = hot(
+        "function f(x){return x+0.5}for(var i=0;i<40;i++)f(i);f(0.5);f(true);let calls=0;let o={valueOf(){calls++;return 2.5}};f(o)+calls",
+    );
+    assert_eq!(value, int(4));
+    assert_eq!((stats.compiled, stats.refused, stats.guards), (2, 1, 1));
+}
+
+#[test]
+fn numeric_joins_and_parallel_loop_transfers() {
+    for body in ["let x=a;if(a){x=b}return x", "let x=b;if(a){x=a}return x"] {
+        let f = function(body, &[I, D]);
+        for i in [0, -2] {
+            for d in [-0., f64::NAN, 2.75, f64::INFINITY] {
+                verify(&f, [int(i), double(d)]);
+            }
+        }
+    }
+    let f = function(
+        "let x=0;let y=b;let t=0;let i=0;while(i<a){t=x;x=y;y=t;i++}return x",
+        &[I, D],
+    );
+    for n in [0, 1, 2, 65] {
+        for d in [-0., f64::NAN, -3.5] {
+            let r = verify(&f, [int(n), double(d)]);
+            assert_eq!(
+                r.completion,
+                Completion::Return(Scalar::double(if n % 2 == 0 { 0. } else { d }))
+            );
+        }
+    }
+    let f = function(
+        "let x=0;let y=0;let i=0;while(i<a){y=x+1;x=y+b;i++}return y",
+        &[I, D],
+    );
+    let r = verify(&f, [int(65), double(0.25)]);
+    assert_eq!(r.completion, Completion::Return(Scalar::double(81.)));
+}
+
+#[test]
+fn osr_imports_integer_and_fractional_locals_into_widened_loop() {
+    for step in [0.25, 0.5, -1.125] {
+        let src = format!(
+            "function sum(n,b){{var x=0;for(var i=0;i<n;i++)x=x+b;return x}}sum(580,{step})"
+        );
+        let s = script(&src);
+        let mut tier = ftl::FtlTier::new(&s);
+        let expected = script(&src).execute_value(16000).unwrap();
+        let value = tier.execute_value(16000).unwrap();
+        assert_eq!(value, expected);
+        assert_eq!(
+            (tier.stats().osr_entries, tier.stats().native_returns),
+            (1, 1),
+            "{:?}, {:?}",
+            tier.stats(),
+            tier.refusal(0)
+        );
+    }
+}
+
+#[test]
+fn exit_after_widening_restores_boxed_loop_state() {
+    let body = "var x=0;var y=0;for(var i=0;i<a;i++){x=x+b;y=y+4200000}return x+y";
+    let f = function(body, &[I, D]);
+    let r = verify(&f, [int(521), double(0.25)]);
+    let Completion::Exit(snapshot) = r.completion else {
+        panic!()
+    };
+    assert_eq!(snapshot.argument(1), Some(Scalar::double(0.25)));
+    assert!(
+        snapshot
+            .frame()
+            .locals
+            .contains(&Some(Scalar::double(128.)))
+    );
+    let src = format!("function f(a,b){{{body}}} f(521,0.25)");
+    let s = script(&src);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(
+        tier.execute_value(16000).unwrap(),
+        script(&src).execute_value(16000).unwrap()
+    );
+    assert_eq!((tier.stats().osr_entries, tier.stats().exits), (1, 1));
+}

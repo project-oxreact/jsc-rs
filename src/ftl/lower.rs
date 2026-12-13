@@ -11,8 +11,20 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
         .map(|_| procedure.append_block())
         .collect();
     let mut owners = Vec::new();
+    #[cfg(feature = "baseline-jit")]
+    let mut comparisons = HashMap::new();
     let mut results = Vec::new();
     let mut sites = Vec::new();
+    let mut promotions = vec![Vec::new(); blocks.len()];
+    for edge in &source.incoming {
+        if source.reps[edge.value] != source.reps[edge.phi] {
+            if (source.reps[edge.value], source.reps[edge.phi]) != (Rep::Int32, Rep::Double) {
+                return Err(Error::Representation(edge.phi));
+            }
+            promotions[edge.from].push(edge.value);
+        }
+    }
+    let mut widened = HashMap::new();
     let mut maps = HashMap::new();
     for (index, body) in source.blocks.iter().enumerate() {
         let block = blocks[index];
@@ -34,7 +46,28 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                 })
             };
             let p = &mut procedure;
+            // Compute widened sources before the terminator. Only the
+            // selected edge will copy these values into its phi slots.
+            if node.kind == K::Return {
+                for &id in &promotions[index] {
+                    if let std::collections::hash_map::Entry::Vacant(e) = widened.entry((index, id))
+                    {
+                        e.insert(p.add_itod(o, results[id])?);
+                    }
+                }
+            }
             let input = |n: usize| results[node.children[n]];
+            let double_pair = |p: &mut Procedure| -> Result<_, Error> {
+                let mut args = [input(0), input(1)];
+                for (value, &child) in args.iter_mut().zip(&node.children) {
+                    match source.reps[child] {
+                        Rep::Double => (),
+                        Rep::Int32 => *value = p.add_itod(o, *value)?,
+                        _ => return Err(Error::Representation(i)),
+                    }
+                }
+                Ok(args)
+            };
             let value = match node.kind {
                 K::GetArgument => {
                     let Some(Vr::Argument(slot)) = node.def else {
@@ -129,7 +162,33 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
                             K::Relational(RelOp::Greater) => O::GreaterThan,
                             _ => O::GreaterEqual,
                         };
-                    p.add_compare(op, o, input(0), input(1))?
+                    if node
+                        .children
+                        .iter()
+                        .any(|&child| source.reps[child] == Rep::Double)
+                    {
+                        let [x, y] = double_pair(p)?;
+                        let min = p.add_fmin(o, x, y)?;
+                        let result = compare_double(p, o, op, x, y, min)?;
+                        #[cfg(feature = "baseline-jit")]
+                        comparisons.insert(min, (op, result));
+                        result
+                    } else {
+                        p.add_compare(op, o, input(0), input(1))?
+                    }
+                }
+                K::ValueNegate if source.reps[i] == Rep::Double => p.add_neg(o, input(0))?,
+                K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv
+                    if source.reps[i] == Rep::Double =>
+                {
+                    let op = match node.kind {
+                        K::ValueAdd => O::Add,
+                        K::ValueSub => O::Sub,
+                        K::ValueMul => O::Mul,
+                        _ => O::Div,
+                    };
+                    let [left, right] = double_pair(p)?;
+                    p.add_binary(op, false, o, left, right)?
                 }
                 K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueNegate => {
                     let (op, x, y) = match node.kind {
@@ -200,7 +259,11 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
         edges.entry((from, to)).or_default().push(Upsilon {
             from,
             to,
-            source: results[edge.value],
+            source: widened
+                .get(&(edge.from, edge.value))
+                .copied()
+                .filter(|_| source.reps[edge.phi] == Rep::Double)
+                .unwrap_or(results[edge.value]),
             phi: results[edge.phi],
             register: source.phis[&edge.phi],
             rep: source.reps[edge.phi],
@@ -210,9 +273,49 @@ pub(super) fn emit(source: Source, stop: &AtomicBool) -> Result<Lowered, Error> 
         source,
         procedure,
         owners,
+        #[cfg(feature = "baseline-jit")]
+        comparisons,
         sites,
         edges,
         maps,
         results,
+    })
+}
+
+// B3 on this branch restricts ordinary comparisons to integer operands.
+// FMin propagates NaN, so min != y (ordered) implements x < y.
+// Record this pure sequence for direct UCOMISD selection in native code.
+fn compare_double(
+    p: &mut Procedure,
+    o: Origin,
+    op: O,
+    x: ValueId,
+    y: ValueId,
+    min: ValueId,
+) -> Result<ValueId, Error> {
+    let zero = p.add_const32(o, 0);
+    if matches!(op, O::LessThan | O::GreaterThan) {
+        let other = if op == O::LessThan { y } else { x };
+        let ge = p.add_equal_or_unordered(o, min, other)?;
+        return Ok(p.add_compare(O::Equal, o, ge, zero)?);
+    }
+    // Only NaN compares equal-or-unordered to both zero and one.
+    let a = p.add_const_double(o, 0.);
+    let b = p.add_const_double(o, 1.);
+    let c = p.add_equal_or_unordered(o, min, a)?;
+    let d = p.add_equal_or_unordered(o, min, b)?;
+    let unordered = p.add_bitwise(O::BitAnd, o, c, d)?;
+    let ordered = p.add_compare(O::Equal, o, unordered, zero)?;
+    let test = match op {
+        O::Equal | O::NotEqual => p.add_equal_or_unordered(o, x, y)?,
+        O::LessEqual => p.add_equal_or_unordered(o, min, x)?,
+        O::GreaterEqual => p.add_equal_or_unordered(o, min, y)?,
+        _ => return Err(Error::InvalidGraph),
+    };
+    let result = p.add_bitwise(O::BitAnd, o, test, ordered)?;
+    Ok(if op == O::NotEqual {
+        p.add_compare(O::Equal, o, result, zero)?
+    } else {
+        result
     })
 }

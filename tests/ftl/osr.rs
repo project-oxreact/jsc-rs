@@ -282,3 +282,42 @@ fn update_retry_fuel_charges_the_original_opcodes_once() {
     }
     assert!(tier.stats().budget_exits > 0 && tier.stats().exits > 0);
 }
+
+#[test]
+fn widened_osr_fuel_and_reentry() {
+    let body = "var x=0;for(var i=0;i<a;i++)x=x+b;return x";
+    let f = function(body, &[I, Rep::Double]);
+    let args = [
+        int(580),
+        RuntimeValue::Scalar(ValueBits::from_number_purified(0.25)),
+    ];
+    let expected = f.run(&args, 16000, &ACTIVE).unwrap();
+    let mut polls = 0;
+    let outer = f
+        .run_batched(&args, 16000, || {
+            polls += 1;
+            if polls == 2 {
+                let inner = f
+                    .run(
+                        &[
+                            int(3),
+                            RuntimeValue::Scalar(ValueBits::from_number_purified(-1.5)),
+                        ],
+                        1000,
+                        &ACTIVE,
+                    )
+                    .unwrap();
+                assert_eq!(inner.completion, Completion::Return(Scalar::double(-4.5)));
+            }
+            false
+        })
+        .unwrap();
+    assert_eq!(outer, expected);
+    assert!(polls > 2);
+    let source = format!("function f(a,b){{{body}}} f(580,0.25)");
+    let mut exits = 0;
+    for delta in [0, 1, 2, 5, 10, 12, 18, 50, 126, 255] {
+        exits += compare_osr(&source, expected.steps - delta).budget_exits;
+    }
+    assert!(exits >= 8);
+}

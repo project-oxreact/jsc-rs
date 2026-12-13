@@ -61,7 +61,7 @@ impl Sites {
             let raw = match rep {
                 Rep::Int32 => bits.as_i32().map(|x| x as u32 as u64),
                 Rep::Boolean => bits.as_bool().map(u64::from),
-                Rep::Double => bits.as_double().map(f64::to_bits),
+                Rep::Double => bits.as_number().map(f64::to_bits),
                 Rep::Void => None,
             }
             .ok_or(ErrKind::OsrLocal(index))?;

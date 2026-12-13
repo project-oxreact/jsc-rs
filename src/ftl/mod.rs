@@ -118,6 +118,8 @@ pub struct Lowered {
     procedure: Procedure,
     results: Vec<ValueId>,
     owners: Vec<usize>,
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) comparisons: HashMap<ValueId, (b3::Opcode, ValueId)>,
     sites: Vec<Site>,
     edges: HashMap<(b3::BlockId, b3::BlockId), Vec<Upsilon>>,
     maps: HashMap<usize, Vec<Option<ValueId>>>,
@@ -163,11 +165,14 @@ fn literal(value: &RuntimeValue) -> Option<Scalar> {
         .or_else(|| word.as_bool().map(Scalar::Boolean))
 }
 fn operation(id: usize, kind: K, inputs: &[Rep]) -> Result<Rep, Error> {
-    use Rep::{Boolean as B, Int32 as I, Void};
+    use Rep::{Boolean as B, Double as D, Int32 as I, Void};
     match (kind, inputs) {
         (K::GetLocal, [r]) if *r != Void => Ok(*r),
         (K::Return, [I | B | Rep::Double]) => Ok(Void),
         (K::LogicalNot, [I | B | Rep::Double]) => Ok(B),
+        (K::ValueNegate, [D]) => Ok(D),
+        (K::ValueAdd | K::ValueSub | K::ValueMul | K::ValueDiv, [D, I | D] | [I, D]) => Ok(D),
+        (K::Relational(_) | K::StrictEq(_) | K::LooseEqual(_), [D, I | D] | [I, D]) => Ok(B),
         (K::ValueBitNot | K::ValueNegate | K::UInt32ToNumber, [I]) => Ok(I),
         (
             K::ValueAdd

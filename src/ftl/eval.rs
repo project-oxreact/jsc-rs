@@ -106,9 +106,56 @@ fn high(kind: K, x: i32, y: i32) -> Result<i32, Reason> {
     };
     Ok(result)
 }
-fn low(value: &b3::Value, values: &[u64], args: &[u64]) -> Result<Option<u64>, Fault> {
+fn number_op(kind: K, x: f64, y: f64) -> Result<u64, Fault> {
+    Ok(match kind {
+        K::ValueAdd => (x + y).to_bits(),
+        K::ValueSub => (x - y).to_bits(),
+        K::ValueMul => (x * y).to_bits(),
+        K::ValueDiv => (x / y).to_bits(),
+        K::ValueNegate => (-x).to_bits(),
+        K::StrictEq(StrictEqKind::StrictEq) | K::LooseEqual(LooseEqKind::Eq) => u64::from(x == y),
+        K::StrictEq(StrictEqKind::NStrictEq) | K::LooseEqual(LooseEqKind::Neq) => u64::from(x != y),
+        K::Relational(RelOp::Less) => u64::from(x < y),
+        K::Relational(RelOp::LessEq) => u64::from(x <= y),
+        K::Relational(RelOp::Greater) => u64::from(x > y),
+        K::Relational(RelOp::GreaterEq) => u64::from(x >= y),
+        _ => return Err(Fault::InvalidCode),
+    })
+}
+fn low(
+    p: &Procedure,
+    value: &b3::Value,
+    values: &[u64],
+    args: &[u64],
+) -> Result<Option<u64>, Fault> {
     let raw = |i| values[value.child(i).index() as usize];
     let child = |i| raw(i) as i32;
+    if value.opcode() == O::IToD {
+        return Ok(Some(f64::from(child(0)).to_bits()));
+    }
+    if value
+        .children()
+        .first()
+        .is_some_and(|&id| p.value(id).ty() == b3::Type::Double)
+    {
+        let x = f64::from_bits(raw(0));
+        let y = || f64::from_bits(raw(1));
+        return Ok(Some(match value.opcode() {
+            O::Identity => raw(0),
+            O::Neg => (-x).to_bits(),
+            O::Add => (x + y()).to_bits(),
+            O::Sub => (x - y()).to_bits(),
+            O::Mul => (x * y()).to_bits(),
+            O::Div => (x / y()).to_bits(),
+            O::FMin => b3::ConstDouble::new(x)
+                .f_min(Some(b3::ConstDouble::new(y())))
+                .ok_or(Fault::InvalidCode)?
+                .value()
+                .to_bits(),
+            O::EqualOrUnordered => u64::from(x == y() || x.is_nan() || y().is_nan()),
+            _ => return Err(Fault::InvalidCode),
+        }));
+    }
     let binary = |op: fn(Const32, Option<Const32>) -> Option<Const32>| {
         op(Const32::new(child(0)), Some(Const32::new(child(1)))).map(Const32::value)
     };
@@ -137,10 +184,6 @@ fn low(value: &b3::Value, values: &[u64], args: &[u64]) -> Result<Option<u64>, F
         O::Shl => binary(Const32::shl),
         O::SShr => binary(Const32::s_shr),
         O::ZShr => binary(Const32::z_shr),
-        O::EqualOrUnordered => {
-            let (x, y) = (f64::from_bits(raw(0)), f64::from_bits(raw(1)));
-            Some(i32::from(x == y || x.is_nan() || y.is_nan()))
-        }
         O::Equal => compare(Const32::equal),
         O::NotEqual => compare(Const32::not_equal),
         O::LessThan => compare(Const32::less_than),
@@ -197,7 +240,12 @@ impl Lowered {
                     }
                     (K::Constant, _) => s.literals[i].ok_or(Fault::InvalidCode)?.bits(),
                     (K::GetLocal, Some(Vr::Local(r))) if n.children.is_empty() => {
-                        locals[r as usize].ok_or(Fault::InvalidCode)?.bits()
+                        let slot = locals[r as usize].ok_or(Fault::InvalidCode)?;
+                        match (s.reps[i], slot) {
+                            (Rep::Double, Scalar::Int32(x)) => f64::from(x).to_bits(),
+                            (rep, v) if rep == v.rep() => v.bits(),
+                            _ => return Err(Fault::InvalidCode),
+                        }
                     }
                     (K::Return, _) => {
                         block = match body.flow {
@@ -216,6 +264,17 @@ impl Lowered {
                         break;
                     }
                     (K::GetLocal, _) => x,
+                    _ if n.children.iter().any(|&id| s.reps[id] == Rep::Double) => {
+                        let mut operands = [0.; 2];
+                        for (slot, &id) in operands.iter_mut().zip(&n.children) {
+                            *slot = match s.reps[id] {
+                                Rep::Int32 => f64::from(values[id] as i32),
+                                Rep::Double => f64::from_bits(values[id]),
+                                _ => return Err(Fault::InvalidCode),
+                            }
+                        }
+                        number_op(n.kind, operands[0], operands[1])?
+                    }
                     _ => match high(n.kind, x as i32, y as i32) {
                         Ok(value) => value as u32 as u64,
                         Err(reason) => {
@@ -348,7 +407,7 @@ impl Lowered {
                     }
                     _ => {}
                 }
-                let Some(result) = low(v, &values, &regs)? else {
+                let Some(result) = low(p, v, &values, &regs)? else {
                     return self.exit(id, args, &values);
                 };
                 values[id.index() as usize] = result;

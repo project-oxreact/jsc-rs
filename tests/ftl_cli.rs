@@ -110,3 +110,7 @@ mod native {
         );
     }
 }
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[path = "ftl/double_cli.rs"]
+mod doubles;

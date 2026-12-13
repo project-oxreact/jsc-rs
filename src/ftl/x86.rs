@@ -173,7 +173,11 @@ fn emit_value(
         O::Shl => a.shll_cl_r(Rax),
         O::SShr => a.sarl_cl_r(Rax),
         O::ZShr => a.shrl_cl_r(Rax),
-        O::EqualOrUnordered => fp::falsy(a),
+        O::IToD => fp::convert(a),
+        O::Add | O::Sub | O::Mul | O::Div | O::Neg if v.ty() == b3::Type::Double => {
+            fp::arithmetic(a, op)?
+        }
+        O::EqualOrUnordered => fp::compare(a, op)?,
         O::Equal | O::NotEqual | O::LessThan | O::LessEqual | O::GreaterThan | O::GreaterEqual => {
             let cond = match op {
                 O::Equal => C::Equal,
@@ -235,7 +239,8 @@ impl Image {
         let mut edges = edges::Edges::default();
         for block in p.blocks() {
             edges.label(&a, block)?;
-            for &id in p.block_values(block) {
+            let mut values = p.block_values(block).iter();
+            while let Some(&id) = values.next() {
                 if stop.load(Ordering::Acquire) {
                     return Err(ErrKind::Lowering(crate::ftl::Error::Cancelled));
                 }
@@ -248,7 +253,24 @@ impl Image {
                         }
                     }
                 }
-                if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
+                if p.value(id).opcode() == O::FMin {
+                    let &(op, result) = code.comparisons.get(&id).ok_or(ErrKind::InvalidPlan)?;
+                    let first = p.value(id);
+                    a.movq_mr(disp(first.child(0))?, Rsi, Rax);
+                    a.movq_mr(disp(first.child(1))?, Rsi, Rcx);
+                    fp::compare(&mut a, op)?;
+                    a.movq_rm(Rax, disp(result)?, Rsi);
+                    // Only skip the remaining pure nodes of this comparison.
+                    loop {
+                        let &part = values.next().ok_or(ErrKind::InvalidPlan)?;
+                        if !plan.charges(part).is_empty() || code.origin(part) != code.origin(id) {
+                            return Err(ErrKind::InvalidPlan);
+                        }
+                        if part == result {
+                            break;
+                        }
+                    }
+                } else if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
                     edges.branch(&mut a, code, block, id)?;
                 } else {
                     emit_value(&mut a, code, id, &mut exits)?;

@@ -280,15 +280,19 @@ impl Source {
                         *c = remap[*c].ok_or(Error::InvalidGraph)?;
                         inputs.push(self.reps[*c]);
                     }
-                    // ToNumeric has no visible effects for a proven Int32.
+                    // ToNumeric has no visible effects for a proven Number.
                     // Keep the postfix old value distinct and charge the
                     // conversion and the update at their own bytecodes.
-                    if node.kind == K::ToNumeric && inputs == [Rep::Int32] {
+                    if node.kind == K::ToNumeric
+                        && matches!(inputs.as_slice(), [Rep::Int32 | Rep::Double])
+                    {
                         node.kind = K::GetLocal;
                         node.prediction = None;
                     }
                     if let Some(kind) = update {
-                        if node.kind != K::GetLocal || inputs != [Rep::Int32] {
+                        if node.kind != K::GetLocal
+                            || !matches!(inputs.as_slice(), [Rep::Int32 | Rep::Double])
+                        {
                             return Err(Error::Representation(self.nodes.len()));
                         }
                         let one = self.push(
@@ -464,9 +468,6 @@ pub fn prepare_typed_block(
                 let phi = source.blocks[ids[index]].head[var].ok_or(Error::InvalidGraph)?;
                 if source.phis.contains_key(&phi) && source.blocks[ids[index]].nodes.contains(&phi)
                 {
-                    if source.reps[value] != source.reps[phi] {
-                        return Err(Error::Representation(phi));
-                    }
                     source.incoming.push(Incoming {
                         from: ids[pred],
                         to: ids[index],
@@ -480,5 +481,69 @@ pub fn prepare_typed_block(
         }
     }
     poll(stop)?;
+    source.resolve_joins(stop)?;
     Ok(Eligible(source))
+}
+
+// A loop's first predecessor gives only a provisional representation.
+// A widening flows to dependent operations and around backedges. Each
+// definition can be queued at most once and the only promotion is I -> D.
+impl Source {
+    fn resolve_joins(&mut self, stop: &AtomicBool) -> Result<(), Error> {
+        if self
+            .incoming
+            .iter()
+            .all(|edge| self.reps[edge.value] == self.reps[edge.phi])
+        {
+            return Ok(());
+        }
+        let mut users = vec![Vec::new(); self.nodes.len()];
+        let mut work = Vec::new();
+        for edge in &self.incoming {
+            let (from, to) = (self.reps[edge.value], self.reps[edge.phi]);
+            if from != to
+                && !matches!(
+                    (from, to),
+                    (Rep::Int32, Rep::Double) | (Rep::Double, Rep::Int32)
+                )
+            {
+                return Err(Error::Representation(edge.phi));
+            }
+            users[edge.value].push(edge.phi);
+        }
+        for (id, node) in self.nodes.iter().enumerate() {
+            for &child in &node.children {
+                users[child].push(id);
+            }
+            if self.reps[id] == Rep::Double {
+                work.push(id)
+            }
+        }
+        while let Some(id) = work.pop() {
+            poll(stop)?;
+            for &user in &users[id] {
+                if self.reps[user] == Rep::Double {
+                    continue;
+                }
+                let n = &self.nodes[user];
+                let rep = if self.phis.contains_key(&user) {
+                    Rep::Double
+                } else {
+                    let mut inputs = [Rep::Void; 2];
+                    for (r, &child) in inputs.iter_mut().zip(&n.children) {
+                        *r = self.reps[child]
+                    }
+                    operation(user, n.kind, &inputs[..n.children.len()])?
+                };
+                if rep != self.reps[user] {
+                    if self.reps[user] != Rep::Int32 || rep != Rep::Double {
+                        return Err(Error::Representation(user));
+                    }
+                    self.reps[user] = rep;
+                    work.push(user);
+                }
+            }
+        }
+        Ok(())
+    }
 }
