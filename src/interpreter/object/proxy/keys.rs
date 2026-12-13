@@ -10,30 +10,16 @@ pub(super) enum Keys {
     All,
     Names,
     Symbols,
-    Enumerable,
 }
 
 impl ObjectRef {
-    pub(super) fn proxy_keys(&self, keys: Keys) -> Result<R, Error> {
-        let target = self.prepare(Kind::OwnKeys(keys), vec![], true)?;
-        self.check_filter(keys)?;
-        keys.filter(&target, target.visible_keys()?)
+    pub(crate) fn proxy_snapshot(&self, strings_only: bool) -> Result<R, Error> {
+        self.proxy_keys(if strings_only { Keys::Names } else { Keys::All })
     }
 
-    fn check_filter(&self, keys: Keys) -> Result<(), Error> {
-        if keys == Keys::Enumerable {
-            let (_, handler) = self.live_slots()?;
-            if self
-                .0
-                .realm
-                .space
-                .has_property(handler, &"getOwnPropertyDescriptor".into())
-                .map_err(|_| Error::Heap)?
-            {
-                return Err(unsupported());
-            }
-        }
-        Ok(())
+    pub(super) fn proxy_keys(&self, keys: Keys) -> Result<R, Error> {
+        let target = self.prepare(Kind::OwnKeys(keys), vec![], true)?;
+        keys.filter(&target, target.visible_keys()?)
     }
 
     fn visible_keys(&self) -> Result<Vec<PropertyKey>, Error> {
@@ -51,14 +37,6 @@ impl Keys {
                 Self::All => true,
                 Self::Names => !symbol,
                 Self::Symbols => symbol,
-                Self::Enumerable => {
-                    !symbol
-                        && realm
-                            .space
-                            .get_own_property(target.identity(), &key)
-                            .map_err(|_| Error::Heap)?
-                            .is_some_and(|p| p.enumerable())
-                }
             };
             if keep {
                 values.push(target.key_value(key)?);
@@ -139,14 +117,6 @@ impl Trap {
         }
         if !extensible && !names.is_empty() {
             return self.fail("Proxy handler's 'ownKeys' method returned a key that was not present in its non-extensible target");
-        }
-        // Object.keys reads descriptors after the trap, which may have
-        // changed the handler or revoked the proxy.
-        if ordered.iter().any(|key| key.as_string().is_some()) {
-            match self.proxy.check_filter(keys) {
-                Err(Error::Property) => return Ok(Err(self.target.0.realm.property_error()?)),
-                result => result?,
-            }
         }
         Ok(Ok(keys.filter(&self.target, ordered)?))
     }

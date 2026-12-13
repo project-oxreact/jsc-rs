@@ -143,7 +143,6 @@ fn unimplemented_internal_methods_are_not_ordinary_operations() {
         "new Proxy(p, {})",
         "new Proxy({}, {get get(){return null}}).x",
         "JSON.stringify({p})",
-        "({...p})",
         "String(p)",
         "for(let k in p){}",
         "new Proxy({}, {defineProperty(){return true}}).x=2",
@@ -494,4 +493,46 @@ fn calls() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_calls() {
     differential(CALLS);
+}
+
+const ENUMERATION: &[(&str, &str)] = &[
+    (
+        r#"
+        let s=Symbol(),log='',t={x:1,y:2,[s]:3};
+        let h={ownKeys(){log+='k';return ['y',s,'x','extra']},
+            getOwnPropertyDescriptor(o,k){log+='d';return {enumerable:k!=='x',configurable:true}},
+            get(o,k,r){log+='g';return o[k]}};
+        let p=new Proxy(t,h);
+        print(Object.keys(p).join(),log);log='';
+        print(Object.values(p).join(),log);log='';
+        let copy={...p};print(copy.y,copy[s],copy.x,log);log='';
+        print(Object.entries(p).length,log);
+"#,
+        "y,extra kddd\n2, kdgddg\n2 3 undefined kdgdgddg\n2 kdgddg",
+    ),
+    (
+        r#"
+        let h={getOwnPropertyDescriptor(t,k){
+            if(k==='x')return {value:1,configurable:true,enumerable:false};
+            if(k==='y')throw 6;
+        }};
+        let p=new Proxy({x:1,y:2},h);
+        print(p.hasOwnProperty('x'),p.propertyIsEnumerable('x'));
+        try{Object.keys(p)}catch(e){print(e)}
+        let pair=Proxy.revocable({x:1},{ownKeys(){pair.revoke();return ['x']}});
+        try{Object.values(pair.proxy)}catch(e){print(e.name)}
+"#,
+        "true false\n6\nTypeError",
+    ),
+];
+
+#[test]
+fn enumeration() {
+    check(ENUMERATION);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_enumeration() {
+    differential(ENUMERATION);
 }

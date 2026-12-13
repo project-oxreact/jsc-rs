@@ -162,7 +162,7 @@ impl ObjectRef {
                 return self.proxy_query(key, method == ReflectMethod::DeleteProperty, false, true);
             }
             ReflectMethod::GetOwnPropertyDescriptor => {
-                return self.proxy_descriptor(args, false, site);
+                return self.proxy_descriptor(args, descriptor::Query::Descriptor, site);
             }
             ReflectMethod::DefineProperty => return self.proxy_define(args, false, site),
             ReflectMethod::OwnKeys => return self.proxy_keys(Keys::All),
@@ -328,7 +328,7 @@ enum Kind {
     Construct,
     Delete(bool),
     OwnKeys(Keys),
-    Descriptor(bool),
+    Descriptor(descriptor::Query),
     Define(bool, Box<descriptor::Snapshot>),
     GetPrototype,
     SetPrototype(bool),
@@ -431,7 +431,7 @@ impl Trap {
                     self.fail("Result from Proxy handler's 'construct' method should be an object")
                 };
             }
-            Kind::Descriptor(has) => return self.finish_descriptor(result, has),
+            Kind::Descriptor(query) => return self.finish_descriptor(result, query),
             Kind::Define(object, ref desc) => return self.finish_define(result, object, desc),
             Kind::OwnKeys(keys) => return self.finish_keys(keys, result, budget, offset),
             Kind::GetPrototype

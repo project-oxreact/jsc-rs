@@ -111,6 +111,7 @@ pub(super) enum Host {
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
+    IsProxy,
     ProxyConstructor,
     ProxyRevocable,
     RegExpConstructor,
@@ -895,17 +896,23 @@ impl Builtin {
         };
         if matches!(
             self.host,
-            Host::String
-                | Host::Number
-                | Host::ObjectSpreadKeys
-                | Host::ObjectEnumerableKeys(_)
-                | Host::ArrayFromPrepare
+            Host::String | Host::Number | Host::ArrayFromPrepare
         ) && matches!(first, RuntimeValue::Object(o) if o.is_proxy())
         {
             return Err(Error::Unsupported {
                 offset: self.offset,
                 opcode: "Proxy operation",
             });
+        }
+        if let RuntimeValue::Object(proxy) = first
+            && proxy.is_proxy()
+        {
+            match self.host {
+                Host::ObjectSpreadKeys => return proxy.proxy_snapshot(false),
+                Host::ObjectEnumerableKeys(_) => return proxy.proxy_snapshot(true),
+                Host::ObjectKeyAllowed => return proxy.proxy_enumerable(args, site),
+                _ => {}
+            }
         }
         // Observe the original tags, before any string or object conversion.
         if let Host::Shell(op) = self.host {
@@ -1351,6 +1358,9 @@ impl Builtin {
                     RegExpMethod::Test => first.regex_test(&input, self.offset),
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
                 };
+            }
+            Host::IsProxy => {
+                Word::from_bool(matches!(first,RuntimeValue::Object(o) if o.is_proxy()))
             }
             Host::ProxyRevocable => return runtime.revocable_proxy(args, site),
             Host::ProxyConstructor => return runtime.construct_proxy(args, self.construct, site),

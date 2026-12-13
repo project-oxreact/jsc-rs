@@ -90,23 +90,43 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Query {
+    Descriptor,
+    Has,
+    Enumerable,
+}
+
 impl ObjectRef {
+    pub(crate) fn proxy_enumerable(&self, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        self.proxy_descriptor(args, Query::Enumerable, site)
+    }
+
+    pub(in crate::interpreter::object) fn proxy_has_own(
+        &self,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.proxy_descriptor(args, Query::Has, site)
+    }
+
     pub(super) fn proxy_descriptor(
         &self,
         args: &[R],
-        has: bool,
+        query: Query,
         site: Site<'_>,
     ) -> Result<R, Error> {
         let key = args.get(1).unwrap_or(&UNDEFINED).key()?;
         let name = self.key_value(key.clone())?;
-        let target = self.prepare(Kind::Descriptor(has), vec![name.clone()], true)?;
-        if has {
+        let target = self.prepare(Kind::Descriptor(query), vec![name.clone()], true)?;
+        if query != Query::Descriptor {
             let found = self
                 .0
                 .realm
                 .space
-                .has_own_property(target.identity(), &key)
-                .map_err(|_| Error::Heap)?;
+                .get_own_property(target.identity(), &key)
+                .map_err(|_| Error::Heap)?
+                .is_some_and(|p| query == Query::Has || p.enumerable());
             return Ok(Word::from_bool(found).into());
         }
         define_property::get_own(
@@ -173,7 +193,7 @@ impl Trap {
         })
     }
 
-    pub(super) fn finish_descriptor(&self, result: R, has: bool) -> Completion {
+    pub(super) fn finish_descriptor(&self, result: R, query: Query) -> Completion {
         let current = self.current()?;
         if result.as_scalar().is_some_and(Word::is_undefined) {
             if let Some(p) = current {
@@ -184,7 +204,11 @@ impl Trap {
                     return self.fail("When 'getOwnPropertyDescriptor' returns undefined, the 'target' of a Proxy should be extensible");
                 }
             }
-            return Ok(Ok(if has { Word::FALSE.into() } else { UNDEFINED }));
+            return Ok(Ok(if query != Query::Descriptor {
+                Word::FALSE.into()
+            } else {
+                UNDEFINED
+            }));
         }
         if !matches!(result, R::Object(_)) {
             return self.fail(
@@ -215,10 +239,10 @@ impl Trap {
                 return self.fail("Result from 'getOwnPropertyDescriptor' can't be non-configurable and non-writable when the target's property is writable");
             }
         }
-        Ok(Ok(if has {
-            Word::TRUE.into()
-        } else {
-            desc.object(realm)?
+        Ok(Ok(match query {
+            Query::Has => Word::TRUE.into(),
+            Query::Enumerable => Word::from_bool(desc.0.enumerable()).into(),
+            Query::Descriptor => desc.object(realm)?,
         }))
     }
 

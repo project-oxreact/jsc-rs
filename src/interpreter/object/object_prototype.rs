@@ -86,6 +86,15 @@ impl Runtime<'_> {
             return Err(self.nullish_receiver(receiver, site));
         }
 
+        if let R::Object(proxy) = receiver
+            && proxy.is_proxy()
+        {
+            return match method {
+                ObjectPrototypeMethod::HasOwnProperty => proxy.proxy_has_own(args, site),
+                ObjectPrototypeMethod::PropertyIsEnumerable => proxy.proxy_enumerable(args, site),
+                ObjectPrototypeMethod::IsPrototypeOf => Err(unsupported(site)),
+            };
+        }
         match method {
             ObjectPrototypeMethod::HasOwnProperty => self.has_own_property(receiver, args, site),
             ObjectPrototypeMethod::IsPrototypeOf => self.is_prototype_of(receiver, args, site),
@@ -124,7 +133,7 @@ impl Runtime<'_> {
         if let R::Object(proxy) = receiver
             && proxy.is_proxy()
         {
-            if proxy.proxy_callable(false)
+            if (proxy.proxy_callable(false) || home == Some(PrototypeKind::Object))
                 && let Some(target) = proxy.untrapped("get")?
             {
                 return self.has_method(&R::Object(target), key, home, site);

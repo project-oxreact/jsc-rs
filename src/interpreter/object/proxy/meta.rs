@@ -18,10 +18,17 @@ impl ObjectRef {
     ) -> Result<R, Error> {
         let op = match method {
             Object::HasOwn | Object::GetOwnPropertyDescriptor => {
-                return self.proxy_descriptor(args, method == Object::HasOwn, site);
+                return self.proxy_descriptor(
+                    args,
+                    if method == Object::HasOwn {
+                        super::descriptor::Query::Has
+                    } else {
+                        super::descriptor::Query::Descriptor
+                    },
+                    site,
+                );
             }
             Object::DefineProperty => return self.proxy_define(args, true, site),
-            Object::Keys => return self.proxy_keys(Keys::Enumerable),
             Object::GetOwnPropertyNames => return self.proxy_keys(Keys::Names),
             Object::GetOwnPropertySymbols => return self.proxy_keys(Keys::Symbols),
             Object::GetPrototypeOf => Reflect::GetPrototypeOf,
