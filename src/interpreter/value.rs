@@ -283,6 +283,24 @@ impl RuntimeValue {
         }
     }
 
+    /// Refuse arguments of `print` whose string form is a hook: the typed array with a
+    /// `toString`, `join`, `valueOf` or `Symbol.toPrimitive` of its own or of a subclass, which
+    /// the host has no frame to run. The rest convert on their own, or throw as they should.
+    pub(crate) fn reject_typed_print_hooks(args: &[Self]) -> Result<(), Error> {
+        for arg in args {
+            if let Self::Object(object) = arg
+                && object.is_typed_array()
+                && !object.has_intrinsic_string_form()?
+            {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "print conversion",
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Only perform object conversion when an intrinsic result is available.
     /// User-defined conversion methods need a general call path.
     pub(crate) fn intrinsic_string(&self) -> Result<Option<Self>, Error> {

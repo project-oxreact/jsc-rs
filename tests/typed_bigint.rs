@@ -353,31 +353,6 @@ fn the_storage_limits_are_the_ones_of_the_other_typed_arrays() {
     );
 }
 
-/// A typed array method that is still refused for a BigInt view, never answered with Numbers.
-/// `entries`, `keys`, `values`, `toString` and `valueOf` are not here because they run, and
-/// neither are the methods that work over any content (`tests/typed_bigint_methods.rs`).
-const METHODS: [&str; 1] = ["toLocaleString()"];
-
-/// The programs behind [`METHODS`], over both element types.
-fn method_programs() -> Vec<String> {
-    let mut programs = Vec::new();
-    for constructor in ["BigInt64Array", "BigUint64Array"] {
-        for call in METHODS {
-            programs.push(format!(
-                "var a = new {constructor}([3n, 1n, 2n]); try {{ print(a.{call}) }} catch (e) {{ print(e) }}"
-            ));
-        }
-    }
-    programs
-}
-
-#[test]
-fn every_method_of_a_bigint_view_is_refused_explicitly() {
-    for program in method_programs() {
-        assert!(refused(&program), "{program}");
-    }
-}
-
 #[test]
 fn inherited_typed_methods() {
     assert_eq!(
@@ -495,12 +470,7 @@ fn native_programs() {
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_runs_what_this_engine_refuses() {
     let (native, library) = live_binaries();
-    let programs: Vec<String> = REFUSED
-        .iter()
-        .map(|source| (*source).to_owned())
-        .chain(method_programs())
-        .collect();
-    for source in &programs {
+    for source in REFUSED {
         let file = program_file(source);
         let output = run_program(&native, Some(&library), &file);
         std::fs::remove_file(&file).expect("remove the program");

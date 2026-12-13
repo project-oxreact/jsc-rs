@@ -1,0 +1,13 @@
+---
+.......
+encodeURI TypeError
+encodeURIComponent TypeError
+decodeURI TypeError
+decodeURIComponent TypeError
+escape TypeError
+unescape TypeError
+parseInt TypeError
+parseFloat TypeError
+Number TypeError
+String TypeError
+[object Uint8Array] 1,2,3

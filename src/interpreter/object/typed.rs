@@ -142,8 +142,9 @@ pub(super) const SHARED_NAMES: [&str; 12] = [
     "__lookupSetter__",
     "__proto__",
 ];
-const VIEW_METHODS: [&str; 29] = [
+const VIEW_METHODS: [&str; 30] = [
     "toString",
+    "toLocaleString",
     "copyWithin",
     "sort",
     "every",
@@ -1013,6 +1014,38 @@ impl ObjectRef {
                 .collect::<Vec<_>>()
                 .join(","),
         })
+    }
+
+    /// Whether this is a typed array whose string form is the engine's own: no own
+    /// `toString`, `join`, `valueOf` or `Symbol.toPrimitive`, and the intrinsic
+    /// prototype of its element type, so no hook can run when it converts.
+    pub(crate) fn has_intrinsic_string_form(&self) -> Result<bool, Error> {
+        let Some(Slot::View(view)) = self.typed_slot() else {
+            return Ok(false);
+        };
+        let realm = &self.0.realm;
+        let Some(buffers) = &realm.prototypes()?.buffers else {
+            return Ok(true);
+        };
+        let prototype = realm
+            .space
+            .get_prototype_of(self.0.id)
+            .map_err(|_| Error::Heap)?;
+        if prototype != Some(buffers.views[view.element_type() as usize]) {
+            return Ok(false);
+        }
+        for name in ["toString", "join", "valueOf"] {
+            if self.is_own(&name.encode_utf16().collect::<Vec<_>>())? {
+                return Ok(false);
+            }
+        }
+        let primitive = realm
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        Ok(!realm
+            .space
+            .has_own_property(self.0.id, &primitive)
+            .map_err(|_| Error::Heap)?)
     }
 
     /// The error of converting a view to a string or a number when its buffer was detached or

@@ -1254,7 +1254,8 @@ impl Builtin {
             let lookup = concrete
                 || (receiver.date_value().is_some() && date::is_method_key(first))
                 || matches!(receiver,RuntimeValue::Object(o) if o.concrete_view_method(first))
-                || ((optional || receiver.collection_kind().is_some())
+                || ((optional && !matches!(receiver, RuntimeValue::Object(o) if o.is_proxy())
+                    || receiver.collection_kind().is_some())
                     && virtual_method(receiver, first).is_none());
             return Ok(Word::from_bool(lookup).into());
         }
@@ -1669,6 +1670,7 @@ impl Builtin {
                 return Ok(first.clone());
             }
             Host::Print => {
+                RuntimeValue::reject_typed_print_hooks(args)?;
                 print(&date::printable(self.offset, args, zone)?)?;
                 Word::UNDEFINED
             }
@@ -2061,6 +2063,15 @@ impl Builtin {
                 };
             }
             Host::ArrayLocaleLength => {
+                // A typed array was validated by its own method, which reads the length once.
+                if let RuntimeValue::Object(view) = first
+                    && let Some(length) = view.typed_array_length()
+                {
+                    if length > u64::from(MAX_LOCALE_ELEMENTS) {
+                        return Err(Error::StringLimit);
+                    }
+                    return Ok(Word::from_u32(length as u32).into());
+                }
                 if !first.is_array() {
                     return Err(Error::Unsupported {
                         offset: self.offset,
@@ -3412,6 +3423,7 @@ fn stringifies_arguments(host: Host) -> bool {
             | Host::String
             | Host::ParseInt
             | Host::ParseFloat
+            | Host::Uri(_)
             | Host::StringMethod(
                 StringMethod::ToString
                     | StringMethod::At

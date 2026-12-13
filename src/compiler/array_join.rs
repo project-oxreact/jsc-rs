@@ -249,11 +249,15 @@ impl Compiler<'_> {
     /// Array.prototype.toString uses the live join method, falling back to
     /// Object.prototype.toString if a replacement is not callable.
     pub(super) fn array_to_string(&mut self, receiver: i32) -> Result<i32> {
+        // ToObject throws for null and undefined before the join is read.
+        self.slice_step(array_slice::Step::Receiver, &[receiver], (0, 0))?;
         let key = self.constant(RuntimeValue::text("join"))?;
         let present = self.emit_call(
             Callee::Host(Host::HasMethod {
                 home: Some(interpreter::PrototypeKind::Array),
-                optional: false,
+                // Only an array or a typed array has the virtual join; any
+                // other receiver reads its own `join`, as the generic algorithm does.
+                optional: true,
             }),
             &[key, receiver],
             (0, 0),
@@ -281,18 +285,7 @@ impl Compiler<'_> {
         self.mov(result, raw)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(tag)?;
-        let symbol = self.emit_call(
-            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::ToStringTag)),
-            &[],
-            (0, 0),
-            false,
-        )?;
-        let name = self.get_member((receiver, symbol))?;
-        let tag = self.slice_step(array_slice::Step::ArrayTag, &[name], (0, 0))?;
-        let prefix = self.constant(RuntimeValue::text("[object "))?;
-        let suffix = self.constant(RuntimeValue::text("]"))?;
-        let text = self.binary(BinaryOp::Add, prefix, tag, 0)?;
-        let text = self.binary(BinaryOp::Add, text, suffix, 0)?;
+        let text = self.borrowed_object_to_string(&[receiver], (0, 0))?;
         self.mov(result, text)?;
         self.out.bind(done)?;
         Ok(result)

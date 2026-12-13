@@ -245,9 +245,10 @@ impl BuiltinFrame {
             | Self::TypedWithObservable => 2,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _)
             | Self::Array(ArrayBuiltin::CopyWithin | ArrayBuiltin::Slice) => 2,
-            Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
-                0
-            }
+            Self::TypedPrototype(
+                "reverse" | "toReversed" | "entries" | "keys" | "toString" | "toLocaleString",
+                _,
+            ) => 0,
             Self::Array(ArrayBuiltin::Reverse | ArrayBuiltin::ToReversed)
             | Self::CaptureStackTrace
             | Self::RegExpToString

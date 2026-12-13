@@ -93,7 +93,11 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn array_to_locale_string(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+    pub(super) fn array_to_locale_string(
+        &mut self,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
         let array = inputs[0];
         let undefined = self.constant(Word::UNDEFINED)?;
         let locales = inputs.get(1).copied().unwrap_or(undefined);

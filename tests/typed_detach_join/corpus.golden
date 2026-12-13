@@ -1,0 +1,201 @@
+print detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+print oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+print detached noargs !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+1,2
+
+print after ok => 1
+String detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String oob2 !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+template !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+concat !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+concat right !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+plus number !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+minus !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+unary plus !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+equals !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+less !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toString direct !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toString oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join sep !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join sep hook => ["TypeError"]
+join oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join oob2 !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join empty length zero detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+join ok => "1+2+3"
+join sep detaches => "---"
+join sep shrinks => "0-0--"
+join sep grows => "0-0"
+join sep oob => "---"
+Array.prototype.join call => ""
+Array.prototype.join call ok => "1,2"
+Object.prototype.toString => "[object Uint8Array]"
+toLocaleString !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toLocaleString oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toLocaleString ok => "1,2"
+proto join call detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+proto join call non-view !! TypeError: Receiver should be a typed array view
+all types detached => ["TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds","TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds"]
+bigint join => "Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+subarray detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+length zero view not oob => ""
+length zero view oob after resize !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+length tracking shrink to offset => "|0"
+length tracking below offset !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+length tracking grow => "1,2,3,4,0,0"
+fixed beyond after shrink then restore => ["TypeError","5,6,0,0"]
+shared => ["1,2,3,4,0,0","1-2-3-4-0-0","3,4"]
+shared fixed => "0,0,0,0"
+shared oob offset => ["0,0",2]
+subclass toString hook => ["custom","custom","custom","0,0"]
+subclass join hook => ["J","J","J","J"]
+subclass join hook detached => ["J","J","J","J"]
+subclass toString hook detached => ["T","T","T"]
+subclass detached default !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+own join detached => ["own","own","own"]
+own toString detached => ["own","own","own"]
+own valueOf => [6,4,5,true]
+typed proto toString replaced => ["TT","TT","TT"]
+typed proto join replaced => ["TJ","TJ","TJ"]
+typed proto join deleted => ["[object Uint8Array]","[object Uint8Array]"]
+toPrimitive => ["string","default",null]
+Symbol.toStringTag detached => ["Uint8Array","[object Uint8Array]"]
+array concat => 2
+array join containing !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+array join containing ok => "1,2;3"
+array toString containing !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+nested join order => ["o","TypeError"]
+JSON => "{}"
+JSON oob => "{\"a\":{}}"
+Array.from !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+spread !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+keys !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+object key !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+object key ok => ["1,2"]
+in operator !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+switch => 2
+parseInt !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Number !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+isNaN !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Math.max !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String.prototype.concat !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+indexOf string !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+includes string !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+split !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+replace !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+RegExp !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Error msg !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Symbol desc !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String wrapper !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Array.prototype.includes string => false
+Object.assign => {}
+for in => 1
+exception order sep first => ["TypeError"]
+exception order toString arg => ["TypeError"]
+wasm memory view !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+wasm memory view length tracking => "TypeError"
+print alias !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+print call !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+print apply !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Reflect.apply print !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+print bound !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+[object Object]
+print object of detached => 1
+print spread !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+1,2 0.5 7
+print ok typed => 1
+String as value !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+map String !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+map String ok => ["1,2"]
+Reflect.apply String !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String call !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+new String !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Number as value !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+parseFloat value !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String.prototype.toString.call !! TypeError: Type error
+String raw !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+tagged template !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+template nested !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+compound += !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+compare strings !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+== number !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+=== no coercion => false
+ToPropertyKey member !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+ToPropertyKey assign !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+computed class key !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+delete key !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+in key !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Map key => 1
+Array join separator typed !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Array join sep oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Array indexOf string => -1
+Array push join !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Array toString nested ok => "1,2,3"
+Array.prototype.join.call arraylike !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+split join !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+toFixed !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Date !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Array length => 1
+Date arg string !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+slice string arg !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+charAt !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+padStart !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+normalize !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+repeat !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+startsWith !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+JSON.parse !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+eval => {}
+Function ctor !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+Symbol.for !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+btoa-free encodeURIComponent !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+escape !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+RegExp test !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+RegExp exec !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+String match !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+throw value => true
+error cause => true
+Promise reject print path => 1
+typed join separators ok => ["1,2,3","123","1,2,3","1null2null3","","0.5|0|NaN|Infinity","-1 2"]
+typed join separator hook order => ["sep"]
+typed join separator throws first => ["TypeError"]
+typed join separator symbol => "TypeError:Cannot convert a symbol to a string"
+typed join separator symbol detached => "TypeError:Underlying ArrayBuffer has been detached from the view or out-of-bounds"
+typed toString this primitive => "[object Number]"
+typed toString this object => "[object Object]"
+typed toString this null => "TypeError:null is not an object (evaluating 'T.toString.call(null)')"
+typed toString this array => "1,2,3"
+typed toString this arraylike => "J"
+typed toString this arraylike no join => "[object Object]"
+typed join this object => "TypeError:Receiver should be a typed array view"
+typed join this foreign view => "1;2"
+foreign detached string => "TypeError,true,false"
+foreign detached join => "TypeError,true,false"
+foreign proto join on local detached => "TypeError,true,false"
+foreign toString on local detached => "TypeError,false,true"
+shared growable ok => ["0,0,0,0","0","0/0/0/0"]
+shared offset beyond ok => ["",0,""]
+shared fixed oob construct => "RangeError"
+resizable regrow after oob => ["TypeError","0,0"]
+TypeError
+
+0
+resizable tracking print => 1
+TypeError
+resizable zero-length oob print => 1
+resizable join sep resizes to oob => "."
+resizable join sep detaches tracking => ".."
+resizable toString hook => ["j0","j0",1]
+locale ok => ["1,2,3","1,234.5,0.5","1,000","5,6",""]
+locale meta => ["function",0,"toLocaleString"]
+locale detached !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+locale oob !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+locale oob2 !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds
+locale hook => ["X5,X6",["object","a","b","object","a","b"]]
+locale hook detaches => "q,"
+locale call generic !! TypeError: Receiver should be a typed array view
+locale call other view => "1,2"
+locale subclass => "0S"
+uri detached => ["TypeError","TypeError","TypeError","TypeError","TypeError","TypeError"]
+uri ok => ["1%2C2","65%2C66"]
+proto join replaced !! TypeError: Underlying ArrayBuffer has been detached from the view or out-of-bounds

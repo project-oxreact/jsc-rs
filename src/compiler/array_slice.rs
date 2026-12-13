@@ -16,7 +16,6 @@ pub(super) enum Step {
     Receiver,
     DefaultNumber,
     ArrayString,
-    ArrayTag,
     NativeDefault,
     WasmValue,
     Length,
@@ -113,14 +112,6 @@ impl Step {
                         )?,
                 )
                 .into());
-            }
-            Self::ArrayTag => {
-                let tag = if first.is_string_like() {
-                    first.clone()
-                } else {
-                    RuntimeValue::text("Array")
-                };
-                return Ok(tag);
             }
             // Shell views and buffers have a real toString and may inherit conversion
             // hooks. An absent virtual Object.prototype.valueOf just returns

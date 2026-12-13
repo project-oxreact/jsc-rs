@@ -51,6 +51,15 @@ impl Compiler<'_> {
                 Ok((self.join_elements(receiver, length, first, (0, 0))?, 1))
             }
             "toString" => Ok((self.array_to_string(receiver)?, 0)),
+            "toLocaleString" => {
+                // The view is validated first, so a detached one throws before
+                // any element is read; the elements then convert in order.
+                self.typed_step(TypedOp::Length { validate: true }, &[receiver])?;
+                Ok((
+                    self.array_to_locale_string(&[receiver, first, first + 1], (0, 0))?,
+                    2,
+                ))
+            }
             "sort" | "toSorted" => {
                 self.typed_step(TypedOp::Length { validate: false }, &[receiver])?;
                 let method = if name == "sort" {

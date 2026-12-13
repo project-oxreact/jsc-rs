@@ -1233,6 +1233,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                     if !construct && matches!(kind, Function::Print) {
                         // A conversion can throw while formatting a shell argument.
                         // Pass that exception to the caller or promise reaction.
+                        RuntimeValue::reject_typed_print_hooks(&args)?;
                         self.tasks.finish(match print(&args) {
                             Ok(value) => Ok(value),
                             Err(error) => Err(realm.builtin_exception(error)?),
