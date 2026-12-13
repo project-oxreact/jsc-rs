@@ -176,7 +176,28 @@ fn other_upstream_programs_match_or_are_refused_explicitly() {
         } else {
             // The program threw: the native shell must have thrown the same way.
             assert!(!expected.success, "{}: {}", path.display(), actual.stderr);
-            assert_eq!(actual.stdout, expected.stdout, "{}", path.display());
+            // JSC appends the uncaught exception and stack to stdout.
+            // The Rust shell prints the exception on stderr. Compare the
+            // script output and full diagnostic before the native frames.
+            assert!(expected.stderr.is_empty(), "{}", expected.stderr);
+            assert!(
+                actual.stderr.starts_with("Exception: "),
+                "{}",
+                actual.stderr
+            );
+            let diagnostic = expected
+                .stdout
+                .strip_prefix(actual.stdout.as_slice())
+                .unwrap_or_else(|| panic!("{}: script output differs", path.display()));
+            let native = std::str::from_utf8(diagnostic).expect("native exception text");
+            let frames = native.strip_prefix(&actual.stderr).unwrap_or_else(|| {
+                panic!(
+                    "{}: expected {native:?}, got {:?}",
+                    path.display(),
+                    actual.stderr
+                )
+            });
+            assert!(frames.lines().all(|frame| frame.contains('@')), "{frames}");
             threw += 1;
         }
     }

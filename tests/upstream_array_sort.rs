@@ -47,10 +47,13 @@ const PROGRAMS: [&str; 22] = [
 /// stops with a budget error instead of running for minutes.
 const BUDGET: &str = "100000000";
 
-/// The one program that needs more: it checks every default order against a script comparator,
-/// which is hundreds of millions of instructions.
+/// Testing every default order and alternating script comparators both
+/// execute more than 100 million instructions with observable conversion.
 const LARGE_BUDGET: &str = "400000000";
-const LARGE_PROGRAMS: [&str; 1] = ["array-default-sort-radix-edge-cases.js"];
+const LARGE_PROGRAMS: [&str; 2] = [
+    "array-default-sort-radix-edge-cases.js",
+    "array-sort-inline-polymorphic-comparator.js",
+];
 
 /// What this engine prints when it declines a program instead of running it, stops it at the
 /// instruction budget, or reaches the call depth it allows, which is lower than the native
