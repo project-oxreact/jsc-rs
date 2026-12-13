@@ -104,7 +104,7 @@ fn copies_are_independent_and_mutation_is_stored() {
 }
 
 #[test]
-fn dates_are_numbers_but_not_strings() {
+fn numeric_date_operations() {
     let out = lines(
         r"let a = new Date(100), b = new Date(250);
           print(b - a, +a, -a, Math.max(a, b), Math.floor(b), isNaN(a), isNaN(new Date(NaN)),
@@ -215,25 +215,17 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).toLocaleDateString()",
         "new Date(0).toLocaleTimeString()",
         "new Date(0).toTemporalInstant()",
-        // Joining converts each element with ToString.
-        "[new Date(0)].join()",
         "new Date(0).toLocaleString()",
-        "String([1, new Date(0)])",
-        "[1, 2].join(new Date(0))",
         "[[new Date(0)], 2].toString()",
-        // A Date used as a computed key also requires its string form.
-        "let o = {}; o[new Date(0)] = 1; 'unreachable'",
-        // String conversion of a Date needs a zone and a user-visible toString.
+        // These operations still lack a general ToPrimitive call path.
         "new Date(0) + 1",
         "1 + new Date(0)",
         "'' + new Date(0)",
         "`${new Date(0)}`",
-        "String(new Date(0))",
         "parseInt(new Date(0))",
         "parseFloat(new Date(0))",
         "'abc'.indexOf(new Date(0))",
         "'abc'.concat(new Date(0))",
-        "Date.parse(new Date(0))",
         // Loose equality converts by the default hint.
         "new Date(0) == 0",
         "0 != new Date(0)",
@@ -328,6 +320,12 @@ mod without_a_zone {
     fn local_time_is_unsupported() {
         for source in [
             "Date()",
+            "[new Date(0)].join()",
+            "String([1, new Date(0)])",
+            "[1, 2].join(new Date(0))",
+            "let o = {}; o[new Date(0)] = 1; 'unreachable'",
+            "String(new Date(0))",
+            "Date.parse(new Date(0))",
             "new Date(2020, 0)",
             "new Date(2020, 0, 1, 2, 3, 4, 5)",
             "new Date(NaN, NaN)",

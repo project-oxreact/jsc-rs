@@ -102,8 +102,8 @@ mod local {
     pub(in crate::compiler) struct Zone(());
 
     impl Zone {
-        pub(in crate::compiler) fn get(&mut self, _: Field, _: f64) -> Option<f64> {
-            None
+        pub(in crate::compiler) fn get(&mut self, _: Field, time: f64) -> Option<f64> {
+            (!time.is_finite()).then_some(f64::NAN)
         }
 
         pub(in crate::compiler) fn set(
@@ -130,8 +130,8 @@ mod local {
             (!needed).then_some(value)
         }
 
-        pub(in crate::compiler) fn format(&mut self, _: Format, _: f64) -> Option<String> {
-            None
+        pub(in crate::compiler) fn format(&mut self, _: Format, time: f64) -> Option<String> {
+            (!time.is_finite()).then(|| "Invalid Date".into())
         }
     }
 }

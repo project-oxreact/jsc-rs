@@ -221,7 +221,10 @@ fn a_string_wrapper_has_a_limit() {
 }
 
 #[test]
-fn a_date_needs_a_time_zone_this_conversion_does_not_have() {
+fn a_date_string_uses_the_local_zone() {
+    #[cfg(feature = "system-icu")]
+    assert_eq!(text("let d=new Date(0);String(d)===d.toString()"), "true");
+    #[cfg(not(feature = "system-icu"))]
     refused("String(new Date(0))", "op_call");
 }
 

@@ -67,6 +67,13 @@ for(let x of [{get valueOf(){throw 1}},{get toISOString(){throw 2}},{toISOString
 let g=createGlobalObject();try{g.Date.prototype.toJSON.call({})}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}",
         "1 true numberget\nnull\nnull\nnull\n17\nRangeError\nTypeError\nTypeError\nTypeError\nTypeError\n1\n2\n3\ntrue false",
     ),
+    (
+        "let bad=new Date(NaN);print(bad.getFullYear(),bad.getTimezoneOffset(),String(bad),bad.toDateString(),bad.toTimeString(),bad.toJSON());
+let d=new Date(0),log='';d.toString=()=>{log+='s';return '2000-01-01'};d.valueOf=()=>{log+='v';return 5};
+print(String(d),Date.parse(d),new Date(0).setTime(d),log);
+try{d.setFullYear({valueOf(){throw 3}})}catch(e){print(e,d.getTime())}",
+        "NaN NaN Invalid Date Invalid Date Invalid Date null\n2000-01-01 946684800000 5 ssv\n3 0",
+    ),
 ];
 
 #[test]
@@ -92,4 +99,50 @@ fn native_construction_and_methods() {
     for &(src, expected) in CASES {
         compare_with_native(src, &["UTC"], expected.lines().count());
     }
+}
+
+#[cfg(feature = "system-icu")]
+const LOCAL: &str = r#"
+let seen=0;
+function arg(){seen++;return {[Symbol.toPrimitive](){throw 1}}}
+let a=Date(arg()), b=Date.call({},arg());
+print(typeof a,typeof b,seen,a.indexOf('GMT')>0,b.indexOf('GMT')>0);
+let d=new Date(0),s=String(d),o={};o[d]=72;
+print(s===d.toString(),Date.parse(d),o[s],[d].join()===s,String([1,d])==='1,'+s,[1,2].join(d)==='1'+s+'2');
+class Local extends Date {}
+let log='';
+function part(x){return {valueOf(){log+=x+',';gc();return x}}}
+let v=new Local(part(2021),part(2),part(14),part(2),part(30),0,0,arg());
+print(log,v.toISOString(),v.getTimezoneOffset(),v.toString());
+let g=createGlobalObject();
+let set=g.Date.prototype.setHours;log='';
+print(set.call(v,part(1),part(45)),log,v.toISOString(),g.Date.prototype.toString.call(v));
+let invalid=new Date(NaN);print(invalid.setFullYear(2000,0,1),String(invalid));
+let epoch=new Date(0);epoch.setHours({valueOf(){epoch.setTime(86400000);return 8}});print(epoch.toISOString());
+"#;
+
+#[cfg(feature = "system-icu")]
+#[test]
+fn call_and_local_coercion() {
+    let out = lines(LOCAL);
+    assert_eq!(out[0], "string string 2 true true");
+    assert_eq!(out[1], "true 0 72 true true true");
+    assert!(out[2].starts_with("2021,2,14,2,30, "));
+    assert!(out[3].contains(" 1,45, "));
+}
+
+#[cfg(feature = "system-icu")]
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_local_coercion() {
+    compare_with_native(
+        LOCAL,
+        &[
+            "UTC",
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "Asia/Kathmandu",
+        ],
+        6,
+    );
 }

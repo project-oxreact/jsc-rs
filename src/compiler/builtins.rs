@@ -663,7 +663,6 @@ impl Compiler<'_> {
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
                 "Object" | "Reflect" => return None,
-                "Date" => return None,
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
                 "Number"
                     if self.shell
