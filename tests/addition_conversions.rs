@@ -173,13 +173,13 @@ fn refused(source: &str, what: &str) {
 
 #[test]
 fn a_value_without_text_to_convert_is_refused_by_name() {
-    // The source of a native or bound function and the default
-    // string of a proxy are not available here.
-    assert_eq!(text("`${class K {}}`"), "class K {}");
-    refused("Math.abs + 1", "Function.prototype.toString");
-    refused(
-        "(function () {}).bind(null) + ''",
-        "Function.prototype.toString",
+    assert_eq!(
+        text("Math.abs + 1"),
+        "function abs() {\n    [native code]\n}1"
+    );
+    assert_eq!(
+        text("(function () {}).bind(null) + ''"),
+        "function () {\n    [native code]\n}"
     );
     refused("new Proxy({}, {}) + 1", "Proxy operation");
     refused("`${new Proxy({}, {})}`", "Proxy operation");

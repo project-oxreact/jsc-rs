@@ -84,6 +84,11 @@ impl Runtime<'_> {
         let length = length.as_scalar().and_then(Word::as_number).unwrap_or(0.);
         let length = (length.trunc() - f64::from(count)).max(0.);
         let prefix = R::text("bound ");
+        let original = match name {
+            R::String(s) => StoredString::Flat(s.clone()),
+            R::Rope(s) => StoredString::Rope(s.clone()),
+            _ => StoredString::Flat(Arc::default()),
+        };
         let name = if name.is_string_like() {
             prefix.concat(name)?
         } else {
@@ -116,6 +121,9 @@ impl Runtime<'_> {
             .set_prototype_of(id, proto.object().ok().map(ObjectRef::identity))
             .map_err(|_| Error::Heap)?;
         realm.bound_functions.borrow_mut().insert(id, record);
+        // JSC formats the captured target name, before this bind adds
+        // its prefix. The public name property can later be redefined.
+        realm.native_names.borrow_mut().insert(id, original);
         for (key, v) in [
             ("length", Word::from_number_purified(length).into()),
             ("name", name),

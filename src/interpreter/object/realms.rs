@@ -121,6 +121,13 @@ impl Realm {
                 }
             }
         }
+        // No script has run in the new realm yet. Snapshot only its
+        // initial native labels, never re-read a previous realm's names.
+        for (&id, &owner) in owners.iter() {
+            if owner == index {
+                self.capture_native_name(id)?;
+            }
+        }
         Ok(roots)
     }
 

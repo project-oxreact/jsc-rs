@@ -452,6 +452,8 @@ impl Realm {
             vec![],
         )?;
         for (function, name) in [(getter, "get __proto__"), (setter, "set __proto__")] {
+            self.register_owner(function);
+            space.set_prototype_of(function, Some(function_prototype))?;
             for (key, value) in [
                 ("length", Value::number(0.0)),
                 ("name", self.prototype_string(name)?),
@@ -530,11 +532,8 @@ impl Realm {
         }
         let array_iterator = space.new_object(Some(iterator_prototype))?;
         self.define_tag(array_iterator, "Array Iterator")?;
-        let array_next = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
-            array_next,
-            (CollectionKind::Map, CollectionFunction::ArrayNext),
-        );
+        let array_next =
+            self.function_value(function_prototype, "next", 0, CollectionFunction::ArrayNext)?;
         space.define_own_property(
             array_iterator,
             &"next".into(),
@@ -542,22 +541,24 @@ impl Realm {
         )?;
         let string_iterator_prototype = space.new_object(Some(iterator_prototype))?;
         self.define_tag(string_iterator_prototype, "String Iterator")?;
-        let string_next = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
-            string_next,
-            (CollectionKind::Map, CollectionFunction::StringNext),
-        );
+        let string_next = self.function_value(
+            function_prototype,
+            "next",
+            0,
+            CollectionFunction::StringNext,
+        )?;
         space.define_own_property(
             string_iterator_prototype,
             &"next".into(),
             &Descriptor::data(Some(string_next), Some(true), Some(false), Some(true)),
         )?;
         let regexp_string_iterator = space.new_object(Some(iterator_prototype))?;
-        let regexp_string_next = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
-            regexp_string_next,
-            (CollectionKind::Map, CollectionFunction::RegExpStringNext),
-        );
+        let regexp_string_next = self.function_value(
+            function_prototype,
+            "next",
+            0,
+            CollectionFunction::RegExpStringNext,
+        )?;
         space.define_own_property(
             regexp_string_iterator,
             &"next".into(),
@@ -600,11 +601,12 @@ impl Realm {
             &self.well_known_key(WellKnown::Unscopables)?,
             &Descriptor::data(Some(unscopables), Some(false), Some(false), Some(true)),
         )?;
-        let string_iterator = space.new_object(Some(object))?;
-        self.collection_functions.borrow_mut().insert(
-            string_iterator,
-            (CollectionKind::Map, CollectionFunction::StringIterator),
-        );
+        let string_iterator = self.function_value(
+            function_prototype,
+            "[Symbol.iterator]",
+            0,
+            CollectionFunction::StringIterator,
+        )?;
         space.define_own_property(
             string,
             &self.well_known_key(WellKnown::Iterator)?,
@@ -617,11 +619,12 @@ impl Realm {
             ("keys", IteratorMethod::Keys),
             ("entries", IteratorMethod::Entries),
         ] {
-            let function = space.new_object(Some(object))?;
-            self.collection_functions.borrow_mut().insert(
-                function,
-                (CollectionKind::Map, CollectionFunction::Array(method)),
-            );
+            let function = self.function_value(
+                function_prototype,
+                name,
+                0,
+                CollectionFunction::Array(method),
+            )?;
             space.define_own_property(
                 array,
                 &name.into(),
@@ -681,6 +684,7 @@ impl Realm {
                 &name.into(),
                 &Descriptor::accessor(Some(getter), None, Some(false), Some(true)),
             )?;
+            self.name_intrinsic(getter, function_prototype, &format!("get {name}"), 0.)?;
             self.collection_functions.borrow_mut().insert(
                 getter,
                 (
@@ -702,6 +706,7 @@ impl Realm {
             &"source".into(),
             &Descriptor::accessor(Some(source_getter), None, Some(false), Some(true)),
         )?;
+        self.name_intrinsic(source_getter, function_prototype, "get source", 0.)?;
         self.collection_functions.borrow_mut().insert(
             source_getter,
             (CollectionKind::Map, CollectionFunction::RegExpProtoSource),
@@ -719,6 +724,7 @@ impl Realm {
             &"flags".into(),
             &Descriptor::accessor(Some(flags_getter), None, Some(false), Some(true)),
         )?;
+        self.name_intrinsic(flags_getter, function_prototype, "get flags", 0.)?;
         self.collection_functions.borrow_mut().insert(
             flags_getter,
             (CollectionKind::Map, CollectionFunction::RegExpProtoFlags),
@@ -791,7 +797,7 @@ impl Realm {
         let escape_name = self
             .store(R::text("escape"))
             .map_err(|_| ObjError::NotAnObject)?;
-        let regexp_escape = space.new_object(Some(object))?;
+        let regexp_escape = space.new_object(Some(function_prototype))?;
         self.collection_functions.borrow_mut().insert(
             regexp_escape,
             (CollectionKind::Map, CollectionFunction::RegExpEscape),

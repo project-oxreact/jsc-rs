@@ -175,7 +175,9 @@ pub(super) struct Realm {
     callbacks: RefCell<HashMap<Value, callback::Callback>>,
     // Closures from one block share its input even after their frames return.
     pub(in crate::interpreter) script_text: std::cell::OnceCell<Rc<[u16]>>,
-    function_sources: RefCell<HashMap<usize, callback::Source>>,
+    function_sources: RefCell<HashMap<usize, function_source::Source>>,
+    // Weak keys and immutable string data only, never receiver roots.
+    native_names: RefCell<HashMap<Value, StoredString>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
     typed: typed::TypedStore,
@@ -187,6 +189,7 @@ pub(super) struct Realm {
 }
 
 // Separate storage excludes object references and therefore realm cycles.
+#[derive(Clone)]
 enum StoredString {
     Flat(Arc<[u16]>),
     Rope(crate::rope::Rope),
@@ -272,6 +275,9 @@ impl Realm {
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.collection_functions
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.native_names
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.host_constructors

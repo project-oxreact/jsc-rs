@@ -125,3 +125,43 @@ fn class_and_dynamic_source() {
 fn live_class_and_dynamic_source() {
     compare(CLASSES, true)
 }
+
+const NATIVE: &[Case] = &[
+    (
+        "let m=new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,4,1,2,0,11]));let f=new WebAssembly.Instance(m).exports.f;let t=createGlobalObject().Function.prototype.toString;gc();return [t.call(f),String(f),f.toString()].join('|')",
+        "function 0() {\n    [native code]\n}|function 0() {\n    [native code]\n}|function 0() {\n    [native code]\n}",
+    ),
+    (
+        "let t=Function.prototype.toString;return [t,Function.prototype,Function,Math.abs,Symbol,Symbol.for,Array.prototype[Symbol.iterator]].map(f=>t.call(f)).join('|')",
+        "function toString() {\n    [native code]\n}|function () {\n    [native code]\n}|function Function() {\n    [native code]\n}|function abs() {\n    [native code]\n}|function Symbol() {\n    [native code]\n}|function for() {\n    [native code]\n}|function values() {\n    [native code]\n}",
+    ),
+    (
+        "function foo(){}let a=foo.bind(null),b=a.bind(null);Object.defineProperty(a,'name',{get(){throw 1}});delete foo.name;gc();return [a.toString(),String(b)].join('|')",
+        "function foo() {\n    [native code]\n}|function bound foo() {\n    [native code]\n}",
+    ),
+    (
+        "let t=Function.prototype.toString;let p=Proxy.revocable(function hidden(){},{get(){throw 3},getPrototypeOf(){throw 4}});let a=t.call(p.proxy);p.revoke();fullGC();return [a,t.call(p.proxy),t.call(p.revoke)].join('|')",
+        "function ProxyObject() {\n    [native code]\n}|function ProxyObject() {\n    [native code]\n}|function () {\n    [native code]\n}",
+    ),
+    (
+        "let f=Math.max;Object.defineProperty(f,'name',{get(){throw 7}});let g=createGlobalObject();let t=g.Function.prototype.toString;let m=g.Set.prototype.add;delete m.name;gc();return [t.call(f),Function.prototype.toString.call(m),t.call(g.Math.max)].join('|')",
+        "function max() {\n    [native code]\n}|function add() {\n    [native code]\n}|function max() {\n    [native code]\n}",
+    ),
+    (
+        "let t=Function.prototype.toString;return [print,Promise.resolve,(function*(){})().next,Object.getOwnPropertyDescriptor(Map.prototype,'size').get,Symbol.prototype[Symbol.toPrimitive]].map(f=>t.call(f)).join('|')",
+        "function print() {\n    [native code]\n}|function resolve() {\n    [native code]\n}|function next() {\n    [native code]\n}|function get size() {\n    [native code]\n}|function [Symbol.toPrimitive]() {\n    [native code]\n}",
+    ),
+    (
+        "let g=createGlobalObject();let t=g.Function.prototype.toString;return [t.call(WebAssembly.Module),t.call(WebAssembly.validate),Function.prototype.toString.call(g.WebAssembly.Instance)].join('|')",
+        "function Module() {\n    [native code]\n}|function validate() {\n    [native code]\n}|function Instance() {\n    [native code]\n}",
+    ),
+];
+#[test]
+fn native_functions() {
+    compare(NATIVE, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_native_functions() {
+    compare(NATIVE, true)
+}

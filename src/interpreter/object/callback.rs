@@ -13,10 +13,7 @@ pub(in crate::interpreter) struct Callback {
     pub(in crate::interpreter) constructible: bool,
 }
 
-pub(super) struct Source {
-    pub(super) text: Rc<[u16]>,
-    pub(super) span: std::ops::Range<usize>,
-}
+use super::function_source::Source;
 
 impl Realm {
     pub(in crate::interpreter) fn callback(

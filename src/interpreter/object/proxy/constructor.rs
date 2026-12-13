@@ -54,6 +54,13 @@ impl Runtime<'_> {
         let revoke = realm.create(None)?;
         realm
             .space
+            .set_prototype_of(
+                revoke.object()?.identity(),
+                Some(realm.prototypes()?.function_prototype),
+            )
+            .map_err(|_| Error::Heap)?;
+        realm
+            .space
             .install_revoker(revoke.object()?.identity(), proxy.object()?.identity())
             .map_err(|_| Error::Heap)?;
         for (key, value) in [("length", Word::from_u32(0).into()), ("name", R::text(""))] {

@@ -20,7 +20,53 @@
  *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  *
  */
+// Function dispatch also follows WebKit runtime/JSFunction.cpp.
+/*
+ *  Copyright (C) 1999-2002 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2001 Peter Kelly (pmk@post.com)
+ *  Copyright (C) 2003-2023 Apple Inc. All rights reserved.
+ *  Copyright (C) 2007 Cameron Zwarich (cwzwarich@uwaterloo.ca)
+ *  Copyright (C) 2007 Maks Orlovich
+ *  Copyright (C) 2015 Canon Inc. All rights reserved.
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Library General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Library General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Library General Public License
+ *  along with this library; see the file COPYING.LIB.  If not, write to
+ *  the Free Software Foundation, Inc., 51 Franklin Street, Fifth Floor,
+ *  Boston, MA 02110-1301, USA.
+ *
+ */
+
 use super::*;
+
+pub(super) struct Source {
+    pub(super) text: Rc<[u16]>,
+    pub(super) span: std::ops::Range<usize>,
+}
+
+impl Realm {
+    pub(super) fn capture_native_name(&self, id: Value) -> Result<(), Error> {
+        if let Some(name) = self
+            .space
+            .get_own_property(id, &"name".into())
+            .map_err(|_| Error::Heap)?
+            .and_then(|p| p.value().copied())
+            && let Some(text) = self.strings.borrow().get(&name)
+        {
+            self.native_names.borrow_mut().insert(id, text.clone());
+        }
+        Ok(())
+    }
+}
 
 impl Runtime<'_> {
     // The intrinsic checks its receiver without looking up name, prototype,
@@ -47,24 +93,32 @@ impl ObjectRef {
         (units.len() <= crate::interpreter::HOST_STRING_LIMIT).then(|| R::String(units.into()))
     }
 
-    /// The native source form of `Symbol`, `Symbol.for` and `Symbol.keyFor`.
-    fn symbol_function_text(&self) -> Option<R> {
-        let (_, CollectionFunction::Symbol(method)) = self.collection_function()? else {
+    /// Never consult mutable properties, follow a proxy target, or expose
+    /// the source of the function wrapped by a bound function.
+    pub(crate) fn function_text(&self) -> Option<R> {
+        if self.callback_info().is_some() {
+            return self.script_function_text();
+        }
+        if self.is_wasm_function() {
+            return self.wasm_display().map(|s| R::text(&s));
+        }
+        let label = if self.proxy_callable(false) {
+            R::text("ProxyObject")
+        } else if let Some(name) = self.0.realm.native_names.borrow().get(&self.identity()) {
+            match name {
+                StoredString::Flat(s) => R::String(s.clone()),
+                StoredString::Rope(s) => R::Rope(s.clone()),
+            }
+        } else if self.is_revoker() || self.promise_function().is_some() {
+            // Resolver functions are allocated after global initialization.
+            R::text("")
+        } else {
             return None;
         };
-        let name = match method {
-            SymbolMethod::Create => "Symbol",
-            SymbolMethod::For => "for",
-            SymbolMethod::KeyFor => "keyFor",
-        };
-        Some(R::text(&format!(
-            "function {name}() {{\n    [native code]\n}}"
-        )))
-    }
-
-    /// The text `Function.prototype.toString` and `ToString` give a function.
-    pub(crate) fn function_text(&self) -> Option<R> {
-        self.script_function_text()
-            .or_else(|| self.symbol_function_text())
+        R::text("function ")
+            .concat(&label)
+            .ok()?
+            .concat(&R::text("() {\n    [native code]\n}"))
+            .ok()
     }
 }
