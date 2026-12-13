@@ -36,11 +36,6 @@ enum Borrowed {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
-    StringIndexOf,
-    StringLastIndexOf,
-    StringStartsWith,
-    StringEndsWith,
-    StringIncludes,
     StringTrim,
     StringTrimStart,
     StringTrimEnd,
@@ -173,26 +168,6 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::RegExpToString, shadow, args))
             } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "indexOf")?
-            {
-                Some((Borrowed::StringIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "lastIndexOf")?
-            {
-                Some((Borrowed::StringLastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "startsWith")?
-            {
-                Some((Borrowed::StringStartsWith, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "endsWith")?
-            {
-                Some((Borrowed::StringEndsWith, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "includes")?
-            {
-                Some((Borrowed::StringIncludes, shadow, args))
-            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -223,26 +198,6 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "indexOf")?
-            {
-                Some((Borrowed::StringIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "lastIndexOf")?
-            {
-                Some((Borrowed::StringLastIndexOf, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "startsWith")?
-            {
-                Some((Borrowed::StringStartsWith, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "endsWith")?
-            {
-                Some((Borrowed::StringEndsWith, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.string_at_shadow(p, *object, depth, call, "includes")?
-            {
-                Some((Borrowed::StringIncludes, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "trim")?
             {
@@ -621,36 +576,6 @@ impl Compiler<'_> {
                         &inputs[1..],
                         call,
                     )?,
-                Some((Borrowed::StringIndexOf, _, _)) => self.borrowed_string_search(
-                    StringMethod::IndexOf,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringLastIndexOf, _, _)) => self.borrowed_string_search(
-                    StringMethod::LastIndexOf,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringStartsWith, _, _)) => self.borrowed_string_pattern(
-                    StringMethod::StartsWith,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringEndsWith, _, _)) => self.borrowed_string_pattern(
-                    StringMethod::EndsWith,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
-                Some((Borrowed::StringIncludes, _, _)) => self.borrowed_string_pattern(
-                    StringMethod::Includes,
-                    &inputs[1..],
-                    matches!(host, Host::Forward(true)),
-                    call,
-                )?,
                 Some((Borrowed::StringTrim, _, _)) => {
                     self.borrowed_string_no_args(StringMethod::Trim, &inputs[1..], call)?
                 }
@@ -1558,6 +1483,8 @@ impl Compiler<'_> {
                                     | "repeat"
                                     | "substring"
                                     | "substr"
+                                    | "startsWith"
+                                    | "endsWith"
                             )
                         )
                 }
@@ -1572,6 +1499,8 @@ impl Compiler<'_> {
                             | "repeat"
                             | "substring"
                             | "substr"
+                            | "startsWith"
+                            | "endsWith"
                     )
                 ),
             },

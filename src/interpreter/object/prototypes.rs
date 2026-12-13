@@ -1293,6 +1293,11 @@ impl Realm {
             ("slice", BuiltinFrame::StringSlice),
             ("substring", BuiltinFrame::StringSubstring),
             ("substr", BuiltinFrame::StringSubstr),
+            ("indexOf", BuiltinFrame::StringIndexOf),
+            ("lastIndexOf", BuiltinFrame::StringLastIndexOf),
+            ("includes", BuiltinFrame::StringIncludes),
+            ("startsWith", BuiltinFrame::StringStartsWith),
+            ("endsWith", BuiltinFrame::StringEndsWith),
         ] {
             let method =
                 self.dynamic_intrinsic(function_prototype, name, HostConstructor::Builtin(frame))?;

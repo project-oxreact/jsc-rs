@@ -263,3 +263,111 @@ show("shadow-undefined", function () {
     let actual = run_script(rust_shell(), None, script);
     assert_same_output("dynamic startsWith corpus", &expected, &actual);
 }
+
+#[test]
+fn first_class_search_and_predicate_ropes_cross_realm_gc_and_budgets() {
+    use jsc_rs::compiler::{RuntimeValue, compile};
+    use jsc_rs::interpreter::Error;
+
+    let run = |source: &str| {
+        compile(&source.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(1_000_000)
+            .unwrap()
+    };
+    let text = |s: &str| RuntimeValue::String(s.encode_utf16().collect::<Vec<_>>().into());
+
+    assert_eq!(
+        run(
+            r#"["indexOf", "lastIndexOf", "includes", "startsWith", "endsWith"].map(function (name) {
+            var d = Object.getOwnPropertyDescriptor(String.prototype, name);
+            var ctorErr = false;
+            try { new d.value(); } catch (e) { ctorErr = e instanceof TypeError; }
+            return [
+                d.writable, d.enumerable, d.configurable,
+                typeof d.value, d.value.length, d.value.name === name,
+                Object.getPrototypeOf(d.value) === Function.prototype,
+                ctorErr
+            ].join(",");
+        }).join("|")"#
+        ),
+        text(
+            "true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true|true,false,true,function,1,true,true,true"
+        )
+    );
+    // Rope-aware startsWith/endsWith and O(1) empty/impossible-length indexOf/lastIndexOf/includes on 2M-unit ropes.
+    assert_eq!(
+        run(r#"var big = "ab\ud83d" + "c".repeat(2000000) + "\ude00xy";
+               var tooLong = "z".repeat(2000010);
+               [
+                   big.startsWith("ab\ud83dccc"),
+                   big.startsWith("ccc", 3),
+                   big.startsWith("nope"),
+                   big.endsWith("ccc\ude00xy"),
+                   big.endsWith("ab\ud83d", 3),
+                   big.endsWith("nope"),
+                   big.indexOf("", 1500000),
+                   big.lastIndexOf("", 1500000),
+                   big.includes("", 9999999),
+                   big.indexOf(tooLong),
+                   big.lastIndexOf(tooLong),
+                   big.includes(tooLong)
+               ].join("|")"#),
+        text("true|true|false|true|true|false|1500000|1500000|true|-1|-1|false")
+    );
+    // Exact IsRegExp + coercion order, array searchString, endsWith {valueOf:undefined}, overridden wrapper, cross-realm, GC, stack frames.
+    assert_eq!(
+        run(r#"var log = [];
+               var recv = { toString() { gc(); log.push("r"); return "1,2abc"; } };
+               var needle = {
+                   get [Symbol.match]() { log.push("m"); return false; },
+                   toString() { gc(); log.push("s"); return "2a"; }
+               };
+               var pos = { valueOf() { gc(); log.push("p"); return 2; } };
+               var r1 = String.prototype.startsWith.call(recv, needle, pos);
+               var u = { valueOf() { return undefined; } };
+               var g = createGlobalObject();
+               var te = false, re = false;
+               try { g.String.prototype.includes.call(null, "a"); } catch (e) { te = e instanceof g.TypeError && !(e instanceof TypeError); }
+               try { g.String.prototype.startsWith.call("a", /a/); } catch (e) { re = e instanceof g.TypeError && !(e instanceof TypeError); }
+               var w = new g.String("raw");
+               w.toString = function () { return "1,2,3"; };
+               var stackOk = false;
+               try { "abc".includes({ toString() { throw new Error("boom"); } }); } catch (e) {
+                   stackOk = e.stack.indexOf("includes@[native code]") >= 0;
+               }
+               [
+                   r1, log.join(","),
+                   "abc".endsWith("a", u), "abc".endsWith("c", undefined),
+                   w.includes([1, 2]),
+                   Reflect.apply(String.prototype.lastIndexOf, "ababa", ["ba", 3]),
+                   te, re, stackOk
+               ].join("|")"#),
+        text("true|r,m,s,p|false|true|true|3|true|true|true")
+    );
+    for m in [
+        "indexOf",
+        "lastIndexOf",
+        "includes",
+        "startsWith",
+        "endsWith",
+    ] {
+        assert_eq!(
+            run(&format!(
+                "delete String.prototype.{m}; try {{ \"abc\".{m}(\"a\"); \"ok\" }} catch (e) {{ e.name }}"
+            )),
+            text("TypeError"),
+            "delete {m}"
+        );
+    }
+    assert!(matches!(
+        compile(
+            &r#""abc".startsWith("a", { valueOf() { for (var i = 0; i < 1000; i++) {} return 0; } })"#
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        )
+        .unwrap()
+        .execute_value(50),
+        Err(Error::BudgetExceeded(_))
+    ));
+}

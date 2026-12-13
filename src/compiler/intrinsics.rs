@@ -1019,6 +1019,11 @@ impl Compiler<'_> {
             StringSlice => return self.string_slice_frame(StringMethod::Slice),
             StringSubstring => return self.string_slice_frame(StringMethod::Substring),
             StringSubstr => return self.string_slice_frame(StringMethod::Substr),
+            StringIndexOf => return self.string_search_frame(StringMethod::IndexOf),
+            StringLastIndexOf => return self.string_search_frame(StringMethod::LastIndexOf),
+            StringIncludes => return self.string_pattern_frame(StringMethod::Includes),
+            StringStartsWith => return self.string_pattern_frame(StringMethod::StartsWith),
+            StringEndsWith => return self.string_pattern_frame(StringMethod::EndsWith),
             ObjectDefineGetter | ObjectDefineSetter => {
                 let (method, message) = if method == ObjectDefineGetter {
                     (ObjectPrototypeMethod::DefineGetter, "invalid getter usage")

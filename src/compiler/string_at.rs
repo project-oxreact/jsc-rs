@@ -334,85 +334,58 @@ impl Compiler<'_> {
         self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)
     }
 
-    /// `indexOf` and `lastIndexOf` read a search value and a position. The
-    /// search value is converted before the position, both after the receiver.
-    pub(super) fn borrowed_string_search(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (search, position) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            (
-                self.emit_call(
-                    Callee::Host(Host::ApplyArgument),
-                    &[list, zero],
-                    call,
-                    false,
-                )?,
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
-            )
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        let search = self.string_search_value(search, call)?;
-        let position = self.primitive(position, call, Hint::Number)?;
-        self.emit_call(
+    /// Frame of `String.prototype.indexOf` and `lastIndexOf`: converts `this`
+    /// with observable ToString, then `searchString` with observable ToString,
+    /// then `position` with ToNumber.
+    pub(super) fn string_search_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let search = self.string_coerce(first, call)?;
+        let position = self.string_position_value(first + 1, call)?;
+        let result = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
             &[receiver, search, position],
             call,
             false,
-        )
+        )?;
+        let name = match method {
+            StringMethod::IndexOf => "indexOf",
+            StringMethod::LastIndexOf => "lastIndexOf",
+            _ => unreachable!("only indexOf and lastIndexOf use string_search_frame"),
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), name));
+        Ok((result, 2))
     }
 
-    /// `startsWith`/`endsWith`/`includes` convert the receiver, run IsRegExp
-    /// on the search value (including an observable `Symbol.match` get), convert the
-    /// search string, then convert the position.
-    pub(super) fn borrowed_string_pattern(
-        &mut self,
-        method: StringMethod,
-        inputs: &[i32],
-        apply: bool,
-        call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let (search, position) = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let zero = self.constant(Word::from_i32(0))?;
-            let one = self.constant(Word::from_i32(1))?;
-            (
-                self.emit_call(
-                    Callee::Host(Host::ApplyArgument),
-                    &[list, zero],
-                    call,
-                    false,
-                )?,
-                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
-            )
-        } else {
-            (
-                inputs.get(1).copied().unwrap_or(undefined),
-                inputs.get(2).copied().unwrap_or(undefined),
-            )
-        };
-        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
-        let search = self.string_pattern_value(method, search, call)?;
-        let position = self.string_position_value(position, call)?;
-        self.emit_call(
+    /// Frame of `String.prototype.startsWith`, `endsWith`, and `includes`:
+    /// converts `this` with observable ToString, runs `IsRegExp` (including
+    /// observable `Symbol.match` lookup) on `searchString`, converts
+    /// `searchString` with observable ToString, then converts `position`.
+    pub(super) fn string_pattern_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let start_of_region = self.out.position();
+        let receiver = self.string_receiver_coerce(first - 1, call)?;
+        let search = self.string_pattern_value(method, first, call)?;
+        let position = self.string_position_value(first + 1, call)?;
+        let result = self.emit_call(
             Callee::Host(Host::StringMethod(method)),
             &[receiver, search, position],
             call,
             false,
-        )
+        )?;
+        let name = match method {
+            StringMethod::StartsWith => "startsWith",
+            StringMethod::EndsWith => "endsWith",
+            StringMethod::Includes => "includes",
+            _ => unreachable!("only startsWith, endsWith and includes use string_pattern_frame"),
+        };
+        self.native_frames
+            .push((start_of_region..self.out.position(), name));
+        Ok((result, 2))
     }
 
     /// IsRegExp then ToString for a `startsWith`/`endsWith`/`includes` search
@@ -463,7 +436,7 @@ impl Compiler<'_> {
             &format!("Argument to String.prototype.{name} cannot be a RegExp"),
         )?;
         self.out.bind(convert)?;
-        self.string_search_value(value, call)
+        self.string_coerce(value, call)
     }
 
     /// A missing or explicit `undefined` position keeps the method default;

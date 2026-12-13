@@ -406,9 +406,16 @@ impl Runtime<'_> {
             _ => {
                 // Real String.prototype methods shared by name with Array/TypedArray
                 // must never fall back to a virtual string method when deleted.
-                if (key == PropertyKey::from("at")
-                    || key == PropertyKey::from("concat")
-                    || key == PropertyKey::from("slice"))
+                if [
+                    "at",
+                    "concat",
+                    "slice",
+                    "indexOf",
+                    "lastIndexOf",
+                    "includes",
+                ]
+                .iter()
+                .any(|name| key == PropertyKey::from(*name))
                     && (receiver.is_string_like()
                         || matches!(receiver, R::Object(o) if o.is_string_wrapper()))
                 {

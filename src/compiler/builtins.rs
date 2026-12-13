@@ -870,8 +870,6 @@ impl Compiler<'_> {
             "indexOf" => StringMethod::IndexOf,
             "lastIndexOf" => StringMethod::LastIndexOf,
             "includes" => StringMethod::Includes,
-            "startsWith" => StringMethod::StartsWith,
-            "endsWith" => StringMethod::EndsWith,
             "trim" => StringMethod::Trim,
             "trimStart" | "trimLeft" => StringMethod::TrimStart,
             "trimEnd" | "trimRight" => StringMethod::TrimEnd,
@@ -902,12 +900,15 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::ObjectPrototype(_) | Host::StringMethod(ToString | ValueOf) => true,
         Host::Forward(_) => object.is_some_and(|o| o.is_callback()),
         Host::StringMethod(StringMethod::Concat) => receiver.is_array(),
-        Host::StringMethod(StringMethod::At | StringMethod::Slice) => typed,
-        Host::StringMethod(method) => {
-            receiver.is_string_like()
-                || object.is_some_and(|o| o.is_string_wrapper())
-                || (matches!(method, IndexOf | LastIndexOf | Includes) && receiver.is_array())
-                || (typed && matches!(method, IndexOf | LastIndexOf | Includes))
+        Host::StringMethod(
+            StringMethod::At
+            | StringMethod::Slice
+            | StringMethod::IndexOf
+            | StringMethod::LastIndexOf
+            | StringMethod::Includes,
+        ) => typed,
+        Host::StringMethod(_) => {
+            receiver.is_string_like() || object.is_some_and(|o| o.is_string_wrapper())
         }
         Host::ArrayMethod(method) => {
             // These methods of an array are functions to find, not virtual methods.
@@ -1298,11 +1299,6 @@ impl Builtin {
                 key.try_string_units(11)
                     .ok()
                     .and_then(|units| match *units {
-                        [105, 110, 100, 101, 120, 79, 102] => Some(7),
-                        [108, 97, 115, 116, 73, 110, 100, 101, 120, 79, 102] => Some(8),
-                        [115, 116, 97, 114, 116, 115, 87, 105, 116, 104] => Some(9),
-                        [101, 110, 100, 115, 87, 105, 116, 104] => Some(10),
-                        [105, 110, 99, 108, 117, 100, 101, 115] => Some(11),
                         [116, 114, 105, 109] => Some(13),
                         [116, 114, 105, 109, 83, 116, 97, 114, 116] => Some(14),
                         [116, 114, 105, 109, 69, 110, 100] => Some(15),
@@ -1626,6 +1622,133 @@ impl Builtin {
                 }
                 _ => unreachable!(),
             });
+        }
+        // Prefix/suffix and O(1) empty/impossible-length searches on ropes
+        // without flattening giant haystacks.
+        if let Host::StringMethod(
+            method @ (StringMethod::StartsWith
+            | StringMethod::EndsWith
+            | StringMethod::IndexOf
+            | StringMethod::LastIndexOf
+            | StringMethod::Includes),
+        ) = self.host
+            && let Some(haystack_len) = first.string_len()
+            && (first.is_rope() || args.get(1).is_some_and(RuntimeValue::is_rope))
+        {
+            let search = argument(args, 1);
+            let search_len = search.string_len();
+            let position = args
+                .get(2)
+                .filter(|v| v.as_scalar() != Some(Word::UNDEFINED))
+                .map(RuntimeValue::try_to_number)
+                .transpose()?;
+            let clamp = |value: f64, limit: usize| -> usize {
+                if value <= 0.0 {
+                    0
+                } else if value >= limit as f64 {
+                    limit
+                } else {
+                    value as usize
+                }
+            };
+            if let Some(search_len) = search_len {
+                match method {
+                    StringMethod::StartsWith => {
+                        let start =
+                            clamp(position.map_or(0.0, to_integer_or_infinity), haystack_len);
+                        if haystack_len - start < search_len {
+                            return Ok(Word::from_bool(false).into());
+                        }
+                        if search_len == 0 {
+                            return Ok(Word::from_bool(true).into());
+                        }
+                        let slice = first
+                            .clone()
+                            .into_rope()?
+                            .slice(start, start + search_len)
+                            .ok_or(Error::StringLimit)?;
+                        let matched = if let RuntimeValue::Rope(other) = search
+                            && slice.shares_storage(other)
+                        {
+                            true
+                        } else if search_len > crate::interpreter::HOST_STRING_LIMIT {
+                            return Err(Error::StringLimit);
+                        } else {
+                            RuntimeValue::Rope(slice) == *search
+                        };
+                        return Ok(Word::from_bool(matched).into());
+                    }
+                    StringMethod::EndsWith => {
+                        let end = position.map_or(haystack_len, |v| {
+                            clamp(to_integer_or_infinity(v), haystack_len)
+                        });
+                        if end < search_len {
+                            return Ok(Word::from_bool(false).into());
+                        }
+                        if search_len == 0 {
+                            return Ok(Word::from_bool(true).into());
+                        }
+                        let slice = first
+                            .clone()
+                            .into_rope()?
+                            .slice(end - search_len, end)
+                            .ok_or(Error::StringLimit)?;
+                        let matched = if let RuntimeValue::Rope(other) = search
+                            && slice.shares_storage(other)
+                        {
+                            true
+                        } else if search_len > crate::interpreter::HOST_STRING_LIMIT {
+                            return Err(Error::StringLimit);
+                        } else {
+                            RuntimeValue::Rope(slice) == *search
+                        };
+                        return Ok(Word::from_bool(matched).into());
+                    }
+                    StringMethod::IndexOf => {
+                        let start =
+                            clamp(position.map_or(0.0, to_integer_or_infinity), haystack_len);
+                        if search_len == 0 {
+                            return Ok(Word::from_number_purified(start as f64).into());
+                        }
+                        if haystack_len - start < search_len {
+                            return Ok(Word::from_number_purified(-1.0).into());
+                        }
+                    }
+                    StringMethod::LastIndexOf => {
+                        if haystack_len < search_len {
+                            return Ok(Word::from_number_purified(-1.0).into());
+                        }
+                        if search_len == 0 {
+                            let pos = position.map_or(f64::NAN, |v| {
+                                if v.is_nan() {
+                                    f64::NAN
+                                } else {
+                                    v.trunc() + 0.0
+                                }
+                            });
+                            let found = if pos < 0.0 {
+                                0
+                            } else if pos.is_nan() || pos > haystack_len as f64 {
+                                haystack_len
+                            } else {
+                                pos as usize
+                            };
+                            return Ok(Word::from_number_purified(found as f64).into());
+                        }
+                    }
+                    StringMethod::Includes => {
+                        let start =
+                            clamp(position.map_or(0.0, to_integer_or_infinity), haystack_len);
+                        if search_len == 0 {
+                            return Ok(Word::from_bool(true).into());
+                        }
+                        if haystack_len - start < search_len {
+                            return Ok(Word::from_bool(false).into());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
         }
         // The search value is compared by identity or code unit, without
         // flattening it. A fromIndex argument still needs numeric coercion.
