@@ -319,8 +319,13 @@ impl super::Runtime<'_> {
             {
                 Node::Undefined
             }
+            // A BigInt has no JSON form.
+            cell if realm.bigints.borrow().contains_key(&cell) => {
+                return Err(self.json_bigint_error(realm.prototypes()?.bigint)?);
+            }
             // A Number or Boolean wrapper is written as the value it holds.
             cell if realm.is_boxed(cell) => match realm.root(cell)?.boxed_primitive()? {
+                Some(R::BigInt(_)) => return Err(self.json_bigint_error(cell)?),
                 Some(R::Scalar(word)) => return self.json_node(Value::Scalar(word)),
                 Some(R::String(text)) => Node::String(text),
                 Some(rope @ R::Rope(_)) => {
@@ -347,6 +352,24 @@ impl super::Runtime<'_> {
         })
     }
 
+    /// What a BigInt written from `start` stops with. A `toJSON` the BigInt
+    /// can reach would run first, and running it needs a script call.
+    fn json_bigint_error(&self, start: Value) -> Result<Error, Error> {
+        let reaches_hook = self
+            .realm
+            .space
+            .has_property(start, &PropertyKey::from("toJSON"))
+            .map_err(|_| Error::Heap)?;
+        Ok(if reaches_hook {
+            Error::Unsupported {
+                offset: 0,
+                opcode: "toJSON",
+            }
+        } else {
+            Error::BigIntType("JSON.stringify cannot serialize BigInt.")
+        })
+    }
+
     fn json_root(&self, value: &R) -> Result<Node, Error> {
         Ok(match value {
             R::Object(object) => self.json_node(object.0.id)?,
@@ -356,9 +379,7 @@ impl super::Runtime<'_> {
                 Node::String(units.into_owned().into())
             }
             R::Scalar(word) => self.json_node(Value::Scalar(*word))?,
-            R::BigInt(_) => {
-                return Err(Error::BigIntType("JSON.stringify cannot serialize BigInt."));
-            }
+            R::BigInt(_) => return Err(self.json_bigint_error(self.realm.prototypes()?.bigint)?),
             R::Symbol(_) => Node::Undefined,
             R::RegExp { .. } => return Err(Error::Heap),
         })

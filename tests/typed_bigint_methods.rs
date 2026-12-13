@@ -289,7 +289,7 @@ fn the_other_methods_of_a_bigint_view_are_refused_explicitly() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 12] = [
+const REFUSED: [&str; 11] = [
     // An object converts through its own methods, which are user code, whether it is the
     // value to store, an item to store or an index.
     "var a = new BigInt64Array(2); try { print(a.fill({})) } catch (e) { print(e.name) }",
@@ -305,7 +305,6 @@ const REFUSED: [&str; 12] = [
     // The method is no value, so it cannot be called later or through the prototype.
     "var a = new BigInt64Array(5); var f = a.at; print(typeof f)",
     "var a = new BigInt64Array(5); print(BigInt64Array.prototype.at.call(a, 0))",
-    "var a = new BigInt64Array(5); print(a.includes(Object(0n)))",
 ];
 
 #[test]

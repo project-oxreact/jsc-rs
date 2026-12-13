@@ -160,6 +160,9 @@ pub(crate) enum PrimitiveMethod {
     BooleanValueOf,
     StringToString,
     StringValueOf,
+    BigIntToString,
+    BigIntToLocaleString,
+    BigIntValueOf,
 }
 
 impl PrimitiveMethod {
@@ -168,6 +171,9 @@ impl PrimitiveMethod {
         match self {
             Self::BooleanToString | Self::BooleanValueOf => Primitive::Boolean,
             Self::StringToString | Self::StringValueOf => Primitive::String,
+            Self::BigIntToString | Self::BigIntToLocaleString | Self::BigIntValueOf => {
+                Primitive::BigInt
+            }
             _ => Primitive::Number,
         }
     }
@@ -190,6 +196,7 @@ pub(crate) enum Primitive {
     Number,
     Boolean,
     String,
+    BigInt,
 }
 
 /// What a wrapper's conversion hooks are, for the conversions that cannot run
@@ -420,7 +427,7 @@ impl ObjectRef {
     }
 
     /// The kind and value of the number, boolean or string this wrapper holds.
-    fn boxed_value(&self) -> Option<(Primitive, R)> {
+    pub(super) fn boxed_value(&self) -> Option<(Primitive, R)> {
         let Root { realm, id, .. } = &*self.0;
         if let Some(word) = realm.boxed_scalar(*id) {
             let kind = if word.is_boolean() {
@@ -429,6 +436,9 @@ impl ObjectRef {
                 Primitive::Number
             };
             return Some((kind, R::Scalar(word)));
+        }
+        if let Some(value) = realm.boxed_bigint(*id) {
+            return Some((Primitive::BigInt, value));
         }
         realm.boxed_text(*id).map(|text| (Primitive::String, text))
     }
@@ -454,6 +464,10 @@ impl ObjectRef {
             Primitive::String => (
                 PrimitiveMethod::StringValueOf,
                 PrimitiveMethod::StringToString,
+            ),
+            Primitive::BigInt => (
+                PrimitiveMethod::BigIntValueOf,
+                PrimitiveMethod::BigIntToString,
             ),
         };
         let space = &realm.space;
@@ -516,7 +530,7 @@ impl R {
         match kind {
             Primitive::Number => word.is_number().then_some(word),
             Primitive::Boolean => word.is_boolean().then_some(word),
-            Primitive::String => None,
+            Primitive::String | Primitive::BigInt => None,
         }
     }
 
@@ -639,6 +653,9 @@ impl Runtime<'_> {
         args: &[R],
         site: Site<'_>,
     ) -> Result<R, Error> {
+        if method.primitive() == Primitive::BigInt {
+            return self.bigint_method(method, receiver, args, site);
+        }
         if method.primitive() == Primitive::String {
             return receiver
                 .this_text()
@@ -759,7 +776,10 @@ impl Runtime<'_> {
             PrimitiveMethod::BooleanToString
             | PrimitiveMethod::BooleanValueOf
             | PrimitiveMethod::StringToString
-            | PrimitiveMethod::StringValueOf => {
+            | PrimitiveMethod::StringValueOf
+            | PrimitiveMethod::BigIntToString
+            | PrimitiveMethod::BigIntToLocaleString
+            | PrimitiveMethod::BigIntValueOf => {
                 unreachable!("not a Number member")
             }
         }

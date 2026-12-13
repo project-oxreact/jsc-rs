@@ -956,6 +956,7 @@ impl Compiler<'_> {
                     | "Number"
                     | "Boolean"
                     | "String"
+                    | "BigInt"
             ),
             ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
             ExprKind::Function(_) | ExprKind::Arrow { .. } => true,

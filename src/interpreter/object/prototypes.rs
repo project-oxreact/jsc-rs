@@ -49,7 +49,8 @@ pub(super) struct Prototypes {
     number_constructor: Value,
     boolean_constructor: Value,
     string_constructor: Value,
-    bigint: Value,
+    bigint_constructor: Value,
+    pub(super) bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
     pub(super) promise: Value,
@@ -88,6 +89,7 @@ impl Prototypes {
             self.number_constructor,
             self.boolean_constructor,
             self.string_constructor,
+            self.bigint_constructor,
             self.bigint,
             self.map,
             self.set,
@@ -153,6 +155,11 @@ impl Realm {
     /// The `Number` function object.
     pub(super) fn number_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.number_constructor)
+    }
+
+    /// The `BigInt` function object.
+    pub(super) fn bigint_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.bigint_constructor)
     }
 
     /// The `String` function object.
@@ -232,6 +239,9 @@ impl Realm {
             (boolean, boolean_constructor),
         )?;
         let bigint = space.new_object(Some(object))?;
+        let bigint_constructor =
+            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
         for (kind, name) in super::error_kinds().enumerate() {
@@ -847,6 +857,7 @@ impl Realm {
             number_constructor,
             boolean_constructor,
             string_constructor,
+            bigint_constructor,
             bigint,
             map,
             set,

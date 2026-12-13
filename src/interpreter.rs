@@ -685,6 +685,10 @@ where
                                 let boxed = Runtime::new(realm).box_string(&text, inst.offset())?;
                                 self.write(reg(0)?, boxed)?;
                             }
+                            RuntimeValue::BigInt(value) => {
+                                let boxed = Runtime::new(realm).box_bigint(&value)?;
+                                self.write(reg(0)?, boxed)?;
+                            }
                             _ => return Err(unsupported),
                         }
                     }
@@ -1030,6 +1034,7 @@ where
                                     }
                                 } else if strict()
                                     && (base.is_string_like()
+                                        || matches!(base, RuntimeValue::BigInt(_))
                                         || base.as_scalar().is_some_and(|word| {
                                             word.is_number() || word.is_boolean()
                                         }))
@@ -1128,7 +1133,8 @@ where
                     }
                 }
                 "inc" | "dec" => {
-                    let value = read(0)?;
+                    // A wrapper increments the number or BigInt it holds.
+                    let value = read(0)?.wasm_operand()?;
                     let result = match &value {
                         RuntimeValue::BigInt(number) => {
                             match bigint::increment(number, op == "inc") {

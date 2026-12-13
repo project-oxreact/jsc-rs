@@ -226,6 +226,7 @@ impl Runtime<'_> {
                 self.realm.box_scalar(*word)
             }
             Some(text @ (R::String(_) | R::Rope(_))) => self.realm.box_text(text, offset),
+            Some(R::BigInt(value)) => self.realm.box_bigint(value),
             // Boxed primitive objects need their own internal slots.
             _ => Err(Error::Unsupported {
                 offset,

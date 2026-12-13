@@ -178,6 +178,7 @@ pub(super) enum Host {
     NumberValue,
     BooleanValue,
     StringValue,
+    BigIntValue,
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -1957,6 +1958,7 @@ impl Builtin {
             Host::NumberValue => return runtime.number_object(),
             Host::BooleanValue => return runtime.boolean_object(),
             Host::StringValue => return runtime.string_object(),
+            Host::BigIntValue => return runtime.bigint_object(),
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
@@ -2334,19 +2336,14 @@ impl Builtin {
                 {
                     return Ok(first.to_js_string());
                 }
-                if let RuntimeValue::BigInt(value) = first {
-                    return match method {
-                        StringMethod::ToString => {
-                            let text =
-                                crate::interpreter::bigint::to_string_radix(value, args.get(1))?;
-                            Ok(RuntimeValue::text(&text))
-                        }
-                        StringMethod::ValueOf => Ok(first.clone()),
-                        _ => Err(Error::Unsupported {
-                            offset: self.offset,
-                            opcode: "op_call",
-                        }),
-                    };
+                // `BigInt.prototype` owns `toString` and `valueOf`, so a BigInt
+                // only reaches the Object.prototype versions of them after a
+                // script deleted its own.
+                if matches!(first, RuntimeValue::BigInt(_)) {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
                 }
                 if let RuntimeValue::Object(object) = first
                     && object.is_typed()

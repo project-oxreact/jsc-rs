@@ -1,0 +1,118 @@
+B new via value TypeError: function is not a constructor (evaluating 'new B(1)')
+B call via value 13
+B err via value RangeError: Not an integer
+B err via value2 SyntaxError: Failed to parse String to BigInt
+B err via value3 TypeError: Invalid argument type in ToBigInt operation
+B err via value4 TypeError: Invalid argument type in ToBigInt operation
+B err via value5 TypeError: Invalid argument type in ToBigInt operation
+B eq true
+B global desc function/true/false/true
+B asIntN value -1 255 function
+B asIntN err RangeError: number of bits cannot be negative
+B asIntN err2 TypeError: Invalid argument type in ToBigInt operation
+B asIntN err3 RangeError: number of bits larger than (2 ** 53) - 1
+B asIntN none TypeError: Invalid argument type in ToBigInt operation
+B asIntN direct 18446744073709551614
+replaced toString call SobjectSobject
+replaced toString strict SbigintSobject
+own prop on proto 7
+freeze proto true 5 6
+seal true undefined
+defineProperty xnumber/false/true/false["x"]
+reflect ownKeys 2,a,Symbol(Symbol.iterator)1
+setPrototypeOf wrapper unbox 5
+setPrototypeOf wrapper tostring 101
+inherit TypeError: 'this' value must be a BigInt or BigIntObject
+inherit recv TypeError: 'this' value must be a BigInt or BigIntObject
+proto call valueOf TypeError: 'this' value must be a BigInt or BigIntObject
+proto direct TypeError: 'this' value must be a BigInt or BigIntObject
+tag desc "BigInt"/false/false/true BigInt
+wrapper unique undefined true false true true false 2
+compare mix true true true true truetruetrue
+equality null false true true true
+not false true 1 y 0
+typeof arith bigint49 33-7-8491433156
+incr bigint8
+incr2 bigint6
+compound bigint16
+compound prim bigint8
+unary minus type bigint
+div zero RangeError: 0 is an invalid divisor value.
+mix err TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+mix err2 TypeError: Invalid mix of BigInt and other type in subtraction.
+string concat a1b234
+String ctor -91
+Number ctor 9 1.1805916207174113e+21
+Number ctor new object9
+Boolean ctor true true
+isNaN TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+parseInt 13
+Math.max TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+keyof 3xxtruetrue
+array keyed cbtrue
+string keyed TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+template 33
+array join 1-2-3110,2
+array fns object,bigint2
+Map key 3 12undefined
+Set 3 truefalse
+obj spread {}{}00
+Object.keys 0
+for-in 0
+Object.is true true false
+hasOwnProperty false true true
+propertyIsEnumerable false
+toString.call a10111212,345
+toString radix wrapper ff11111111377
+toString radix float 1207325511111111
+toString radix bad RangeError: toString() radix argument must be between 2 and 36
+toString radix neg RangeError: toString() radix argument must be between 2 and 36
+toString radix bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+toString radix symbol TypeError: Cannot convert a symbol to a number
+toString radix null RangeError: toString() radix argument must be between 2 and 36
+toLocaleString args 1,234
+toLocaleString big 1,180,591,620,717,411,303,424 -1,180,591,620,717,411,303,424 999 1,000 -1,000 1,234,567,890,123
+big toString 1omfro7zwmumr3umxudzyj6scg 67 -10000000000000000000000000
+valueOf identity true
+valueOf idem true biginttrue
+names toString0valueOf0asIntN2BigInt1
+fn descs "toString"/false/false/truenumber/false/false/true"asIntN"/false/false/truenumber/false/false/true
+fn not ctor TypeError: function is not a constructor (evaluating 'new BigInt.prototype.toString()')
+fn not ctor2 TypeError: function is not a constructor (evaluating 'new BigInt.asIntN()')
+fn no proto false false
+fn call this TypeError: 'this' value must be a BigInt or BigIntObject
+fn call this 2 TypeError: 'this' value must be a BigInt or BigIntObject
+fn call this 3 11121
+method detach TypeError: 'this' value must be a BigInt or BigIntObject
+method on other TypeError: 'this' value must be a BigInt or BigIntObject
+tag via proto BigIntBigIntBigInt
+symbol toPrimitive absent undefinedundefined
+constructor true
+instanceof true false false
+in TypeError: 1 is not an Object. (evaluating '"toString" in 1n')
+in prim TypeError: 1n is not an Object. (evaluating '"valueOf" in 1n')
+proto of prim true
+getOwnPropertyNames prim 0
+optional 11
+computed ff255
+computed2 255ff
+call prim missing TypeError: (1n).foo is not a function. (In '(1n).foo()', '(1n).foo' is undefined)
+call wrapper missing TypeError: Object(1n).foo is not a function. (In 'Object(1n).foo()', 'Object(1n).foo' is undefined)
+call prim missing computed TypeError: (1n)[k] is not a function. (In '(1n)[k]()', '(1n)[k]' is undefined)
+prim get undefinedfunction
+prim get length undefined
+sloppy prim assign NaN
+strict prim index assign TypeError: Attempted to assign to readonly property.
+this boxed call objectobjectbigint
+this boxed identity true false true2
+arrow this object
+method this objectobject
+getter this object
+class method this bigint
+generator object
+callback thisArg object
+callback thisArg2 bigint
+gc 150
+gc keep 2340
+gc nested 12345678901234567890123456789018ee90ff6c373e0ee4e3f0ad2
+gc collect 12379400392853802748991242241237940039285380274899124225

@@ -1287,77 +1287,89 @@ fn execute_script_inner<B: Copy>(
                     }
                     _ => None,
                 };
-                let hosted = match (&wasm, target) {
-                    (Some(function), _) => {
-                        let text = block
-                            .expression_spans
-                            .get(&offset)
-                            .and_then(|&(start, end)| source.get(start..end))
-                            .unwrap_or_default();
-                        Some(Runtime::new(&realm).call_wasm_function(
-                            function,
-                            &args,
-                            Site { offset, text },
-                        ))
-                    }
-                    (None, Callee::Host(builtin)) => {
-                        Some(host(builtin, &args, Runtime::new(&realm), source))
-                    }
-                    (None, Callee::Register(_)) if host_constructor.is_some() => {
-                        let text = block
-                            .expression_spans
-                            .get(&offset)
-                            .and_then(|&(start, end)| source.get(start..end))
-                            .unwrap_or_default();
-                        Some(match host_constructor.expect("checked above") {
-                            HostConstructor::Function | HostConstructor::GeneratorFunction => {
-                                unreachable!()
-                            }
-                            HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
+                let hosted =
+                    match (&wasm, target) {
+                        (Some(function), _) => {
+                            let text = block
+                                .expression_spans
+                                .get(&offset)
+                                .and_then(|&(start, end)| source.get(start..end))
+                                .unwrap_or_default();
+                            Some(Runtime::new(&realm).call_wasm_function(
+                                function,
                                 &args,
-                                construct,
                                 Site { offset, text },
-                            ),
-                            HostConstructor::ProxyRevocable if construct => {
-                                Err(Runtime::new(&realm).throw_type_error(
-                                    "Proxy.revocable is not a constructor",
+                            ))
+                        }
+                        (None, Callee::Host(builtin)) => {
+                            Some(host(builtin, &args, Runtime::new(&realm), source))
+                        }
+                        (None, Callee::Register(_)) if host_constructor.is_some() => {
+                            let text = block
+                                .expression_spans
+                                .get(&offset)
+                                .and_then(|&(start, end)| source.get(start..end))
+                                .unwrap_or_default();
+                            Some(match host_constructor.expect("checked above") {
+                                HostConstructor::Function | HostConstructor::GeneratorFunction => {
+                                    unreachable!()
+                                }
+                                HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
+                                    &args,
+                                    construct,
                                     Site { offset, text },
-                                ))
-                            }
-                            HostConstructor::ProxyRevocable => {
-                                Runtime::new(&realm).revocable_proxy(&args, Site { offset, text })
-                            }
-                            HostConstructor::FunctionPrototype if !construct => {
-                                Ok(Word::UNDEFINED.into())
-                            }
-                            HostConstructor::Eval | HostConstructor::FunctionPrototype => {
-                                Err(Error::Thrown {
+                                ),
+                                HostConstructor::ProxyRevocable if construct => {
+                                    Err(Runtime::new(&realm).throw_type_error(
+                                        "Proxy.revocable is not a constructor",
+                                        Site { offset, text },
+                                    ))
+                                }
+                                HostConstructor::ProxyRevocable => Runtime::new(&realm)
+                                    .revocable_proxy(&args, Site { offset, text }),
+                                HostConstructor::FunctionPrototype if !construct => {
+                                    Ok(Word::UNDEFINED.into())
+                                }
+                                HostConstructor::Eval | HostConstructor::FunctionPrototype => {
+                                    Err(Error::Thrown {
+                                        offset,
+                                        value: realm.not_constructor(
+                                            &active.frame().0.read(callee)?,
+                                            text,
+                                            kind == CallKind::SuperConstruct,
+                                        )?,
+                                    })
+                                }
+                                HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
+                                    &args,
+                                    construct,
+                                    Site { offset, text },
+                                ),
+                                HostConstructor::Number => {
+                                    Runtime::new(&realm).construct_number(&args, construct)
+                                }
+                                HostConstructor::Boolean => {
+                                    Runtime::new(&realm).construct_boolean(&args, construct)
+                                }
+                                HostConstructor::String => {
+                                    Runtime::new(&realm).construct_string(&args, construct, offset)
+                                }
+                                // `new BigInt` is not enabled: it throws as the
+                                // native constructor does.
+                                HostConstructor::BigInt if construct => Err(Error::Thrown {
                                     offset,
                                     value: realm.not_constructor(
                                         &active.frame().0.read(callee)?,
                                         text,
                                         kind == CallKind::SuperConstruct,
                                     )?,
-                                })
-                            }
-                            HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
-                                &args,
-                                construct,
-                                Site { offset, text },
-                            ),
-                            HostConstructor::Number => {
-                                Runtime::new(&realm).construct_number(&args, construct)
-                            }
-                            HostConstructor::Boolean => {
-                                Runtime::new(&realm).construct_boolean(&args, construct)
-                            }
-                            HostConstructor::String => {
-                                Runtime::new(&realm).construct_string(&args, construct, offset)
-                            }
-                        })
-                    }
-                    _ => None,
-                };
+                                }),
+                                HostConstructor::BigInt => Runtime::new(&realm)
+                                    .construct_bigint(&args, Site { offset, text }),
+                            })
+                        }
+                        _ => None,
+                    };
                 match (hosted, target) {
                     (Some(result), _) => {
                         match result {

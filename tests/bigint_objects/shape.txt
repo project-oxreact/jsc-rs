@@ -1,0 +1,26 @@
+typeof objectfunctionobjectbigintbigint
+identity true false true true false true false
+valueOf 10 true 10 bigint
+toString 10 -ff 11111111 -73 0 0 255
+toString radix err RangeError: toString() radix argument must be between 2 and 36
+toString radix err2 RangeError: toString() radix argument must be between 2 and 36
+toString radix err3 RangeError: toString() radix argument must be between 2 and 36
+toString radix conv ffff377
+toString radix NaN RangeError: toString() radix argument must be between 2 and 36
+toString radix wrapper ff
+toLocaleString 1,234,567 -5 0
+proto true true true BigInt true false true
+proto names toString,toLocaleString,valueOf,constructor|Symbol(Symbol.toStringTag)
+BigInt names asUintN,asIntN,length,name,prototype
+descs object/false/false/false number/false/false/true "BigInt"/false/false/true function/true/false/true function/true/false/true function/true/false/true function/true/false/true function/true/false/true function/true/false/true "BigInt"/false/false/true
+fn names BigInt1 toString0 valueOf0 toLocaleString0 asIntN22
+BigInt.prototype value TypeError: 'this' value must be a BigInt or BigIntObject
+BigInt.prototype toString TypeError: 'this' value must be a BigInt or BigIntObject
+recv valueOf TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject
+recv toString TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject
+recv toLocaleString TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject|TypeError:'this' value must be a BigInt or BigIntObject
+recv ok 5 10 1010 7
+radix before recv TypeError: 'this' value must be a BigInt or BigIntObject
+radix before recv2 TypeError: 'this' value must be a BigInt or BigIntObject
+new BigInt TypeError: function is not a constructor (evaluating 'new BigInt(1)')
+new BigInt none TypeError: function is not a constructor (evaluating 'new BigInt()')

@@ -456,6 +456,9 @@ impl Runtime<'_> {
             CollectionFunction::NumberStatic(method) => {
                 return self.number_static(method, args);
             }
+            CollectionFunction::BigIntStatic(method) => {
+                return self.bigint_static(method, args, Site { offset, text: &[] });
+            }
             CollectionFunction::StringIterator => {
                 return Err(Error::Unsupported {
                     offset,
@@ -540,6 +543,7 @@ impl Runtime<'_> {
             | CollectionFunction::SymbolPrototype(_)
             | CollectionFunction::PrimitivePrototype(_)
             | CollectionFunction::NumberStatic(_)
+            | CollectionFunction::BigIntStatic(_)
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))

@@ -20,6 +20,7 @@ pub(crate) enum HostConstructor {
     Number,
     Boolean,
     String,
+    BigInt,
 }
 
 impl ObjectRef {

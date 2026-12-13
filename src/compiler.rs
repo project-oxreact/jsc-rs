@@ -1015,6 +1015,12 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
+            "BigInt" => self.emit_call(
+                Callee::Host(Host::BigIntValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
             "RegExp" => self.emit_call(
                 Callee::Host(Host::RegExpValue),
                 &[],

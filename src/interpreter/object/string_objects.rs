@@ -179,9 +179,11 @@ impl Realm {
         }
     }
 
-    /// Whether `id` is a wrapper of a number, a boolean or a string.
+    /// Whether `id` is a wrapper of a number, a boolean, a string or a BigInt.
     pub(super) fn is_boxed(self: &Rc<Self>, id: Value) -> bool {
-        self.boxed_scalar(id).is_some() || self.boxed_text(id).is_some()
+        self.boxed_scalar(id).is_some()
+            || self.boxed_text(id).is_some()
+            || self.boxed_bigint(id).is_some()
     }
 
     /// Makes `String.prototype` a wrapper of the empty string and defines

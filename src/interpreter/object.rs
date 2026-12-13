@@ -23,6 +23,7 @@ mod object_spread;
 mod private_fields;
 mod promise;
 pub(super) use private_fields::PrivateAccess;
+mod bigint_objects;
 mod primitive_objects;
 mod prototypes;
 pub(super) mod proxy;
@@ -95,6 +96,8 @@ pub(in crate::interpreter) enum CollectionFunction {
     PrimitivePrototype(primitive_objects::PrimitiveMethod),
     /// A function property of `Number`.
     NumberStatic(primitive_objects::NumberStatic),
+    /// `BigInt.asIntN` and `BigInt.asUintN`.
+    BigIntStatic(bigint_objects::BigIntStatic),
     /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
     /// but there are no string iterator objects, so calling it is unsupported.
     StringIterator,
