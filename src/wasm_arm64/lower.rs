@@ -394,7 +394,7 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
-            0x20 | 0x21 | 0x22 => {
+            0x20..=0x22 => {
                 let index = reader
                     .parse_var_uint32()
                     .ok_or(LowerError::Invalid("local index"))?;

@@ -148,7 +148,7 @@ fn eval_i32(op: Op, lhs: i32, rhs: i32) -> Result<i32, TrapKind> {
         Op::I32Add => lhs.wrapping_add(rhs),
         Op::I32Sub => lhs.wrapping_sub(rhs),
         Op::I32Mul => lhs.wrapping_mul(rhs),
-        Op::I32DivS => lhs.checked_div(rhs).ok_or_else(|| {
+        Op::I32DivS => lhs.checked_div(rhs).ok_or({
             if rhs == 0 {
                 TrapKind::IntegerDivideByZero
             } else {
@@ -177,7 +177,7 @@ fn eval_i64(op: Op, lhs: i64, rhs: i64) -> Result<i64, TrapKind> {
         Op::I64Add => lhs.wrapping_add(rhs),
         Op::I64Sub => lhs.wrapping_sub(rhs),
         Op::I64Mul => lhs.wrapping_mul(rhs),
-        Op::I64DivS => lhs.checked_div(rhs).ok_or_else(|| {
+        Op::I64DivS => lhs.checked_div(rhs).ok_or({
             if rhs == 0 {
                 TrapKind::IntegerDivideByZero
             } else {

@@ -251,9 +251,7 @@ fn deep_expression_spills_to_the_frame() {
     for _ in 0..30 {
         code.extend([0x41, 1]);
     }
-    for _ in 0..29 {
-        code.push(0x6a);
-    }
+    code.extend(std::iter::repeat_n(0x6a, 29));
     code.push(0x0b);
     let bytes = module_for(&[], &[I32], &[0], &code);
     let lowered = lower(&bytes);

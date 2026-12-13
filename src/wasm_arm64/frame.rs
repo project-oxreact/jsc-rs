@@ -148,7 +148,7 @@ fn store_at(
     offset: u32,
     value: Gpr,
 ) -> Result<(), EncodeError> {
-    if offset % 8 == 0 && offset / 8 <= 0xfff {
+    if offset.is_multiple_of(8) && offset / 8 <= 0xfff {
         enc.load_store_unsigned(MemSize::X, MemOp::Store, value, base, i64::from(offset))?;
         return Ok(());
     }
@@ -166,7 +166,7 @@ fn load_at(
     offset: u32,
     value: Gpr,
 ) -> Result<(), EncodeError> {
-    if offset % 8 == 0 && offset / 8 <= 0xfff {
+    if offset.is_multiple_of(8) && offset / 8 <= 0xfff {
         enc.load_store_unsigned(MemSize::X, MemOp::Load, value, base, i64::from(offset))?;
         return Ok(());
     }
@@ -206,7 +206,7 @@ pub fn emit_prologue(enc: &mut AArch64Encoder, layout: &FrameLayout) -> Result<(
         // `sp` is still the frame base here, so the saved slots are addressed
         // from it directly.
         let offset = index as u32 * 8;
-        if offset % 8 == 0 && offset / 8 <= 0xfff {
+        if offset.is_multiple_of(8) && offset / 8 <= 0xfff {
             enc.load_store_unsigned(MemSize::X, MemOp::Store, reg, Gpr::SP, i64::from(offset))?;
         } else {
             enc.materialize_u32(offset, SCRATCH0);
@@ -224,7 +224,7 @@ pub fn emit_prologue(enc: &mut AArch64Encoder, layout: &FrameLayout) -> Result<(
 pub fn emit_epilogue(enc: &mut AArch64Encoder, layout: &FrameLayout) -> Result<(), EncodeError> {
     for (index, &reg) in SAVED.iter().enumerate() {
         let offset = index as u32 * 8;
-        if offset % 8 == 0 && offset / 8 <= 0xfff {
+        if offset.is_multiple_of(8) && offset / 8 <= 0xfff {
             enc.load_store_unsigned(MemSize::X, MemOp::Load, reg, Gpr::FP, i64::from(offset))?;
         } else {
             enc.materialize_u32(offset, SCRATCH0);
