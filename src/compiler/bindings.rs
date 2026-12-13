@@ -44,7 +44,7 @@ pub(super) enum Binding {
 pub(super) struct Entry {
     pub(super) binding: Binding,
     ready: Option<Slot>,
-    captured: bool,
+    pub(super) captured: bool,
     captured_ready: Option<i32>,
     pub(super) lexical: bool,
     private_function: bool,
@@ -275,10 +275,18 @@ impl Compiler<'_> {
             return self.mark_initialized(name, offset);
         }
         let inferred = if name == "*default*" { "default" } else { name };
+        let target = if kind == DeclKind::Var && self.has_with(name) {
+            Some(self.resolve_object(name)?)
+        } else {
+            None
+        };
         let value = match init {
             Some(id) => self.expr_with_name(p, id, depth, InferredName::Binding(inferred))?,
             None => self.constant(Word::UNDEFINED)?,
         };
+        if let Some(object) = target {
+            return self.write_object_name(name, object, value);
+        }
         self.initialize_name(kind, name, offset, value)
     }
 

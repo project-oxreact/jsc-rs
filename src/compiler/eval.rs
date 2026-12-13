@@ -45,10 +45,13 @@ impl Compiler<'_> {
     ) -> Result<i32> {
         // Resolve before argument evaluation. Only the original intrinsic
         // receives the direct scope. A shadow or replacement is a normal call.
-        let callee = self.identifier("eval", call.0)?;
+        let (callee, receiver) = self.identifier_call("eval", call.0)?;
         if spread::contains(p, arguments) {
             let args = self.spread_arguments(p, arguments, depth)?;
-            let receiver = self.constant(Word::UNDEFINED)?;
+            let receiver = match receiver {
+                Some(r) => r,
+                None => self.constant(Word::UNDEFINED)?,
+            };
             let (offset, dst) = self.varargs_site(
                 Callee::Register(callee),
                 receiver,
@@ -64,7 +67,7 @@ impl Compiler<'_> {
         for &arg in arguments {
             inputs.push(self.expr(p, arg, depth)?);
         }
-        let this = self.argument_window(&inputs, None)?;
+        let this = self.argument_window(&inputs, receiver)?;
         let dst = self.local()?;
         // The site describes the scope and lexical this, so an uninitialized
         // derived receiver is checked only when eval actually reads it.

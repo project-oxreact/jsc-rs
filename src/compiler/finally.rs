@@ -81,7 +81,7 @@ impl Compiler<'_> {
         self.constant(Word::from_i32(tag))
     }
 
-    fn reset_completion(&mut self) -> Result<()> {
+    pub(super) fn reset_completion(&mut self) -> Result<()> {
         if self.is_script() {
             let undefined = self.constant(Word::UNDEFINED)?;
             self.mov(self.completion, undefined)?;

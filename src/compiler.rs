@@ -870,7 +870,9 @@ impl<'a> Compiler<'a> {
                     pending.extend(alternate);
                     continue;
                 }
-                StmtKind::While { body, .. } | StmtKind::DoWhile { body, .. } => {
+                StmtKind::With { body, .. }
+                | StmtKind::While { body, .. }
+                | StmtKind::DoWhile { body, .. } => {
                     pending.push(*body);
                     continue;
                 }
@@ -1792,6 +1794,7 @@ impl<'a> Compiler<'a> {
                 self.transfer(finally::Transfer::Jump { index, target })?;
             }
             StmtKind::Block(_) => self.block(p, id, next)?,
+            StmtKind::With { object, body } => self.with_statement(p, *object, *body, next)?,
             StmtKind::If {
                 test,
                 consequent,

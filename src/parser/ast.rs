@@ -362,6 +362,10 @@ pub enum StmtKind {
         discriminant: ExprId,
         cases: Vec<SwitchCase>,
     },
+    With {
+        object: ExprId,
+        body: StmtId,
+    },
     While {
         test: ExprId,
         body: StmtId,

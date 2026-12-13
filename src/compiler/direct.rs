@@ -276,6 +276,7 @@ impl Compiler<'_> {
             return Err(unsupported());
         }
         let mut inputs = Vec::new();
+        let mut receiver = None;
         let callee = match &p.expr(member).kind {
             ExprKind::Member {
                 object, property, ..
@@ -300,7 +301,9 @@ impl Compiler<'_> {
                 Callee::Function(self.direct_function(p, *id, None, next)?)
             }
             ExprKind::Identifier(name) if self.dynamic_name(name) => {
-                Callee::Register(self.identifier(name, offset)?)
+                let (function, base) = self.identifier_call(name, offset)?;
+                receiver = base;
+                Callee::Register(function)
             }
             ExprKind::Identifier(name) => match self.resolve(name)? {
                 Some(Binding::Function(index)) => Callee::Function(index),
@@ -395,7 +398,10 @@ impl Compiler<'_> {
                 }
             };
             let args = self.spread_arguments(p, arguments, next)?;
-            let receiver = self.constant(Word::UNDEFINED)?;
+            let receiver = match receiver {
+                Some(r) => r,
+                None => self.constant(Word::UNDEFINED)?,
+            };
             return self.emit_varargs(target, receiver, args, call, CallKind::Call);
         }
         for &arg in arguments {
@@ -457,7 +463,7 @@ impl Compiler<'_> {
             }
             return self.sum_precise(&inputs, call);
         }
-        self.emit_call(callee, &inputs, call, construct)
+        self.emit_call_with_receiver(callee, &inputs, call, construct, receiver)
     }
 
     // Ordinary Get bytecodes let length and index getters suspend the

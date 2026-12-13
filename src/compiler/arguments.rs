@@ -213,9 +213,12 @@ pub(super) fn references(p: &Program) -> References {
         functions: needed,
         direct_eval,
         dynamic: p
-            .expressions
+            .statements
             .iter()
-            .any(|expr| dynamic_reference(p, &expr.kind)),
+            .any(|s| matches!(s.kind, StmtKind::With { .. }))
+            || p.expressions
+                .iter()
+                .any(|expr| dynamic_reference(p, &expr.kind)),
         block_arguments,
     }
 }

@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 // Not a possible identifier in source text.
 pub(super) const VAR_OBJECT: &str = "eval.vars";
+const WITH_OBJECT: &str = "with.object";
 
 pub(super) fn var_scope(scopes: &[Scope]) -> Option<usize> {
     scopes.iter().rposition(|s| s.contains_key(VAR_OBJECT))
@@ -208,15 +209,97 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn var_objects<'a>(&'a self, name: &'a str) -> impl Iterator<Item = Slot> + 'a {
+    // Use a fresh captured register for each iteration. The scope exists
+    // only in the compiler: branches and exception handlers outside this
+    // statement have no references to it, so no runtime pop is required.
+    pub(super) fn with_statement(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        body: StmtId,
+        depth: u16,
+    ) -> Result<()> {
+        let span = p.expr(object).span;
+        let call = (span.start.offset, span.end.offset);
+        let input = self.expr(p, object, depth)?;
+        self.scopes.push(Scope::new());
+        if !self.controls.is_empty() {
+            self.fresh_environment()?;
+        }
+        self.emit_call(
+            Callee::Host(Host::ObjectHasOwnTarget),
+            &[input],
+            call,
+            false,
+        )?;
+        let boxed = self.emit_call(Callee::Host(Host::ObjectValue), &[input], call, false)?;
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(WITH_OBJECT.into(), Entry::local(self.level, boxed, false));
+        self.reset_completion()?;
+        self.statement(p, body, depth)?;
+        self.leave_scope();
+        Ok(())
+    }
+
+    fn environments_for<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, Slot, bool)> + 'a {
         self.scopes
             .iter()
+            .enumerate()
             .rev()
-            .take_while(move |scope| !scope.contains_key(name))
-            .filter_map(|scope| match scope.get(VAR_OBJECT)?.binding {
-                Binding::Local { slot, .. } => Some(slot),
-                _ => None,
+            .take_while(move |(_, scope)| !scope.contains_key(name))
+            .filter_map(|(index, scope)| {
+                let with = scope.get(WITH_OBJECT);
+                let entry = with.or_else(|| scope.get(VAR_OBJECT))?;
+                let Binding::Local { slot, .. } = entry.binding else {
+                    unreachable!()
+                };
+                Some((index, slot, with.is_some()))
             })
+    }
+
+    pub(super) fn has_with(&self, name: &str) -> bool {
+        self.environments_for(name).any(|(_, _, with)| with)
+    }
+
+    // A declarative or global binding supplies undefined as the implicit
+    // receiver. Only a successful with binding supplies its object.
+    pub(super) fn identifier_call(
+        &mut self,
+        name: &str,
+        offset: usize,
+    ) -> Result<(i32, Option<i32>)> {
+        if !self.has_with(name) {
+            return Ok((self.identifier(name, offset)?, None));
+        }
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = self.snapshot(undefined)?;
+        let object = self.resolve_reference(name, Some(receiver))?;
+        let function = self.read_object_name(name, offset, object, false)?;
+        Ok((function, Some(receiver)))
+    }
+
+    fn check_unscopables(&mut self, object: i32, key: i32, next: Label) -> Result<()> {
+        let symbol = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Unscopables)),
+            &[],
+            (0, 0),
+            false,
+        )?;
+        let exclusions = self.get_member((object, symbol))?;
+        let check = self.conversion_test("op_is_object", exclusions)?;
+        let allowed = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(check)], allowed)?;
+        let blocked = self.get_member((exclusions, key))?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(blocked)], next)?;
+        self.out.bind(allowed)?;
+        Ok(())
     }
 
     // Keep the slot-only path for scripts which neither observe the global
@@ -264,7 +347,7 @@ impl Compiler<'_> {
             || self.block_names.mutable_names.contains(name))
             && name != "this"
             && !name.contains('.')
-            && self.var_objects(name).next().is_some()
+            && self.environments_for(name).next().is_some()
             && !matches!(self.builtin(name), Some(Host::Shell(_)))
             && (self.shell
                 || !matches!(
@@ -282,13 +365,20 @@ impl Compiler<'_> {
     // Resolve before the RHS. A call on the RHS may itself add a closer
     // binding. An undefined register means continue with static resolution.
     pub(super) fn resolve_object(&mut self, name: &str) -> Result<i32> {
+        self.resolve_reference(name, None)
+    }
+
+    fn resolve_reference(&mut self, name: &str, receiver: Option<i32>) -> Result<i32> {
         let result = self.local()?;
         let undefined = self.constant(Word::UNDEFINED)?;
         self.mov(result, undefined)?;
         let key = self.constant(RuntimeValue::text(name))?;
         let done = self.out.new_label();
-        let slots: Vec<_> = self.var_objects(name).collect();
-        for slot in slots {
+        let slots: Vec<_> = self.environments_for(name).collect();
+        for (index, slot, with) in slots {
+            if with && index < self.base {
+                self.scopes[index].get_mut(WITH_OBJECT).unwrap().captured = true;
+            }
             let object = self.load(slot)?;
             let has = self.local()?;
             self.emit(
@@ -298,6 +388,12 @@ impl Compiler<'_> {
             let next = self.out.new_label();
             self.out
                 .branch(opcode("op_jfalse"), &[Register(has)], next)?;
+            if with {
+                self.check_unscopables(object, key, next)?;
+                if let Some(receiver) = receiver {
+                    self.mov(receiver, object)?;
+                }
+            }
             self.mov(result, object)?;
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(next)?;
@@ -350,6 +446,24 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
         let key = self.constant(RuntimeValue::text(name))?;
+        if !typeof_ && self.has_with(name) {
+            // An unscopables getter can remove the property after HasBinding.
+            // JSC reports the missing slot on Get. A proxy gets a single
+            // [[Get]] trap even if that trap returns undefined.
+            let found = self.out.new_label();
+            let proxy = self.emit_call(Callee::Host(Host::IsProxy), &[object], (0, 0), false)?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(proxy)], found)?;
+            let present = self.local()?;
+            self.emit(
+                "op_in_by_val",
+                &[Register(present), Register(object), Register(key)],
+            )?;
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(present)], found)?;
+            self.missing_in_default(name)?;
+            self.out.bind(found)?;
+        }
         let result = self.get_member((object, key))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -371,6 +485,22 @@ impl Compiler<'_> {
         let key = self.constant(RuntimeValue::text(name))?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], fallback)?;
+        if self.has_with(name) {
+            // SetMutableBinding checks existence again after RHS effects,
+            // without re-running Symbol.unscopables or changing the base.
+            let present = self.local()?;
+            self.emit(
+                "op_in_by_val",
+                &[Register(present), Register(object), Register(key)],
+            )?;
+            if self.strict {
+                let found = self.out.new_label();
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(present)], found)?;
+                self.missing_in_default(name)?;
+                self.out.bind(found)?;
+            }
+        }
         self.set_member((object, key), value, false)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(fallback)?;
@@ -379,6 +509,7 @@ impl Compiler<'_> {
                 slot,
                 mutable: true,
             }) => self.store(slot, value)?,
+            _ if !self.strict && self.is_private_function(name) => {}
             Some(Binding::Local { .. } | Binding::Function(_)) => {
                 self.throw_error("TypeError", "Attempted to assign to readonly property.")?
             }
