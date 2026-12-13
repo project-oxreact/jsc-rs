@@ -16,6 +16,8 @@ pub(crate) enum HostConstructor {
     RegExp,
     Proxy,
     ProxyRevocable,
+    Number,
+    Boolean,
 }
 
 impl ObjectRef {

@@ -1,0 +1,30 @@
+// Receivers of the members, errors, and how sloppy and strict code see a primitive this.
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var N = Number, B = Boolean, n = new Number(2), b = new Boolean(true);
+show("radix error", function () { return (1).toString(1); });
+show("toFixed error", function () { return (1).toFixed(101); });
+show("toPrecision error", function () { return (1).toPrecision(0); });
+show("toExponential error", function () { return (1).toExponential(-1); });
+show("this errors", function () { var r = []; var f = [Number.prototype.toString, Number.prototype.valueOf, Number.prototype.toFixed, Number.prototype.toPrecision, Number.prototype.toExponential]; [undefined, null, "s", true, {}, [], 1n, Symbol(), function () {}, new Boolean(1)].forEach(function (v) { try { f[1].call(v); } catch (e) { r.push(e.message); } }); return r.join("|"); });
+show("this errors 2", function () { var r = []; [Number.prototype.toString, Number.prototype.toFixed, Number.prototype.toPrecision, Number.prototype.toExponential, Number.prototype.toLocaleString].forEach(function (f) { try { f.call("x"); } catch (e) { r.push(e.message); } }); return r.join("|"); });
+show("boolean errors", function () { var r = []; [undefined, null, 1, "s", {}, Symbol(), new Number(1)].forEach(function (v) { try { Boolean.prototype.valueOf.call(v); } catch (e) { r.push(e.message); } try { Boolean.prototype.toString.call(v); } catch (e) { r.push(e.message); } }); return r.join("|"); });
+show("call with wrappers", function () { return Number.prototype.valueOf.call(new Number(3)) + " " + Boolean.prototype.toString.call(new Boolean(false)) + Number.prototype.toString.call(7, 2); });
+show("Number.prototype.valueOf.call", function () { return Number.prototype.valueOf.call(3); });
+show("Number.prototype.valueOf.call bad", function () { return Number.prototype.valueOf.call("x"); });
+show("Boolean.prototype.valueOf bad", function () { return Boolean.prototype.valueOf.call(1); });
+show("assign prim", function () { (1).x = 2; true.y = 3; return (1).x + " " + true.y; });
+show("assign prim strict", function () { "use strict"; (1).x = 2; return 1; });
+show("assign prim strict bool", function () { "use strict"; var b = true; b.y = 2; return 1; });
+show("sloppy this", function () { Number.prototype.me = function () { return typeof this + (this == 1); }; Boolean.prototype.me = function () { return typeof this + (this == true) ; }; try { return (1).me() + " " + true.me(); } finally { delete Number.prototype.me; delete Boolean.prototype.me; } });
+show("strict this", function () { Number.prototype.me2 = function () { "use strict"; return typeof this; }; try { return (1).me2() + (2).me2(); } finally { delete Number.prototype.me2; } });
+show("sloppy this number", function () { Number.prototype.me = function () { return typeof this; }; return (1).me(); });
+show("strict this number", function () { Number.prototype.me2 = function () { "use strict"; return typeof this; }; return (1).me2(); });
+show("proto property", function () { Number.prototype.zork = 5; Boolean.prototype.zork = 6; try { return (1).zork + " " + new Number(1).zork + true.zork + Object(false).zork; } finally { delete Number.prototype.zork; delete Boolean.prototype.zork; } });
+show("symbol", function () { return new Number(Symbol()); });
+show("call this", function () { function f() { return typeof this; } return f.call(1) + f.call(true) + f.call(n) + f.apply(false); });
+show("get/set proto", function () { var w = new Number(1); Object.setPrototypeOf(w, Boolean.prototype); try { return w.toString(); } catch (e) { return e.message; } });
+show("proto assign", function () { var o = Object.create(Number.prototype); try { return o.valueOf(); } catch (e) { return e.message; } });
+show("proto toString", function () { return Number.prototype.toString(); });
+show("Boolean proto toString", function () { return Boolean.prototype.toString(); });
+show("Number.prototype value", function () { return Number.prototype + 1; });
+show("toString this", function () { Number.prototype.tt = function () { return this; }; try { var r = (5).tt(); return typeof r + (r === 5) + (r + 1); } finally { delete Number.prototype.tt; } });

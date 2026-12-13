@@ -204,8 +204,9 @@ impl RuntimeValue {
             Self::Object(o) if o.conversion_primitive()?.is_some() => {
                 Err(super::object::symbol_number_error())
             }
-            Self::Object(o) => match o.wasm_primitive()? {
-                // A WebAssembly.Global converts as the value its valueOf returns.
+            Self::Object(o) => match o.ordinary_primitive()? {
+                // A WebAssembly.Global or a wrapper converts as the value its
+                // valueOf returns.
                 Some(primitive) => primitive.try_to_number(),
                 None => match o.typed_text()? {
                     Some(text) => Ok(number::to_number(&text.encode_utf16().collect::<Vec<_>>())),
@@ -271,6 +272,9 @@ impl RuntimeValue {
                 }
                 if let Some(text) = object.wasm_global_text()? {
                     return Ok(Some(text));
+                }
+                if let Some(primitive) = object.boxed_primitive()? {
+                    return Ok(Some(primitive.to_js_string()));
                 }
                 if object.has_conversion_hook()? {
                     return Ok(None);
@@ -471,7 +475,7 @@ impl RuntimeValue {
         let primitive = |value: &Self| match value {
             Self::Object(object) => match object.wrapper_primitive()? {
                 Some(symbol) => Ok(Some(Self::Symbol(symbol))),
-                None => object.wasm_primitive(),
+                None => object.ordinary_primitive(),
             },
             _ => Ok(None),
         };
@@ -489,7 +493,7 @@ impl RuntimeValue {
     /// `WebAssembly.Global` replaced by its value.
     pub(super) fn wasm_operand(self) -> Result<Self, Error> {
         match &self {
-            Self::Object(object) => Ok(object.wasm_primitive()?.unwrap_or(self)),
+            Self::Object(object) => Ok(object.ordinary_primitive()?.unwrap_or(self)),
             _ => Ok(self),
         }
     }

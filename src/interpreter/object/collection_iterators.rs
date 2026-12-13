@@ -450,6 +450,12 @@ impl Runtime<'_> {
             CollectionFunction::SymbolPrototype(method) => {
                 return self.symbol_prototype_method(method, receiver, offset);
             }
+            CollectionFunction::PrimitivePrototype(method) => {
+                return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
+            }
+            CollectionFunction::NumberStatic(method) => {
+                return self.number_static(method, args);
+            }
             CollectionFunction::StringIterator => {
                 return Err(Error::Unsupported {
                     offset,
@@ -532,6 +538,8 @@ impl Runtime<'_> {
             | CollectionFunction::RegExpProtoSource
             | CollectionFunction::RegExpProtoFlags
             | CollectionFunction::SymbolPrototype(_)
+            | CollectionFunction::PrimitivePrototype(_)
+            | CollectionFunction::NumberStatic(_)
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))

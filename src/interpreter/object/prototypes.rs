@@ -44,8 +44,10 @@ pub(super) struct Prototypes {
     global: Value,
     pub(super) array: Value,
     pub(super) string: Value,
-    number: Value,
-    boolean: Value,
+    pub(super) number: Value,
+    pub(super) boolean: Value,
+    number_constructor: Value,
+    boolean_constructor: Value,
     bigint: Value,
     pub(super) map: Value,
     pub(super) set: Value,
@@ -78,6 +80,8 @@ impl Prototypes {
             self.string,
             self.number,
             self.boolean,
+            self.number_constructor,
+            self.boolean_constructor,
             self.bigint,
             self.map,
             self.set,
@@ -136,6 +140,16 @@ impl Realm {
         self.load(self.prototypes()?.regexp_constructor)
     }
 
+    /// The `Number` function object.
+    pub(super) fn number_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.number_constructor)
+    }
+
+    /// The `Boolean` function object.
+    pub(super) fn boolean_constructor_value(self: &Rc<Self>) -> Result<R, Error> {
+        self.load(self.prototypes()?.boolean_constructor)
+    }
+
     /// The `Symbol` function object.
     pub(super) fn symbol_object(self: &Rc<Self>) -> Result<R, Error> {
         self.load(self.prototypes()?.symbol)
@@ -189,6 +203,16 @@ impl Realm {
         let string = space.new_object(Some(object))?;
         let number = space.new_object(Some(object))?;
         let boolean = space.new_object(Some(object))?;
+        let number_constructor =
+            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        let boolean_constructor =
+            space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
+        self.init_primitive_objects(
+            object,
+            global,
+            (number, number_constructor),
+            (boolean, boolean_constructor),
+        )?;
         let bigint = space.new_object(Some(object))?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
@@ -731,6 +755,8 @@ impl Realm {
             string,
             number,
             boolean,
+            number_constructor,
+            boolean_constructor,
             bigint,
             map,
             set,

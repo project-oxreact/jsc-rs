@@ -28,8 +28,8 @@ use crate::{
     buffers::ElementType,
     interpreter::{
         CollectionMethod, Error, GroupByKind, HexMethod, IteratorMethod, JsonMethod, ObjectMethod,
-        ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
-        TypedMethod, TypedStep, WellKnown, reflect_call,
+        ObjectPrototypeMethod, PrimitiveMethod, PrototypeKind, Receiver, ReflectMethod, Runtime,
+        Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, reflect_call,
     },
     number, number_format, numeric, string_normalize, string_replace, strings,
 };
@@ -137,6 +137,9 @@ pub(super) enum Host {
     IsCallable,
     PromiseValue,
     ShellFunction(bool),
+    /// `Number` and `Boolean` read as values.
+    NumberValue,
+    BooleanValue,
     Date(Date),
     ArrayBuffer,
     IsView,
@@ -1258,13 +1261,8 @@ impl Builtin {
                 }
                 return Ok(RuntimeValue::String(units.into()));
             }
-            Host::Number => {
-                let number = match args.first() {
-                    Some(RuntimeValue::BigInt(value)) => crate::interpreter::bigint::to_f64(value),
-                    _ => args.first().map_or(0.0, RuntimeValue::to_number),
-                };
-                Word::from_number_purified(number)
-            }
+            Host::Number => return runtime.construct_number(args, self.construct),
+            Host::Boolean => return runtime.construct_boolean(args, self.construct),
             Host::BigInt => {
                 if self.construct {
                     let text = String::from_utf16_lossy(site.text);
@@ -1284,7 +1282,6 @@ impl Builtin {
                     crate::interpreter::bigint::as_int_n(bits, &value, signed)?,
                 ));
             }
-            Host::Boolean => Word::from_bool(first.truthy()),
             Host::Uri(builtin) => return uri::call(builtin, args, &runtime, site),
             Host::MathRandom => Word::from_number_purified(runtime.random()),
             Host::Math(math) => {
@@ -1556,6 +1553,8 @@ impl Builtin {
             Host::RegExpValue => return runtime.regexp_constructor(),
             Host::PromiseValue => return runtime.promise_constructor(),
             Host::ShellFunction(print) => return runtime.shell_function(print),
+            Host::NumberValue => return runtime.number_object(),
+            Host::BooleanValue => return runtime.boolean_object(),
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
@@ -2034,6 +2033,7 @@ fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<Runtim
         Host::StringFromCharCode
             | Host::StringFromCodePoint
             | Host::ParseInt
+            | Host::ParseFloat
             | Host::BigIntAsIntN
             | Host::BigIntAsUintN
             | Host::Date(_)
@@ -2046,15 +2046,23 @@ fn unwrap_globals(host: Host, args: &[RuntimeValue]) -> Result<Option<Vec<Runtim
         return Ok(None);
     }
     let skip = usize::from(host.takes_receiver());
+    // A string method converts its arguments only on a string. An array
+    // searches for the argument itself.
+    let text_receiver = !matches!(host, Host::StringMethod(_))
+        || args.first().is_some_and(RuntimeValue::is_string_like);
     let mut changed = None;
     for (index, value) in args.iter().enumerate() {
         let RuntimeValue::Object(object) = value else {
             continue;
         };
-        let Some(primitive) = object.wasm_primitive()? else {
-            continue;
+        let (primitive, boxed) = match object.wasm_primitive()? {
+            Some(primitive) => (primitive, false),
+            None => match object.boxed_primitive()? {
+                Some(primitive) => (primitive, true),
+                None => continue,
+            },
         };
-        if numeric {
+        if numeric || (boxed && index >= skip && text_receiver) {
             changed.get_or_insert_with(|| args.to_vec())[index] = primitive;
         } else if index >= skip && primitive.is_bigint() {
             return Err(Error::Unsupported {
@@ -2233,92 +2241,16 @@ impl NumberMethod {
         runtime: &Runtime<'_>,
         site: Site<'_>,
     ) -> Result<RuntimeValue, Error> {
-        let argument = args.first();
-        match self {
-            Self::Fixed => {
-                let digits = argument.map_or(0.0, to_integer);
-                if !(0.0..=100.0).contains(&digits) {
-                    return Err(runtime
-                        .throw_range_error("toFixed() argument must be between 0 and 100", site));
-                }
-                let text = number_format::to_fixed(value, digits as usize).map_err(|error| {
-                    number_format_error(
-                        error,
-                        runtime,
-                        site,
-                        "toFixed() argument must be between 0 and 100",
-                    )
-                })?;
-                Ok(string(text))
-            }
-            Self::Exponential => {
-                let digits = match argument {
-                    None => None,
-                    Some(argument) if argument.as_scalar() == Some(Word::UNDEFINED) => None,
-                    Some(argument) => Some(to_integer(argument)),
-                };
-                if let Some(digits) = digits {
-                    if !value.is_finite() {
-                        return Ok(string(number_format::to_string(value)));
-                    }
-                    if !(0.0..=100.0).contains(&digits) {
-                        return Err(runtime.throw_range_error(
-                            "toExponential() argument must be between 0 and 100",
-                            site,
-                        ));
-                    }
-                    let text = number_format::to_exponential(value, Some(digits as usize))
-                        .map_err(|error| {
-                            number_format_error(
-                                error,
-                                runtime,
-                                site,
-                                "toExponential() argument must be between 0 and 100",
-                            )
-                        })?;
-                    Ok(string(text))
-                } else {
-                    let text = number_format::to_exponential(value, None).map_err(|error| {
-                        number_format_error(
-                            error,
-                            runtime,
-                            site,
-                            "toExponential() argument must be between 0 and 100",
-                        )
-                    })?;
-                    Ok(string(text))
-                }
-            }
-            Self::Precision => {
-                let Some(argument) = argument else {
-                    return Ok(string(number_format::to_string(value)));
-                };
-                if argument.as_scalar() == Some(Word::UNDEFINED) {
-                    return Ok(string(number_format::to_string(value)));
-                }
-                if !value.is_finite() {
-                    return Ok(string(number_format::to_string(value)));
-                }
-                let precision = to_integer(argument);
-                if !(1.0..=100.0).contains(&precision) {
-                    return Err(runtime.throw_range_error(
-                        "toPrecision() argument must be between 1 and 100",
-                        site,
-                    ));
-                }
-                let text = number_format::to_precision(value, Some(precision as usize)).map_err(
-                    |error| {
-                        number_format_error(
-                            error,
-                            runtime,
-                            site,
-                            "toPrecision() argument must be between 1 and 100",
-                        )
-                    },
-                )?;
-                Ok(string(text))
-            }
-        }
+        runtime.number_method(
+            match self {
+                Self::Fixed => PrimitiveMethod::NumberToFixed,
+                Self::Precision => PrimitiveMethod::NumberToPrecision,
+                Self::Exponential => PrimitiveMethod::NumberToExponential,
+            },
+            value,
+            args,
+            site,
+        )
     }
 }
 

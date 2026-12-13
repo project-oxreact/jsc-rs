@@ -284,6 +284,13 @@ impl super::Runtime<'_> {
             {
                 Node::Undefined
             }
+            // A Number or Boolean wrapper is written as the value it holds.
+            cell if realm.boxed_scalar(cell).is_some() => {
+                match realm.root(cell)?.boxed_primitive()? {
+                    Some(R::Scalar(word)) => return self.json_node(Value::Scalar(word)),
+                    _ => return Err(Error::Heap),
+                }
+            }
             cell => match realm.strings.borrow().get(&cell) {
                 Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
                 Some(super::StoredString::Rope(rope)) => Node::String(

@@ -1,0 +1,18 @@
+typeof Number.prototype object
+Number.prototype names toLocaleString,valueOf,toFixed,toExponential,toPrecision,toString,constructor
+Boolean.prototype names toString,valueOf,constructor
+Number names length,name,isFinite,isInteger,isNaN,isSafeInteger,prototype,EPSILON,MAX_VALUE,MIN_VALUE,MAX_SAFE_INTEGER,MIN_SAFE_INTEGER,NEGATIVE_INFINITY,POSITIVE_INFINITY,NaN,parseInt,parseFloat
+typeof values functionfunctionobjectobject
+descriptors object/false/false/false function/true/false/true function/true/false/true number/false/false/false function/true/false/true function/true/false/true number/false/false/true string/false/false/true
+fn props toFixed1 1valueOf Number1Boolean1 toString
+statics true,true,false,true,12,150,false
+static values true,255,9007199254740991,true,5e-324,1.7976931348623157e+308,Infinity,NaN
+proto chain true truetrue true true
+instanceof true false truefalse true
+prototype objects 0 false 0false 1 object
+Number.prototype ops 0.00 false truetrue
+global true true
+proto of 1 true
+proto of true true
+constructor true
+Number.length 1 Number

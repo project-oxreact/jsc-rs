@@ -1,0 +1,27 @@
+radix error RangeError: toString() radix argument must be between 2 and 36
+toFixed error RangeError: toFixed() argument must be between 0 and 100
+toPrecision error RangeError: toPrecision() argument must be between 1 and 100
+toExponential error RangeError: toExponential() argument must be between 0 and 100
+this errors thisNumberValue called on incompatible undefined|thisNumberValue called on incompatible object|thisNumberValue called on incompatible string|thisNumberValue called on incompatible boolean|thisNumberValue called on incompatible object|thisNumberValue called on incompatible object|thisNumberValue called on incompatible bigint|thisNumberValue called on incompatible symbol|thisNumberValue called on incompatible function|thisNumberValue called on incompatible object
+this errors 2 thisNumberValue called on incompatible string|thisNumberValue called on incompatible string|thisNumberValue called on incompatible string|thisNumberValue called on incompatible string|thisNumberValue called on incompatible string
+boolean errors Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error|Type error
+call with wrappers 3 false111
+Number.prototype.valueOf.call 3
+Number.prototype.valueOf.call bad TypeError: thisNumberValue called on incompatible string
+Boolean.prototype.valueOf bad TypeError: Type error
+assign prim undefined undefined
+assign prim strict TypeError: Attempted to assign to readonly property.
+assign prim strict bool TypeError: Attempted to assign to readonly property.
+sloppy this objecttrue objecttrue
+strict this numbernumber
+sloppy this number object
+strict this number number
+proto property 5 566
+symbol TypeError: Cannot convert a symbol to a number
+call this objectobjectobjectobject
+get/set proto Type error
+proto assign thisNumberValue called on incompatible object
+proto toString 0
+Boolean proto toString false
+Number.prototype value 1
+toString this objectfalse6

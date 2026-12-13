@@ -1,0 +1,37 @@
+// A wrapper where a primitive is converted: operators, keys, arguments of built-ins and JSON.
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var N = Number, B = Boolean, n = new Number(2), b = new Boolean(true);
+show("arith", function () { return (new Number(5) + 1) + " " + (new Number(5) * new Number(2)) + " " + (new Number(5) + new Number(6)) + " " + (new Boolean(true) + 1) + " " + (new Number(5) + "x") + " " + ("x" + new Boolean(false)) + " " + -new Number(3) + " " + +new Boolean(true) + " " + (new Number(5) - 1) + (new Number(5) | 0) + (~new Number(5)); });
+show("compare", function () { return (new Number(5) == 5) + " " + (new Number(5) === 5) + " " + (new Number(5) == "5") + " " + (new Number(5) == new Number(5)) + " " + (new Number(5) < 6) + " " + (new Number(5) >= new Number(5)) + " " + (new Boolean(false) == 0) + " " + (new Boolean(false) == false) + " " + (null == new Number(0)) + " " + (new Number(5) != 5); });
+show("strings", function () { return String(new Number(5)) + String(new Boolean(false)) + `${new Number(1.5)}` + [new Number(1), new Boolean(true)].join("-") + " " + [1, 2].join(new Number(9)); });
+show("number()", function () { return Number(new Number(5)) + Number(new Boolean(true)) + " " + isNaN(new Number(NaN)) + " " + Math.abs(new Number(-3)) + Math.max(new Number(1), new Boolean(true), 0) + " " + parseInt(new Number(42.9)) + parseFloat(new Number(1.5)) + " " + Number.isNaN(new Number(NaN)); });
+show("keys", function () { var o = {}; o[new Number(3)] = "a"; o[new Boolean(true)] = "b"; return Object.keys(o).join() + " " + o[3] + o["true"] + (new Number(3) in o) + o.hasOwnProperty(new Number(3)); });
+show("array index", function () { var a = [10, 20, 30]; return a[new Number(1)] + " " + a.indexOf(new Number(10)) + " " + a.includes(10) + " " + "abc".charAt(new Number(1)) + "abc".slice(new Number(1)); });
+show("json", function () { return JSON.stringify([new Number(5), new Boolean(false), {a: new Number(1.5)}, Object(true)]) + JSON.stringify(new Number(NaN)); });
+show("bigint ops", function () { return (1n == new Number(1)) + " " + (1n < new Number(2)) + " " + (new Number(1) == 1n); });
+show("bigint mix", function () { return 1n + new Number(1); });
+show("BigInt(w)", function () { return BigInt(new Number(5)) + BigInt(new Boolean(true)); });
+show("BigInt(w) frac", function () { return BigInt(new Number(5.5)); });
+show("switch", function () { switch (n) { case 2: return "prim"; default: return "obj"; } });
+show("switch obj", function () { switch (n) { case n: return "same"; default: return "other"; } });
+show("date", function () { return new Date(new Number(0)).getTime() + " " + new Date(n).getTime(); });
+show("inc", function () { var x = new Number(5); x++; var y = new Boolean(false); y += 1; return typeof x + x + typeof y + y; });
+show("unary", function () { return (-n) + " " + (+b) + (!n) + typeof (n + n) + (void n); });
+show("Object.assign", function () { return JSON.stringify(Object.assign({}, n, b)) + JSON.stringify({...n, ...b}); });
+show("entries", function () { var w = new Number(5); w.a = 1; return JSON.stringify(Object.entries(w)) + JSON.stringify(Object.values(w)); });
+show("for in", function () { var w = new Number(5); w.a = 1; var r = []; for (var k in w) r.push(k); return r.join(); });
+show("sort", function () { return [new Number(3), new Number(1), new Number(2)].sort().join(); });
+show("map/reduce", function () { return [n, n].reduce(function (a, c) { return a + c; }, 0) + " " + [1, 2].map(function (x) { return new Number(x); }).join(); });
+show("string concat", function () { return "a".concat(n, b) + [1].concat(n).length; });
+show("includes str", function () { return "a2b".includes(n) + " " + "a2b".indexOf(n); });
+show("charAt", function () { return "abc".charAt(new Number(1)) + "abc".charCodeAt(new Number(1)) + "abc"[new Number(1)]; });
+show("split", function () { return "abc".split("", n).length + "a,b,c".split(",", new Number(2)).join("|"); });
+show("encode", function () { return encodeURIComponent(n) + encodeURIComponent(b); });
+show("String fromCharCode", function () { return String.fromCharCode(new Number(65), new Number(66)); });
+show("isFinite", function () { return isFinite(n) + " " + isNaN(b) + Number.isFinite(n) + Number.isInteger(n); });
+show("Number.parseFloat", function () { return Number.parseFloat(new Number(1.5)) + Number.parseInt(n); });
+show("Symbol keyed", function () { var o = {}; o[n] = 1; return Object.getOwnPropertyNames(o).join(); });
+show("pow", function () { return (n ** n) + " " + Math.pow(n, n) + " " + (n % 2) + (n << n) + (n >>> 1) + (n & 3) + (n ^ 1); });
+show("parseInt radix", function () { return parseInt("11", n) + " " + parseInt(" 12", new Number(10)) + (255).toString(new Number(16)) + (1.5).toFixed(n); });
+show("repeat", function () { return "ab".repeat(n) + "abc".padStart(new Number(5), "-") + "abc".substring(n) + "abcd".at(new Number(-1)); });
+show("Array(n)", function () { return Array(n).length + " " + new Array(n).length; });

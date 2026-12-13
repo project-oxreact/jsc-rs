@@ -36,8 +36,8 @@ mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
     CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, HexMethod, IteratorMethod,
-    JsonMethod, ObjectMethod, ObjectPrototypeMethod, Receiver, ReflectMethod, Runtime, Site,
-    SymbolMethod, TypedMethod, TypedStep, WellKnown, error_kinds, reflect_call,
+    JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod, Receiver, ReflectMethod,
+    Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown, error_kinds, reflect_call,
     symbol_number_error, symbol_string_error,
 };
 use std::rc::Rc;
@@ -632,6 +632,9 @@ where
                             RuntimeValue::Symbol(symbol) => {
                                 self.write(reg(0)?, symbol.to_wrapper()?)?;
                             }
+                            RuntimeValue::Scalar(w) if w.is_number() || w.is_boolean() => {
+                                self.write(reg(0)?, Runtime::new(realm).box_primitive(w)?)?;
+                            }
                             _ => return Err(unsupported),
                         }
                     }
@@ -975,6 +978,18 @@ where
                                         );
                                         return Err(Error::Property);
                                     }
+                                } else if strict()
+                                    && base
+                                        .as_scalar()
+                                        .is_some_and(|word| word.is_number() || word.is_boolean())
+                                {
+                                    // A number or boolean primitive has no own slot
+                                    // to store into.
+                                    realm.refuse(
+                                        "TypeError",
+                                        "Attempted to assign to readonly property.",
+                                    );
+                                    return Err(Error::Property);
                                 } else if strict()
                                     || base.as_scalar().is_some_and(Word::is_undefined_or_null)
                                 {

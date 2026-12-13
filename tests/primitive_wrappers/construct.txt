@@ -1,0 +1,21 @@
+construct objectobjectfalsetruetruet
+call forms 13 falsefalsetruefalse
+var forms 8 object true object
+Object(prim) objectobjectobject
+Object(1) object
+Object(true) object
+new Number object
+new Boolean object
+new Number() object
+Number() 0
+valueOf 6 true 1true
+toString ff11111111truefalse-1.5
+toFixed 1.00
+(1).toString 1ff1.5
+true.toString truefalse
+identity true false truefalse true false truefalse21
+typeof/truthy objectttfalseNumber
+object ops x,y5 x,y truefalse 02{"x":{"value":1,"writable":true,"enumerable":true,"configurable":true},"y":{"value":2,"writable":true,"enumerable":true,"configurable":true}}
+freeze undefined true6
+sealed undefined 4falsetrue
+bigint 7 object

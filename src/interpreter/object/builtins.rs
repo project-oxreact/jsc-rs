@@ -192,6 +192,9 @@ impl Runtime<'_> {
             Some(value) if is_nullish(value) => self.realm.create(None),
             Some(value @ R::Object(_)) => Ok(value.clone()),
             Some(R::Symbol(symbol)) => self.realm.symbol_wrapper(symbol),
+            Some(R::Scalar(word)) if word.is_number() || word.is_boolean() => {
+                self.realm.box_scalar(*word)
+            }
             // Boxed primitive objects need their own internal slots.
             _ => Err(Error::Unsupported {
                 offset,

@@ -186,10 +186,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("opcode: \"op_call\""),
     ),
     // Missing helpers, intrinsic methods and global bindings.
-    (
-        "check-symbol-description-oom.js",
-        Fails("opcode: \"op_call\""),
-    ),
+    // The padded string is past the host string limit.
+    ("check-symbol-description-oom.js", Fails("StringLimit")),
     (
         "dfg-object-get-own-property-symbols-cross-realm.js",
         Fails("Unsupported call target"),

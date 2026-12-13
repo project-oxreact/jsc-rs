@@ -164,7 +164,7 @@ impl Snapshot {
             || object.is_collection_iterator()
             || object.is_array_iterator()
             || object.is_regexp_string_iterator()
-            || object.is_symbol_wrapper()
+            || object.is_primitive_wrapper()
         {
             return Err(Failure::Unsupported);
         }

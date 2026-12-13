@@ -887,6 +887,18 @@ impl<'a> Compiler<'a> {
                 let key = self.constant(RuntimeValue::text("Proxy"))?;
                 self.get_member((global, key))
             }
+            "Number" => self.emit_call(
+                Callee::Host(Host::NumberValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
+            "Boolean" => self.emit_call(
+                Callee::Host(Host::BooleanValue),
+                &[],
+                (offset, offset),
+                false,
+            ),
             "RegExp" => self.emit_call(
                 Callee::Host(Host::RegExpValue),
                 &[],
@@ -1199,6 +1211,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
                     if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
+                        | "Number" | "Boolean"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
                         || builtins::is_buffer_constructor(name))

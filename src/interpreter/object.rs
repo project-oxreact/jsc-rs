@@ -21,6 +21,7 @@ mod object_spread;
 mod private_fields;
 mod promise;
 pub(super) use private_fields::PrivateAccess;
+mod primitive_objects;
 mod prototypes;
 pub(super) mod proxy;
 mod reflect;
@@ -87,12 +88,17 @@ pub(in crate::interpreter) enum CollectionFunction {
     RegExpProtoFlags,
     /// `toString`, `valueOf` and `[Symbol.toPrimitive]` of `Symbol.prototype`.
     SymbolPrototype(symbol_objects::SymbolPrototypeMethod),
+    /// A member of `Number.prototype` or `Boolean.prototype`.
+    PrimitivePrototype(primitive_objects::PrimitiveMethod),
+    /// A function property of `Number`.
+    NumberStatic(primitive_objects::NumberStatic),
     /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
     /// but there are no string iterator objects, so calling it is unsupported.
     StringIterator,
 }
 pub(crate) use json::JsonMethod;
 pub(crate) use object_prototype::ObjectPrototypeMethod;
+pub(crate) use primitive_objects::PrimitiveMethod;
 pub(crate) use reflect::{ReflectMethod, call as reflect_call};
 pub(crate) use symbols::{
     SymbolMethod, WellKnown, to_number_error as symbol_number_error,
@@ -696,6 +702,7 @@ impl R {
             R::Object(o) if let Some(symbol) = o.wrapper_primitive()? => {
                 symbol.symbol_id().map(PropertyKey::symbol)
             }
+            R::Object(o) if let Some(primitive) = o.boxed_primitive()? => primitive.key(),
             R::Object(o) if o.typed_text_too_long() => Err(Error::StringLimit),
             R::Object(o)
                 if o.date_value().is_none()
@@ -737,6 +744,9 @@ impl R {
             R::Symbol(symbol) => symbol.symbol_id().map(PropertyKey::symbol),
             R::Object(object) if let Some(symbol) = object.wrapper_primitive()? => {
                 symbol.symbol_id().map(PropertyKey::symbol)
+            }
+            R::Object(object) if let Some(primitive) = object.boxed_primitive()? => {
+                primitive.in_key()
             }
             R::Object(object) => {
                 if object.date_value().is_some() || object.has_conversion_hook()? {

@@ -267,6 +267,12 @@ fn snapshots_refuse_values_with_unsupported_internal_slots() {
         "Object(Symbol('a'))",
         "({wrapped: Object(Symbol.iterator)})",
         "Symbol.prototype",
+        "Object(1)",
+        "[new Boolean(false)]",
+        "({count: new Number(2)})",
+        "Number.prototype",
+        "Boolean.prototype",
+        "Number",
         "Map.prototype",
     ] {
         let Completion::Normal(value) = evaluate(&source(text), 1000).unwrap() else {

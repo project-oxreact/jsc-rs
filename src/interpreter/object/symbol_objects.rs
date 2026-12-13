@@ -65,7 +65,7 @@ pub(crate) enum PrimitiveHook {
 
 impl Realm {
     /// The key of the hidden property that holds a wrapper's symbol.
-    fn wrapper_key(&self) -> PropertyKey {
+    pub(super) fn wrapper_key(&self) -> PropertyKey {
         self.wrapper_key
             .get_or_init(|| PropertyKey::symbol(self.space.new_symbol()))
             .clone()

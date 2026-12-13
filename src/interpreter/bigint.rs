@@ -319,7 +319,7 @@ fn string_to_bigint_result(value: &R) -> Result<BigInt, Error> {
 pub(crate) fn convert(value: &R) -> Result<BigInt, Error> {
     // A WebAssembly.Global converts as the value its valueOf returns.
     if let R::Object(object) = value
-        && let Some(primitive) = object.wasm_primitive()?
+        && let Some(primitive) = object.ordinary_primitive()?
     {
         return convert(&primitive);
     }
@@ -344,7 +344,7 @@ pub(crate) fn to_bigint(value: &R) -> Result<BigInt, Error> {
             Err(Error::BigIntType(TO_BIGINT_MESSAGE))
         }
         R::Object(object) => {
-            if let Some(primitive) = object.wasm_primitive()? {
+            if let Some(primitive) = object.ordinary_primitive()? {
                 return to_bigint(&primitive);
             }
             let text = value

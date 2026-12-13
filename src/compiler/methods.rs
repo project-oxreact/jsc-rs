@@ -470,7 +470,7 @@ impl Compiler<'_> {
 
     fn unsupported_member_call(&self, p: &Program, object: ExprId) -> bool {
         match &p.expr(object).kind {
-            ExprKind::String(_) | ExprKind::Number(_) | ExprKind::Bool(_) => true,
+            ExprKind::String(_) => true,
             ExprKind::Construct { callee, .. } => matches!(
                 &p.expr(*callee).kind,
                 ExprKind::Identifier(name) if name == "Date" && self.binding(name).is_none()
@@ -482,7 +482,15 @@ impl Compiler<'_> {
             ExprKind::Identifier(name) if self.dynamic_name(name) => false,
             ExprKind::Identifier(name) if self.binding(name).is_none() => !matches!(
                 name.as_str(),
-                "undefined" | "globalThis" | "NaN" | "Infinity" | "RegExp" | "Promise" | "Proxy"
+                "undefined"
+                    | "globalThis"
+                    | "NaN"
+                    | "Infinity"
+                    | "RegExp"
+                    | "Promise"
+                    | "Proxy"
+                    | "Number"
+                    | "Boolean"
             ),
             ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
             ExprKind::Function(_) | ExprKind::Arrow { .. } => true,

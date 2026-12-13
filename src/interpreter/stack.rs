@@ -1000,6 +1000,12 @@ pub(crate) fn execute_script<B: Copy>(
                                 construct,
                                 Site { offset, text },
                             ),
+                            HostConstructor::Number => {
+                                Runtime::new(&realm).construct_number(&args, construct)
+                            }
+                            HostConstructor::Boolean => {
+                                Runtime::new(&realm).construct_boolean(&args, construct)
+                            }
                         })
                     }
                     _ => None,
