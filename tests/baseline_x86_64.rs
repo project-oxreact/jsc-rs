@@ -1481,3 +1481,57 @@ fn bitwise_and_shift_encodings_match_gnu_as() {
     assert_eq!(disasm.len(), 1);
     assert_eq!(disasm[0].text, "js 0x6");
 }
+
+#[test]
+fn mul_div_mod_encodings_match_gnu_as() {
+    let mut enc = X86_64Encoder::new();
+    let mut asm = String::new();
+
+    for (src, dst) in [
+        (Gpr::Rdx, Gpr::Rax),
+        (Gpr::Rsi, Gpr::Rcx),
+        (Gpr::R10, Gpr::Rax),
+        (Gpr::Rdx, Gpr::R11),
+        (Gpr::R14, Gpr::R15),
+    ] {
+        enc.imull_rr(src, dst);
+        asm.push_str(&format!(
+            "imul {}, {}\n",
+            gpr_name_32(dst),
+            gpr_name_32(src)
+        ));
+        for imm in [-128i32, -1, 0, 2, 127, 128, -129, 0x1234_5678, i32::MIN] {
+            enc.imull_i32r(src, imm, dst);
+            asm.push_str(&format!(
+                "imul {}, {}, {imm}\n",
+                gpr_name_32(dst),
+                gpr_name_32(src)
+            ));
+        }
+    }
+
+    enc.cdq();
+    asm.push_str("cdq\n");
+
+    for reg in [Gpr::Rax, Gpr::Rcx, Gpr::Rsi, Gpr::R10, Gpr::R15] {
+        enc.idivl_r(reg);
+        asm.push_str(&format!("idiv {}\n", gpr_name_32(reg)));
+        for imm in [-128i32, -1, 0, 127, 128, -129, i32::MIN, i32::MAX] {
+            enc.cmpl_ir(imm, reg);
+            asm.push_str(&format!("cmp {}, {imm}\n", gpr_name_32(reg)));
+        }
+    }
+
+    let expected = assemble_x86_64_intel(&asm);
+    assert_eq!(enc.bytes(), expected.as_slice());
+
+    let mut branch_enc = X86_64Encoder::new();
+    let jns_site = branch_enc.jns_rel32();
+    let target = branch_enc.len();
+    branch_enc
+        .patch_rel32(jns_site, target)
+        .expect("patch jns rel32");
+    let disasm = disassemble_x86_64(branch_enc.bytes());
+    assert_eq!(disasm.len(), 1);
+    assert_eq!(disasm[0].text, "jns 0x6");
+}

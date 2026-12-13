@@ -78,11 +78,14 @@ const OP_CMP_EAX_IV: u8 = 0x3d;
 const PRE_REX: u8 = 0x40;
 const OP_PUSH_EAX: u8 = 0x50;
 const OP_POP_EAX: u8 = 0x58;
+const OP_IMUL_GV_EV_IZ: u8 = 0x69;
+const OP_IMUL_GV_EV_IB: u8 = 0x6b;
 const OP_GROUP1_EV_IZ: u8 = 0x81;
 const OP_GROUP1_EV_IB: u8 = 0x83;
 const OP_TEST_EV_GV: u8 = 0x85;
 const OP_MOV_EV_GV: u8 = 0x89;
 const OP_MOV_GV_EV: u8 = 0x8b;
+const OP_CDQ: u8 = 0x99;
 const OP_MOV_EAX_IV: u8 = 0xb8;
 const OP_GROUP2_EV_IB: u8 = 0xc1;
 const OP_RET: u8 = 0xc3;
@@ -95,6 +98,7 @@ const OP_GROUP5_EV: u8 = 0xff;
 
 const OP2_JCC_REL32: u8 = 0x80;
 const OP2_SETCC: u8 = 0x90;
+const OP2_IMUL_GV_EV: u8 = 0xaf;
 const OP2_MOVZX_GV_EB: u8 = 0xb6;
 
 const GROUP1_OP_ADD: u8 = 0;
@@ -108,6 +112,7 @@ const GROUP2_OP_SHR: u8 = 5;
 const GROUP2_OP_SAR: u8 = 7;
 const GROUP3_OP_NOT: u8 = 2;
 const GROUP3_OP_NEG: u8 = 3;
+const GROUP3_OP_IDIV: u8 = 7;
 const GROUP5_OP_DEC: u8 = 1;
 const GROUP11_MOV: u8 = 0;
 
@@ -129,6 +134,7 @@ pub enum Condition {
     Equal = 0x4,
     NotEqual = 0x5,
     Signed = 0x8,
+    NotSigned = 0x9,
     Less = 0xc,
     GreaterOrEqual = 0xd,
     LessOrEqual = 0xe,
@@ -796,6 +802,42 @@ impl X86_64Encoder {
         self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_NEG, dst);
     }
 
+    /// Emit `imull src, dst` (`0F AF /r`, `dst = dst * src`, zero-extends bits 32..63, sets OF on
+    /// signed 32-bit overflow, `X86Assembler::imull_rr`).
+    pub fn imull_rr(&mut self, src: Gpr, dst: Gpr) {
+        let needs_rex = dst.requires_rex() || src.requires_rex();
+        if needs_rex {
+            self.emit_rex(false, dst.code(), src);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_IMUL_GV_EV);
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
+    /// Emit `imull imm32, src, dst` (`dst = src * imm`, zero-extends bits 32..63, sets OF on
+    /// signed 32-bit overflow, `X86Assembler::imull_i32r`). Uses `0x6B` for `imm8` and `0x69` otherwise.
+    pub fn imull_i32r(&mut self, src: Gpr, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op32_rr(OP_IMUL_GV_EV_IB, dst.code(), src);
+            self.bytes.push(imm8 as u8);
+        } else {
+            self.one_byte_op32_rr(OP_IMUL_GV_EV_IZ, dst.code(), src);
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `cdq` (`0x99`, sign-extends `eax` into `edx:eax`, `X86Assembler::cdq`).
+    pub fn cdq(&mut self) {
+        self.bytes.push(OP_CDQ);
+    }
+
+    /// Emit `idivl divisor` (`OP_GROUP3_Ev /7`, signed divide `edx:eax / divisor` -> quotient in
+    /// `eax`, remainder in `edx`, `X86Assembler::idivl_r`).
+    pub fn idivl_r(&mut self, divisor: Gpr) {
+        self.one_byte_op32_rr(OP_GROUP3_EV, GROUP3_OP_IDIV, divisor);
+    }
+
     /// Emit `shll imm8, dst` with count masked to `0..32` (`X86Assembler::shll_i8r`).
     pub fn shll_i8r(&mut self, imm: u8, dst: Gpr) {
         self.shift32_i8r(GROUP2_OP_SHL, imm, dst);
@@ -893,6 +935,21 @@ impl X86_64Encoder {
         self.one_byte_op32_rr(OP_CMP_EV_GV, src.code(), dst);
     }
 
+    /// Emit `cmpl imm32, dst` (computing `dst - imm`, `X86Assembler::cmpl_ir`).
+    pub fn cmpl_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op32_rr(OP_GROUP1_EV_IB, GROUP1_OP_CMP, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.bytes.push(OP_CMP_EAX_IV);
+            } else {
+                self.one_byte_op32_rr(OP_GROUP1_EV_IZ, GROUP1_OP_CMP, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
     /// Emit `cmpq imm32, dst` (`X86Assembler::cmpq_ir`).
     pub fn cmpq_ir(&mut self, imm: i32, dst: Gpr) {
         if let Ok(imm8) = i8::try_from(imm) {
@@ -963,6 +1020,11 @@ impl X86_64Encoder {
     /// Emit `js rel32` (`0F 88 00 00 00 00`).
     pub fn js_rel32(&mut self) -> BranchSite {
         self.jcc_rel32_cond(Condition::Signed)
+    }
+
+    /// Emit `jns rel32` (`0F 89 00 00 00 00`).
+    pub fn jns_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::NotSigned)
     }
 
     /// Emit `jb rel32` (`0F 82 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jb`).
