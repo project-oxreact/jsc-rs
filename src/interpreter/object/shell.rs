@@ -210,9 +210,9 @@ impl Runtime<'_> {
     /// `hasCustomProperties(value)`: whether an object has script-visible
     /// properties beyond its class's built-in indexed or named storage.
     /// Engine-private symbol slots are not observable and do not count.
-    /// The pinned shell keys this off structure transitions, which this engine
-    /// does not record, so a built-in namespace object such as `Math` reports
-    /// its installed members as custom properties here.
+    /// Built-in namespace objects compare against the members installed with
+    /// them. The pinned shell tracks structure transitions instead, so other
+    /// built-in prototypes without a baseline may still differ.
     pub(crate) fn has_custom_properties(&self, value: Option<&R>) -> Result<bool, Error> {
         let Some(R::Object(object)) = value else {
             return Ok(false);
@@ -220,6 +220,24 @@ impl Runtime<'_> {
         // A proxy's structure is not a property transition, and an internal
         // probe must not run its traps.
         if object.is_proxy() {
+            return Ok(false);
+        }
+        // Namespace objects install their members as class storage, not as
+        // script transitions. Compare against that baseline; the global object
+        // has no baseline and never reports custom properties.
+        if let Some(baseline) = self.realm.globals.namespace_keys(object.identity()) {
+            let Some(baseline) = baseline else {
+                return Ok(false);
+            };
+            let keys = self.realm.script_keys(object.own_keys()?);
+            return Ok(keys.iter().any(|key| !baseline.contains(key)));
+        }
+        if self
+            .realm
+            .space
+            .is_module_namespace(object.identity())
+            .map_err(|_| Error::Heap)?
+        {
             return Ok(false);
         }
         let class = self.describe_object_class(object)?;

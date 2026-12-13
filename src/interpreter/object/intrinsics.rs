@@ -684,6 +684,9 @@ impl Realm {
             define(reflect, key, value)?;
         }
         self.define_tag(reflect, "Reflect")?;
+        let reflect_keys = self.space.own_keys(reflect)?;
+        self.globals
+            .register_namespace(reflect, Some(reflect_keys.into_iter().collect()));
         define(global, "Reflect", reflect)?;
         Ok(reflect)
     }
@@ -840,7 +843,11 @@ impl Realm {
         ] {
             define(math, name, Value::number(value), false)?;
         }
-        define(roots.global, "Math", math, true)
+        let math_keys = self.space.own_keys(math)?;
+        self.globals
+            .register_namespace(math, Some(math_keys.into_iter().collect()));
+        define(roots.global, "Math", math, true)?;
+        Ok(())
     }
 }
 

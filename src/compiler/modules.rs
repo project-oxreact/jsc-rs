@@ -37,8 +37,18 @@ impl Graph {
     /// Compile a graph (including synchronous graphs) for promise-based
     /// evaluation. One interpreter checkpoint drains all ready branches.
     pub fn compile_async(&self) -> std::result::Result<AsyncGraph, ModuleError> {
-        self.compile_graph(true, None, &Registry::default(), None, true)
-            .map(AsyncGraph)
+        self.compile_async_with_source_url("[Command Line]")
+    }
+
+    /// Compile for promise-based evaluation and record `source_url` as the
+    /// origin reported by shell source probes.
+    pub fn compile_async_with_source_url(
+        &self,
+        source_url: &str,
+    ) -> std::result::Result<AsyncGraph, ModuleError> {
+        let mut script = self.compile_graph(true, None, &Registry::default(), None, true)?;
+        script.set_source_url(source_url);
+        Ok(AsyncGraph(script))
     }
 
     pub(super) fn loader(

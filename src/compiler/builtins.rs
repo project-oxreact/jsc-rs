@@ -70,6 +70,8 @@ pub(super) enum Host {
     SetRandomSeed,
     /// The shell-only `callerSourceOrigin` source report.
     CallerSourceOrigin,
+    /// The shell-only `jscStack` stack description.
+    JscStack,
     /// The shell-only `createHeapBigInt` conversion hook.
     CreateHeapBigInt,
     IsHeapBigInt,
@@ -635,6 +637,7 @@ impl Compiler<'_> {
             "getRandomSeed" if self.shell => Host::GetRandomSeed,
             "setRandomSeed" if self.shell => Host::SetRandomSeed,
             "callerSourceOrigin" if self.shell => Host::CallerSourceOrigin,
+            "jscStack" if self.shell => Host::JscStack,
             "createHeapBigInt" if self.shell => Host::CreateHeapBigInt,
             "isHeapBigInt" if self.shell => Host::IsHeapBigInt,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
@@ -1811,6 +1814,7 @@ impl Builtin {
                     | Host::GetRandomSeed
                     | Host::SetRandomSeed
                     | Host::CallerSourceOrigin
+                    | Host::JscStack
                     | Host::CreateHeapBigInt
                     | Host::IsHeapBigInt
                     | Host::CollectGarbage(_)
@@ -2068,6 +2072,7 @@ impl Builtin {
             }
             Host::SetRandomSeed => return runtime.set_random_seed_from_args(args),
             Host::CallerSourceOrigin => return Ok(Word::NULL.into()),
+            Host::JscStack => return Ok(Word::UNDEFINED.into()),
             Host::CreateHeapBigInt => {
                 let undefined: RuntimeValue = Word::UNDEFINED.into();
                 let value = args.first().unwrap_or(&undefined);

@@ -724,8 +724,15 @@ where
         module: id.clone(),
         error,
     })?;
-    compile_entry(&tree, source, shell, None, Some((&id, sources)))
-        .map_err(|error| modules::Error::Compile { module: id, error })
+    let mut script =
+        compile_entry(&tree, source, shell, None, Some((&id, sources))).map_err(|error| {
+            modules::Error::Compile {
+                module: id.clone(),
+                error,
+            }
+        })?;
+    script.set_source_url(&id);
+    Ok(script)
 }
 
 /// A global environment that outlives its evaluations: each script sees the

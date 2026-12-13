@@ -7,6 +7,18 @@ use super::*;
 use crate::interpreter::{METHOD_ATTRIBUTES, RuntimeValue as R};
 use std::fmt::Write;
 
+/// A shell stack trace is a diagnostic, not the Error.stack capture. Cap its
+/// frames and bytes even when the realm raised `Error.stackTraceLimit`.
+const JSC_STACK_FRAME_LIMIT: usize = 100;
+const JSC_STACK_BYTE_LIMIT: usize = 64 * 1024;
+
+fn finish_stack(mut trace: String) -> String {
+    if trace.ends_with('\n') {
+        trace.pop();
+    }
+    trace
+}
+
 pub(super) enum Capture {
     Explicit,
     Constructor,
@@ -15,6 +27,13 @@ pub(super) enum Capture {
 }
 
 impl<B: Copy> Stack<'_, B> {
+    pub(super) fn format_jsc_stack(&mut self, offset: usize) -> Result<String, Error> {
+        let mut budget = self.budget;
+        let result = self.traces.jsc_stack(self, &mut budget, offset);
+        self.budget = budget;
+        result
+    }
+
     pub(super) fn capture_trace(
         &mut self,
         args: &[R],
@@ -130,6 +149,97 @@ impl<'a> Sources<'a> {
         };
         let line = lines.partition_point(|&n| n <= pos);
         Ok(Some((label, line, 1 + pos - lines[line - 1])))
+    }
+
+    fn frame_name<B: Copy>(&self, frame: &Activation<'_, B>) -> Result<String, Error> {
+        let inferred;
+        Ok(match (&frame.block.kind, &frame.block.function_info) {
+            (FunctionKind::ClassConstructor(name), _) => name.clone().unwrap_or_default(),
+            (_, Some(info)) if info.name.is_none() => {
+                // Inference for arrows and computed methods happens when the
+                // function object is created. Read data only.
+                inferred = frame.registers[frame.block.locals + CALLEE]
+                    .object()
+                    .ok()
+                    .and_then(|f| f.own_data_property(&"name".into()).ok())
+                    .filter(|p| p.value.is_string_like())
+                    .map(|p| p.value.try_display(crate::interpreter::HOST_STRING_LIMIT))
+                    .transpose()?;
+                inferred.clone().unwrap_or_default()
+            }
+            (_, Some(info)) => info.name.clone().unwrap_or_default(),
+            (_, None) if frame.block.loaded_entry() => "global code".to_owned(),
+            (_, None) if matches!(frame.block, Code::Eval(_)) => "eval code".to_owned(),
+            (_, None) if frame.block.level == 0 => "global code".to_owned(),
+            _ => String::new(),
+        })
+    }
+
+    fn jsc_stack<B: Copy>(
+        &self,
+        stack: &Stack<'_, B>,
+        budget: &mut usize,
+        offset: usize,
+    ) -> Result<String, Error> {
+        let mut trace = String::from("--> Stack trace:\n");
+        trace.push_str("    0   jscStack@[native code]\n");
+        let mut index = 1_usize;
+        let mut remaining = JSC_STACK_FRAME_LIMIT;
+        let mut depth = stack.live.len();
+        while depth > 0 && remaining > 0 {
+            depth -= 1;
+            *budget = budget.checked_sub(1).ok_or(Error::BudgetExceeded(offset))?;
+            let frame = stack
+                .frames
+                .get(stack.live[depth])
+                .and_then(Option::as_ref)
+                .ok_or(Error::Heap)?;
+            if frame.builtin_origin.is_some()
+                || matches!(&frame.block, Code::Eval(unit) if unit.1.is_empty())
+            {
+                continue;
+            }
+            let regions = &frame.block.native_frames;
+            let region = regions.partition_point(|(range, _)| range.end <= frame.call_site);
+            let inline = regions
+                .get(region)
+                .filter(|(range, _)| range.contains(&frame.call_site))
+                .map(|(_, name)| *name);
+            for native in [
+                frame.native_call,
+                inline.filter(|name| frame.native_call != Some(*name)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let line = format!("    {index}   {native}@[native code]\n");
+                if trace.len() + line.len() > JSC_STACK_BYTE_LIMIT {
+                    return Ok(finish_stack(trace));
+                }
+                trace.push_str(&line);
+                index += 1;
+                remaining -= 1;
+                if remaining == 0 {
+                    return Ok(finish_stack(trace));
+                }
+            }
+            let name = self.frame_name(frame)?;
+            let location = self.location(frame, budget, offset)?;
+            let mut line = format!("    {index}   {name}@");
+            if let Some((label, line_number, column)) = location
+                && !label.is_empty()
+            {
+                line.push_str(&format!("{label}:{line_number}:{column}"));
+            }
+            line.push('\n');
+            if trace.len() + line.len() > JSC_STACK_BYTE_LIMIT {
+                return Ok(finish_stack(trace));
+            }
+            trace.push_str(&line);
+            index += 1;
+            remaining -= 1;
+        }
+        Ok(finish_stack(trace))
     }
 
     fn capture<B: Copy>(

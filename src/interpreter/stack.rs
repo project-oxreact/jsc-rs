@@ -1736,6 +1736,43 @@ pub(crate) trait BaselineHook {
 
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
+/// A pinned-shell source origin is a file URL, or null when no URL is
+/// recorded. Paths this shell recorded without a scheme are rendered relative
+/// to the supplied path; the CLI passes an absolute path for file inputs.
+fn source_origin_value(url: &str) -> RuntimeValue {
+    if url.is_empty() {
+        return RuntimeValue::Scalar(Word::NULL);
+    }
+    if url.starts_with("file://") {
+        return RuntimeValue::text(url);
+    }
+    RuntimeValue::text(&file_url(url))
+}
+
+fn file_url(path: &str) -> String {
+    let mut url = String::from("file://");
+    if !path.starts_with('/') {
+        url.push('/');
+    }
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'/'
+            | b':'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'['
+            | b']' => url.push(char::from(byte)),
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
 pub(crate) trait ScriptHost: Copy {
     fn collection_scope(self) -> Option<crate::heap::CollectionScope>;
     fn native_frame(self) -> Option<&'static str>;
@@ -1748,6 +1785,8 @@ pub(crate) trait ScriptHost: Copy {
         table: &crate::modules::DeferredMap,
         args: &[RuntimeValue],
     ) -> Option<usize>;
+    /// Whether this call describes the active stack.
+    fn jsc_stack(self) -> bool;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
 }
@@ -3160,6 +3199,34 @@ fn drive_in_place<B: ScriptHost>(
                         )?;
                     }
                 }
+                if let Callee::Host(builtin) = target
+                    && builtin.jsc_stack()
+                {
+                    {
+                        let active = stack.frame(id);
+                        active.pc = resume;
+                        active.call_site = offset;
+                    }
+                    let trace = stack.format_jsc_stack(offset)?;
+                    let result = host(
+                        print,
+                        &[RuntimeValue::text(&trace)],
+                        Runtime::new(&realm),
+                        source,
+                    );
+                    match result {
+                        Ok(_) => stack
+                            .frame(id)
+                            .frame()
+                            .0
+                            .write(dst, Word::UNDEFINED.into())?,
+                        Err(error) => {
+                            let value = realm.builtin_exception(error)?;
+                            stack.raise(&mut available, offset, value)?;
+                        }
+                    }
+                    continue;
+                }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
                 if let Callee::CheckSourceSyntax(goal) = target {
@@ -3576,11 +3643,7 @@ fn drive_in_place<B: ScriptHost>(
                     Callee::Host(builtin) if builtin.caller_source_origin() => {
                         let origin = active.caller_file(offset);
                         let url = origin.as_deref().unwrap_or(source_url);
-                        Some(Ok(if url.is_empty() {
-                            RuntimeValue::Scalar(Word::NULL)
-                        } else {
-                            RuntimeValue::text(url)
-                        }))
+                        Some(Ok(source_origin_value(url)))
                     }
                     Callee::Host(builtin) => {
                         let (builtin, source) = if let Some((caller, pc)) = &active.builtin_origin

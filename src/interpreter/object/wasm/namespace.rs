@@ -487,6 +487,9 @@ impl Realm {
             &"WebAssembly".into(),
             &Descriptor::data(Some(namespace), Some(true), Some(false), Some(true)),
         )?;
+        let namespace_keys = space.own_keys(namespace)?;
+        self.globals
+            .register_namespace(namespace, Some(namespace_keys.into_iter().collect()));
         let mut functions = [Value::NULL; FUNCTIONS.len()];
         for (slot, kind) in functions.iter_mut().zip(FUNCTIONS) {
             *slot = made

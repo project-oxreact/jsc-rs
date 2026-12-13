@@ -62,6 +62,16 @@ pub(super) enum Intrinsic {
     IsInt32,
     IsPureNan,
     FiatInt52,
+    /// `version(...)`: the pinned shell has no version-specific handling.
+    Version,
+    /// `is32BitPlatform()`: this target is 64-bit.
+    Is32BitPlatform,
+    /// `platformSupportsSamplingProfiler()`: no OS sampler is exposed.
+    PlatformSupportsSamplingProfiler,
+    /// `reoptimizationRetryCount(fn)`: no tier reoptimization.
+    ReoptimizationRetryCount,
+    /// `totalCompileTime()`: no compiler timing is measured.
+    TotalCompileTime,
 }
 
 impl Intrinsic {
@@ -74,6 +84,11 @@ impl Intrinsic {
             "isInt32" => Self::IsInt32,
             "isPureNaN" => Self::IsPureNan,
             "fiatInt52" => Self::FiatInt52,
+            "version" => Self::Version,
+            "is32BitPlatform" => Self::Is32BitPlatform,
+            "platformSupportsSamplingProfiler" => Self::PlatformSupportsSamplingProfiler,
+            "reoptimizationRetryCount" => Self::ReoptimizationRetryCount,
+            "totalCompileTime" => Self::TotalCompileTime,
             _ => return None,
         })
     }
@@ -96,6 +111,12 @@ impl Intrinsic {
                     .is_some_and(|x| x.is_nan() && !crate::values::is_impure_nan(x))
             })),
             Self::FiatInt52 => return args.first().cloned().unwrap_or(Word::UNDEFINED.into()),
+            Self::Version => Word::UNDEFINED,
+            Self::Is32BitPlatform | Self::PlatformSupportsSamplingProfiler => {
+                Word::from_bool(false)
+            }
+            Self::ReoptimizationRetryCount if args.is_empty() => Word::UNDEFINED,
+            Self::ReoptimizationRetryCount | Self::TotalCompileTime => Word::from_i32(0),
         };
         result.into()
     }
@@ -118,6 +139,7 @@ mod tests {
             "getRandomSeed",
             "setRandomSeed",
             "callerSourceOrigin",
+            "jscStack",
             "createHeapBigInt",
             "isHeapBigInt",
             "transferArrayBuffer",
@@ -129,6 +151,11 @@ mod tests {
             "isInt32",
             "isPureNaN",
             "fiatInt52",
+            "version",
+            "is32BitPlatform",
+            "platformSupportsSamplingProfiler",
+            "reoptimizationRetryCount",
+            "totalCompileTime",
         ] {
             let source: Vec<_> = format!("typeof {name} === 'undefined'")
                 .encode_utf16()

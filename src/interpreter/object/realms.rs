@@ -20,8 +20,30 @@ pub(super) struct Globals {
     suspended: RefCell<Vec<LocalState>>,
     pub(super) initializing: Cell<bool>,
     pub(super) roots: RefCell<Vec<Prototypes>>,
+    /// Built-in namespace objects whose installed members are class storage,
+    /// not script-added properties. The optional key set is the baseline; a
+    /// value without one, such as the global object, never reports custom
+    /// properties in the pinned shell.
+    namespaces: RefCell<HashMap<Value, Option<std::collections::HashSet<PropertyKey>>>>,
     owners: RefCell<HashMap<Value, usize>>,
     object_globals: RefCell<HashMap<Value, usize>>,
+}
+
+impl Globals {
+    pub(super) fn register_namespace(
+        &self,
+        value: Value,
+        keys: Option<std::collections::HashSet<PropertyKey>>,
+    ) {
+        self.namespaces.borrow_mut().insert(value, keys);
+    }
+
+    pub(super) fn namespace_keys(
+        &self,
+        value: Value,
+    ) -> Option<Option<std::collections::HashSet<PropertyKey>>> {
+        self.namespaces.borrow().get(&value).cloned()
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +91,9 @@ impl Realm {
             )?;
             define(json, name, method)?;
         }
+        let json_keys = self.space.own_keys(json)?;
+        self.globals
+            .register_namespace(json, Some(json_keys.into_iter().collect()));
         let install = |name| {
             let method = self.dynamic_intrinsic(
                 roots.function_prototype,
@@ -195,6 +220,7 @@ impl Realm {
                 "getRandomSeed",
                 "setRandomSeed",
                 "callerSourceOrigin",
+                "jscStack",
                 "createHeapBigInt",
                 "isHeapBigInt",
                 "transferArrayBuffer",
@@ -209,6 +235,11 @@ impl Realm {
                 "isInt32",
                 "isPureNaN",
                 "fiatInt52",
+                "version",
+                "is32BitPlatform",
+                "platformSupportsSamplingProfiler",
+                "reoptimizationRetryCount",
+                "totalCompileTime",
             ] {
                 install(name)?;
             }
@@ -302,6 +333,7 @@ impl Realm {
         let result = self.init_prototypes();
         self.globals.initializing.set(false);
         let roots = result.map_err(|_| Error::Heap)?;
+        self.globals.register_namespace(roots.global, None);
         let mut all = self.globals.roots.borrow_mut();
         let index = all.len();
         all.push(roots);

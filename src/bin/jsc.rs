@@ -266,6 +266,7 @@ fn run() -> Result<(), String> {
                 validate_baseline_options(baseline_jit, baseline_stats)?;
                 if module {
                     entry = entry_name(file)?.to_owned();
+                    source_url = Some(file.to_owned());
                 } else {
                     source_url = Some(file.to_owned());
                     if let Some((entry, capability)) = resources::open_entry(file) {
@@ -299,7 +300,11 @@ fn run() -> Result<(), String> {
         }
         sources.insert(entry.clone(), source);
         let graph = modules::link(&entry, &sources)
-            .and_then(|graph| graph.compile_async())
+            .and_then(|graph| {
+                graph.compile_async_with_source_url(
+                    source_url.as_deref().unwrap_or("[Command Line]"),
+                )
+            })
             .map_err(|e| format!("Module error: {e}"))?;
         if dump {
             dump_code(&graph.bytecode().bytes)?;

@@ -68,6 +68,10 @@ impl ScriptHost for Builtin {
         matches!(self.host, Host::CallerSourceOrigin)
     }
 
+    fn jsc_stack(self) -> bool {
+        matches!(self.host, Host::JscStack)
+    }
+
     fn at_call_site(self, call: (usize, usize)) -> Self {
         Self { call, ..self }
     }
