@@ -654,6 +654,30 @@ impl Compiler<'_> {
                 ));
             }
             Iterator(method) => return self.iterator_frame(method),
+            WeakReference(op) => {
+                use interpreter::WeakOp;
+                let receiver = first - 1;
+                let (args, parameters) = match op {
+                    WeakOp::Construct(kind) => {
+                        // Invalid targets fail before the observable newTarget.prototype Get.
+                        self.emit_call(
+                            Callee::Host(Host::WeakReference(WeakOp::Validate(kind))),
+                            &[first],
+                            call,
+                            false,
+                        )?;
+                        let prototype = self.iterator_member(receiver, "prototype")?;
+                        (vec![first, receiver, prototype], 1)
+                    }
+                    WeakOp::Deref => (vec![receiver], 0),
+                    WeakOp::Release => (vec![], 0),
+                    WeakOp::Validate(_) => unreachable!(),
+                };
+                return Ok((
+                    self.emit_call(Callee::Host(Host::WeakReference(op)), &args, call, false)?,
+                    parameters,
+                ));
+            }
             Disposable(asynchronous, method) => return self.disposable_frame(asynchronous, method),
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),

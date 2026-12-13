@@ -27,6 +27,25 @@ impl Object {
 }
 
 impl ObjectSpace {
+    pub(crate) fn new_weak_ref(&self, proto: Value, target: Handle) -> Result<Value, ObjError> {
+        self.require_live(Value::Cell(target))?;
+        let cell = self.alloc(Some(proto), None, None)?;
+        self.vm.write(cell, |object| {
+            object.collection = Some(Box::new(Collection::WeakRef(Some(target))));
+        })?;
+        Ok(cell)
+    }
+
+    // None means an incompatible receiver. A cleared reference retains its brand.
+    pub(crate) fn weak_ref_target(&self, cell: Value) -> Result<Option<Value>, ObjError> {
+        Ok(self
+            .vm
+            .read(cell, |object| match object.collection.as_deref() {
+                Some(Collection::WeakRef(slot)) => Some(slot.map_or(Value::UNDEFINED, Value::Cell)),
+                _ => None,
+            })?)
+    }
+
     /// Make an empty weak collection. Like other allocations it is unrooted.
     pub fn new_weak_collection(
         &self,
@@ -112,6 +131,29 @@ mod tests {
     use super::*;
     use crate::heap::CollectionScope;
     use crate::objects::tests::{alive, collect, put};
+
+    #[test]
+    fn weak_ref_clears_a_cycle_without_resurrecting_reused_slots() {
+        let space = ObjectSpace::new();
+        let scope = space.vm().scope().unwrap();
+        let proto = space.new_object(None).unwrap();
+        let target = space.new_object(None).unwrap();
+        let weak = space.new_weak_ref(proto, target.handle().unwrap()).unwrap();
+        scope.root(weak).unwrap();
+        put(&space, target, "self", target);
+        put(&space, target, "ref", weak);
+        {
+            let keep = space.vm().scope().unwrap();
+            keep.root(target).unwrap();
+            collect(&space);
+            assert_eq!(space.weak_ref_target(weak).unwrap(), Some(target));
+        }
+        collect(&space);
+        assert!(!alive(&space, target));
+        let other = space.new_object(None).unwrap();
+        assert_eq!(space.weak_ref_target(other).unwrap(), None);
+        assert_eq!(space.weak_ref_target(weak).unwrap(), Some(Value::UNDEFINED));
+    }
 
     fn insert(space: &ObjectSpace, table: Value, key: Value, value: Value) {
         assert!(

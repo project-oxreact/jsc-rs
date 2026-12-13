@@ -957,6 +957,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                     self.tasks.after.push(After::Drain);
                     self.tasks.run_job(realm, job)
                 } else {
+                    realm.clear_kept_objects()?;
                     self.tasks.finish(Ok(UNDEFINED));
                     Ok(())
                 }

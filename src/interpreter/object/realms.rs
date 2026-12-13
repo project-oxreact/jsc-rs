@@ -75,6 +75,26 @@ impl Realm {
         self.install_constructors(roots)?;
         self.install_builtin_methods(roots)?;
         if self.globals.shell.get() {
+            let dollar = self.space.new_object(Some(roots.object))?;
+            define(roots.global, "$", dollar)?;
+            let release = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "releaseWeakRefs",
+                HostConstructor::Builtin(BuiltinFrame::WeakReference(WeakOp::Release)),
+            )?;
+            define(roots.global, "releaseWeakRefs", release)?;
+            let clear = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "clearKeptObjects",
+                HostConstructor::Builtin(BuiltinFrame::WeakReference(WeakOp::Release)),
+            )?;
+            define(dollar, "clearKeptObjects", clear)?;
+            let gc = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "gc",
+                HostConstructor::Builtin(BuiltinFrame::Global("gc")),
+            )?;
+            define(dollar, "gc", gc)?;
             define(roots.global, "testLoopCount", Value::int32(10_000))?;
             for name in [
                 "gc",

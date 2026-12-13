@@ -342,6 +342,7 @@ impl Compiler<'_> {
             name,
             "Array"
                 | "Map"
+                | "WeakRef"
                 | "WeakMap"
                 | "WeakSet"
                 | "Set"
@@ -352,7 +353,11 @@ impl Compiler<'_> {
                 | "Reflect"
                 | "Date"
         ) || interpreter::is_error_global(name)
-            || (self.shell && matches!(name, "Math" | "SharedArrayBuffer" | "Atomics"))
+            || (self.shell
+                && matches!(
+                    name,
+                    "Math" | "SharedArrayBuffer" | "Atomics" | "$" | "releaseWeakRefs"
+                ))
     }
 
     pub(super) fn dynamic_name(&self, name: &str) -> bool {

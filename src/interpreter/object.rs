@@ -80,10 +80,12 @@ pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::{CollectionConstructor, CollectionMethod};
 mod weak_collections;
+mod weak_refs;
 pub(crate) use constructors::HostConstructor;
 pub(crate) use group_by::GroupByKind;
 pub(crate) use wasm::WasmFunction;
 pub(crate) use weak_collections::WeakMethod;
+pub(crate) use weak_refs::{WeakClass, WeakOp};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::interpreter) enum CollectionFunction {
@@ -155,6 +157,7 @@ pub(super) struct Realm {
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
     bound_functions: RefCell<HashMap<Value, bound::Bound>>,
+    kept_objects: RefCell<std::collections::HashSet<Value>>,
     disposable_slots: RefCell<HashMap<Value, disposables::Slot>>,
     iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
     string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,

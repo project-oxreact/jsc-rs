@@ -856,6 +856,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                         Some(
                             HostConstructor::Builtin(_)
                             | HostConstructor::Error(_)
+                            | HostConstructor::WeakReference(_)
                             | HostConstructor::Disposable(_)
                             | HostConstructor::Wasm(_),
                         ) => BuiltinFrame::for_call(
@@ -888,6 +889,9 @@ impl<'a, B: Copy> Stack<'a, B> {
             let site = Site { offset, text: &[] };
             let runtime = Runtime::new(realm);
             let result = match call.function.host_constructor() {
+                Some(HostConstructor::WeakReference(kind)) => {
+                    Err(runtime.weak_call_error(kind, site))
+                }
                 Some(HostConstructor::Disposable(asynchronous)) => {
                     Err(runtime.stack_call_error(asynchronous, site))
                 }
@@ -1350,6 +1354,7 @@ fn execute_script_inner<B: ScriptHost>(
         }
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
+                realm.clear_kept_objects()?;
                 let result = stack.completion.ok_or(Error::Heap)??;
                 if main
                     .module_plan

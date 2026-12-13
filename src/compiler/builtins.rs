@@ -104,6 +104,7 @@ pub(super) enum Host {
     BindFunction,
     FunctionToString,
     IteratorOp(crate::interpreter::IteratorOp),
+    WeakReference(crate::interpreter::WeakOp),
     StackOp(crate::interpreter::StackOp),
     IteratorCursorMode,
     ArrayCursorIndex,
@@ -1438,6 +1439,7 @@ impl Builtin {
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
                     | Host::WeakMethod(..)
+                    | Host::WeakReference(_)
                     | Host::StackOp(_)
                     | Host::SuppressError
                     | Host::ErrorString
@@ -1679,6 +1681,7 @@ impl Builtin {
             Host::IsOrdinaryInstance => Word::from_bool(runtime.ordinary_instance_method(first)),
             Host::FunctionToString => return runtime.function_to_string(first, site),
             Host::BindFunction => return runtime.bind_function(args),
+            Host::WeakReference(op) => return runtime.weak_reference(op, args, site),
             Host::StackOp(op) => return runtime.stack_op(op, args, site),
             Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),
             Host::IteratorCursorMode => {

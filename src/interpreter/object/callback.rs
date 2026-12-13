@@ -169,6 +169,9 @@ impl<'a> ClosureTrace<'a> {
                 trace.mark(root);
             }
         }
+        for &kept in realm.kept_objects.borrow().iter() {
+            trace.mark(kept);
+        }
         if let Some(symbols) = realm.well_known.get() {
             for symbol in symbols {
                 trace.mark(symbol);

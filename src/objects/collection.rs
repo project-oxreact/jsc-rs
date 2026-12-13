@@ -181,6 +181,7 @@ pub(super) struct ArrayCursor {
 pub(super) enum Collection {
     Table(Table),
     Weak(super::weak::WeakTable),
+    WeakRef(Option<Handle>),
     Iterator(Cursor),
     ArrayIterator(ArrayCursor),
 }
@@ -201,6 +202,7 @@ impl Collection {
                 ..
             }) => "Map",
             Self::Table(_) => "Set",
+            Self::WeakRef(_) => "WeakRef",
             Self::Weak(t) => match t.kind {
                 CollectionKind::Map => "WeakMap",
                 CollectionKind::Set => "WeakSet",
@@ -216,7 +218,7 @@ impl Collection {
 
     pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         match self {
-            Self::Weak(_) => {}
+            Self::Weak(_) | Self::WeakRef(_) => {}
             Self::Table(table) => {
                 for entry in table.table.values() {
                     visit(entry.key);
@@ -240,6 +242,7 @@ impl Collection {
     pub(super) fn estimated_size(&self) -> usize {
         const PER_ENTRY: usize = 128;
         match self {
+            Self::WeakRef(_) => 0,
             Self::Weak(t) => t.entries.capacity() * std::mem::size_of::<(Handle, Value)>(),
             Self::Table(table) => table.table.size() * PER_ENTRY,
             Self::Iterator(_) | Self::ArrayIterator(_) => 0,

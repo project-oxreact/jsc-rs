@@ -208,6 +208,7 @@ impl Runtime<'_> {
                 o.host_constructor(),
                 Some(
                     HostConstructor::Iterator
+                        | HostConstructor::WeakReference(_)
                         | HostConstructor::Disposable(_)
                         | HostConstructor::ArrayBuffer
                         | HostConstructor::SharedArrayBuffer

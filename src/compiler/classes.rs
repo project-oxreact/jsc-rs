@@ -113,6 +113,7 @@ impl Compiler<'_> {
                         | "DisposableStack"
                         | "AsyncDisposableStack"
                         | "Map"
+                        | "WeakRef"
                         | "WeakMap"
                         | "WeakSet"
                         | "Set"

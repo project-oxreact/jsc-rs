@@ -93,6 +93,7 @@ pub(super) struct Prototypes {
     pub(super) generator_function: Value,
     pub(super) function_prototype: Value,
     pub(super) iterator_prototype: Value,
+    pub(super) weak_ref: Value,
     pub(super) disposable_prototypes: [Value; 2],
     pub(super) iterator: iterator_helpers::Roots,
     pub(super) map_iterator: Value,
@@ -175,6 +176,7 @@ impl Prototypes {
                 .flat_map(typed::BufferPrototypes::roots),
         )
         .chain(self.wasm.into_iter().flat_map(wasm::Roots::values))
+        .chain([self.weak_ref])
         .chain(self.disposable_prototypes)
         .chain(self.iterator.values())
         .chain([self.weak_map, self.weak_set])
@@ -1019,6 +1021,8 @@ impl Realm {
         }
         let symbol_prototype = space.new_object(Some(object))?;
         self.init_symbol_prototype(symbol_prototype, symbol, object, function_prototype)?;
+        let weak_ref =
+            self.install_weak_reference(global, object, function_prototype, WeakClass::Ref)?;
         let disposable_prototypes = [
             self.install_disposable(global, object, function_prototype, false)?,
             self.install_disposable(global, object, function_prototype, true)?,
@@ -1159,6 +1163,7 @@ impl Realm {
             array_copy_within: copy_within,
             reflect,
             object_constructor,
+            weak_ref,
             disposable_prototypes,
             iterator,
             collection_constructors,

@@ -155,6 +155,7 @@ impl Runtime<'_> {
                                     | HostConstructor::DataView
                                     | HostConstructor::Proxy
                                     | HostConstructor::Iterator
+                                    | HostConstructor::WeakReference(_)
                                     | HostConstructor::Disposable(_)
                             )
                         )

@@ -95,11 +95,7 @@ impl Runtime<'_> {
         }
         // Local and well-known symbols have an identity but no registry key.
         // Neither brand nor key validation performs a property lookup.
-        let key = match &args[1] {
-            R::Object(o) => Some(o),
-            R::Symbol(s) if s.symbol_key().is_none() => Some(s),
-            _ => None,
-        };
+        let key = weak_refs::weak_key(&args[1]);
         let Some(key) = key else {
             return match method {
                 Delete | Has => Ok(Word::FALSE.into()),
@@ -117,7 +113,7 @@ impl Runtime<'_> {
                 )),
             };
         };
-        let key = key.identity().handle().ok_or(Error::Heap)?;
+        let key = key.handle().ok_or(Error::Heap)?;
         match method {
             Delete => {
                 let removed = realm

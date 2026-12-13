@@ -105,6 +105,7 @@ impl Compiler<'_> {
                     | "AsyncDisposableStack"
                     | "Map"
                     | "Set"
+                    | "WeakRef"
                     | "WeakMap"
                     | "WeakSet"
                     | "Proxy"
@@ -115,7 +116,9 @@ impl Compiler<'_> {
             || self.shell
                 && matches!(
                     name,
-                    "drainMicrotasks"
+                    "releaseWeakRefs"
+                        | "$"
+                        | "drainMicrotasks"
                         | "createGlobalObject"
                         | "testLoopCount"
                         | "noInline"

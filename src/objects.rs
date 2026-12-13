@@ -376,8 +376,12 @@ impl Trace for Object {
     }
 
     fn prune(&mut self, live: &crate::heap::Liveness<'_>) {
-        if let Some(Collection::Weak(table)) = self.collection.as_deref_mut() {
-            table.entries.retain(|key, _| live.is_live(*key));
+        match self.collection.as_deref_mut() {
+            Some(Collection::Weak(table)) => table.entries.retain(|key, _| live.is_live(*key)),
+            Some(Collection::WeakRef(slot)) if slot.is_some_and(|h| !live.is_live(h)) => {
+                *slot = None
+            }
+            _ => {}
         }
     }
 

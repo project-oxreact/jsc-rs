@@ -41,7 +41,7 @@ pub(crate) use object::{
     IteratorBuiltin, IteratorMethod, IteratorOp, JsonMethod, ObjectMethod, ObjectPrototypeMethod,
     PrimitiveMethod, Receiver, ReflectMethod, Runtime, SUPPRESSED_ERROR, Site, SortMode,
     StackMethod, StackOp, SymbolMethod, TypedMethod, TypedOp, TypedStep, WasmFunction, WeakMethod,
-    WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
+    WeakOp, WellKnown, error_kinds, is_error_global, reflect_call, symbol_number_error,
     symbol_string_error,
 };
 use std::rc::Rc;

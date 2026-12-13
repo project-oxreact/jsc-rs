@@ -87,6 +87,7 @@ pub(crate) enum BuiltinFrame {
     },
     ReflectApply,
     Iterator(IteratorBuiltin),
+    WeakReference(WeakOp),
     Disposable(bool, StackMethod),
     Array(ArrayBuiltin),
     DateConstruct(u8),
@@ -199,6 +200,7 @@ impl BuiltinFrame {
         match self {
             Self::Json(true) => 3,
             Self::Json(false) => 2,
+            Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,
             Self::DateMethod(name, _) => dates::arity(name),
@@ -256,6 +258,9 @@ impl BuiltinFrame {
                     name,
                     args.len().min(dates::arity(name) as usize) as u8,
                 ));
+            }
+            Some(HostConstructor::WeakReference(kind)) if construct => {
+                return Some(Self::WeakReference(WeakOp::Construct(kind)));
             }
             Some(HostConstructor::Disposable(asynchronous)) if construct => {
                 return Some(Self::Disposable(asynchronous, StackMethod::Construct));
@@ -609,11 +614,13 @@ impl HostConstructor {
             Self::Object
                 | Self::Error(_)
                 | Self::SharedArrayBuffer
+                | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::Builtin(
                     WeakMethod(..)
                         | Atomic(_)
                         | Buffer(_)
+                        | WeakReference(_)
                         | Disposable(..)
                         | IsError
                         | CaptureStackTrace
@@ -669,6 +676,7 @@ impl HostConstructor {
             )
             .into()),
             Self::Object => runtime.construct_object(args.first(), offset),
+            Self::WeakReference(kind) => Err(runtime.weak_call_error(kind, site)),
             Self::Disposable(asynchronous) => Err(runtime.stack_call_error(asynchronous, site)),
             Self::Iterator => Err(runtime
                 .throw_type_error("calling Iterator constructor without new is invalid", site)),
