@@ -342,14 +342,10 @@ fn string_builtins_reject_range_and_flat_allocation_limits() {
         assert_eq!(field("message"), expected, "{source}");
     }
 
-    // 2^24+1 through JSString's 2^31-1 limit: the engine's host cap is the
-    // StringLimit, not a JS error.
     for source in ["'x'.padStart(16777217)", "'x'.padEnd(16777217)"] {
-        assert_eq!(
-            script(source).execute_value(1_000),
-            Err(Error::StringLimit),
-            "{source}"
-        );
+        let padded = value(source);
+        assert!(padded.is_rope());
+        assert_eq!(padded.string_len(), Some(16777217));
     }
     // Past 2^31-1 the reference throws a catchable RangeError, including
     // Infinity; the empty fill still returns the string unchanged first.
@@ -498,4 +494,26 @@ fn repeated_ropes_survive_storage_and_search_without_flattening() {
         ),
         Word::TRUE.into()
     );
+}
+
+#[test]
+fn large_padding_reuses_full_and_partial_repeats_until_join_needs_a_view() {
+    for (source, first, last) in [
+        ("'xy'.padEnd(2147483647,'ab')", b'x', b'a'),
+        ("'xy'.padStart(2147483647,'ab')", b'a', b'y'),
+    ] {
+        let padded = value(source);
+        assert_eq!(padded.string_len(), Some(i32::MAX as usize));
+        assert_eq!(padded.code_unit_at(0), Some(first.into()));
+        assert_eq!(padded.code_unit_at(2147483646), Some(last.into()));
+    }
+    let source =
+        "let x={toString(){return ''.padEnd(2147483647,'Āx')}};try{[x].join()}catch(e){String(e)}";
+    assert_eq!(value(source).to_string(), "RangeError: Out of memory");
+}
+
+#[test]
+fn resolving_an_oversized_utf16_view_for_replace_throws() {
+    let source = "let s='Ā'.padEnd(2147483644,'123');try{s.replace(/foo/,'')}catch(e){String(e)}";
+    assert_eq!(value(source).to_string(), "RangeError: Out of memory");
 }

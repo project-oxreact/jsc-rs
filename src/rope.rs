@@ -17,7 +17,7 @@
 //     and resolveToBuffer
 //
 //   Source/WTF/wtf/text/StringImpl.h
-//     StringImpl::MaxLength and createSubstringSharingImpl
+//     StringImpl::MaxLength, isValidLength and createSubstringSharingImpl
 //
 // The notices below are reproduced from the adapted files. The LGPL-covered
 // portions remain under the GNU Lesser General Public License, version 2 or
@@ -130,6 +130,14 @@ use std::rc::Rc;
 /// This is `JSString::MaxLength` and `String::MaxLength` in JavaScriptCore,
 /// both `std::numeric_limits<int32_t>::max()`.
 pub const MAX_STRING_LENGTH: usize = i32::MAX as usize;
+
+/// Largest flat UTF-16 view allowed by StringImpl::isValidLength. The
+/// unsigned byte count includes the header and the character storage.
+/// A rope can have a greater logical length until a builtin needs a view.
+pub(crate) const MAX_UTF16_VIEW_LENGTH: usize = {
+    const HEADER: usize = 2 * size_of::<u32>() + 2 * size_of::<usize>();
+    (u32::MAX as usize - HEADER) / size_of::<u16>()
+};
 
 /// The maximum number of UTF-16 code units stored in one flat leaf.
 pub const MAX_LEAF_LENGTH: usize = 64;

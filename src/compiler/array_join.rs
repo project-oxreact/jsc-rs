@@ -201,7 +201,7 @@ impl Compiler<'_> {
         let value = self.get_member((receiver, index))?;
         self.out
             .branch(opcode("op_jundefined_or_null"), &[Register(value)], advance)?;
-        let text = self.string_value(value, call)?;
+        let text = self.string_value_with(value, call, Host::ArrayJoinString)?;
         let joined = self.binary(BinaryOp::Add, result, text, call.0)?;
         self.mov(result, joined)?;
 
@@ -214,6 +214,15 @@ impl Compiler<'_> {
 
     /// `ToString(value)` with script conversion of an object, symbols throwing.
     pub(super) fn string_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
+        self.string_value_with(value, call, Host::ToStringValue)
+    }
+
+    fn string_value_with(
+        &mut self,
+        value: i32,
+        call: (usize, usize),
+        conversion: Host,
+    ) -> Result<i32> {
         self.emit_call(
             Callee::Host(Host::ToStringSymbolCheck),
             &[value],
@@ -234,7 +243,7 @@ impl Compiler<'_> {
         )?;
         self.mov(primitive, converted)?;
         self.out.bind(scalar)?;
-        self.emit_call(Callee::Host(Host::ToStringValue), &[primitive], call, false)
+        self.emit_call(Callee::Host(conversion), &[primitive], call, false)
     }
 
     /// Array.prototype.toString uses the live join method, falling back to

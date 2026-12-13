@@ -191,6 +191,7 @@ pub(super) enum Host {
     ArrayLocaleString,
     /// Steps used by the bytecode lowering of `Array.prototype.join`.
     ArrayJoinLength,
+    ArrayJoinString,
     /// Steps used by the bytecode lowering of `Array.prototype.at`'s
     /// explicit `.call`/`.apply` forms.
     ArrayAtReceiver,
@@ -1428,6 +1429,7 @@ impl Builtin {
                     | Host::CheckLocaleStringMethod
                     | Host::ArrayLocaleString
                     | Host::ArrayJoinLength
+                    | Host::ArrayJoinString
                     | Host::ArrayAtReceiver
                     | Host::ArrayAtLength
                     | Host::ArrayAtIndex
@@ -1476,6 +1478,9 @@ impl Builtin {
             let mut remaining = crate::interpreter::HOST_STRING_LIMIT;
             for arg in args {
                 if let RuntimeValue::Rope(rope) = arg {
+                    if rope.len() > crate::rope::MAX_UTF16_VIEW_LENGTH {
+                        return Err(runtime.throw_range_error("Out of memory", site));
+                    }
                     let units = rope.flatten(remaining).map_err(|_| Error::StringLimit)?;
                     remaining -= units.len();
                     flat.push(RuntimeValue::String(units.into()));
@@ -2172,7 +2177,14 @@ impl Builtin {
                 }
                 Word::UNDEFINED
             }
-            Host::ToStringValue => {
+            Host::ToStringValue | Host::ArrayJoinString => {
+                if matches!(self.host, Host::ArrayJoinString)
+                    && first
+                        .string_len()
+                        .is_some_and(|n| n > crate::rope::MAX_UTF16_VIEW_LENGTH)
+                {
+                    return Err(runtime.throw_range_error("Out of memory", site));
+                }
                 if first.is_string_like() {
                     return Ok(first.clone());
                 }
@@ -3489,14 +3501,15 @@ impl StringMethod {
                 {
                     return Ok(string(s.to_vec()));
                 }
-                // Past JSString's 2^31-1 limit the reference throws a
-                // catchable RangeError; the engine's lower 2^24 code-unit host
-                // cap is StringLimit instead.
-                if max_length > i32::MAX as f64 {
+                if max_length > crate::rope::MAX_STRING_LENGTH as f64 {
                     return Err(runtime.throw_range_error("Out of memory", site));
                 }
                 if max_length > MAX_UNITS as f64 {
-                    return Err(Error::StringLimit);
+                    return RuntimeValue::String(s.clone()).padded_rope(
+                        max_length as usize,
+                        fill.unwrap_or_else(|| [u16::from(b' ')].into()),
+                        matches!(self, Self::PadStart),
+                    );
                 }
                 let padded = if matches!(self, Self::PadStart) {
                     strings::pad_start(s, max_length, fill.as_deref())

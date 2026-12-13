@@ -452,6 +452,34 @@ impl RuntimeValue {
         Ok(Self::Rope(result))
     }
 
+    /// Build the padding as shared repeats and a prefix of the last
+    /// repetition. Rounding up first could create an oversized rope even
+    /// when the final padded length is valid.
+    pub(crate) fn padded_rope(
+        &self,
+        length: usize,
+        fill: Arc<[u16]>,
+        at_start: bool,
+    ) -> Result<Self, Error> {
+        let needed = length - self.string_len().expect("string receiver");
+        let remainder = needed % fill.len();
+        let copies = needed / fill.len();
+        let fill = Self::String(fill);
+        let mut padding = fill.repeat_string(copies as f64)?;
+        if remainder != 0 {
+            let prefix = fill
+                .into_rope()?
+                .slice(0, remainder)
+                .ok_or(Error::StringLimit)?;
+            padding = padding.concat(&Self::Rope(prefix))?;
+        }
+        if at_start {
+            padding.concat(self)
+        } else {
+            self.concat(&padding)
+        }
+    }
+
     fn compare_strings(&self, other: &Self, op: &str) -> Option<bool> {
         if matches!(op, "eq" | "stricteq" | "neq" | "nstricteq")
             && self.string_len() != other.string_len()

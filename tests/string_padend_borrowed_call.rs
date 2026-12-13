@@ -118,12 +118,9 @@ fn call_and_apply_pad_end_with_default_and_explicit_fills() {
 
 #[test]
 fn limits_and_errors_match_the_reference() {
-    // 2^24+1..2^31-1 is the engine StringLimit; past 2^31-1, incl. Infinity, the
-    // catchable RangeError is preserved.
-    assert!(matches!(
-        script(r#"String.prototype.padEnd.call("abc", 16777217)"#).execute_value(10_000),
-        Err(jsc_rs::interpreter::Error::StringLimit)
-    ));
+    let padded = value(r#"String.prototype.padEnd.call("abc", 16777217)"#);
+    assert!(padded.is_rope());
+    assert_eq!(padded.string_len(), Some(16777217));
     assert_eq!(
         caught(r#"String.prototype.padEnd.call("abc", 2147483648)"#),
         "RangeError: Out of memory"
