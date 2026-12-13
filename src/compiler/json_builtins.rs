@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! VM bytecode for the observable steps of JSON operations.
-use crate::interpreter::{Error, JsonMethod, Runtime, RuntimeValue, Site};
+use super::{BinaryOp, Callee, Compiler, Host, Register, Unsigned, Word, conversion::Hint, opcode};
+use crate::interpreter::{
+    Error, JsonMethod, ObjectMethod, ReflectMethod, Runtime, RuntimeValue, Site,
+};
 
 /// Runs `method`. `call` is the source text of the call expression and
 /// `offset` the call instruction, from which an exception unwinds.
@@ -13,11 +16,6 @@ pub(super) fn call(
 ) -> Result<RuntimeValue, Error> {
     runtime.json_method(method, args, Site { offset, text: call })
 }
-
-use super::{Callee, Compiler, Host, Register, Unsigned, conversion::Hint, opcode};
-
-use super::{BinaryOp, Word};
-use crate::interpreter::{ObjectMethod, ReflectMethod};
 
 impl Compiler<'_> {
     fn json_step(&mut self, method: JsonMethod, args: &[i32]) -> super::Result<i32> {
@@ -49,7 +47,7 @@ impl Compiler<'_> {
     pub(super) fn json_parse_frame(&mut self, first: i32) -> super::Result<i32> {
         use JsonMethod::*;
         let reviver = first + 1;
-        let text = self.string_argument(first, (0, 0))?;
+        let text = self.primitive(first, (0, 0), Hint::Source)?;
         let callable = self.emit_call(Callee::Host(Host::IsCallable), &[reviver], (0, 0), false)?;
         let plain = self.out.new_label();
         let next = self.out.new_label();

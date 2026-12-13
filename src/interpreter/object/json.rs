@@ -20,7 +20,10 @@
 //! [`MAX_DEPTH`] (a `RangeError` like the native stack overflow), an output
 //! limit of [`MAX_OUTPUT`] code units (`RangeError: Out of memory`, as natively
 //! for an over-long result) and a step limit of [`MAX_STEPS`] that bounds the
-//! work of shared structures and property lists.
+//! work of shared structures in the plain writer. Callback walks, proxy
+//! lookups and property list reads consume the execution instruction budget.
+//! A reviver uses the same depth bound as the writer, even if a callback
+//! introduces a cycle into the parsed tree.
 
 use super::{ObjectRef, Realm, Site, typed};
 use crate::buffers::TypedArray;
@@ -44,10 +47,10 @@ pub(crate) const MAX_OUTPUT: usize = 1 << 26;
 /// The longest text `JSON.parse` takes, in UTF-16 code units.
 pub(crate) const MAX_INPUT: usize = 1 << 25;
 
-/// The most values, members and listed property names one call visits.
+/// The most values and members visited by a single plain serialization.
 pub(crate) const MAX_STEPS: usize = 1 << 27;
 
-/// A function of the `JSON` object that a script can call directly.
+/// Private operations requested by the four JSON builtin frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JsonMethod {
     Parse,
@@ -93,8 +96,12 @@ impl super::Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
-            JsonMethod::Raw=>self.raw_json(arg(0),site),
-            JsonMethod::IsRaw=>Ok(Word::from_bool(matches!(arg(0),R::Object(o) if self.realm.raw_json.borrow().contains_key(&o.identity()))).into()),
+            JsonMethod::Raw => self.raw_json(arg(0), site),
+            JsonMethod::IsRaw => {
+                let branded = matches!(arg(0), R::Object(o)
+                    if self.realm.raw_json.borrow().contains_key(&o.identity()));
+                Ok(Word::from_bool(branded).into())
+            }
             JsonMethod::Array => {
                 let mut item = arg(0).clone();
                 while let R::Object(ref proxy) = item
@@ -200,16 +207,12 @@ impl super::Runtime<'_> {
         Ok(R::Object(object))
     }
 
-    /// `ToString` of the text argument.
+    /// The builtin frame already ran ToPrimitive with a string hint.
+    /// Flatten only after checking the JSON input bound.
     fn json_text(&self, value: &R) -> Result<Arc<[u16]>, Error> {
         let text = match value {
-            // An array stringifies by joining its elements.
-            R::Object(object) if object.is_array()? => value.array_join(&[])?,
             R::Symbol(_) => return Err(super::symbol_string_error()),
-            R::Object(_) => match value.intrinsic_string()? {
-                Some(text) => text,
-                None => value.to_js_string(),
-            },
+            R::Object(_) | R::RegExp { .. } => return Err(Error::Heap),
             other => other.to_js_string(),
         };
         match text {
@@ -546,8 +549,26 @@ impl super::Runtime<'_> {
                                 .array_length(id)
                                 .map_err(|_| Error::Heap)?
                                 .ok_or(Error::Heap)?;
-                            // Every element writes a code unit and a comma.
+                            // The size lower bound cannot preempt an earlier
+                            // thrown getter, hook, BigInt or cycle. Only fail
+                            // early for a simple sparse array of scalar data.
                             if length as usize > writer.remaining() / 2 {
+                                if !realm.root(id)?.plain_arguments()? {
+                                    return Ok(Word::NULL.into());
+                                }
+                                let indices = realm
+                                    .space
+                                    .array_own_indices(id)
+                                    .map_err(|_| Error::Heap)?
+                                    .ok_or(Error::Heap)?;
+                                for i in indices {
+                                    if !matches!(
+                                        self.json_data(id, &index_key(i))?,
+                                        Some(Value::Scalar(_))
+                                    ) {
+                                        return Ok(Word::NULL.into());
+                                    }
+                                }
                                 return Err(out_of_memory());
                             }
                             writer.begin_array();

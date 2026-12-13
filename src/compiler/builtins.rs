@@ -1110,9 +1110,6 @@ fn regexp_input(value: &RuntimeValue, offset: usize) -> Result<Vec<u16>, Error> 
 impl Builtin {
     pub(super) fn frame_name(self) -> Option<&'static str> {
         Some(match self.host {
-            Host::Json(JsonMethod::Raw) => "rawJSON",
-            Host::Json(JsonMethod::Parse | JsonMethod::Revive) => "parse",
-            Host::Json(JsonMethod::Stringify) => "stringify",
             Host::Uri(UriBuiltin::Decode) => "decodeURI",
             Host::Uri(UriBuiltin::DecodeComponent) => "decodeURIComponent",
             Host::Uri(UriBuiltin::Encode) => "encodeURI",

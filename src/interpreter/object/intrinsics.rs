@@ -608,6 +608,10 @@ impl HostConstructor {
     pub(in crate::interpreter) fn native_frame(self) -> Option<&'static str> {
         Some(match self {
             Self::Load => "load",
+            Self::Builtin(BuiltinFrame::JsonParse) => "parse",
+            Self::Builtin(BuiltinFrame::JsonStringify) => "stringify",
+            Self::Builtin(BuiltinFrame::RawJson) => "rawJSON",
+            Self::Builtin(BuiltinFrame::IsRawJson) => "isRawJSON",
             Self::Eval => "eval",
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
@@ -658,7 +662,11 @@ impl HostConstructor {
                 | Self::WeakReference(_)
                 | Self::Disposable(_)
                 | Self::Builtin(
-                    WeakMethod(..)
+                    JsonParse
+                        | JsonStringify
+                        | RawJson
+                        | IsRawJson
+                        | WeakMethod(..)
                         | Atomic(_)
                         | Buffer(_)
                         | WeakReference(_)

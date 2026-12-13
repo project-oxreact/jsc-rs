@@ -955,7 +955,7 @@ impl Compiler<'_> {
                 return Ok((self.call_host_list(Host::DollarGlobalObjectFor, args)?, 0));
             }
             RawJson => {
-                let text = self.string_argument(first, call)?;
+                let text = self.primitive(first, call, Hint::Source)?;
                 (Host::Json(interpreter::JsonMethod::Raw), vec![text])
             }
             IsRawJson => (Host::Json(interpreter::JsonMethod::IsRaw), vec![first]),

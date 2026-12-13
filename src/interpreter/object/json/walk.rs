@@ -217,7 +217,12 @@ impl super::super::Runtime<'_> {
             (JsonMethod::Holder, []) => Ok(R::Object(walk.current()?.holder.clone())),
             (JsonMethod::Key, []) => Ok(walk.current()?.key.clone()),
             (JsonMethod::Enter, [value, keys]) => {
-                walk.enter(value, keys)?;
+                walk.enter(value, keys).map_err(|error| match error {
+                    // A proxy can report a length outside the array index
+                    // range. JSC throws before attempting the first Get.
+                    Error::StringLimit => self.throw("RangeError", "Out of memory", site),
+                    other => other,
+                })?;
                 Ok(UNDEFINED)
             }
             (JsonMethod::Leave, []) => {

@@ -269,3 +269,54 @@ fn pinned_json_callbacks() {
         compare_with(&source.replace("testLoopCount", "4"), options);
     }
 }
+
+const DISPATCH: &[(&str, &str)] = &[
+    (
+        r#"for(let f of [JSON.parse,JSON.rawJSON]){let o={get [Symbol.toStringTag](){throw 11}};try{f(o)}catch(e){print(e)}let a=[];a.join=()=>{gc();return "42"};print(JSON.stringify(f(a)))}"#,
+        "11\n42\n11\n42",
+    ),
+    (
+        r#"let x=new Proxy([],{get(t,k){if(k==='length')return 4294967296;if(k==='toJSON')return;throw 'unexpected'}});try{JSON.stringify(x)}catch(e){print(e.name,e.message)}try{JSON.parse('[1,2]',function(k,v){if(k==='0')this[1]=x;return v})}catch(e){print(e.name,e.message)}"#,
+        "RangeError Out of memory\nRangeError Out of memory",
+    ),
+    (
+        r#"let p=new Proxy(JSON.stringify,{}),q=new Proxy(JSON.parse,{});print(typeof p,p({a:1},(k,v)=>v));print(q("41",(k,v)=>v+1));let a={};Object.defineProperty(a,"x",{get:JSON.stringify});print(a.x);Object.defineProperty(a,"y",{get:JSON.isRawJSON});print(a.y)"#,
+        "function {\"a\":1}\n42\nundefined\nfalse",
+    ),
+    (
+        r#"let r=createGlobalObject();function f(fn){try{fn()}catch(e){let frames=e.stack.split("\n").filter(x=>x.includes("@[native code]"));print(e.name,frames.join(","))}}f(()=>r.JSON.stringify({get a(){throw new Error()}}));f(()=>JSON.parse("0",()=>{throw new Error()}));f(()=>JSON.parse("!"));f(()=>JSON.stringify(1n));f(()=>JSON.rawJSON('[]'))"#,
+        "Error stringify@[native code]\nError parse@[native code]\nSyntaxError parse@[native code]\nTypeError stringify@[native code]\nSyntaxError rawJSON@[native code]",
+    ),
+    (
+        r#"let r=createGlobalObject();let p=Promise.resolve('{"a":2}').then(r.JSON.parse);p.then(x=>print(x instanceof r.Object));p.then(JSON.stringify).then(s=>print(s));gc();drainMicrotasks()"#,
+        "true\n{\"a\":2}",
+    ),
+    (
+        r#"let s=JSON.stringify,rev=JSON.parse;let rec=0;function nest(k,v){if(!k && rec++<4){gc();return rev(s([v],(k,v)=>v),nest)}return v}print(s(rev("3",nest)));let a={get x(){return s({z:4},(k,v)=>v)}};print(s(a));"#,
+        r#"[[[[3]]]]
+{"x":"{\"z\":4}"}"#,
+    ),
+    (
+        r#"let p=JSON.parse;let o=p('{"a":1,"b":-0,"c":"A","d":1}',function(k,v,c){if(k==='a'){this.b=0;this.c='A';this.d=2}print(k,c.source);return v});print(o.d)"#,
+        "a 1\nb undefined\nc \"A\"\nd undefined\n undefined\n2",
+    ),
+];
+#[test]
+fn dispatch() {
+    for &(s, expected) in DISPATCH {
+        assert_eq!(run(s), expected, "{s}")
+    }
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_dispatch() {
+    for &(s, _) in DISPATCH {
+        compare(s)
+    }
+}
+
+#[test]
+fn sparse_size_check_does_not_mask_an_abrupt_first_read() {
+    let script = "let a=[];Object.defineProperty(a,0,{get(){throw 42}});a.length=4294967295;try{JSON.stringify(a)}catch(e){print(e)}";
+    assert_eq!(run(script), "42");
+}
