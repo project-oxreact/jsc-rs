@@ -717,6 +717,202 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: false,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "mixed_mode_nested_numeric_hot_functions_and_osr_calls",
+        source: "
+            function leaf(a, b) {
+                return a * 3 + b * 2 - 0.5;
+            }
+            function mid(x, y) {
+                var p = leaf(x + 1, y);
+                var q = leaf(y, p - x);
+                return p + q;
+            }
+            function outerLoop(n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    acc = acc + mid(i, i + 0.5);
+                }
+                return acc;
+            }
+            function signedZeroChain(a, b) {
+                var r = leaf(a, b);
+                return r - r;
+            }
+            for (var w = 0; w < 45; w++) {
+                signedZeroChain(w, 1);
+            }
+            __emit('nested_osr', outerLoop(620));
+            __emit('nested_entry', outerLoop(25));
+            __emit('mid_overflow', mid(2147483647, 1));
+            __emit('mid_neg0', mid(-0, 0));
+            __emit('sz_chain', signedZeroChain(4, 2));
+            outerLoop(25);
+        ",
+        budget: 3_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "mixed_mode_polymorphic_calls_and_getter_side_effects",
+        source: "
+            function hotCalc(a, b) {
+                return a * 7 + b;
+            }
+            function tryCalc(a, b) {
+                try { return a - b; } catch (e) { return -99; }
+            }
+            function polyDispatch(fn, a, b) {
+                var keep = a + 3;
+                var out = fn(a, b);
+                return out + keep;
+            }
+            function getterPipeline(getFn, obj, key, bumpFn, seed) {
+                var p = bumpFn(seed);
+                var v = getFn(obj, key);
+                var q = bumpFn(seed + 1);
+                return p + v + q;
+            }
+            var hits = 0;
+            var closureCalc = function(a, b) {
+                hits = hits + 1;
+                return a + b + hits;
+            };
+            var boundCalc = hotCalc.bind(null, 4);
+            var proxyCalc = new Proxy(hotCalc, {
+                apply(target, thisArg, argList) {
+                    hits = hits + 10;
+                    return target(argList[0], argList[1]) + 50;
+                }
+            });
+            var dynamicFn = new Function('a', 'b', 'return a * 2 + b * 3;');
+            var holder = {
+                get score() {
+                    hits = hits + 100;
+                    var scratch = { k: hits, arr: [1, 2, 3] };
+                    return hotCalc(scratch.k, 5);
+                }
+            };
+            var bump = function(x) { hits = hits + 2; return x + hits; };
+            for (var i = 0; i < 60; i++) {
+                polyDispatch(hotCalc, i, 2);
+                getterPipeline(Reflect.get, { score: i }, 'score', function(x) { return x; }, i);
+            }
+            __emit('poly_hot', polyDispatch(hotCalc, 5, 6));
+            __emit('poly_try', polyDispatch(tryCalc, 19, 4));
+            __emit('poly_closure', polyDispatch(closureCalc, 3, 8));
+            __emit('poly_math', polyDispatch(Math.max, 11, 27));
+            __emit('poly_bound', polyDispatch(boundCalc, 9, 999));
+            __emit('poly_proxy', polyDispatch(proxyCalc, 2, 5));
+            __emit('poly_dyn', polyDispatch(dynamicFn, 6, 7));
+            __emit('getter_pipe', getterPipeline(Reflect.get, holder, 'score', bump, 10));
+            var errKind = 'none';
+            try {
+                polyDispatch(null, 1, 2);
+            } catch (e) {
+                errKind = e.name;
+            }
+            __emit('poly_err', errKind);
+            __emit('hits', hits);
+            hits;
+        ",
+        budget: 2_500_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "mixed_mode_no_duplicate_execution_ordered_side_effects",
+        source: "
+            function stepPair(pre, body, post, x) {
+                var a = pre(x);
+                var b = body(a, x + 2);
+                var c = post(b);
+                return a + b + c;
+            }
+            function loopWithCalls(n, tick) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    acc = acc + tick(i);
+                }
+                return acc;
+            }
+            var seq = '';
+            var ticks = 0;
+            var pre = function(x) { seq = seq + 'P' + x + ','; return x + 1; };
+            var body = function(a, b) { seq = seq + 'M' + a + ':' + b + ','; return a * 2 + b; };
+            var post = function(v) { seq = seq + 'E' + v + ';'; return v + 5; };
+            var tick = function(i) { ticks = ticks + 1; return i + 1; };
+            for (var w = 0; w < 55; w++) {
+                stepPair(function(x) { return x; }, function(a, b) { return a + b; }, function(v) { return v; }, w);
+            }
+            __emit('ord1', stepPair(pre, body, post, 3));
+            __emit('ord2', stepPair(pre, body, post, 7));
+            // Slow-exit on string concatenation after continuation must not re-run calls.
+            __emit('ord_str', stepPair(pre, function(a, b) { seq = seq + 'S' + a + ','; return 'v' + b; }, post, 9));
+            // Throwing inside body must not invoke post or re-invoke pre.
+            var threw = 0;
+            try {
+                stepPair(pre, function(a) { seq = seq + 'T' + a + ','; throw new Error('stop'); }, post, 11);
+            } catch (e) {
+                threw = 1;
+            }
+            __emit('loop_sum', loopWithCalls(620, tick));
+            __emit('loop_ticks', ticks);
+            __emit('threw', threw);
+            __emit('seq', seq);
+            ticks + threw;
+        ",
+        budget: 2_500_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "mixed_mode_recursion_mutual_recursion_and_stack_overflow",
+        source: "
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function even(n) {
+                if (n === 0) return 1;
+                return odd(n - 1);
+            }
+            function odd(n) {
+                if (n === 0) return 0;
+                return even(n - 1);
+            }
+            function mixRec(n) {
+                if (n <= 0) return 0.5;
+                return mixRec(n - 1) + 1.25;
+            }
+            function overflowRec(n) {
+                return overflowRec(n + 1) + 1;
+            }
+            var m = 0;
+            for (var k = 0; k < 45; k++) {
+                m = m + even(16) + odd(17);
+            }
+            __emit('fib14', fib(14));
+            __emit('mutual', m);
+            __emit('mix_rec', mixRec(12));
+            var ov = 'none';
+            try {
+                overflowRec(0);
+            } catch (e) {
+                ov = e.name;
+            }
+            __emit('overflow', ov);
+            __emit('post_ov_fib', fib(10));
+            fib(10) + m;
+        ",
+        budget: 3_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -818,6 +1014,15 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
                 refusals
             );
         }
+        if case.name.starts_with("mixed_mode_") {
+            assert!(
+                stats.native_call_handoffs >= 10 && stats.native_call_resumes >= 10,
+                "expected native call handoffs and resumes in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
     }
 
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
@@ -826,6 +1031,8 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.compiled_blocks, 0);
         assert_eq!(stats.native_entries, 0);
         assert_eq!(stats.native_osr_entries, 0);
+        assert_eq!(stats.native_call_handoffs, 0);
+        assert_eq!(stats.native_call_resumes, 0);
     }
 
     (interp_out, jit_out, stats)
@@ -836,6 +1043,8 @@ fn differential_baseline_matches_interpreter_across_corpus() {
     let mut total_compiled = 0usize;
     let mut total_entries = 0usize;
     let mut total_osr = 0usize;
+    let mut total_call_handoffs = 0usize;
+    let mut total_call_resumes = 0usize;
     let mut total_slow = 0usize;
     let mut total_refused = 0usize;
 
@@ -844,15 +1053,19 @@ fn differential_baseline_matches_interpreter_across_corpus() {
         total_compiled += stats.compiled_blocks;
         total_entries += stats.native_entries;
         total_osr += stats.native_osr_entries;
+        total_call_handoffs += stats.native_call_handoffs;
+        total_call_resumes += stats.native_call_resumes;
         total_slow += stats.slow_exits;
         total_refused += stats.refused_blocks;
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        assert!(total_compiled >= 8, "compiled={total_compiled}");
-        assert!(total_entries >= 100, "entries={total_entries}");
-        assert!(total_osr >= 2, "osr={total_osr}");
+        assert!(total_compiled >= 12, "compiled={total_compiled}");
+        assert!(total_entries >= 200, "entries={total_entries}");
+        assert!(total_osr >= 4, "osr={total_osr}");
+        assert!(total_call_handoffs >= 200, "handoffs={total_call_handoffs}");
+        assert!(total_call_resumes >= 200, "resumes={total_call_resumes}");
         assert!(total_slow >= 10, "slow={total_slow}");
         assert!(total_refused >= 1, "refused={total_refused}");
     }
@@ -861,8 +1074,122 @@ fn differential_baseline_matches_interpreter_across_corpus() {
         assert_eq!(total_compiled, 0);
         assert_eq!(total_entries, 0);
         assert_eq!(total_osr, 0);
+        assert_eq!(total_call_handoffs, 0);
+        assert_eq!(total_call_resumes, 0);
         assert_eq!(total_slow, 0);
         let _ = total_refused;
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_mixed_calls_and_recursion() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "nested_osr_calls",
+            "
+            function leaf(x) { return x * 3 + 1; }
+            function caller(n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    acc = acc + leaf(i);
+                }
+                return acc;
+            }
+            caller(600);
+            ",
+        ),
+        (
+            "polymorphic_getter_calls",
+            "
+            function add1(x) { return x + 1; }
+            function apply(fn, obj, k) {
+                var v = fn(obj, k);
+                return add1(v);
+            }
+            var n = 0;
+            var box = { get x() { n = n + 1; return n * 2; } };
+            for (var i = 0; i < 55; i++) {
+                apply(Reflect.get, { x: i }, 'x');
+            }
+            apply(Reflect.get, box, 'x') + apply(Reflect.get, box, 'x');
+            ",
+        ),
+        (
+            "recursive_fib",
+            "
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            fib(10);
+            ",
+        ),
+    ];
+
+    for (name, source) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 4 * 3] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    assert!(
+                        tier.stats().native_call_handoffs >= 10,
+                        "{name}: expected call handoffs: {:?}",
+                        tier.stats()
+                    );
+                    assert_eq!(
+                        tier.stats().native_call_resumes,
+                        tier.stats().native_call_handoffs,
+                        "{name}: every call handoff must resume: {:?}",
+                        tier.stats()
+                    );
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
     }
 }
 
