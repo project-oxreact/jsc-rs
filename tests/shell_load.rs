@@ -55,6 +55,28 @@ fn execute(text: &str, budget: usize) -> Result<String, Error> {
     Ok(out)
 }
 #[test]
+fn unused_loader_preserves_static_global_access() {
+    let source = "function add(x){return x+1} var n=0;for(let i=0;i<100;i++) n=add(n);n";
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    let direct = compiler::compile(&units).unwrap();
+    let file = compiler::compile_with_loader(&units, Rc::new(Resources)).unwrap();
+    assert_eq!(direct.bytecode().bytes, file.bytecode().bytes);
+    assert_eq!(file.execute_value(10_000).unwrap().to_number(), 100.);
+}
+
+#[test]
+fn indirect_loader_calls_can_introduce_global_bindings() {
+    for source in [
+        "let alias=load;alias('lex');print(x+y)",
+        "function current(){return this}current()['lo'+'ad']('lex');print(x+y)",
+        "globalThis['lo'+'ad']('lex');print(x+y)",
+        "eval(\"load('lex')\");print(x+y)",
+    ] {
+        assert_eq!(execute(source, 100_000).unwrap(), "41\n", "{source}");
+    }
+}
+
+#[test]
 fn global_code_and_defining_origin() {
     assert_eq!(
         execute(

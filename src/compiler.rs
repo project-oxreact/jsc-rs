@@ -687,7 +687,17 @@ fn compile_entry(
         &uses_arguments,
         &block_names,
     );
-    script.functions.loadable = loader.is_some();
+    // A host loader is a capability, not evidence that this script uses it.
+    // Preserve the dynamic environment when the global object can escape,
+    // including via sloppy receivers or code compiled after entry.
+    script.functions.loadable = loader.is_some()
+        && (uses_arguments.dynamic
+            || script.observes_globals(tree, &tree.body)
+            || tree.expressions.iter().any(|expr| match &expr.kind {
+                ExprKind::This => true,
+                ExprKind::Identifier(name) => matches!(name.as_str(), "load" | "$"),
+                _ => false,
+            }));
     script.strict = tree.strict;
     script.emit("op_enter", &[])?;
     if let Some((id, _)) = &imports {
