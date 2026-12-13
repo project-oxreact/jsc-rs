@@ -85,7 +85,9 @@
 //! caller's slow path.
 
 use crate::property::PropertyKey;
-use crate::shapes::{Attributes, LayoutToken, PropertyOffset, PrototypeId, ShapeGraph, ShapeId};
+use crate::shapes::{
+    Attributes, GraphId, LayoutToken, PropertyOffset, PrototypeId, ShapeGraph, ShapeId,
+};
 
 /// The number of polymorphic cases a cache records by default.
 pub const DEFAULT_POLYMORPHIC_CAPACITY: usize = 4;
@@ -102,23 +104,36 @@ pub enum AccessKind {
 }
 
 /// A receiver or prototype shape together with the layout token observed for
-/// it. A guard is valid only while the graph still reports both values.
+/// it. A guard is valid only while the same graph still reports both values.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ShapeGuard {
+    graph: GraphId,
     shape: ShapeId,
     token: LayoutToken,
 }
 
 impl ShapeGuard {
-    /// Creates a guard from an already captured shape and token.
-    pub const fn new(shape: ShapeId, token: LayoutToken) -> Self {
-        Self { shape, token }
+    /// Creates a guard from an already captured graph, shape and token.
+    pub const fn new(graph: GraphId, shape: ShapeId, token: LayoutToken) -> Self {
+        Self {
+            graph,
+            shape,
+            token,
+        }
     }
 
     /// Captures the current guard for `shape`, or `None` if the graph does
     /// not know it.
     pub fn snapshot(graph: &ShapeGraph, shape: ShapeId) -> Option<Self> {
-        graph.token(shape).ok().map(|token| Self::new(shape, token))
+        graph
+            .token(shape)
+            .ok()
+            .map(|token| Self::new(graph.id(), shape, token))
+    }
+
+    /// Returns the identity of the graph that captured this guard.
+    pub const fn graph(self) -> GraphId {
+        self.graph
     }
 
     /// Returns the guarded shape.
@@ -129,6 +144,12 @@ impl ShapeGuard {
     /// Returns the guarded layout token.
     pub const fn token(self) -> LayoutToken {
         self.token
+    }
+
+    /// Whether `graph` is the same graph and still reports this guard's shape
+    /// and token.
+    pub fn is_valid(self, graph: &ShapeGraph) -> bool {
+        self.graph == graph.id() && graph.token(self.shape) == Ok(self.token)
     }
 }
 
@@ -161,6 +182,11 @@ impl PrototypeGuard {
     pub const fn guard(self) -> ShapeGuard {
         self.guard
     }
+
+    /// Whether the graph still reports this prototype's shape and token.
+    pub fn is_valid(self, graph: &ShapeGraph) -> bool {
+        self.guard.is_valid(graph)
+    }
 }
 
 /// The receiver and complete prototype chain observed for one lookup.
@@ -183,6 +209,12 @@ impl<'a> ChainSnapshot<'a> {
             receiver,
             prototypes,
         }
+    }
+
+    /// Whether every guard is still current and the guards still describe a
+    /// complete prototype chain ending in a `null` prototype.
+    pub fn is_valid(&self, graph: &ShapeGraph) -> bool {
+        chain_is_consistent(graph, self.receiver, self.prototypes)
     }
 }
 
@@ -233,6 +265,32 @@ pub enum Decision {
     Slow(SlowReason),
 }
 
+/// The read-only result of validating one recorded cache site.
+///
+/// This is the interface a Baseline or DFG owner can use before publishing a
+/// guarded fast path. [`PropertyInlineCache::guard`] never learns, drops or
+/// replaces a case, so a speculative check cannot change what the interpreter
+/// later sees.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuardResult {
+    /// A matching case is still valid.
+    Hit {
+        /// The object that owns the resolved property.
+        holder: Holder,
+        /// The property offset within the holder's layout.
+        offset: PropertyOffset,
+    },
+    /// A matching guarded absence is still valid.
+    Absent,
+    /// A recorded case no longer matches, or the supplied chain is stale or
+    /// incomplete.
+    Stale,
+    /// The site exhausted its polymorphic cases and must use the slow path.
+    Megamorphic,
+    /// No case matches and the site has not become megamorphic.
+    Unlearned,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CachedOutcome {
     Hit {
@@ -247,6 +305,13 @@ impl CachedOutcome {
         match self {
             Self::Hit { holder, offset } => Decision::Hit { holder, offset },
             Self::Absent => Decision::Absent,
+        }
+    }
+
+    const fn guard_result(self) -> GuardResult {
+        match self {
+            Self::Hit { holder, offset } => GuardResult::Hit { holder, offset },
+            Self::Absent => GuardResult::Absent,
         }
     }
 }
@@ -376,6 +441,24 @@ impl PropertyInlineCache {
             .map(|case| case.outcome)
     }
 
+    /// Validates `chain` against the recorded cases without changing them.
+    ///
+    /// A stale or incomplete snapshot reports [`GuardResult::Stale`]; a
+    /// recorded case is returned only while its guards still match the graph.
+    pub fn guard(&self, graph: &ShapeGraph, chain: &ChainSnapshot<'_>) -> GuardResult {
+        if !chain_is_consistent(graph, chain.receiver, chain.prototypes) {
+            return GuardResult::Stale;
+        }
+        if let Some(outcome) = self.matching_outcome(chain) {
+            return outcome.guard_result();
+        }
+        if self.megamorphic {
+            GuardResult::Megamorphic
+        } else {
+            GuardResult::Unlearned
+        }
+    }
+
     fn install(&mut self, chain: &ChainSnapshot<'_>, outcome: CachedOutcome) -> Decision {
         if self.cases.len() >= self.capacity {
             self.cases.clear();
@@ -399,13 +482,13 @@ fn chain_is_consistent(
     receiver: ShapeGuard,
     prototypes: &[PrototypeGuard],
 ) -> bool {
-    if graph.token(receiver.shape) != Ok(receiver.token) {
+    if !receiver.is_valid(graph) {
         return false;
     }
 
     let mut previous = receiver.shape;
     for prototype in prototypes {
-        if graph.token(prototype.guard.shape) != Ok(prototype.guard.token) {
+        if !prototype.guard.is_valid(graph) {
             return false;
         }
         if graph.prototype(previous) != Ok(Some(prototype.prototype)) {
@@ -604,6 +687,156 @@ mod tests {
                 offset: own_offset,
             }
         );
+    }
+
+    #[test]
+    fn read_only_guard_reports_hits_and_absences_without_learning() {
+        let fixture = Fixture::new();
+        let prototypes = fixture.prototypes();
+        let chain = ChainSnapshot::new(fixture.receiver(), &prototypes);
+        let own_offset = fixture.offset(fixture.receiver_shape, "own");
+
+        assert!(chain.is_valid(&fixture.graph));
+        assert!(fixture.receiver().is_valid(&fixture.graph));
+
+        let mut cache = PropertyInlineCache::new(AccessKind::Get, "own");
+        assert_eq!(cache.guard(&fixture.graph, &chain), GuardResult::Unlearned);
+        assert_eq!(cache.case_count(), 0);
+        assert_eq!(
+            fixture.probe(&mut cache),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                offset: own_offset,
+            }
+        );
+        assert_eq!(cache.case_count(), 1);
+        assert_eq!(
+            cache.guard(&fixture.graph, &chain),
+            GuardResult::Hit {
+                holder: Holder::Receiver,
+                offset: own_offset,
+            }
+        );
+        assert_eq!(cache.case_count(), 1);
+
+        let mut absent = PropertyInlineCache::new(AccessKind::Get, "later");
+        assert_eq!(absent.guard(&fixture.graph, &chain), GuardResult::Unlearned);
+        assert_eq!(absent.case_count(), 0);
+        assert_eq!(fixture.probe(&mut absent), Decision::Absent);
+        assert_eq!(absent.guard(&fixture.graph, &chain), GuardResult::Absent);
+        assert_eq!(absent.case_count(), 1);
+    }
+
+    #[test]
+    fn read_only_guard_reports_stale_snapshots_and_megamorphic_sites() {
+        let mut fixture = Fixture::new();
+        let stale_prototypes = fixture.prototypes();
+        let stale_chain = ChainSnapshot::new(fixture.receiver(), &stale_prototypes);
+        let added = fixture
+            .graph
+            .add_property(fixture.receiver_shape, key("extra"), writable())
+            .unwrap();
+        fixture.receiver_shape = added.shape;
+
+        let mut cache = PropertyInlineCache::new(AccessKind::Get, "own");
+        assert_eq!(
+            cache.guard(&fixture.graph, &stale_chain),
+            GuardResult::Stale
+        );
+        assert_eq!(cache.case_count(), 0);
+        assert!(!stale_chain.is_valid(&fixture.graph));
+        assert!(!stale_chain.receiver.is_valid(&fixture.graph));
+        assert!(
+            stale_chain
+                .prototypes
+                .iter()
+                .all(|prototype| prototype.is_valid(&fixture.graph))
+        );
+
+        assert_eq!(
+            fixture.probe(&mut cache),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                offset: fixture.offset(fixture.receiver_shape, "own"),
+            }
+        );
+
+        let mut mega_graph = ShapeGraph::new();
+        let mega_key = key("own");
+        let mega_root = mega_graph.root(None);
+        let mega_a = mega_graph
+            .add_property(mega_root, mega_key.clone(), writable())
+            .unwrap()
+            .shape;
+        let mega_b_root = mega_graph
+            .add_property(mega_root, key("y"), writable())
+            .unwrap()
+            .shape;
+        let mega_b = mega_graph
+            .add_property(mega_b_root, mega_key, writable())
+            .unwrap()
+            .shape;
+        let mega_a_guard = ShapeGuard::snapshot(&mega_graph, mega_a).unwrap();
+        let mega_b_guard = ShapeGuard::snapshot(&mega_graph, mega_b).unwrap();
+        let mega_a_chain = ChainSnapshot::new(mega_a_guard, &[]);
+        let mega_b_chain = ChainSnapshot::new(mega_b_guard, &[]);
+        let mut mega = PropertyInlineCache::with_capacity(AccessKind::Get, "own", 1);
+        assert!(matches!(
+            mega.decide(&mega_graph, &mega_a_chain),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                ..
+            }
+        ));
+        assert_eq!(
+            mega.decide(&mega_graph, &mega_b_chain),
+            Decision::Slow(SlowReason::Megamorphic)
+        );
+        assert!(mega.is_megamorphic());
+        assert_eq!(
+            mega.guard(&mega_graph, &mega_a_chain),
+            GuardResult::Megamorphic
+        );
+        assert_eq!(mega.case_count(), 0);
+    }
+
+    #[test]
+    fn guards_are_scoped_to_their_shape_graph() {
+        let a = Fixture::new();
+        let b = Fixture::new();
+        assert_ne!(a.graph.id(), b.graph.id());
+        let guard = a.receiver();
+        assert!(guard.is_valid(&a.graph));
+        assert!(!guard.is_valid(&b.graph));
+
+        let a_prototypes = a.prototypes();
+        let a_chain = ChainSnapshot::new(guard, &a_prototypes);
+        let b_prototypes = b.prototypes();
+        let b_chain = ChainSnapshot::new(b.receiver(), &b_prototypes);
+        assert!(a_chain.is_valid(&a.graph));
+        assert!(!a_chain.is_valid(&b.graph));
+        assert!(b_chain.is_valid(&b.graph));
+
+        let mut cache = PropertyInlineCache::new(AccessKind::Get, "own");
+        assert!(matches!(
+            a.probe(&mut cache),
+            Decision::Hit {
+                holder: Holder::Receiver,
+                ..
+            }
+        ));
+        assert_eq!(cache.case_count(), 1);
+        assert_eq!(
+            cache.guard(&b.graph, &a_chain),
+            GuardResult::Stale,
+            "a guard from another graph is never valid"
+        );
+        assert_eq!(
+            cache.guard(&b.graph, &b_chain),
+            GuardResult::Unlearned,
+            "a case learned in another graph is not reused"
+        );
+        assert_eq!(cache.case_count(), 1);
     }
 
     #[test]

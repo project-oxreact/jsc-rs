@@ -67,6 +67,21 @@ pub struct ShapeId(u32);
 pub struct LayoutToken(u64);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct PrototypeId(u64);
+/// Identity of one [`ShapeGraph`]. Shape and prototype IDs are local to a
+/// graph, so a guard must also match the graph it was captured from.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct GraphId(u64);
+
+impl GraphId {
+    const fn new(identity: u64) -> Self {
+        Self(identity)
+    }
+}
+
+fn next_graph_id() -> GraphId {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GraphId::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
 
 impl PrototypeId {
     pub const fn new(identity: u64) -> Self {
@@ -181,6 +196,7 @@ type CacheKey = (
 );
 
 pub struct ShapeGraph {
+    id: GraphId,
     nodes: Vec<Node>,
     cache: HashMap<CacheKey, (ShapeId, PropertyOffset)>,
     roots: HashMap<Option<PrototypeId>, ShapeId>,
@@ -197,6 +213,7 @@ impl ShapeGraph {
 
     pub fn with_limits(max_transition_length: u32, max_transition_length_for_remove: u32) -> Self {
         Self {
+            id: next_graph_id(),
             nodes: Vec::new(),
             cache: HashMap::new(),
             roots: HashMap::new(),
@@ -204,6 +221,12 @@ impl ShapeGraph {
             max_transition_length_for_remove,
             next_token: 0,
         }
+    }
+
+    /// Identity of this graph. Guards from another graph are stale even when
+    /// their local shape and token numbers coincide.
+    pub const fn id(&self) -> GraphId {
+        self.id
     }
 
     pub fn root(&mut self, prototype: Option<PrototypeId>) -> ShapeId {
