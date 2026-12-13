@@ -1296,7 +1296,7 @@ impl Builtin {
             Host::StringMethod(
                 StringMethod::Includes | StringMethod::IndexOf | StringMethod::LastIndexOf
             )
-        ) && args.len() == 2
+        ) && matches!(args.get(2), None | Some(RuntimeValue::Scalar(_)))
             && first.is_array();
         // Host methods use slices. Never pass a rope into a conversion
         // that assumes flat string storage. Print has its own bounded sink.
@@ -1330,6 +1330,7 @@ impl Builtin {
                     | Host::ApplyArgument
                     | Host::ApplyArgumentPresent
                     | Host::ArraySearchLimit
+                    | Host::NeedsGenericSearch
                     | Host::ArraySomeReceiver
                     | Host::SomeCallbackCheck
                     | Host::ToStringValue
