@@ -182,6 +182,7 @@ pub(super) enum Collection {
     Table(Table),
     Weak(super::weak::WeakTable),
     WeakRef(Option<Handle>),
+    Registry(Box<super::finalization::Registry>),
     Iterator(Cursor),
     ArrayIterator(ArrayCursor),
 }
@@ -202,6 +203,7 @@ impl Collection {
                 ..
             }) => "Map",
             Self::Table(_) => "Set",
+            Self::Registry(_) => "FinalizationRegistry",
             Self::WeakRef(_) => "WeakRef",
             Self::Weak(t) => match t.kind {
                 CollectionKind::Map => "WeakMap",
@@ -218,6 +220,7 @@ impl Collection {
 
     pub(super) fn visit_values(&self, visit: &mut impl FnMut(Value)) {
         match self {
+            Self::Registry(r) => r.visit_values(visit),
             Self::Weak(_) | Self::WeakRef(_) => {}
             Self::Table(table) => {
                 for entry in table.table.values() {
@@ -242,6 +245,7 @@ impl Collection {
     pub(super) fn estimated_size(&self) -> usize {
         const PER_ENTRY: usize = 128;
         match self {
+            Self::Registry(r) => r.estimated_size(),
             Self::WeakRef(_) => 0,
             Self::Weak(t) => t.entries.capacity() * std::mem::size_of::<(Handle, Value)>(),
             Self::Table(table) => table.table.size() * PER_ENTRY,

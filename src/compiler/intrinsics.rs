@@ -684,6 +684,9 @@ impl Compiler<'_> {
                         (vec![first, receiver, prototype], 1)
                     }
                     WeakOp::Deref => (vec![receiver], 0),
+                    // register.length excludes its optional token.
+                    WeakOp::Register => (vec![receiver, first, first + 1, first + 2], 3),
+                    WeakOp::Unregister => (vec![receiver, first], 1),
                     WeakOp::Release => (vec![], 0),
                     WeakOp::Validate(_) => unreachable!(),
                 };

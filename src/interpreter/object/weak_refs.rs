@@ -8,12 +8,14 @@ use crate::property::Descriptor;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WeakClass {
     Ref,
+    Registry,
 }
 
 impl WeakClass {
     fn name(self) -> &'static str {
         match self {
             Self::Ref => "WeakRef",
+            Self::Registry => "FinalizationRegistry",
         }
     }
 }
@@ -23,6 +25,8 @@ pub(crate) enum WeakOp {
     Validate(WeakClass),
     Construct(WeakClass),
     Deref,
+    Register,
+    Unregister,
     Release,
 }
 
@@ -30,6 +34,7 @@ impl WeakOp {
     pub(super) fn length(self) -> u32 {
         match self {
             Self::Deref | Self::Release => 0,
+            Self::Register => 2,
             _ => 1,
         }
     }
@@ -66,6 +71,10 @@ impl Realm {
         define(constructor, "prototype", proto, false)?;
         let methods: &[(&str, WeakOp)] = match kind {
             WeakClass::Ref => &[("deref", WeakOp::Deref)],
+            WeakClass::Registry => &[
+                ("register", WeakOp::Register),
+                ("unregister", WeakOp::Unregister),
+            ],
         };
         for &(key, op) in methods {
             let f = self.dynamic_intrinsic(
@@ -124,6 +133,14 @@ impl Runtime<'_> {
                     ));
                 }
             }
+            WeakOp::Validate(WeakClass::Registry) => {
+                if !matches!(&args[0],R::Object(o) if o.is_callable()?) {
+                    return Err(self.throw_type_error(
+                        "First argument to FinalizationRegistry should be a function",
+                        site,
+                    ));
+                }
+            }
             WeakOp::Construct(kind) => {
                 realm.collect()?;
                 let proto = match &args[2] {
@@ -131,9 +148,19 @@ impl Runtime<'_> {
                     R::Object(o) => o.identity(),
                     _ => match kind {
                         WeakClass::Ref => realm.constructor_roots(&args[1])?.weak_ref,
+                        WeakClass::Registry => realm.constructor_roots(&args[1])?.registry,
                     },
                 };
                 let id = match kind {
+                    WeakClass::Registry => {
+                        let callback = args[0].object()?.identity();
+                        let id = realm
+                            .space
+                            .new_registry(proto, callback)
+                            .map_err(|_| Error::Heap)?;
+                        realm.finalizers.borrow_mut().known.push(id);
+                        id
+                    }
                     WeakClass::Ref => {
                         let target = weak_key(&args[0]).ok_or(Error::Heap)?;
                         let id = realm
@@ -146,6 +173,7 @@ impl Runtime<'_> {
                 };
                 return realm.load(id);
             }
+            WeakOp::Register | WeakOp::Unregister => return self.registration(op, args, site),
             WeakOp::Deref => {
                 let R::Object(receiver) = &args[0] else {
                     return Err(
@@ -167,6 +195,124 @@ impl Runtime<'_> {
                 }
                 return realm.load(target);
             }
+        }
+        Ok(Word::UNDEFINED.into())
+    }
+}
+
+// Tickets are weak heap identities. A second collection can cancel work
+// for a dead registry before the host task starts. No script, allocations
+// of JS values or calls back into the VM occur during object pruning.
+#[derive(Default)]
+pub(super) struct Finalizers {
+    known: Vec<Value>,
+    pending: std::collections::VecDeque<Value>,
+    dirty: bool,
+}
+
+impl Finalizers {
+    pub(super) fn prune(&mut self, space: &ObjectSpace) {
+        self.known
+            .retain(|id| space.vm().is_live(*id).unwrap_or(true));
+        self.pending.clear();
+        self.dirty = !self.known.is_empty();
+    }
+}
+
+impl Realm {
+    pub(in crate::interpreter) fn next_registry(self: &Rc<Self>) -> Result<Option<R>, Error> {
+        let mut state = self.finalizers.borrow_mut();
+        let Finalizers {
+            known,
+            pending,
+            dirty,
+        } = &mut *state;
+        if *dirty {
+            for &id in known.iter() {
+                if self
+                    .space
+                    .registry_ready(id)
+                    .map_err(|_| Error::Heap)?
+                    .ok_or(Error::Heap)?
+                {
+                    pending.push_back(id);
+                }
+            }
+            *dirty = false;
+        }
+        pending.pop_front().map(|id| self.load(id)).transpose()
+    }
+
+    pub(in crate::interpreter) fn take_finalizer(
+        self: &Rc<Self>,
+        registry: &R,
+    ) -> Result<Option<(R, R)>, Error> {
+        let id = registry.object()?.identity();
+        self.space
+            .take_finalizer(id)
+            .map_err(|_| Error::Heap)?
+            .map(|(function, held)| Ok((self.load(function)?, self.load(held)?)))
+            .transpose()
+    }
+}
+
+impl Runtime<'_> {
+    fn registration(&self, op: WeakOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let realm = self.realm();
+        let R::Object(receiver) = &args[0] else {
+            return Err(
+                self.throw_type_error("Called FinalizationRegistry function on non-object", site)
+            );
+        };
+        let id = receiver.identity();
+        if realm
+            .space
+            .registry_ready(id)
+            .map_err(|_| Error::Heap)?
+            .is_none()
+        {
+            return Err(self.throw_type_error(
+                "Called FinalizationRegistry function on a non-FinalizationRegistry object",
+                site,
+            ));
+        }
+        let token = |value: &R, name: &str| {
+            weak_key(value).and_then(Value::handle).ok_or_else(|| {
+                let message=format!("{name} requires an object or a non-registered symbol as the unregistration token");
+                self.throw_type_error(&message,site)
+            })
+        };
+        if op == WeakOp::Unregister {
+            let removed = realm
+                .space
+                .unregister_finalizer(id, token(&args[1], "unregister")?)
+                .map_err(|_| Error::Heap)?;
+            return Ok(Word::from_bool(removed).into());
+        }
+        let Some(target) = weak_key(&args[1]) else {
+            return Err(self.throw_type_error(
+                "register requires an object or a non-registered symbol as the target",
+                site,
+            ));
+        };
+        if weak_key(&args[2]) == Some(target) {
+            return Err(self.throw_type_error("register expects the target object and the holdings parameter are not the same. Otherwise, the target can never be collected",site));
+        }
+        let token = if args[3].as_scalar() == Some(Word::UNDEFINED) {
+            None
+        } else {
+            Some(token(&args[3], "register")?)
+        };
+        let held = realm.store(args[2].clone())?;
+        if !realm
+            .space
+            .register_finalizer(id, target.handle().ok_or(Error::Heap)?, held, token)
+            .map_err(|_| Error::Heap)?
+        {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "finalization registry capacity",
+            });
         }
         Ok(Word::UNDEFINED.into())
     }

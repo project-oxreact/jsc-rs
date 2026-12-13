@@ -137,6 +137,7 @@ enum After {
     // Resume a suspended intrinsic in its own realm after a foreign getter,
     // executor or reaction handler returns or throws.
     RestoreGlobal(usize),
+    Cleanup(R),
     Pump(R),
     AwaitReturn(R),
     Module(usize),
@@ -290,7 +291,8 @@ impl Tasks {
                         ConstructorUse::Chain(chain) => chain.trace(&mut mark),
                     }
                 }
-                After::Pump(v)
+                After::Cleanup(v)
+                | After::Pump(v)
                 | After::AwaitReturn(v)
                 | After::RejectOnError(v)
                 | After::Try(v)
@@ -943,6 +945,21 @@ impl Tasks {
         }
     }
 
+    // A cleanup is a host task. Keep the registry rooted across each
+    // callback and only select the next holding after a normal return.
+    pub(super) fn cleanup(&mut self, realm: &Rc<Realm>, registry: R) -> Result<(), Error> {
+        if let Some((function, holding)) = realm.take_finalizer(&registry)? {
+            // The pinned shell calls the callback with itself as this.
+            self.call(
+                function.clone(),
+                function,
+                vec![holding],
+                After::Cleanup(registry),
+            );
+        }
+        Ok(())
+    }
+
     fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
         match after {
             After::Pump(iterator) => {
@@ -992,6 +1009,10 @@ impl Tasks {
                 realm.enter_global(global);
                 self.finish(result);
                 Ok(())
+            }
+            After::Cleanup(registry) => {
+                result.map_err(|value| Error::Thrown { offset: 0, value })?;
+                self.cleanup(realm, registry)
             }
             After::Job => Ok(()),
             After::Timer => {
@@ -1062,6 +1083,7 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 // A task of the event loop starts once the microtasks and the
                 // requests of modules have drained, and drains them in turn
                 // before the next one.
+                realm.clear_kept_objects()?;
                 if let Some(task) = self.tasks.wasm.pop_front() {
                     let (promise, outcome) = task.run()?;
                     return self.tasks.complete(realm, After::Handler(promise), outcome);
@@ -1173,7 +1195,9 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 // Bound and dynamically compiling jobs re-enter VM dispatch even
                 // when the original script frame has already returned.
                 let object = function.object()?;
-                let needs_forwarding = object.needs_call_forwarding();
+                // Cleanup callbacks may be proxies with an apply trap.
+                let needs_forwarding = object.needs_call_forwarding()
+                    || matches!(self.tasks.after.last(), Some(After::Cleanup(_)));
                 let owner = if let Some(info) = object.callback_info() {
                     self.frame(info.parent.frame).global
                 } else {

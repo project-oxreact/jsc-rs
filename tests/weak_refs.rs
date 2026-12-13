@@ -2,6 +2,69 @@
 use jsc_rs::compiler;
 use std::process::Command;
 
+const REGISTRY_CASES: &[(&str, &str)] = &[
+    (
+        "let p=FinalizationRegistry.prototype,r=new FinalizationRegistry(()=>{});print(p.register.name,p.register.length,p.unregister.length);for(let a of [()=>new FinalizationRegistry(3),()=>r.register(12),()=>r.register(r,r),()=>r.register({},2,0),()=>r.unregister(),()=>p.unregister.call(1,{}),()=>p.register.call({})])try{a()}catch(e){print(e.message)}",
+        "register 2 1\nFirst argument to FinalizationRegistry should be a function\nregister requires an object or a non-registered symbol as the target\nregister expects the target object and the holdings parameter are not the same. Otherwise, the target can never be collected\nregister requires an object or a non-registered symbol as the unregistration token\nunregister requires an object or a non-registered symbol as the unregistration token\nCalled FinalizationRegistry function on non-object\nCalled FinalizationRegistry function on a non-FinalizationRegistry object",
+    ),
+    (
+        "let F=FinalizationRegistry,p=F.prototype;class Sub extends F{}let r=new Sub(()=>{});print(F.name,F.length,r instanceof F,r instanceof Sub,p.constructor===F,Object.prototype.toString.call(r));for(let pair of [[globalThis,'FinalizationRegistry'],[F,'prototype'],[p,'constructor'],[p,'register'],[p,'unregister'],[p,Symbol.toStringTag]]){let d=Object.getOwnPropertyDescriptor(pair[0],pair[1]);print(d.writable,d.enumerable,d.configurable)}try{F(()=>{})}catch(e){print(e.message)}",
+        "FinalizationRegistry 1 true true true [object FinalizationRegistry]\ntrue false true\nfalse false false\ntrue false true\ntrue false true\ntrue false true\nfalse false true\ncalling FinalizationRegistry constructor without new is invalid",
+    ),
+    (
+        "let g=createGlobalObject(),r=new g.FinalizationRegistry(()=>{}),p=FinalizationRegistry.prototype;print(r instanceof g.FinalizationRegistry,r instanceof FinalizationRegistry);for(let t of [{},Symbol(),Symbol.iterator]){print(p.register.call(r,t,1,t));p.register.call(r,{},2,t);print(p.unregister.call(r,t),p.unregister.call(r,t))}for(let a of [()=>r.unregister(Symbol.for('x')),()=>r.register(Symbol.for('x'),0),()=>r.register({},0,Symbol.for('x')),()=>r.register(Symbol.iterator,Symbol.iterator),()=>r.register.call(new Proxy(r,{}),{})])try{a()}catch(e){print(e instanceof g.TypeError)}",
+        "true false\nundefined\ntrue false\nundefined\ntrue false\nundefined\ntrue false\ntrue\ntrue\ntrue\ntrue\ntrue",
+    ),
+    (
+        "let r=new FinalizationRegistry(x=>print('cleanup',x));function add(v){r.register({},v)}add(1);add(2);add(3);releaseWeakRefs();gc();print('gc');Promise.resolve().then(()=>print('promise'));drainMicrotasks();print('drained')",
+        "gc\npromise\ndrained\ncleanup 3\ncleanup 2\ncleanup 1",
+    ),
+    (
+        "let r=new FinalizationRegistry(x=>print('cleanup',x));function add(){r.register({},1)}add();gc();r=null;gc();print('end')",
+        "end",
+    ),
+    (
+        "let r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2){add(3);gc();Promise.resolve().then(()=>print('job'))}});function add(x){r.register({},x)}add(1);add(2);gc();print('end')",
+        "end\ncleanup 2\ncleanup 3\ncleanup 1\njob",
+    ),
+    (
+        "let t={}, r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2)print(r.unregister(t))});function add(x){r.register({},x,t)}add(1);add(2);gc();print('end')",
+        "end\ncleanup 2\ntrue",
+    ),
+    (
+        "let token={},r=new FinalizationRegistry(x=>print('unexpected'));function add(){r.register({},1,token)}add();releaseWeakRefs();gc();gc();print(r.unregister(token),r.unregister(token));Promise.resolve().then(()=>print('ok'))",
+        "true false\nok",
+    ),
+    (
+        "function make(n){return new FinalizationRegistry(function cleanup(x){'use strict';gc();print(this===cleanup,arguments.length,x.id+n)})}let r=make(5);function add(){let x={id:2};let t={};r.register(t,x,t)}add();releaseWeakRefs();gc();gc();print('end')",
+        "end\ntrue 1 7",
+    ),
+    (
+        "let r=new FinalizationRegistry(x=>print(x)),w;function add(){let k={};w=new WeakRef(k);r.register(k,'collected')}add();gc();print(!!w.deref());releaseWeakRefs();gc();print(w.deref());print('end')",
+        "true\nundefined\nend\ncollected",
+    ),
+    (
+        "let x={},r=new FinalizationRegistry(x=>print('unexpected'));r.register(x,{back:x});let w=new WeakRef(x);x=null;releaseWeakRefs();gc();print(!!w.deref())",
+        "true",
+    ),
+    (
+        "let g=createGlobalObject(),f=g.Function('x','print(x,this instanceof Function)');let r=new FinalizationRegistry(f);function add(){r.register({},42)}add();releaseWeakRefs();gc();gc();print('end')",
+        "end\n42 true",
+    ),
+    (
+        "let callback=new Proxy(function(){},{apply(f,t,a){print(t===callback,t===f,a.length,a[0])}});let r=new FinalizationRegistry(callback);function add(){r.register({},3)}add();releaseWeakRefs();gc();gc();print('end')",
+        "end\ntrue false 1 3",
+    ),
+    (
+        "let r=new FinalizationRegistry((function(a,b){print(this.x,a,b)}).bind({x:1},2));function add(){r.register({},3)}add();releaseWeakRefs();gc();gc();print('end')",
+        "end\n1 2 3",
+    ),
+    (
+        "let p=new Proxy(function(){},{get(t,k){print(k);throw 7}});for(let f of [1,()=>{}])try{Reflect.construct(FinalizationRegistry,[f],p)}catch(e){print(e===7||e instanceof TypeError)}",
+        "true\nprototype\ntrue",
+    ),
+];
+
 const CASES: &[(&str, &str)] = &[
     (
         "let k={};let w=new WeakRef(k);k=null;gc();print(!!w.deref());releaseWeakRefs();gc();print(!!w.deref())",
@@ -110,4 +173,76 @@ fn native_arguments_retention() {
     assert!(source.contains("i < 200"));
     // Both engines collect explicitly. Bound the unrelated allocation churn.
     compare(&source.replace("i < 200", "i < 4"), "");
+}
+
+#[test]
+fn registries() {
+    for &(source, expected) in REGISTRY_CASES {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_registries() {
+    for &(source, expected) in REGISTRY_CASES {
+        compare(source, expected);
+    }
+}
+
+const THROWING: &str = "let r=new FinalizationRegistry(x=>{print('cleanup',x);throw 8});function add(v){r.register({},v)}add(1);add(2);releaseWeakRefs();gc();gc();print('done')";
+
+fn throwing_output() -> String {
+    let mut lines = Vec::new();
+    let result = script(THROWING).execute_value_with_output(100_000, |args| {
+        lines.push(
+            args.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    });
+    let Err(jsc_rs::interpreter::Error::Thrown { value, .. }) = result else {
+        panic!("expected cleanup to throw, saw {result:?}")
+    };
+    lines.push(format!("Exception: {value}"));
+    lines.join("\n")
+}
+
+#[test]
+fn abrupt_cleanup_stops_before_the_next_holding() {
+    assert_eq!(throwing_output(), "done\ncleanup 2\nException: 8");
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_abrupt_cleanup() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let result = Command::new("timeout")
+        .arg("20s")
+        .arg(native)
+        .args(["-e", THROWING])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(3), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap().trim_end(),
+        throwing_output()
+    );
+}
+
+#[test]
+fn cleanup_uses_remaining_instruction_budget() {
+    let code = script(
+        "let r=new FinalizationRegistry(x=>{print(x);for(let i=0;i<48;i++)x+=i});function add(){r.register({},1)}add();gc()",
+    );
+    let mut entered = false;
+    let result = code.execute_value_with_output(300, |_| entered = true);
+    assert!(entered);
+    assert!(matches!(
+        result,
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    code.execute_value_with_output(10_000, |_| {}).unwrap();
 }

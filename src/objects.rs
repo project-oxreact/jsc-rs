@@ -80,6 +80,7 @@
 
 mod array_exotic;
 mod collection;
+mod finalization;
 mod integrity;
 mod private_fields;
 pub(crate) mod promise;
@@ -377,6 +378,7 @@ impl Trace for Object {
 
     fn prune(&mut self, live: &crate::heap::Liveness<'_>) {
         match self.collection.as_deref_mut() {
+            Some(Collection::Registry(registry)) => registry.prune(live),
             Some(Collection::Weak(table)) => table.entries.retain(|key, _| live.is_live(*key)),
             Some(Collection::WeakRef(slot)) if slot.is_some_and(|h| !live.is_live(h)) => {
                 *slot = None

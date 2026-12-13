@@ -158,6 +158,7 @@ pub(super) struct Realm {
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
     bound_functions: RefCell<HashMap<Value, bound::Bound>>,
+    finalizers: RefCell<weak_refs::Finalizers>,
     kept_objects: RefCell<std::collections::HashSet<Value>>,
     disposable_slots: RefCell<HashMap<Value, disposables::Slot>>,
     iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
@@ -285,6 +286,7 @@ impl Realm {
 
     /// Drops the side-table entries of cells that a collection has freed.
     fn prune(&self) {
+        self.finalizers.borrow_mut().prune(&self.space);
         self.prune_owners();
         let vm = self.space.vm();
         self.arguments

@@ -380,6 +380,7 @@ impl Compiler<'_> {
             name,
             "Array"
                 | "Map"
+                | "FinalizationRegistry"
                 | "WeakRef"
                 | "WeakMap"
                 | "WeakSet"

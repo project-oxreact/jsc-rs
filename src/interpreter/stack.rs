@@ -1411,6 +1411,10 @@ fn execute_script_inner<B: ScriptHost>(
         if stack.tasks.busy() || stack.live.is_empty() {
             if stack.live.is_empty() && stack.tasks.idle() {
                 realm.clear_kept_objects()?;
+                if let Some(registry) = realm.next_registry()? {
+                    stack.tasks.cleanup(&realm, registry)?;
+                    continue;
+                }
                 let result = stack.completion.ok_or(Error::Heap)??;
                 if main
                     .module_plan
