@@ -132,3 +132,113 @@ fn checkpoint_budget_is_shared() {
     assert!(matches!(graph.execute(280), Err(Error::BudgetExceeded(_))));
     assert_eq!(export(graph.execute(10000).unwrap(), "n"), "24");
 }
+
+const CYCLE: Files = &[
+    (
+        "main",
+        "import {a} from './a'; import {read} from './b'; print('main',a,read());export default read()",
+    ),
+    (
+        "a",
+        "import {b} from './b'; export function twice(n){return n*2} print('a',b);
+        export let a=await twice(b);gc();print('end',a)",
+    ),
+    (
+        "b",
+        "import * as ns from './a'; try{print(ns.a)}catch(e){print(e.name)}
+        export const b=await ns.twice(2);export function read(){return ns.a}print('b',b)",
+    ),
+];
+
+const RELEASE:Files=&[
+    ("main","import * as ns from './receiver';import './sender';print('main',ns.text);export {text} from './receiver'"),
+    ("receiver","import {p} from './gate';print('waiting'); const local={suffix:'!'};const fn=()=>local.suffix;
+          export let text=(await p)+fn(); gc();eval(\"text += '?'\" );print('received',text)"),
+    ("sender","import {release} from './gate';gc();print('sending');release('ok');await 0;print('sent')"),
+    ("gate","export let release;export const p=new Promise(resolve=>release=resolve);"),
+];
+
+const SHARED: Files = &[
+    (
+        "main",
+        "import './left';import './right';import './base';print('end')",
+    ),
+    (
+        "left",
+        "import './mid';print('left');await 0;print('left done')",
+    ),
+    (
+        "mid",
+        "import './base';print('mid');Promise.resolve().then(()=>print('tick'))",
+    ),
+    ("right", "import './base';print('right')"),
+    (
+        "base",
+        "print('base');if(false)await 0;Promise.resolve().then(()=>print('base tick'))",
+    ),
+];
+
+const REJECT: Files = &[
+    ("main", "import './a';import './b';print('unreachable')"),
+    ("a", "await Promise.reject('boom')"),
+    ("b", "print('other');await 1;print('other done')"),
+];
+
+#[test]
+fn cycle_hoisting_tdz_and_completion() {
+    let (state, log) = run(CYCLE);
+    assert_eq!(log, "ReferenceError\nb 4\na 4\nend 8\nmain 8 8");
+    assert_eq!(export(state, "default"), "8");
+}
+
+#[test]
+fn sibling_resolver_and_lexical_captures_survive_gc() {
+    let (state, log) = run(RELEASE);
+    assert_eq!(log, "waiting\nsending\nreceived ok!?\nsent\nmain ok!?");
+    assert_eq!(export(state, "text"), "ok!?");
+}
+
+#[test]
+fn shared_dependency_batches_ready_ancestors_in_dfs_order() {
+    let (state, log) = run(SHARED);
+    assert_eq!(
+        log,
+        "base\nbase tick\nmid\nleft\nright\ntick\nleft done\nend"
+    );
+    assert!(matches!(state, Evaluation::Fulfilled(_)));
+}
+
+#[path = "modules/fixture.rs"]
+mod fixture;
+
+#[test]
+#[ignore = "requires NATIVE_JSC and timeout"]
+fn native_async_module_graphs() {
+    for (id, files) in [BRANCHES, CYCLE, RELEASE, SHARED, PENDING, REJECT]
+        .into_iter()
+        .enumerate()
+    {
+        let native = fixture::native(id, files);
+        let (state, log) = run(files);
+        let actual = String::from_utf8(native.stdout).unwrap();
+        let stderr = String::from_utf8(native.stderr).unwrap();
+        match state {
+            Evaluation::Fulfilled(_) | Evaluation::Pending => {
+                assert!(native.status.success(), "fixture {id}: {actual} {stderr}");
+                assert_eq!(actual.trim_end(), log, "fixture {id}");
+            }
+            Evaluation::Rejected(reason) => {
+                assert_eq!(
+                    native.status.code(),
+                    Some(3),
+                    "fixture {id}: {actual} {stderr}"
+                );
+                assert_eq!(
+                    actual.trim_end(),
+                    format!("{log}\nException: {reason}"),
+                    "fixture {id}: {stderr}"
+                );
+            }
+        }
+    }
+}

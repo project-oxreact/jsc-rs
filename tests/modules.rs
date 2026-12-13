@@ -322,34 +322,17 @@ fn host_can_read_entry_exports() {
     }
 }
 
+#[path = "modules/fixture.rs"]
+mod fixture;
+
 #[test]
 #[ignore = "requires NATIVE_JSC and timeout"]
 fn native_module_graphs() {
-    use std::{fs, path::PathBuf, process::Command};
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).expect("remove module fixture");
-        }
-    }
-    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC to the bounded JSC wrapper");
     for (i, files) in [NAMESPACE, CYCLE, JOBS, DIAMOND, WRITES]
         .into_iter()
         .enumerate()
     {
-        let root = std::env::temp_dir().join(format!("jsc-modules-{}-{i}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let dir = Fixture(root);
-        for &(name, text) in files {
-            fs::write(dir.0.join(name), text).unwrap();
-        }
-        let result = Command::new("timeout")
-            .arg("20s")
-            .arg(&native)
-            .arg("-m")
-            .arg(dir.0.join("main"))
-            .output()
-            .unwrap();
+        let result = fixture::native(i, files);
         assert!(result.status.success(), "fixture {i}: {result:?}");
         assert_eq!(
             output(files),
