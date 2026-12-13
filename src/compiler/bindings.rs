@@ -736,7 +736,22 @@ impl Compiler<'_> {
 
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
-            Target::Member(pair) => self.set_member(pair, value, false),
+            Target::Member((base, key)) => {
+                // Form the reference before reading its value, but defer
+                // ToPropertyKey until PutValue. A nullish base rejects the
+                // write without ever running conversion hooks on the key.
+                let key = if key >= FIRST_CONSTANT_REGISTER {
+                    key
+                } else {
+                    let valid = self.out.new_label();
+                    self.out
+                        .branch(opcode("op_jnundefined_or_null"), &[Register(base)], valid)?;
+                    self.throw_error("TypeError", "Invalid property operation")?;
+                    self.out.bind(valid)?;
+                    self.primitive(key, (0, 0), conversion::Hint::Specifier)?
+                };
+                self.set_member((base, key), value, false)
+            }
             Target::Private(name, pair, span) => self.set_private(name, pair, span, value),
             Target::Super(reference) => self.write_super(reference, value),
             Target::Dynamic(name, _, object) => self.write_object_name(name, object, value),

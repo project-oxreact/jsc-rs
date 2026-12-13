@@ -321,22 +321,6 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    pub(super) fn is_own_key(&mut self, regs: &KeyRegs) -> Result<i32> {
-        let dst = self.local()?;
-        self.emit(
-            "op_enumerator_has_own_property",
-            &[
-                Register(dst),
-                Register(regs.source),
-                Register(regs.mode),
-                Register(regs.key),
-                Register(regs.cursor),
-                Register(regs.state),
-            ],
-        )?;
-        Ok(dst)
-    }
-
     pub(super) fn enumeration(
         &mut self,
         p: &Program,

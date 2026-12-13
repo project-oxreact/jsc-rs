@@ -12,8 +12,8 @@
 //! Only simple sloppy calls map parameters to arguments. Defaults, rest
 //! and destructuring use a separate parameter scope. Ordinary functions
 //! with these forms have an independent arguments object.
-//! Parameter patterns share declaration limits, including intrinsic
-//! iterators and string keys for object rest.
+//! Parameter, binding and assignment patterns share iterator stepping
+//! and object rest copies, including enumerable symbol keys.
 //! Arrows inherit the surrounding binding. Escaping function expressions
 //! retain lexical frames. Block functions are instantiated on entry. Sloppy
 //! aliases are copied at the declaration. Captured loop locals retain earlier

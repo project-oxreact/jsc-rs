@@ -124,44 +124,33 @@ impl Compiler<'_> {
             self.mov(value, fallback)?;
             self.out.bind(ready)?;
         }
-        let mut target = match destination {
+        let target = match destination {
             Destination::Nested(id) => return self.assign_pattern(p, id, value, depth),
             Destination::Reference(target) => target,
         };
-        match target {
-            Target::Name(name, _) => {
-                // A pattern assigns, it never initializes a lexical slot.
-                // Check readiness at PutValue, after the getter and default.
-                if self.dynamic_name(name) {
-                    let object = self.resolve_object(name)?;
-                    return self.write_object_name(name, object, value);
-                }
-                let binding = self.resolve(name)?;
-                if self.is_private_function(name) && !self.strict {
+        if let Target::Name(name, _) = target {
+            // A pattern assigns, it never initializes a lexical slot.
+            // Check readiness at PutValue, after the getter and default.
+            if self.dynamic_name(name) {
+                let object = self.resolve_object(name)?;
+                return self.write_object_name(name, object, value);
+            }
+            let binding = self.resolve(name)?;
+            if self.is_private_function(name) && !self.strict {
+                return Ok(());
+            }
+            if matches!(binding, Some(Binding::Function(_)))
+                || self.is_private_function(name)
+                || (binding.is_none() && matches!(name, "undefined" | "NaN" | "Infinity"))
+            {
+                if !self.strict && binding.is_none() {
                     return Ok(());
                 }
-                if matches!(binding, Some(Binding::Function(_)))
-                    || self.is_private_function(name)
-                    || (binding.is_none() && matches!(name, "undefined" | "NaN" | "Infinity"))
-                {
-                    if !self.strict && binding.is_none() {
-                        return Ok(());
-                    }
-                    return self
-                        .throw_error("TypeError", "Attempted to assign to readonly property.");
-                }
-                if binding.is_none() && self.strict && !self.host_global(name) {
-                    return self
-                        .throw_error("ReferenceError", &format!("Can't find variable: {name}"));
-                }
+                return self.throw_error("TypeError", "Attempted to assign to readonly property.");
             }
-            Target::Member((base, key)) => {
-                // Only the key expression is evaluated when the reference
-                // is formed. ToPropertyKey can run script at store time.
-                let key = self.primitive(key, (0, 0), conversion::Hint::Specifier)?;
-                target = Target::Member((base, key));
+            if binding.is_none() && self.strict && !self.host_global(name) {
+                return self.throw_error("ReferenceError", &format!("Can't find variable: {name}"));
             }
-            _ => {}
         }
         self.write_target(target, value)
     }
@@ -338,9 +327,7 @@ impl Compiler<'_> {
                 }
                 Spread(target) => {
                     let destination = self.destination(p, target, depth)?;
-                    let rest = self.local()?;
-                    self.emit("op_new_object", &[Register(rest), Unsigned(0)])?;
-                    self.copy_data_properties(rest, source, &excluded, (0, 0))?;
+                    let rest = self.object_rest(source, &excluded)?;
                     return self.put_element(p, destination, None, rest, depth);
                 }
                 Method { .. } => unreachable!("method in validated pattern"),

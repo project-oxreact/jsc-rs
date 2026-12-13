@@ -293,33 +293,12 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    // CopyDataProperties over the VM's enumerable string keys. Snapshot
-    // after earlier defaults and computed keys, filter inherited names,
-    // and define directly so an own "__proto__" never invokes the setter.
-    fn object_rest(&mut self, source: i32, excluded: &[i32]) -> Result<i32> {
+    // Bindings and assignments both use CopyDataProperties, including
+    // enumerable symbol keys and getters visited after the snapshot.
+    pub(super) fn object_rest(&mut self, source: i32, excluded: &[i32]) -> Result<i32> {
         let dst = self.local()?;
         self.emit("op_new_object", &[Register(dst), Unsigned(0)])?;
-        let keys = self.open_keys(source)?;
-        let step = self.out.new_label();
-        let stop = self.out.new_label();
-        self.out.bind(step)?;
-        self.next_key(&keys, stop)?;
-        let own = self.is_own_key(&keys)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(own)], step)?;
-        for &key in excluded {
-            self.out.branch(
-                opcode("op_jstricteq"),
-                &[Register(keys.key), Register(key)],
-                step,
-            )?;
-        }
-        let value = self.get_member((source, keys.key))?;
-        self.set_member((dst, keys.key), value, true)?;
-        self.out.branch(opcode("op_jmp"), &[], step)?;
-        self.out.bind(stop)?;
-        let undefined = self.constant(Word::UNDEFINED)?;
-        self.mov(keys.state, undefined)?;
+        self.copy_data_properties(dst, source, excluded, (0, 0))?;
         Ok(dst)
     }
 }

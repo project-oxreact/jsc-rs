@@ -300,7 +300,7 @@ fn native_scope() {
 
 const BUDGET: &[&str] = &[
     "let n=0,o={};let src={[Symbol.iterator](){return this},next(){print(n);return {value:n++,done:n>11}}};[...o.items]=src;o.items.length",
-    "let r,o={};for(let i=0;i<12;i++)o[i]=i;let p=new Proxy(o,{get(t,k){print(k);return t[k]}});({...r}=p);r[11]",
+    "let r,o=[0,1,2,3,4,5,6,7,8,9,10,11];let p=new Proxy(o,{get(t,k){print(k);return t[k]}});({...r}=p);r[11]",
 ];
 
 #[test]
@@ -323,4 +323,60 @@ fn shared_instruction_budget() {
         );
         assert_eq!(steps, 12);
     }
+}
+
+fn bounded_stress(name: &str, repetitions: usize) -> String {
+    let root = PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let source = std::fs::read_to_string(root.join("JSTests/stress").join(name)).unwrap();
+    assert!(source.len() < 10_000 && repetitions <= 24);
+    assert_eq!(source.matches("testLoopCount").count(), 1);
+    source.replace("testLoopCount", &repetitions.to_string())
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
+fn native_rest_and_nullish_stores() {
+    check(STORES, true);
+    for source in [
+        bounded_stress("object-rest-clone.js", 3),
+        // Cycle through all three store forms, both bases and all four keys.
+        bounded_stress("put-by-val-nullish-base-before-to-property-key.js", 24),
+    ] {
+        assert_eq!(native(&source), "");
+        assert_eq!(output(&source), "");
+    }
+}
+
+const STORES: &[(&str,&str)] = &[
+    ("let key={toString(){throw 'wrong'}};let obj=null;
+      let it={[Symbol.iterator](){return this},next(){print('next');return {}},return(){print('close');throw 1}};
+      function ref(){print('key');return key}function value(){print('value');return 5}
+      try{[obj[ref()]=value()]=it}catch(e){print(e.name)}
+      try{({x:obj[ref()]}={get x(){return value()}})}catch(e){print(e.name)}",
+      "key\nnext\nvalue\nclose\nTypeError\nkey\nvalue\nTypeError"),
+    ("let k=Symbol('s');let src={get [k](){print('get');return 3}};function f({...r}){return r[k]}
+      let a;({...a}=src);let {...b}=src;print(a[k],b[k],f(src))","get\nget\nget\n3 3 3"),
+];
+
+#[test]
+fn rest_symbols_and_nullish_reference_order() {
+    check(STORES, false);
+}
+
+// The full stress file also uses object coercion on the left of "in".
+// Exercise its actual suspended destructuring statements independently
+// of that operation in a derived constructor with an async arrow.
+#[test]
+#[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
+fn native_suspended_this_targets() {
+    let source = bounded_stress("this-as-assignment-base-is-not-copied.js", 1);
+    let assignments = source
+        .lines()
+        .filter(|line| line.contains("[this.a,") || line.contains("({ c: this.c }"))
+        .collect::<Vec<_>>();
+    assert_eq!(assignments.len(), 2);
+    let probe=format!("class Base {{}} class Derived extends Base {{
+        constructor(){{super();let self=this;(async()=>{{ {} print(this===self,this.a,this.b,this.c)}})()}}
+    }} new Derived(); drainMicrotasks()", assignments.join("\n"));
+    check(&[(&probe, "true 6 7 8")], true);
 }
