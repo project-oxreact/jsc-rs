@@ -288,10 +288,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "'abc'.split({[Symbol.split]() { return []; }})",
             "Symbol.split",
         ),
-        (
-            "'abc'.match({[Symbol.match]() { return 1; }})",
-            "Symbol.match",
-        ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
         (
             "var f = 'ab'[Symbol.iterator]; f()",

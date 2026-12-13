@@ -190,109 +190,14 @@ impl Compiler<'_> {
         if let Some(skip) = skip {
             self.out.bind(skip)?;
         }
-        if let Host::StringMethod(StringMethod::Search) = host {
-            let pattern = match inputs.get(1).copied() {
-                Some(pattern) => pattern,
-                None => self.constant(Word::UNDEFINED)?,
+        if let Host::StringMethod(method @ (StringMethod::Search | StringMethod::Match)) = host {
+            let (protocol, internal) = match method {
+                StringMethod::Search => {
+                    (WellKnown::Search, Host::StringMethod(StringMethod::Search))
+                }
+                _ => (WellKnown::Match, Host::StringMethod(StringMethod::Match)),
             };
-            let result = self.local()?;
-            let script = self.out.new_label();
-            let default = self.out.new_label();
-            let done = self.out.new_label();
-            self.out
-                .branch(opcode("op_jtrue"), &[Register(found)], script)?;
-            let object = self.search_test("op_is_object", pattern)?;
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(object)], default)?;
-            let key = self.emit_call(
-                Callee::Host(Host::WellKnownSymbol(WellKnown::Search)),
-                &[],
-                call,
-                false,
-            )?;
-            let searcher = self.get_member((pattern, key))?;
-            self.out.branch(
-                opcode("op_jundefined_or_null"),
-                &[Register(searcher)],
-                default,
-            )?;
-            self.emit_call(
-                Callee::Host(Host::CheckSearchMethod),
-                &[searcher],
-                call,
-                false,
-            )?;
-            let value = self.emit_call_with_receiver(
-                Callee::Register(searcher),
-                &[inputs[0]],
-                call,
-                false,
-                Some(pattern),
-            )?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(default)?;
-            let needs = self.emit_call(
-                Callee::Host(Host::SearchNeedsStringConversion),
-                &[pattern],
-                call,
-                false,
-            )?;
-            let converted = self.local()?;
-            self.mov(converted, pattern)?;
-            let after_conversion = self.out.new_label();
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
-            let text = self.search_to_string(pattern, call)?;
-            self.mov(converted, text)?;
-            self.out.bind(after_conversion)?;
-            let regex = self.emit_call(
-                Callee::Host(Host::SearchCreateRegExp),
-                &[converted],
-                call,
-                false,
-            )?;
-            let has_method =
-                self.emit_call(Callee::Host(Host::SearchHasMethod), &[regex], call, false)?;
-            let intrinsic = self.out.new_label();
-            self.out
-                .branch(opcode("op_jfalse"), &[Register(has_method)], intrinsic)?;
-            let key = self.emit_call(
-                Callee::Host(Host::WellKnownSymbol(WellKnown::Search)),
-                &[],
-                call,
-                false,
-            )?;
-            let method = self.get_member((regex, key))?;
-            self.emit_call(
-                Callee::Host(Host::CheckSearchMethod),
-                &[method],
-                call,
-                false,
-            )?;
-            let value = self.emit_call_with_receiver(
-                Callee::Register(method),
-                &[inputs[0]],
-                call,
-                false,
-                Some(regex),
-            )?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(intrinsic)?;
-            let value = self.emit_call(
-                Callee::Host(Host::StringMethod(StringMethod::Search)),
-                &[inputs[0], regex],
-                call,
-                false,
-            )?;
-            self.mov(result, value)?;
-            self.out.branch(opcode("op_jmp"), &[], done)?;
-            self.out.bind(script)?;
-            let value = self.script_method(function, &inputs, None, call)?;
-            self.mov(result, value)?;
-            self.out.bind(done)?;
-            return Ok(result);
+            return self.symbol_protocol_call(protocol, internal, function, &inputs, found, call);
         }
         let script = self.out.new_label();
         let done = self.out.new_label();
@@ -330,16 +235,129 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn search_test(&mut self, op: &str, value: i32) -> Result<i32> {
+    #[allow(clippy::too_many_arguments)]
+    fn symbol_protocol_call(
+        &mut self,
+        protocol: WellKnown,
+        internal: Host,
+        function: i32,
+        inputs: &[i32],
+        found: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let pattern = match inputs.get(1).copied() {
+            Some(pattern) => pattern,
+            None => self.constant(Word::UNDEFINED)?,
+        };
+        let result = self.local()?;
+        let script = self.out.new_label();
+        let default = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(found)], script)?;
+        let object = self.symbol_test("op_is_object", pattern)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], default)?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(protocol)),
+            &[],
+            call,
+            false,
+        )?;
+        let method = self.get_member((pattern, key))?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(method)],
+            default,
+        )?;
+        self.emit_call(
+            Callee::Host(Host::CheckSymbolMethod),
+            &[method],
+            call,
+            false,
+        )?;
+        let value = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[inputs[0]],
+            call,
+            false,
+            Some(pattern),
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(default)?;
+        let needs = self.emit_call(
+            Callee::Host(Host::SymbolNeedsStringConversion),
+            &[pattern],
+            call,
+            false,
+        )?;
+        let converted = self.local()?;
+        self.mov(converted, pattern)?;
+        let after_conversion = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(needs)], after_conversion)?;
+        let text = self.symbol_to_string(pattern, call)?;
+        self.mov(converted, text)?;
+        self.out.bind(after_conversion)?;
+        let regex = self.emit_call(
+            Callee::Host(Host::SymbolCreateRegExp),
+            &[converted],
+            call,
+            false,
+        )?;
+        let has_method = self.emit_call(
+            Callee::Host(Host::SymbolHasMethod(protocol)),
+            &[regex],
+            call,
+            false,
+        )?;
+        let intrinsic = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(has_method)], intrinsic)?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(protocol)),
+            &[],
+            call,
+            false,
+        )?;
+        let method = self.get_member((regex, key))?;
+        self.emit_call(
+            Callee::Host(Host::CheckSymbolMethod),
+            &[method],
+            call,
+            false,
+        )?;
+        let value = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[inputs[0]],
+            call,
+            false,
+            Some(regex),
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(intrinsic)?;
+        let value = self.emit_call(Callee::Host(internal), &[inputs[0], regex], call, false)?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(script)?;
+        let value = self.script_method(function, inputs, None, call)?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    fn symbol_test(&mut self, op: &str, value: i32) -> Result<i32> {
         let dst = self.local()?;
         self.emit(op, &[Register(dst), Register(value)])?;
         Ok(dst)
     }
 
-    // ToString of a search argument: ToPrimitive with the string hint, then
-    // the intrinsic string conversion. The ordinary path falls back to
-    // `String(value)` for the engine's virtual Object.prototype.toString.
-    fn search_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
+    // ToString of a Symbol.search/Symbol.match argument: ToPrimitive with the
+    // string hint, then the intrinsic string conversion. The ordinary path
+    // falls back to `String(value)` for the virtual Object.prototype.toString.
+    fn symbol_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();
         let key = self.emit_call(
@@ -355,7 +373,7 @@ impl Compiler<'_> {
             &[Register(method)],
             ordinary,
         )?;
-        let callable = self.search_test("op_is_callable", method)?;
+        let callable = self.symbol_test("op_is_callable", method)?;
         let invoke = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
@@ -372,7 +390,7 @@ impl Compiler<'_> {
             false,
             Some(input),
         )?;
-        let object = self.search_test("op_is_object", value)?;
+        let object = self.symbol_test("op_is_object", value)?;
         let convert = self.out.new_label();
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], convert)?;
@@ -392,7 +410,7 @@ impl Compiler<'_> {
             let key = self.constant(RuntimeValue::text(name))?;
             let method = self.get_member((input, key))?;
             let next = self.out.new_label();
-            let callable = self.search_test("op_is_callable", method)?;
+            let callable = self.symbol_test("op_is_callable", method)?;
             self.out
                 .branch(opcode("op_jfalse"), &[Register(callable)], next)?;
             self.mov(tried, true_value)?;
@@ -403,7 +421,7 @@ impl Compiler<'_> {
                 false,
                 Some(input),
             )?;
-            let object = self.search_test("op_is_object", value)?;
+            let object = self.symbol_test("op_is_object", value)?;
             let convert = self.out.new_label();
             self.out
                 .branch(opcode("op_jfalse"), &[Register(object)], convert)?;

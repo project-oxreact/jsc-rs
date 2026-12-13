@@ -4,8 +4,8 @@
 //!
 //! These are the search cases of the pinned
 //! `JSTests/stress/string-symbol-customization.js` plus observable order,
-//! receiver and default-regexp cases. The pinned file's `Symbol.match` cases
-//! belong to the other dispatch worker.
+//! receiver and default-regexp cases. The matching `Symbol.match` cases are in
+//! `upstream_string_symbol_match.rs`.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;

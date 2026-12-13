@@ -319,21 +319,19 @@ impl Runtime<'_> {
         Ok(R::Object(iterator))
     }
 
-    pub(crate) fn search_create_regexp(&self, pattern: &R, site: Site<'_>) -> Result<R, Error> {
+    pub(crate) fn symbol_create_regexp(&self, pattern: &R, site: Site<'_>) -> Result<R, Error> {
         self.regexp_argument(Some(pattern), site)
     }
 
-    pub(crate) fn search_has_method(&self, value: &R) -> Result<R, Error> {
+    pub(crate) fn symbol_has_method(&self, value: &R, kind: super::WellKnown) -> Result<R, Error> {
         let has = match value {
-            R::Object(object) => object
-                .has_well_known(super::WellKnown::Search)
-                .map_err(|_| Error::Heap)?,
+            R::Object(object) => object.has_well_known(kind).map_err(|_| Error::Heap)?,
             _ => false,
         };
         Ok(Word::from_bool(has).into())
     }
 
-    pub(crate) fn check_search_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+    pub(crate) fn check_symbol_method(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
         if matches!(value, R::Object(object) if object.is_callback()) {
             return Ok(Word::UNDEFINED.into());
         }

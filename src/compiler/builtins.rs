@@ -95,14 +95,14 @@ pub(super) enum Host {
     NumberMethod(NumberMethod),
     Json(JsonMethod),
     StringMethod(StringMethod),
-    /// The concise non-callable error for a custom `Symbol.search`.
-    CheckSearchMethod,
-    /// Whether the default search path must ToString an object pattern.
-    SearchNeedsStringConversion,
-    /// Create the RegExp used by the default search path.
-    SearchCreateRegExp,
-    /// Whether the created RegExp exposes `Symbol.search` at all.
-    SearchHasMethod,
+    /// The concise non-callable error for a custom protocol method.
+    CheckSymbolMethod,
+    /// Whether the default protocol path must ToString an object pattern.
+    SymbolNeedsStringConversion,
+    /// Create the RegExp used by the default protocol path.
+    SymbolCreateRegExp,
+    /// Whether the created RegExp exposes the protocol symbol at all.
+    SymbolHasMethod(WellKnown),
     IsArray,
     ArrayIteration(Iteration),
     BorrowedSlice(super::array_slice::Step),
@@ -1365,16 +1365,16 @@ impl Builtin {
             Host::NumberIsSafeInteger => {
                 Word::from_bool(number_value().is_some_and(numeric::is_safe_integer))
             }
-            Host::CheckSearchMethod => return runtime.check_search_method(first, site),
-            Host::SearchNeedsStringConversion => {
+            Host::CheckSymbolMethod => return runtime.check_symbol_method(first, site),
+            Host::SymbolNeedsStringConversion => {
                 return Ok(Word::from_bool(matches!(
                     first,
                     RuntimeValue::Object(object) if !object.is_regexp()
                 ))
                 .into());
             }
-            Host::SearchCreateRegExp => return runtime.search_create_regexp(first, site),
-            Host::SearchHasMethod => return runtime.search_has_method(first),
+            Host::SymbolCreateRegExp => return runtime.symbol_create_regexp(first, site),
+            Host::SymbolHasMethod(kind) => return runtime.symbol_has_method(first, kind),
             Host::ArrayIteration(_)
             | Host::MapGetOrInsertComputed
             | Host::HasMethod { .. }
