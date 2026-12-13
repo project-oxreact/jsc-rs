@@ -180,7 +180,9 @@ fn native_shell() -> std::path::PathBuf {
 // The probe avoids representation choices where the two engines legitimately
 // differ: this engine keeps a large `repeat` result as a rope while the pinned
 // shell flattens it, so `isRope` is compared only for a flat string and a rope
-// built by concatenation.
+// built by concatenation. `callerSourceOrigin` is covered by the pinned stress
+// case below; this engine returns the recorded source string where the shell
+// renders a file URL, so exact output is intentionally not compared here.
 const DIFFERENTIAL: &str = r#"
 function report(name, value) { print(name + ":" + value); }
 report("isRope-flat", isRope("abc"));
