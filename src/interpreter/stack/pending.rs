@@ -43,6 +43,7 @@ impl<B: ScriptHost + 'static> Session<B> {
                 realm.clone(),
             ),
         )?;
+        machine.stack.tasks.job_limit = Some(jobs);
         machine.stack.tasks.tracker = Some(Box::default());
         Ok(Self {
             main,
@@ -140,7 +141,7 @@ impl<B: ScriptHost + 'static> Session<B> {
         let rejections = machine.stack.tasks.take_events();
         let jobs = allowance - left;
         self.jobs -= jobs;
-        if !idle && self.jobs == 0 {
+        if machine.stack.tasks.over_limit() || (!idle && self.jobs == 0) {
             return Err(TurnError::JobLimit);
         }
         let promise = match machine.stack.completion.as_ref() {

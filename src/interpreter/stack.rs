@@ -2039,6 +2039,12 @@ fn drive<'a, B: ScriptHost>(
         if stack.tasks.quit {
             return Err(Error::Quit);
         }
+        // An owned session can exhaust its lifetime queue allowance even
+        // inside a synchronous producer. Such a machine is discarded by
+        // Session, never exposed for resumption in the middle of a call.
+        if stack.tasks.over_limit() {
+            break false;
+        }
         realm.agent.poll(0)?;
         // Promise jobs can create rejection reasons without unwinding.
         stack.capture_pending(None)?;
@@ -2056,11 +2062,18 @@ fn drive<'a, B: ScriptHost>(
             }
             if stack.live.is_empty() && stack.tasks.idle() {
                 realm.clear_kept_objects()?;
-                if let Some(registry) = realm.next_registry()? {
-                    stack.tasks.cleanup(&realm, registry)?;
-                    continue;
+                if quota.is_none() {
+                    if let Some(registry) = realm.next_registry()? {
+                        stack.tasks.cleanup(&realm, registry)?;
+                        continue;
+                    }
+                    break true;
                 }
-                break true;
+                if !realm.has_registry()? {
+                    break true;
+                }
+                // The regular step selects the next registry only after
+                // reserving a job. A zero quota must not consume a ticket.
             }
             // Never split an invocation, its exception unwinding, or the
             // synchronous part of a module batch across host checkpoints.
@@ -2072,6 +2085,7 @@ fn drive<'a, B: ScriptHost>(
                     break false;
                 }
                 *left -= 1;
+                stack.tasks.charge_job();
             }
             stack.budget = stack
                 .budget

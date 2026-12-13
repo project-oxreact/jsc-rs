@@ -256,7 +256,7 @@ impl Finalizers {
 }
 
 impl Realm {
-    pub(in crate::interpreter) fn next_registry(self: &Rc<Self>) -> Result<Option<R>, Error> {
+    pub(in crate::interpreter) fn has_registry(&self) -> Result<bool, Error> {
         let mut state = self.finalizers.borrow_mut();
         if state.dirty {
             let mut pending = std::collections::VecDeque::new();
@@ -264,7 +264,15 @@ impl Realm {
             state.pending = pending;
             state.dirty = false;
         }
-        state
+        Ok(!state.pending.is_empty())
+    }
+
+    pub(in crate::interpreter) fn next_registry(self: &Rc<Self>) -> Result<Option<R>, Error> {
+        if !self.has_registry()? {
+            return Ok(None);
+        }
+        self.finalizers
+            .borrow_mut()
             .pending
             .pop_front()
             .map(|id| self.load(id))

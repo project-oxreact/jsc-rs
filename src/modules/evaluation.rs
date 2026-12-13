@@ -75,7 +75,7 @@ pub enum TurnError {
     Busy,
     /// Execution finished, failed or was cancelled.
     Closed,
-    /// Runnable work remains after the lifetime job allowance ran out.
+    /// Runnable or already queued work would exceed the lifetime allowance.
     JobLimit,
     /// An invalid, duplicate or late registration, unknown settlement,
     /// oversized input or missing own data property.
@@ -183,6 +183,8 @@ impl PendingEvaluation {
 impl AsyncGraph {
     /// Transfer the compiled graph into an owned VM without running it.
     /// Both limits apply to the entire execution, across all resumes.
+    /// The job allowance bounds queued work as well as jobs dispatched.
+    /// Nested shell drains are unavailable on a bounded handle.
     pub fn into_evaluation(
         self,
         instructions: usize,

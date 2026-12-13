@@ -183,6 +183,9 @@ pub(super) struct Tasks {
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
+    // Only bounded module handles reserve future work. Ordinary scripts
+    // and one-shot graphs retain their existing checkpoint semantics.
+    pub(super) job_limit: Option<usize>,
     pub(super) tracker: Option<Box<rejections::Tracker>>,
     pub(super) gates: std::collections::HashMap<String, R>,
     queue: VecDeque<Job>,
@@ -222,6 +225,23 @@ fn argument(args: &[R], index: usize) -> R {
 }
 
 impl Tasks {
+    pub(super) fn charge_job(&mut self) {
+        if let Some(left) = &mut self.job_limit {
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    pub(super) fn over_limit(&self) -> bool {
+        self.job_limit.is_some_and(|left| {
+            self.queue.len()
+                + self.imports.len()
+                + self.wasm.len()
+                + self.waits.len()
+                + self.timers.len()
+                > left
+        })
+    }
+
     pub(super) fn publish_input(&mut self, target: R, result: Outcome) {
         self.queue.push_back(Job::Publish(target, result));
     }
@@ -816,11 +836,12 @@ impl Tasks {
                 Ok(())
             }
             Function::Drain
-                if self.modules.is_some()
-                    && self
-                        .after
-                        .iter()
-                        .any(|after| matches!(after, After::Module(_))) =>
+                if self.job_limit.is_some()
+                    || self.modules.is_some()
+                        && self
+                            .after
+                            .iter()
+                            .any(|after| matches!(after, After::Module(_))) =>
             {
                 Err(Error::Unsupported {
                     offset: 0,

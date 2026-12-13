@@ -392,3 +392,199 @@ fn graph_capability_is_observed_even_on_rejection() {
     assert!(matches!(t.evaluation, Evaluation::Rejected(_)));
     assert!(t.rejections.is_empty(), "{:?}", t.rejections);
 }
+
+#[test]
+fn synchronous_producers_cannot_overfill_a_bounded_session() {
+    let vm = session(
+        &[(
+            "main",
+            "Promise.resolve().then(()=>1);Promise.resolve().then(()=>2);print('late')",
+        )],
+        100_000,
+        1,
+    );
+    assert!(matches!(
+        vm.resume_with_output(0, |_| panic!("past limit")),
+        Err(TurnError::JobLimit)
+    ));
+    assert!(matches!(vm.resume(1), Err(TurnError::Closed)));
+    let vm = session(
+        &[(
+            "main",
+            "await 0; Promise.resolve().then(()=>1);drainMicrotasks()",
+        )],
+        100_000,
+        16,
+    );
+    assert!(matches!(
+        vm.resume(1),
+        Err(TurnError::Engine(Error::Unsupported {
+            opcode: "nested module checkpoint",
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn collect_between_turns_keeps_cleanup_behind_the_job_boundary() {
+    let vm = session(
+        &[(
+            "main",
+            r#"
+        globalThis.registry=new FinalizationRegistry(v=>{
+            print(v);Promise.resolve().then(()=>print("reaction"))
+        });
+        function add(){ globalThis.registry.register({}, "cleanup") }
+        add(); await globalThis.ready; print("resumed")
+    "#,
+        )],
+        200_000,
+        32,
+    );
+    vm.install_promise("ready").unwrap();
+    assert!(!vm.resume(1).unwrap().runnable);
+    vm.collect_garbage().unwrap();
+    let zero = vm
+        .resume_with_output(0, |_| panic!("early cleanup"))
+        .unwrap();
+    assert!(zero.runnable);
+    let mut out = Vec::new();
+    let a = vm
+        .resume_with_output(1, |args| out.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(a.jobs, 1);
+    assert_eq!(out, ["cleanup"]);
+    vm.resolve("ready", HostValue::Bool(true)).unwrap();
+    let b = vm
+        .resume_with_output(10, |args| out.push(args[0].to_string()))
+        .unwrap();
+    assert!(matches!(b.evaluation, Evaluation::Fulfilled(_)));
+    assert_eq!(out, ["cleanup", "reaction", "resumed"]);
+}
+
+const CLOSING: &str = r#"
+    const iterable = {
+        [Symbol.asyncIterator]() { return this },
+        next() { print("next"); return {done:false, value:7} },
+        return() { print("close"); return globalThis.gate }
+    };
+    try {
+        for await (const n of iterable) { print(n); break }
+    } catch(e) { print(e) } finally { print("finally") }
+    print("end")
+"#;
+
+const ABRUPT: &str = r#"
+    const iterable = {
+        [Symbol.asyncIterator]() { return this },
+        next() { return {done:false, value:1} },
+        return() { print("close"); return globalThis.gate }
+    };
+    try {
+        for await (const n of iterable) { throw "body" }
+    } catch(e) { print(e) } finally { print("finally") }
+"#;
+
+const REALM: &str = r#"
+    const other = createGlobalObject();
+    other.gate = globalThis.gate;
+    const pending = other.eval("(async function snapshot(){ const err=new Error('old'); const trace=err.stack; await globalThis.gate; return [err,trace,globalThis] })()");
+    const result = await pending;
+    print(result[0] instanceof other.Error);
+    print(result[0].stack === result[1]);
+    print(result[1].includes("snapshot"));
+    print(result[2] === other);
+    print(globalThis !== other)
+"#;
+
+const ADOPTION: &str = r#"
+    globalThis.item = {get then(){
+        print("getter");
+        return (ok,bad)=>{print("adopt");ok(42);bad(2);throw 3}
+    }};
+    const p=globalThis.gate;
+    p.then(x=>print(x));
+    print(await p);
+    print("done")
+"#;
+
+const LIVE: &[(&str, &str, &str)] = &[
+    (
+        CLOSING,
+        "reject('close error')",
+        "next\n7\nclose\nclose error\nfinally\nend\n",
+    ),
+    (ABRUPT, "reject('close error')", "close\nbody\nfinally\n"),
+    (
+        ADOPTION,
+        "resolve(globalThis.item)",
+        "getter\nadopt\n42\n42\ndone\n",
+    ),
+    (REALM, "resolve(1)", "true\ntrue\ntrue\ntrue\ntrue\n"),
+];
+
+fn transcript(source: &str, settlement: &str) -> String {
+    let vm = session(&[("main", source)], 500_000, 96);
+    vm.install_promise("gate").unwrap();
+    let mut log = String::new();
+    let mut drain = || {
+        for _ in 0..48 {
+            let turn = vm
+                .resume_with_output(1, |args| {
+                    log.push_str(&args[0].to_string());
+                    log.push('\n');
+                })
+                .unwrap();
+            if !turn.runnable {
+                return turn.evaluation;
+            }
+            vm.collect_garbage().unwrap();
+        }
+        panic!("checkpoint did not finish")
+    };
+    let initial = drain();
+    assert!(matches!(initial, Evaluation::Pending), "{initial:?}");
+    vm.collect_garbage().unwrap();
+    match settlement {
+        "reject('close error')" => vm.reject("gate", HostValue::Text("close error")),
+        "resolve(globalThis.item)" => vm.resolve("gate", HostValue::GlobalData("item")),
+        "resolve(1)" => vm.resolve("gate", HostValue::Number(1.)),
+        _ => unreachable!(),
+    }
+    .unwrap();
+    let result = drain();
+    assert!(matches!(result, Evaluation::Fulfilled(_)), "{result:?}");
+    log
+}
+
+#[test]
+fn resumes_preserve_iterator_close_exceptions_realms_and_error_snapshots() {
+    for &(source, settlement, expected) in LIVE {
+        assert_eq!(transcript(source, settlement), expected, "{source}");
+    }
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_module_turns() {
+    let native = std::env::var_os("NATIVE_JSC").expect("set bounded NATIVE_JSC");
+    for &(source, settlement, expected) in LIVE {
+        let input = format!(
+            "const control=Promise.withResolvers(); globalThis.gate=control.promise; setTimeout(()=>control.{settlement},0);\n{source}"
+        );
+        let output = std::process::Command::new(&native)
+            .args(["-m", "-e", &input])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        assert_eq!(output.stdout, expected.as_bytes(), "{source}");
+        assert_eq!(
+            output.stdout,
+            transcript(source, settlement).as_bytes(),
+            "{source}"
+        );
+    }
+}
