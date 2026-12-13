@@ -65,7 +65,7 @@ pub(in crate::compiler) fn pattern_writes(p: &Program) -> std::collections::Hash
 // Resolve a simple reference before taking the next item. A nested
 // pattern starts only once its input (including any default) is ready.
 enum Destination<'p> {
-    Reference(Target<'p>),
+    Reference(Target<'p>, InferredName<'p>),
     Nested(ExprId),
 }
 
@@ -79,14 +79,17 @@ impl Compiler<'_> {
         if let ExprKind::Identifier(name) = &p.expr(id).kind {
             // Resolve names at PutValue. An initializer can introduce a
             // closer binding through direct eval before the write.
-            Ok(Destination::Reference(Target::Name(
-                name,
-                p.expr(id).span.start.offset,
-            )))
+            Ok(Destination::Reference(
+                Target::Name(name, p.expr(id).span.start.offset),
+                Self::assignment_name(p, id),
+            ))
         } else if p.expr(id).kind.is_pattern() {
             Ok(Destination::Nested(id))
         } else {
-            Ok(Destination::Reference(self.target(p, id, depth)?))
+            Ok(Destination::Reference(
+                self.target(p, id, depth)?,
+                InferredName::None,
+            ))
         }
     }
 
@@ -106,27 +109,17 @@ impl Compiler<'_> {
                 &[Register(value), Register(undefined)],
                 ready,
             )?;
-            let fallback = match destination {
-                Destination::Reference(Target::Name(name, _)) => {
-                    if let ExprKind::Function(function) | ExprKind::Arrow { function, .. } =
-                        p.expr(id).kind
-                    {
-                        let index = self.direct_function(p, function, None, depth + 1)?;
-                        let name = p.function(function).name.as_deref().unwrap_or(name);
-                        let key = self.constant(RuntimeValue::text(name))?;
-                        self.named_function(p, Some(function), index, key)?
-                    } else {
-                        self.expr_with_name(p, id, depth, InferredName::Binding(name))?
-                    }
-                }
-                _ => self.expr(p, id, depth)?,
+            let inferred = match destination {
+                Destination::Reference(_, inferred) => inferred,
+                Destination::Nested(_) => InferredName::None,
             };
+            let fallback = self.expr_with_name(p, id, depth, inferred)?;
             self.mov(value, fallback)?;
             self.out.bind(ready)?;
         }
         let target = match destination {
             Destination::Nested(id) => return self.assign_pattern(p, id, value, depth),
-            Destination::Reference(target) => target,
+            Destination::Reference(target, _) => target,
         };
         if let Target::Name(name, _) = target {
             // A pattern assigns, it never initializes a lexical slot.

@@ -780,6 +780,15 @@ impl Compiler<'_> {
         }
     }
 
+    fn assignment_name(p: &Program, id: ExprId) -> InferredName<'_> {
+        match &p.expr(id).kind {
+            ExprKind::Identifier(name) if !p.parenthesized_identifiers.contains(&id) => {
+                InferredName::Binding(name)
+            }
+            _ => InferredName::None,
+        }
+    }
+
     // JSC checks a captured lexical before evaluating a simple assignment's
     // RHS. An uncaptured local or script global checks after the RHS. A later
     // function literal can still capture a local, so patch that choice on
@@ -788,17 +797,18 @@ impl Compiler<'_> {
         &mut self,
         p: &Program,
         target: Target<'_>,
+        inferred: InferredName<'_>,
         value: ExprId,
         depth: u16,
     ) -> Result<i32> {
         let Target::Name(name, _) = target else {
-            return self.expr(p, value, depth);
+            return self.expr_with_name(p, value, depth, inferred);
         };
         let Some((index, entry)) = self.reference(name) else {
-            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
+            return self.expr_with_name(p, value, depth, inferred);
         };
         let Some(ready) = entry.ready else {
-            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
+            return self.expr_with_name(p, value, depth, inferred);
         };
         // A module binding is shared even at the top level. Its readiness
         // depends on evaluation order across the graph, not on where this
@@ -806,7 +816,7 @@ impl Compiler<'_> {
         let shared = matches!(entry.binding, Binding::Local { slot, .. } if slot.module_cell);
         if shared || (index != 0 && index < self.base) {
             self.check_tdz(name, entry)?;
-            return self.expr_with_name(p, value, depth, InferredName::Binding(name));
+            return self.expr_with_name(p, value, depth, inferred);
         }
         let check = self.out.new_label();
         if index != 0 {
@@ -828,7 +838,7 @@ impl Compiler<'_> {
                 .branch(opcode("op_jtrue"), &[Register(marker)], check)?;
             self.out.bind(evaluate)?;
         }
-        let rhs = self.expr_with_name(p, value, depth, InferredName::Binding(name))?;
+        let rhs = self.expr_with_name(p, value, depth, inferred)?;
         self.out.bind(check)?;
         self.check_tdz(name, entry)?;
         Ok(rhs)
@@ -854,7 +864,7 @@ impl Compiler<'_> {
         }
         let target = self.target(p, id, depth)?;
         if op == AssignOp::Assign {
-            let rhs = self.assignment_rhs(p, target, value, depth)?;
+            let rhs = self.assignment_rhs(p, target, Self::assignment_name(p, id), value, depth)?;
             let target = match target {
                 Target::Private(name, pair, (start, _)) => {
                     Target::Private(name, pair, (start, p.expr(value).span.end.offset))
@@ -886,14 +896,7 @@ impl Compiler<'_> {
                 };
                 let done = self.out.new_label();
                 self.out.branch(opcode(skip), &[Register(left)], done)?;
-                let rhs = match target {
-                    Target::Name(name, _) | Target::Dynamic(name, _, _) => {
-                        self.expr_with_name(p, value, depth, InferredName::Binding(name))?
-                    }
-                    Target::Member(_) | Target::Private(..) | Target::Super(_) => {
-                        self.expr(p, value, depth)?
-                    }
-                };
+                let rhs = self.expr_with_name(p, value, depth, Self::assignment_name(p, id))?;
                 self.write_target(target, rhs)?;
                 self.mov(left, rhs)?;
                 self.out.bind(done)?;

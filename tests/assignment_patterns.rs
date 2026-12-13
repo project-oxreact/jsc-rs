@@ -380,3 +380,67 @@ fn native_suspended_this_targets() {
     }} new Derived(); drainMicrotasks()", assignments.join("\n"));
     check(&[(&probe, "true 6 7 8")], true);
 }
+
+const NAME_CASES: &[(&str, &str)] = &[
+    (
+        "let a,b,c,d;[(a)=()=>1,b=()=>2]=[];({x:(c)=class{},y:d=class{}}={});print(a.name==='',b.name,c.name==='',d.name)",
+        "true b true d",
+    ),
+    (
+        "let a,b,c,d;[a=function named(){},(b)=function*(){}]=[];({x:c=async()=>1,y:(d)=async()=>2}={});print(a.name,b.name==='',c.name,d.name==='')",
+        "named true c true",
+    ),
+];
+
+#[test]
+fn default_name_inference() {
+    check(NAME_CASES, false)
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC, WEBKIT_SOURCE and WEBKIT_RELEASE"]
+fn native_parenthesized_targets() {
+    check(NAME_CASES, true);
+    let root = PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let source = std::fs::read_to_string(
+        root.join("JSTests/stress/function-name-inference-parenthesized-assignment-target.js"),
+    )
+    .unwrap();
+    assert_eq!(native(&source), "");
+    assert_eq!(output(&source), "");
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_assignment_order_and_budget() {
+    use jsc_rs::baseline::execute_script_with_baseline_and_output;
+    for &(source, expected) in ASSIGN
+        .iter()
+        .chain(ABRUPT)
+        .chain(HEADS)
+        .chain(SCOPE)
+        .chain(STORES)
+        .chain(NAME_CASES)
+    {
+        let mut lines = vec![];
+        execute_script_with_baseline_and_output(&script(source), 100_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+    for source in BUDGET {
+        let mut steps = 0;
+        let result = execute_script_with_baseline_and_output(&script(source), 250, |_| steps += 1);
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::BudgetExceeded(_))),
+            "{source}"
+        );
+        assert!((1..12).contains(&steps), "{source}: {steps}");
+    }
+}

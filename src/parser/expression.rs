@@ -536,7 +536,9 @@ impl Parser<'_> {
         let kind = if self.eat("(") {
             let id = self.expression(COMMA, true)?;
             self.expect(")")?;
-            if self.program.expr(id).kind.is_pattern()
+            if matches!(self.program.expr(id).kind, ExprKind::Identifier(_)) {
+                self.program.parenthesized_identifiers.insert(id);
+            } else if self.program.expr(id).kind.is_pattern()
                 || matches!(self.program.expr(id).kind, ExprKind::Assignment { .. })
             {
                 self.cover.grouped.insert(id);

@@ -1517,16 +1517,26 @@ impl<'a> Compiler<'a> {
                     return self.named_function(p, Some(*id), index, key);
                 }
                 let value = self.function_value(index, false)?;
-                if (p.function(*id).is_async || p.function(*id).is_generator)
-                    && p.function(*id).name.is_none()
-                {
-                    let key = match inferred_name {
-                        InferredName::None => return Ok(value),
+                let function = p.function(*id);
+                // An explicit name survives grouping. Only an anonymous
+                // definition can take the identifier of its destination.
+                let key = if let Some(name) = &function.name {
+                    if function.is_async || function.is_generator {
+                        return Ok(value);
+                    }
+                    self.constant(RuntimeValue::text(name))?
+                } else {
+                    match inferred_name {
                         InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,
-                        InferredName::Property(key) | InferredName::Computed(key) => key,
-                    };
-                    self.emit("op_set_function_name", &[Register(value), Register(key)])?;
-                }
+                        InferredName::Property(key) | InferredName::Computed(key)
+                            if function.is_async || function.is_generator =>
+                        {
+                            key
+                        }
+                        _ => return Ok(value),
+                    }
+                };
+                self.emit("op_set_function_name", &[Register(value), Register(key)])?;
                 Ok(value)
             }
         }

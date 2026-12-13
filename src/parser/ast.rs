@@ -17,6 +17,9 @@ pub struct Program {
     pub expressions: Vec<Expr>,
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
+    /// Grouping preserves a writable reference but suppresses name
+    /// inference for assignments and destructuring defaults.
+    pub parenthesized_identifiers: std::collections::HashSet<ExprId>,
     /// Complete parameter lists for functions with patterns, initializers or rest.
     /// Simple parameter lists stay in Function::params.
     pub parameter_patterns: std::collections::HashMap<FunctionId, Vec<BindingElement>>,
