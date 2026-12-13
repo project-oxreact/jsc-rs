@@ -295,12 +295,14 @@ fn symbols_are_not_values_of_other_types() {
 }
 
 #[test]
-fn a_description_longer_than_the_string_limit_is_refused() {
-    // Native builds it; here it would have to be flattened past the host
-    // limit, which is refused rather than attempted.
-    let source = "var big = 'y'.repeat(1 << 28); Symbol(big)";
-    let error = eval(source).unwrap_err();
-    assert!(error.contains("StringLimit"), "{error}");
+fn long_descriptions_survive_without_flattening() {
+    let source = r#"
+        var big = 'y'.repeat(1 << 28);
+        var symbol = Symbol(big);
+        gc();
+        [symbol.description === big, symbol.description.length, String(symbol).length].join()
+    "#;
+    assert_eq!(eval(source).unwrap().to_string(), "true,268435456,268435464");
 }
 
 #[test]
