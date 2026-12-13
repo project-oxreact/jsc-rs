@@ -104,6 +104,23 @@ fn worker_capabilities_and_session_isolation() {
     let source = r#"let a=$.agent;a.start("$.agent.report([typeof load,typeof readFile,typeof fetch].join())");
         let r=null;for(let i=0;i<250&&r===null;i++){r=a.getReport();if(r===null)a.sleep(1)}print(r)"#;
     assert_eq!(output(source), "undefined,undefined,undefined");
+
+    struct ParentOnly;
+    impl compiler::ScriptLoader for ParentOnly {
+        fn load(&self, _: &str, _: &str, _: bool, _: usize) -> Option<(String, String)> {
+            panic!("worker reached parent loader")
+        }
+    }
+    let with_loader = format!("print(typeof load);{source}");
+    let code = compiler::compile_with_loader(
+        &with_loader.encode_utf16().collect::<Vec<_>>(),
+        std::rc::Rc::new(ParentOnly),
+    )
+    .unwrap();
+    let mut log = vec![];
+    code.execute_value_with_output(200_000, |args| log.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(log, ["function", "undefined,undefined,undefined"]);
     let code = script("let a=$.agent;let first=a.getReport();a.report('stale');first");
     for _ in 0..2 {
         assert!(
@@ -169,10 +186,6 @@ fn cancelled_workers_and_queue_limits() {
         (
             "for(let i=0;i<5;i++)$.agent.start('$.agent.receiveBroadcast(()=>{})')",
             "agent worker limit",
-        ),
-        (
-            "$.agent.start('$.agent.sleep(1000)');for(let i=0;i<17;i++)$.agent.broadcast(i)",
-            "agent inbox limit",
         ),
         (
             "let a=$.agent;a.start('a => a');let b=new SharedArrayBuffer(1,{maxByteLength:16777216});for(let i=0;i<3;i++)a.broadcast(b)",

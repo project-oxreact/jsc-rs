@@ -284,8 +284,10 @@ impl Group {
             .name("jsc-agent".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                let result = std::panic::catch_unwind(move || run_worker(worker, &source, &path))
-                    .unwrap_or(Err(Failure::Refused("agent worker panicked")));
+                let result = std::panic::catch_unwind(move || {
+                    run_worker(worker, &source, &path, WORKER_BUDGET)
+                })
+                .unwrap_or(Err(Failure::Refused("agent worker panicked")));
                 let mut state = group.lock();
                 state.live -= 1;
                 state.inboxes[id] = None;
@@ -307,7 +309,12 @@ impl Group {
         loop {
             let handle = self.lock().threads.pop();
             let Some(handle) = handle else {
-                return self.check(&self.lock(), 0);
+                // A result or thrown object can retain the main realm. Drop
+                // unread payloads here even when the realm stays alive.
+                let mut state = self.lock();
+                state.reports.clear();
+                state.inboxes.clear();
+                return self.check(&state, 0);
             };
             if handle.join().is_err() {
                 self.fail(&mut self.lock(), Failure::Refused("agent worker panicked"));
@@ -316,13 +323,13 @@ impl Group {
     }
 }
 
-fn run_worker(worker: Agent, source: &[u16], path: &str) -> Result<(), Failure> {
+fn run_worker(worker: Agent, source: &[u16], path: &str, budget: usize) -> Result<(), Failure> {
     // No loader, module map, output sink or caller-owned values.
     let mut script = crate::compiler::compile(source)
         .map_err(|_| Failure::Refused("agent compilation failed"))?;
     script.set_source_url(path);
     match script.run_with_agent(
-        WORKER_BUDGET,
+        budget,
         |_| {
             Err(Error::Unsupported {
                 offset: 0,
@@ -467,5 +474,90 @@ impl Runtime<'_> {
             }
         }
         Ok(Word::UNDEFINED.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadline_applies_to_blocked_calls_and_bytecode() {
+        let mut agent = Agent::default();
+        agent.group();
+        let group = Arc::get_mut(agent.group.get_mut().unwrap()).unwrap();
+        group.start -= DEADLINE;
+        agent.ticks.set(u8::MAX);
+        for result in [
+            agent.group().sleep(0.0, 7),
+            agent.group().receive(0, 7).map(|_| ()),
+            agent.poll(7),
+        ] {
+            assert!(matches!(
+                result,
+                Err(Error::Unsupported {
+                    offset: 7,
+                    opcode: "agent deadline"
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn worker_jobs_run_on_the_worker_budget() {
+        let source: Vec<_> = "Promise.resolve().then(()=>{for(let i=0;i<16;i++)$.agent.report(i)})"
+            .encode_utf16()
+            .collect();
+        assert!(matches!(
+            run_worker(Agent::default(), &source, "worker", 160),
+            Err(Failure::Budget)
+        ));
+        assert!(run_worker(Agent::default(), &source, "worker", 50_000).is_ok());
+    }
+
+    #[test]
+    fn inbox_overflow_does_not_publish_a_partial_broadcast() {
+        let agent = Agent::default();
+        let group = agent.group();
+        let message = Payload::Scalar(Word::TRUE);
+        {
+            let mut state = group.lock();
+            state.inboxes.push(Some(Inbox::new()));
+            state.inboxes.push(Some(
+                (0..MAX_MESSAGES).map(|_| (message.clone(), 1)).collect(),
+            ));
+        }
+        assert!(matches!(
+            group.broadcast(0, message, 2, 0),
+            Err(Error::Unsupported {
+                opcode: "agent inbox limit",
+                ..
+            })
+        ));
+        let state = group.lock();
+        assert!(state.inboxes[1].as_ref().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unwinding_a_run_joins_every_receiver_and_releases_queues() {
+        let main = Agent::default();
+        let group = main.group();
+        {
+            let _guard = main.guard();
+            let source = "$.agent.receiveBroadcast(()=>{})";
+            for _ in 0..2 {
+                group
+                    .spawn(source.encode_utf16().collect(), "worker".into(), 0)
+                    .unwrap();
+            }
+            group.lock().reports.push_back(Arc::from([1]));
+        }
+        let state = group.lock();
+        assert_eq!(state.live, 0);
+        assert!(state.threads.is_empty() && state.inboxes.is_empty() && state.reports.is_empty());
+        assert!(matches!(
+            state.failure,
+            Some(Failure::Refused("agent cancelled"))
+        ));
     }
 }
