@@ -143,7 +143,15 @@ impl<'a> ClosureTrace<'a> {
                 .space
                 .vm()
                 .read(value, |object| {
-                    object.visit_values(&mut |edge| self.mark(edge))
+                    use crate::objects::promise::{Reaction, Slot};
+                    object.visit_values(&mut |edge| self.mark(edge));
+                    if let Some(Slot::Promise(state)) = object.promise.as_deref() {
+                        for reaction in &state.reactions {
+                            if let Reaction::Await(frame) = reaction {
+                                frames.push(*frame);
+                            }
+                        }
+                    }
                 })
                 .map_err(|_| Error::Heap)?;
         }

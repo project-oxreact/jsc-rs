@@ -183,6 +183,12 @@ impl CallKind {
 }
 
 enum Exit {
+    Await {
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        value: RuntimeValue,
+    },
     Accessor {
         offset: usize,
         resume: usize,
@@ -424,6 +430,10 @@ impl Frame<'_> {
             },
         )? {
             Exit::Return(value) => value.try_into(),
+            Exit::Await { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_yield",
+            }),
             Exit::Scope { offset, store, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: if store {
@@ -577,6 +587,14 @@ where
                         resume: pc,
                         dst: reg(0)?,
                         index: inst.operands().nth(2).ok_or(unsupported)?.raw as usize,
+                    });
+                }
+                "yield" => {
+                    return Ok(Exit::Await {
+                        offset: inst.offset(),
+                        resume: pc,
+                        dst: reg(1)?,
+                        value: read(1)?,
                     });
                 }
                 "ret" => {

@@ -1082,10 +1082,10 @@ impl<'a> Compiler<'a> {
                 let args = [Register(dst), Register(src), Unsigned(0), Unsigned(0x7e)];
                 match op {
                     UnaryOp::Await => {
-                        return Err(Error::Unsupported {
-                            offset,
-                            feature: "await suspension",
-                        });
+                        // A fresh local keeps the operand intact across suspension
+                        // and receives the fulfillment value on resumption.
+                        self.mov(dst, src)?;
+                        self.emit("op_yield", &[Unsigned(!dst as u32), Register(dst)])?;
                     }
                     UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
                     UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,

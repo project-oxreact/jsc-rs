@@ -449,7 +449,7 @@ impl<'a, B: Copy> Stack<'a, B> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
         let mut objects = ClosureTrace::new(realm);
-        self.tasks.trace(&mut objects);
+        self.tasks.trace(&mut objects, &mut pending);
         objects.follow(&mut pending)?;
         // A handler getter may have just returned a closure. The caller
         // has no register for it while we allocate the next activation.
@@ -605,6 +605,29 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
+            Exit::Await {
+                offset,
+                resume,
+                dst,
+                value,
+            } => {
+                let promise = active.async_promise.clone().ok_or(Error::Unsupported {
+                    offset,
+                    opcode: "op_yield",
+                })?;
+                active.pc = resume;
+                active.call_site = offset;
+                active.dst = Destination::Register(dst);
+                // Drop only the dynamic call link. The reaction owns the frame
+                // index and its registers stay charged until reclaimed.
+                let parent = active.parent.ok_or(Error::Heap)?;
+                stack.retired_words += active.words();
+                // Direct calls can bypass creation of a function object.
+                // Suspension still turns the lexical link into a capture.
+                stack.capture(parent);
+                let id = stack.live.pop().ok_or(Error::Heap)?;
+                stack.tasks.await_value(&realm, id, value, promise)?;
+            }
             Exit::Accessor {
                 offset,
                 resume,

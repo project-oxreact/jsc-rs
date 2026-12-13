@@ -46,6 +46,8 @@ impl Default for State {
 }
 
 pub(crate) enum Reaction {
+    // The stack's closure tracer follows the suspended activation.
+    Await(usize),
     Then {
         target: Value,
         fulfilled: Value,
@@ -90,6 +92,7 @@ impl Slot {
                             visit(result);
                         }
                         Reaction::Forward(target) => visit(target),
+                        Reaction::Await(_) => {}
                     }
                 }
             }

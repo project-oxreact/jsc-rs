@@ -18,6 +18,7 @@ enum Job {
 }
 
 enum Step {
+    Resume(usize, Outcome),
     Call {
         function: R,
         receiver: R,
@@ -80,7 +81,7 @@ impl Tasks {
         !self.busy() && self.queue.is_empty()
     }
 
-    pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>) {
+    pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
         for job in &self.queue {
             match job {
@@ -118,6 +119,10 @@ impl Tasks {
             }
         }
         match &self.next {
+            Some(Step::Resume(frame, Ok(value) | Err(value))) => {
+                frames.push(*frame);
+                mark(value);
+            }
             Some(Step::Call {
                 function,
                 receiver,
@@ -202,6 +207,28 @@ impl Tasks {
             self.queue.push_back(Job::Reaction(source));
         }
         Ok(())
+    }
+
+    // Even an immediate value resumes in a new job. For an intrinsic
+    // promise, await bypasses any user override of the then method.
+    pub(super) fn await_value(
+        &mut self,
+        realm: &Rc<Realm>,
+        frame: usize,
+        value: R,
+        outer: R,
+    ) -> Result<(), Error> {
+        let reaction = Reaction::Await(frame);
+        if value.object().is_ok_and(|o| o.is_promise()) {
+            value.object()?.check_promise_constructor()?;
+            self.attach(realm, value, reaction)?;
+            self.finish(Ok(outer));
+            return Ok(());
+        }
+        let source = realm.new_promise()?;
+        self.attach(realm, source.clone(), reaction)?;
+        self.after.push(After::Return(outer));
+        self.resolve(realm, source, value)
     }
 
     // Get(then) is synchronous, but calling it is always a new microtask.
@@ -476,6 +503,11 @@ impl Tasks {
         };
         let (reaction, rejected, value) = realm.take_reaction(&source)?;
         match reaction {
+            Reaction::Await(frame) => {
+                let outcome = if rejected { Err(value) } else { Ok(value) };
+                self.next = Some(Step::Resume(frame, outcome));
+                Ok(())
+            }
             Reaction::Forward(target) => {
                 self.settle(realm, realm.promise_value(target)?, rejected, value)
             }
@@ -595,6 +627,25 @@ impl<'a, B: Copy> Stack<'a, B> {
             return self.tasks.run_job(realm, job);
         };
         match step {
+            Step::Resume(frame, outcome) => {
+                self.live.push(frame);
+                let active = self.last_mut().ok_or(Error::Heap)?;
+                let offset = active.call_site;
+                let Destination::Register(dst) = active.dst else {
+                    return Err(Error::Heap);
+                };
+                match outcome {
+                    Ok(value) => active.frame().0.write(dst, value),
+                    Err(reason) => {
+                        // Re-enter the handler table at the original await,
+                        // including pending completions inside finally.
+                        if let Some(value) = unwind(self, available, offset, reason)? {
+                            return Err(Error::Thrown { offset, value });
+                        }
+                        Ok(())
+                    }
+                }
+            }
             Step::Drain => {
                 if let Some(job) = self.tasks.queue.pop_front() {
                     self.tasks.after.push(After::Drain);
