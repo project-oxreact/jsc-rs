@@ -133,13 +133,15 @@ impl Compiler<'_> {
         )
     }
 
-    /// `String.prototype.slice` called explicitly. `inputs` is `[receiver,
-    /// start, end]` for `.call` or `[receiver, argumentList]` for `.apply`. The
+    /// `String.prototype.slice` / `substring` called explicitly. `inputs` is
+    /// `[receiver, start, end]` for `.call` or `[receiver, argumentList]` for
+    /// `.apply`. The
     /// receiver converts with the same observable ToString as the other borrowed
     /// string methods, then start and end convert with the number hint, in
     /// order, before the extraction runs.
     pub(super) fn borrowed_string_slice(
         &mut self,
+        method: StringMethod,
         inputs: &[i32],
         apply: bool,
         call: (usize, usize),
@@ -168,7 +170,7 @@ impl Compiler<'_> {
         let start = self.primitive(start, call, Hint::Number)?;
         let end = self.primitive(end, call, Hint::Number)?;
         self.emit_call(
-            Callee::Host(Host::StringMethod(StringMethod::Slice)),
+            Callee::Host(Host::StringMethod(method)),
             &[receiver, start, end],
             call,
             false,
