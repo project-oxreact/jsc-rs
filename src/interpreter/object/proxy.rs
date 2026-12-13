@@ -25,7 +25,7 @@ use crate::property::Property;
 
 /// A nested proxy target is forwarded iteratively, never recursively. This
 /// bounds the forward chain without changing ordinary property semantics.
-const MAX_PROXY_CHAIN: usize = 1 << 16;
+pub(super) const MAX_PROXY_CHAIN: usize = 1 << 16;
 
 pub(super) fn unsupported() -> Error {
     Error::Unsupported {

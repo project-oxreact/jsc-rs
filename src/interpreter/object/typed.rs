@@ -1156,6 +1156,10 @@ impl ObjectRef {
         Ok(Some(value))
     }
 
+    pub(crate) fn has_typed_intrinsics(&self) -> bool {
+        self.is_typed() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
+    }
+
     pub(crate) fn has_view_intrinsics(&self) -> bool {
         self.is_typed_array() && self.0.realm.prototypes().is_ok_and(|p| p.buffers.is_some())
     }
@@ -1226,7 +1230,7 @@ impl ObjectRef {
             // ordinary property space, as natively.
         }) && !(self.is_data_view()
             && name.is_some_and(|n| DATA_VIEW_READ_ONLY.contains(&n)));
-        if (name == Some("constructor")
+        if (matches!(name, Some("constructor" | "toString"))
             || self.is_typed_array() && name.is_some_and(|n| VIEW_METHODS.contains(&n)))
             && self.0.realm.prototypes()?.buffers.is_some()
         {

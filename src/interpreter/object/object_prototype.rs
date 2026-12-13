@@ -267,20 +267,27 @@ impl Runtime<'_> {
             // before any arguments run, even for a virtual method name.
             return Ok(true);
         }
-        // Method syntax must perform [[Get]] on a proxy, never a speculative [[HasProperty]].
-        if let R::Object(proxy) = receiver
+        // A trap requires an ordinary Get. With no trap we may inspect
+        // the target's descriptors, but the receiver remains the proxy:
+        // it cannot use an ordinary object's default conversion shortcut.
+        let mut forwarded = None;
+        let mut remaining = proxy::MAX_PROXY_CHAIN;
+        while let R::Object(proxy) = forwarded.as_ref().unwrap_or(receiver)
             && proxy.is_proxy()
         {
+            remaining = remaining.checked_sub(1).ok_or(Error::StackOverflow)?;
             if (proxy.proxy_callable(false)
                 || home == Some(PrototypeKind::Object)
                 || (home == Some(PrototypeKind::Array)
                     && (proxy.proxy_is_array()? || proxy.inherits_array_prototype()?)))
                 && let Some(target) = proxy.untrapped("get")?
             {
-                return self.has_method(&R::Object(target), key, home, site);
+                forwarded = Some(R::Object(target));
+            } else {
+                return Ok(true);
             }
-            return Ok(true);
         }
+        let receiver = forwarded.as_ref().unwrap_or(receiver);
         let start = self.method_start(receiver, site)?;
         let space = &self.realm.space;
         let key = key.key()?;
@@ -312,10 +319,12 @@ impl Runtime<'_> {
                 .get_own_property(step, &key)
                 .map_err(|error| self.fail(error, site))?
             {
-                // Virtual string methods (notably Array) and
-                // native conversion fast paths precede the default method.
+                // Array.prototype.toString is virtual. Ordinary objects
+                // must call the actual function so @@toStringTag getters
+                // run in a VM frame and can throw or reenter the engine.
                 return Ok(!(home == Some(PrototypeKind::Object)
                     && key == PropertyKey::from("toString")
+                    && (forwarded.is_some() || receiver.is_array())
                     && self.realm.default_object_string(step, &property)));
             }
             // Virtual methods also exist on the corresponding prototype

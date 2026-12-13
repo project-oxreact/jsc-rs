@@ -8,6 +8,11 @@ const EXPECTED: &str = "joined joined get join|true|get join|true
 5 get string|call string|value
 7 7 get bits|bits|get value|value|get value|value
 true number
+1,2 1,2 [object Uint8Array] 1,2 1,2
+42 42 42 get join|join|get join|join|get join|join
+5 5 5 51
+[object custom] [object custom] tag|tag
+true
 255 77 true false
 3 get|arg|call
 aa!

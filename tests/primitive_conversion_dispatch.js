@@ -33,6 +33,23 @@ log = [];
 let bad = { [Symbol.toPrimitive](hint) { record(hint); throw bits; } };
 try { signed(bad, value); } catch (e) { print(e === bits, log.join('|')); }
 
+let view = new Uint8Array([1, 2]);
+let tag = Object.prototype.toString;
+print(String(view), view + '', tag.call(view), view.toString(), Symbol(view).description);
+log = [];
+Object.defineProperty(view, 'join', { get() {
+    record('get join');
+    return function () { record('join'); return '42'; };
+} });
+print(String(view), +view, Symbol(view).description, log.join('|'));
+let wide = new BigInt64Array([5n]);
+print(signed(8, wide).toString(), String(wide), +wide, wide + 1);
+log = [];
+let tagged = { get [Symbol.toStringTag]() { record('tag'); return 'custom'; } };
+print(String(tagged), Symbol(tagged).description, log.join('|'));
+Object.defineProperty(tagged, Symbol.toStringTag, { get() { throw tagged; } });
+try { String(tagged); } catch (e) { print(e === tagged); }
+
 let bytes = Uint8Array;
 let foreign = createGlobalObject();
 let decoded = foreign.Uint8Array.fromHex('02');

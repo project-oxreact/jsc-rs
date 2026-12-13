@@ -274,7 +274,7 @@ impl Compiler<'_> {
         let to_string = self.out.new_label();
         if matches!(
             hint,
-            Hint::Number | Hint::Element | Hint::Default | Hint::Compare
+            Hint::Number | Hint::Element | Hint::Default | Hint::Compare | Hint::BigInt
         ) {
             let typed = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
