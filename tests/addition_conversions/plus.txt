@@ -1,0 +1,96 @@
+valueOf number 6
+valueOf string a5
+toString only tx
+valueOf before toString 2 [v]
+object result moves on s1 [v,t]
+both objects TypeError: No default value
+none callable TypeError: No default value
+null prototype TypeError: No default value
+plain objects [object Object][object Object]12[object Object]
+left then right 3 [l,r]
+operands first 3 eval,conv,conv2
+assignment in right 3 old,new
+left throws first L
+right throws RangeError: boom
+toPrimitive default default1default
+toPrimitive receives only the hint 1:default:true
+toPrimitive object TypeError: Symbol.toPrimitive returned an object
+toPrimitive not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+toPrimitive null 4
+toPrimitive wins p1
+toPrimitive getter 2 get,get
+toPrimitive on prototype inherited!
+hook count 50 50
+numbers 4953.5
+strings 0,1,2,3,4,
+primitives 2,anull,NaN,1,truex,NaN,undefined,0,1e+21,0.30000000000000004
+bigint 3
+bigint and number TypeError: Invalid mix of BigInt and other type in addition.
+bigint and string 1s
+string and bigint object x53
+symbol left TypeError: Cannot convert a symbol to a number
+symbol right TypeError: Cannot convert a symbol to a number
+symbol both TypeError: Cannot convert a symbol to a number
+symbol primitive and string TypeError: Cannot convert a symbol to a string
+symbol from hook TypeError: Cannot convert a symbol to a number
+symbol from hook and string TypeError: Cannot convert a symbol to a string
+symbol wrapper TypeError: Cannot convert a symbol to a number
+symbol wrapper string TypeError: Cannot convert a symbol to a string
+symbol conversion order TypeErrorv
+wrappers 3atrue5
+number wrapper valueOf 11
+number wrapper toString 2
+number prototype valueOf 43
+boolean prototype valueOf 2
+string prototype valueOf V
+string wrapper toString a!
+string wrapper toPrimitive P
+number wrapper toPrimitive 10
+symbol wrapper toPrimitive 2
+bigint wrapper valueOf 10
+bigint wrapper toPrimitive 6
+bigint wrapper no prototype TypeError: No default value
+number subclass valueOf 43
+boolean subclass toPrimitive 2
+string subclass toString a!
+array 1,234
+array element hook h1
+array join replaced J!
+array valueOf 8
+typed array 1,21
+map and set [object Map][object Set]
+regexp /a/g!/b/1
+error Error: m!RangeError: r1
+global proxy-free object string
+proxy with traps 6 Symbol(Symbol.toPrimitive),valueOf
+proxy array 11
+wasm global 10
+wasm global value 8
+uses the realm of the call string
+local later holds an object 6
+local set by a closure 6
+local copied from an object 5
+local copied from a primitive local 5
+same name as a parameter 10
+same name as a catch binding 10
+same name as a loop target 4
+let in a block 0!1!2!
+object stored under the name 7
+undefined and null NaN 1 undefineda
+conditional of primitives 3
+function result 9
+logical assignment 3
+function function (a) { return a + 1; }1
+arrow () => 1
+method m() { return 1; }
+function compound function () {}x
+function own toString T1
+symbol constructor function Symbol() {
+    [native code]
+}
+parameters 3a15
+arguments object x1
+closure variable 11
+exception unwinds the caller caught in hook
+hooks nest 4
+deep hooks 30

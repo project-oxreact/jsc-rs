@@ -237,22 +237,6 @@ fn bigint_is_called_not_constructed() {
 }
 
 #[test]
-fn a_replaced_hook_is_unsupported_not_ignored() {
-    refused(
-        "var o = Object(1n); o.valueOf = function () { return 9n; }; o + 1n",
-        "Symbol.toPrimitive",
-    );
-    refused(
-        "var o = Object(1n); o[Symbol.toPrimitive] = function () { return 5n; }; o + 1n",
-        "Symbol.toPrimitive",
-    );
-    refused(
-        "var o = Object(1n); Object.setPrototypeOf(o, null); o + 1n",
-        "Symbol.toPrimitive",
-    );
-}
-
-#[test]
 fn what_needs_script_inside_a_conversion_is_refused_by_name() {
     // A `toJSON` that a BigInt reaches would run before JSON refuses it.
     refused(

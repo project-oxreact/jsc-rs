@@ -1,0 +1,16 @@
+number 3
+string ab
+object on the left 4
+member 6
+index 6
+member object number5
+order 3 [l,r]
+getter once get,v,set2
+throws before the store 1t
+symbol TypeError: Cannot convert a symbol to a number
+bigint 3
+bigint mixed TypeError: Invalid mix of BigInt and other type in addition.
+loop 40 40
+numbers 4950
+strings 01234
+let and const az2

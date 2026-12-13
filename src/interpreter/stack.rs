@@ -1425,6 +1425,25 @@ fn execute_script_inner<B: ScriptHost>(
                     stack.frame(current).frame().0.write(local, value)?;
                 }
             }
+            Exit::Conversion {
+                frame,
+                offset,
+                resume,
+                dst,
+                operands,
+            } => {
+                active.pc = resume;
+                active.dst = Destination::Register(dst);
+                active.call_site = offset;
+                stack.enter_builtin(
+                    frame,
+                    Word::UNDEFINED.into(),
+                    None,
+                    &operands,
+                    &realm,
+                    &mut available,
+                )?;
+            }
             Exit::BoundInstance {
                 offset,
                 resume,

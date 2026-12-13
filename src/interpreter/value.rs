@@ -238,6 +238,11 @@ impl RuntimeValue {
         self.try_to_number().unwrap_or(f64::NAN)
     }
 
+    /// Whether the value is an object, which a conversion has to give a primitive.
+    pub(crate) fn is_object_like(&self) -> bool {
+        matches!(self, Self::Object(_) | Self::RegExp { .. })
+    }
+
     /// The time value of a Date object.
     pub fn date_value(&self) -> Option<f64> {
         match self {

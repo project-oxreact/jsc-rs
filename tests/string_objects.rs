@@ -257,18 +257,14 @@ fn the_wrapper_of_a_long_string_is_refused_by_name() {
 
 #[test]
 fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
-    for source in [
-        "var o = new String('a'); o.toString = function () { return 'T'; }; `${o}`",
-        "var old = String.prototype.valueOf; String.prototype.valueOf = function () { return 'V'; }; new String('a') + ''",
-        "var o = new String('a'); o[Symbol.toPrimitive] = function () { return 'P'; }; o + ''",
-        "var o = new String(' a '); o.toString = function () { return 'T'; }; o.trim()",
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(
-            error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
-            "{source}\n{error}"
-        );
-    }
+    // A string method reads its receiver by a path that cannot call script. The
+    // addition and the template do, and have their own tests.
+    let source = "var o = new String(' a '); o.toString = function () { return 'T'; }; o.trim()";
+    let error = eval(source).unwrap_err();
+    assert!(
+        error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
+        "{source}\n{error}"
+    );
 }
 
 #[test]

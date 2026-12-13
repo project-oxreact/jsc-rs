@@ -9,8 +9,12 @@
 use super::*;
 use interpreter::{PrototypeKind, WellKnown};
 
+#[derive(Clone, Copy)]
 pub(super) enum Hint {
     Number,
+    /// The default hint of `+`: valueOf then toString, except for a Date,
+    /// which reads it as the string hint.
+    Default,
     // Preserve the primitive for either ToBigInt or ToNumber.
     Element,
     String,
@@ -142,8 +146,7 @@ impl Compiler<'_> {
         let object = self.conversion_test("op_is_object", input)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], done)?;
-        let defaults = self.out.new_label();
-        if matches!(hint, Hint::Number | Hint::Element) {
+        if matches!(hint, Hint::Number | Hint::Element | Hint::Default) {
             let value = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::WasmValue)),
                 &[input],
@@ -168,17 +171,49 @@ impl Compiler<'_> {
             &[Register(method)],
             ordinary,
         )?;
-        let (label, methods) = match hint {
-            Hint::Number | Hint::BigInt | Hint::Element => ("number", ["valueOf", "toString"]),
-            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
-                ("string", ["toString", "valueOf"])
-            }
+        let label = match hint {
+            Hint::Number | Hint::BigInt | Hint::Element => "number",
+            Hint::Default => "default",
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => "string",
         };
         self.call_to_primitive(input, method, label, call, result, done)?;
 
         self.out.bind(ordinary)?;
+        if matches!(hint, Hint::Default) {
+            // Date.prototype[Symbol.toPrimitive] reads the default hint as the
+            // string hint, and a valueOf the script gave the Date does not run
+            // before its toString.
+            let plain = self.out.new_label();
+            let date = self.emit_call(Callee::Host(Host::IsDate), &[input], call, false)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(date)], plain)?;
+            self.ordinary_primitive(input, result, done, call, Hint::Join)?;
+            self.out.bind(plain)?;
+        }
+        self.ordinary_primitive(input, result, done, call, hint)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// OrdinaryToPrimitive: the methods in the order the hint gives, then the
+    /// default of an object that has none to call.
+    fn ordinary_primitive(
+        &mut self,
+        input: i32,
+        result: i32,
+        done: Label,
+        call: (usize, usize),
+        hint: Hint,
+    ) -> Result<()> {
+        let methods = match hint {
+            Hint::Number | Hint::BigInt | Hint::Element | Hint::Default => ["valueOf", "toString"],
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
+                ["toString", "valueOf"]
+            }
+        };
+        let defaults = self.out.new_label();
         let to_string = self.out.new_label();
-        if matches!(hint, Hint::Number | Hint::Element) {
+        if matches!(hint, Hint::Number | Hint::Element | Hint::Default) {
             let typed = self.emit_call(
                 Callee::Host(Host::BorrowedSlice(array_slice::Step::NativeDefault)),
                 &[input],
@@ -216,7 +251,7 @@ impl Compiler<'_> {
             if name == "toString"
                 && matches!(
                     hint,
-                    Hint::Number | Hint::Element | Hint::Join | Hint::BigInt
+                    Hint::Number | Hint::Element | Hint::Default | Hint::Join | Hint::BigInt
                 )
             {
                 let ordinary = self.out.new_label();
@@ -242,7 +277,7 @@ impl Compiler<'_> {
             }
             if matches!(
                 hint,
-                Hint::String | Hint::Join | Hint::PropertyKey | Hint::Specifier
+                Hint::String | Hint::Join | Hint::Default | Hint::PropertyKey | Hint::Specifier
             ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
@@ -261,7 +296,7 @@ impl Compiler<'_> {
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
                 match hint {
-                    Hint::Specifier | Hint::Join => {
+                    Hint::Specifier | Hint::Join | Hint::Default => {
                         let text = self.emit_call(
                             Callee::Host(Host::ToStringValue),
                             &[input],
@@ -305,8 +340,22 @@ impl Compiler<'_> {
                 .branch(opcode("op_jfalse"), &[Register(object)], done)?;
             self.out.bind(next)?;
         }
-        self.out.bind(defaults)?;
         match hint {
+            Hint::Default => {
+                self.throw_error("TypeError", "No default value")?;
+                // An object that converts natively, such as a typed array,
+                // gives its string form where the number hint gives a number.
+                self.out.bind(defaults)?;
+                let text =
+                    self.emit_call(Callee::Host(Host::ToStringValue), &[input], call, false)?;
+                self.mov(result, text)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                return Ok(());
+            }
+            _ => self.out.bind(defaults)?,
+        }
+        match hint {
+            Hint::Default => unreachable!("handled above"),
             Hint::Element => {
                 let value = self.typed_step(interpreter::TypedOp::ElementDefault, &[input])?;
                 self.mov(result, value)?;
@@ -333,7 +382,6 @@ impl Compiler<'_> {
                 self.throw_error("TypeError", "No default value")?
             }
         }
-        self.out.bind(done)?;
-        Ok(result)
+        Ok(())
     }
 }

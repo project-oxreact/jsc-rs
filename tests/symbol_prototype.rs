@@ -221,16 +221,6 @@ fn strict_code_cannot_store_on_a_symbol_and_sloppy_code_is_ignored() {
 }
 
 #[test]
-fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
-    let source = "var w = Object(Symbol()); Object.defineProperty(w, Symbol.toPrimitive, {value: function () { return 1; }}); w + 1";
-    let error = eval(source).unwrap_err();
-    assert!(
-        error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
-        "{source}\n{error}"
-    );
-}
-
-#[test]
 fn a_replaced_primitive_hook_runs_for_number_conversions() {
     // Number() and unary plus call the hook, which the native shell does too.
     assert_eq!(

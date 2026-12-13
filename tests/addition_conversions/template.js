@@ -1,0 +1,42 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var log = [];
+function rec(name, v) { return function () { log.push(name); return v; }; }
+function logged(f) { log = []; var r = f(); return r + " [" + log.join(",") + "]"; }
+show("toString", function () { return `a${{toString: function () { return "t"; }}}b`; });
+show("valueOf is not used", function () { return `${{valueOf: function () { return 1; }}}`; });
+show("toString before valueOf", function () { return logged(function () { return `${{valueOf: rec("v", "V"), toString: rec("t", "T")}}`; }); });
+show("order", function () { return logged(function () { return `${{toString: rec("1", "a")}}${{toString: rec("2", "b")}}`; }); });
+show("operands and conversions interleave", function () { log = []; var f = function (n, v) { log.push("e" + n); return v; }; var s = `${f(1, {toString: rec("c1", "a")})}${f(2, {toString: rec("c2", "b")})}`; return s + log.join(); });
+show("toPrimitive", function () { return `${{[Symbol.toPrimitive]: function (h) { return h; }}}`; });
+show("toPrimitive object", function () { return `${{[Symbol.toPrimitive]: function () { return {}; }}}`; });
+show("object result moves on", function () { return `${{toString: function () { return {}; }, valueOf: function () { return "v"; }}}`; });
+show("none callable", function () { return `${{toString: 1, valueOf: 2}}`; });
+show("throws", function () { return `${{toString: function () { throw new Error("tt"); }}}`; });
+show("earlier text is not observable", function () { log = []; try { `a${{toString: function () { throw new Error("x"); }}}${{toString: rec("n", "")}}`; } catch (e) { return e.message + log.join(); } });
+show("symbol", function () { return `${Symbol()}`; });
+show("symbol from hook", function () { return `${{toString: function () { return Symbol(); }}}`; });
+show("symbol wrapper", function () { return `${Object(Symbol())}`; });
+show("symbol description", function () { return `${Symbol("d").description}`; });
+show("bigint", function () { return `${1n}${Object(2n)}${-3n}`; });
+show("array", function () { return `${[1, [2, 3]]}${[]}${[null, undefined]}`; });
+show("array element hook", function () { return `${[{toString: function () { return "e"; }}, {valueOf: function () { return 1; }}]}`; });
+show("array join replaced", function () { var a = [1]; a.join = function () { return "J"; }; return `${a}`; });
+show("wrappers", function () { return `${new Number(1)}${new String("s")}${new Boolean(false)}`; });
+show("wrapper toString", function () { var n = new Number(1); n.toString = function () { return "N"; }; return `${n}`; });
+show("string prototype toString", function () { String.prototype.toString = function () { return "T"; }; return `${new String("a")}`; });
+show("nested", function () { return `x${`y${{toString: function () { return "z"; }}}`}`; });
+show("primitives", function () { return `${1}${"s"}${true}${null}${undefined}${-0}${1e21}${0.5}${NaN}`; });
+show("no substitution", function () { return `plain`; });
+show("only a substitution", function () { return typeof `${1}` + `${{toString: function () { return "q"; }}}`; });
+show("empty chunks", function () { return `${"a"}${"b"}` + `${{toString: function () { return ""; }}}|`; });
+show("in a loop", function () { var n = 0, o = {toString: function () { n++; return "s"; }}, r = ""; for (var i = 0; i < 30; i++) r = `${o}`; return r + n; });
+show("wasm global", function () { return `${new WebAssembly.Global({value: "i32"}, 7)}`; });
+show("typed array", function () { return `${new Uint8Array([1, 2])}`; });
+show("map", function () { return `${new Map()}`; });
+show("error", function () { return `${new RangeError("r")}`; });
+show("proxy with traps", function () { var l = []; var p = new Proxy({}, {get: function (t, k) { l.push(typeof k === "symbol" ? k.toString() : k); return k === "toString" ? function () { return "P"; } : undefined; }}); return `${p}` + " " + l.join(); });
+show("function", function () { return `${function (a) { return a + 1; }}`; });
+show("arrow", function () { return `${() => 1}`; });
+show("function own toString", function () { var f = function () {}; f.toString = function () { return "T"; }; return `${f}`; });
+show("parameter", function () { function t(a) { return `<${a}>`; } return t({toString: function () { return "obj"; }}) + t(1) + t("s"); });
+show("hook nests a template", function () { var o = {toString: function () { return `[${{toString: function () { return "in"; }}}]`; }}; return `${o}`; });

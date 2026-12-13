@@ -228,22 +228,6 @@ fn subclass_wrappers_are_collected_when_dropped() {
 }
 
 #[test]
-fn a_replaced_hook_is_unsupported_not_ignored() {
-    refused(
-        "class X extends Number { valueOf() { return 42; } } new X(1) + 1",
-        "Symbol.toPrimitive",
-    );
-    refused(
-        "class X extends Boolean { [Symbol.toPrimitive]() { return 1; } } new X(true) + 1",
-        "Symbol.toPrimitive",
-    );
-    refused(
-        "var n = new Number(1); n.valueOf = function () { return 2; }; n + 1",
-        "Symbol.toPrimitive",
-    );
-}
-
-#[test]
 fn what_needs_script_inside_construction_is_refused_by_name() {
     // `prototype` of a proxy new.target is read through a script trap.
     refused(

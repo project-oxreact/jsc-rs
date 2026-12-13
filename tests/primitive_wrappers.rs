@@ -289,22 +289,6 @@ fn big_ints_and_wasm_globals_keep_their_conversions() {
 }
 
 #[test]
-fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
-    for source in [
-        "var old = Number.prototype.valueOf; Number.prototype.valueOf = function () { return 42; }; new Number(1) + 1",
-        "var n = new Number(1); n.valueOf = function () { return 9; }; n + 1",
-        "var n = new Number(1); Object.defineProperty(n, Symbol.toPrimitive, {value: function () { return 9; }}); n + 1",
-        "Boolean.prototype.valueOf = function () { return true; }; new Boolean(false) + 1",
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(
-            error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
-            "{source}\n{error}"
-        );
-    }
-}
-
-#[test]
 fn a_constructor_called_through_reflect_uses_the_prototype_of_new_target() {
     assert_eq!(
         text(

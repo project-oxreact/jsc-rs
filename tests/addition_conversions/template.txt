@@ -1,0 +1,38 @@
+toString atb
+valueOf is not used [object Object]
+toString before valueOf T [t]
+order ab [1,2]
+operands and conversions interleave abe1,c1,e2,c2
+toPrimitive string
+toPrimitive object TypeError: Symbol.toPrimitive returned an object
+object result moves on v
+none callable TypeError: No default value
+throws Error: tt
+earlier text is not observable x
+symbol TypeError: Cannot convert a symbol to a string
+symbol from hook TypeError: Cannot convert a symbol to a string
+symbol wrapper TypeError: Cannot convert a symbol to a string
+symbol description d
+bigint 12-3
+array 1,2,3,
+array element hook e,[object Object]
+array join replaced J
+wrappers 1sfalse
+wrapper toString N
+string prototype toString T
+nested xyz
+primitives 1struenullundefined01e+210.5NaN
+no substitution plain
+only a substitution stringq
+empty chunks ab|
+in a loop s30
+wasm global [object WebAssembly.Global]
+typed array 1,2
+map [object Map]
+error RangeError: r
+proxy with traps P Symbol(Symbol.toPrimitive),toString
+function function (a) { return a + 1; }
+arrow () => 1
+function own toString T
+parameter <obj><1><s>
+hook nests a template [in]

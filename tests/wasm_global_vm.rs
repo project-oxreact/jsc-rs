@@ -257,8 +257,6 @@ const REFUSED: &[&str] = &[
     "var g = new WebAssembly.Global({ value: 'i32' }, 4); var f = g.valueOf; print(f.call(g))",
     // for-in lists the prototype's enumerable members, `value` and `valueOf`.
     "var n = 0; for (var k in new WebAssembly.Global({ value: 'i32' })) n++; print(n)",
-    // A member the script gave the global would run in place of the conversion.
-    "var g = new WebAssembly.Global({ value: 'i32' }, 1); g.valueOf = function () { return 9 }; print(g + 1)",
     // A BigInt where a builtin wants a number, which it cannot read as one.
     "print(String.fromCharCode(new WebAssembly.Global({ value: 'i64' }, 65n)))",
     "print('abc'.charAt(new WebAssembly.Global({ value: 'i64' }, 1n)))",

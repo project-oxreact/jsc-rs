@@ -209,6 +209,8 @@ pub(super) enum Host {
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
+    /// Whether the value is a Date, which reads the default hint as a string.
+    IsDate,
     /// 1 for the built-in `Number`, 2 for `String`, else 0: the super
     /// constructors whose argument has to be converted before the call.
     BoxingKind,
@@ -1488,6 +1490,7 @@ impl Builtin {
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
+                    | Host::IsDate
                     | Host::BoxingKind
                     | Host::ApplyFirstArgument
                     | Host::BigInt
@@ -2147,13 +2150,8 @@ impl Builtin {
                 if first.is_string_like() {
                     return Ok(first.clone());
                 }
-                if let RuntimeValue::Object(object) = first
-                    && object.date_value().is_some()
-                {
-                    return Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "op_call",
-                    });
+                if let Some(time) = first.date_value() {
+                    return date::to_string_or_value_of(false, time, self.offset, zone);
                 }
                 // Reading the tag of a proxy would run its traps.
                 if matches!(first, RuntimeValue::Object(object) if object.is_proxy()) {
@@ -2179,6 +2177,7 @@ impl Builtin {
                 return Ok(RuntimeValue::String(units.into_owned().into()));
             }
             Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
+            Host::IsDate => Word::from_bool(first.date_value().is_some()),
             Host::BoxingKind => Word::from_i32(match first {
                 RuntimeValue::Object(o) if o.is_number_constructor() => 1,
                 RuntimeValue::Object(o) if o.is_string_constructor() => 2,

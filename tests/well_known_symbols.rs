@@ -292,10 +292,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "Symbol.toPrimitive",
         ),
         (
-            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o + ''",
-            "Symbol.toPrimitive",
-        ),
-        (
             "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C",
             "Symbol.hasInstance",
         ),

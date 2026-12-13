@@ -41,6 +41,17 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            Addition => {
+                let left = self.primitive(first, call, Hint::Default)?;
+                let right = self.primitive(first + 1, call, Hint::Default)?;
+                return Ok((self.binary(BinaryOp::Add, left, right, 0)?, 2));
+            }
+            Substitution => {
+                let value = self.primitive(first, call, Hint::Join)?;
+                let text = self.local()?;
+                self.emit("op_to_string", &[Register(text), Register(value)])?;
+                return Ok((text, 1));
+            }
             InstanceOf { ordinary } => return self.instance_frame(ordinary),
             ForwardBound { construct } => return self.forward_bound_frame(construct),
             FunctionCall => return self.forward_bound_frame(false),

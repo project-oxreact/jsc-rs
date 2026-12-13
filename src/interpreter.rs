@@ -198,6 +198,16 @@ pub(crate) enum ResumeMode {
 }
 
 enum Exit {
+    /// An operand that is an object needs its conversion hooks, which only a
+    /// frame of script calls can run. The frame gets the operands and gives
+    /// the value of the whole operation.
+    Conversion {
+        frame: BuiltinFrame,
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        operands: Vec<RuntimeValue>,
+    },
     BoundInstance {
         offset: usize,
         resume: usize,
@@ -465,6 +475,14 @@ impl Frame<'_> {
             Exit::BoundInstance { offset, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: "op_instanceof",
+            }),
+            Exit::Conversion { offset, frame, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: if frame == BuiltinFrame::Addition {
+                    "op_add"
+                } else {
+                    "op_to_string"
+                },
             }),
             Exit::Await { offset, .. } => Err(Error::Unsupported {
                 offset,
@@ -1267,6 +1285,15 @@ where
                             a.to_js_string()
                         }
                         "to_property_key" => return Err(unsupported),
+                        "to_string" if a.is_object_like() => {
+                            return Ok(Exit::Conversion {
+                                frame: BuiltinFrame::Substitution,
+                                offset: inst.offset(),
+                                resume: pc,
+                                dst,
+                                operands: vec![a],
+                            });
+                        }
                         "to_string" => a.intrinsic_string()?.ok_or_else(|| unsupported.clone())?,
                         "negate" => match &a {
                             RuntimeValue::BigInt(number) => bigint::negate(number),
@@ -1345,6 +1372,16 @@ where
                             } else {
                                 None
                             };
+                            // An object converts through its hooks, in a frame.
+                            if op == "add" && (a.is_object_like() || b.is_object_like()) {
+                                return Ok(Exit::Conversion {
+                                    frame: BuiltinFrame::Addition,
+                                    offset: inst.offset(),
+                                    resume: pc,
+                                    dst,
+                                    operands: vec![a, b],
+                                });
+                            }
                             match a.binary(op, &b) {
                                 Ok(Some(value)) => {
                                     if let Some(profile) = profile {

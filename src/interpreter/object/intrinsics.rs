@@ -9,6 +9,11 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
+    /// `a + b` where an operand is an object: both convert with the default
+    /// hint, left to right, and the primitives are added.
+    Addition,
+    /// A template substitution that is an object: the string hint.
+    Substitution,
     ObjectValue,
     NativeError {
         kind: usize,
