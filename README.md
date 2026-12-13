@@ -325,10 +325,15 @@ Scripts can access `ArrayBuffer` storage through typed arrays and
 original buffer and its views. Scripts can pass
 [`DataView` methods](tests/dataview_vm.rs) as functions and use `call`
 with a compatible receiver. [`SharedArrayBuffer`](tests/shared_buffers.rs)
-supports fixed and growable storage in one VM. Length-tracking views see
+supports fixed and growable storage. Length-tracking views see
 growth through the same backing storage. Integer views support nonblocking
 `Atomics` operations, including loads, stores, arithmetic and compare-exchange.
-`Atomics.wait`, `Atomics.waitAsync` and sharing between workers remain
+The [shell worker API](tests/shell_agents.rs) exposes `$.agent` and
+`$262.agent`. Each worker runs with separate globals and a separate job
+queue. A broadcast can send a shared buffer, a scalar or a short string.
+Workers see writes and buffer growth through their own local views. The
+shell limits each execution to four live workers and sixteen starts.
+Blocking waits, asynchronous waits and general structured cloning remain
 unsupported.
 
 `Uint8Array` supports `fromHex`, `toHex`
@@ -371,7 +376,9 @@ reflect the last successful match in the current realm. Unicode mode
 handles code points while reporting UTF-16 offsets.
 Unicode mode supports binary properties, general categories, scripts and
 script extensions. Examples include `\p{ASCII}`, `\p{Letter}`, `\P{gc=Nd}`
-and `\p{Script=Greek}`. Unicode Sets mode (`v`) remains unsupported.
+and `\p{Script=Greek}`. Unicode Sets mode (`v`) accepts a single flat
+class of simple literals and ranges, plus a limited set of patterns
+such as `(?:)` and `.*`. Nested sets and set operators remain unsupported.
 Large strings can share storage through
 [ropes](src/rope.rs).
 
@@ -472,6 +479,9 @@ Compiled code can start at function entry or a hot loop. At a supported
 call site, it hands the interpreter the current locals, call position and
 remaining budget. On a normal return, an eligible caller can
 [resume compiled code](tests/baseline_tier_e2e.rs) at the next instruction.
+For captured bindings, the runtime checks that the enclosing activation
+and slot are still valid before reusing a cached lookup. The interpreter
+handles other scope accesses and checks for uninitialized bindings.
 At supported property reads and writes, the runtime checks a
 [per-site cache](tests/baseline_tier_e2e.rs) against the current shapes
 of the object and its prototypes. A miss routes the operation through
@@ -487,9 +497,12 @@ The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
 bytecode, finds natural loops, computes dominance frontiers for phi
 placement and identifies the definitions reaching each phi input.
 Its [straight-line graphs](tests/dfg_graph.rs) predict result types for
-arithmetic, bitwise operations, shifts and logical negation.
+arithmetic, including [exponentiation](tests/dfg_pow.rs), bitwise
+operations, shifts and logical negation.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
-constants. Checked integer operations retain an exit for overflow.
+constants. [Basic blocks](tests/b3_blocks.rs) record which values they
+own and validate terminator placement. Checked integer operations retain
+an exit for overflow.
 A [conditional check](tests/b3_check.rs) can be removed when its predicate
 is known to be zero. An unknown predicate keeps the exit in the graph.
 [Air](src/air.rs) computes temporary liveness, builds an interference
@@ -507,12 +520,12 @@ the call itself is still pending.
 | Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and in-memory module linking and evaluation | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, import attributes and code caches |
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, iterator protocols and module loading |
 | Memory management | Handles, roots, tracing, weak references, finalization callbacks and object storage | Production allocation, write barriers, generational and concurrent collection and external storage lifetimes |
-| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, cross-thread shared memory, atomic waits, internationalization, locale and time-zone behavior |
+| Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared WebAssembly memory across workers, atomic waits, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
 | Machine code | Linux x86-64 executable memory, B3 constant folding and Air register coloring | B3 and Air lowering, register allocation, assemblers, relocation, other platforms, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation, promise-based compilation and instantiation, and calls from JavaScript | Full import support, multithreading, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
-| Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and workers, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
+| Embedding and tools | Rust library, `jsc` shell, Linux shared library and a C API subset | Public ABI and platform bindings, shell options and full worker support, debugger, inspector protocol, profiling, diagnostics, generators and offline tools |
 
 The target is to run the complete engine without a native JavaScriptCore
 fallback. Each platform needs its own layout, calling convention, code

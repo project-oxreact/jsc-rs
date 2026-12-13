@@ -6,7 +6,7 @@
 //! ScriptExtensions overrides, Unknown, complements, negated character classes,
 //! case folding and astral code points. The pinned Script-unknown stress is run
 //! unchanged. The ignore-case stress is bounded to its `u`-mode prefix because
-//! Unicode Sets (`v`) remains unsupported.
+//! the `v` matcher does not yet accept script property escapes.
 //!
 //! ```text
 //! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_RELEASE=/path/to/release \
