@@ -11,6 +11,10 @@ use crate::interpreter::{
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
+    fn collects(self) -> bool {
+        matches!(self.host, Host::CollectGarbage(_))
+    }
+
     fn native_frame(self) -> Option<&'static str> {
         self.frame_name()
     }

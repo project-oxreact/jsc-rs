@@ -524,6 +524,7 @@ struct Compiler<'a> {
     out: Emitter,
     constants: Vec<RuntimeValue>,
     locals: i32,
+    dead_temporaries: Vec<(usize, std::ops::Range<usize>)>,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
     eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
     global_eval: Option<interpreter::EvalCompiler<Builtin>>,
@@ -621,6 +622,9 @@ pub(crate) fn compile_parsed(
 // reserves a suffix without copying or rebasing any already running code.
 #[derive(Default)]
 struct FunctionTable {
+    // Nested compilation visits the child before finishing its enclosing
+    // block. Record the owner's referenced locals, including hidden slots.
+    captures: HashMap<u32, std::collections::BTreeSet<usize>>,
     dynamic_globals: bool,
     base: Option<usize>,
     blocks: Vec<Option<Block<Builtin>>>,
@@ -676,6 +680,7 @@ impl<'a> Compiler<'a> {
             out: Emitter::new(),
             constants: vec![],
             locals: 1,
+            dead_temporaries: Vec::new(),
             calls: HashMap::new(),
             eval_sites: HashMap::new(),
             global_eval: None,
@@ -743,6 +748,14 @@ impl<'a> Compiler<'a> {
             code,
             constants: self.constants,
             locals: self.locals as usize,
+            captured: self
+                .functions
+                .captures
+                .remove(&self.level)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            dead_temporaries: self.dead_temporaries,
             parameters,
             kind,
             function_info: None,
@@ -1730,6 +1743,16 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    // Bindings are reserved before their statements. Expression scratch
+    // locals cannot be read after the statement, except through captures.
+    // Keep the boundary off the instruction stream and preserve call budgets.
+    fn end_temporaries(&mut self, start: i32) {
+        if self.locals > start {
+            self.dead_temporaries
+                .push((self.out.position(), start as usize..self.locals as usize));
+        }
+    }
+
     fn statement(&mut self, p: &Program, id: StmtId, depth: u16) -> Result<()> {
         if depth > 96 {
             return Err(Error::Limit);
@@ -1743,6 +1766,7 @@ impl<'a> Compiler<'a> {
             self.controls.push(Control::Labelled { stop, offset });
             stop
         });
+        let start = self.locals;
         match &stmt.kind {
             // Without an attached debugger a debugger statement has no effect.
             StmtKind::Empty | StmtKind::Debugger => {}
@@ -1773,8 +1797,14 @@ impl<'a> Compiler<'a> {
                 if self.is_script() {
                     self.mov(self.completion, value)?;
                 }
+                self.end_temporaries(start);
             }
-            StmtKind::Declaration(decl) => self.declaration(p, decl, next)?,
+            StmtKind::Declaration(decl) => {
+                self.declaration(p, decl, next)?;
+                if !decl.kind.is_resource() {
+                    self.end_temporaries(start);
+                }
+            }
             StmtKind::LabelledBreak(label) => {
                 let (index, target) = self
                     .controls

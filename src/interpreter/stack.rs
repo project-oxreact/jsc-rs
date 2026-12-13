@@ -363,6 +363,8 @@ pub(crate) struct Block<B> {
     pub constants: Vec<RuntimeValue>,
     pub templates: Vec<super::TemplateSite>,
     pub locals: usize,
+    pub captured: Vec<usize>,
+    pub dead_temporaries: Vec<(usize, std::ops::Range<usize>)>,
     pub parameters: usize,
     pub kind: FunctionKind,
     pub function_info: Option<FunctionInfo>,
@@ -598,6 +600,19 @@ impl<'a, B> Activation<'a, B> {
             }
             Destination::Discard => Ok(()),
         }
+    }
+
+    fn clear_uncaptured(&mut self, range: std::ops::Range<usize>) {
+        let mut start = range.start;
+        let slots = &self.block.captured;
+        for &index in &slots[slots.partition_point(|&i| i < start)..] {
+            if index >= range.end {
+                break;
+            }
+            self.registers[start..index].fill(Word::UNDEFINED.into());
+            start = index + 1;
+        }
+        self.registers[start..range.end].fill(Word::UNDEFINED.into());
     }
 
     fn words(&self) -> usize {
@@ -1030,6 +1045,12 @@ impl<'a, B: Copy> Stack<'a, B> {
             || frame.last_capture.is_some()
             || frame.suspension.is_some()
         {
+            // Static links can only read captured locals. In particular an
+            // unrelated escaping closure must not keep the actual arguments
+            // or the callee's temporary copies of them alive.
+            if frame.suspension.is_none() {
+                frame.clear_uncaptured(0..frame.registers.len());
+            }
             frame.job_callback = false;
             self.retired_words = self.retired_words.saturating_add(frame.words());
         } else {
@@ -1252,6 +1273,7 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 pub(crate) trait ScriptHost: Copy {
+    fn collects(self) -> bool;
     fn native_frame(self) -> Option<&'static str>;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
@@ -1961,6 +1983,25 @@ fn execute_script_inner<B: ScriptHost>(
                 if reg != callee || (construct && !matches!(target, Callee::Register(_))) {
                     return Err(unsupported);
                 }
+                if matches!(target,Callee::Host(host) if host.collects()) {
+                    // GC sees the heap's counted roots. Release expired
+                    // scratch registers and unreachable lexical frames first.
+                    for &live in &stack.live {
+                        let frame = stack.frames[live].as_mut().ok_or(Error::Heap)?;
+                        let code = frame.block.clone();
+                        let pc = if live == id { offset } else { frame.call_site };
+                        for (end, range) in &code.dead_temporaries {
+                            if *end > pc {
+                                break;
+                            }
+                            frame.clear_uncaptured(range.clone());
+                        }
+                    }
+                    if stack.retired_words != 0 {
+                        stack.reclaim(&realm, &mut available, None)?;
+                    }
+                }
+                let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
                 if let Callee::Template(index) = target {
                     let site = block.templates.get(index).ok_or(Error::Heap)?;

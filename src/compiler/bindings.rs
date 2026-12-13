@@ -448,6 +448,13 @@ impl Compiler<'_> {
             slots.dedup();
         }
         for entry in scope.into_values() {
+            if entry.captured
+                && let Binding::Local { slot, .. } = entry.binding
+            {
+                let captured = self.functions.captures.entry(slot.level).or_default();
+                captured.insert((!slot.reg) as usize);
+                captured.extend(entry.captured_ready.map(|reg| (!reg) as usize));
+            }
             if let Some(reg) = entry.skip_rhs {
                 self.constants[(reg - FIRST_CONSTANT_REGISTER) as usize] =
                     Word::from_bool(entry.captured).into();
@@ -558,6 +565,11 @@ impl Compiler<'_> {
             resolve_mode: 0,        // ThrowIfNotFound
             strict: self.strict,
         };
+        self.functions
+            .captures
+            .entry(slot.level)
+            .or_default()
+            .insert((!slot.reg) as usize);
         let hops = Unsigned(self.level - slot.level);
         let offset = Unsigned(!slot.reg as u32);
         if store {

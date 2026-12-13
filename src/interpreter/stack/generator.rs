@@ -118,6 +118,8 @@ mod tests {
             code: crate::emitter::Emitter::new().finish().unwrap(),
             level: 0,
             locals: 2,
+            captured: vec![],
+            dead_temporaries: vec![],
             parameters: 0,
             kind: FunctionKind::default(),
             function_info: None,

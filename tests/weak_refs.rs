@@ -4,6 +4,18 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let k={};let w=new WeakRef(k);k=null;gc();print(!!w.deref());releaseWeakRefs();gc();print(!!w.deref())",
+        "true\nfalse",
+    ),
+    (
+        "function make(payload){let host={};let worker=()=>host;void arguments[0];return [worker,new WeakRef(payload)]}let a=make({});$.clearKeptObjects();$.gc();print(a[1].deref(),typeof a[0]())",
+        "undefined object",
+    ),
+    (
+        "function make(x){return [()=>arguments[0],new WeakRef(x)]}let a=make({});releaseWeakRefs();gc();print(a[1].deref()===a[0]())",
+        "true",
+    ),
+    (
         "let W=WeakRef,p=W.prototype,k={},r=new W(k);print(W.name,W.length,p.constructor===W,p.deref.name,p.deref.length,p.deref.call(r)===k,Object.prototype.toString.call(r));for(let pair of [[globalThis,'WeakRef'],[W,'prototype'],[p,'constructor'],[p,'deref'],[p,Symbol.toStringTag]]){let d=Object.getOwnPropertyDescriptor(pair[0],pair[1]);print(d.writable,d.enumerable,d.configurable)}",
         "WeakRef 1 true deref 0 true [object WeakRef]\ntrue false true\nfalse false false\ntrue false true\ntrue false true\nfalse false true",
     ),
@@ -84,4 +96,18 @@ fn compare(source: &str, expected: &str) {
             .trim_end_matches('\n'),
         "{source}"
     );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn native_arguments_retention() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"));
+    let source = std::fs::read_to_string(
+        root.join("JSTests/stress/arguments-not-captured-by-other-binding.js"),
+    )
+    .unwrap();
+    assert!(source.contains("i < 200"));
+    // Both engines collect explicitly. Bound the unrelated allocation churn.
+    compare(&source.replace("i < 200", "i < 4"), "");
 }
