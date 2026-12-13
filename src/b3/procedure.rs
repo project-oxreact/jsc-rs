@@ -37,6 +37,7 @@ use super::common::{
     count_trailing_zeros_i64, popcount_i32, popcount_i64,
 };
 use super::dominators::Dominators;
+use super::natural_loops::NaturalLoops;
 use super::value::{
     BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError,
     ValueId, num_children_for_kind, type_for,
@@ -71,6 +72,9 @@ pub struct Procedure {
     /// Cached dominator tree (`Procedure::m_dominators`), cleared
     /// automatically on every CFG mutation and by [`Procedure::invalidate_cfg`].
     dominators: Option<Dominators>,
+    /// Cached natural loops (`Procedure::m_naturalLoops`), cleared
+    /// automatically on every CFG mutation and by [`Procedure::invalidate_cfg`].
+    natural_loops: Option<NaturalLoops>,
 }
 
 impl Procedure {
@@ -84,6 +88,7 @@ impl Procedure {
             predecessors: Vec::new(),
             cfg_epoch: 0,
             dominators: None,
+            natural_loops: None,
         }
     }
 
@@ -97,14 +102,22 @@ impl Procedure {
     /// the CFG epoch so any prior analysis snapshot is marked stale.
     pub fn invalidate_cfg(&mut self) {
         self.dominators = None;
+        self.natural_loops = None;
         self.cfg_epoch = self.cfg_epoch.wrapping_add(1);
     }
 
-    /// Whether a cached dominator tree is currently held by this procedure.
+    /// Whether a fresh cached dominator tree is currently held by this procedure.
     pub fn has_cached_dominators(&self) -> bool {
         self.dominators
             .as_ref()
             .is_some_and(|dom| !dom.is_stale(self))
+    }
+
+    /// Whether a fresh cached natural-loop analysis is currently held by this procedure.
+    pub fn has_cached_natural_loops(&self) -> bool {
+        self.natural_loops
+            .as_ref()
+            .is_some_and(|loops| !loops.is_stale(self))
     }
 
     /// `Procedure::dominators()`: lazily validate the CFG, compute and
@@ -126,6 +139,33 @@ impl Procedure {
     /// procedure (mirrors `B3Validate`'s non-perturbing `Dominators(proc)`).
     pub fn compute_dominators(&self) -> Result<Dominators, ValueError> {
         Dominators::compute(self)
+    }
+
+    /// `Procedure::naturalLoops()`: lazily ensure cached dominators,
+    /// compute and cache natural loops and irreducible edge information if
+    /// absent or invalidated, and return a shared reference.
+    pub fn natural_loops(&mut self) -> Result<&NaturalLoops, ValueError> {
+        let needs_recompute = self
+            .natural_loops
+            .as_ref()
+            .is_none_or(|loops| loops.is_stale(self));
+        if needs_recompute {
+            let _ = self.dominators()?;
+            let dom = self.dominators.as_ref().expect("dominators just computed");
+            let computed = NaturalLoops::compute(self, dom)?;
+            self.natural_loops = Some(computed);
+        }
+        Ok(self
+            .natural_loops
+            .as_ref()
+            .expect("natural loops just computed"))
+    }
+
+    /// Compute fresh natural loops without mutating or caching on this
+    /// procedure.
+    pub fn compute_natural_loops(&self) -> Result<NaturalLoops, ValueError> {
+        let dom = Dominators::compute(self)?;
+        NaturalLoops::compute(self, &dom)
     }
 
     /// Number of values in the arena.
