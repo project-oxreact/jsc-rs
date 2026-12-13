@@ -205,7 +205,28 @@ impl ObjectRef {
                 None => Word::UNDEFINED.into(),
             };
         } else {
-            return Err(Error::Property);
+            // A generic array iterator reads the live length and index from
+            // the object each step. A script accessor still needs a VM frame
+            // this direct step cannot open, so refuse it explicitly.
+            let refuse = || Error::Unsupported {
+                offset: offset.unwrap_or(0),
+                opcode: "op_iterator_next",
+            };
+            length = u64::from(match object.iteration_length() {
+                Err(Error::Accessor(_)) => return Err(refuse()),
+                other => other?,
+            });
+            if u64::from(index) >= length {
+                realm
+                    .space
+                    .array_iterator_update(self.0.id, index, None)
+                    .map_err(|_| Error::Heap)?;
+                return Ok(None);
+            }
+            value = match R::Object(object.clone()).get(&Word::from_u32(index).into()) {
+                Err(Error::Accessor(_)) => return Err(refuse()),
+                other => other?,
+            };
         }
 
         let item = match mode {
@@ -455,11 +476,11 @@ impl Runtime<'_> {
                     )),
                 };
             }
-            // Array iterators over other array-likes would be generic reads.
+            // Array iterators are generic over array-like objects. Array
+            // storage and typed views keep their intrinsic steps; any other
+            // object reads its current length and index properties afresh.
             CollectionFunction::Array(op) => {
-                let iterable = matches!(receiver, R::Object(object)
-                    if object.is_array().unwrap_or(false) || object.is_typed_array());
-                if !iterable {
+                if !matches!(receiver, R::Object(_)) {
                     return Err(Error::Unsupported {
                         offset,
                         opcode: "op_call",
@@ -536,10 +557,10 @@ impl Runtime<'_> {
         if receiver.collection_kind().is_some() {
             return realm.collection_iterator(receiver, mode);
         }
-        if receiver.is_array()? || receiver.is_typed_array() {
-            return realm.array_iterator(receiver, mode);
-        }
-        Err(Error::Property)
+        // The array iterator protocol is generic: any object is a valid
+        // array-like target, with arrays and typed views keeping their
+        // intrinsic steps.
+        realm.array_iterator(receiver, mode)
     }
 
     /// The `{ value, done }` object `next` returns.

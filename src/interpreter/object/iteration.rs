@@ -187,7 +187,7 @@ impl ObjectRef {
             )?)
     }
 
-    fn iteration_length(&self) -> Result<u32, Error> {
+    pub(super) fn iteration_length(&self) -> Result<u32, Error> {
         if let Some(length) = self
             .0
             .realm
