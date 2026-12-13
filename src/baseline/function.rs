@@ -164,6 +164,7 @@ pub enum SlowExitReason {
     ThrowStaticError = 6,
     NonScalarPredicate = 7,
     Throw = 8,
+    VmHelper = 9,
 }
 
 impl SlowExitReason {
@@ -177,6 +178,7 @@ impl SlowExitReason {
             6 => Some(Self::ThrowStaticError),
             7 => Some(Self::NonScalarPredicate),
             8 => Some(Self::Throw),
+            9 => Some(Self::VmHelper),
             _ => None,
         }
     }
@@ -202,15 +204,27 @@ pub(crate) struct ScopeSite {
     pub resume_pc: usize,
 }
 
-/// Static operand metadata for a compiled `op_call` site (`jit/JITCall.cpp`).
+/// Call or construct opcode kind recorded at a Baseline call-handoff site (`jit/JITCall.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallSiteKind {
+    Call,
+    Construct,
+    CallVarargs,
+    ConstructVarargs,
+}
+
+/// Static operand metadata for a compiled `op_call`/`op_construct`/varargs site (`jit/JITCall.cpp`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) struct CallSite {
+    pub kind: CallSiteKind,
     pub dst_local: u32,
     pub callee: VirtualRegister,
     pub callee_raw_reg: i32,
     pub arg_count_including_this: u32,
     pub this_local: u32,
+    pub receiver_raw_reg: i32,
+    pub args_raw_reg: i32,
     pub resume_pc: usize,
 }
 
@@ -501,6 +515,12 @@ impl CompiledBaselineBlock {
     #[allow(dead_code)]
     pub(crate) fn call_site(&self, pc: usize) -> Option<&CallSite> {
         self.call_sites.get(&pc)
+    }
+
+    /// Call/construct opcode kind recorded at bytecode offset `pc`, if any.
+    #[must_use]
+    pub fn call_site_kind(&self, pc: usize) -> Option<CallSiteKind> {
+        self.call_sites.get(&pc).map(|site| site.kind)
     }
 
     /// Sorted bytecode offsets of compiled post-property continuation entries.
@@ -1002,6 +1022,16 @@ pub fn compile_baseline_candidate(
                 })) if matches!(
                     opcode.name,
                     "op_call"
+                        | "op_construct"
+                        | "op_call_varargs"
+                        | "op_construct_varargs"
+                        | "op_new_object"
+                        | "op_new_array_with_size"
+                        | "op_new_func"
+                        | "op_new_func_exp"
+                        | "op_iterator_open"
+                        | "op_iterator_next"
+                        | "op_create_rest"
                         | "op_create_lexical_environment"
                         | "op_get_by_val"
                         | "op_put_by_val"
@@ -3457,10 +3487,97 @@ fn compile_validated_block(
                     reason: SlowExitReason::Throw,
                 });
             }
-            "op_call" => {
+            "op_new_object" => {
+                let _dst = expect_local(inst, 0, locals)?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_new_array_with_size" => {
+                let _dst = expect_local(inst, 0, locals)?;
+                let _len = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_new_func" | "op_new_func_exp" => {
+                let _dst = expect_local(inst, 0, locals)?;
+                let _scope = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                if inst.operands().nth(2).is_none() {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_iterator_open" => {
+                let _iterator = expect_local(inst, 0, locals)?;
+                let _next = expect_local(inst, 1, locals)?;
+                let _symbol_iter =
+                    expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let _iterable = expect_source(inst, 3, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_iterator_next" => {
+                let _done = expect_local(inst, 0, locals)?;
+                let _value = expect_local(inst, 1, locals)?;
+                let _iterable = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let _next = expect_local(inst, 3, locals)?;
+                let _iterator = expect_source(inst, 4, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_create_rest" => {
+                let _dst = expect_local(inst, 0, locals)?;
+                if inst.operands().nth(1).is_none() {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                pending_slows.push(PendingSlow {
+                    site,
+                    pc,
+                    reason: SlowExitReason::VmHelper,
+                });
+            }
+            "op_call" | "op_construct" => {
                 // Validate destination, callee, and reversed argument window bounds matching
-                // `interpreter.rs`, then hand off to the VM call dispatcher at exact `pc`
-                // with materialized locals and pre-call budget; re-enter at `resume_pc`.
+                // `interpreter.rs`, then hand off to the VM call/construct dispatcher at exact
+                // `pc` with materialized locals and pre-call budget; re-enter at `resume_pc`.
+                let kind = if opcode.name == "op_construct" {
+                    CallSiteKind::Construct
+                } else {
+                    CallSiteKind::Call
+                };
                 let dst = expect_local(inst, 0, locals)?;
                 let callee = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let Some(Value::Register(callee_raw_reg)) =
@@ -3503,11 +3620,82 @@ fn compile_validated_block(
                 call_sites.insert(
                     pc,
                     CallSite {
+                        kind,
                         dst_local: dst,
                         callee,
                         callee_raw_reg,
                         arg_count_including_this: count,
                         this_local: end as u32,
+                        receiver_raw_reg: 0,
+                        args_raw_reg: 0,
+                        resume_pc,
+                    },
+                );
+                pending_calls.push(PendingCall {
+                    site,
+                    pc,
+                    resume_pc,
+                });
+            }
+            "op_call_varargs" | "op_construct_varargs" => {
+                // Validate destination, callee, receiver/new.target, arguments list, and
+                // `firstVarArg == 0` matching `interpreter.rs`, then hand off at exact `pc`
+                // after all argument/spread evaluation has completed; re-enter at `resume_pc`.
+                let kind = if opcode.name == "op_construct_varargs" {
+                    CallSiteKind::ConstructVarargs
+                } else {
+                    CallSiteKind::CallVarargs
+                };
+                let dst = expect_local(inst, 0, locals)?;
+                let callee = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let _receiver = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
+                let _arguments =
+                    expect_source(inst, 3, locals, arg_limit, block.constants().len())?;
+                let _first_free =
+                    expect_source(inst, 4, locals, arg_limit, block.constants().len())?;
+                if inst.operands().nth(5).is_none_or(|op| op.raw != 0) {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                }
+                let Some(Value::Register(callee_raw_reg)) =
+                    inst.operands().nth(1).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                let Some(Value::Register(receiver_raw_reg)) =
+                    inst.operands().nth(2).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                let Some(Value::Register(args_raw_reg)) = inst.operands().nth(3).map(|op| op.value)
+                else {
+                    return Err(CompileError::Refused(RefusalReason::InvalidRegister {
+                        offset: pc,
+                        register: 0,
+                    }));
+                };
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                call_sites.insert(
+                    pc,
+                    CallSite {
+                        kind,
+                        dst_local: dst,
+                        callee,
+                        callee_raw_reg,
+                        arg_count_including_this: 0,
+                        this_local: 0,
+                        receiver_raw_reg,
+                        args_raw_reg,
                         resume_pc,
                     },
                 );
@@ -3919,6 +4107,13 @@ fn is_linear_slow_resumable_opcode(name: &str) -> bool {
             | "op_neq"
             | "op_stricteq"
             | "op_nstricteq"
+            | "op_new_object"
+            | "op_new_array_with_size"
+            | "op_new_func"
+            | "op_new_func_exp"
+            | "op_iterator_open"
+            | "op_iterator_next"
+            | "op_create_rest"
     )
 }
 

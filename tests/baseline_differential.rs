@@ -1993,6 +1993,13 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
         assert_eq!(stats.call_ic_polymorphic_hits, 0);
         assert_eq!(stats.call_ic_misses, 0);
         assert_eq!(stats.call_ic_invalidations, 0);
+        assert_eq!(stats.construct_ic_hits, 0);
+        assert_eq!(stats.construct_ic_misses, 0);
+        assert_eq!(stats.construct_ic_invalidations, 0);
+        assert_eq!(stats.varargs_call_hits, 0);
+        assert_eq!(stats.varargs_call_misses, 0);
+        assert_eq!(stats.bound_call_hits, 0);
+        assert_eq!(stats.bound_call_misses, 0);
         assert_eq!(stats.native_property_handoffs, 0);
         assert_eq!(stats.native_property_resumes, 0);
         assert_eq!(stats.property_cache_hits, 0);

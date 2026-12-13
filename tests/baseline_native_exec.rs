@@ -1969,8 +1969,8 @@ fn native_op_call_handoff_materializes_args_receiver_and_resumes_continuation() 
             if (r2 > 0) return r2 + live;
             return tag;
         }
-        function unsupportedConstruct(C, x) { return new C(x); }
-        function unsupportedVarargs(fn, arr) { return fn(...arr); }
+        function unsupportedDelete(o) { return delete o.x; }
+        function unsupportedRegex() { return /abc/; }
         ",
     );
     let caller = compile_script_function(&script, 1).expect("compile caller with op_call");
@@ -1982,7 +1982,7 @@ fn native_op_call_handoff_materializes_args_receiver_and_resumes_continuation() 
         assert!(caller.has_call_resume_offset(resume_pc));
     }
 
-    // Unsupported call variants (`op_construct`, `op_call_varargs`) remain safely refused.
+    // Unsupported opcodes (`op_del_by_id`, `op_new_reg_exp`) remain safely refused.
     assert!(matches!(
         compile_script_function(&script, 2),
         Err(CompileError::Refused(
@@ -2653,4 +2653,73 @@ fn compiled_block_records_checked_call_site_offsets_and_eligibility() {
     for &pc in &call_pcs {
         assert_eq!(caller.site_kind(pc), Some(BaselineSiteKind::CallHandoff));
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn compiled_block_lowers_construct_varargs_and_vm_helpers_with_resumes() {
+    use jsc_rs::baseline::{BaselineSiteKind, CallSiteKind};
+
+    let script = compile_js(
+        "
+        function Point(x, y, ...rest) {
+            this.x = x;
+            this.y = y;
+            this.nt = new.target;
+            if (x < 0) return { x: -x, y: y };
+            return rest.length;
+        }
+        function makeFixed(C, x, y) {
+            return new C(x, y);
+        }
+        function callSpread(fn, arr) {
+            return fn(...arr);
+        }
+        function makeSpread(C, arr) {
+            return new C(...arr);
+        }
+        ",
+    );
+
+    let ctor = compile_script_function(&script, 0).expect("compile Point constructor");
+    assert!(
+        !ctor.slow_resume_offsets().is_empty(),
+        "expected VmHelper slow-resume entries for op_create_rest / op_new_object"
+    );
+
+    let fixed = compile_script_function(&script, 1).expect("compile makeFixed");
+    let fixed_kinds: Vec<_> = fixed
+        .call_site_offsets()
+        .into_iter()
+        .map(|pc| {
+            assert_eq!(fixed.site_kind(pc), Some(BaselineSiteKind::CallHandoff));
+            fixed.call_site_kind(pc).unwrap()
+        })
+        .collect();
+    assert!(
+        fixed_kinds.contains(&CallSiteKind::Construct),
+        "expected CallSiteKind::Construct in makeFixed: {fixed_kinds:?}"
+    );
+
+    let spread_call = compile_script_function(&script, 2).expect("compile callSpread");
+    let spread_call_kinds: Vec<_> = spread_call
+        .call_site_offsets()
+        .into_iter()
+        .filter_map(|pc| spread_call.call_site_kind(pc))
+        .collect();
+    assert!(
+        spread_call_kinds.contains(&CallSiteKind::CallVarargs),
+        "expected CallSiteKind::CallVarargs in callSpread: {spread_call_kinds:?}"
+    );
+
+    let spread_ctor = compile_script_function(&script, 3).expect("compile makeSpread");
+    let spread_ctor_kinds: Vec<_> = spread_ctor
+        .call_site_offsets()
+        .into_iter()
+        .filter_map(|pc| spread_ctor.call_site_kind(pc))
+        .collect();
+    assert!(
+        spread_ctor_kinds.contains(&CallSiteKind::ConstructVarargs),
+        "expected CallSiteKind::ConstructVarargs in makeSpread: {spread_ctor_kinds:?}"
+    );
 }

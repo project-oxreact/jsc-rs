@@ -1623,6 +1623,19 @@ pub(crate) enum ObservedCallCallee {
 }
 
 #[cfg(feature = "baseline-jit")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CallSiteInfo {
+    pub kind: crate::baseline::CallSiteKind,
+    pub dst_local: u32,
+    pub callee_raw_reg: i32,
+    pub arg_count_including_this: u32,
+    pub this_local: u32,
+    pub receiver_raw_reg: i32,
+    pub args_raw_reg: i32,
+    pub resume_pc: usize,
+}
+
+#[cfg(feature = "baseline-jit")]
 pub(crate) trait BaselineHook {
     fn try_execute(
         &mut self,
@@ -1633,11 +1646,7 @@ pub(crate) trait BaselineHook {
         budget: usize,
     ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
 
-    fn call_site_info(
-        &self,
-        block_id: Option<usize>,
-        pc: usize,
-    ) -> Option<(u32, i32, u32, u32, usize)>;
+    fn call_site_info(&self, block_id: Option<usize>, pc: usize) -> Option<CallSiteInfo>;
 
     fn try_call_fast_path(
         &mut self,
@@ -1758,14 +1767,19 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     let Some(hook) = baseline else {
         return fallback(stack);
     };
-    let Some((dst_local, callee_raw_reg, count, this_local, site_resume_pc)) =
-        hook.call_site_info(block_id, pc)
-    else {
+    let Some(site) = hook.call_site_info(block_id, pc) else {
         return fallback(stack);
     };
-    if site_resume_pc != resume_pc {
+    if site.resume_pc != resume_pc || site.kind != crate::baseline::CallSiteKind::Call {
         return fallback(stack);
     }
+    let CallSiteInfo {
+        dst_local,
+        callee_raw_reg,
+        arg_count_including_this: count,
+        this_local,
+        ..
+    } = site;
 
     let caller_block = stack.frames[caller_id]
         .as_ref()

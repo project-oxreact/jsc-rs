@@ -18,7 +18,8 @@ use super::function::{
 use crate::compiler::Script;
 use crate::inline_cache::{AccessKind, PropertyInlineCache};
 use crate::interpreter::{
-    self, BaselineHook, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess, ScopeIdentity,
+    self, BaselineHook, CallSiteInfo, ObservedCallCallee, Realm, RuntimeValue, ScopeAccess,
+    ScopeIdentity,
 };
 use crate::objects::{ArrayReadOutcome, ArrayWritePlan};
 use crate::property::{MAX_ARRAY_INDEX, PropertyKey, parse_array_index};
@@ -75,6 +76,13 @@ pub struct BlockTransitionCounters {
     pub call_ic_polymorphic_hits: usize,
     pub call_ic_misses: usize,
     pub call_ic_invalidations: usize,
+    pub construct_ic_hits: usize,
+    pub construct_ic_misses: usize,
+    pub construct_ic_invalidations: usize,
+    pub varargs_call_hits: usize,
+    pub varargs_call_misses: usize,
+    pub bound_call_hits: usize,
+    pub bound_call_misses: usize,
     pub property_handoffs: usize,
     pub property_resumes: usize,
     pub property_cache_hits: usize,
@@ -109,6 +117,13 @@ pub struct BaselineStats {
     pub call_ic_polymorphic_hits: usize,
     pub call_ic_misses: usize,
     pub call_ic_invalidations: usize,
+    pub construct_ic_hits: usize,
+    pub construct_ic_misses: usize,
+    pub construct_ic_invalidations: usize,
+    pub varargs_call_hits: usize,
+    pub varargs_call_misses: usize,
+    pub bound_call_hits: usize,
+    pub bound_call_misses: usize,
     pub native_property_handoffs: usize,
     pub native_property_resumes: usize,
     pub property_cache_hits: usize,
@@ -610,7 +625,9 @@ impl BaselineHook for BaselineTier<'_> {
                 self.counters_mut(block_id).slow_exits += 1;
                 if !matches!(
                     reason,
-                    SlowExitReason::Throw | SlowExitReason::ThrowStaticError
+                    SlowExitReason::Throw
+                        | SlowExitReason::ThrowStaticError
+                        | SlowExitReason::VmHelper
                 ) && let Some(BlockSlot::Compiled {
                     slow_exits_since_compile,
                     ..
@@ -635,19 +652,18 @@ impl BaselineHook for BaselineTier<'_> {
         Some(result)
     }
 
-    fn call_site_info(
-        &self,
-        block_id: Option<usize>,
-        pc: usize,
-    ) -> Option<(u32, i32, u32, u32, usize)> {
+    fn call_site_info(&self, block_id: Option<usize>, pc: usize) -> Option<CallSiteInfo> {
         let site = self.compiled_block(block_id)?.call_site(pc)?;
-        Some((
-            site.dst_local,
-            site.callee_raw_reg,
-            site.arg_count_including_this,
-            site.this_local,
-            site.resume_pc,
-        ))
+        Some(CallSiteInfo {
+            kind: site.kind,
+            dst_local: site.dst_local,
+            callee_raw_reg: site.callee_raw_reg,
+            arg_count_including_this: site.arg_count_including_this,
+            this_local: site.this_local,
+            receiver_raw_reg: site.receiver_raw_reg,
+            args_raw_reg: site.args_raw_reg,
+            resume_pc: site.resume_pc,
+        })
     }
 
     fn try_call_fast_path(
