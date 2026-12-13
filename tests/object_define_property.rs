@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 use jsc_rs::compiler::{RuntimeValue, Script, compile};
-use jsc_rs::interpreter::Error;
 use jsc_rs::values::ValueBits as Word;
 use std::process::Command;
 
@@ -350,15 +349,19 @@ fn accessor_dispatch_handles_inherited_receivers_throws_gc_arrays_and_symbols() 
 }
 
 #[test]
-fn intrinsic_proto_descriptor_is_still_unsupported() {
-    assert!(matches!(
-        script("Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')")
-            .execute_value(10_000),
-        Err(Error::Unsupported {
-            opcode: "op_call",
-            ..
-        })
-    ));
+fn intrinsic_proto_descriptor_reports_native_accessor_metadata() {
+    assert_eq!(
+        text(
+            r"
+            var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__');
+            d.get.name + ':' + d.get.length + ':' + d.set.name + ':' + d.set.length + ':' +
+                d.enumerable + ':' + d.configurable
+            "
+        ),
+        "get __proto__:0:set __proto__:0:false:true"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
 }
 
 fn native_define_property() -> String {
@@ -607,16 +610,17 @@ fn get_own_property_names_and_descriptors_keep_order() {
 }
 
 #[test]
-fn intrinsic_descriptor_reads_remain_unsupported_explicitly() {
-    let source = "Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))";
-    assert!(
-        matches!(
-            script(source).execute_value(10_000),
-            Err(Error::Unsupported {
-                opcode: "op_call",
-                ..
-            })
+fn intrinsic_descriptor_collections_report_native_accessors() {
+    assert_eq!(
+        text(
+            r"
+            var d = Object.getOwnPropertyDescriptors(Object.getPrototypeOf({})).__proto__;
+            d.get.name + ':' + d.get.length + ':' + d.set.name + ':' + d.set.length + ':' +
+                d.enumerable + ':' + d.configurable
+            "
         ),
-        "{source}"
+        "get __proto__:0:set __proto__:0:false:true"
+            .encode_utf16()
+            .collect::<Vec<_>>()
     );
 }

@@ -44,6 +44,8 @@ pub(super) struct Prototypes {
     object_constructor: Value,
     // Compare original identities when taking a data-only context snapshot.
     proto_accessors: (Value, Value),
+    lookup_getter: Value,
+    lookup_setter: Value,
     array_at: Value,
     reflect: Value,
     pub(super) global: Value,
@@ -98,6 +100,8 @@ impl Prototypes {
         [
             self.object,
             self.object_constructor,
+            self.lookup_getter,
+            self.lookup_setter,
             self.reflect,
             self.global,
             self.array,
@@ -427,6 +431,18 @@ impl Realm {
             }),
             vec![],
         )?;
+        for (function, name) in [(getter, "get __proto__"), (setter, "set __proto__")] {
+            for (key, value) in [
+                ("length", Value::number(0.0)),
+                ("name", self.prototype_string(name)?),
+            ] {
+                space.define_own_property(
+                    function,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+                )?;
+            }
+        }
         space.define_own_property(
             object,
             &"__proto__".into(),
@@ -786,6 +802,26 @@ impl Realm {
             &Descriptor::data(array_values, Some(true), Some(false), Some(true)),
         )?;
         self.install_bind(function_prototype)?;
+        let lookup_getter = self.dynamic_intrinsic(
+            function_prototype,
+            "__lookupGetter__",
+            HostConstructor::Builtin(BuiltinFrame::ObjectLookupGetter),
+        )?;
+        space.define_own_property(
+            object,
+            &"__lookupGetter__".into(),
+            &Descriptor::data(Some(lookup_getter), Some(true), Some(false), Some(true)),
+        )?;
+        let lookup_setter = self.dynamic_intrinsic(
+            function_prototype,
+            "__lookupSetter__",
+            HostConstructor::Builtin(BuiltinFrame::ObjectLookupSetter),
+        )?;
+        space.define_own_property(
+            object,
+            &"__lookupSetter__".into(),
+            &Descriptor::data(Some(lookup_setter), Some(true), Some(false), Some(true)),
+        )?;
         // `String.prototype.at` is a host function in StringPrototype.cpp, so
         // expose the same first-class value for its length and borrowed calls.
         let string_at = self.dynamic_intrinsic(
@@ -924,6 +960,8 @@ impl Realm {
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let mut roots = Prototypes {
             proto_accessors: (getter, setter),
+            lookup_getter,
+            lookup_setter,
             array_at: at,
             reflect,
             object_constructor,
@@ -1083,7 +1121,7 @@ impl ObjectRef {
     pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
         let roots = realm.prototypes()?;
-        if keys.len() != 2 {
+        if keys.len() != 4 {
             return Ok(false);
         }
         let proto = realm
@@ -1094,12 +1132,22 @@ impl ObjectRef {
             .space
             .get_own_property(self.0.id, &"constructor".into())
             .map_err(|_| Error::Heap)?;
+        let function = |key: &PropertyKey, expected: Value| {
+            matches!(self.own_data_property(key), Ok(DataProperty {
+                value: R::Object(f),
+                writable: true,
+                enumerable: false,
+                configurable: true,
+            }) if f.identity() == expected)
+        };
         Ok(matches!(proto, Some(crate::property::Property::Accessor {
             get, set, enumerable: false, configurable: true
         }) if (get,set) == roots.proto_accessors)
             && matches!(constructor, Some(crate::property::Property::Data {
             value, writable: true, enumerable: false, configurable: true
-        }) if value == roots.object_constructor))
+        }) if value == roots.object_constructor)
+            && function(&PropertyKey::from("__lookupGetter__"), roots.lookup_getter)
+            && function(&PropertyKey::from("__lookupSetter__"), roots.lookup_setter))
     }
 
     /// Only the two unmodified aliases of the typed values function can

@@ -830,27 +830,34 @@ fn own_descriptor(
                     enumerable,
                     configurable,
                 } => {
-                    // Native hooks such as __proto__ have no script function
-                    // identity. Never expose those internal cells as objects.
+                    // Script callbacks, VM intrinsics and native callable
+                    // hooks such as __proto__ are real function values.
+                    // Internal cells that are not callable stay unexposed.
                     let callbacks = realm.callbacks.borrow();
-                    if [get, set].iter().any(|id| {
-                        *id != Value::UNDEFINED
-                            && !callbacks.contains_key(id)
-                            && !realm
-                                .host_constructors
-                                .borrow()
-                                .get(id)
+                    let host_constructors = realm.host_constructors.borrow();
+                    let collections = realm.collection_functions.borrow();
+                    for id in [get, set] {
+                        if id == Value::UNDEFINED {
+                            continue;
+                        }
+                        if !callbacks.contains_key(&id)
+                            && !host_constructors
+                                .get(&id)
                                 .is_some_and(|kind| kind.is_object_intrinsic())
-                            && !realm.collection_functions.borrow().contains_key(id)
-                            && !realm.bound_functions.borrow().contains_key(id)
-                            && !realm.is_iterator_accessor(*id)
-                    }) {
-                        return Err(Error::Unsupported {
-                            offset: site.offset,
-                            opcode: "op_call",
-                        });
+                            && !realm.bound_functions.borrow().contains_key(&id)
+                            && !collections.contains_key(&id)
+                            && !realm.is_iterator_accessor(id)
+                            && !realm.space.is_callable(id).map_err(|_| Error::Heap)?
+                        {
+                            return Err(Error::Unsupported {
+                                offset: site.offset,
+                                opcode: "op_call",
+                            });
+                        }
                     }
                     drop(callbacks);
+                    drop(host_constructors);
+                    drop(collections);
                     descriptor_fields(
                         runtime,
                         [("get", realm.load(get)?), ("set", realm.load(set)?)],

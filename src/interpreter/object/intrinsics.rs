@@ -49,6 +49,8 @@ pub(crate) enum BuiltinFrame {
     Number { construct: bool },
     String { construct: bool },
     StringAt,
+    ObjectLookupGetter,
+    ObjectLookupSetter,
     BufferLength,
 }
 
@@ -378,6 +380,8 @@ impl HostConstructor {
                         | Object(_)
                         | ObjectFromEntries
                         | ObjectGroupBy
+                        | ObjectLookupGetter
+                        | ObjectLookupSetter
                         | Reflect(_)
                         | ReflectApply
                         | ReflectConstruct { .. }

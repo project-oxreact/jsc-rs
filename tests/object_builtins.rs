@@ -344,8 +344,8 @@ fn shadowed_object_is_not_the_builtin() {
 }
 
 #[test]
-fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
-    let source = "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')";
+fn unknown_object_functions_are_rejected_not_faked() {
+    let source = "Object.notAFunction()";
     assert!(eval(source).is_err(), "{source}");
 }
 

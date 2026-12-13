@@ -54,13 +54,15 @@ use super::primitive_objects::Primitive;
 use super::*;
 use crate::interpreter::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word};
 use crate::objects::CollectionKind;
-use crate::property::PropertyKey;
+use crate::property::{Property, PropertyKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectPrototypeMethod {
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
+    LookupGetter,
+    LookupSetter,
 }
 
 impl ObjectPrototypeMethod {
@@ -69,6 +71,8 @@ impl ObjectPrototypeMethod {
             "hasOwnProperty" => Self::HasOwnProperty,
             "isPrototypeOf" => Self::IsPrototypeOf,
             "propertyIsEnumerable" => Self::PropertyIsEnumerable,
+            "__lookupGetter__" => Self::LookupGetter,
+            "__lookupSetter__" => Self::LookupSetter,
             _ => return None,
         })
     }
@@ -94,7 +98,9 @@ impl Runtime<'_> {
             return match method {
                 ObjectPrototypeMethod::HasOwnProperty => proxy.proxy_has_own(args, site),
                 ObjectPrototypeMethod::PropertyIsEnumerable => proxy.proxy_enumerable(args, site),
-                ObjectPrototypeMethod::IsPrototypeOf => Err(unsupported(site)),
+                ObjectPrototypeMethod::IsPrototypeOf
+                | ObjectPrototypeMethod::LookupGetter
+                | ObjectPrototypeMethod::LookupSetter => Err(unsupported(site)),
             };
         }
         match method {
@@ -103,6 +109,10 @@ impl Runtime<'_> {
             ObjectPrototypeMethod::PropertyIsEnumerable => {
                 self.property_is_enumerable(receiver, args, site)
             }
+            ObjectPrototypeMethod::LookupGetter => {
+                self.lookup_accessor(receiver, args, site, false)
+            }
+            ObjectPrototypeMethod::LookupSetter => self.lookup_accessor(receiver, args, site, true),
         }
     }
 
@@ -308,6 +318,67 @@ impl Runtime<'_> {
             R::RegExp { .. } => return Err(unsupported(site)),
         };
         Ok(Word::from_bool(enumerable).into())
+    }
+
+    /// The first property `key` in the receiver's prototype chain decides the
+    /// answer: an accessor yields its getter or setter, a data property yields
+    /// `undefined`. Primitive receivers start at their real wrapper prototype;
+    /// a string's own `length` and characters are data properties.
+    fn lookup_accessor(
+        &self,
+        receiver: &R,
+        args: &[R],
+        site: Site<'_>,
+        setter: bool,
+    ) -> Result<R, Error> {
+        let key = self.property_key(argument(args, 1), site)?;
+        let undefined = R::Scalar(Word::UNDEFINED);
+        let start = match receiver {
+            R::Object(object) => {
+                if object.is_proxy() {
+                    return Err(unsupported(site));
+                }
+                if object.typed_own_element(&key) == Some(true) {
+                    return Ok(undefined);
+                }
+                Some(object.0.id)
+            }
+            R::String(_) | R::Rope(_) => {
+                let units = receiver.try_string_units(HOST_STRING_LIMIT)?;
+                if key == PropertyKey::from("length")
+                    || key
+                        .array_index()
+                        .is_some_and(|index| (index as usize) < units.len())
+                {
+                    return Ok(undefined);
+                }
+                Some(self.realm.prototypes()?.string)
+            }
+            R::Scalar(_) | R::BigInt(_) | R::Symbol(_) => {
+                Some(self.realm.primitive_prototype(receiver)?)
+            }
+            R::RegExp { .. } => return Err(unsupported(site)),
+        };
+        let space = &self.realm.space;
+        let mut current = start;
+        while let Some(id) = current {
+            if let Some(property) = space
+                .get_own_property(id, &key)
+                .map_err(|error| self.fail(error, site))?
+            {
+                return match property {
+                    Property::Accessor { get, set, .. } => {
+                        let value = if setter { set } else { get };
+                        self.realm.load(value).map_err(|_| Error::Heap)
+                    }
+                    Property::Data { .. } => Ok(undefined),
+                };
+            }
+            current = space
+                .get_prototype_of(id)
+                .map_err(|error| self.fail(error, site))?;
+        }
+        Ok(undefined)
     }
 
     fn is_prototype_of(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {

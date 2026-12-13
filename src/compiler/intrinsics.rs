@@ -5,7 +5,7 @@
 
 use super::builtins::StringMethod;
 use super::*;
-use crate::interpreter::{BuiltinFrame, Error as VmError, ScriptHost};
+use crate::interpreter::{BuiltinFrame, Error as VmError, ObjectPrototypeMethod, ScriptHost};
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
@@ -205,6 +205,30 @@ impl Compiler<'_> {
                 // the index, matching stringProtoFuncAt.
                 let value =
                     self.borrowed_string_at(StringMethod::At, &[first - 1, first], false, call)?;
+                return Ok((value, 1));
+            }
+            ObjectLookupGetter | ObjectLookupSetter => {
+                // ToObject runs before ToPropertyKey, so a nullish receiver
+                // rejects without touching a key object's conversion hooks.
+                let method = if method == ObjectLookupGetter {
+                    ObjectPrototypeMethod::LookupGetter
+                } else {
+                    ObjectPrototypeMethod::LookupSetter
+                };
+                let receiver = first - 1;
+                self.emit_call(
+                    Callee::Host(Host::ObjectHasOwnTarget),
+                    &[receiver],
+                    call,
+                    false,
+                )?;
+                let key = self.property_key_with_hooks(first, call)?;
+                let value = self.emit_call(
+                    Callee::Host(Host::ObjectPrototype(method)),
+                    &[receiver, key],
+                    call,
+                    false,
+                )?;
                 return Ok((value, 1));
             }
             BufferLength => {
