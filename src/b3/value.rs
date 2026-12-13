@@ -103,6 +103,9 @@ pub enum Opcode {
     AboveEqual,
     BelowEqual,
     Select,
+    Trunc,
+    ZExt32,
+    SExt32,
     Return,
 }
 
@@ -439,6 +442,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::BelowEqual => num_args == 2,
         // Select takes three children (pinned `case Select: return Three`).
         Opcode::Select => num_args == 3,
+        // Conversions take exactly one child (pinned `case Trunc: ... return One`).
+        Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => num_args == 1,
         Opcode::Return => num_args <= 1,
     };
     if ok {
@@ -577,6 +582,30 @@ pub(crate) fn type_for(
                 });
             }
             second
+        }
+        // Conversions per pinned typeFor: Trunc(Int64) -> Int32 (Trunc(Float)
+        // -> Float is out of scope here); ZExt32/SExt32(Int32) -> Int64.
+        Opcode::Trunc => {
+            let child = children[0].ty;
+            match child {
+                Type::Int64 => Type::Int32,
+                _other => {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Trunc requires an Int64 child in this integer-only port",
+                    });
+                }
+            }
+        }
+        Opcode::ZExt32 | Opcode::SExt32 => {
+            let child = children[0].ty;
+            if child != Type::Int32 {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "ZExt32/SExt32 require an Int32 child",
+                });
+            }
+            Type::Int64
         }
         Opcode::Return => Type::Void,
     };

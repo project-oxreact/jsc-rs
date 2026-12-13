@@ -1485,3 +1485,109 @@ fn select_folds_known_condition_bit_exactly() {
     assert_eq!(proc.fold_binary(f), Some(Folded::I32(22)));
     let _ = arg;
 }
+
+// ---- Int32<->Int64 conversions: Trunc, ZExt32, SExt32 ----
+
+#[test]
+fn conversion_opcodes_validate_arity_and_types() {
+    let mut proc = Procedure::new();
+    let a64 = proc.add_const64(Origin::bytecode(400), -1);
+    let a32 = proc.add_const32(Origin::bytecode(401), -1);
+    // Trunc: Int64 -> Int32.
+    let t = proc.add_trunc(Origin::bytecode(402), a64).unwrap();
+    let tv = proc.value(t);
+    assert_eq!(tv.opcode(), Opcode::Trunc);
+    assert_eq!(tv.ty(), Type::Int32);
+    assert_eq!(tv.num_children(), 1);
+    assert_eq!(tv.origin().bytecode_index(), Some(402));
+    // ZExt32/SExt32: Int32 -> Int64.
+    for op in [Opcode::ZExt32, Opcode::SExt32] {
+        let id = proc.add_conversion(op, Origin::bytecode(403), a32).unwrap();
+        let v = proc.value(id);
+        assert_eq!(v.ty(), Type::Int64);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.origin().bytecode_index(), Some(403));
+    }
+    // Wrong source types rejected.
+    assert!(matches!(
+        proc.add_trunc(Origin::NONE, a32),
+        Err(ValueError::BadType {
+            opcode: Opcode::Trunc,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_zext32(Origin::NONE, a64),
+        Err(ValueError::BadType {
+            opcode: Opcode::ZExt32,
+            ..
+        })
+    ));
+    assert!(matches!(
+        proc.add_sext32(Origin::NONE, a64),
+        Err(ValueError::BadType {
+            opcode: Opcode::SExt32,
+            ..
+        })
+    ));
+    // Non-integer child rejected.
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    assert!(matches!(
+        proc.add_trunc(Origin::NONE, d),
+        Err(ValueError::BadType {
+            opcode: Opcode::Trunc,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn conversion_folds_match_pinned_cast_semantics_at_edges() {
+    let mut proc = Procedure::new();
+    // Trunc(int64) = low 32 bits as signed.
+    let edges64: [i64; 6] = [i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX];
+    for v in edges64 {
+        let c = proc.add_const64(Origin::NONE, v);
+        let id = proc.add_trunc(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(id),
+            Some(Folded::I32(v as i32)),
+            "Trunc({v})"
+        );
+    }
+    // ZExt32(int32) = zero-extend the 32-bit pattern to 64.
+    let edges32: [i32; 6] = [i32::MIN, i32::MIN + 1, -1, 0, i32::MAX - 1, i32::MAX];
+    for v in edges32 {
+        let c = proc.add_const32(Origin::NONE, v);
+        let z = proc.add_zext32(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(z),
+            Some(Folded::I64((v as u32) as i64)),
+            "ZExt32({v})"
+        );
+        let s = proc.add_sext32(Origin::NONE, c).unwrap();
+        assert_eq!(
+            proc.fold_binary(s),
+            Some(Folded::I64(v as i64)),
+            "SExt32({v})"
+        );
+    }
+    // Non-constant child does not fold.
+    let arg = proc.add_argument_reg(Origin::NONE, Reg::gpr(0).unwrap());
+    let id = proc.add_trunc(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+    // Round-trips: Trunc(ZExt32(c)) and Trunc(SExt32(c)) are the identity on
+    // Int32 constants — the inner conversion folds, but fold_binary on the
+    // Trunc node itself does not (its child is a non-constant node), matching
+    // the pinned optimizer which rewrites Trunc(SExt32(x))/Trunc(ZExt32(x))
+    // to x rather than folding through.
+    let c = proc.add_const32(Origin::NONE, -12345);
+    let z = proc.add_zext32(Origin::NONE, c).unwrap();
+    let t = proc.add_trunc(Origin::NONE, z).unwrap();
+    assert_eq!(proc.fold_binary(z), Some(Folded::I64(0xFFFF_CFC7)));
+    assert_eq!(proc.fold_binary(t), None);
+    let s = proc.add_sext32(Origin::NONE, c).unwrap();
+    assert_eq!(proc.fold_binary(s), Some(Folded::I64(-12345)));
+    let t2 = proc.add_trunc(Origin::NONE, s).unwrap();
+    assert_eq!(proc.fold_binary(t2), None);
+}

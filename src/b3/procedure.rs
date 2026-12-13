@@ -319,6 +319,33 @@ impl Procedure {
         )
     }
 
+    /// Int32<->Int64 conversion opcodes: Trunc (Int64 -> Int32), ZExt32 and
+    /// SExt32 (Int32 -> Int64). One child, origin preserved.
+    pub fn add_conversion(
+        &mut self,
+        opcode: Opcode,
+        origin: Origin,
+        child: ValueId,
+    ) -> Result<ValueId, ValueError> {
+        debug_assert!(matches!(
+            opcode,
+            Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32
+        ));
+        self.add(Kind::new(opcode), origin, vec![child], Payload::None)
+    }
+
+    pub fn add_trunc(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_conversion(Opcode::Trunc, origin, child)
+    }
+
+    pub fn add_zext32(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_conversion(Opcode::ZExt32, origin, child)
+    }
+
+    pub fn add_sext32(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add_conversion(Opcode::SExt32, origin, child)
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -575,6 +602,18 @@ impl Procedure {
                     Payload::Const32(c) => {
                         self.fold_binary(if c != 0 { when_true } else { when_false })
                     }
+                    _ => None,
+                }
+            }
+            // Conversions fold constant children (pinned ReduceStrength:
+            // Trunc(int64Constant) -> (int32_t)v; ZExt32/SExt32(int32Constant)
+            // -> (uint64_t)(uint32_t)v / (int64_t)v).
+            Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32 => {
+                let child = self.value(value.child(0));
+                match (value.opcode(), child.payload()) {
+                    (Opcode::Trunc, Payload::Const64(a)) => Some(Folded::I32(a as i32)),
+                    (Opcode::ZExt32, Payload::Const32(a)) => Some(Folded::I64((a as u32) as i64)),
+                    (Opcode::SExt32, Payload::Const32(a)) => Some(Folded::I64(a as i64)),
                     _ => None,
                 }
             }
