@@ -70,6 +70,7 @@ enum Borrowed {
     StringSubstring,
     StringSubstr,
     StringPadStart,
+    StringPadEnd,
 }
 
 impl Compiler<'_> {
@@ -306,6 +307,10 @@ impl Compiler<'_> {
             {
                 Some((Borrowed::StringPadStart, shadow, args))
             } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "padEnd")?
+            {
+                Some((Borrowed::StringPadEnd, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "isWellFormed")?
             {
                 Some((Borrowed::StringIsWellFormed, shadow, args))
@@ -378,6 +383,10 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "padStart")?
             {
                 Some((Borrowed::StringPadStart, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "padEnd")?
+            {
+                Some((Borrowed::StringPadEnd, shadow, args))
             } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "at")?
             {
@@ -964,6 +973,12 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::StringPadStart, _, _)) => self.borrowed_string_pad(
                     StringMethod::PadStart,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringPadEnd, _, _)) => self.borrowed_string_pad(
+                    StringMethod::PadEnd,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,

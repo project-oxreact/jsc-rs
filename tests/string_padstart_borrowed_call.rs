@@ -115,10 +115,24 @@ fn call_and_apply_pad_with_default_and_explicit_fills() {
 
 #[test]
 fn limits_and_errors_match_the_reference() {
-    // Infinity maxLength is the out-of-memory RangeError, like native.
+    // 2^24+1..2^31-1 is the engine's StringLimit on the borrowed path too; past
+    // 2^31-1, including Infinity, the catchable RangeError is preserved.
+    assert!(matches!(
+        script(r#"String.prototype.padStart.call("abc", 16777217)"#).execute_value(10_000),
+        Err(jsc_rs::interpreter::Error::StringLimit)
+    ));
     assert_eq!(
         caught(r#"String.prototype.padStart.call("abc", Infinity)"#),
         "RangeError: Out of memory"
+    );
+    assert_eq!(
+        caught(r#"String.prototype.padStart.call("abc", 2147483648)"#),
+        "RangeError: Out of memory"
+    );
+    // Empty fill short-circuits even at Infinity.
+    assert_eq!(
+        value(r#"String.prototype.padStart.call("abc", Infinity, "")"#),
+        text("abc")
     );
     // Nullish receivers use the pad-specific message.
     assert_eq!(
@@ -221,7 +235,7 @@ function show(label, f) {
 const receivers = ["", "a", "abc", "abcdef", "a\ud800b\ud83d\ude00", 5, true, Object("abc")];
 const args = [
     [], [0], [1], [3], [6], [6, "*"], [6, "ab"], [9, "\ud83d\ude00"], [2, ""],
-    [6, ""], [6, null], [6, undefined], [NaN], [-1], [Infinity],
+    [6, ""], [6, null], [6, undefined], [NaN], [-1], [Infinity], [Infinity, ""], [3.5, Symbol()], [NaN, Symbol()],
     ["4"], [1n, "x"], [6, Symbol()], [6, {toString(){ return "w" }}],
 ];
 for (let i = 0; i < receivers.length; i++) {
@@ -263,8 +277,8 @@ fn borrowed_padstart_corpus_matches_native() {
     assert_success("rust corpus", &actual);
     let expected = String::from_utf8(expected.stdout).unwrap();
     let actual = String::from_utf8(actual.stdout).unwrap();
-    // 8 receivers by 19 argument lists, call and apply, plus 5 fixed cases.
-    let expected_lines = 8 * 19 * 2 + 5;
+    // 8 receivers by 22 argument lists, call and apply, plus 5 fixed cases.
+    let expected_lines = 8 * 22 * 2 + 5;
     assert_eq!(actual.lines().count(), expected_lines, "line count");
     assert_eq!(
         expected.lines().count(),

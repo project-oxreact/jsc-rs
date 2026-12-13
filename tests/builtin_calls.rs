@@ -342,10 +342,53 @@ fn string_builtins_reject_range_and_flat_allocation_limits() {
         assert_eq!(field("message"), expected, "{source}");
     }
 
+    // 2^24+1 through JSString's 2^31-1 limit: the engine's host cap is the
+    // StringLimit, not a JS error.
     for source in ["'x'.padStart(16777217)", "'x'.padEnd(16777217)"] {
         assert_eq!(
             script(source).execute_value(1_000),
             Err(Error::StringLimit),
+            "{source}"
+        );
+    }
+    // Past 2^31-1 the reference throws a catchable RangeError, including
+    // Infinity; the empty fill still returns the string unchanged first.
+    for source in [
+        "'x'.padStart(2147483648)",
+        "'x'.padEnd(2147483648)",
+        "'x'.padStart(Infinity)",
+        "'x'.padEnd(Infinity)",
+        "String.prototype.padStart.call('x', 2147483648)",
+        "String.prototype.padEnd.call('x', Infinity)",
+        "String.prototype.padEnd.apply('x', [2147483648])",
+    ] {
+        let Err(Error::Thrown {
+            value: RuntimeValue::Object(error),
+            ..
+        }) = script(source).execute_value(1_000)
+        else {
+            panic!("{source}: expected a thrown object");
+        };
+        let field = |name: &str| {
+            error
+                .get(&name.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(field("name"), "RangeError", "{source}");
+        assert_eq!(field("message"), "Out of memory", "{source}");
+    }
+    // Empty fill short-circuits before the limit for both methods, direct
+    // and borrowed.
+    for source in [
+        "'x'.padStart(Infinity, '')",
+        "'x'.padEnd(Infinity, '')",
+        "String.prototype.padStart.call('x', Infinity, '')",
+        "String.prototype.padEnd.apply('x', [Infinity, ''])",
+    ] {
+        assert_eq!(
+            script(source).execute_value(1_000).unwrap().to_string(),
+            "x",
             "{source}"
         );
     }

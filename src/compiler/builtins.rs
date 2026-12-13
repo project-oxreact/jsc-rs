@@ -3440,14 +3440,21 @@ impl StringMethod {
                 let fill = fill_arg
                     .filter(|value| value.as_scalar() != Some(Word::UNDEFINED))
                     .map(text);
+                // An empty fill returns the string unchanged before any limit
+                // check, exactly as the reference does.
                 if max_length <= s.len() as f64
                     || fill.as_deref().is_some_and(|fill| fill.is_empty())
                 {
                     return Ok(string(s.to_vec()));
                 }
-                if max_length > MAX_UNITS as f64 {
-                    // Native throws RangeError "Out of memory" here.
+                // Past JSString's 2^31-1 limit the reference throws a
+                // catchable RangeError; the engine's lower 2^24 code-unit host
+                // cap is StringLimit instead.
+                if max_length > i32::MAX as f64 {
                     return Err(runtime.throw_range_error("Out of memory", site));
+                }
+                if max_length > MAX_UNITS as f64 {
+                    return Err(Error::StringLimit);
                 }
                 let padded = if matches!(self, Self::PadStart) {
                     strings::pad_start(s, max_length, fill.as_deref())

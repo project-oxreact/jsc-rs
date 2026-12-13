@@ -208,7 +208,7 @@ impl Compiler<'_> {
         )
     }
 
-    /// `String.prototype.padStart` called explicitly. `inputs` is `[receiver,
+    /// `String.prototype.padStart` or `padEnd` called explicitly. `inputs` is `[receiver,
     /// maxLength, fill]` for `.call` or `[receiver, argumentList]` for
     /// `.apply`. The receiver converts with the observable ToString, then
     /// maxLength with the number hint, then the fill string — an absent or
@@ -243,14 +243,6 @@ impl Compiler<'_> {
         let receiver =
             self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
         let undefined = self.constant(Word::UNDEFINED)?;
-        let raw_fill = if apply {
-            let list = inputs.get(1).copied().unwrap_or(undefined);
-            let one = self.constant(Word::from_i32(1))?;
-            self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?
-        } else {
-            inputs.get(2).copied().unwrap_or(undefined)
-        };
-        let fill_is_undefined = self.binary(BinaryOp::StrictEq, raw_fill, undefined, call.0)?;
         let (max_length, fill) = if apply {
             let list = inputs.get(1).copied().unwrap_or(undefined);
             let zero = self.constant(Word::from_i32(0))?;
@@ -271,6 +263,13 @@ impl Compiler<'_> {
             )
         };
         let max_length = self.primitive(max_length, call, Hint::Number)?;
+        let max_length = self.emit_call(
+            Callee::Host(Host::ArrayIncludesLength),
+            &[max_length],
+            call,
+            false,
+        )?;
+        let fill_is_undefined = self.binary(BinaryOp::StrictEq, fill, undefined, call.0)?;
         // The reference reads ToLength(maxLength) before the fill and only
         // converts the fill when padding will actually happen: a maxLength at
         // or below the string length returns the string without touching the
