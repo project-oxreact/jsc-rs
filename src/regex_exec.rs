@@ -672,6 +672,20 @@ mod tests {
     }
 
     #[test]
+    fn limits_reach_the_compiled_pattern() {
+        let mut pattern = regex("a*", "");
+        assert_eq!(pattern.limits(), yarr::Limits::default());
+        let limits = yarr::Limits {
+            max_steps: 2,
+            max_stack_depth: 8,
+        };
+        pattern.set_limits(limits);
+        assert_eq!(pattern.limits(), limits);
+        let input: Vec<u16> = "a".repeat(32).encode_utf16().collect();
+        assert_eq!(pattern.exec(&input), Err(yarr::MatchError::StepLimit));
+    }
+
+    #[test]
     fn non_global_exec_ignores_and_preserves_last_index() {
         let mut pattern = regex("a", "");
         pattern.last_index = 1;
