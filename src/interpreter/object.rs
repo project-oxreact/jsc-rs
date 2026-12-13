@@ -1349,6 +1349,7 @@ impl Realm {
     pub(crate) fn cached_get(
         self: &Rc<Self>,
         base: &R,
+        key: &crate::property::PropertyKey,
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(CachedGet, bool), Error> {
         use crate::inline_cache::Decision;
@@ -1366,10 +1367,9 @@ impl Realm {
         {
             return Ok((CachedGet::Ineligible, false));
         }
-        let key = cache.key().clone();
         let (decision, holder, invalidated) = self
             .space
-            .property_cache_decide(object.0.id, &key, cache)
+            .property_cache_decide(object.0.id, key, cache)
             .map_err(|_| Error::Heap)?;
         match decision {
             Decision::Hit {
@@ -1422,6 +1422,7 @@ impl Realm {
     pub(crate) fn cached_put(
         self: &Rc<Self>,
         base: &R,
+        key: &crate::property::PropertyKey,
         value: R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(CachedPut, bool), Error> {
@@ -1440,10 +1441,9 @@ impl Realm {
         {
             return Ok((CachedPut::Ineligible, false));
         }
-        let key = cache.key().clone();
         let (decision, holder, invalidated) = self
             .space
-            .property_cache_decide(object.0.id, &key, cache)
+            .property_cache_decide(object.0.id, key, cache)
             .map_err(|_| Error::Heap)?;
         match decision {
             Decision::Hit {
@@ -1481,7 +1481,8 @@ impl Realm {
         base: &R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(Option<R>, bool), Error> {
-        let (outcome, invalidated) = self.cached_get(base, cache)?;
+        let key = cache.key().clone();
+        let (outcome, invalidated) = self.cached_get(base, &key, cache)?;
         Ok((
             match outcome {
                 CachedGet::Value { value, .. } => Some(value),
@@ -1500,7 +1501,8 @@ impl Realm {
         value: R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(bool, bool), Error> {
-        let (outcome, invalidated) = self.cached_put(base, value, cache)?;
+        let key = cache.key().clone();
+        let (outcome, invalidated) = self.cached_put(base, &key, value, cache)?;
         Ok((matches!(outcome, CachedPut::Wrote), invalidated))
     }
 }

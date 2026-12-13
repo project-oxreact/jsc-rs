@@ -164,7 +164,7 @@ impl PropertyCacheSession {
         }
         let (outcome, invalidated) = {
             let cache = self.site(site, AccessKind::Get, key);
-            realm.cached_get(base, &mut cache.cache)?
+            realm.cached_get(base, key, &mut cache.cache)?
         };
         if invalidated {
             self.stats.invalidations += 1;
@@ -211,7 +211,7 @@ impl PropertyCacheSession {
         }
         let (outcome, invalidated) = {
             let cache = self.site(site, AccessKind::Put, key);
-            realm.cached_put(base, value, &mut cache.cache)?
+            realm.cached_put(base, key, value, &mut cache.cache)?
         };
         if invalidated {
             self.stats.invalidations += 1;
