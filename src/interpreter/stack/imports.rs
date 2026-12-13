@@ -2,7 +2,7 @@
 //! Dynamic modules append code to the existing VM just like eval. Their
 //! instantiation frame has no caller scope and shares the realm and budget.
 use super::*;
-use crate::modules::{Error as LinkError, Evaluation};
+use crate::modules::{Error as LinkError, Evaluation, LoadError};
 
 pub(super) fn synchronous_result(value: RuntimeValue) -> Result<RuntimeValue, Error> {
     match value.object()?.module_evaluation()? {
@@ -28,23 +28,34 @@ impl<'a, B: Copy> Stack<'a, B> {
             .as_ref()
             .and_then(|p| p.loader.as_ref())
             .ok_or(Error::Heap)?;
-        let registry = &self.tasks.modules.as_ref().ok_or(Error::Heap)?.instances;
-        let loaded = match loader(&key, registry, functions.len(), budget) {
+        let graph = self.tasks.modules.as_mut().ok_or(Error::Heap)?;
+        let loaded = match loader(&key, &graph.instances, functions.len(), budget) {
             Ok(unit) => unit,
-            Err(LinkError::Limit) => return Err(Error::BudgetExceeded(0)),
-            Err(LinkError::Compile { .. } | LinkError::AsyncRequired { .. }) => {
+            Err(LoadError::Budget) => return Err(Error::BudgetExceeded(0)),
+            Err(LoadError::Link(LinkError::Limit)) => {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "dynamic module graph limit",
+                });
+            }
+            Err(LoadError::Link(LinkError::Compile { .. } | LinkError::AsyncRequired { .. })) => {
                 return Err(Error::Unsupported {
                     offset: 0,
                     opcode: "dynamic module compilation",
                 });
             }
-            Err(error) => {
+            Err(LoadError::Link(error)) => {
                 let class = match error {
                     LinkError::MissingModule { .. } => "Error",
                     LinkError::InvalidSpecifier(_) => "TypeError",
                     _ => "SyntaxError",
                 };
                 let reason = realm.exception(class, RuntimeValue::text(&error.to_string()))?;
+                // A missing entry is an arbitrary user-supplied key. Only
+                // retain failures for IDs in the bounded source map.
+                if !matches!(error, LinkError::MissingModule { referrer: None, .. }) {
+                    graph.remember_failure(key, reason.clone());
+                }
                 return self.tasks.settle(realm, target, true, reason);
             }
         };

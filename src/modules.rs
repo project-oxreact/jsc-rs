@@ -54,12 +54,15 @@
 mod evaluation;
 mod schedule;
 pub use evaluation::{AsyncGraph, Evaluation};
-pub(crate) use evaluation::{Instance, LoadedCode, Loader, ModuleBody, ModulePlan, Registry};
+pub(crate) use evaluation::{
+    Instance, LoadError, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
+};
 
 use crate::parser::{self, ExportSource, ImportName};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum Error {
@@ -125,7 +128,7 @@ impl std::error::Error for Error {}
 /// A fully resolved graph. Its entry point has index zero.
 #[derive(Debug)]
 pub struct Graph {
-    pub(crate) sources: Option<std::rc::Rc<HashMap<String, String>>>,
+    pub(crate) sources: Option<Arc<HashMap<String, String>>>,
     pub(crate) units: Vec<Unit>,
     pub(crate) order: Vec<usize>,
 }
@@ -134,12 +137,28 @@ pub struct Graph {
 pub(crate) struct Unit {
     pub id: String,
     pub source: Vec<u16>,
-    pub syntax: parser::Module,
+    pub syntax: Arc<parser::Module>,
     pub(crate) dependencies: Vec<usize>,
     pub async_dependencies: Vec<usize>,
     pub cycle_root: usize,
     pub imports: HashMap<String, Target>,
     pub exports: Vec<(String, Target)>,
+}
+
+impl Unit {
+    // Keep only the declarations needed to resolve future graphs. In
+    // particular, star exports still need the original binding identities.
+    pub(crate) fn linkage(&self) -> Arc<parser::Module> {
+        let syntax = &self.syntax;
+        Arc::new(parser::Module {
+            program: Default::default(),
+            top_level_await: syntax.top_level_await,
+            requests: syntax.requests.clone(),
+            imports: syntax.imports.clone(),
+            exports: syntax.exports.clone(),
+            star_exports: syntax.star_exports.clone(),
+        })
+    }
 }
 
 /// Re-exports name the original binding, including through import aliases.
@@ -214,6 +233,9 @@ pub(crate) fn resolve(referrer: Option<&str>, specifier: &str) -> Result<String,
     if absolute {
         id.insert(0, '/')
     }
+    if id.len() > 4096 {
+        return Err(Error::Limit);
+    }
     Ok(id)
 }
 
@@ -226,7 +248,11 @@ where
     V: AsRef<str>,
 {
     let mut unlimited = usize::MAX;
-    let mut graph = link_static(entry, sources, &mut unlimited)?;
+    let mut graph =
+        link_static(entry, sources, &Registry::new(), &mut unlimited).map_err(|e| match e {
+            LoadError::Link(error) => error,
+            LoadError::Budget => Error::Limit,
+        })?;
     // Only a graph containing an import expression needs to retain the
     // caller's map. Unrequested sources stay text until the loader runs.
     if graph.units.iter().any(|unit| {
@@ -249,7 +275,7 @@ where
             bytes = bytes.checked_sub(text.as_ref().len()).ok_or(Error::Limit)?;
             owned.insert(id.to_owned(), text.as_ref().to_owned());
         }
-        graph.sources = Some(std::rc::Rc::new(owned));
+        graph.sources = Some(Arc::new(owned));
     }
     Ok(graph)
 }
@@ -257,8 +283,9 @@ where
 pub(crate) fn link_static<K, V>(
     entry: &str,
     sources: &HashMap<K, V>,
+    instances: &Registry,
     budget: &mut usize,
-) -> Result<Graph, Error>
+) -> Result<Graph, LoadError>
 where
     K: Eq + Hash + Borrow<str>,
     V: AsRef<str>,
@@ -281,12 +308,22 @@ where
         remaining_source = remaining_source
             .checked_sub(text.len())
             .ok_or(Error::Limit)?;
-        *budget = budget.checked_sub(text.len() + 1).ok_or(Error::Limit)?;
-        let source: Vec<_> = text.encode_utf16().collect();
-        let syntax = parser::parse_module(&source).map_err(|error| Error::Parse {
-            module: id.clone(),
-            error,
-        })?;
+        let (source, syntax) = if let Some(old) = instances.get(id) {
+            let record = &old.linkage;
+            let cost = 1 + record.requests.len() + record.imports.len() + record.exports.len();
+            *budget = budget.checked_sub(cost).ok_or(LoadError::Budget)?;
+            (Vec::new(), record.clone())
+        } else {
+            *budget = budget
+                .checked_sub(text.len() + 1)
+                .ok_or(LoadError::Budget)?;
+            let source: Vec<_> = text.encode_utf16().collect();
+            let syntax = parser::parse_module(&source).map_err(|error| Error::Parse {
+                module: id.clone(),
+                error,
+            })?;
+            (source, Arc::new(syntax))
+        };
         let id = id.clone();
         remaining_requests = remaining_requests
             .checked_sub(syntax.requests.len())
@@ -294,8 +331,8 @@ where
         let mut dependencies = Vec::with_capacity(syntax.requests.len());
         for request in &syntax.requests {
             let key = resolve(Some(&id), request)?;
-            if key.len() > 4096 || (pending.len() >= 1024 && !ids.contains_key(&key)) {
-                return Err(Error::Limit);
+            if pending.len() >= 1024 && !ids.contains_key(&key) {
+                return Err(Error::Limit.into());
             }
             let target = ids.entry(key.clone()).or_insert_with(|| {
                 let index = pending.len();

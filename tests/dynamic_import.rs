@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use jsc_rs::parser::{self, ExprKind};
+use jsc_rs::{
+    interpreter::{Error, RuntimeValue},
+    modules::{self, Evaluation},
+    parser::{self, ExprKind},
+};
+use std::collections::HashMap;
 
 fn units(source: &str) -> Vec<u16> {
     source.encode_utf16().collect()
@@ -60,9 +65,6 @@ fn invalid_import_expressions() {
     let error = parser::parse_module(&units("import('a',{with:{type:'json'}})")).unwrap_err();
     assert!(error.message.contains("unsupported"));
 }
-
-use jsc_rs::modules::{self, Evaluation};
-use std::collections::HashMap;
 
 type Files = &'static [(&'static str, &'static str)];
 
@@ -237,6 +239,22 @@ fn errors_reject_and_do_not_poison_the_entry() {
     );
 }
 
+const RETRY: Files = &[
+    (
+        "main",
+        "for (const key of ['invalid','broken','failed']) {
+            let first; try{await import('./'+key)}catch(e){first=e}
+            gc();try{await import('./'+key)}catch(e){print(key,e===first)}
+        }
+        print((await import('./after')).value);",
+    ),
+    ("invalid", "export const = 2"),
+    ("broken", "import {missing} from './after'"),
+    ("failed", "import './throws';import './after'"),
+    ("throws", "print('once');throw {cause:1}"),
+    ("after", "print('later');export const value=7"),
+];
+
 const CYCLE: Files = &[
     (
         "main",
@@ -299,6 +317,10 @@ const THEN: Files = &[
 #[test]
 fn cycles_nested_requests_and_shared_static_dependencies() {
     for (input, expected) in [
+        (
+            RETRY,
+            "invalid true\nbroken true\nonce\nfailed true\nlater\n7",
+        ),
         (ORDER, "convert\nsync\ntick\ndep\n42"),
         (CYCLE, "ReferenceError\n3 3 true"),
         (OVERLAP, "shared\ntrue 7"),
@@ -312,6 +334,90 @@ fn cycles_nested_requests_and_shared_static_dependencies() {
     let (state, log) = run(PENDING);
     assert!(matches!(state, Evaluation::Pending));
     assert_eq!(log, "waiting");
+}
+
+#[test]
+fn synchronous_entry_drains_imports_with_a_fresh_cache_per_execution() {
+    let mut files = HashMap::from([
+        (
+            "main",
+            "export let answer=0;
+            import('./dep').then(ns=>{answer+=ns.x;gc()});
+            import('./dep').then(ns=>answer+=ns.x);gc()",
+        ),
+        ("dep", "print('init');export const x=await 21"),
+    ]);
+    let graph = modules::link("main", &files).unwrap();
+    files.clear();
+    assert!(!graph.is_async());
+    assert_eq!(graph.evaluation_order().collect::<Vec<_>>(), ["main"]);
+    let script = graph.compile().unwrap();
+    for _ in 0..2 {
+        let mut lines = Vec::new();
+        let RuntimeValue::Object(ns) = script
+            .execute_value_with_output(10_000, |args| lines.push(args[0].to_string()))
+            .unwrap()
+        else {
+            panic!("expected namespace");
+        };
+        assert_eq!(lines, ["init"]);
+        assert_eq!(ns.get(&units("answer")).unwrap().to_string(), "42");
+    }
+}
+
+#[test]
+fn dynamic_sources_and_jobs_share_the_execution_budget() {
+    let dep = format!("{}export const x=1", " ".repeat(2048));
+    let files = HashMap::from([("main", "await import('./dep')"), ("dep", dep.as_str())]);
+    let program = modules::link("main", &files)
+        .unwrap()
+        .compile_async()
+        .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            program.execute(500),
+            Err(Error::BudgetExceeded(0))
+        ));
+        assert!(matches!(
+            program.execute(10_000),
+            Ok(Evaluation::Fulfilled(_))
+        ));
+    }
+
+    // The static source has already been parsed and compiled when the
+    // import requests a new re-exporter of its bindings.
+    let files = HashMap::from([
+        (
+            "main",
+            "import {x} from './dep';export const y=(await import('./alias')).x+x",
+        ),
+        ("alias", "export * from './dep'"),
+        ("dep", dep.as_str()),
+    ]);
+    let program = modules::link("main", &files)
+        .unwrap()
+        .compile_async()
+        .unwrap();
+    assert!(matches!(
+        program.execute(2000),
+        Ok(Evaluation::Fulfilled(_))
+    ));
+}
+
+#[test]
+fn resolution_stays_inside_the_virtual_map() {
+    let (state, log) = run(&[
+        (
+            "main",
+            "for(const key of ['../escape','./','https://host.invalid/test','absent']) {
+            try{await import(key)}catch(e){print(e.name)}
+        }
+        print((await import('bare')).id)",
+        ),
+        ("bare", "export const id=import.meta.url"),
+    ]);
+    assert!(matches!(state, Evaluation::Fulfilled(_)));
+    assert_eq!(log, "TypeError\nTypeError\nError\nError\nbare");
 }
 
 #[path = "modules/fixture.rs"]
@@ -331,6 +437,7 @@ fn native_dynamic_modules() {
         ("then", THEN),
         ("pending", PENDING),
         ("order", ORDER),
+        ("retry", RETRY),
         ("errors", ERRORS),
     ]
     .into_iter()

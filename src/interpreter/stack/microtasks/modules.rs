@@ -32,6 +32,7 @@ pub(in crate::interpreter::stack) struct Modules {
     namespace: R,
     entry: usize,
     pub(in crate::interpreter::stack) instances: Registry,
+    failures: std::collections::HashMap<String, R>,
     bodies: Vec<Body>,
     ready: BinaryHeap<Reverse<usize>>,
     // Explicit DFS cursor. A synchronous failure aborts this path only.
@@ -49,6 +50,7 @@ impl Modules {
             namespace,
             entry: count - 1,
             instances: Registry::new(),
+            failures: Default::default(),
             bodies: Vec::new(),
             ready: BinaryHeap::new(),
             walk: Vec::new(),
@@ -78,6 +80,7 @@ impl Modules {
             self.instances.insert(
                 module.name.clone(),
                 Instance {
+                    linkage: module.linkage.clone(),
                     body,
                     namespace,
                     cells,
@@ -85,7 +88,7 @@ impl Modules {
             );
             self.bodies.push(Body {
                 function: frame.read(module.register)?,
-                has_await: module.has_await,
+                has_await: module.linkage.top_level_await,
                 dependencies: Vec::new(),
                 pending: 0,
                 cycle_root: base + module.cycle_root,
@@ -117,6 +120,9 @@ impl Modules {
     pub(super) fn trace(&self, mark: &mut impl FnMut(&R)) {
         mark(&self.capability);
         mark(&self.namespace);
+        for reason in self.failures.values() {
+            mark(reason);
+        }
         for instance in self.instances.values() {
             mark(&instance.namespace);
             for cell in instance.cells.values() {
@@ -136,6 +142,10 @@ impl Modules {
                 mark(ns);
             }
         }
+    }
+
+    pub(in crate::interpreter::stack) fn remember_failure(&mut self, key: String, reason: R) {
+        self.failures.insert(key, reason);
     }
 
     fn observe(&mut self, id: usize, target: R, namespace: R, queue: &mut VecDeque<Job>) {
@@ -315,6 +325,8 @@ impl Tasks {
                 &mut self.queue,
             );
             self.run_modules(realm)
+        } else if let Some(reason) = graph.failures.get(&key).cloned() {
+            self.settle(realm, promise, true, reason)
         } else {
             self.loading = Some((key, promise));
             Ok(())

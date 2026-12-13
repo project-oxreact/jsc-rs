@@ -44,7 +44,7 @@ impl Graph {
     fn loader(&self) -> Option<Loader<Builtin>> {
         let sources = self.sources.clone()?;
         Some(std::rc::Rc::new(move |entry, instances, base, budget| {
-            let graph = crate::modules::link_static(entry, &sources, budget)?;
+            let graph = crate::modules::link_static(entry, &sources, instances, budget)?;
             let script = graph.compile_graph(true, Some(base), instances)?;
             Ok(LoadedCode {
                 source: std::rc::Rc::from(script.source.as_ref()),
@@ -201,7 +201,7 @@ impl Graph {
                             let has_await = unit.syntax.top_level_await;
                             bodies.push(ModuleBody {
                                 register: root.module_callback(plan.tree, has_await)?,
-                                has_await,
+                                linkage: unit.linkage(),
                                 cycle_root: rank[unit.cycle_root],
                                 name: unit.id.clone(),
                                 namespace: namespaces[index].object,

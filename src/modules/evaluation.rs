@@ -44,7 +44,7 @@ impl AsyncGraph {
 /// Body registers in DFS finishing order.
 pub(crate) struct ModuleBody {
     pub register: i32,
-    pub has_await: bool,
+    pub linkage: std::sync::Arc<crate::parser::Module>,
     pub cycle_root: usize,
     pub name: String,
     pub namespace: i32,
@@ -55,6 +55,7 @@ pub(crate) struct ModuleBody {
 // The compiler can reuse an existing cell, but never reevaluates user code.
 // Slots on this boundary are rooted runtime values local to one execution.
 pub(crate) struct Instance {
+    pub linkage: std::sync::Arc<crate::parser::Module>,
     pub body: usize,
     pub namespace: RuntimeValue,
     pub cells: std::collections::HashMap<String, RuntimeValue>,
@@ -66,8 +67,19 @@ pub(crate) struct LoadedCode<B> {
     pub functions: Vec<crate::interpreter::Block<B>>,
 }
 
+pub(crate) enum LoadError {
+    Link(super::Error),
+    Budget,
+}
+
+impl From<super::Error> for LoadError {
+    fn from(error: super::Error) -> Self {
+        Self::Link(error)
+    }
+}
+
 pub(crate) type Loader<B> =
-    std::rc::Rc<dyn Fn(&str, &Registry, usize, &mut usize) -> Result<LoadedCode<B>, super::Error>>;
+    std::rc::Rc<dyn Fn(&str, &Registry, usize, &mut usize) -> Result<LoadedCode<B>, LoadError>>;
 
 pub(crate) struct ModulePlan<B> {
     pub bodies: Vec<ModuleBody>,

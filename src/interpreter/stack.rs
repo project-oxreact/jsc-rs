@@ -1072,12 +1072,10 @@ fn execute_script_inner<B: Copy>(
             Exit::Return(value) => {
                 if let Some(plan) = &block.module_plan {
                     let importing = stack.tasks.installing.take();
-                    let (frame, _) = stack.frame(id).frame();
+                    let (frame, _) = stack.frames[id].as_mut().ok_or(Error::Heap)?.frame();
                     if let Some((key, target)) = importing {
-                        let mut graph = stack.tasks.modules.take().ok_or(Error::Heap)?;
-                        let (frame, _) = stack.frame(id).frame();
+                        let graph = stack.tasks.modules.as_mut().ok_or(Error::Heap)?;
                         graph.install(&plan.bodies, &frame, &mut budget)?;
-                        stack.tasks.modules = Some(graph);
                         stack.pop(&mut available);
                         stack.tasks.request_module(&realm, key, target)?;
                     } else {
