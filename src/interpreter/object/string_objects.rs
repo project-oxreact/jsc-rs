@@ -364,13 +364,6 @@ impl Runtime<'_> {
                 // call, hooks and all. An object that arrives here came through
                 // a call the compiler cannot see, such as `[x].map(String)`,
                 // and its script methods cannot run from inside this one.
-                // A function has no source text to give either.
-                if object.is_callback() && !object.is_wasm_function() {
-                    return Err(Error::Unsupported {
-                        offset,
-                        opcode: "Function.prototype.toString",
-                    });
-                }
                 match value.intrinsic_string()? {
                     Some(text) => text,
                     None if object.has("toString".into())?

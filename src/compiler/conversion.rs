@@ -291,6 +291,7 @@ impl Compiler<'_> {
                 let read = self.out.new_label();
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
+                self.virtual_function_tag(input, result, done, call)?;
                 match hint {
                     Hint::Specifier | Hint::Join | Hint::Default | Hint::Compare => {
                         let text = self.emit_call(

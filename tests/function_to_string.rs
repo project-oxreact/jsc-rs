@@ -46,6 +46,26 @@ fn compare(cases: &[Case], live: bool) {
 
 const SCRIPT: &[Case] = &[
     (
+        "let f=()=>{};delete Function.prototype.toString;let n=0;Object.defineProperty(f,Symbol.toStringTag,{get(){return 'tag'+ ++n}});return [f.toString(),String(f),f+''].join('|')",
+        "[object tag1]|[object tag2]|[object tag3]",
+    ),
+    (
+        "let t=Function.prototype.toString;let g=() => 3;Object.defineProperty(g,'text',{get:t});return g.text",
+        "() => 3",
+    ),
+    (
+        "function f(){}let t=f.toString;delete Function.prototype.toString;return [String(f),f+'',f.toString(),t.call(f)].join('|')",
+        "[object Function]|[object Function]|[object Function]|function f(){}",
+    ),
+    (
+        "function f(){}let a=[10,f].toLocaleString();f[Symbol.toPrimitive]=()=>{throw 1};let n=0;Object.defineProperty(f,'toString',{get(){++n;return function(){return this===f?42:0}}});return [a,[f].toLocaleString(),f.toLocaleString(),n].join('|')",
+        "10,function f(){}|42|42|2",
+    ),
+    (
+        "let g=createGlobalObject();let t=g.Function.prototype.toString;try{t.call(7)}catch(e){return [e instanceof g.TypeError,e instanceof TypeError,e.message].join('|')}",
+        "true|false|Type error",
+    ),
+    (
         "/* 🗺 */ function  f /*keep*/ (a,b=2) {\r\n  /* 🦀 */ return a+b;\n }  return f.toString()",
         "function  f /*keep*/ (a,b=2) {\r\n  /* 🦀 */ return a+b;\n }",
     ),
@@ -136,6 +156,10 @@ fn live_class_and_dynamic_source() {
 
 const NATIVE: &[Case] = &[
     (
+        "let d=Object.getOwnPropertyDescriptor(RegExp,'input');let f=Object.getOwnPropertyDescriptor(RegExp,'$1').get;let p=Object.getOwnPropertyDescriptor(Object.prototype,'__proto__').get;delete f.name;gc();return [d.get.toString(),d.set.toString(),Function.prototype.toString.call(f),p.toString()].join('|')",
+        "function input() {\n    [native code]\n}|function input() {\n    [native code]\n}|function $1() {\n    [native code]\n}|function get __proto__() {\n    [native code]\n}",
+    ),
+    (
         "let m=new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,4,1,2,0,11]));let f=new WebAssembly.Instance(m).exports.f;let t=createGlobalObject().Function.prototype.toString;gc();return [t.call(f),String(f),f.toString()].join('|')",
         "function 0() {\n    [native code]\n}|function 0() {\n    [native code]\n}|function 0() {\n    [native code]\n}",
     ),
@@ -172,4 +196,81 @@ fn native_functions() {
 #[ignore = "requires bounded NATIVE_JSC"]
 fn live_native_functions() {
     compare(NATIVE, true)
+}
+
+#[test]
+fn source_calls_share_the_execution_budget() {
+    let program = compile(&units(
+        "function f(){}let t=Function.prototype.toString.bind(f);let n=0;for(let i=0;i<16;i++)n+=t().length;n",
+    )).unwrap();
+    assert_eq!(program.execute_value(100_000).unwrap().to_number(), 224.);
+    assert!(matches!(
+        program.execute_value(100),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+}
+
+#[test]
+fn bound_source_survives_a_job_and_collection() {
+    let program = compile(&units(
+        "function start(){let f=eval('(function job(){/* 🌱 */})');Promise.resolve(f).then(Function.prototype.call.bind(Function.prototype.toString)).then(s=>print(s))}start();fullGC()",
+    )).unwrap();
+    let mut output = Vec::new();
+    program
+        .execute_value_with_output(50_000, |args| {
+            output.push(args[0].as_utf16().unwrap().to_vec());
+        })
+        .unwrap();
+    assert_eq!(output, [units("function job(){/* 🌱 */}")]);
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_preserves_source() {
+    for &(body, expected) in SCRIPT.iter().chain(CLASSES).chain(NATIVE) {
+        let source = format!("let transcript = (()=>{{{body}}})(); transcript");
+        let program = compile(&units(&source)).unwrap();
+        let result =
+            jsc_rs::baseline::execute_script_with_baseline_and_output(&program, 200_000, |_| {})
+                .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        assert_eq!(
+            result.value.as_utf16().unwrap(),
+            units(expected),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pinned WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_pinned_source_regressions() {
+    let root = std::path::PathBuf::from(env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+        .join("JSTests/stress");
+    for name in [
+        "function-to-string.js",
+        "function-toString-arrow.js",
+        "arrowfunction-tostring.js",
+        "function-body-to-string-before-parameter-syntax-check.js",
+        "8bit-resolve-can-encounter-16bit-string.js",
+    ] {
+        let source = std::fs::read_to_string(root.join(name))
+            .unwrap()
+            .replace("testLoopCount", "3")
+            .replace("i < 50", "i < 4");
+        assert!(source.len() <= 4096, "{name}");
+        let native = Command::new(env::var_os("NATIVE_JSC").expect("set bounded NATIVE_JSC"))
+            .args(["-e", &source])
+            .output()
+            .unwrap();
+        assert!(
+            native.status.success() && native.stdout.is_empty(),
+            "{name}: {native:?}"
+        );
+        let mut printed = false;
+        compile(&units(&source))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .execute_value_with_output(500_000, |_| printed = true)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(!printed, "{name}");
+    }
 }

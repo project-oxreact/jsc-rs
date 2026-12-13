@@ -112,6 +112,45 @@ impl ObjectRef {
             && original("name", R::text("toString"))
     }
 
+    // Host-only conversions cannot enter script. Prove that the visible
+    // method is the intrinsic before taking this shortcut. A shadowing
+    // accessor must never run here, and a deleted method must stay deleted.
+    pub(in crate::interpreter) fn intrinsic_function_string(&self) -> Result<Option<R>, Error> {
+        if self.is_proxy() || self.has_to_primitive()? {
+            return Ok(None);
+        }
+        let realm = &self.0.realm;
+        let key = PropertyKey::from("toString");
+        let mut cursor = Some(self.identity());
+        while let Some(id) = cursor {
+            match realm
+                .space
+                .get_own_property(id, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => {
+                    if let R::Object(method) = realm.load(value)?
+                        && method.host_constructor()
+                            == Some(HostConstructor::Builtin(BuiltinFrame::FunctionToString))
+                    {
+                        return Ok(self.function_text());
+                    }
+                    return Ok(None);
+                }
+                Some(Property::Accessor { .. }) => return Ok(None),
+                None => cursor = realm.space.get_prototype_of(id).map_err(|_| Error::Heap)?,
+            }
+        }
+        let runtime = Runtime::new(realm);
+        if !runtime.inherits_object_prototype(self)? {
+            return Ok(None);
+        }
+        Ok(Some(match self.string_tag()? {
+            Some(tag) => R::text("[object ").concat(&tag)?.concat(&R::text("]"))?,
+            None => R::text("[object Function]"),
+        }))
+    }
+
     fn script_function_text(&self) -> Option<R> {
         let index = self.callback_info()?.index;
         let sources = self.0.realm.function_sources.borrow();
@@ -122,7 +161,7 @@ impl ObjectRef {
 
     /// Never consult mutable properties, follow a proxy target, or expose
     /// the source of the function wrapped by a bound function.
-    pub(crate) fn function_text(&self) -> Option<R> {
+    fn function_text(&self) -> Option<R> {
         if self.callback_info().is_some() {
             return self.script_function_text();
         }

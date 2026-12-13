@@ -82,10 +82,9 @@
 //!   and the instance finds the function objects it has made again by index
 //!   (see `wasm_function_holder`), so one function has one cell however it is
 //!   reached (by any of its export names, or out of a table that holds it) and
-//!   `===` works as it does there. The members `Function.prototype` has in the
-//!   engine and not in this realm (`call`, `apply`, `bind`, `toString`) read as
-//!   missing as values, as they do on script functions (a direct `f.call(...)`
-//!   still calls); `caller` and `arguments` are refused.
+//!   `===` works as it does there. `Function.prototype.toString` uses the
+//!   original function index even when the name is deleted or replaced.
+//!   Accesses to `caller` and `arguments` are refused.
 //! * A **memory** cell holds a [`wasm_exec::Memory`] handle, the same shared
 //!   store the instances that use the memory run over. Its `buffer` is a
 //!   fixed-length `ArrayBuffer` whose bytes are that store

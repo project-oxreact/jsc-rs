@@ -4,12 +4,8 @@
 //!
 //! The fixed script pins comma separators, holes and nullish elements, script
 //! `toLocaleString` overrides, arguments, exceptions, nested default arrays and
-//! cycle protection. Ignored tests compare a bounded generated corpus and a
-//! filtered pinned JSC stress file with the native shell.
-//!
-//! The upstream `8bit-resolve-can-encounter-16bit-string.js` case is not run:
-//! it depends on `Function.prototype.toString` source text, which this engine
-//! does not materialize. No silent skip is used; the limitation is explicit.
+//! cycle protection. An ignored test compares a bounded generated corpus.
+//! The function-source regressions also check the pinned locale/eval case.
 //!
 //! ```text
 //! NATIVE_JSC=/path/to/bounded/jsc WEBKIT_RELEASE=/path/to/release \

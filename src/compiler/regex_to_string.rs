@@ -67,6 +67,7 @@ impl Compiler<'_> {
         self.mov(result, value)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(generic)?;
+        self.virtual_function_tag(receiver, result, done, call)?;
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::ToString)),
             inputs,

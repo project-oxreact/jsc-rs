@@ -2157,18 +2157,6 @@ impl Builtin {
                         opcode: "Proxy operation",
                     });
                 }
-                if let RuntimeValue::Object(object) = first
-                    && object.is_callback()
-                    && !object.is_wasm_function()
-                {
-                    if let Some(text) = object.function_text() {
-                        return Ok(text);
-                    }
-                    return Err(Error::Unsupported {
-                        offset: self.offset,
-                        opcode: "Function.prototype.toString",
-                    });
-                }
                 let text = runtime.regexp_string(first, site)?;
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return Ok(RuntimeValue::String(units.into_owned().into()));

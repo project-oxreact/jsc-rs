@@ -85,6 +85,33 @@ print(JSON.stringify(Object.getOwnPropertyNames(f)), JSON.stringify(Object.getOw
     );
 }
 
+const FUNCTION_SOURCE: &str = r#"
+var e = E(), f = e.tab.get(2), t = createGlobalObject().Function.prototype.toString;
+delete f.name;
+gc();
+print(e.seven.toString());
+print(t.call(f));
+print(Function.prototype.toString.call(e.inc));
+"#;
+
+#[test]
+fn exported_and_table_functions_show_the_original_index() {
+    assert_eq!(
+        lines(&program(FUNCTION_SOURCE)),
+        [
+            "function 0() {\n    [native code]\n}",
+            "function 4() {\n    [native code]\n}",
+            "function 1() {\n    [native code]\n}"
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_function_source() {
+    compare_with_native(&program(FUNCTION_SOURCE));
+}
+
 /// A function that is not an export, got out of a table, is the same kind of object, and a function
 /// is one object however it is reached, before and after collections.
 #[test]
@@ -193,7 +220,6 @@ var h = FT(1, g).get(0); print(h === g, h instanceof Function, h.name);",
 /// Programs that run natively and need what this engine does not model of `Function.prototype` and
 /// `Object`: the refusal is explicit, never a wrong answer.
 const REFUSED: &[&str] = &[
-    "print(E().seven.toString())",
     "var f=E().seven; print(f.caller)",
     "var f=E().seven; print(f.arguments)",
     "var e=E(); print(e.seven.valueOf()===e.seven)",

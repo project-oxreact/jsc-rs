@@ -791,6 +791,13 @@ impl Realm {
             } else {
                 None
             };
+            // JSC uses the legacy property name for both accessors.
+            self.name_intrinsic(getter, function_prototype, name, 0.)?;
+            self.register_owner(getter);
+            if let Some(setter) = setter {
+                self.name_intrinsic(setter, function_prototype, name, 1.)?;
+                self.register_owner(setter);
+            }
             space.define_own_property(
                 regexp_constructor,
                 &name.into(),

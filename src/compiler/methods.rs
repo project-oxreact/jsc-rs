@@ -736,9 +736,7 @@ impl Compiler<'_> {
             {
                 self.typed_sort(method, &inputs, call, false)?
             }
-            Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
-                self.array_to_locale_string(&inputs, call)?
-            }
+            Host::ArrayMethod(ArrayMethod::ToLocaleString) => self.locale_string(&inputs, call)?,
             _ => self.emit_call(Callee::Host(host), &inputs, call, false)?,
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -1550,7 +1548,32 @@ impl Compiler<'_> {
         Ok(Some((shadow, args)))
     }
 
-    fn borrowed_object_to_string(&mut self, args: &[i32], call: (usize, usize)) -> Result<i32> {
+    // Only reached after establishing that toString resolves to the
+    // virtual Object.prototype method. A deleted Function.prototype
+    // method must observe @@toStringTag through an ordinary Get.
+    pub(super) fn virtual_function_tag(
+        &mut self,
+        receiver: i32,
+        result: i32,
+        done: Label,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let other = self.out.new_label();
+        let callable = self.conversion_test("op_is_callable", receiver)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(callable)], other)?;
+        let value = self.borrowed_object_to_string(&[receiver], call)?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(other)?;
+        Ok(())
+    }
+
+    pub(super) fn borrowed_object_to_string(
+        &mut self,
+        args: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
         let undefined = self.constant(Word::UNDEFINED)?;
         let receiver = args.first().copied().unwrap_or(undefined);
         let result = self.local()?;

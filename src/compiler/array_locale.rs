@@ -45,11 +45,55 @@
 use super::*;
 
 impl Compiler<'_> {
-    pub(super) fn array_to_locale_string(
-        &mut self,
-        inputs: &[i32],
-        call: (usize, usize),
-    ) -> Result<i32> {
+    pub(super) fn locale_string(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let array = self.out.new_label();
+        let done = self.out.new_label();
+        let function = self.conversion_test("op_is_callable", inputs[0])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(function)], array)?;
+        let result = self.function_locale_string(inputs[0], call)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(array)?;
+        let value = self.array_to_locale_string(inputs, call)?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    // Object.prototype.toLocaleString invokes the current toString with
+    // no arguments. In particular it does not use @@toPrimitive or valueOf.
+    fn function_locale_string(&mut self, receiver: i32, call: (usize, usize)) -> Result<i32> {
+        let method = self.out.new_label();
+        let done = self.out.new_label();
+        let key = self.constant(RuntimeValue::text("toString"))?;
+        let present = self.emit_call(
+            Callee::Host(Host::HasMethod {
+                home: Some(interpreter::PrototypeKind::Object),
+                optional: false,
+            }),
+            &[key, receiver],
+            call,
+            false,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(present)], method)?;
+        let result = self.borrowed_object_to_string(&[receiver], call)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(method)?;
+        let target = self.get_member((receiver, key))?;
+        let value = self.emit_call_with_receiver(
+            Callee::Register(target),
+            &[],
+            call,
+            false,
+            Some(receiver),
+        )?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    fn array_to_locale_string(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
         let array = inputs[0];
         let undefined = self.constant(Word::UNDEFINED)?;
         let locales = inputs.get(1).copied().unwrap_or(undefined);
@@ -98,12 +142,23 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jtrue"), &[Register(present)], custom)?;
 
-        let text = self.emit_call(
+        let ordinary = self.out.new_label();
+        let append = self.out.new_label();
+        let function = self.conversion_test("op_is_callable", value)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(function)], ordinary)?;
+        let localized = self.function_locale_string(value, call)?;
+        let text = self.string_value(localized, call)?;
+        self.out.branch(opcode("op_jmp"), &[], append)?;
+        self.out.bind(ordinary)?;
+        let fallback = self.emit_call(
             Callee::Host(Host::ArrayLocaleDefault),
             &[value],
             call,
             false,
         )?;
+        self.mov(text, fallback)?;
+        self.out.bind(append)?;
         let joined = self.binary(BinaryOp::Add, result, text, call.0)?;
         self.mov(result, joined)?;
         self.out.branch(opcode("op_jmp"), &[], advance)?;
