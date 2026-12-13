@@ -1,7 +1,72 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
-// Original Rust is BSD-3-Clause. The algorithms and diagnostic strings
-// follow WebKit Source/JavaScriptCore/runtime/{RegExpPrototype,StringPrototype}.cpp.
-// See ../interpreter/object/regex_replace.rs for notices and COPYING.LIB.
+// Original Rust is BSD-3-Clause. The algorithms and diagnostics are
+// adapted from WebKit Source/JavaScriptCore/runtime. See COPYING.LIB.
+
+// RegExpPrototype.cpp
+/*
+ *  Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2003-2021 Apple Inc. All rights reserved.
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Lesser General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Lesser General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Lesser General Public
+ *  License along with this library; if not, write to the Free Software
+ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ *
+ */
+
+// StringPrototype.cpp
+/*
+ *  Copyright (C) 1999-2001 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2004-2024 Apple Inc. All rights reserved.
+ *  Copyright (C) 2009 Torch Mobile, Inc.
+ *  Copyright (C) 2015 Jordan Harband (ljharb@gmail.com)
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Lesser General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Lesser General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Lesser General Public
+ *  License along with this library; if not, write to the Free Software
+ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ *
+ */
+
+// RegExpConstructor.cpp
+/*
+ *  Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2003-2019 Apple Inc. All rights reserved.
+ *  Copyright (C) 2009 Torch Mobile, Inc.
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Lesser General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Lesser General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Lesser General Public
+ *  License along with this library; if not, write to the Free Software
+ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ *
+ */
 
 //! Observable protocol steps run in strict VM frames. Never hold a matcher
 //! borrow while calling user code or coercing a value returned by a getter.
@@ -117,10 +182,8 @@ impl Compiler<'_> {
         }
         let pattern = self.snapshot(first)?;
         let create = self.out.new_label();
-        let branded =
-            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[first], (0, 0), false)?;
-        self.out
-            .branch(opcode("op_jtrue"), &[Register(branded)], create)?;
+        // RegExpCreate uses ToString even for a branded object when
+        // GetMethod found a nullish override.
         let missing = self.constant(Word::UNDEFINED)?;
         self.out.branch(
             opcode("op_jstricteq"),
@@ -262,6 +325,22 @@ impl Compiler<'_> {
         self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
         let next = self.out.new_label();
         let finish = self.out.new_label();
+        // After the observable reset, a pristine native exec cannot run
+        // script. Consume just capture zero, retaining a VM budget check
+        // on every iteration, including empty matches.
+        let input = self.regex_step(RegexStep::FlatInput, &[input])?;
+        let native = self.regex_step(RegexStep::NativeExec, &[rx])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(native)], next)?;
+        let fast = self.out.new_label();
+        self.out.bind(fast)?;
+        let text = self.regex_step(RegexStep::MatchText, &[rx, input, unicode])?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(text)], finish)?;
+        self.set_member((array, count), text, true)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], fast)?;
+
         self.out.bind(next)?;
         let (result, found) = self.protocol_exec(rx, input)?;
         self.out
@@ -412,7 +491,7 @@ impl Compiler<'_> {
             &[Register(species), Register(intrinsic)],
             slow,
         )?;
-        let fast = self.regex_step(RegexStep::FastSplit, &[splitter])?;
+        let fast = self.regex_step(RegexStep::NativeExec, &[splitter])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(fast)], slow)?;
         let array = self.regex_step(RegexStep::Split, &[input, splitter, limit])?;
@@ -422,6 +501,8 @@ impl Compiler<'_> {
         self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(limit)], done)?;
+        // Share one UTF-16 view across repeated advances and slices.
+        let input = self.regex_step(RegexStep::FlatInput, &[input])?;
         let size = self.iterator_member(input, "length")?;
         let nonempty = self.out.new_label();
         self.out

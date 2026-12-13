@@ -537,6 +537,26 @@ impl ObjectRef {
         index: usize,
         offset: usize,
     ) -> Result<R, Error> {
+        let Some(matched) = self.regex_exec_match(input, index, offset)? else {
+            return Ok(R::Scalar(Word::NULL));
+        };
+        let regex_cell = self
+            .0
+            .realm
+            .regexes
+            .get(self.0.id)
+            .ok_or_else(|| unsupported(offset))?;
+        self.0
+            .realm
+            .regex_exec_result(&matched, input, offset, regex_cell.borrow().named_groups())
+    }
+
+    pub(super) fn regex_exec_match(
+        &self,
+        input: &Arc<[u16]>,
+        index: usize,
+        offset: usize,
+    ) -> Result<Option<crate::regex_exec::ExecResult>, Error> {
         let Some(regex_cell) = self.0.realm.regexes.get(self.0.id) else {
             return Err(unsupported(offset));
         };
@@ -551,18 +571,12 @@ impl ObjectRef {
         if uses_last_index {
             self.set_last_index(end)?;
         }
-        match matched {
-            None => Ok(R::Scalar(Word::NULL)),
-            Some(matched) => {
-                self.0
-                    .realm
-                    .record_shared_legacy_match(input.clone(), &matched);
-                let regex = regex_cell.borrow();
-                self.0
-                    .realm
-                    .regex_exec_result(&matched, input, offset, regex.named_groups())
-            }
+        if let Some(result) = &matched {
+            self.0
+                .realm
+                .record_shared_legacy_match(input.clone(), result);
         }
+        Ok(matched)
     }
 
     /// Replace this RegExp's matcher with the compiled pattern of `pattern`.

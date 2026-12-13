@@ -1,7 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
-// Original Rust is BSD-3-Clause. Algorithm steps follow WebKit
-// Source/JavaScriptCore/runtime/RegExpPrototype.cpp. See regex_replace.rs
-// for upstream notices and COPYING.LIB.
+// Original Rust is BSD-3-Clause. The algorithms and diagnostics are
+// adapted from WebKit Source/JavaScriptCore/runtime. See COPYING.LIB.
+
+// RegExpPrototype.cpp
+/*
+ *  Copyright (C) 1999-2000 Harri Porten (porten@kde.org)
+ *  Copyright (C) 2003-2021 Apple Inc. All rights reserved.
+ *
+ *  This library is free software; you can redistribute it and/or
+ *  modify it under the terms of the GNU Lesser General Public
+ *  License as published by the Free Software Foundation; either
+ *  version 2 of the License, or (at your option) any later version.
+ *
+ *  This library is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *  Lesser General Public License for more details.
+ *
+ *  You should have received a copy of the GNU Lesser General Public
+ *  License along with this library; if not, write to the Free Software
+ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+ *
+ */
 
 //! Primitive operations only. The compiler keeps iteration state and all
 //! observable property accesses in the calling VM frame.
@@ -14,7 +34,9 @@ pub(crate) enum RegexStep {
     CheckSpecies,
     Sticky,
     Limit,
-    FastSplit,
+    NativeExec,
+    FlatInput,
+    MatchText,
     Split,
     Length,
     Slice,
@@ -33,7 +55,7 @@ impl Runtime<'_> {
         use RegexStep::*;
         match (step, args) {
             (CheckSpecies, [value]) => {
-                if matches!(value,R::Object(o) if o.is_array_constructor())
+                if matches!(value, R::Object(o) if o.is_array_constructor())
                     || self.array_factory_constructor(value)?
                 {
                     return Ok(value.clone());
@@ -72,7 +94,7 @@ impl Runtime<'_> {
                     .ok_or(Error::Heap)?;
                 Ok(R::String(units.into()))
             }
-            (FastSplit, [R::Object(rx)]) => {
+            (NativeExec, [R::Object(rx)]) => {
                 let proto = self.realm().prototypes()?.regexp;
                 let object = self.realm().root(proto)?;
                 let valid = rx.is_regexp()
@@ -83,10 +105,12 @@ impl Runtime<'_> {
                         .map_err(|_| Error::Heap)?
                         == Some(proto)
                     && rx.own_keys()?.len() == 1
-                    && matches!(object.own_data_property(&"exec".into()),
-                        Ok(DataProperty{value:R::Object(f),..})
-                        if f.host_constructor()==Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
-                            && self.realm().intrinsic_global(&f)==Some(self.realm().current_global()));
+                    && matches!(
+                        object.own_data_property(&"exec".into()),
+                        Ok(DataProperty { value: R::Object(f), .. })
+                            if f.host_constructor() == Some(HostConstructor::Builtin(BuiltinFrame::RegExpExec))
+                                && self.realm().intrinsic_global(&f) == Some(self.realm().current_global())
+                    );
                 Ok(Word::from_bool(valid).into())
             }
             (Split, [input, sep, limit]) => {
@@ -109,19 +133,36 @@ impl Runtime<'_> {
                 );
                 Ok(Word::from_number_purified(next as f64).into())
             }
-            (Exec, [R::Object(rx), input, index]) => {
-                // The input property of every result can share this immutable
-                // allocation, even when a script retains earlier matches.
-                let input = match input {
-                    R::String(text) if text.len() <= HOST_STRING_LIMIT => text.clone(),
-                    _ => input
-                        .try_string_units(HOST_STRING_LIMIT)?
-                        .into_owned()
-                        .into(),
+            (FlatInput, [input]) => Ok(R::String(shared_input(input)?)),
+            (MatchText, [R::Object(rx), R::String(input), unicode]) => {
+                let index = rx.last_index(site.offset)?;
+                let Some(matched) = rx.regex_exec_match(input, index, site.offset)? else {
+                    return Ok(Word::NULL.into());
                 };
+                if matched.index == matched.end {
+                    let next =
+                        advance_string_index(input, rx.last_index(site.offset)?, unicode.truthy());
+                    rx.set_last_index(next)?;
+                }
+                Ok(R::String(input[matched.index..matched.end].into()))
+            }
+            (Exec, [R::Object(rx), input, index]) => {
+                let input = shared_input(input)?;
                 rx.regex_exec_at(&input, regex::to_length(index.to_number()), site.offset)
             }
             _ => Err(Error::Heap),
         }
+    }
+}
+
+// The input property of every result can share this immutable allocation,
+// even when a script retains earlier matches.
+fn shared_input(input: &R) -> Result<Arc<[u16]>, Error> {
+    match input {
+        R::String(text) if text.len() <= HOST_STRING_LIMIT => Ok(text.clone()),
+        _ => Ok(input
+            .try_string_units(HOST_STRING_LIMIT)?
+            .into_owned()
+            .into()),
     }
 }

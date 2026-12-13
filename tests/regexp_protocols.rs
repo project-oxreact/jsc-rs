@@ -4,6 +4,10 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        include_str!("regexp_protocols/edges.js"),
+        include_str!("regexp_protocols/edges.txt"),
+    ),
+    (
         include_str!("regexp_protocols/split.js"),
         include_str!("regexp_protocols/split.txt"),
     ),
@@ -79,4 +83,11 @@ fn capture_iteration_uses_the_callers_budget() {
     "#;
     assert!(matches!(run(source, 900), Err(Error::BudgetExceeded(_))));
     assert_eq!(run(source, 500_000).unwrap(), "129\n");
+}
+
+#[test]
+fn native_empty_matches_still_charge_each_iteration() {
+    let source = "print('a'.repeat(512).match(/(?:)/g).length)";
+    assert!(matches!(run(source, 1200), Err(Error::BudgetExceeded(_))));
+    assert_eq!(run(source, 25_000).unwrap(), "513\n");
 }
