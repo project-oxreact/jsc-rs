@@ -299,6 +299,15 @@ impl Runtime<'_> {
                 };
             }
         }
+        // A typed array and a string have no `flat` or `flatMap`: the property is read, and an
+        // absent one is the `TypeError` of the call.
+        if home == Some(PrototypeKind::Array)
+            && (key.key()? == PropertyKey::from("flat")
+                || key.key()? == PropertyKey::from("flatMap"))
+            && (receiver.is_string_like() || matches!(receiver, R::Object(o) if o.is_typed()))
+        {
+            return Ok(true);
+        }
         // `indexOf`, `lastIndexOf`, `includes`, `with` and `toSpliced` are functions of the realm too. Strings and the
         // views and collections that have methods of their own keep their lookups; an array, an
         // ordinary object and a number read the property like any other call, and an absent one
@@ -311,6 +320,8 @@ impl Runtime<'_> {
                     || k == PropertyKey::from("includes")
                     || k == PropertyKey::from("with")
                     || k == PropertyKey::from("toSpliced")
+                    || k == PropertyKey::from("flat")
+                    || k == PropertyKey::from("flatMap")
             )
             && match receiver {
                 R::Object(object) => {

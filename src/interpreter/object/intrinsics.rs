@@ -293,6 +293,7 @@ impl BuiltinFrame {
                 | ArrayBuiltin::ToReversed
                 | ArrayBuiltin::Pop
                 | ArrayBuiltin::Shift
+                | ArrayBuiltin::Flat
                 | ArrayBuiltin::ToLocaleString,
             )
             | Self::Array(ArrayBuiltin::ToString)

@@ -113,7 +113,7 @@ impl Compiler<'_> {
 
     /// Box the receiver, read and convert length, then check that the callback
     /// is callable, in the pinned builtins' order.
-    fn prepare_callback(
+    pub(super) fn prepare_callback(
         &mut self,
         method: Iteration,
         receiver_value: i32,

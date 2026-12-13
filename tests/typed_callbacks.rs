@@ -367,13 +367,18 @@ fn inherited_typed_methods() {
             "print(new Uint8Array(2).map(function () { return {valueOf: function () { return 3 }} }) + '')",
             "3,3",
         ),
+        (
+            "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
     ] {
         assert_eq!(lines(source).join("\n"), expected, "{source}");
     }
 }
 
-const REFUSED: [&str; 1] =
-    ["try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }"];
+/// Nothing is refused any more: a typed array has no `flatMap`, which is a `TypeError` as
+/// natively, and is one of the programs above.
+const REFUSED: [&str; 0] = [];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

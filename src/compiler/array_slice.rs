@@ -40,6 +40,7 @@ pub(super) enum Step {
     DeleteCount,
     Count,
     WithIndex,
+    Depth,
 }
 
 impl Step {
@@ -325,6 +326,8 @@ impl Step {
                     }
                 }
             }
+            // `flat`: the depth, `ToIntegerOrInfinity` of the argument and not below zero.
+            Self::Depth => builtins::to_integer_or_infinity(first.try_to_number()?).max(0.0),
             // `with`: the index to replace, or the `RangeError` of an index outside the array.
             Self::WithIndex => {
                 let length = args[1].try_to_number()?;

@@ -212,7 +212,6 @@ pub(super) enum Host {
     },
     CheckFunctionMethod,
     Forward(bool),
-    FlatMapAppend,
     ArrayMethod(ArrayMethod),
     /// `Array.prototype.push` called with a spread argument list that has no
     /// concrete function value to receive the variadic call.
@@ -224,6 +223,8 @@ pub(super) enum Host {
     ArrayWithFast,
     /// `[array, rest]`: `toSpliced` of a plain array, or `undefined` when it is not one.
     ArrayToSplicedFast,
+    ArrayFlatFast,
+    ArrayFlatAppend,
     /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
     ArrayLocaleLength,
     ArrayLocaleDefault,
@@ -927,6 +928,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                         | ArrayMethod::Splice
                         | ArrayMethod::With
                         | ArrayMethod::ToSpliced
+                        | ArrayMethod::Flat
                 ))
                 || (typed
                     && matches!(
@@ -942,10 +944,8 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                     ))
         }
         Host::ArrayIteration(method) => {
-            // Only `flatMap` is still a virtual method of an array. The other iteration methods
-            // are functions of `Array.prototype` to find.
-            (receiver.is_array() && method == Iteration::FlatMap)
-                || (typed && method != Iteration::FlatMap)
+            // The iteration methods are functions of `Array.prototype` to find.
+            typed && method != Iteration::FlatMap
         }
         Host::NumberMethod(_) => receiver.as_scalar().is_some_and(Word::is_number),
         Host::CollectionMethod(method) => method == CollectionMethod::Set && typed,
@@ -2100,10 +2100,6 @@ impl Builtin {
             | Host::CheckConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
-            Host::FlatMapAppend => {
-                first.array_flat_map_append(argument(args, 1))?;
-                Word::UNDEFINED
-            }
             Host::Typed(_) => unreachable!(),
             Host::TypedIteration(step) => {
                 return runtime.typed_callback_step(step, args, site);
@@ -2143,6 +2139,19 @@ impl Builtin {
             }
             Host::ArrayToSplicedFast => {
                 return first.array_to_spliced_fast(argument(args, 1));
+            }
+            Host::ArrayFlatAppend => {
+                return first.array_flat_append(argument(args, 1), argument(args, 2));
+            }
+            Host::ArrayFlatFast => {
+                if let RuntimeValue::Object(array) = first
+                    && array.has_array_storage()
+                    && !array.is_proxy()
+                    && runtime.plain_array_copy(array)?
+                {
+                    return first.array_flat_fast(argument(args, 1));
+                }
+                Word::UNDEFINED
             }
             Host::ArrayToSplicedPlan => {
                 if !first.is_array() {

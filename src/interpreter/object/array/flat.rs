@@ -93,32 +93,110 @@ impl R {
         Ok(R::Object(result))
     }
 
-    /// Append one `flatMap` callback result to the dense result. Array results
-    /// are flattened exactly one level; holes are skipped and inherited
-    /// indexes are included.
-    pub(crate) fn array_flat_map_append(&self, value: &R) -> Result<(), Error> {
-        let result = self.object()?;
-        let mut length = result.array_length()?;
-        if value.is_array() {
-            let child = value.object()?;
-            let remaining = MAX_FLAT_ELEMENTS.saturating_sub(length as usize);
-            let indices = present_indices_bounded(child, remaining)?;
-            for index in indices {
-                if length as usize >= MAX_FLAT_ELEMENTS {
-                    return Err(Error::StringLimit);
-                }
-                let item = child.array_get(index)?;
-                put_data(result, length, item)?;
-                length = length.checked_add(1).ok_or(Error::StringLimit)?;
-            }
-        } else {
-            if length as usize >= MAX_FLAT_ELEMENTS {
-                return Err(Error::StringLimit);
-            }
-            put_data(result, length, value.clone())?;
+    /// `flat` of a plain array with a depth that is a number or left out, when every array it
+    /// would flatten is plain too (data elements, no indexed property on a prototype, not a
+    /// proxy, not on the path already), so that nothing can run script or loop; otherwise
+    /// `undefined`, and the frame runs the algorithm itself.
+    pub(crate) fn array_flat_fast(&self, depth: &R) -> Result<R, Error> {
+        let none = R::Scalar(Word::UNDEFINED);
+        let R::Object(array) = self else {
+            return Ok(none);
+        };
+        let limit = match depth.as_scalar() {
+            Some(word) if word.is_undefined() => 1.0,
+            Some(word) => match word.as_number() {
+                Some(number) if number.is_nan() => 0.0,
+                Some(number) => number.trunc().max(0.0),
+                None => return Ok(none),
+            },
+            None => return Ok(none),
+        };
+        if !flat_is_plain(array, limit)? {
+            return Ok(none);
         }
-        Ok(())
+        self.array_flat(std::slice::from_ref(depth))
     }
+
+    /// `flatMap` of a callback result that is a plain array, into a plain array that ends at
+    /// `at`: the elements are defined one after the other and the index after the last is
+    /// returned. Anything else, which can run script or fail, is `undefined` and the frame calls
+    /// the general helper.
+    pub(crate) fn array_flat_append(&self, child: &R, at: &R) -> Result<R, Error> {
+        let none = R::Scalar(Word::UNDEFINED);
+        let (R::Object(target), R::Object(source)) = (self, child) else {
+            return Ok(none);
+        };
+        let Some(at) = at.as_scalar().and_then(Word::as_number) else {
+            return Ok(none);
+        };
+        if source.is_proxy()
+            || !source.plain_search_array()?
+            || !target.plain_push_pop(true)?
+            || f64::from(target.array_length()?) != at
+        {
+            return Ok(none);
+        }
+        let mut length = target.array_length()?;
+        let headroom = MAX_FLAT_ELEMENTS.saturating_sub(length as usize);
+        let indices = present_indices_bounded(source, headroom).or(Err(Error::StringLimit))?;
+        for index in indices {
+            let item = source.array_get(index)?;
+            put_data(target, length, item)?;
+            length += 1;
+        }
+        Ok(R::Scalar(Word::from_number_purified(f64::from(length))))
+    }
+}
+
+/// Whether `array` and every array that `flat` with `depth` would look into are plain arrays:
+/// real arrays with data elements and no indexed property on a prototype, none of them on the
+/// path above it, within a bounded amount of work and nesting.
+fn flat_is_plain(array: &ObjectRef, depth: f64) -> Result<bool, Error> {
+    let mut work = 0usize;
+    let mut active = HashSet::new();
+    let mut stack: Vec<(ObjectRef, Vec<u32>, usize, f64)> = Vec::new();
+    if array.is_proxy() || !array.plain_search(None)? {
+        return Ok(false);
+    }
+    active.insert(array.0.id);
+    stack.push((array.clone(), present_indices(array, &mut work)?, 0, depth));
+    while let Some(top) = stack.last_mut() {
+        let Some(&index) = top.1.get(top.2) else {
+            let finished = stack.pop().expect("frame exists");
+            active.remove(&finished.0.0.id);
+            continue;
+        };
+        top.2 += 1;
+        let remaining = top.3;
+        let value = top.0.array_get(index)?;
+        if remaining <= 0.0 {
+            continue;
+        }
+        // A proxy of an array is flattened too, through the traps: the frame does that.
+        if matches!(&value, R::Object(object) if object.is_proxy()) {
+            return Ok(false);
+        }
+        if !value.is_array() {
+            continue;
+        }
+        let child = value.object()?;
+        if child.is_proxy()
+            || !child.plain_search(None)?
+            || active.contains(&child.0.id)
+            || stack.len() >= MAX_FLAT_DEPTH
+        {
+            return Ok(false);
+        }
+        let indices = present_indices(child, &mut work)?;
+        active.insert(child.0.id);
+        let next = if remaining.is_infinite() {
+            remaining
+        } else {
+            remaining - 1.0
+        };
+        stack.push((child.clone(), indices, 0, next));
+    }
+    Ok(true)
 }
 
 fn flatten(array: &ObjectRef, depth: f64) -> Result<Vec<R>, Error> {

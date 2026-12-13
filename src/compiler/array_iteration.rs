@@ -120,23 +120,14 @@ impl Compiler<'_> {
         let reducing = matches!(method, Reduce | ReduceRight);
         let index = self.snapshot(if reverse { length } else { zero })?;
         match method {
-            Map | Filter | FlatMap => {
+            Map | Filter => {
                 let size = if method == Map {
                     length
                 } else {
-                    if method == Filter {
-                        output_index = Some(self.snapshot(zero)?);
-                    }
+                    output_index = Some(self.snapshot(zero)?);
                     zero
                 };
-                if method == FlatMap {
-                    self.emit(
-                        "op_new_array_with_size",
-                        &[Register(result), Register(size)],
-                    )?;
-                } else {
-                    self.array_species_create(array, size, result, call)?;
-                }
+                self.array_species_create(array, size, result, call)?;
             }
             _ => {
                 let initial = match method {
@@ -206,14 +197,6 @@ impl Compiler<'_> {
         match method {
             ForEach => {}
             Map => self.set_member((result, index), value, true)?,
-            FlatMap => {
-                self.emit_call(
-                    Callee::Host(Host::FlatMapAppend),
-                    &[result, value],
-                    call,
-                    false,
-                )?;
-            }
             Filter => {
                 self.out
                     .branch(opcode("op_jfalse"), &[Register(value)], advance)?;
