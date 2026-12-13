@@ -166,8 +166,8 @@ impl Snapshot {
         }
         let (parent, intrinsic, frozen) =
             object.prototype_info().map_err(|_| Failure::Unsupported)?;
-        if intrinsic {
-            let id = self.intrinsic(&object, parent, frozen)?;
+        if let Some(kind) = intrinsic {
+            let id = self.intrinsic(&object, kind, parent, frozen)?;
             self.ids.insert(key, id);
             return Ok(id);
         }
@@ -190,7 +190,7 @@ impl Snapshot {
         &mut self,
         properties: &mut Properties,
         key: Vec<u16>,
-        id: usize,
+        slot: Slot,
     ) -> Result<(), Failure> {
         if self.properties >= MAX_PROPERTIES {
             return Err(Failure::Execution);
@@ -198,14 +198,7 @@ impl Snapshot {
         self.properties += 1;
         self.charge(key.len())?;
         let key: Arc<[u16]> = key.into();
-        properties.units += key.len() + mutation::payload_units(self.entries.get(&id));
-        let slot = if properties.regexp.is_some() && regexp::is_last_index(&key) {
-            Slot::last_index(id, properties.frozen)
-        } else if properties.frozen {
-            Slot::frozen(id)
-        } else {
-            Slot::plain(id)
-        };
+        properties.units += key.len() + mutation::payload_units(self.entries.get(&slot.id));
         properties.lookup.insert(key.clone(), slot);
         properties.ordered.push(key);
         Ok(())
@@ -282,12 +275,20 @@ impl Snapshot {
                 {
                     continue;
                 }
-                let value = object.own_data(&key).map_err(|_| Failure::Unsupported)?;
+                let property = object
+                    .own_data_property(&key)
+                    .map_err(|_| Failure::Unsupported)?;
                 let PropertyKey::String(units) = key else {
                     return Err(Failure::Unsupported);
                 };
-                let token = self.value(value)?;
-                self.insert(&mut properties, units, token)?;
+                let token = self.value(property.value)?;
+                let slot = Slot::data(
+                    token,
+                    property.writable,
+                    property.enumerable,
+                    property.configurable,
+                );
+                self.insert(&mut properties, units, slot)?;
             }
             let data = Object::Data {
                 id,
@@ -565,6 +566,144 @@ mod tests {
             panic!("unexpected throw");
         };
         value
+    }
+
+    #[test]
+    fn error_snapshots_share_only_the_actual_intrinsic_prototypes() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let snapshot = |script: &str| ctx.store_result(result(script)).unwrap();
+        let base = snapshot("Error.prototype");
+        let object = snapshot("Object.prototype");
+        let mut seen = HashSet::new();
+        for name in crate::interpreter::ERROR_NAMES {
+            let prototype = snapshot(&format!("{name}.prototype"));
+            assert!(seen.insert(prototype));
+            assert_eq!(
+                ctx.prototype(prototype),
+                Some(if name == "Error" { object } else { base })
+            );
+            let instance = snapshot(&format!("new {name}()"));
+            assert_eq!(ctx.prototype(instance), Some(prototype));
+            for (key, text) in [("name", name), ("message", "")] {
+                let inherited = ctx.get_property(instance, &units(key)).unwrap();
+                assert_eq!(ctx.get_property(prototype, &units(key)), Ok(inherited));
+                assert_eq!(
+                    ctx.decode(inherited).unwrap().text().unwrap().as_ref(),
+                    units(text)
+                );
+            }
+            assert_eq!(ctx.stringify_json(prototype, 0), Ok(Some("{}".into())));
+        }
+        let fake = snapshot("({name:'TypeError',message:''})");
+        assert!(!seen.contains(&fake));
+        assert_eq!(ctx.prototype(fake), Some(object));
+        let child = snapshot("Object.create(TypeError.prototype)");
+        let proto = snapshot("TypeError.prototype");
+        assert_eq!(ctx.prototype(child), Some(proto));
+        let shadow = snapshot("let e=new TypeError('bad'); e.name='own'; e.code=7; e");
+        assert_eq!(
+            ctx.stringify_json(shadow, 0),
+            Ok(Some(r#"{"name":"own","code":7}"#.into()))
+        );
+        assert_eq!(ctx.delete_property(shadow, &units("name")), Ok(true));
+        assert_eq!(
+            ctx.get_property(shadow, &units("name")),
+            ctx.get_property(proto, &units("name"))
+        );
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn thrown_errors_keep_aliases_and_inherit_from_their_own_context() {
+        let id = OpaqueJSContext::create().unwrap();
+        let sibling =
+            OpaqueJSContext::create_in_group(OpaqueJSContext::group(id).unwrap()).unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let other = OpaqueJSContext::lookup(sibling).unwrap();
+        let script = "let c={}, e=new TypeError('bad',{cause:c}); e.alias=c; c.error=e; throw e";
+        let Completion::Thrown(value) = evaluate(&units(script), INSTRUCTION_BUDGET).unwrap()
+        else {
+            panic!("expected a thrown error");
+        };
+        let error = ctx.store_result(value).unwrap();
+        let proto = ctx.prototype(error).unwrap();
+        let base = ctx.prototype(proto).unwrap();
+        let cause = ctx.get_property(error, &units("cause")).unwrap();
+        assert_eq!(ctx.get_property(error, &units("alias")), Ok(cause));
+        assert_eq!(ctx.get_property(cause, &units("error")), Ok(error));
+        assert_eq!(ctx.delete_property(error, &units("alias")), Ok(true));
+        assert_eq!(ctx.stringify_json(error, 0), Ok(Some("{}".into())));
+        let name = units("name");
+        let message = units("message");
+        let original = ctx.get_property(error, &name).unwrap();
+        let bad = ctx.get_property(error, &message).unwrap();
+        ctx.set_property(proto, &name, bad, 0).unwrap();
+        assert_eq!(ctx.get_property(error, &name), Ok(bad));
+        assert_eq!(ctx.delete_property(error, &message), Ok(true));
+        assert_eq!(
+            ctx.get_property(error, &message),
+            ctx.get_property(proto, &message)
+        );
+        let next = ctx.store_result(result("new TypeError()")).unwrap();
+        assert_eq!(ctx.get_property(next, &name), Ok(bad));
+        let local = other.store_result(result("new TypeError()")).unwrap();
+        let local_proto = other.prototype(local).unwrap();
+        assert_ne!(local_proto, proto);
+        assert_ne!(other.prototype(local_proto), Some(base));
+        let local_name = other.get_property(local, &name).unwrap();
+        assert_ne!(original, local_name);
+        assert_eq!(
+            other.decode(local_name).unwrap().text().unwrap().as_ref(),
+            units("TypeError")
+        );
+        let foreign = OpaqueJSContext::create().unwrap();
+        let isolated = OpaqueJSContext::lookup(foreign).unwrap();
+        for handle in [error, cause, proto, base, original] {
+            assert!(isolated.decode(handle).is_none());
+        }
+        OpaqueJSContext::release(foreign);
+        drop(ctx);
+        OpaqueJSContext::release(id);
+        assert_eq!(other.prototype(error), Some(proto));
+        assert_eq!(other.get_property(error, &name), Ok(bad));
+        assert_eq!(other.delete_property(proto, &name), Ok(true));
+        assert_eq!(
+            other.get_property(error, &name),
+            other.get_property(base, &name)
+        );
+        assert_eq!(other.get_property(local, &name), Ok(local_name));
+        OpaqueJSContext::release(sibling);
+    }
+
+    #[test]
+    fn modified_error_prototypes_and_callable_edges_fail_atomically() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let error = ctx.store_result(result("new TypeError()")).unwrap();
+        let name = ctx.get_property(error, &units("name")).unwrap();
+        let count = ctx.values.lock().unwrap().len();
+        for script in [
+            "TypeError.prototype.name='other'; new TypeError()",
+            "Error.prototype.message='changed'; new TypeError()",
+            "TypeError.prototype.constructor=RangeError; TypeError.prototype",
+            "delete TypeError.prototype.constructor; TypeError.prototype",
+            "TypeError.prototype.extra=1; ({e:new TypeError()})",
+            "Object.freeze(TypeError.prototype); new TypeError()",
+            "Object.setPrototypeOf(TypeError.prototype,Object.prototype); new TypeError()",
+            "Object.defineProperty(TypeError.prototype,'name',{enumerable:true}); new TypeError()",
+            "Object.defineProperty(Error.prototype,'message',{writable:false}); TypeError.prototype",
+            "new TypeError('bad',{cause:TypeError})",
+        ] {
+            assert_eq!(
+                ctx.store_result(result(script)),
+                Err(Failure::Unsupported),
+                "{script}"
+            );
+            assert_eq!(ctx.values.lock().unwrap().len(), count);
+            assert_eq!(ctx.get_property(error, &units("name")), Ok(name));
+        }
+        OpaqueJSContext::release(id);
     }
 
     #[test]

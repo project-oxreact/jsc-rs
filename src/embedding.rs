@@ -4,10 +4,14 @@
 
 //! Initial Linux x86-64 context and evaluation API for independent scripts.
 //!
-//! Scripts can return or throw primitives, plain objects, arrays, Dates,
+//! Scripts can return or throw primitives, plain objects, arrays, Errors, Dates,
 //! regular expressions, fixed ArrayBuffers and supported typed arrays.
-//! The context snapshots string-keyed data properties,
+//! The context snapshots string-keyed data properties and their attributes,
 //! array lengths and direct prototype links, preserving aliases and data cycles.
+//! Each context has its own Error prototype and native error subtypes with
+//! non-enumerable name and message defaults. Snapshots verify the prototype
+//! chain and data descriptors before reusing these objects. The callable
+//! constructor links are checked for identity and omitted from the snapshot.
 //! Each graph is limited to 4,096 objects, 16,384 properties and 1,048,576
 //! UTF-16 units across keys and string values. Each stored BigInt magnitude
 //! counts four units per 64-bit limb, including through a primitive wrapper.
@@ -99,8 +103,7 @@
 //! would discard their internal state.
 //! Sparse arrays charge stored keys and length only. Serialization looks up
 //! inherited array elements and limits array and Date prototype probes to
-//! 1,048,576 per call. The snapshot has no enumerability metadata for special
-//! objects such as errors. JSON parsing accepts up to 8 Mi UTF-16 units and
+//! 1,048,576 per call. JSON parsing accepts up to 8 Mi UTF-16 units and
 //! 16,385 values including duplicates, subject to graph limits.
 //! Serialization visits at most 65,536 expanded properties or array slots
 //! and emits at most 8 MiB of UTF-8 before conversion to JSStringRef. Both

@@ -24,8 +24,7 @@ mod string_split;
 mod symbols;
 mod typed;
 mod wasm;
-use super::HOST_STRING_LIMIT;
-use super::{Error, RuntimeValue as R, Word, date::DateSlots};
+use super::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word, date::DateSlots};
 use crate::{
     handles::Value,
     objects::{CollectionKind, ObjError, ObjectSpace},
@@ -313,21 +312,40 @@ impl Realm {
     }
 }
 
+pub(crate) struct DataProperty {
+    pub value: R,
+    pub writable: bool,
+    pub enumerable: bool,
+    pub configurable: bool,
+}
+
 impl ObjectRef {
     /// Identity within this result's realm, shared by independently rooted aliases.
     pub(crate) fn identity(&self) -> Value {
         self.0.id
     }
 
-    /// Direct parent, shared Object/Array prototype identity, and frozen state.
-    /// A partially restricted object needs individual descriptor information.
-    pub(crate) fn prototype_info(&self) -> Result<(Option<Self>, bool, bool), Error> {
+    /// Direct parent, identity of a snapshot-supported intrinsic, and frozen state.
+    /// Snapshots support non-extensible objects only when fully frozen.
+    pub(crate) fn prototype_info(
+        &self,
+    ) -> Result<(Option<Self>, Option<PrototypeKind>, bool), Error> {
         let Root { realm, id, .. } = &*self.0;
         let parent = realm.space.get_prototype_of(*id).map_err(|_| Error::Heap)?;
-        let intrinsic = realm
-            .prototypes
-            .get()
-            .is_some_and(|p| *id == p.object || *id == p.array || *id == p.regexp);
+        let intrinsic = realm.prototypes.get().and_then(|p| {
+            if *id == p.object {
+                Some(PrototypeKind::Object)
+            } else if *id == p.array {
+                Some(PrototypeKind::Array)
+            } else if *id == p.regexp {
+                Some(PrototypeKind::RegExp)
+            } else {
+                p.errors
+                    .iter()
+                    .position(|item| item == id)
+                    .map(PrototypeKind::Error)
+            }
+        });
         let frozen = !realm.space.is_extensible(*id).map_err(|_| Error::Heap)?;
         if frozen && !realm.space.is_frozen(*id).map_err(|_| Error::Heap)? {
             return Err(Error::Property);
@@ -355,16 +373,29 @@ impl ObjectRef {
 
     /// Read an enumerated data property without invoking a getter.
     pub(crate) fn own_data(&self, key: &PropertyKey) -> Result<R, Error> {
+        Ok(self.own_data_property(key)?.value)
+    }
+
+    pub(crate) fn own_data_property(&self, key: &PropertyKey) -> Result<DataProperty, Error> {
         let Root { realm, id, .. } = &*self.0;
-        let property = realm
+        let Some(crate::property::Property::Data {
+            value,
+            writable,
+            enumerable,
+            configurable,
+        }) = realm
             .space
             .get_own_property(*id, key)
-            .map_err(|_| Error::Heap)?;
-        let value = property
-            .as_ref()
-            .and_then(|p| p.value())
-            .ok_or(Error::Property)?;
-        realm.load(*value)
+            .map_err(|_| Error::Heap)?
+        else {
+            return Err(Error::Property);
+        };
+        Ok(DataProperty {
+            value: realm.load(value)?,
+            writable,
+            enumerable,
+            configurable,
+        })
     }
 
     /// The time value of a Date object, or None for any other object.

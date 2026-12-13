@@ -9,9 +9,8 @@
 
 use super::prototypes::Intrinsic;
 use super::{
-    Chain, Entry, Failure, Field, MAX_UNITS, Object, OpaqueJSContext, Properties, Property,
-    RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, date, fresh_id, register_immediate,
-    value,
+    Chain, Failure, Field, MAX_UNITS, Object, OpaqueJSContext, Properties, Property, RuntimeValue,
+    Slot, Snapshot, Value, ValueBits, Values, date, register_immediate, value,
 };
 use crate::regex_exec::RegExp;
 use crate::regexp::{Flags, flags_string, parse_flags};
@@ -55,10 +54,6 @@ fn named(key: &[u16], name: &str) -> bool {
     key.len() == name.len() && key.iter().copied().eq(name.encode_utf16())
 }
 
-pub(super) fn is_last_index(key: &[u16]) -> bool {
-    named(key, "lastIndex")
-}
-
 pub(super) fn is_accessor(key: &[u16]) -> bool {
     named(key, "source")
         || named(key, "flags")
@@ -69,15 +64,7 @@ pub(super) fn is_accessor(key: &[u16]) -> bool {
 // evaluating the getter uses the receiver's slots, not the prototype's.
 pub(super) fn install_accessors(values: &mut Values, props: &mut Properties) -> Option<()> {
     for (key, text) in [("source", "(?:)"), ("flags", "")] {
-        let id = fresh_id()?;
-        values.insert(
-            id,
-            Entry {
-                value: Value::String(text.encode_utf16().collect()),
-                protections: 0,
-            },
-        );
-        props.units += text.len();
+        let id = props.prototype_string(values, text)?;
         props.add(
             &key.encode_utf16().collect::<Vec<_>>(),
             Slot::regexp_getter(id),
@@ -322,7 +309,11 @@ impl OpaqueJSContext {
         let mut properties = self.prototypes.properties(false);
         graph.attach_regexp(&mut properties, raw, flags)?;
         let zero = graph.value(ValueBits::from_i32(0).into())?;
-        graph.insert(&mut properties, "lastIndex".encode_utf16().collect(), zero)?;
+        graph.insert(
+            &mut properties,
+            "lastIndex".encode_utf16().collect(),
+            Slot::data(zero, true, false, false),
+        )?;
         let object = Object::Data {
             id,
             array: false,

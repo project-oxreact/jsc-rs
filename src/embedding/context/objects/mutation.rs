@@ -28,18 +28,18 @@ impl Slot {
         Self { id, flags: 0 }
     }
 
-    pub(super) fn frozen(id: usize) -> Self {
-        Self {
-            id,
-            flags: READ_ONLY | DONT_DELETE,
+    pub(super) fn data(id: usize, writable: bool, enumerable: bool, configurable: bool) -> Self {
+        let mut flags = 0;
+        if !writable {
+            flags |= READ_ONLY;
         }
-    }
-
-    pub(super) fn last_index(id: usize, frozen: bool) -> Self {
-        Self {
-            id,
-            flags: DONT_ENUM | DONT_DELETE | if frozen { READ_ONLY } else { 0 },
+        if !enumerable {
+            flags |= DONT_ENUM;
         }
+        if !configurable {
+            flags |= DONT_DELETE;
+        }
+        Self { id, flags }
     }
 
     pub(super) fn regexp_getter(id: usize) -> Self {

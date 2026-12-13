@@ -2,7 +2,7 @@
 //! Translation between the strict JSON parser and context handles.
 //! No interpreter realm or script execution is needed for either direction.
 
-use super::{Failure, MAX_PROPERTIES, Object, OpaqueJSContext, Snapshot, Value, ValueBits};
+use super::{Failure, MAX_PROPERTIES, Object, OpaqueJSContext, Slot, Snapshot, Value, ValueBits};
 use crate::json::{self, Value as Json};
 use std::{collections::HashSet, sync::Arc};
 
@@ -31,7 +31,9 @@ impl OpaqueJSContext {
                 Json::Object(object) => {
                     for (key, item) in object.into_entries() {
                         let token = graph.import(item, &mut pending).ok()?;
-                        graph.insert(&mut properties, key, token).ok()?;
+                        graph
+                            .insert(&mut properties, key, Slot::plain(token))
+                            .ok()?;
                     }
                 }
                 Json::Array(items) => {
@@ -39,14 +41,18 @@ impl OpaqueJSContext {
                     for (index, item) in items.into_iter().enumerate() {
                         let token = graph.import(item, &mut pending).ok()?;
                         graph
-                            .insert(&mut properties, index_key(index), token)
+                            .insert(&mut properties, index_key(index), Slot::plain(token))
                             .ok()?;
                     }
                     let token = graph
                         .value(ValueBits::from_u32(length as u32).into())
                         .ok()?;
                     graph
-                        .insert(&mut properties, "length".encode_utf16().collect(), token)
+                        .insert(
+                            &mut properties,
+                            "length".encode_utf16().collect(),
+                            Slot::plain(token),
+                        )
                         .ok()?;
                 }
                 _ => return None,

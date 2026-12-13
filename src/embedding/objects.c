@@ -155,6 +155,28 @@ static void exception_fields(JSGlobalContextRef ctx)
     printf("objects error %zu %zu\n", JSStringGetLength(name), JSStringGetLength(message));
     JSStringRelease(name);
     JSStringRelease(message);
+
+    JSObjectRef type = object(ctx, JSObjectGetPrototype(ctx, obj));
+    JSObjectRef base = object(ctx, JSObjectGetPrototype(ctx, type));
+    JSValueRef graph = evaluate(ctx,
+        "{let cause={}, e=new TypeError('bad',{cause:cause});"
+        "[e,e,cause,TypeError.prototype,Error.prototype,Object.prototype,new RangeError()]}", false);
+    JSValueProtect(ctx, graph);
+    JSObjectRef items = object(ctx, graph);
+    JSObjectRef other = object(ctx, at(ctx, items, 0, true));
+    assert(other == at(ctx, items, 1, true));
+    assert(get(ctx, other, "cause", true) == at(ctx, items, 2, true));
+    assert(JSObjectGetPrototype(ctx, other) == type && type == at(ctx, items, 3, true));
+    assert(base == at(ctx, items, 4, true));
+    assert(JSObjectGetPrototype(ctx, base) == at(ctx, items, 5, true));
+    JSObjectRef range = object(ctx, at(ctx, items, 6, true));
+    JSObjectRef rangeProto = object(ctx, JSObjectGetPrototype(ctx, range));
+    assert(rangeProto != type && JSObjectGetPrototype(ctx, rangeProto) == base);
+    assert(JSValueIsStrictEqual(ctx, get(ctx, range, "message", true), get(ctx, base, "message", true)));
+    JSPropertyNameArrayRef keys = JSObjectCopyPropertyNames(ctx, other);
+    assert(keys && JSPropertyNameArrayGetCount(keys) == 0);
+    JSPropertyNameArrayRelease(keys);
+    JSValueUnprotect(ctx, graph);
 }
 
 void compare_objects(void)

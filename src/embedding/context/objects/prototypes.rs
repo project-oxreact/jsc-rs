@@ -7,6 +7,7 @@ use super::{
     Entry, Failure, Key, MAX_OBJECTS, Object, ObjectRef, OpaqueJSContext, Properties, PropertyKey,
     RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, fresh_id, register_immediate,
 };
+use crate::interpreter::{ERROR_NAMES, PrototypeKind};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub(super) enum Intrinsic {
     Array,
     Date,
     RegExp,
+    Error,
 }
 
 /// Each context owns distinct data-only intrinsic prototypes. None point
@@ -25,15 +27,17 @@ pub(in crate::embedding::context) struct Prototypes {
     array: usize,
     pub(super) date: usize,
     pub(super) regexp: usize,
+    errors: [usize; ERROR_NAMES.len()],
 }
 
 impl Prototypes {
     pub(in crate::embedding::context) fn create(values: &mut Values) -> Option<Self> {
-        let roots = Self {
+        let mut roots = Self {
             object: fresh_id()?,
             array: fresh_id()?,
             date: fresh_id()?,
             regexp: fresh_id()?,
+            errors: [0; ERROR_NAMES.len()],
         };
         let object_props = Properties {
             intrinsic: Some(Intrinsic::Object),
@@ -55,19 +59,48 @@ impl Prototypes {
             (roots.date, false, date_props),
             (roots.regexp, false, regexp_props),
         ] {
-            values.insert(
-                id,
-                Entry {
-                    value: Value::Object(Arc::new(Object::Data {
-                        id,
-                        array,
-                        properties: Box::new(properties),
-                    })),
-                    protections: 0,
-                },
-            );
+            Self::install(values, id, array, properties);
+        }
+        for (kind, name) in ERROR_NAMES.iter().enumerate() {
+            let id = fresh_id()?;
+            roots.errors[kind] = id;
+            let mut properties = Properties {
+                intrinsic: Some(Intrinsic::Error),
+                prototype: Some(roots.error_parent(kind)),
+                ..Properties::default()
+            };
+            for (key, text) in [("name", *name), ("message", "")] {
+                let token = properties.prototype_string(values, text)?;
+                properties.add(
+                    &key.encode_utf16().collect::<Vec<_>>(),
+                    Slot::data(token, true, false, true),
+                );
+            }
+            Self::install(values, id, false, properties);
         }
         Some(roots)
+    }
+
+    fn error_parent(&self, kind: usize) -> usize {
+        if kind == 0 {
+            self.object
+        } else {
+            self.errors[0]
+        }
+    }
+
+    fn install(values: &mut Values, id: usize, array: bool, properties: Properties) {
+        values.insert(
+            id,
+            Entry {
+                value: Value::Object(Arc::new(Object::Data {
+                    id,
+                    array,
+                    properties: Box::new(properties),
+                })),
+                protections: 0,
+            },
+        );
     }
 
     pub(super) fn properties(self, array: bool) -> Properties {
@@ -101,11 +134,31 @@ impl Prototypes {
     // Shared defaults must not merge every unrelated object in a context
     // into one budget. Explicit references in data slots still count.
     pub(super) fn shared(self, id: usize) -> bool {
-        id == self.object || id == self.array || id == self.date || id == self.regexp
+        id == self.object
+            || id == self.array
+            || id == self.date
+            || id == self.regexp
+            || self.errors.contains(&id)
     }
 
     pub(super) fn custom(self, prototype: Option<usize>) -> Option<usize> {
         prototype.filter(|&p| !self.shared(p))
+    }
+}
+
+impl Properties {
+    pub(super) fn prototype_string(&mut self, values: &mut Values, text: &str) -> Option<usize> {
+        let id = fresh_id()?;
+        let units: Arc<[u16]> = text.encode_utf16().collect();
+        self.units += units.len();
+        values.insert(
+            id,
+            Entry {
+                value: Value::String(units),
+                protections: 0,
+            },
+        );
+        Some(id)
     }
 }
 
@@ -115,36 +168,73 @@ impl Snapshot {
     pub(super) fn intrinsic(
         &mut self,
         object: &ObjectRef,
+        kind: PrototypeKind,
         parent: Option<ObjectRef>,
         frozen: bool,
     ) -> Result<usize, Failure> {
-        let keys = object.own_keys().map_err(|_| Failure::Execution)?;
-        if frozen || keys.len() != 1 {
+        if frozen {
             return Err(Failure::Unsupported);
         }
-        if object.is_array().map_err(|_| Failure::Execution)? {
-            let parent = parent.ok_or(Failure::Unsupported)?;
-            if keys[0] != PropertyKey::string(LENGTH)
-                || !matches!(object.own_data(&keys[0]), Ok(RuntimeValue::Scalar(n)) if n.as_number() == Some(0.0))
-                || self.object(parent)? != self.prototypes.object
+        let keys = object.own_keys().map_err(|_| Failure::Execution)?;
+        let parent = parent.map(|p| self.object(p)).transpose()?;
+        match kind {
+            PrototypeKind::Object
+                if parent.is_none()
+                    && keys == ["__proto__".into()]
+                    && object.own_data(&keys[0]).is_err() =>
             {
-                return Err(Failure::Unsupported);
+                Ok(self.prototypes.object)
             }
-            Ok(self.prototypes.array)
-        } else if parent.is_none()
-            && keys[0] == "__proto__".into()
-            && object.own_data(&keys[0]).is_err()
-        {
-            Ok(self.prototypes.object)
-        } else if let Some(parent) = parent
-            && keys[0] == "constructor".into()
-            && self.object(parent)? == self.prototypes.object
-        {
-            Ok(self.prototypes.regexp)
-        } else {
-            Err(Failure::Unsupported)
+            PrototypeKind::Array
+                if parent == Some(self.prototypes.object)
+                    && keys == [PropertyKey::string(LENGTH)]
+                    && matches!(object.own_data(&keys[0]), Ok(RuntimeValue::Scalar(n)) if n.as_number() == Some(0.0)) =>
+            {
+                Ok(self.prototypes.array)
+            }
+            PrototypeKind::RegExp
+                if parent == Some(self.prototypes.object) && keys == ["constructor".into()] =>
+            {
+                Ok(self.prototypes.regexp)
+            }
+            PrototypeKind::Error(index) => {
+                if parent != Some(self.prototypes.error_parent(index)) {
+                    return Err(Failure::Unsupported);
+                }
+                check_error_prototype(object, &keys, index)?;
+                Ok(self.prototypes.errors[index])
+            }
+            _ => Err(Failure::Unsupported),
         }
     }
+}
+
+fn check_error_prototype(
+    object: &ObjectRef,
+    keys: &[PropertyKey],
+    index: usize,
+) -> Result<(), Failure> {
+    if keys != ["name".into(), "message".into(), "constructor".into()] {
+        return Err(Failure::Unsupported);
+    }
+    let read = |key| {
+        let property = object
+            .own_data_property(key)
+            .map_err(|_| Failure::Unsupported)?;
+        if !property.writable || property.enumerable || !property.configurable {
+            return Err(Failure::Unsupported);
+        }
+        Ok(property.value)
+    };
+    // The callable itself cannot cross the data-only boundary. Verify
+    // its identity before omitting the constructor slot.
+    if read(&keys[0])? != RuntimeValue::text(ERROR_NAMES[index])
+        || read(&keys[1])? != RuntimeValue::text("")
+        || !matches!(read(&keys[2])?, RuntimeValue::Object(o) if o.error_constructor_kind() == Some(index))
+    {
+        return Err(Failure::Unsupported);
+    }
+    Ok(())
 }
 
 pub(super) enum Setter {
