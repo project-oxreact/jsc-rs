@@ -894,9 +894,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         Host::StringMethod(method) => {
             receiver.is_string_like()
                 || object.is_some_and(|o| o.is_string_wrapper())
+                // `slice` of an array is a function of `Array.prototype` to find.
                 || (matches!(
                     method,
-                    At | Slice | Concat | IndexOf | LastIndexOf | Includes
+                    At | Concat | IndexOf | LastIndexOf | Includes
                 ) && receiver.is_array())
                 || (typed && matches!(method, At | Slice | IndexOf | LastIndexOf | Includes))
         }

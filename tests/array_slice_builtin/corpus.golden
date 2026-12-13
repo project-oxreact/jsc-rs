@@ -1,0 +1,270 @@
+function,2,slice
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function slice() {
+    [native code]
+}
+[object Function]
+length,name
+false
+TypeError: function is not a constructor (evaluating 'new FSL()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":2,"writable":false,"enumerable":false,"configurable":true}{"value":"slice","writable":false,"enumerable":false,"configurable":true}
+bound slice,2,0
+-1,true,false
+undefined
+false
+false
+true
+1
+true,false,true
+length,name,2
+true
+bc,ef
+2,3,2
+true,2,slice
+true,false,2,3|2
+false,true,2,3|2
+true,false,2,3|2
+false,true
+true,false
+true,a|1
+true,a|1
+true,false,null is not an object (evaluating 'Gr.Array.prototype.slice.call(null)')
+true,false,Cannot convert a symbol to a number
+false,true
+true,false,Species construction did not get a valid constructor
+true,false,Length exceeded the maximum array length
+false
+1,gr,1|1
+true,2,3|2
+true
+1,2|2
+|0
+TypeError: null is not an object (evaluating 'FSL.call(null)')
+TypeError: undefined is not an object (evaluating 'FSL.call(undefined, 1)')
+TypeError: undefined is not an object (evaluating 'FSL.call()')
+TypeError: undefined is not an object (evaluating 'FSL([1, 2])')
+TypeError: null is not an object (evaluating 'a.slice')
+undefined
+1,2|2
+1,2|2
+1,2|2
+1,2|2
+|0
+|0
+|0
+|0
+b,c|2
+|0
+a,b|2
+�,�,b|3
+a,-,-,d|4
+|0
+b,c|2
+b,c|2len,
+b,c|2len,
+|0
+|0
+a,b|2
+a,b|2
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+y,z|2len,
+RangeErrorlen
+RangeErrorv
+len,start,
+|0
+-,-|2
+1,2|2
+3,1|23,1,2|3
+true,1,2|2,3,1,2,4|4
+true,1.5,2|2
+true,2,3|2
+true,2,3|2
+true,2,3|2
+true,true,true
+true,true
+x,3,9|3,1,2,3,4
+|0,false
+2,3|2,false
+0,1,2,3,4|5
+0,1,2,3,4|5
+0,1,2,3,4|5/0,1,2,3,4|5
+|0
+3,4|2
+3|1
+0,1,2,3,4|5
+|0
+|0
+0,1,2,3,4|5
+|0
+1,2|2
+1,2|2
+1,2|2
+|0
+|0
+0,1,2,3,4|5
+1,2|2start,end,
+1,2|2start,end,
+1,2,3,4|4start,
+sstart,
+eend,0,1,2,3,4|5
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+|0
+-,-|2
+0,1,2|3
+-,-,-,-|4
+0,-,2,3|4
+3,2|2
+1|1
+1,2|2
+1,2|2
+1,-,3,-,5|5
+-,-,-|3
+-,-,-,x|4
+-,far|2
+0,inh,2,3|4
+a,-,obj,-|4
+0,got,2,3|4g1,
+0,got,two,3|4g1,g2,
+0,one,-,3|4g1,
+0,one,-,-|4g1,
+0,one,2,3|4g1,
+zero,inh,2,3|4g0,
+g1
+0,1,fixed,3|4
+0,-,-,3|4,false,false
+0,1,2,3|4,0,1,2,3
+0,1,2,3|4,0,1,2,3
+3,-,-,-|4
+2,3|2
+-,last|2
+a,-,c|3,false
+-,last|2
+-,last|2
+true,2,3|2
+new:2,true,2,3|2
+species,falsetrue
+false,Array
+false,Array
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+species|conv,
+TypeError: Species construction did not get a valid constructor
+1,2|2
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+start,ctor,
+ctor|conv,
+1:2|true|0,1,made,length|2
+TypeError: Attempting to define property on object that is not extensible.
+0,1,length|true|false|2
+TypeError: Attempting to change configurable attribute of unconfigurable property.
+C2,2
+2,false,2
+get species,true
+true
+length=2,
+define:0,define:1,set:length,define:length,1,2|2
+1,2|2
+true,2,3
+false,true
+true,2,3|2
+true,2,3|2
+true,3,2
+sp,2,3|2
+true|get:slice,get:length,get:constructor,has:1,get:1,has:2,get:2,
+2,3|2|get:length,get:constructor,has:1,get:1,has:2,get:2,
+1,-,3|3|get:length,get:constructor,has:0,get:0,has:1,has:2,get:2,
+a,b|2|get:length,has:0,get:0,has:1,get:1,
+1,2|2|get:length,get:constructor,has:0,get:0,has:1,get:1,
+1,2|2|get:length,get:constructor,sp2,has:0,get:0,has:1,get:1,
+1,-,3|3|get:length,get:constructor,has:0,H,get:0,has:1,H,has:2,H,get:2,
+1,2|2
+plen
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError
+object
+construct:2,true
+true,1,2|2
+true,a,b|2
+true,2,3|2
+z|1|get:length,has,get:0,
+1,2,3|3|
+1,2,3|3|
+1,-,-,-|4
+1,2,3,4|4
+1,2,3,4|4
+4,3|2
+true,2,3|2C,
+object,object,object|3object
+2,1
+20,2
+g1,3
+true,2
+50,10,59
+20,19
+RangeError: stop
+lengthGetter@:219:119 slice@native @:219:148 T@:7:32 global code@:219:10
+lengthOf@:220:102 slice@native @:220:48 T@:7:32 global code@:220:10
+reader@:221:110 slice@native @:221:158 T@:7:32 global code@:221:10
+speciesGetter@:222:142 slice@native @:222:189 T@:7:32 global code@:222:10
+maker@:223:110 slice@native @:223:137 T@:7:32 global code@:223:10
+slice@native @:224:48 T@:7:32 global code@:224:10
+slice@native @:225:33 T@:7:32 global code@:225:10
+slice@native @:226:67 T@:7:32 global code@:226:10
+no throw
+RangeError: Maximum call stack size exceeded.,true
+1,2,3|3v,
+2,3|2
+2,3|2
+1,2,3,4|4
+2,3|2
+2,3|2
+2,3,4|32|12|1
+2,3|2
+2|1
+2,3|2,true
+b,c|2
+a|1
+own,2,3|2
+replaced,2|1
+TypeError: [1].slice is not a function. (In '[1].slice(0)', '[1].slice' is undefined)
+undefined,false,2|1
+3,2,1|3
+2,3|2
+2,3|2get,
+2,3|2|get:slice,get:length,get:constructor,get:1,get:2,
+gotown get,
+TypeError: a.slice is not a function. (In 'a.slice(0)', 'a.slice' is 5)
+2,3|2
+1,2,3|3
+function
+2,3|2
+TypeError: undefined is not an object (evaluating 'f(1)')
+TypeError: undefined is not an object (evaluating 'f(1)')
+1,2,3|3
+true
+990,991,992,993,994,995,996,997,998,999|10
+48,49,undefined,51,52,53,54,55,56,57,58,59,-,61|14
+1,2,3,-,-|5
+c,d|2
+TypeError: Attempted to assign to readonly property.
+slice
+b,c|2
+y,x|2
+RangeError: Length exceeded the maximum array length
+-,-|2
+RangeError: Length exceeded the maximum array length
+RangeError: Length exceeded the maximum array length
+RangeError: Length exceeded the maximum array length
+Uint8Array2,32,3
+true,-,-|2
+1,2,-,-|4
+1,2|2b|1

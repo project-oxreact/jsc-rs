@@ -27,7 +27,6 @@ pub(super) struct MethodLookup {
 #[derive(Clone, Copy)]
 enum Borrowed {
     Join,
-    Slice,
     Splice,
     Concat,
     At,
@@ -141,7 +140,7 @@ impl Compiler<'_> {
             let short = self.out.new_label();
             (short, self.optional_target.replace(short))
         });
-        // A virtual Array.prototype.slice or Array.prototype.at has no
+        // A virtual Array.prototype.splice or Array.prototype.at has no
         // function object on which to look up .call/.apply. A concrete
         // replacement uses normal dispatch.
         let borrowed = if spread {
@@ -168,10 +167,6 @@ impl Compiler<'_> {
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "propertyIsEnumerable")?
             {
                 Some((Borrowed::PropertyIsEnumerable, shadow, args))
-            } else if let Some((shadow, args)) =
-                self.array_method_shadow(p, *object, depth, call, "slice")?
-            {
-                Some((Borrowed::Slice, shadow, args))
             } else if let Some((shadow, args)) =
                 self.array_method_shadow(p, *object, depth, call, "splice")?
             {
@@ -586,8 +581,7 @@ impl Compiler<'_> {
             Host::StringMethod(StringMethod::ToString) => {
                 self.regexp_to_string_call(&inputs, call)?
             }
-            Host::StringMethod(StringMethod::Slice | StringMethod::Concat)
-            | Host::ArrayMethod(ArrayMethod::Splice) => {
+            Host::StringMethod(StringMethod::Concat) | Host::ArrayMethod(ArrayMethod::Splice) => {
                 self.direct_array_copy(host, &inputs, call)?
             }
             Host::StringMethod(StringMethod::At) => {
@@ -708,7 +702,6 @@ impl Compiler<'_> {
                         self.array_join(&inputs[1..], call)?
                     }
                 }
-                Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }

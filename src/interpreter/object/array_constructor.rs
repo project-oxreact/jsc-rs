@@ -191,13 +191,25 @@ impl Runtime<'_> {
         species: &R,
         site: Site<'_>,
     ) -> Result<bool, Error> {
-        if matches!(species,R::Object(o) if o.is_array_constructor()) {
-            return Ok(true);
+        // The `Array` of this realm is the default. The `Array` of another realm, named as the
+        // species, is a constructor like any other and makes its own arrays.
+        if let R::Object(o) = species
+            && o.is_array_constructor()
+        {
+            return Ok(o.identity() == self.realm.prototypes()?.array_constructor);
         }
         if self.custom_array_constructor(species)? {
             return Ok(false);
         }
         Err(self.throw_type_error("Species construction did not get a valid constructor", site))
+    }
+
+    /// Whether `constructor`, read from the receiver, is the `Array` of another realm, which
+    /// `ArraySpeciesCreate` replaces with `undefined`: the array is then made in this realm.
+    pub(crate) fn is_foreign_array_constructor(&self, constructor: &R) -> Result<bool, Error> {
+        Ok(matches!(constructor, R::Object(o)
+            if o.is_array_constructor()
+                && o.identity() != self.realm.prototypes()?.array_constructor))
     }
 
     pub(crate) fn array_factory_constructor(&self, receiver: &R) -> Result<bool, Error> {

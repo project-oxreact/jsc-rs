@@ -9,10 +9,7 @@ impl Compiler<'_> {
     pub(super) fn array_frame(&mut self, method: ArrayBuiltin) -> Result<(i32, usize)> {
         let first = FIRST_ARGUMENT as i32;
         Ok(match method {
-            ArrayBuiltin::Slice => (
-                self.borrowed_slice(&[first - 1, first, first + 1], (0, 0))?,
-                2,
-            ),
+            ArrayBuiltin::Slice => (self.slice_frame()?, 2),
             ArrayBuiltin::JoinElement => (
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,

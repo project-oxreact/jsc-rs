@@ -84,10 +84,20 @@ fn resolve_shadowing_and_snapshot_receiver_before_arguments() {
     assert!(compile(&"'s'.unknown()".encode_utf16().collect::<Vec<_>>()).is_err());
 }
 
+/// `slice` of an array is a function of `Array.prototype`, so a call on `null` fails as the read
+/// of any property of `null` does, before the arguments are evaluated.
+#[test]
+fn a_null_receiver_of_slice_throws_before_its_arguments() {
+    let code = script("null.slice(print(1))");
+    let mut called = false;
+    let result = code.execute_value_with_output(500, |_| called = true);
+    assert!(!called);
+    assert!(matches!(result, Err(Error::Thrown { .. })), "{result:?}");
+}
+
 #[test]
 fn invalid_receivers_fail_at_the_call_and_respect_argument_effects() {
     for (source, evaluated) in [
-        ("null.slice(print(1))", false),
         ("let s; s.indexOf(print(1))", false),
         ("let n=42; n.trim(print(1))", true),
     ] {

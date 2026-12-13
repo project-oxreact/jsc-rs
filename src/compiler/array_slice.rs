@@ -23,7 +23,9 @@ pub(super) enum Step {
     Start,
     End,
     Species,
+    ForeignArray,
     GenericRange,
+    PlainRange,
     GenericConcat,
     BoxReceiver,
     CopyWithinReceiver,
@@ -185,6 +187,9 @@ impl Step {
             Self::Species => {
                 return Ok(Word::from_bool(runtime.array_species_is_default(first, site)?).into());
             }
+            Self::ForeignArray => {
+                return Ok(Word::from_bool(runtime.is_foreign_array_constructor(first)?).into());
+            }
             Self::GenericConcat => {
                 return Ok(
                     Word::from_bool(super::array_concat::needs_script(args, runtime)?).into(),
@@ -202,6 +207,21 @@ impl Step {
                     false
                 };
                 return Ok(Word::from_bool(generic).into());
+            }
+            // The receiver is an array that the host method copies as the pinned engine does:
+            // nothing observable can run while it reads the range.
+            Self::PlainRange => {
+                let plain = if let RuntimeValue::Object(object) = first
+                    && object.is_array()?
+                {
+                    args.iter().skip(1).take(2).all(|v| {
+                        v.as_scalar()
+                            .is_some_and(|w| w.is_number() || w.is_undefined())
+                    }) && runtime.plain_array_copy(object)?
+                } else {
+                    false
+                };
+                return Ok(Word::from_bool(plain).into());
             }
             Self::Length => builtins::to_length(first.try_to_number()?),
             Self::Start | Self::End => {
@@ -255,19 +275,41 @@ impl Compiler<'_> {
             Host::ArrayMethod(builtins::ArrayMethod::Splice) => {
                 self.borrowed_splice(inputs, call)?
             }
-            Host::StringMethod(builtins::StringMethod::Concat) => {
-                self.borrowed_concat(inputs, call)?
-            }
-            _ => self.emit_call_with_receiver(
-                Callee::Array(interpreter::ArrayBuiltin::Slice),
-                &inputs[1..inputs.len().min(3)],
-                call,
-                false,
-                Some(inputs[0]),
-            )?,
+            _ => self.borrowed_concat(inputs, call)?,
         };
         self.mov(result, copy)?;
         self.out.bind(done)?;
+        Ok(result)
+    }
+
+    /// The frame of `Array.prototype.slice`, with `this`, the start and the end in its first
+    /// three registers. A plain array whose range arguments are numbers is copied by the host
+    /// method in one step; anything else, which can run script while it reads (a getter, a
+    /// trap, a conversion, a species constructor), takes the generic algorithm in this frame,
+    /// so its exceptions show the native function in their stack.
+    pub(super) fn slice_frame(&mut self) -> Result<i32> {
+        let call = (0, 0);
+        let first = FIRST_ARGUMENT as i32;
+        let inputs = [first - 1, first, first + 1];
+        let start = self.out.position();
+        let plain = self.slice_step(Step::PlainRange, &inputs, call)?;
+        let generic = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(plain)], generic)?;
+        let result = self.emit_call(
+            Callee::Host(Host::StringMethod(builtins::StringMethod::Slice)),
+            &inputs,
+            call,
+            false,
+        )?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(generic)?;
+        let copy = self.borrowed_slice(&inputs, call)?;
+        self.mov(result, copy)?;
+        self.out.bind(done)?;
+        self.native_frames
+            .push((start..self.out.position(), "slice"));
         Ok(result)
     }
 
@@ -407,6 +449,9 @@ impl Compiler<'_> {
             "Species construction did not get a valid constructor",
         )?;
         self.out.bind(lookup)?;
+        let foreign = self.slice_step(Step::ForeignArray, &[ctor], call)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(foreign)], default)?;
         let key = self.emit_call(
             Callee::Host(Host::WellKnownSymbol(WellKnown::Species)),
             &[],
