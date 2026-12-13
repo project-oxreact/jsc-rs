@@ -54,6 +54,10 @@
 //! checked arithmetic with overflow exits, `JSVALUE64` boxing and slow-exit
 //! metadata) under a validated register/ABI contract.
 //!
+//! The [`integer`] submodule generalizes on that boundary: an explicit integer
+//! IR with checked add/sub/mul, bitwise/shift, compare/test, branches and loops,
+//! spill/reload discipline, parallel moves and AAPCS64 boundary checks.
+//!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
 
