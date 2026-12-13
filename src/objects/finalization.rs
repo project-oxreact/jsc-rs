@@ -35,6 +35,7 @@ pub(super) struct Registry {
     tokens: HashMap<Handle, Group>,
     ready_tokens: Vec<Handle>,
     count: usize,
+    dead: usize,
 }
 
 impl Registry {
@@ -58,8 +59,10 @@ impl Registry {
     pub(super) fn prune(&mut self, live: &Liveness<'_>) {
         self.unkeyed.prune(live);
         self.ready_tokens.clear();
+        self.dead = self.unkeyed.ready.len();
         self.tokens.retain(|&token, group| {
             group.prune(live);
+            self.dead += group.ready.len();
             if !live.is_live(token) {
                 // Losing a token does not cancel its registrations.
                 self.unkeyed.live.append(&mut group.live);
@@ -106,6 +109,7 @@ impl ObjectSpace {
             tokens: HashMap::new(),
             ready_tokens: Vec::new(),
             count: 0,
+            dead: 0,
         };
         self.vm.write(cell, |o| {
             o.collection = Some(Box::new(Collection::Registry(Box::new(registry))))
@@ -113,12 +117,10 @@ impl ObjectSpace {
         Ok(cell)
     }
 
-    // None means incompatible receiver. Some(true) means a cleanup may run.
-    pub(crate) fn registry_ready(&self, cell: Value) -> Result<Option<bool>, ObjError> {
+    // Live and pending registrations, or None for an incompatible receiver.
+    pub(crate) fn registry_counts(&self, cell: Value) -> Result<Option<(usize, usize)>, ObjError> {
         Ok(self.vm.read(cell, |o| match o.collection.as_deref() {
-            Some(Collection::Registry(r)) => {
-                Some(!r.unkeyed.ready.is_empty() || !r.ready_tokens.is_empty())
-            }
+            Some(Collection::Registry(r)) => Some((r.count - r.dead, r.dead)),
             _ => None,
         })?)
     }
@@ -172,6 +174,7 @@ impl ObjectSpace {
                 return false;
             };
             r.count -= group.live.len() + group.ready.len();
+            r.dead -= group.ready.len();
             true
         })
     }
@@ -180,6 +183,7 @@ impl ObjectSpace {
         self.with_registry(cell, |r| {
             let value = r.take()?;
             r.count -= 1;
+            r.dead -= 1;
             Some((r.callback, value))
         })
     }
@@ -257,7 +261,7 @@ mod tests {
             }
             collect(&space);
             assert!(!alive(&space, lost));
-            assert_eq!(space.registry_ready(registry).unwrap(), Some(true));
+            assert_eq!(space.registry_counts(registry).unwrap(), Some((2, 2)));
             assert!(
                 space
                     .unregister_finalizer(registry, token.handle().unwrap())

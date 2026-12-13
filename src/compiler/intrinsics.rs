@@ -692,6 +692,7 @@ impl Compiler<'_> {
                     WeakOp::Register => (vec![receiver, first, first + 1, first + 2], 3),
                     WeakOp::Unregister => (vec![receiver, first], 1),
                     WeakOp::Release => (vec![], 0),
+                    WeakOp::Count { .. } => (vec![first], 1),
                     WeakOp::Validate(_) => unreachable!(),
                 };
                 return Ok((

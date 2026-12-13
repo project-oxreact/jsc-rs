@@ -79,18 +79,27 @@ impl Realm {
         if self.globals.shell.get() {
             let dollar = self.space.new_object(Some(roots.object))?;
             define(roots.global, "$", dollar)?;
-            let release = self.dynamic_intrinsic(
-                roots.function_prototype,
-                "releaseWeakRefs",
-                HostConstructor::Builtin(BuiltinFrame::WeakReference(WeakOp::Release)),
-            )?;
-            define(roots.global, "releaseWeakRefs", release)?;
-            let clear = self.dynamic_intrinsic(
-                roots.function_prototype,
-                "clearKeptObjects",
-                HostConstructor::Builtin(BuiltinFrame::WeakReference(WeakOp::Release)),
-            )?;
-            define(dollar, "clearKeptObjects", clear)?;
+            for (owner, name, op) in [
+                (roots.global, "releaseWeakRefs", WeakOp::Release),
+                (dollar, "clearKeptObjects", WeakOp::Release),
+                (
+                    roots.global,
+                    "finalizationRegistryLiveCount",
+                    WeakOp::Count { dead: false },
+                ),
+                (
+                    roots.global,
+                    "finalizationRegistryDeadCount",
+                    WeakOp::Count { dead: true },
+                ),
+            ] {
+                let f = self.dynamic_intrinsic(
+                    roots.function_prototype,
+                    name,
+                    HostConstructor::Builtin(BuiltinFrame::WeakReference(op)),
+                )?;
+                define(owner, name, f)?;
+            }
             let gc = self.dynamic_intrinsic(
                 roots.function_prototype,
                 "gc",

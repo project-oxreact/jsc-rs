@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause AND LGPL-2.0-or-later
 // Original Rust code is BSD-3-Clause. Prototype layout and diagnostics
-// adapted from JavaScriptCore. See ../WEAK-REF-LICENSES.
+// adapted from JavaScriptCore runtime and jsc.cpp. See
+// ../WEAK-REF-LICENSES and the repository's COPYING.LIB.
 
 use super::*;
 use crate::property::Descriptor;
@@ -28,12 +29,13 @@ pub(crate) enum WeakOp {
     Register,
     Unregister,
     Release,
+    Count { dead: bool },
 }
 
 impl WeakOp {
     pub(super) fn length(self) -> u32 {
         match self {
-            Self::Deref | Self::Release => 0,
+            Self::Deref | Self::Release | Self::Count { .. } => 0,
             Self::Register => 2,
             _ => 1,
         }
@@ -125,6 +127,19 @@ impl Runtime<'_> {
         let realm = self.realm();
         match op {
             WeakOp::Release => realm.clear_kept_objects()?,
+            WeakOp::Count { dead } => {
+                let counts = match &args[0] {
+                    R::Object(receiver) => realm
+                        .space
+                        .registry_counts(receiver.identity())
+                        .map_err(|_| Error::Heap)?,
+                    _ => None,
+                };
+                let (live, pending) = counts.ok_or_else(|| {
+                    self.throw_type_error("first argument is not a finalizationRegistry", site)
+                })?;
+                return Ok(Word::from_u32(if dead { pending } else { live } as u32).into());
+            }
             WeakOp::Validate(WeakClass::Ref) => {
                 if weak_key(&args[0]).is_none() {
                     return Err(self.throw_type_error(
@@ -218,11 +233,11 @@ impl Finalizers {
     ) -> Result<(), Error> {
         if self.dirty {
             for &id in &self.known {
-                if space
-                    .registry_ready(id)
+                let (_, dead) = space
+                    .registry_counts(id)
                     .map_err(|_| Error::Heap)?
-                    .ok_or(Error::Heap)?
-                {
+                    .ok_or(Error::Heap)?;
+                if dead != 0 {
                     visit(id);
                 }
             }
@@ -280,7 +295,7 @@ impl Runtime<'_> {
         let id = receiver.identity();
         if realm
             .space
-            .registry_ready(id)
+            .registry_counts(id)
             .map_err(|_| Error::Heap)?
             .is_none()
         {

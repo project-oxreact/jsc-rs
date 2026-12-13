@@ -395,7 +395,13 @@ impl Compiler<'_> {
             || (self.shell
                 && matches!(
                     name,
-                    "Math" | "SharedArrayBuffer" | "Atomics" | "$" | "releaseWeakRefs"
+                    "Math"
+                        | "SharedArrayBuffer"
+                        | "Atomics"
+                        | "$"
+                        | "finalizationRegistryLiveCount"
+                        | "finalizationRegistryDeadCount"
+                        | "releaseWeakRefs"
                 ))
     }
 

@@ -117,7 +117,9 @@ impl Compiler<'_> {
             || self.shell
                 && matches!(
                     name,
-                    "releaseWeakRefs"
+                    "finalizationRegistryLiveCount"
+                        | "finalizationRegistryDeadCount"
+                        | "releaseWeakRefs"
                         | "$"
                         | "drainMicrotasks"
                         | "createGlobalObject"

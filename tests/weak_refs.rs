@@ -2,6 +2,8 @@
 use jsc_rs::compiler;
 use std::process::Command;
 
+// Where cleanup order matters, register the same target several times.
+// Distinct targets can be discovered by different collections.
 const REGISTRY_CASES: &[(&str, &str)] = &[
     (
         r#"let registry = new FinalizationRegistry(value => {
@@ -31,7 +33,7 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
         "true false\nundefined\ntrue false\nundefined\ntrue false\nundefined\ntrue false\ntrue\ntrue\ntrue\ntrue\ntrue",
     ),
     (
-        "let r=new FinalizationRegistry(x=>print('cleanup',x));function add(v){r.register({},v)}add(1);add(2);add(3);releaseWeakRefs();gc();print('gc');Promise.resolve().then(()=>print('promise'));drainMicrotasks();print('drained')",
+        "let r=new FinalizationRegistry(x=>print('cleanup',x));function add(){let k={};r.register(k,1);r.register(k,2);r.register(k,3)}add();releaseWeakRefs();gc();gc();print('gc');Promise.resolve().then(()=>print('promise'));drainMicrotasks();print('drained')",
         "gc\npromise\ndrained\ncleanup 3\ncleanup 2\ncleanup 1",
     ),
     (
@@ -39,11 +41,11 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
         "end",
     ),
     (
-        "let r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2){add(3);gc();Promise.resolve().then(()=>print('job'))}});function add(x){r.register({},x)}add(1);add(2);gc();print('end')",
+        "let r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2){add(3);gc();Promise.resolve().then(()=>print('job'))}});function add(x){let k={};if(x===2)r.register(k,1);r.register(k,x)}add(2);releaseWeakRefs();gc();gc();print('end')",
         "end\ncleanup 2\ncleanup 3\ncleanup 1\njob",
     ),
     (
-        "let t={}, r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2)print(r.unregister(t))});function add(x){r.register({},x,t)}add(1);add(2);gc();print('end')",
+        "let t={}, r=new FinalizationRegistry(x=>{print('cleanup',x);if(x===2)print(r.unregister(t))});function add(){let k={};r.register(k,1,t);r.register(k,2,t)}add();releaseWeakRefs();gc();gc();print('end')",
         "end\ncleanup 2\ntrue",
     ),
     (
@@ -77,6 +79,26 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     (
         "let p=new Proxy(function(){},{get(t,k){print(k);throw 7}});for(let f of [1,()=>{}])try{Reflect.construct(FinalizationRegistry,[f],p)}catch(e){print(e===7||e instanceof TypeError)}",
         "true\nprototype\ntrue",
+    ),
+    (
+        "let r=new FinalizationRegistry(()=>{});function add(){r.register({},0)}add();releaseWeakRefs();gc();gc();print(finalizationRegistryLiveCount(r),finalizationRegistryDeadCount(r));for(let f of [finalizationRegistryLiveCount,finalizationRegistryDeadCount])try{print(f.name,f.length);f({})}catch(e){print(e.message)}",
+        "0 1\nfinalizationRegistryLiveCount 0\nfirst argument is not a finalizationRegistry\nfinalizationRegistryDeadCount 0\nfirst argument is not a finalizationRegistry",
+    ),
+    (
+        "let t={},r=new FinalizationRegistry(x=>{print(x);counts()});function counts(){print(finalizationRegistryLiveCount(r),finalizationRegistryDeadCount(r))}function add(){let a={},b={};r.register(a,'one',t);r.register(b,'two');counts()}add();releaseWeakRefs();gc();gc();counts();print(r.unregister(t));counts()",
+        "2 0\n0 2\ntrue\n0 1\ntwo\n0 0",
+    ),
+    (
+        "let g=createGlobalObject(),F=function(){};F.prototype=1;let target={},w=Reflect.construct(g.WeakRef,[target],F),r=Reflect.construct(g.FinalizationRegistry,[()=>{}],F);print(w instanceof WeakRef,r instanceof FinalizationRegistry,WeakRef.prototype.deref.call(w)===target);let G=g.Function('');G.prototype=null;print(Reflect.construct(WeakRef,[target],G) instanceof g.WeakRef,Reflect.construct(FinalizationRegistry,[()=>{}],G) instanceof g.FinalizationRegistry)",
+        "true true true\ntrue true",
+    ),
+    (
+        "let r=new FinalizationRegistry(x=>print(typeof x,x===undefined));function add(){let k={};r.register(k);r.register(k,null);r.register(k,false)}add();releaseWeakRefs();gc();gc();print('end')",
+        "end\nboolean false\nobject false\nundefined true",
+    ),
+    (
+        "let w=new WeakRef(Symbol('local'));gc();print(typeof w.deref());releaseWeakRefs();gc();gc();print(w.deref());let r=new FinalizationRegistry(x=>print(x));function add(){r.register(Symbol('target'),'symbol')}add();releaseWeakRefs();gc();gc();print('end')",
+        "symbol\nundefined\nend\nsymbol",
     ),
 ];
 
@@ -233,7 +255,7 @@ fn native_registries() {
     }
 }
 
-const THROWING: &str = "let r=new FinalizationRegistry(x=>{print('cleanup',x);throw 8});function add(v){r.register({},v)}add(1);add(2);releaseWeakRefs();gc();gc();print('done')";
+const THROWING: &str = "let r=new FinalizationRegistry(x=>{print('cleanup',x);throw 8});function add(){let k={};r.register(k,1);r.register(k,2)}add();releaseWeakRefs();gc();gc();print('done')";
 
 fn throwing_output() -> String {
     let mut lines = Vec::new();
@@ -288,4 +310,26 @@ fn cleanup_uses_remaining_instruction_budget() {
         Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
     ));
     code.execute_value_with_output(10_000, |_| {}).unwrap();
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn native_tokens_and_registered_symbols() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    for name in [
+        "weak-ref-registered-symbol",
+        "finalization-registry-registered-symbol",
+        "finalization-registry-dead-token-key-is-pruned",
+    ] {
+        let mut source = std::fs::read_to_string(root.join(format!("{name}.js"))).unwrap();
+        if name == "finalization-registry-dead-token-key-is-pruned" {
+            // Keep both explicit collections and all eight registrations.
+            // Limit the unrelated object allocation loop on both engines.
+            assert!(source.contains("i < 10000"));
+            source = source.replace("i < 10000", "i < 16");
+        }
+        compare(&source, "");
+    }
 }
