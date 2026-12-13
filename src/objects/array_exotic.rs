@@ -159,6 +159,33 @@ impl Object {
         self.props.get(key).cloned()
     }
 
+    /// A present element for the indexed cache, with its current attributes.
+    /// Returns `None` for a hole, an out-of-range index or a non-array.
+    pub(super) fn cached_element(&self, index: u32) -> Option<Property<Value>> {
+        let elements = self.array.as_ref()?;
+        let slot = *elements.get(u64::from(index))?;
+        let attributes = elements.attributes(u64::from(index))?;
+        Some(property_of(slot, attributes))
+    }
+
+    /// Replaces a present writable data element. Accessors, read-only
+    /// elements and holes are refused so the ordinary algorithm runs.
+    pub(super) fn cached_element_put(&mut self, index: u32, value: Value) -> bool {
+        let Some(elements) = self.array.as_mut() else {
+            return false;
+        };
+        let Some(attributes) = elements.attributes(u64::from(index)) else {
+            return false;
+        };
+        let Some(slot) = elements.get(u64::from(index)) else {
+            return false;
+        };
+        if !attributes.writable || matches!(slot, Slot::Accessor { .. }) {
+            return false;
+        }
+        elements.set(u64::from(index), Slot::Data(value)).is_ok()
+    }
+
     /// `[[DefineOwnProperty]]`, after the caller has checked that the
     /// descriptor's values are live and its accessors callable.
     pub(super) fn define_own(

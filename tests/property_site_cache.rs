@@ -371,6 +371,121 @@ fn primitive_and_indexed_keys_cache_plain_objects_and_refuse_arrays() {
 }
 
 #[test]
+fn computed_string_and_symbol_keys_hit_and_key_churn_is_megamorphic() {
+    let source = "
+        function getKey(o, k) { return o[k]; }
+        function putKey(o, k, v) { o[k] = v; return o[k]; }
+        function hasKey(o, k) { return k in o; }
+        let o = { a: 1, b: 2 };
+        let sa = Symbol('a'), sb = Symbol('b');
+        let s = {};
+        s[sa] = 1; s[sb] = 2;
+        let keys = ['a', 'b'];
+        let sum = 0;
+        for (let i = 0; i < 16; i++) {
+            let k = keys[i % 2];
+            sum += getKey(o, k) + putKey(o, k, i) + (hasKey(o, k) ? 1 : 0);
+            let sym = i % 2 === 0 ? sa : sb;
+            sum += getKey(s, sym) + putKey(s, sym, i) + (hasKey(s, sym) ? 1 : 0);
+        }
+        let churn = ['c', 'd', 'e', 'f', 'g', 'h'];
+        for (let i = 0; i < churn.length; i++) o[churn[i]] = i;
+        for (let i = 0; i < 24; i++) {
+            let k = churn[i % churn.length];
+            sum += getKey(o, k) + (hasKey(o, k) ? 1 : 0);
+        }
+        let hookCalls = 0;
+        let objectKey = { toString() { hookCalls++; return 'a'; } };
+        for (let i = 0; i < 16; i++) {
+            sum += getKey(o, objectKey);
+            sum += putKey(o, objectKey, i);
+            sum += hasKey(o, objectKey) ? 1 : 0;
+        }
+        print(sum, o.a, s[sa], hookCalls, o.length);
+        sum + hookCalls;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.hits >= 32, "{stats:?}");
+    assert!(stats.slow(SlowReason::Megamorphic) >= 1, "{stats:?}");
+    assert!(stats.invalidations >= 1, "{stats:?}");
+    assert!(
+        run.events
+            .iter()
+            .any(|event| { event.outcome == PropertyCacheOutcome::Miss(SlowReason::Megamorphic) }),
+        "key churn must fall back as megamorphic: {:?}",
+        run.events
+    );
+}
+
+#[test]
+fn bounded_computed_key_loop_hits_without_key_growth() {
+    let source = "
+        function getKey(o, k) { return o[k]; }
+        let o = { x: 1 };
+        let k = 'x';
+        let sum = 0;
+        for (let i = 0; i < 4096; i++) sum += getKey(o, k);
+        print(sum);
+        sum;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 4000, "{:?}", run.stats);
+    assert!(run.result.is_ok(), "{:?}", run.result);
+}
+
+#[test]
+fn dense_and_holey_array_elements_use_validated_indexed_paths() {
+    let source = "
+        function get0(a) { return a[0]; }
+        function set0(a, v) { a[0] = v; return a[0]; }
+        function has0(a) { return 0 in a; }
+        let a = [1, 2, 3];
+        let sum = 0;
+        for (let i = 0; i < 16; i++) sum += get0(a) + set0(a, i) + (has0(a) ? 1 : 0);
+        let holey = [, 2];
+        for (let i = 0; i < 8; i++) {
+            sum += get0(holey) === undefined ? 1 : 0;
+            sum += has0(holey) ? 1 : 0;
+        }
+        let negative = [1];
+        for (let i = 0; i < 8; i++) {
+            sum += get0(negative);
+            sum += 9 in negative ? 1 : 0;
+        }
+        delete a[0];
+        sum += get0(a) === undefined ? 1 : 0;
+        a[0] = 4;
+        a.length = 0;
+        sum += get0(a) === undefined ? 1 : 0;
+        a[0] = 5;
+        a[7] = 6;
+        sum += get0(a) + a[7];
+        let getterCalls = 0;
+        let acc = [1];
+        Object.defineProperty(acc, 0, { get() { getterCalls++; return 7; }, configurable: true });
+        for (let i = 0; i < 8; i++) sum += get0(acc);
+        let ro = [1];
+        Object.defineProperty(ro, 0, { writable: false });
+        let strictErr = '';
+        function strictSet(a, v) { 'use strict'; a[0] = v; }
+        try { strictSet(ro, 2); } catch (e) { strictErr = e.name; }
+        let typed = new Uint8Array(2);
+        let proxyHits = 0;
+        let proxy = new Proxy([1], { get(t, k) { proxyHits++; return t[k]; } });
+        for (let i = 0; i < 8; i++) sum += typed[0] + proxy[0];
+        print(sum, getterCalls, strictErr, proxyHits, a.length);
+        sum + getterCalls + proxyHits;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.hits >= 48, "{stats:?}");
+    assert!(stats.slow(SlowReason::Accessor) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::ReadOnly) >= 1, "{stats:?}");
+    assert!(stats.slow(SlowReason::StaleSnapshot) >= 1, "{stats:?}");
+}
+
+#[test]
 fn polymorphic_learning_is_bounded_and_degrades_to_megamorphic() {
     let source = "
         function getK(o) { return o.k; }

@@ -1397,15 +1397,35 @@ impl Realm {
         base: &R,
         key: &crate::property::PropertyKey,
         cache: &mut crate::inline_cache::PropertyInlineCache,
+        scratch: &mut crate::objects::PropertyCacheScratch,
     ) -> Result<(CachedGet, bool), Error> {
         use crate::inline_cache::Decision;
 
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedGet::Ineligible, false));
         };
+        if let Some(index) = key.array_index()
+            && object.is_array()?
+        {
+            let outcome = match self
+                .space
+                .cached_array_element(object.0.id, index)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => CachedGet::Value {
+                    holder: crate::inline_cache::Holder::Receiver,
+                    value: self.load(value)?,
+                },
+                Some(Property::Accessor { .. }) => {
+                    CachedGet::Slow(crate::inline_cache::SlowReason::Accessor)
+                }
+                None => CachedGet::Slow(crate::inline_cache::SlowReason::StaleSnapshot),
+            };
+            return Ok((outcome, false));
+        }
         let (decision, holder, invalidated) = self
             .space
-            .property_cache_decide(object.0.id, key, cache)
+            .property_cache_decide(object.0.id, key, cache, scratch)
             .map_err(|_| Error::Heap)?;
         match decision {
             Decision::Hit {
@@ -1457,15 +1477,29 @@ impl Realm {
         base: &R,
         key: &crate::property::PropertyKey,
         cache: &mut crate::inline_cache::PropertyInlineCache,
+        scratch: &mut crate::objects::PropertyCacheScratch,
     ) -> Result<(CachedIn, bool), Error> {
         use crate::inline_cache::Decision;
 
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedIn::Ineligible, false));
         };
+        if let Some(index) = key.array_index()
+            && object.is_array()?
+        {
+            let outcome = match self
+                .space
+                .cached_array_element(object.0.id, index)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(_) => CachedIn::Present(crate::inline_cache::Holder::Receiver),
+                None => CachedIn::Slow(crate::inline_cache::SlowReason::StaleSnapshot),
+            };
+            return Ok((outcome, false));
+        }
         let (decision, _holder, invalidated) = self
             .space
-            .property_cache_decide(object.0.id, key, cache)
+            .property_cache_decide(object.0.id, key, cache, scratch)
             .map_err(|_| Error::Heap)?;
         let outcome = match decision {
             Decision::Hit { holder, .. } => CachedIn::Present(holder),
@@ -1487,15 +1521,44 @@ impl Realm {
         key: &crate::property::PropertyKey,
         value: R,
         cache: &mut crate::inline_cache::PropertyInlineCache,
+        scratch: &mut crate::objects::PropertyCacheScratch,
     ) -> Result<(CachedPut, bool), Error> {
         use crate::inline_cache::{Decision, Holder, SlowReason};
 
         let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedPut::Ineligible, false));
         };
+        if let Some(index) = key.array_index()
+            && object.is_array()?
+        {
+            use crate::inline_cache::SlowReason;
+            let outcome = match self
+                .space
+                .cached_array_element(object.0.id, index)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { writable: true, .. }) => {
+                    if self
+                        .space
+                        .cached_array_element_put(object.0.id, index, self.store(value)?)
+                        .map_err(|_| Error::Heap)?
+                    {
+                        CachedPut::Wrote
+                    } else {
+                        CachedPut::Slow(SlowReason::StaleSnapshot)
+                    }
+                }
+                Some(Property::Data {
+                    writable: false, ..
+                }) => CachedPut::Slow(SlowReason::ReadOnly),
+                Some(Property::Accessor { .. }) => CachedPut::Slow(SlowReason::Accessor),
+                None => CachedPut::Slow(SlowReason::StoreNewProperty),
+            };
+            return Ok((outcome, false));
+        }
         let (decision, holder, invalidated) = self
             .space
-            .property_cache_decide(object.0.id, key, cache)
+            .property_cache_decide(object.0.id, key, cache, scratch)
             .map_err(|_| Error::Heap)?;
         match decision {
             Decision::Hit {
@@ -1534,7 +1597,8 @@ impl Realm {
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(Option<R>, bool), Error> {
         let key = cache.key().clone();
-        let (outcome, invalidated) = self.cached_get(base, &key, cache)?;
+        let mut scratch = crate::objects::PropertyCacheScratch::default();
+        let (outcome, invalidated) = self.cached_get(base, &key, cache, &mut scratch)?;
         Ok((
             match outcome {
                 CachedGet::Value { value, .. } => Some(value),
@@ -1554,7 +1618,8 @@ impl Realm {
         cache: &mut crate::inline_cache::PropertyInlineCache,
     ) -> Result<(bool, bool), Error> {
         let key = cache.key().clone();
-        let (outcome, invalidated) = self.cached_put(base, &key, value, cache)?;
+        let mut scratch = crate::objects::PropertyCacheScratch::default();
+        let (outcome, invalidated) = self.cached_put(base, &key, value, cache, &mut scratch)?;
         Ok((matches!(outcome, CachedPut::Wrote), invalidated))
     }
 }

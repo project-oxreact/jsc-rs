@@ -1151,56 +1151,62 @@ where
                     }
                     if let Some(function) = source.block_id {
                         let site = PropertySite::new(function, inst.offset());
-                        let named_key = |key_operand: usize, by_id_operand: usize| {
-                            if op.ends_with("_by_id") {
-                                let Some(crate::bytecode::Value::Unsigned(index)) =
-                                    inst.operands().nth(by_id_operand).map(|x| x.value)
-                                else {
-                                    return None;
-                                };
-                                let constant: RuntimeValue =
-                                    self.constants.get(index as usize)?.clone().into();
-                                property_cache::constant_key(&constant)
-                            } else {
-                                // A named access lowers to `get_by_val` with a
-                                // constant key register. A computed key may run
-                                // conversion hooks and is left to the slow path.
-                                let key_reg = inst.register(key_operand)?;
-                                if key_reg < FIRST_CONSTANT_REGISTER {
-                                    return None;
-                                }
-                                let value = self.read(key_reg).ok()?;
-                                property_cache::constant_key(&value)
-                            }
-                        };
-                        let get = op == "get_by_id" || op == "get_by_val";
-                        let put = op == "put_by_id" || op == "put_by_val";
+                        let get = matches!(op, "get_by_id" | "get_by_val");
+                        let put = matches!(op, "put_by_id" | "put_by_val");
                         let contains = op == "in_by_val";
-                        if get
-                            && let Some(key) = named_key(2, 2)
-                            && let Some(cache) = cache.as_deref_mut()
-                            && let Some(value) = cache.get(realm, site, &read(1)?, &key)?
-                        {
-                            self.write(reg(0)?, value)?;
-                            continue;
-                        }
-                        if put
-                            && let Some(key) = named_key(1, 1)
-                            && let Some(cache) = cache.as_deref_mut()
-                        {
-                            let base = read(0)?;
-                            let value = read(2)?;
-                            if cache.put(realm, site, &base, &key, value.clone())? {
-                                continue;
+                        if get || put || contains {
+                            let key_operand = if put { 1 } else { 2 };
+                            let by_id = op.ends_with("_by_id");
+                            let key_value: Option<RuntimeValue> = if by_id {
+                                match inst.operands().nth(key_operand).map(|x| x.value) {
+                                    Some(crate::bytecode::Value::Unsigned(index)) => {
+                                        self.constants.get(index as usize).cloned().map(Into::into)
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                Some(read(key_operand)?)
+                            };
+                            if let Some(key_value) = key_value {
+                                let key = if by_id {
+                                    property_cache::constant_key_ref(&key_value)
+                                } else {
+                                    let key_reg = inst
+                                        .register(key_operand)
+                                        .ok_or_else(|| unsupported.clone())?;
+                                    if key_reg >= FIRST_CONSTANT_REGISTER {
+                                        property_cache::constant_key_ref(&key_value)
+                                    } else {
+                                        property_cache::value_key(&key_value)
+                                    }
+                                };
+                                if let Some(key) = key {
+                                    if get {
+                                        if let Some(cache) = cache.as_deref_mut()
+                                            && let Some(value) =
+                                                cache.get(realm, site, &read(1)?, &key)?
+                                        {
+                                            self.write(reg(0)?, value)?;
+                                            continue;
+                                        }
+                                    } else if put {
+                                        if let Some(cache) = cache.as_deref_mut() {
+                                            let base = read(0)?;
+                                            let value = read(2)?;
+                                            if cache.put(realm, site, &base, &key, value.clone())? {
+                                                continue;
+                                            }
+                                        }
+                                    } else if contains
+                                        && let Some(cache) = cache.as_deref_mut()
+                                        && let Some(present) =
+                                            cache.contains(realm, site, &read(1)?, &key)?
+                                    {
+                                        self.write(reg(0)?, Word::from_bool(present).into())?;
+                                        continue;
+                                    }
+                                }
                             }
-                        }
-                        if contains
-                            && let Some(key) = named_key(2, 2)
-                            && let Some(cache) = cache.as_deref_mut()
-                            && let Some(present) = cache.contains(realm, site, &read(1)?, &key)?
-                        {
-                            self.write(reg(0)?, Word::from_bool(present).into())?;
-                            continue;
                         }
                     }
                     let mut typed_put = None;

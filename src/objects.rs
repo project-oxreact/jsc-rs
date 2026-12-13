@@ -538,6 +538,15 @@ impl Default for ObjectSpace {
     }
 }
 
+/// Reusable vectors for one interpreter cache session. Clearing and refilling
+/// them does not allocate once the longest seen chain fits.
+#[derive(Default)]
+pub(crate) struct PropertyCacheScratch {
+    handles: Vec<Handle>,
+    shapes: Vec<crate::shapes::ShapeId>,
+    guards: Vec<PrototypeGuard>,
+}
+
 impl ObjectSpace {
     /// An empty space with [`DEFAULT_MAX_CALL_DEPTH`].
     #[must_use]
@@ -1353,6 +1362,7 @@ impl ObjectSpace {
         receiver: Value,
         key: &PropertyKey,
         cache: &mut PropertyInlineCache,
+        scratch: &mut PropertyCacheScratch,
     ) -> Result<(Decision, Option<Handle>, bool), ObjError> {
         let Some(receiver_handle) = receiver.handle() else {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
@@ -1370,8 +1380,9 @@ impl ObjectSpace {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
         }
 
-        let mut proto_handles = Vec::new();
-        let mut proto_shapes = Vec::new();
+        scratch.handles.clear();
+        scratch.shapes.clear();
+        scratch.guards.clear();
         while let Some(step) = cursor {
             let (shape, next_proto, step_ordinary) = self.vm.read(Value::Cell(step), |o| {
                 let ok = o.proxy.is_none()
@@ -1384,8 +1395,8 @@ impl ObjectSpace {
             if !step_ordinary {
                 return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
             }
-            proto_handles.push(step);
-            proto_shapes.push(shape);
+            scratch.handles.push(step);
+            scratch.shapes.push(shape);
             cursor = next_proto;
         }
 
@@ -1393,15 +1404,14 @@ impl ObjectSpace {
         let Some(receiver_guard) = ShapeGuard::snapshot(&shapes, receiver_shape) else {
             return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
         };
-        let mut proto_guards = Vec::with_capacity(proto_handles.len());
-        for (&handle, &shape) in proto_handles.iter().zip(&proto_shapes) {
+        for (&handle, &shape) in scratch.handles.iter().zip(&scratch.shapes) {
             let Some(guard) = PrototypeGuard::snapshot(&shapes, prototype_id(handle), shape) else {
                 return Ok((Decision::Slow(SlowReason::StaleSnapshot), None, false));
             };
-            proto_guards.push(guard);
+            scratch.guards.push(guard);
         }
 
-        let chain = ChainSnapshot::new(receiver_guard, &proto_guards);
+        let chain = ChainSnapshot::new(receiver_guard, &scratch.guards);
         let decision = cache.decide(&shapes, &chain);
         let invalidated = cache.take_invalidated()
             || matches!(decision, Decision::Slow(SlowReason::StaleSnapshot));
@@ -1413,10 +1423,35 @@ impl ObjectSpace {
             Decision::Hit {
                 holder: Holder::Prototype { index },
                 ..
-            } => proto_handles.get(index).copied(),
+            } => scratch.handles.get(index).copied(),
             Decision::Absent | Decision::Slow(_) => None,
         };
         Ok((decision, holder, invalidated))
+    }
+
+    /// A present own array element for an indexed cache. `None` means a hole,
+    /// an out-of-range index or a non-array, so the ordinary algorithm runs.
+    pub(crate) fn cached_array_element(
+        &self,
+        object: Value,
+        index: u32,
+    ) -> Result<Option<Property<Value>>, ObjError> {
+        self.object(object)?;
+        Ok(self.vm.read(object, |o| o.cached_element(index))?)
+    }
+
+    /// Writes a present own writable data array element. Returns `false` when
+    /// the element became an accessor, lost writability or disappeared.
+    pub(crate) fn cached_array_element_put(
+        &self,
+        object: Value,
+        index: u32,
+        value: Value,
+    ) -> Result<bool, ObjError> {
+        self.require_live(value)?;
+        Ok(self
+            .vm
+            .write(object, |o| o.cached_element_put(index, value))?)
     }
 
     /// Safe cached read of an ordinary data property slot at `offset` via `Vm::read`.
