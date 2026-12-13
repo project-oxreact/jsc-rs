@@ -17,6 +17,13 @@
 //! rounded once to the requested precision. This avoids any dependency on the
 //! host `printf` implementation and keeps the tie-breaking rules explicit.
 //!
+//! Checked fast paths cover the common calls. Integers below 2^53 and short
+//! binary fractions bypass the big integer, and fixed or significant rounding
+//! uses checked `u128` scaling when the coefficient fits. Each path either
+//! proves its result from the exact bits or returns early to the big-integer
+//! formatter, so the dtoa thresholds, tie rule, negative zero, exponent
+//! boundaries and subnormals stay identical.
+//!
 //! Rounding rules reproduced from the reference:
 //! - `toFixed`, `toExponential`, and `toPrecision` round to nearest and break
 //!   an exact tie away from zero (toward the larger magnitude), as specified by
@@ -2278,6 +2285,50 @@ mod tests {
             to_string_radix(f64::MAX, 36).unwrap(),
             "1a1e4vngaiku6scyil2a1vcbg6qvbzjfseu5nty6qyr6ft0fmxyr3nmwlm21axdq6ed914edar7zmc0m6nphl75ran22ulsb7gk2x0w8eh76j4mr2dvcv9tlpr9qo3ap6my00o4k4hhs2393945uo1rspbz2qhhhvhwp0k4z956e50710y4rp9wvby29lpsvd8xlurk"
         );
+    }
+
+    #[test]
+    fn fast_paths_match_exact_on_bounded_bit_patterns() {
+        // A small deterministic corpus across signs, exponents and significands.
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let mut checked = 0;
+        for _ in 0..80 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let mut bits = state;
+            if (bits >> 52) & 0x7ff == 0x7ff {
+                // Keep the sample finite by choosing a normal exponent.
+                bits &= !(0x7ff_u64 << 52);
+                bits |= 0x3ff_u64 << 52;
+            }
+            let value = f64::from_bits(bits);
+            if !value.is_finite() {
+                continue;
+            }
+            assert_eq!(
+                to_string(value),
+                to_string_exact(value),
+                "shortest {value:?} ({bits:016x})"
+            );
+            assert_eq!(
+                to_fixed(value, 2).unwrap(),
+                to_fixed_exact(value, 2),
+                "fixed {value:?} ({bits:016x})"
+            );
+            assert_eq!(
+                to_exponential(value, Some(3)).unwrap(),
+                to_exponential_exact(value, Some(3)),
+                "exponential {value:?} ({bits:016x})"
+            );
+            assert_eq!(
+                to_precision(value, Some(6)).unwrap(),
+                to_precision_exact(value, Some(6)),
+                "precision {value:?} ({bits:016x})"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 70, "checked {checked} bound patterns");
     }
 
     #[test]
