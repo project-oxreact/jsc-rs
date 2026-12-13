@@ -134,6 +134,11 @@ pub fn evaluate_memory_grow(
                     word |= u64::from(byte) << (8 * index);
                 }
                 let bits = u32::from(size.bytes()) * 8;
+                if matches!(result, ValType::F32 | ValType::F64) {
+                    stack.push((result, word as i64));
+                    pc += 1;
+                    continue;
+                }
                 let value = match op {
                     MemOp::Load => word,
                     MemOp::LoadSigned => match size {
@@ -150,13 +155,16 @@ pub fn evaluate_memory_grow(
                     _ => return Err(TrapKind::Unreachable),
                 }
             }
-            Op::Store { size, offset } => {
+            Op::Store {
+                size,
+                value: _,
+                offset,
+            } => {
                 let (_, value) = pop(&mut stack)?;
                 let (_, pointer) = pop(&mut stack)?;
                 let (address, end) = memory_range(pointer, offset, size, memory_len)?;
-                for (index, byte) in memory[address..end].iter_mut().enumerate() {
-                    *byte = (value >> (8 * index)) as u8;
-                }
+                // Store the low bytes of the raw value for both integer and FP stores.
+                memory[address..end].copy_from_slice(&value.to_le_bytes()[..end - address]);
             }
             Op::MemorySize => {
                 push_i32(&mut stack, (memory_len / 65536) as i32);
@@ -176,7 +184,170 @@ pub fn evaluate_memory_grow(
                     push_i32(&mut stack, -1);
                 }
             }
+            Op::F32Const(bits) => stack.push((ValType::F32, i64::from(bits))),
+            Op::F32Add | Op::F32Sub | Op::F32Mul | Op::F32Div | Op::F32Min | Op::F32Max => {
+                let rhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let lhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let value = match instr.op {
+                    Op::F32Add => lhs + rhs,
+                    Op::F32Sub => lhs - rhs,
+                    Op::F32Mul => lhs * rhs,
+                    Op::F32Div => lhs / rhs,
+                    Op::F32Min => wasm_f32_min(lhs, rhs),
+                    Op::F32Max => wasm_f32_max(lhs, rhs),
+                    _ => unreachable!(),
+                };
+                stack.push((ValType::F32, i64::from(value.to_bits())));
+            }
+            Op::F32Abs
+            | Op::F32Neg
+            | Op::F32Sqrt
+            | Op::F32Ceil
+            | Op::F32Floor
+            | Op::F32Trunc
+            | Op::F32Nearest => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let value = match instr.op {
+                    Op::F32Abs => value.abs(),
+                    Op::F32Neg => -value,
+                    Op::F32Sqrt => value.sqrt(),
+                    Op::F32Ceil => value.ceil(),
+                    Op::F32Floor => value.floor(),
+                    Op::F32Trunc => value.trunc(),
+                    Op::F32Nearest => value.round_ties_even(),
+                    _ => unreachable!(),
+                };
+                stack.push((ValType::F32, i64::from(value.to_bits())));
+            }
+            Op::F32Eq | Op::F32Ne | Op::F32Lt | Op::F32Gt | Op::F32Le | Op::F32Ge => {
+                let rhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let lhs = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let value = match instr.op {
+                    Op::F32Eq => lhs == rhs,
+                    Op::F32Ne => lhs != rhs,
+                    Op::F32Lt => lhs < rhs,
+                    Op::F32Gt => lhs > rhs,
+                    Op::F32Le => lhs <= rhs,
+                    Op::F32Ge => lhs >= rhs,
+                    _ => unreachable!(),
+                };
+                push_i32(&mut stack, value as i32);
+            }
+            Op::F32ConvertI32S => {
+                let value = pop(&mut stack)?.1 as i32;
+                stack.push((ValType::F32, i64::from((value as f32).to_bits())));
+            }
+            Op::F32ConvertI32U => {
+                let value = pop(&mut stack)?.1 as u32;
+                stack.push((ValType::F32, i64::from((value as f32).to_bits())));
+            }
+            Op::F32ConvertI64S => {
+                let value = pop(&mut stack)?.1;
+                stack.push((ValType::F32, i64::from((value as f32).to_bits())));
+            }
+            Op::F32ConvertI64U => {
+                let value = pop(&mut stack)?.1 as u64;
+                stack.push((ValType::F32, i64::from((value as f32).to_bits())));
+            }
+            Op::I32TruncF32S => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let truncated = value.trunc();
+                if value.is_nan() || !(-2147483648.0..2147483648.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                push_i32(&mut stack, truncated as i32);
+            }
+            Op::I32TruncF32U => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let truncated = value.trunc();
+                if value.is_nan() || !(0.0..4294967296.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                push_i32(&mut stack, truncated as u32 as i32);
+            }
+            Op::I64TruncF32S => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let truncated = value.trunc();
+                if value.is_nan()
+                    || !(-9223372036854775808.0..9223372036854775808.0).contains(&truncated)
+                {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                stack.push((ValType::I64, truncated as i64));
+            }
+            Op::I64TruncF32U => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                let truncated = value.trunc();
+                if value.is_nan() || !(0.0..18446744073709551616.0).contains(&truncated) {
+                    return Err(TrapKind::OutOfBoundsTrunc);
+                }
+                stack.push((ValType::I64, truncated as u64 as i64));
+            }
+            Op::F32DemoteF64 => {
+                let value = f64::from_bits(pop(&mut stack)?.1 as u64);
+                stack.push((ValType::F32, i64::from((value as f32).to_bits())));
+            }
+            Op::F64PromoteF32 => {
+                let value = f32::from_bits(pop(&mut stack)?.1 as u32);
+                stack.push((ValType::F64, (value as f64).to_bits() as i64));
+            }
+            Op::I32ReinterpretF32 => {
+                let value = pop(&mut stack)?.1;
+                push_i32(&mut stack, value as u32 as i32);
+            }
+            Op::F32ReinterpretI32 => {
+                let value = pop(&mut stack)?.1;
+                stack.push((ValType::F32, i64::from(value as u32)));
+            }
             Op::F64Const(bits) => stack.push((ValType::F64, bits as i64)),
+            Op::F64Add | Op::F64Sub | Op::F64Mul | Op::F64Div | Op::F64Min | Op::F64Max => {
+                let rhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let lhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let value = match instr.op {
+                    Op::F64Add => lhs + rhs,
+                    Op::F64Sub => lhs - rhs,
+                    Op::F64Mul => lhs * rhs,
+                    Op::F64Div => lhs / rhs,
+                    Op::F64Min => wasm_f64_min(lhs, rhs),
+                    Op::F64Max => wasm_f64_max(lhs, rhs),
+                    _ => unreachable!(),
+                };
+                stack.push((ValType::F64, value.to_bits() as i64));
+            }
+            Op::F64Abs
+            | Op::F64Neg
+            | Op::F64Sqrt
+            | Op::F64Ceil
+            | Op::F64Floor
+            | Op::F64Trunc
+            | Op::F64Nearest => {
+                let value = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let value = match instr.op {
+                    Op::F64Abs => value.abs(),
+                    Op::F64Neg => -value,
+                    Op::F64Sqrt => value.sqrt(),
+                    Op::F64Ceil => value.ceil(),
+                    Op::F64Floor => value.floor(),
+                    Op::F64Trunc => value.trunc(),
+                    Op::F64Nearest => value.round_ties_even(),
+                    _ => unreachable!(),
+                };
+                stack.push((ValType::F64, value.to_bits() as i64));
+            }
+            Op::F64Eq | Op::F64Ne | Op::F64Lt | Op::F64Gt | Op::F64Le | Op::F64Ge => {
+                let rhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let lhs = f64::from_bits(pop(&mut stack)?.1 as u64);
+                let value = match instr.op {
+                    Op::F64Eq => lhs == rhs,
+                    Op::F64Ne => lhs != rhs,
+                    Op::F64Lt => lhs < rhs,
+                    Op::F64Gt => lhs > rhs,
+                    Op::F64Le => lhs <= rhs,
+                    Op::F64Ge => lhs >= rhs,
+                    _ => unreachable!(),
+                };
+                push_i32(&mut stack, value as i32);
+            }
             Op::F64ConvertI32S => {
                 let (_, value) = pop(&mut stack)?;
                 let converted = (value as i32) as f64;
@@ -305,6 +476,62 @@ pub fn evaluate_memory(
     memory: &mut [u8],
 ) -> Result<Vec<i64>, TrapKind> {
     evaluate_memory_grow(instructions, locals, memory, memory.len()).map(|(values, _)| values)
+}
+
+fn wasm_f32_min(lhs: f32, rhs: f32) -> f32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f32::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() || rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.min(rhs)
+}
+
+fn wasm_f32_max(lhs: f32, rhs: f32) -> f32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f32::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() && rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.max(rhs)
+}
+
+fn wasm_f64_min(lhs: f64, rhs: f64) -> f64 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f64::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() || rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.min(rhs)
+}
+
+fn wasm_f64_max(lhs: f64, rhs: f64) -> f64 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f64::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() && rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.max(rhs)
 }
 
 fn sign_extend(value: u64, bits: u32) -> i64 {

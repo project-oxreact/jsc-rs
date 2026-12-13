@@ -11,11 +11,20 @@
 //! FP moves/conversions, and zero- or sign-extending GPR loads and stores. It
 //! models two memory regions — a fixed stack below a separate linear-memory
 //! image — so a wrong memory base or a missing bounds guard shows up as a trap
-//! here. Calls, traps and `memory.grow` carry exact fuel, Wasm trap PCs and a
-//! call stack. It executes no native code, allocates no executable memory, and
-//! is bounded by a step limit.
+//! here. Calls, traps and `memory.grow` carry exact fuel, Wasm trap PCs, a call
+//! stack and reconstructed locals/parameters for every frame. Hot loop
+//! backedges enter a checked OSR region at the loop header; traps, step or
+//! stack limits, growth failures and branches leaving the loop exit it with the
+//! fault PC and recovered pre-instruction operands. `call_indirect` resolves
+//! against a bounded caller-provided table with bounds, null and signature
+//! checks before any target effect, selecting imported or defined functions.
+//! Runs also report code size and dispatch counts. It executes no native code,
+//! allocates no executable memory, and is bounded by a step limit.
 
-use super::lower::{CallSite, GrowthSite, LoweredFunction, ModulePlan, TrapKind, TrapSite};
+use super::lower::{
+    CallIndirectSite, CallSite, ExitKind, GrowthSite, LoweredFunction, ModulePlan, TrapKind,
+    TrapSite, ValueLocation,
+};
 use crate::wasm_module::ValType;
 
 /// Default maximum number of instructions one emulation may execute.
@@ -27,6 +36,34 @@ const MIN_STACK_BYTES: usize = 64 * 1024;
 const MAX_STACK_BYTES: usize = 4 * 1024 * 1024;
 /// Bound on recursive Wasm calls in the model.
 const MAX_CALL_DEPTH: usize = 64;
+/// Loop backedges required before the model enters OSR.
+pub const OSR_THRESHOLD: u32 = 3;
+
+/// One caller-provided indirect-table entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableFunction {
+    /// A defined function index in the module plan.
+    Defined(u32),
+    /// An imported function index in [`IndirectTable::imports`].
+    Imported(u32),
+}
+
+/// A bounded imported function: signature and deterministic result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedFunction {
+    pub params: Vec<ValType>,
+    pub result: Option<ValType>,
+    pub value: i64,
+}
+
+/// A bounded caller-provided table for checked `call_indirect`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndirectTable {
+    /// Table entries; `None` is a null element.
+    pub entries: Vec<Option<TableFunction>>,
+    /// Imported function signatures and results.
+    pub imports: Vec<ImportedFunction>,
+}
 
 /// One active Wasm call edge, for a trap report.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +76,101 @@ pub struct CallFrame {
     pub wasm_offset: usize,
     /// Fuel consumed before the call.
     pub fuel: usize,
+    /// Stack pointer at the call, which is the callee's frame top.
+    pub caller_sp: u64,
+    /// Original caller operands at the call, bottom to top.
+    pub operands: Vec<(ValType, i64)>,
+}
+
+/// One reconstructed Wasm frame at a trap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveredFrame {
+    /// Defined-function index.
+    pub function: u32,
+    /// Wasm offset of the trap or the call that entered the next frame.
+    pub wasm_pc: usize,
+    /// Parameter values, in order.
+    pub params: Vec<i64>,
+    /// All local values, parameters first.
+    pub locals: Vec<i64>,
+    /// Types of [`Self::locals`].
+    pub local_types: Vec<ValType>,
+    /// Pre-call operands for a caller frame, or pre-instruction operands for
+    /// the innermost frame.
+    pub operands: Vec<(ValType, i64)>,
+}
+
+/// Why a checked OSR region was left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OsrExitReason {
+    /// The step budget ran out.
+    StepLimit,
+    /// The call-depth or stack bound was reached.
+    StackLimit,
+    /// A Wasm trap.
+    Trap(TrapKind),
+    /// `memory.grow` could not extend the bounded memory.
+    GrowthFailure,
+    /// An indirect call is outside the checked subset.
+    IndirectCall,
+    /// The loop completed normally.
+    LoopExit,
+}
+
+/// A checked OSR entry snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsrEntry {
+    /// Loop header byte offset.
+    pub loop_offset: usize,
+    /// Wasm offset of the loop.
+    pub wasm_offset: usize,
+    /// Fuel at entry.
+    pub fuel: usize,
+    /// Reconstructed loop-header state.
+    pub recovered: RecoveredState,
+}
+
+/// A checked OSR exit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsrExit {
+    /// Why the OSR region was left.
+    pub reason: OsrExitReason,
+    /// Loop header byte offset.
+    pub loop_offset: usize,
+    /// Wasm offset of the exit point.
+    pub wasm_offset: usize,
+    /// Fuel at exit.
+    pub fuel: usize,
+    /// Reconstructed state at the exit point.
+    pub recovered: RecoveredState,
+}
+
+/// Dispatch counters for one bounded run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DispatchCounts {
+    /// Machine instructions executed.
+    pub instructions: usize,
+    /// Direct calls executed.
+    pub calls: usize,
+    /// Taken branches.
+    pub branches: usize,
+    /// Branches to a loop header.
+    pub loop_backedges: usize,
+    /// OSR entries.
+    pub osr_entries: usize,
+    /// OSR exits.
+    pub osr_exits: usize,
+}
+
+/// Reconstructed pre-instruction state at a trap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveredState {
+    /// Frames from outermost to innermost.
+    pub frames: Vec<RecoveredFrame>,
+    /// Innermost pre-instruction operand stack, bottom to top.
+    pub operands: Vec<(ValType, i64)>,
+    /// Number of top operands consumed by the trapping instruction.
+    pub consumed: u32,
 }
 
 /// Why emulation stopped without a normal return.
@@ -51,7 +183,11 @@ pub enum EmuError {
     /// A division by zero reached the divider (the guard failed).
     DivisionByZero { pc: usize },
     /// The step limit was reached.
-    StepLimit,
+    StepLimit {
+        pc: usize,
+        wasm_offset: usize,
+        function: u32,
+    },
     /// The frame does not fit the bounded stack.
     StackTooLarge,
     /// `brk` with a matching trap site.
@@ -62,6 +198,8 @@ pub enum EmuError {
         call_stack: Vec<CallFrame>,
         /// Instructions executed before the trap.
         fuel: usize,
+        /// Reconstructed Wasm frames and operands at the trap.
+        recovered: RecoveredState,
     },
     /// `brk` without a matching site.
     UnknownTrap {
@@ -74,7 +212,12 @@ pub enum EmuError {
     /// A call site's recorded signature does not match the callee.
     CallSignature { pc: usize },
     /// Recursive calls exceeded the model's depth bound.
-    CallDepth,
+    CallDepth {
+        pc: usize,
+        wasm_offset: usize,
+        function: u32,
+        recovered: RecoveredState,
+    },
     /// An entry argument count does not match the function signature.
     ArgumentCount { expected: usize, found: usize },
     /// An entry argument does not fit its declared type.
@@ -85,10 +228,12 @@ pub enum EmuError {
     },
     /// The requested export is not a function export.
     MissingExport,
+    /// A checked OSR region was left for a non-normal reason.
+    OsrExit(OsrExit),
 }
 
 /// A normal return: the value in `x0` and the number of instructions run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Emulation {
     /// `x0` at `ret`.
     pub value: u64,
@@ -96,8 +241,18 @@ pub struct Emulation {
     pub steps: usize,
     /// Direct calls executed.
     pub calls: usize,
+    /// `d0` at `ret`, for f32/f64 results.
+    pub fp_value: u64,
     /// Linear-memory length at return, in bytes.
     pub memory_len: usize,
+    /// Entry-function code size, in AArch64 words.
+    pub code_size: usize,
+    /// Dispatch counters.
+    pub dispatch: DispatchCounts,
+    /// Last checked OSR entry, if any.
+    pub last_osr_entry: Option<OsrEntry>,
+    /// Last checked OSR exit, if any.
+    pub last_osr_exit: Option<OsrExit>,
 }
 
 /// Executes `lowered` with `args` (parameters after the memory base/length) and
@@ -135,6 +290,50 @@ pub fn run_with_callees_memory(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
+    run_with_callees_memory_table(
+        lowered,
+        callees,
+        &IndirectTable::default(),
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+/// Like [`run_with_callees_memory`], with a caller-provided indirect table.
+pub fn run_with_callees_memory_table(
+    lowered: &LoweredFunction,
+    callees: &[LoweredFunction],
+    table: &IndirectTable,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    run_with_callees_memory_indexed(
+        0,
+        lowered,
+        callees,
+        table,
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_callees_memory_indexed(
+    entry_index: u32,
+    lowered: &LoweredFunction,
+    callees: &[LoweredFunction],
+    table: &IndirectTable,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
     check_arguments(lowered, args)?;
     if initial_len > linear.len() {
         return Err(EmuError::OutOfBounds {
@@ -164,21 +363,39 @@ pub fn run_with_callees_memory(
     let mut nzcv = 0u8;
     x[0] = linear_base;
     x[1] = linear_len;
-    for (index, (&arg, &ty)) in args.iter().zip(lowered.params.iter()).take(6).enumerate() {
-        // `i32` parameters arrive in `w` registers, so their upper halves are
-        // zero. `i64` parameters keep all 64 bits.
-        x[2 + index] = match ty {
-            ValType::I32 => u64::from(arg as u32),
-            _ => arg as u64,
-        };
+    let mut integer_params = 0usize;
+    let mut float_params = 0usize;
+    for (&arg, &ty) in args.iter().zip(lowered.params.iter()) {
+        match ty {
+            ValType::I32 => {
+                x[2 + integer_params] = u64::from(arg as u32);
+                integer_params += 1;
+            }
+            ValType::I64 => {
+                x[2 + integer_params] = arg as u64;
+                integer_params += 1;
+            }
+            ValType::F32 | ValType::F64 => {
+                fp[float_params] = arg as u64;
+                float_params += 1;
+            }
+            _ => {}
+        }
     }
 
     let mut steps = 0usize;
     let mut calls = 0usize;
+    let mut dispatch = DispatchCounts::default();
+    let mut last_osr_entry = None;
+    let mut last_osr_exit = None;
     let mut call_stack = Vec::new();
     let outcome = execute_function(
+        entry_index,
+        lowered,
+        entry_index,
         lowered,
         callees,
+        table,
         &mut x,
         &mut fp,
         &mut sp,
@@ -191,6 +408,9 @@ pub fn run_with_callees_memory(
         step_limit,
         &mut steps,
         &mut calls,
+        &mut dispatch,
+        &mut last_osr_entry,
+        &mut last_osr_exit,
         &mut call_stack,
         0,
     );
@@ -218,10 +438,37 @@ pub fn run_module_memory(
     args: &[i64],
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
-    let function = plan.export(export).ok_or(EmuError::MissingExport)?;
-    run_with_callees_memory(
+    let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
+    let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    run_with_callees_memory_indexed(
+        index,
         function,
         &plan.functions,
+        &IndirectTable::default(),
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+/// Like [`run_module_memory`], with a caller-provided indirect table.
+pub fn run_module_memory_table(
+    plan: &ModulePlan,
+    export: &str,
+    table: &IndirectTable,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    let index = plan.export_index(export).ok_or(EmuError::MissingExport)?;
+    let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    run_with_callees_memory_indexed(
+        index,
+        function,
+        &plan.functions,
+        table,
         linear,
         initial_len,
         args,
@@ -250,9 +497,34 @@ pub fn run_module_function_memory(
     step_limit: usize,
 ) -> Result<Emulation, EmuError> {
     let function = plan.function(index).ok_or(EmuError::MissingExport)?;
-    run_with_callees_memory(
+    run_with_callees_memory_indexed(
+        index,
         function,
         &plan.functions,
+        &IndirectTable::default(),
+        linear,
+        initial_len,
+        args,
+        step_limit,
+    )
+}
+
+/// Like [`run_module_memory`], with a caller-provided indirect table.
+pub fn run_module_function_memory_table(
+    plan: &ModulePlan,
+    index: u32,
+    table: &IndirectTable,
+    linear: &mut [u8],
+    initial_len: usize,
+    args: &[i64],
+    step_limit: usize,
+) -> Result<Emulation, EmuError> {
+    let function = plan.function(index).ok_or(EmuError::MissingExport)?;
+    run_with_callees_memory_indexed(
+        index,
+        function,
+        &plan.functions,
+        table,
         linear,
         initial_len,
         args,
@@ -276,7 +548,7 @@ fn check_arguments(function: &LoweredFunction, args: &[i64]) -> Result<(), EmuEr
                     value: arg,
                 });
             }
-            ValType::I32 | ValType::I64 => {}
+            ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64 => {}
             _ => {
                 return Err(EmuError::ArgumentType {
                     index,
@@ -291,8 +563,12 @@ fn check_arguments(function: &LoweredFunction, args: &[i64]) -> Result<(), EmuEr
 
 #[allow(clippy::too_many_arguments)]
 fn execute_function(
+    entry_index: u32,
+    entry: &LoweredFunction,
+    function_index: u32,
     lowered: &LoweredFunction,
     callees: &[LoweredFunction],
+    table: &IndirectTable,
     x: &mut [u64; 31],
     fp: &mut [u64; 32],
     sp: &mut u64,
@@ -305,13 +581,130 @@ fn execute_function(
     step_limit: usize,
     steps: &mut usize,
     calls: &mut usize,
+    dispatch: &mut DispatchCounts,
+    last_osr_entry: &mut Option<OsrEntry>,
+    last_osr_exit: &mut Option<OsrExit>,
     call_stack: &mut Vec<CallFrame>,
     depth: usize,
 ) -> Result<Emulation, EmuError> {
     let mut pc = 0usize;
+    let mut loop_counts: std::collections::BTreeMap<usize, u32> = std::collections::BTreeMap::new();
+    let mut osr_stack: Vec<OsrState> = Vec::new();
+    let mut boundary_state: Option<(usize, RecoveredState)> = None;
     loop {
+        if !osr_stack.is_empty()
+            && let Some(index) = lowered.code_offsets.iter().position(|&offset| offset == pc)
+            && let Some(map) = lowered.instruction_maps.get(index)
+        {
+            let wasm_offset = lowered
+                .instructions
+                .get(index)
+                .map_or(0, |instr| instr.wasm_offset);
+            boundary_state = Some((
+                pc,
+                recover_with_map(
+                    lowered,
+                    function_index,
+                    entry,
+                    entry_index,
+                    callees,
+                    call_stack,
+                    x,
+                    fp,
+                    *sp,
+                    memory,
+                    linear_base,
+                    map,
+                    wasm_offset,
+                ),
+            ));
+        }
         if *steps >= step_limit {
-            return Err(EmuError::StepLimit);
+            if let Some(state) = osr_stack.last() {
+                let recovered = boundary_state
+                    .as_ref()
+                    .map(|(_, state)| state.clone())
+                    .unwrap_or_else(|| {
+                        let wasm_offset = lowered
+                            .wasm_offset_at(pc)
+                            .unwrap_or(state.loop_site.wasm_offset);
+                        recover_without_operands(
+                            function_index,
+                            entry,
+                            entry_index,
+                            callees,
+                            call_stack,
+                            memory,
+                            linear_base,
+                            wasm_offset,
+                        )
+                    });
+                let wasm_offset = recovered
+                    .frames
+                    .last()
+                    .map_or(state.loop_site.wasm_offset, |frame| frame.wasm_pc);
+                let exit = OsrExit {
+                    reason: OsrExitReason::StepLimit,
+                    loop_offset: state.loop_site.offset,
+                    wasm_offset,
+                    fuel: *steps,
+                    recovered,
+                };
+                *last_osr_exit = Some(exit.clone());
+                return Err(EmuError::OsrExit(exit));
+            }
+            return Err(EmuError::StepLimit {
+                pc,
+                wasm_offset: lowered.wasm_offset_at(pc).unwrap_or(0),
+                function: function_index,
+            });
+        }
+        while let Some(state) = osr_stack.last() {
+            if state.loop_site.end_offset == usize::MAX
+                || (pc >= state.loop_site.offset && pc < state.loop_site.end_offset)
+            {
+                break;
+            }
+            let state = osr_stack.pop().expect("checked above");
+            dispatch.osr_exits += 1;
+            let wasm_offset = lowered
+                .wasm_offset_at(pc)
+                .unwrap_or(state.loop_site.wasm_offset);
+            let recovered = if pc == state.loop_site.end_offset {
+                recover_with_map(
+                    lowered,
+                    function_index,
+                    entry,
+                    entry_index,
+                    callees,
+                    call_stack,
+                    x,
+                    fp,
+                    *sp,
+                    memory,
+                    linear_base,
+                    &state.loop_site.exit_stack_map,
+                    wasm_offset,
+                )
+            } else {
+                recover_without_operands(
+                    function_index,
+                    entry,
+                    entry_index,
+                    callees,
+                    call_stack,
+                    memory,
+                    linear_base,
+                    wasm_offset,
+                )
+            };
+            *last_osr_exit = Some(OsrExit {
+                reason: OsrExitReason::LoopExit,
+                loop_offset: state.loop_site.offset,
+                wasm_offset,
+                fuel: *steps,
+                recovered,
+            });
         }
         *steps += 1;
         let Some(word_bytes) = lowered.bytes.get(pc..pc + 4) else {
@@ -331,16 +724,84 @@ fn execute_function(
             *linear_len,
             &lowered.traps,
             &lowered.calls,
+            &lowered.call_indirects,
             &lowered.growths,
             call_stack,
         ) {
             Ok(step) => step,
             Err(mut error) => {
-                match &mut error {
-                    EmuError::Trap { fuel, .. } | EmuError::UnknownTrap { fuel, .. } => {
-                        *fuel = *steps;
+                if let EmuError::Trap {
+                    pc,
+                    wasm_offset,
+                    kind,
+                    fuel,
+                    recovered,
+                    ..
+                } = &mut error
+                {
+                    *fuel = *steps;
+                    *recovered = recover_state(
+                        *pc,
+                        *wasm_offset,
+                        *kind,
+                        lowered,
+                        function_index,
+                        entry,
+                        entry_index,
+                        callees,
+                        call_stack,
+                        x,
+                        fp,
+                        *sp,
+                        memory,
+                        linear_base,
+                    );
+                } else if let EmuError::UnknownTrap { fuel, .. } = &mut error {
+                    *fuel = *steps;
+                }
+                if let Some(state) = osr_stack.last() {
+                    if let EmuError::Trap {
+                        wasm_offset,
+                        kind,
+                        fuel,
+                        recovered,
+                        ..
+                    } = &error
+                    {
+                        let exit = OsrExit {
+                            reason: OsrExitReason::Trap(*kind),
+                            loop_offset: state.loop_site.offset,
+                            wasm_offset: *wasm_offset,
+                            fuel: *fuel,
+                            recovered: recovered.clone(),
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
                     }
-                    _ => {}
+                    if matches!(error, EmuError::StackTooLarge) {
+                        let wasm_offset = lowered
+                            .wasm_offset_at(pc)
+                            .unwrap_or(state.loop_site.wasm_offset);
+                        let recovered = recover_without_operands(
+                            function_index,
+                            entry,
+                            entry_index,
+                            callees,
+                            call_stack,
+                            memory,
+                            linear_base,
+                            wasm_offset,
+                        );
+                        let exit = OsrExit {
+                            reason: OsrExitReason::StackLimit,
+                            loop_offset: state.loop_site.offset,
+                            wasm_offset,
+                            fuel: *steps,
+                            recovered,
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
+                    }
                 }
                 return Err(error);
             }
@@ -352,7 +813,80 @@ fn execute_function(
                 if next < 0 || next as usize + 4 > lowered.bytes.len() || next % 4 != 0 {
                     return Err(EmuError::Unsupported { pc, word });
                 }
-                pc = next as usize;
+                let next = next as usize;
+                while let Some(state) = osr_stack.last() {
+                    if next >= state.loop_site.offset && next < state.loop_site.end_offset {
+                        break;
+                    }
+                    let state = osr_stack.pop().expect("checked above");
+                    dispatch.osr_exits += 1;
+                    let recovered = boundary_state
+                        .as_ref()
+                        .map(|(_, state)| state.clone())
+                        .unwrap_or_else(|| {
+                            recover_without_operands(
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                memory,
+                                linear_base,
+                                lowered
+                                    .wasm_offset_at(pc)
+                                    .unwrap_or(state.loop_site.wasm_offset),
+                            )
+                        });
+                    let wasm_offset = recovered
+                        .frames
+                        .last()
+                        .map_or(state.loop_site.wasm_offset, |frame| frame.wasm_pc);
+                    *last_osr_exit = Some(OsrExit {
+                        reason: OsrExitReason::LoopExit,
+                        loop_offset: state.loop_site.offset,
+                        wasm_offset,
+                        fuel: *steps,
+                        recovered,
+                    });
+                }
+                dispatch.branches += 1;
+                if let Some(loop_site) = lowered.loops.iter().find(|site| site.offset == next) {
+                    dispatch.loop_backedges += 1;
+                    let count = loop_counts.entry(next).or_insert(0);
+                    *count += 1;
+                    if *count >= OSR_THRESHOLD
+                        && !osr_stack.iter().any(|state| state.loop_site.offset == next)
+                    {
+                        let recovered = recover_with_map(
+                            lowered,
+                            function_index,
+                            entry,
+                            entry_index,
+                            callees,
+                            call_stack,
+                            x,
+                            fp,
+                            *sp,
+                            memory,
+                            linear_base,
+                            &loop_site.stack_map,
+                            loop_site.wasm_offset,
+                        );
+                        if recovered.operands.len() == loop_site.base as usize {
+                            *last_osr_entry = Some(OsrEntry {
+                                loop_offset: loop_site.offset,
+                                wasm_offset: loop_site.wasm_offset,
+                                fuel: *steps,
+                                recovered,
+                            });
+                            osr_stack.push(OsrState {
+                                loop_site: loop_site.clone(),
+                            });
+                            dispatch.osr_entries += 1;
+                        }
+                    }
+                }
+                pc = next;
             }
             Step::Call {
                 callee,
@@ -361,7 +895,70 @@ fn execute_function(
                 wasm_offset,
             } => {
                 if depth >= MAX_CALL_DEPTH {
-                    return Err(EmuError::CallDepth);
+                    if let Some(state) = osr_stack.last() {
+                        let recovered = recover_without_operands(
+                            function_index,
+                            entry,
+                            entry_index,
+                            callees,
+                            call_stack,
+                            memory,
+                            linear_base,
+                            wasm_offset,
+                        );
+                        let exit = OsrExit {
+                            reason: OsrExitReason::StackLimit,
+                            loop_offset: state.loop_site.offset,
+                            wasm_offset,
+                            fuel: *steps,
+                            recovered,
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
+                    }
+                    let index = lowered
+                        .code_offsets
+                        .iter()
+                        .rposition(|&offset| offset <= pc)
+                        .unwrap_or(0);
+                    let recovered = lowered
+                        .instruction_maps
+                        .get(index)
+                        .map(|map| {
+                            recover_with_map(
+                                lowered,
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                x,
+                                fp,
+                                *sp,
+                                memory,
+                                linear_base,
+                                map,
+                                wasm_offset,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            recover_without_operands(
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                memory,
+                                linear_base,
+                                wasm_offset,
+                            )
+                        });
+                    return Err(EmuError::CallDepth {
+                        pc,
+                        wasm_offset,
+                        function: function_index,
+                        recovered,
+                    });
                 }
                 let callee_function = callees
                     .get(callee)
@@ -372,15 +969,29 @@ fn execute_function(
                     return Err(EmuError::CallSignature { pc });
                 }
                 *calls += 1;
+                dispatch.calls += 1;
+                let operands = lowered
+                    .calls
+                    .iter()
+                    .find(|site| site.offset == pc)
+                    .map_or_else(Vec::new, |site| {
+                        snapshot_direct_operands(lowered, site, x, fp, *sp, memory)
+                    });
                 call_stack.push(CallFrame {
                     callee: callee as u32,
                     pc,
                     wasm_offset,
                     fuel: *steps,
+                    caller_sp: *sp,
+                    operands,
                 });
                 let outcome = execute_function(
+                    entry_index,
+                    entry,
+                    callee as u32,
                     callee_function,
                     callees,
+                    table,
                     x,
                     fp,
                     sp,
@@ -393,12 +1004,395 @@ fn execute_function(
                     step_limit,
                     steps,
                     calls,
+                    dispatch,
+                    last_osr_entry,
+                    last_osr_exit,
                     call_stack,
                     depth + 1,
                 );
+                if let Err(error) = outcome {
+                    if let Some(state) = osr_stack.last() {
+                        let innermost =
+                            call_stack.last().map_or(function_index, |call| call.callee);
+                        let inner_wasm = call_stack
+                            .last()
+                            .map_or(wasm_offset, |call| call.wasm_offset);
+                        let exit = match error {
+                            EmuError::Trap {
+                                kind,
+                                wasm_offset,
+                                fuel,
+                                recovered,
+                                ..
+                            } => OsrExit {
+                                reason: OsrExitReason::Trap(kind),
+                                loop_offset: state.loop_site.offset,
+                                wasm_offset,
+                                fuel,
+                                recovered,
+                            },
+                            EmuError::StepLimit {
+                                pc: callee_pc,
+                                wasm_offset: callee_wasm,
+                                function,
+                            } => {
+                                let callee = callees.get(function as usize);
+                                let recovered = callee
+                                    .and_then(|callee| {
+                                        let index = callee
+                                            .code_offsets
+                                            .iter()
+                                            .rposition(|&offset| offset <= callee_pc)?;
+                                        let map = callee.instruction_maps.get(index)?;
+                                        Some(recover_with_map(
+                                            callee,
+                                            function,
+                                            entry,
+                                            entry_index,
+                                            callees,
+                                            call_stack,
+                                            x,
+                                            fp,
+                                            *sp,
+                                            memory,
+                                            linear_base,
+                                            map,
+                                            callee_wasm,
+                                        ))
+                                    })
+                                    .unwrap_or_else(|| {
+                                        recover_without_operands(
+                                            function,
+                                            entry,
+                                            entry_index,
+                                            callees,
+                                            call_stack,
+                                            memory,
+                                            linear_base,
+                                            callee_wasm,
+                                        )
+                                    });
+                                OsrExit {
+                                    reason: OsrExitReason::StepLimit,
+                                    loop_offset: state.loop_site.offset,
+                                    wasm_offset: callee_wasm,
+                                    fuel: *steps,
+                                    recovered,
+                                }
+                            }
+                            EmuError::CallDepth {
+                                wasm_offset,
+                                recovered,
+                                ..
+                            } => OsrExit {
+                                reason: OsrExitReason::StackLimit,
+                                loop_offset: state.loop_site.offset,
+                                wasm_offset,
+                                fuel: *steps,
+                                recovered,
+                            },
+                            EmuError::StackTooLarge => {
+                                let recovered = boundary_state
+                                    .as_ref()
+                                    .map(|(_, state)| state.clone())
+                                    .unwrap_or_else(|| {
+                                        recover_without_operands(
+                                            innermost,
+                                            entry,
+                                            entry_index,
+                                            callees,
+                                            call_stack,
+                                            memory,
+                                            linear_base,
+                                            inner_wasm,
+                                        )
+                                    });
+                                let wasm_offset = recovered
+                                    .frames
+                                    .last()
+                                    .map_or(inner_wasm, |frame| frame.wasm_pc);
+                                OsrExit {
+                                    reason: OsrExitReason::StackLimit,
+                                    loop_offset: state.loop_site.offset,
+                                    wasm_offset,
+                                    fuel: *steps,
+                                    recovered,
+                                }
+                            }
+                            EmuError::OsrExit(exit) => {
+                                *last_osr_exit = Some(exit.clone());
+                                return Err(EmuError::OsrExit(exit));
+                            }
+                            other => return Err(other),
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
+                    }
+                    return Err(error);
+                }
                 call_stack.pop();
-                outcome?;
                 pc += 4;
+            }
+            Step::CallIndirect { site } => {
+                let site = &lowered.call_indirects[site];
+                let index = x[0] as u32 as usize;
+                let failure = if index >= table.entries.len() {
+                    Some(TrapKind::OutOfBoundsCallIndirect)
+                } else if let Some(target) = table.entries[index] {
+                    match target {
+                        TableFunction::Defined(callee) => {
+                            let callee_function = callees.get(callee as usize);
+                            if callee_function.is_none_or(|callee| {
+                                callee.params != site.params || callee.result != site.result
+                            }) {
+                                Some(TrapKind::BadSignature)
+                            } else {
+                                None
+                            }
+                        }
+                        TableFunction::Imported(import) => {
+                            let imported = table.imports.get(import as usize);
+                            if imported.is_none_or(|imported| {
+                                imported.params != site.params || imported.result != site.result
+                            }) {
+                                Some(TrapKind::BadSignature)
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                } else {
+                    Some(TrapKind::BadSignature)
+                };
+                if let Some(kind) = failure {
+                    let recovered = recover_call_indirect_state(
+                        lowered,
+                        function_index,
+                        entry,
+                        entry_index,
+                        callees,
+                        call_stack,
+                        x,
+                        fp,
+                        *sp,
+                        memory,
+                        linear_base,
+                        site,
+                    );
+                    if let Some(state) = osr_stack.last() {
+                        let exit = OsrExit {
+                            reason: OsrExitReason::Trap(kind),
+                            loop_offset: state.loop_site.offset,
+                            wasm_offset: site.wasm_offset,
+                            fuel: *steps,
+                            recovered,
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
+                    }
+                    return Err(EmuError::Trap {
+                        pc,
+                        wasm_offset: site.wasm_offset,
+                        kind,
+                        call_stack: call_stack.to_vec(),
+                        fuel: *steps,
+                        recovered,
+                    });
+                }
+                match table.entries[index].expect("checked above") {
+                    TableFunction::Imported(import) => {
+                        let imported = &table.imports[import as usize];
+                        *calls += 1;
+                        dispatch.calls += 1;
+                        match site.result {
+                            Some(ValType::I32) => {
+                                x[0] = u64::from(imported.value as u32);
+                            }
+                            Some(ValType::F32) => {
+                                fp[0] = u64::from(imported.value as u32);
+                            }
+                            Some(ValType::F64) => {
+                                fp[0] = imported.value as u64;
+                            }
+                            Some(ValType::I64) | None => {
+                                x[0] = imported.value as u64;
+                            }
+                            _ => {}
+                        }
+                        pc += 4;
+                    }
+                    TableFunction::Defined(callee) => {
+                        let callee_function = &callees[callee as usize];
+                        *calls += 1;
+                        dispatch.calls += 1;
+                        let operands =
+                            snapshot_indirect_operands(lowered, site, x, fp, *sp, memory);
+                        call_stack.push(CallFrame {
+                            callee,
+                            pc,
+                            wasm_offset: site.wasm_offset,
+                            fuel: *steps,
+                            caller_sp: *sp,
+                            operands,
+                        });
+                        x[0] = x[1];
+                        x[1] = x[2];
+                        let mut integer = 0usize;
+                        for &ty in &site.params {
+                            if matches!(ty, ValType::I32 | ValType::I64) {
+                                x[2 + integer] = x[3 + integer];
+                                integer += 1;
+                            }
+                        }
+                        let outcome = execute_function(
+                            entry_index,
+                            entry,
+                            callee,
+                            callee_function,
+                            callees,
+                            table,
+                            x,
+                            fp,
+                            sp,
+                            nzcv,
+                            memory,
+                            stack_bytes,
+                            linear_base,
+                            linear_len,
+                            max_linear_len,
+                            step_limit,
+                            steps,
+                            calls,
+                            dispatch,
+                            last_osr_entry,
+                            last_osr_exit,
+                            call_stack,
+                            depth + 1,
+                        );
+                        if let Err(error) = outcome {
+                            if let Some(state) = osr_stack.last() {
+                                let innermost =
+                                    call_stack.last().map_or(function_index, |call| call.callee);
+                                let inner_wasm = call_stack
+                                    .last()
+                                    .map_or(site.wasm_offset, |call| call.wasm_offset);
+                                let exit = match error {
+                                    EmuError::Trap {
+                                        kind,
+                                        wasm_offset,
+                                        fuel,
+                                        recovered,
+                                        ..
+                                    } => OsrExit {
+                                        reason: OsrExitReason::Trap(kind),
+                                        loop_offset: state.loop_site.offset,
+                                        wasm_offset,
+                                        fuel,
+                                        recovered,
+                                    },
+                                    EmuError::OsrExit(exit) => {
+                                        *last_osr_exit = Some(exit.clone());
+                                        return Err(EmuError::OsrExit(exit));
+                                    }
+                                    EmuError::CallDepth {
+                                        wasm_offset,
+                                        recovered,
+                                        ..
+                                    } => OsrExit {
+                                        reason: OsrExitReason::StackLimit,
+                                        loop_offset: state.loop_site.offset,
+                                        wasm_offset,
+                                        fuel: *steps,
+                                        recovered,
+                                    },
+                                    EmuError::StepLimit {
+                                        pc: callee_pc,
+                                        wasm_offset: callee_wasm,
+                                        function,
+                                    } => {
+                                        let callee = callees.get(function as usize);
+                                        let recovered = callee
+                                            .and_then(|callee| {
+                                                let index = callee
+                                                    .code_offsets
+                                                    .iter()
+                                                    .rposition(|&offset| offset <= callee_pc)?;
+                                                let map = callee.instruction_maps.get(index)?;
+                                                Some(recover_with_map(
+                                                    callee,
+                                                    function,
+                                                    entry,
+                                                    entry_index,
+                                                    callees,
+                                                    call_stack,
+                                                    x,
+                                                    fp,
+                                                    *sp,
+                                                    memory,
+                                                    linear_base,
+                                                    map,
+                                                    callee_wasm,
+                                                ))
+                                            })
+                                            .unwrap_or_else(|| {
+                                                recover_without_operands(
+                                                    function,
+                                                    entry,
+                                                    entry_index,
+                                                    callees,
+                                                    call_stack,
+                                                    memory,
+                                                    linear_base,
+                                                    callee_wasm,
+                                                )
+                                            });
+                                        OsrExit {
+                                            reason: OsrExitReason::StepLimit,
+                                            loop_offset: state.loop_site.offset,
+                                            wasm_offset: callee_wasm,
+                                            fuel: *steps,
+                                            recovered,
+                                        }
+                                    }
+                                    EmuError::StackTooLarge => {
+                                        let recovered = boundary_state
+                                            .as_ref()
+                                            .map(|(_, state)| state.clone())
+                                            .unwrap_or_else(|| {
+                                                recover_without_operands(
+                                                    innermost,
+                                                    entry,
+                                                    entry_index,
+                                                    callees,
+                                                    call_stack,
+                                                    memory,
+                                                    linear_base,
+                                                    inner_wasm,
+                                                )
+                                            });
+                                        let wasm_offset = recovered
+                                            .frames
+                                            .last()
+                                            .map_or(inner_wasm, |frame| frame.wasm_pc);
+                                        OsrExit {
+                                            reason: OsrExitReason::StackLimit,
+                                            loop_offset: state.loop_site.offset,
+                                            wasm_offset,
+                                            fuel: *steps,
+                                            recovered,
+                                        }
+                                    }
+                                    other => return Err(other),
+                                };
+                                *last_osr_exit = Some(exit.clone());
+                                return Err(EmuError::OsrExit(exit));
+                            }
+                            return Err(error);
+                        }
+                        call_stack.pop();
+                        pc += 4;
+                    }
+                }
             }
             Step::Grow => {
                 let delta = x[0] as u32 as u64;
@@ -414,6 +1408,47 @@ fn execute_function(
                     x[0] = old_pages;
                     x[1] = new_len;
                 } else {
+                    if let Some(state) = osr_stack.last() {
+                        let site = lowered.growths.iter().find(|site| site.offset == pc);
+                        let wasm_offset = site.map_or(0, |site| site.wasm_offset);
+                        let recovered = if let Some(site) = site {
+                            recover_with_map(
+                                lowered,
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                x,
+                                fp,
+                                *sp,
+                                memory,
+                                linear_base,
+                                &site.stack_map,
+                                wasm_offset,
+                            )
+                        } else {
+                            recover_without_operands(
+                                function_index,
+                                entry,
+                                entry_index,
+                                callees,
+                                call_stack,
+                                memory,
+                                linear_base,
+                                wasm_offset,
+                            )
+                        };
+                        let exit = OsrExit {
+                            reason: OsrExitReason::GrowthFailure,
+                            loop_offset: state.loop_site.offset,
+                            wasm_offset,
+                            fuel: *steps,
+                            recovered,
+                        };
+                        *last_osr_exit = Some(exit.clone());
+                        return Err(EmuError::OsrExit(exit));
+                    }
                     x[0] = u64::from(u32::MAX);
                     x[1] = *linear_len;
                 }
@@ -422,13 +1457,364 @@ fn execute_function(
             Step::Return => {
                 return Ok(Emulation {
                     value: x[0],
+                    fp_value: fp[0],
                     steps: *steps,
                     calls: *calls,
                     memory_len: *linear_len as usize,
+                    code_size: lowered.code_words(),
+                    dispatch: DispatchCounts {
+                        instructions: *steps,
+                        ..*dispatch
+                    },
+                    last_osr_entry: last_osr_entry.clone(),
+                    last_osr_exit: last_osr_exit.clone(),
                 });
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_frames(
+    function_index: u32,
+    entry: &LoweredFunction,
+    entry_index: u32,
+    callees: &[LoweredFunction],
+    call_stack: &[CallFrame],
+    memory: &[u8],
+    linear_base: u64,
+    wasm_offset: usize,
+) -> Vec<RecoveredFrame> {
+    let mut active = Vec::with_capacity(call_stack.len() + 1);
+    active.push((entry_index, linear_base));
+    for call in call_stack {
+        active.push((call.callee, call.caller_sp));
+    }
+    let innermost = active
+        .iter()
+        .rposition(|(function, _)| *function == function_index)
+        .unwrap_or_else(|| active.len().saturating_sub(1));
+
+    let mut frames = Vec::with_capacity(active.len());
+    for (index, &(function, caller_sp)) in active.iter().enumerate() {
+        let frame_lowered = if function == entry_index {
+            entry
+        } else if let Some(function) = callees.get(function as usize) {
+            function
+        } else {
+            continue;
+        };
+        let frame_base = caller_sp.saturating_sub(u64::from(frame_lowered.layout.bytes));
+        let locals = (0..frame_lowered.layout.locals)
+            .map(|local| {
+                read_u64(
+                    memory,
+                    frame_base + u64::from(frame_lowered.layout.local_offset(local)),
+                )
+                .unwrap_or(0) as i64
+            })
+            .collect::<Vec<_>>();
+        let params = locals
+            .iter()
+            .take(frame_lowered.params.len())
+            .copied()
+            .collect();
+        let wasm_pc = if index == innermost {
+            wasm_offset
+        } else {
+            call_stack.get(index).map_or(0, |call| call.wasm_offset)
+        };
+        let operands = if index == innermost {
+            Vec::new()
+        } else {
+            call_stack
+                .get(index)
+                .map_or_else(Vec::new, |call| call.operands.clone())
+        };
+        frames.push(RecoveredFrame {
+            function,
+            wasm_pc,
+            params,
+            locals,
+            local_types: frame_lowered.local_types.clone(),
+            operands,
+        });
+    }
+    frames
+}
+
+fn recover_operands(
+    current: &LoweredFunction,
+    stack_map: &super::lower::StackMap,
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+) -> Vec<(ValType, i64)> {
+    let layout = current.layout;
+    stack_map
+        .operands
+        .iter()
+        .zip(stack_map.operand_types.iter())
+        .map(|(&location, &ty)| {
+            let value = match location {
+                ValueLocation::Register(code) => x[code as usize],
+                ValueLocation::Fpr(code) => fp[code as usize],
+                ValueLocation::Slot(index) => {
+                    read_u64(memory, sp + u64::from(layout.stack_offset(index))).unwrap_or(0)
+                }
+                ValueLocation::Join(index) => {
+                    read_u64(memory, sp + u64::from(layout.join_offset(index))).unwrap_or(0)
+                }
+                ValueLocation::Local(index) => {
+                    read_u64(memory, sp + u64::from(layout.local_offset(index))).unwrap_or(0)
+                }
+            };
+            (ty, value as i64)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_with_map(
+    current: &LoweredFunction,
+    function_index: u32,
+    entry: &LoweredFunction,
+    entry_index: u32,
+    callees: &[LoweredFunction],
+    call_stack: &[CallFrame],
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+    linear_base: u64,
+    stack_map: &super::lower::StackMap,
+    wasm_offset: usize,
+) -> RecoveredState {
+    let frames = recover_frames(
+        function_index,
+        entry,
+        entry_index,
+        callees,
+        call_stack,
+        memory,
+        linear_base,
+        wasm_offset,
+    );
+    let operands = recover_operands(current, stack_map, x, fp, sp, memory);
+    let mut frames = frames;
+    if let Some(frame) = frames.last_mut() {
+        frame.operands = operands.clone();
+    }
+    RecoveredState {
+        frames,
+        operands,
+        consumed: stack_map.consumed,
+    }
+}
+
+fn snapshot_direct_operands(
+    current: &LoweredFunction,
+    site: &CallSite,
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+) -> Vec<(ValType, i64)> {
+    let mut operands = recover_operands(current, &site.live_stack_map, x, fp, sp, memory);
+    let start = site
+        .stack_map
+        .operand_types
+        .len()
+        .saturating_sub(site.arguments as usize);
+    let mut integer = 0usize;
+    let mut float = 0usize;
+    for &ty in &site.stack_map.operand_types[start..] {
+        match ty {
+            ValType::I32 => {
+                operands.push((ty, x[2 + integer] as u32 as i32 as i64));
+                integer += 1;
+            }
+            ValType::I64 => {
+                operands.push((ty, x[2 + integer] as i64));
+                integer += 1;
+            }
+            ValType::F32 => {
+                operands.push((ty, fp[float] as u32 as i64));
+                float += 1;
+            }
+            ValType::F64 => {
+                operands.push((ty, fp[float] as i64));
+                float += 1;
+            }
+            _ => {}
+        }
+    }
+    operands
+}
+
+fn snapshot_indirect_operands(
+    current: &LoweredFunction,
+    site: &CallIndirectSite,
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+) -> Vec<(ValType, i64)> {
+    let mut operands = recover_operands(current, &site.live_stack_map, x, fp, sp, memory);
+    let mut integer = 0usize;
+    let mut float = 0usize;
+    for &ty in &site.params {
+        match ty {
+            ValType::I32 => {
+                operands.push((ty, x[3 + integer] as u32 as i32 as i64));
+                integer += 1;
+            }
+            ValType::I64 => {
+                operands.push((ty, x[3 + integer] as i64));
+                integer += 1;
+            }
+            ValType::F32 => {
+                operands.push((ty, fp[float] as u32 as i64));
+                float += 1;
+            }
+            ValType::F64 => {
+                operands.push((ty, fp[float] as i64));
+                float += 1;
+            }
+            _ => {}
+        }
+    }
+    operands.push((ValType::I32, x[0] as u32 as i64));
+    operands
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_call_indirect_state(
+    current: &LoweredFunction,
+    function_index: u32,
+    entry: &LoweredFunction,
+    entry_index: u32,
+    callees: &[LoweredFunction],
+    call_stack: &[CallFrame],
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+    linear_base: u64,
+    site: &CallIndirectSite,
+) -> RecoveredState {
+    let frames = recover_frames(
+        function_index,
+        entry,
+        entry_index,
+        callees,
+        call_stack,
+        memory,
+        linear_base,
+        site.wasm_offset,
+    );
+    let mut operands = recover_operands(current, &site.live_stack_map, x, fp, sp, memory);
+    for (index, &ty) in site.params.iter().enumerate() {
+        operands.push((ty, x[3 + index] as i64));
+    }
+    operands.push((ValType::I32, x[0] as u32 as i64));
+    let mut frames = frames;
+    if let Some(frame) = frames.last_mut() {
+        frame.operands = operands.clone();
+    }
+    RecoveredState {
+        frames,
+        operands,
+        consumed: site.arguments + 1,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_without_operands(
+    function_index: u32,
+    entry: &LoweredFunction,
+    entry_index: u32,
+    callees: &[LoweredFunction],
+    call_stack: &[CallFrame],
+    memory: &[u8],
+    linear_base: u64,
+    wasm_offset: usize,
+) -> RecoveredState {
+    RecoveredState {
+        frames: recover_frames(
+            function_index,
+            entry,
+            entry_index,
+            callees,
+            call_stack,
+            memory,
+            linear_base,
+            wasm_offset,
+        ),
+        operands: Vec::new(),
+        consumed: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_state(
+    pc: usize,
+    wasm_offset: usize,
+    kind: TrapKind,
+    current: &LoweredFunction,
+    function_index: u32,
+    entry: &LoweredFunction,
+    entry_index: u32,
+    callees: &[LoweredFunction],
+    call_stack: &[CallFrame],
+    x: &[u64; 31],
+    fp: &[u64; 32],
+    sp: u64,
+    memory: &[u8],
+    linear_base: u64,
+) -> RecoveredState {
+    let frames = recover_frames(
+        function_index,
+        entry,
+        entry_index,
+        callees,
+        call_stack,
+        memory,
+        linear_base,
+        wasm_offset,
+    );
+    let exit = current
+        .exits
+        .iter()
+        .find(|exit| exit.offset == pc && exit.kind == ExitKind::Trap(kind));
+    let (operands, consumed) = if let Some(exit) = exit {
+        (
+            recover_operands(current, &exit.stack_map, x, fp, sp, memory),
+            exit.stack_map.consumed,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
+    let mut frames = frames;
+    if let Some(frame) = frames.last_mut() {
+        frame.operands = operands.clone();
+    }
+    RecoveredState {
+        frames,
+        operands,
+        consumed,
+    }
+}
+
+fn read_u64(memory: &[u8], offset: u64) -> Option<u64> {
+    let start = usize::try_from(offset).ok()?;
+    let bytes = memory.get(start..start.checked_add(8)?)?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+}
+
+struct OsrState {
+    loop_site: super::lower::LoopSite,
 }
 
 enum Step {
@@ -439,6 +1825,9 @@ enum Step {
         arguments: u32,
         result: Option<ValType>,
         wasm_offset: usize,
+    },
+    CallIndirect {
+        site: usize,
     },
     Grow,
     Return,
@@ -458,6 +1847,7 @@ fn execute(
     linear_len: u64,
     traps: &[TrapSite],
     calls: &[CallSite],
+    call_indirects: &[CallIndirectSite],
     growths: &[GrowthSite],
     call_stack: &[CallFrame],
 ) -> Result<Step, EmuError> {
@@ -477,6 +1867,11 @@ fn execute(
                 kind: site.kind,
                 call_stack: call_stack.to_vec(),
                 fuel: 0,
+                recovered: RecoveredState {
+                    frames: Vec::new(),
+                    operands: Vec::new(),
+                    consumed: 0,
+                },
             }),
             None => Err(EmuError::UnknownTrap {
                 pc,
@@ -488,6 +1883,9 @@ fn execute(
     // b / bl
     if word & 0x7c00_0000 == 0x1400_0000 {
         if word & 0x8000_0000 != 0 {
+            if let Some(site) = call_indirects.iter().position(|site| site.offset == pc) {
+                return Ok(Step::CallIndirect { site });
+            }
             if growths.iter().any(|site| site.offset == pc) {
                 return Ok(Step::Grow);
             }
@@ -530,102 +1928,8 @@ fn execute(
         }
         return Ok(Step::Next);
     }
-    // fmov dD, dS
-    if word & 0xffff_fc00 == 0x1e60_4000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = fp[rn as usize];
-        return Ok(Step::Next);
-    }
-    // fmov dD, xS
-    if word & 0xffff_fc00 == 0x9e67_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = read_reg(x, *sp, rn, false);
-        return Ok(Step::Next);
-    }
-    // fmov xD, dS
-    if word & 0xffff_fc00 == 0x9e66_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        write_reg(x, sp, rd, fp[rn as usize], false);
-        return Ok(Step::Next);
-    }
-    // frintz dD, dS
-    if word & 0xffff_fc00 == 0x1e65_c000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = f64::from_bits(fp[rn as usize]).trunc().to_bits();
-        return Ok(Step::Next);
-    }
-    // scvtf dD, wS / xS
-    if word & 0xffff_fc00 == 0x1e62_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = ((x[rn as usize] as u32) as i32 as f64).to_bits();
-        return Ok(Step::Next);
-    }
-    if word & 0xffff_fc00 == 0x9e62_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = (x[rn as usize] as i64 as f64).to_bits();
-        return Ok(Step::Next);
-    }
-    // ucvtf dD, wS / xS
-    if word & 0xffff_fc00 == 0x1e63_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = ((x[rn as usize] as u32) as f64).to_bits();
-        return Ok(Step::Next);
-    }
-    if word & 0xffff_fc00 == 0x9e63_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        fp[rd as usize] = (x[rn as usize] as f64).to_bits();
-        return Ok(Step::Next);
-    }
-    // fcvtzs wD, dS / xD, dS
-    if word & 0xffff_fc00 == 0x1e78_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        let value = f64::from_bits(fp[rn as usize]);
-        x[rd as usize] = u64::from(value as i32 as u32);
-        return Ok(Step::Next);
-    }
-    if word & 0xffff_fc00 == 0x9e78_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        let value = f64::from_bits(fp[rn as usize]);
-        x[rd as usize] = value as i64 as u64;
-        return Ok(Step::Next);
-    }
-    // fcvtzu wD, dS / xD, dS
-    if word & 0xffff_fc00 == 0x1e79_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        let value = f64::from_bits(fp[rn as usize]);
-        x[rd as usize] = u64::from(value as u32);
-        return Ok(Step::Next);
-    }
-    if word & 0xffff_fc00 == 0x9e79_0000 {
-        let rn = (word >> 5) & 0x1f;
-        let rd = word & 0x1f;
-        let value = f64::from_bits(fp[rn as usize]);
-        x[rd as usize] = value as u64;
-        return Ok(Step::Next);
-    }
-    // fcmp dN, #0.0
-    if word & 0xffe0_7c1f == 0x1e60_2008 {
-        let rn = (word >> 5) & 0x1f;
-        *nzcv = fp_compare(fp[rn as usize], 0.0f64.to_bits());
-        return Ok(Step::Next);
-    }
-    // fcmp dN, dM
-    if word & 0xffe0_7c1f == 0x1e60_2000 {
-        let rn = (word >> 5) & 0x1f;
-        let rm = (word >> 16) & 0x1f;
-        *nzcv = fp_compare(fp[rn as usize], fp[rm as usize]);
-        return Ok(Step::Next);
+    if let Some(step) = execute_fp(word, x, fp, nzcv) {
+        return Ok(step);
     }
     // add/sub immediate
     if word & 0x1f00_0000 == 0x1100_0000 {
@@ -871,7 +2175,7 @@ fn execute(
     if word & 0x3b00_0000 == 0x3900_0000 && word & 0x0400_0000 != 0 {
         let size = (word >> 30) & 3;
         let opc = (word >> 22) & 3;
-        if size != 3 {
+        if !matches!(size, 2 | 3) {
             return Err(EmuError::Unsupported { pc, word });
         }
         let imm = (word >> 10) & 0xfff;
@@ -1029,6 +2333,350 @@ fn checked_access(
         });
     }
     Ok(address as usize)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_fp(word: u32, x: &mut [u64; 31], fp: &mut [u64; 32], nzcv: &mut u8) -> Option<Step> {
+    let double = word & (1 << 22) != 0;
+    let rn = ((word >> 5) & 0x1f) as usize;
+    let rm = ((word >> 16) & 0x1f) as usize;
+    let rd = (word & 0x1f) as usize;
+
+    // FP two-source arithmetic.
+    let two = word & 0xffe0_fc00;
+    if matches!(
+        two,
+        0x1e20_2800
+            | 0x1e60_2800
+            | 0x1e20_3800
+            | 0x1e60_3800
+            | 0x1e20_0800
+            | 0x1e60_0800
+            | 0x1e20_1800
+            | 0x1e60_1800
+            | 0x1e20_4800
+            | 0x1e60_4800
+            | 0x1e20_5800
+            | 0x1e60_5800
+            | 0x1e20_6800
+            | 0x1e60_6800
+            | 0x1e20_7800
+            | 0x1e60_7800
+    ) {
+        let lhs = fp[rn];
+        let rhs = fp[rm];
+        let result = if double {
+            let lhs = f64::from_bits(lhs);
+            let rhs = f64::from_bits(rhs);
+            let value = match two {
+                0x1e60_2800 => lhs + rhs,
+                0x1e60_3800 => lhs - rhs,
+                0x1e60_0800 => lhs * rhs,
+                0x1e60_1800 => lhs / rhs,
+                0x1e60_4800 => wasm_f64_max(lhs, rhs),
+                0x1e60_5800 => wasm_f64_min(lhs, rhs),
+                0x1e60_6800 => {
+                    if lhs.is_nan() {
+                        rhs
+                    } else if rhs.is_nan() {
+                        lhs
+                    } else {
+                        lhs.max(rhs)
+                    }
+                }
+                0x1e60_7800 => {
+                    if lhs.is_nan() {
+                        rhs
+                    } else if rhs.is_nan() {
+                        lhs
+                    } else {
+                        lhs.min(rhs)
+                    }
+                }
+                _ => return None,
+            };
+            value.to_bits()
+        } else {
+            let lhs = f32::from_bits(lhs as u32);
+            let rhs = f32::from_bits(rhs as u32);
+            let value = match two {
+                0x1e20_2800 => lhs + rhs,
+                0x1e20_3800 => lhs - rhs,
+                0x1e20_0800 => lhs * rhs,
+                0x1e20_1800 => lhs / rhs,
+                0x1e20_4800 => wasm_f32_max(lhs, rhs),
+                0x1e20_5800 => wasm_f32_min(lhs, rhs),
+                0x1e20_6800 => {
+                    if lhs.is_nan() {
+                        rhs
+                    } else if rhs.is_nan() {
+                        lhs
+                    } else {
+                        lhs.max(rhs)
+                    }
+                }
+                0x1e20_7800 => {
+                    if lhs.is_nan() {
+                        rhs
+                    } else if rhs.is_nan() {
+                        lhs
+                    } else {
+                        lhs.min(rhs)
+                    }
+                }
+                _ => return None,
+            };
+            u64::from(value.to_bits())
+        };
+        fp[rd] = result;
+        return Some(Step::Next);
+    }
+
+    // FP one-source operations.
+    let one = word & 0xffff_fc00;
+    let one_result = match one {
+        0x1e20_c000 | 0x1e60_c000 => Some(0),
+        0x1e21_4000 | 0x1e61_4000 => Some(1),
+        0x1e21_c000 | 0x1e61_c000 => Some(2),
+        0x1e24_4000 | 0x1e64_4000 => Some(3),
+        0x1e24_c000 | 0x1e64_c000 => Some(4),
+        0x1e25_4000 | 0x1e65_4000 => Some(5),
+        0x1e25_c000 | 0x1e65_c000 => Some(6),
+        _ => None,
+    };
+    if let Some(kind) = one_result {
+        let source = fp[rn];
+        let result = if double {
+            let value = f64::from_bits(source);
+            let value = match kind {
+                0 => value.abs(),
+                1 => -value,
+                2 => value.sqrt(),
+                3 => value.round_ties_even(),
+                4 => value.ceil(),
+                5 => value.floor(),
+                _ => value.trunc(),
+            };
+            value.to_bits()
+        } else {
+            let value = f32::from_bits(source as u32);
+            let value = match kind {
+                0 => value.abs(),
+                1 => -value,
+                2 => value.sqrt(),
+                3 => value.round_ties_even(),
+                4 => value.ceil(),
+                5 => value.floor(),
+                _ => value.trunc(),
+            };
+            u64::from(value.to_bits())
+        };
+        fp[rd] = result;
+        return Some(Step::Next);
+    }
+
+    // fcvt sD, dS / fcvt dD, sS
+    if one == 0x1e62_4000 {
+        fp[rd] = u64::from((f64::from_bits(fp[rn]) as f32).to_bits());
+        return Some(Step::Next);
+    }
+    if one == 0x1e22_c000 {
+        fp[rd] = f64::from(f32::from_bits(fp[rn] as u32)).to_bits();
+        return Some(Step::Next);
+    }
+
+    // fcsel
+    if word & 0xffe0_0c00 == 0x1e20_0c00 || word & 0xffe0_0c00 == 0x1e60_0c00 {
+        let cond = ((word >> 12) & 0xf) as u8;
+        let value = if condition(*nzcv, cond) {
+            fp[rn]
+        } else {
+            fp[rm]
+        };
+        fp[rd] = value;
+        return Some(Step::Next);
+    }
+
+    // fmov register-to-register.
+    if one == 0x1e20_4000 {
+        fp[rd] = fp[rn];
+        return Some(Step::Next);
+    }
+    if one == 0x1e60_4000 {
+        fp[rd] = fp[rn];
+        return Some(Step::Next);
+    }
+    // fmov from GPR.
+    if one == 0x1e27_0000 {
+        fp[rd] = x[rn] & u64::from(u32::MAX);
+        return Some(Step::Next);
+    }
+    if one == 0x9e67_0000 {
+        fp[rd] = x[rn];
+        return Some(Step::Next);
+    }
+    // fmov to GPR.
+    if one == 0x1e26_0000 {
+        if rd != 31 {
+            x[rd] = fp[rn] & u64::from(u32::MAX);
+        }
+        return Some(Step::Next);
+    }
+    if one == 0x9e66_0000 {
+        if rd != 31 {
+            x[rd] = fp[rn];
+        }
+        return Some(Step::Next);
+    }
+
+    // scvtf / ucvtf.
+    let source_is_64 = word >> 31 != 0;
+    if matches!(one, 0x1e22_0000 | 0x9e22_0000 | 0x1e62_0000 | 0x9e62_0000) {
+        let value = if source_is_64 {
+            x[rn] as i64 as f64
+        } else {
+            (x[rn] as u32) as i32 as f64
+        };
+        fp[rd] = if double {
+            value.to_bits()
+        } else {
+            u64::from((value as f32).to_bits())
+        };
+        return Some(Step::Next);
+    }
+    if matches!(one, 0x1e23_0000 | 0x9e23_0000 | 0x1e63_0000 | 0x9e63_0000) {
+        let value = if source_is_64 {
+            x[rn] as f64
+        } else {
+            (x[rn] as u32) as f64
+        };
+        fp[rd] = if double {
+            value.to_bits()
+        } else {
+            u64::from((value as f32).to_bits())
+        };
+        return Some(Step::Next);
+    }
+
+    // fcvtzs / fcvtzu.
+    if matches!(one, 0x1e38_0000 | 0x9e38_0000 | 0x1e78_0000 | 0x9e78_0000) {
+        let value = if double {
+            f64::from_bits(fp[rn])
+        } else {
+            f64::from(f32::from_bits(fp[rn] as u32))
+        };
+        let result = if source_is_64 {
+            value as i64 as u64
+        } else {
+            u64::from(value as i32 as u32)
+        };
+        x[rd] = result;
+        return Some(Step::Next);
+    }
+    if matches!(one, 0x1e39_0000 | 0x9e39_0000 | 0x1e79_0000 | 0x9e79_0000) {
+        let value = if double {
+            f64::from_bits(fp[rn])
+        } else {
+            f64::from(f32::from_bits(fp[rn] as u32))
+        };
+        let result = if source_is_64 {
+            value as u64
+        } else {
+            u64::from(value as u32)
+        };
+        x[rd] = result;
+        return Some(Step::Next);
+    }
+
+    // fcmp.
+    if word & 0xffe0_7c1f == 0x1e20_2008 || word & 0xffe0_7c1f == 0x1e60_2008 {
+        *nzcv = if double {
+            fp_compare(fp[rn], 0.0f64.to_bits())
+        } else {
+            fp_compare_f32(fp[rn], u64::from(0.0f32.to_bits()))
+        };
+        return Some(Step::Next);
+    }
+    if word & 0xffe0_7c1f == 0x1e20_2000 || word & 0xffe0_7c1f == 0x1e60_2000 {
+        *nzcv = if double {
+            fp_compare(fp[rn], fp[rm])
+        } else {
+            fp_compare_f32(fp[rn], fp[rm])
+        };
+        return Some(Step::Next);
+    }
+    None
+}
+
+fn wasm_f32_min(lhs: f32, rhs: f32) -> f32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f32::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() || rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.min(rhs)
+}
+
+fn wasm_f32_max(lhs: f32, rhs: f32) -> f32 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f32::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() && rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.max(rhs)
+}
+
+fn wasm_f64_min(lhs: f64, rhs: f64) -> f64 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f64::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() || rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.min(rhs)
+}
+
+fn wasm_f64_max(lhs: f64, rhs: f64) -> f64 {
+    if lhs.is_nan() || rhs.is_nan() {
+        return f64::NAN;
+    }
+    if lhs == 0.0 && rhs == 0.0 {
+        return if lhs.is_sign_negative() && rhs.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    lhs.max(rhs)
+}
+
+fn fp_compare_f32(lhs_bits: u64, rhs_bits: u64) -> u8 {
+    let lhs = f32::from_bits(lhs_bits as u32);
+    let rhs = f32::from_bits(rhs_bits as u32);
+    if lhs.is_nan() || rhs.is_nan() {
+        return 0b0011;
+    }
+    if lhs < rhs {
+        0b1000
+    } else if lhs == rhs {
+        0b0110
+    } else {
+        0b0010
+    }
 }
 
 fn fp_compare(lhs_bits: u64, rhs_bits: u64) -> u8 {

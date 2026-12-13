@@ -27,10 +27,10 @@
 //! memory length lives in caller-visible `x26`, so growth survives a call. It
 //! does not allocate executable memory or run native code.
 //!
-//! `f64` is accepted only as an intermediate operand: floating-point
-//! parameters, locals, results, block results, `select`, loads/stores and
-//! arithmetic are outside this milestone, as are `f32`, imported calls, more
-//! than six arguments, multiple results, references, tables, globals and
+//! `f64` locals are supported, but `f64` parameters, results, block results,
+//! `select`, loads/stores and arithmetic are outside this milestone, as are
+//! `f32`, block parameters/multi-value blocks, imported direct calls, more than
+//! six arguments, multiple results, references, globals, table mutation and
 //! `br_table`. They are reported as [`LowerError::Unsupported`] rather than
 //! mis-lowered.
 
@@ -41,9 +41,10 @@ use super::encoder::{
     madd_msub_word,
 };
 use super::fp::{
-    Fpr, fcmp_word, fcmp_zero_word, fcvtzs_w_word, fcvtzs_x_word, fcvtzu_w_word, fcvtzu_x_word,
-    fmov_from_gpr_word, fmov_to_gpr_word, frintz_word, load_fp_slot, scvtf_w_word, scvtf_x_word,
-    store_fp_slot, ucvtf_w_word, ucvtf_x_word,
+    Fpr, fabs_word, fadd_word, fcmp_word, fcmp_zero_word, fcvtzs_word, fcvtzu_word, fdiv_word,
+    fmax_word, fmin_word, fmov_from_gpr_word, fmov_reg_word, fmov_to_gpr_word, fmul_word,
+    fneg_word, frintm_word, frintn_word, frintp_word, frintz_word, fsqrt_word, fsub_word,
+    load_fp_slot, scvtf_word, store_fp_slot, ucvtf_word,
 };
 use super::frame::{
     ALLOCATABLE, FrameLayout, MEMORY_BASE, MEMORY_LEN, RETURN, SCRATCH0, SCRATCH1, emit_epilogue,
@@ -64,6 +65,8 @@ pub enum LowerError {
     Invalid(&'static str),
     /// An AArch64 word could not be encoded.
     Encode(EncodeError),
+    /// An indirect call is outside the checked subset.
+    IndirectCall { wasm_offset: usize },
 }
 
 impl fmt::Display for LowerError {
@@ -74,6 +77,12 @@ impl fmt::Display for LowerError {
             }
             LowerError::Invalid(what) => write!(f, "invalid Wasm body: {what}"),
             LowerError::Encode(error) => write!(f, "AArch64 encoding failed: {error}"),
+            LowerError::IndirectCall { wasm_offset } => {
+                write!(
+                    f,
+                    "indirect call at body offset {wasm_offset} is unsupported"
+                )
+            }
         }
     }
 }
@@ -99,6 +108,10 @@ pub enum TrapKind {
     OutOfBoundsMemory,
     /// A float-to-integer truncation of a NaN or an out-of-range value.
     OutOfBoundsTrunc,
+    /// `call_indirect` with an index outside the table.
+    OutOfBoundsCallIndirect,
+    /// `call_indirect` of a null entry or a function of another signature.
+    BadSignature,
 }
 
 /// One emitted trap site.
@@ -123,6 +136,19 @@ pub enum ValueLocation {
     Join(u32),
     /// A scalar floating-point register number.
     Fpr(u8),
+    /// A local or parameter slot.
+    Local(u32),
+}
+
+/// The pre-instruction operand state at a call, trap, return, growth or loop
+/// header. `operands` is ordered bottom to top; the top `consumed` values are
+/// the ones the instruction removes. `locals` lists every local/parameter slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackMap {
+    pub operands: Vec<ValueLocation>,
+    pub operand_types: Vec<ValType>,
+    pub consumed: u32,
+    pub locals: Vec<ValueLocation>,
 }
 
 /// One direct call site.
@@ -138,8 +164,10 @@ pub struct CallSite {
     pub arguments: u32,
     /// Result type, if any.
     pub result: Option<ValType>,
-    /// Live operand locations after the arguments were removed.
-    pub stack_map: Vec<ValueLocation>,
+    /// Pre-call operand state, including the arguments.
+    pub stack_map: StackMap,
+    /// Live operand state at the `bl`, after arguments and caller-saved spills.
+    pub live_stack_map: StackMap,
 }
 
 /// One `memory.grow` helper call.
@@ -149,8 +177,54 @@ pub struct GrowthSite {
     pub offset: usize,
     /// Offset of the Wasm `memory.grow` in the function body.
     pub wasm_offset: usize,
-    /// Live operand locations before the helper.
-    pub stack_map: Vec<ValueLocation>,
+    /// Pre-growth operand state, including the delta.
+    pub stack_map: StackMap,
+    /// Live operand state at the helper `bl`, after the delta and spills.
+    pub live_stack_map: StackMap,
+}
+
+/// One checked `call_indirect` site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallIndirectSite {
+    /// Byte offset of the helper `bl` in [`LoweredFunction::bytes`].
+    pub offset: usize,
+    /// Offset of the Wasm `call_indirect` in the function body.
+    pub wasm_offset: usize,
+    /// Type index immediate.
+    pub type_index: u32,
+    /// Table index immediate.
+    pub table_index: u32,
+    /// Number of Wasm arguments, excluding the table index.
+    pub arguments: u32,
+    /// Parameter types from the type index.
+    pub params: Vec<ValType>,
+    /// Result type, if any.
+    pub result: Option<ValType>,
+    /// Pre-instruction operand state, including arguments and table index.
+    pub stack_map: StackMap,
+    /// Live state at the helper `bl`, after argument/table-index spills.
+    pub live_stack_map: StackMap,
+}
+
+/// One loop header, for checked OSR entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopSite {
+    /// Decoded instruction index of the first loop-body instruction.
+    pub instruction: usize,
+    /// Decoded instruction index of the loop's `End`.
+    pub end_instruction: usize,
+    /// Byte offset of the loop header in [`LoweredFunction::bytes`].
+    pub offset: usize,
+    /// Byte offset just after the loop in [`LoweredFunction::bytes`].
+    pub end_offset: usize,
+    /// Offset of the Wasm `loop` in the function body.
+    pub wasm_offset: usize,
+    /// Operand-stack height at the header.
+    pub base: u32,
+    /// Pre-instruction operand and local state at the header.
+    pub stack_map: StackMap,
+    /// Operand and local state just after the loop.
+    pub exit_stack_map: StackMap,
 }
 
 /// Why a function left its body.
@@ -169,8 +243,8 @@ pub struct ExitSite {
     pub offset: usize,
     /// Whether this is a return or a trap.
     pub kind: ExitKind,
-    /// Live values at the exit.
-    pub stack_map: Vec<ValueLocation>,
+    /// Pre-instruction operand state at the exit.
+    pub stack_map: StackMap,
 }
 
 /// The operation of one decoded instruction. The subset is intentionally
@@ -293,6 +367,13 @@ pub enum Op {
         arguments: u32,
         result: Option<ValType>,
     },
+    /// A checked indirect call through a bounded table.
+    CallIndirect {
+        type_index: u32,
+        table_index: u32,
+        arguments: u32,
+        result: Option<ValType>,
+    },
     /// A guarded load; the pointer is the top operand.
     Load {
         size: MemSize,
@@ -303,14 +384,59 @@ pub enum Op {
     /// A guarded store; the value is above the pointer.
     Store {
         size: MemSize,
+        value: ValType,
         offset: u32,
     },
     /// `memory.size` for the single memory.
     MemorySize,
     /// `memory.grow` for the single memory.
     MemoryGrow,
+    /// An exact `f32` bit pattern.
+    F32Const(u32),
+    /// Scalar f32 arithmetic and unary operations.
+    F32Add,
+    F32Sub,
+    F32Mul,
+    F32Div,
+    F32Min,
+    F32Max,
+    F32Abs,
+    F32Neg,
+    F32Sqrt,
+    F32Ceil,
+    F32Floor,
+    F32Trunc,
+    F32Nearest,
+    /// Scalar f32 comparisons, producing i32.
+    F32Eq,
+    F32Ne,
+    F32Lt,
+    F32Gt,
+    F32Le,
+    F32Ge,
     /// An exact `f64` bit pattern.
     F64Const(u64),
+    /// Scalar f64 arithmetic and unary operations.
+    F64Add,
+    F64Sub,
+    F64Mul,
+    F64Div,
+    F64Min,
+    F64Max,
+    F64Abs,
+    F64Neg,
+    F64Sqrt,
+    F64Ceil,
+    F64Floor,
+    F64Trunc,
+    F64Nearest,
+    /// Scalar f64 comparisons, producing i32.
+    F64Eq,
+    F64Ne,
+    F64Lt,
+    F64Gt,
+    F64Le,
+    F64Ge,
     /// Signed/unsigned integer-to-`f64` conversions.
     F64ConvertI32S,
     F64ConvertI32U,
@@ -324,9 +450,30 @@ pub enum Op {
     /// Bit-preserving reinterpretations.
     I64ReinterpretF64,
     F64ReinterpretI64,
+    I32ReinterpretF32,
+    F32ReinterpretI32,
+    /// f32/f64 conversions and integer truncations.
+    F32ConvertI32S,
+    F32ConvertI32U,
+    F32ConvertI64S,
+    F32ConvertI64U,
+    I32TruncF32S,
+    I32TruncF32U,
+    I64TruncF32S,
+    I64TruncF32U,
+    F32DemoteF64,
+    F64PromoteF32,
 }
 
 impl Op {
+    /// The decoded instruction index of the matching `End`, for loop sites.
+    const fn end_instruction(self) -> Option<usize> {
+        match self {
+            Op::Loop { end, .. } => Some(end - 1),
+            _ => None,
+        }
+    }
+
     /// The value type this instruction produces, or `None` for a void op.
     #[must_use]
     pub const fn result(self) -> Option<ValType> {
@@ -396,18 +543,60 @@ impl Op {
             | Op::BrIf { .. }
             | Op::Store { .. } => None,
             Op::Select(ty) => Some(ty),
-            Op::Call { result, .. } => result,
+            Op::Call { result, .. } | Op::CallIndirect { result, .. } => result,
             Op::Load { result, .. } => Some(result),
             Op::MemorySize | Op::MemoryGrow | Op::I32TruncF64S | Op::I32TruncF64U => {
                 Some(ValType::I32)
             }
             Op::I64TruncF64S | Op::I64TruncF64U | Op::I64ReinterpretF64 => Some(ValType::I64),
+            Op::F32Const(_)
+            | Op::F32Add
+            | Op::F32Sub
+            | Op::F32Mul
+            | Op::F32Div
+            | Op::F32Min
+            | Op::F32Max
+            | Op::F32Abs
+            | Op::F32Neg
+            | Op::F32Sqrt
+            | Op::F32Ceil
+            | Op::F32Floor
+            | Op::F32Trunc
+            | Op::F32Nearest
+            | Op::F32ConvertI32S
+            | Op::F32ConvertI32U
+            | Op::F32ConvertI64S
+            | Op::F32ConvertI64U
+            | Op::F32ReinterpretI32
+            | Op::F64PromoteF32 => Some(ValType::F32),
+            Op::F32Eq | Op::F32Ne | Op::F32Lt | Op::F32Gt | Op::F32Le | Op::F32Ge => {
+                Some(ValType::I32)
+            }
+            Op::I32TruncF32S | Op::I32TruncF32U | Op::I32ReinterpretF32 => Some(ValType::I32),
+            Op::I64TruncF32S | Op::I64TruncF32U => Some(ValType::I64),
+            Op::F32DemoteF64 => Some(ValType::F32),
             Op::F64Const(_)
             | Op::F64ConvertI32S
             | Op::F64ConvertI32U
             | Op::F64ConvertI64S
             | Op::F64ConvertI64U
-            | Op::F64ReinterpretI64 => Some(ValType::F64),
+            | Op::F64ReinterpretI64
+            | Op::F64Add
+            | Op::F64Sub
+            | Op::F64Mul
+            | Op::F64Div
+            | Op::F64Min
+            | Op::F64Max
+            | Op::F64Abs
+            | Op::F64Neg
+            | Op::F64Sqrt
+            | Op::F64Ceil
+            | Op::F64Floor
+            | Op::F64Trunc
+            | Op::F64Nearest => Some(ValType::F64),
+            Op::F64Eq | Op::F64Ne | Op::F64Lt | Op::F64Gt | Op::F64Le | Op::F64Ge => {
+                Some(ValType::I32)
+            }
         }
     }
 }
@@ -432,22 +621,47 @@ pub struct LoweredFunction {
     pub layout: FrameLayout,
     /// Parameter types, in order.
     pub params: Vec<ValType>,
+    /// Local types, parameters first.
+    pub local_types: Vec<ValType>,
     /// Result type, if any.
     pub result: Option<ValType>,
     /// Decoded instructions, for the reference evaluator and tests.
     pub instructions: Vec<Instr>,
+    /// Byte offset of each decoded instruction's first machine word.
+    pub code_offsets: Vec<usize>,
+    /// Pre-instruction operand and local state for each decoded instruction.
+    pub instruction_maps: Vec<StackMap>,
     /// Emitted trap sites.
     pub traps: Vec<TrapSite>,
     /// Emitted direct call sites.
     pub calls: Vec<CallSite>,
+    /// Emitted checked indirect call sites.
+    pub call_indirects: Vec<CallIndirectSite>,
     /// Emitted `memory.grow` helper sites.
     pub growths: Vec<GrowthSite>,
+    /// Emitted loop headers.
+    pub loops: Vec<LoopSite>,
     /// Precise returns and traps with live-value maps.
     pub exits: Vec<ExitSite>,
     /// Highest operand-stack depth seen.
     pub max_stack: u32,
     /// Register-to-slot spills emitted while lowering.
     pub spills: u32,
+}
+
+impl LoweredFunction {
+    /// Number of emitted AArch64 words.
+    #[must_use]
+    pub fn code_words(&self) -> usize {
+        self.bytes.len() / 4
+    }
+
+    /// Wasm offset of the decoded instruction containing machine byte `pc`.
+    #[must_use]
+    pub fn wasm_offset_at(&self, pc: usize) -> Option<usize> {
+        let index = self.code_offsets.iter().rposition(|&offset| offset <= pc)?;
+        self.instructions.get(index).map(|instr| instr.wasm_offset)
+    }
 }
 
 /// A module-level dispatch plan: every defined function plus its function
@@ -481,6 +695,12 @@ impl ModulePlan {
     pub fn export(&self, name: &str) -> Option<&LoweredFunction> {
         self.export_index(name)
             .and_then(|index| self.function(index))
+    }
+
+    /// Total emitted code size across defined functions, in words.
+    #[must_use]
+    pub fn code_size(&self) -> usize {
+        self.functions.iter().map(LoweredFunction::code_words).sum()
     }
 
     /// Returns the defined-function index exported under `name`.
@@ -595,29 +815,55 @@ pub fn lower_function(
             })
         })
         .collect::<Result<Vec<_>, LowerError>>()?;
+    let types = module
+        .type_signatures
+        .iter()
+        .map(|signature| FunctionSig {
+            params: signature.params.clone(),
+            results: signature.results.clone(),
+        })
+        .collect::<Vec<_>>();
     let (instructions, max_stack, join_slots, reachable) = decode(
         &mut reader,
         &locals,
         result,
         &callees,
+        &types,
         module.imported_function_count,
     )?;
     let layout = FrameLayout::with_joins(locals.len() as u32, max_stack, join_slots);
     let mut enc = AArch64Encoder::new();
     emit_prologue(&mut enc, &layout)?;
-    if params.len() > 6 {
-        return Err(LowerError::Unsupported("more than six parameters"));
-    }
+    check_numeric_params(params)?;
+    let mut integer_params = 0u8;
+    let mut float_params = 0u8;
     for (index, &param) in params.iter().enumerate() {
         let slot = layout.local_offset(index as u32);
-        let reg =
-            Gpr::new(2 + index as u8).ok_or(LowerError::Unsupported("more than six parameters"))?;
-        store_slot(&mut enc, &layout, slot, reg)?;
-        let _ = param;
+        match param {
+            ValType::I32 | ValType::I64 => {
+                let reg = Gpr::new(2 + integer_params)
+                    .ok_or(LowerError::Unsupported("more than six integer parameters"))?;
+                store_slot(&mut enc, &layout, slot, reg)?;
+                integer_params += 1;
+            }
+            ValType::F32 | ValType::F64 => {
+                let fpr = Fpr::new(float_params)
+                    .ok_or(LowerError::Unsupported("more than eight float parameters"))?;
+                let size = if param == ValType::F32 {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                store_fp_slot(&mut enc, &layout, slot, fpr, size)?;
+                float_params += 1;
+            }
+            _ => return Err(LowerError::Unsupported("non-numeric parameter")),
+        }
     }
     let mut emitter = Emitter {
         enc,
         layout,
+        result,
         values: Vec::new(),
         free: ALLOCATABLE.iter().rev().copied().collect(),
         free_fp: [
@@ -634,12 +880,18 @@ pub fn lower_function(
         .collect(),
         traps: Vec::new(),
         calls: Vec::new(),
+        call_indirects: Vec::new(),
         growths: Vec::new(),
+        loops: Vec::new(),
         exits: Vec::new(),
         spills: 0,
         labels: std::collections::BTreeMap::new(),
     };
+    let mut code_offsets = Vec::with_capacity(instructions.len());
+    let mut instruction_maps = Vec::with_capacity(instructions.len());
     for (index, instr) in instructions.iter().enumerate() {
+        code_offsets.push(emitter.enc.len());
+        instruction_maps.push(emitter.stack_map(0));
         emitter.emit(index, instr)?;
     }
     if reachable {
@@ -653,11 +905,16 @@ pub fn lower_function(
         bytes: emitter.enc.into_bytes(),
         layout,
         params: params.to_vec(),
+        local_types: locals.clone(),
         result,
         instructions,
+        code_offsets,
+        instruction_maps,
         traps: emitter.traps,
         calls: emitter.calls,
+        call_indirects: emitter.call_indirects,
         growths: emitter.growths,
+        loops: emitter.loops,
         exits: emitter.exits,
         max_stack,
         spills: emitter.spills,
@@ -666,8 +923,8 @@ pub fn lower_function(
 
 fn lowerable(value: ValType) -> Result<ValType, LowerError> {
     match value {
-        ValType::I32 | ValType::I64 => Ok(value),
-        _ => Err(LowerError::Unsupported("non-integer value type")),
+        ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64 => Ok(value),
+        _ => Err(LowerError::Unsupported("non-numeric value type")),
     }
 }
 
@@ -678,7 +935,9 @@ fn local_type(reader: &mut Reader<'_>) -> Result<ValType, LowerError> {
     match byte {
         -1 => Ok(ValType::I32),
         -2 => Ok(ValType::I64),
-        _ => Err(LowerError::Unsupported("non-integer local")),
+        -3 => Ok(ValType::F32),
+        -4 => Ok(ValType::F64),
+        _ => Err(LowerError::Unsupported("unsupported local type")),
     }
 }
 
@@ -716,7 +975,9 @@ fn block_result(block_type: i8) -> Result<Option<ValType>, LowerError> {
         -64 => Ok(None),
         -1 => Ok(Some(ValType::I32)),
         -2 => Ok(Some(ValType::I64)),
-        _ => Err(LowerError::Unsupported("non-void block type")),
+        -3 => Ok(Some(ValType::F32)),
+        -4 => Ok(Some(ValType::F64)),
+        _ => Err(LowerError::Unsupported("unsupported block type")),
     }
 }
 
@@ -732,6 +993,7 @@ fn decode(
     locals: &[ValType],
     result: Option<ValType>,
     callees: &[FunctionSig],
+    types: &[FunctionSig],
     imported_functions: usize,
 ) -> Result<(Vec<Instr>, u32, u32, bool), LowerError> {
     let mut stack: Vec<ValType> = Vec::new();
@@ -1037,6 +1299,49 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
+            0x11 => {
+                let type_index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("call_indirect type"))?;
+                let table_index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("call_indirect table"))?;
+                if table_index != 0 {
+                    return Err(LowerError::Unsupported("multiple tables"));
+                }
+                let signature = types
+                    .get(type_index as usize)
+                    .ok_or(LowerError::Invalid("call_indirect type out of range"))?;
+                check_numeric_params(&signature.params)?;
+                if signature.results.len() > 1 {
+                    return Err(LowerError::Unsupported("multiple call_indirect results"));
+                }
+                pop(&mut stack, ValType::I32)?;
+                for &param in signature.params.iter().rev() {
+                    pop(&mut stack, param)?;
+                }
+                let result = signature.results.first().copied();
+                if let Some(ty) = result {
+                    stack.push(ty);
+                }
+                Instr {
+                    op: Op::CallIndirect {
+                        type_index,
+                        table_index,
+                        arguments: signature.params.len() as u32,
+                        result,
+                    },
+                    result,
+                    wasm_offset: offset,
+                }
+            }
+            0x13 => {
+                let _ = reader.parse_var_uint32();
+                let _ = reader.parse_var_uint32();
+                return Err(LowerError::IndirectCall {
+                    wasm_offset: offset,
+                });
+            }
             0x10 => {
                 let index = reader
                     .parse_var_uint32()
@@ -1049,9 +1354,7 @@ fn decode(
                 let signature = callees
                     .get(defined)
                     .ok_or(LowerError::Invalid("call target out of range"))?;
-                if signature.params.len() > 6 {
-                    return Err(LowerError::Unsupported("more than six call arguments"));
-                }
+                check_numeric_params(&signature.params)?;
                 if signature.results.len() > 1 {
                     return Err(LowerError::Unsupported("multiple call results"));
                 }
@@ -1099,7 +1402,10 @@ fn decode(
                     return Err(LowerError::Invalid("select type mismatch"));
                 }
                 let ty = if opcode == 0x1b { lhs } else { ty };
-                if !matches!(ty, ValType::I32 | ValType::I64) {
+                if !matches!(
+                    ty,
+                    ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
+                ) {
                     return Err(LowerError::Unsupported("select type"));
                 }
                 stack.push(ty);
@@ -1159,6 +1465,125 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
+            0x43 => {
+                let bits = reader
+                    .parse_uint32()
+                    .ok_or(LowerError::Invalid("f32.const"))?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32Const(bits),
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xa8 => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::I32TruncF32S,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
+            0xa9 => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::I32TruncF32U,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
+            0xae => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::I64);
+                Instr {
+                    op: Op::I64TruncF32S,
+                    result: Some(ValType::I64),
+                    wasm_offset: offset,
+                }
+            }
+            0xaf => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::I64);
+                Instr {
+                    op: Op::I64TruncF32U,
+                    result: Some(ValType::I64),
+                    wasm_offset: offset,
+                }
+            }
+            0xb2 => {
+                pop(&mut stack, ValType::I32)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32ConvertI32S,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xb3 => {
+                pop(&mut stack, ValType::I32)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32ConvertI32U,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xb4 => {
+                pop(&mut stack, ValType::I64)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32ConvertI64S,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xb5 => {
+                pop(&mut stack, ValType::I64)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32ConvertI64U,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xb6 => {
+                pop(&mut stack, ValType::F64)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32DemoteF64,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
+            0xbb => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::F64);
+                Instr {
+                    op: Op::F64PromoteF32,
+                    result: Some(ValType::F64),
+                    wasm_offset: offset,
+                }
+            }
+            0xbc => {
+                pop(&mut stack, ValType::F32)?;
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::I32ReinterpretF32,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
+            0xbe => {
+                pop(&mut stack, ValType::I32)?;
+                stack.push(ValType::F32);
+                Instr {
+                    op: Op::F32ReinterpretI32,
+                    result: Some(ValType::F32),
+                    wasm_offset: offset,
+                }
+            }
             0x28..=0x3e => {
                 let mem_offset = memarg(reader)?;
                 if let Some((size, op, result)) = load_info(opcode) {
@@ -1180,6 +1605,7 @@ fn decode(
                     Instr {
                         op: Op::Store {
                             size,
+                            value,
                             offset: mem_offset,
                         },
                         result: None,
@@ -1217,6 +1643,12 @@ fn decode(
                     result: Some(ValType::I32),
                     wasm_offset: offset,
                 }
+            }
+            opcode if (0x5b..=0x60).contains(&opcode) || (0x8b..=0x97).contains(&opcode) => {
+                decode_f32_numeric(opcode, &mut stack, offset)?
+            }
+            opcode if (0x61..=0x66).contains(&opcode) || (0x99..=0xa6).contains(&opcode) => {
+                decode_f64_numeric(opcode, &mut stack, offset)?
             }
             0x44 => {
                 let bits = reader
@@ -1367,6 +1799,11 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
             let _ = reader.parse_var_uint32();
             Ok(())
         }
+        0x11 | 0x13 => {
+            let _ = reader.parse_var_uint32();
+            let _ = reader.parse_var_uint32();
+            Ok(())
+        }
         0x1b => Ok(()),
         0x1c => {
             let count = reader.parse_var_uint32().unwrap_or(0);
@@ -1377,6 +1814,10 @@ fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
         }
         0x41 => {
             let _ = reader.parse_var_int32();
+            Ok(())
+        }
+        0x43 => {
+            let _ = reader.parse_uint32();
             Ok(())
         }
         0x44 => {
@@ -1397,6 +1838,8 @@ fn load_info(opcode: u8) -> Option<(MemSize, MemOp, ValType)> {
     Some(match opcode {
         0x28 => (MemSize::W, MemOp::Load, ValType::I32),
         0x29 => (MemSize::X, MemOp::Load, ValType::I64),
+        0x2a => (MemSize::W, MemOp::Load, ValType::F32),
+        0x2b => (MemSize::X, MemOp::Load, ValType::F64),
         0x2c => (MemSize::B, MemOp::LoadSigned, ValType::I32),
         0x2d => (MemSize::B, MemOp::Load, ValType::I32),
         0x2e => (MemSize::H, MemOp::LoadSigned, ValType::I32),
@@ -1415,12 +1858,114 @@ fn store_info(opcode: u8) -> Option<(MemSize, ValType)> {
     Some(match opcode {
         0x36 => (MemSize::W, ValType::I32),
         0x37 => (MemSize::X, ValType::I64),
+        0x38 => (MemSize::W, ValType::F32),
+        0x39 => (MemSize::X, ValType::F64),
         0x3a => (MemSize::B, ValType::I32),
         0x3b => (MemSize::H, ValType::I32),
         0x3c => (MemSize::B, ValType::I64),
         0x3d => (MemSize::H, ValType::I64),
         0x3e => (MemSize::W, ValType::I64),
         _ => return None,
+    })
+}
+
+fn check_numeric_params(params: &[ValType]) -> Result<(), LowerError> {
+    let mut integers = 0usize;
+    let mut floats = 0usize;
+    for &ty in params {
+        match ty {
+            ValType::I32 | ValType::I64 => integers += 1,
+            ValType::F32 | ValType::F64 => floats += 1,
+            _ => return Err(LowerError::Unsupported("non-numeric parameter")),
+        }
+    }
+    if integers > 6 || floats > 8 {
+        return Err(LowerError::Unsupported("too many parameters"));
+    }
+    Ok(())
+}
+
+fn decode_f32_numeric(
+    opcode: u8,
+    stack: &mut Vec<ValType>,
+    offset: usize,
+) -> Result<Instr, LowerError> {
+    use Op::*;
+    let (op, operand, result, unary) = match opcode {
+        0x5b => (F32Eq, ValType::F32, ValType::I32, false),
+        0x5c => (F32Ne, ValType::F32, ValType::I32, false),
+        0x5d => (F32Lt, ValType::F32, ValType::I32, false),
+        0x5e => (F32Gt, ValType::F32, ValType::I32, false),
+        0x5f => (F32Le, ValType::F32, ValType::I32, false),
+        0x60 => (F32Ge, ValType::F32, ValType::I32, false),
+        0x8b => (F32Abs, ValType::F32, ValType::F32, true),
+        0x8c => (F32Neg, ValType::F32, ValType::F32, true),
+        0x8d => (F32Ceil, ValType::F32, ValType::F32, true),
+        0x8e => (F32Floor, ValType::F32, ValType::F32, true),
+        0x8f => (F32Trunc, ValType::F32, ValType::F32, true),
+        0x90 => (F32Nearest, ValType::F32, ValType::F32, true),
+        0x91 => (F32Sqrt, ValType::F32, ValType::F32, true),
+        0x92 => (F32Add, ValType::F32, ValType::F32, false),
+        0x93 => (F32Sub, ValType::F32, ValType::F32, false),
+        0x94 => (F32Mul, ValType::F32, ValType::F32, false),
+        0x95 => (F32Div, ValType::F32, ValType::F32, false),
+        0x96 => (F32Min, ValType::F32, ValType::F32, false),
+        0x97 => (F32Max, ValType::F32, ValType::F32, false),
+        _ => return Err(LowerError::Unsupported("f32.copysign")),
+    };
+    if unary {
+        pop(stack, operand)?;
+    } else {
+        pop(stack, operand)?;
+        pop(stack, operand)?;
+    }
+    stack.push(result);
+    Ok(Instr {
+        op,
+        result: Some(result),
+        wasm_offset: offset,
+    })
+}
+
+fn decode_f64_numeric(
+    opcode: u8,
+    stack: &mut Vec<ValType>,
+    offset: usize,
+) -> Result<Instr, LowerError> {
+    use Op::*;
+    let (op, operand, result, unary) = match opcode {
+        0x61 => (F64Eq, ValType::F64, ValType::I32, false),
+        0x62 => (F64Ne, ValType::F64, ValType::I32, false),
+        0x63 => (F64Lt, ValType::F64, ValType::I32, false),
+        0x64 => (F64Gt, ValType::F64, ValType::I32, false),
+        0x65 => (F64Le, ValType::F64, ValType::I32, false),
+        0x66 => (F64Ge, ValType::F64, ValType::I32, false),
+        0x99 => (F64Abs, ValType::F64, ValType::F64, true),
+        0x9a => (F64Neg, ValType::F64, ValType::F64, true),
+        0x9b => (F64Ceil, ValType::F64, ValType::F64, true),
+        0x9c => (F64Floor, ValType::F64, ValType::F64, true),
+        0x9d => (F64Trunc, ValType::F64, ValType::F64, true),
+        0x9e => (F64Nearest, ValType::F64, ValType::F64, true),
+        0x9f => (F64Sqrt, ValType::F64, ValType::F64, true),
+        0xa0 => (F64Add, ValType::F64, ValType::F64, false),
+        0xa1 => (F64Sub, ValType::F64, ValType::F64, false),
+        0xa2 => (F64Mul, ValType::F64, ValType::F64, false),
+        0xa3 => (F64Div, ValType::F64, ValType::F64, false),
+        0xa4 => (F64Min, ValType::F64, ValType::F64, false),
+        0xa5 => (F64Max, ValType::F64, ValType::F64, false),
+        _ => return Err(LowerError::Unsupported("f64.copysign")),
+    };
+    if unary {
+        pop(stack, operand)?;
+    } else {
+        pop(stack, operand)?;
+        pop(stack, operand)?;
+    }
+    stack.push(result);
+    Ok(Instr {
+        op,
+        result: Some(result),
+        wasm_offset: offset,
     })
 }
 
@@ -1524,12 +2069,15 @@ struct Value {
 struct Emitter {
     enc: AArch64Encoder,
     layout: FrameLayout,
+    result: Option<ValType>,
     values: Vec<Value>,
     free: Vec<Gpr>,
     free_fp: Vec<Fpr>,
     traps: Vec<TrapSite>,
     calls: Vec<CallSite>,
+    call_indirects: Vec<CallIndirectSite>,
     growths: Vec<GrowthSite>,
+    loops: Vec<LoopSite>,
     exits: Vec<ExitSite>,
     spills: u32,
     labels: std::collections::BTreeMap<usize, Label>,
@@ -1604,7 +2152,7 @@ impl Emitter {
             unreachable!()
         };
         let slot = self.layout.stack_offset(position as u32);
-        store_fp_slot(&mut self.enc, &self.layout, slot, fpr)?;
+        store_fp_slot(&mut self.enc, &self.layout, slot, fpr, MemSize::X)?;
         self.values[position].loc = Location::Slot(position as u32);
         self.spills += 1;
         self.free_fp.push(fpr);
@@ -1618,16 +2166,37 @@ impl Emitter {
         match op {
             Op::LocalGet(index) => {
                 let ty = instr.result.ok_or(LowerError::Invalid("local.get type"))?;
-                let reg = self.alloc()?;
                 let slot = self.layout.local_offset(index);
-                load_slot(&mut self.enc, &self.layout, slot, reg)?;
-                self.push(ty, reg);
+                if matches!(ty, ValType::F32 | ValType::F64) {
+                    let size = if ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    let fpr = self.alloc_fpr()?;
+                    load_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                    self.push_location(ty, Location::Fpr(fpr));
+                } else {
+                    let reg = self.alloc()?;
+                    load_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    self.push(ty, reg);
+                }
             }
             Op::LocalSet(index) => {
                 let value = self.pop()?;
-                let reg = self.value_reg(value, SCRATCH0)?;
                 let slot = self.layout.local_offset(index);
-                store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                if matches!(value.ty, ValType::F32 | ValType::F64) {
+                    let size = if value.ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    let fpr = self.value_fpr(value, Fpr::D30)?;
+                    store_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                } else {
+                    let reg = self.value_reg(value, SCRATCH0)?;
+                    store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                }
                 self.free(value.loc);
             }
             Op::LocalTee(index) => {
@@ -1635,9 +2204,19 @@ impl Emitter {
                     .values
                     .last()
                     .ok_or(LowerError::Invalid("tee underflow"))?;
-                let reg = self.value_reg(value, SCRATCH0)?;
                 let slot = self.layout.local_offset(index);
-                store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                if matches!(value.ty, ValType::F32 | ValType::F64) {
+                    let size = if value.ty == ValType::F32 {
+                        MemSize::W
+                    } else {
+                        MemSize::X
+                    };
+                    let fpr = self.value_fpr(value, Fpr::D30)?;
+                    store_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                } else {
+                    let reg = self.value_reg(value, SCRATCH0)?;
+                    store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                }
             }
             Op::I32Const(value) => {
                 let reg = self.alloc()?;
@@ -1654,9 +2233,10 @@ impl Emitter {
                 self.free(value.loc);
             }
             Op::Unreachable => {
+                let stack_map = self.stack_map(0);
                 let offset = self.enc.len();
                 self.enc.brk(0);
-                self.record_trap(offset, instr.wasm_offset, TrapKind::Unreachable);
+                self.record_trap(offset, instr.wasm_offset, TrapKind::Unreachable, stack_map);
             }
             Op::Return => {
                 self.emit_return()?;
@@ -1693,23 +2273,44 @@ impl Emitter {
                 self.push(ValType::I32, dst);
             }
             op if is_binary(op) => {
+                let stack_map = self.stack_map(2);
                 let rhs = self.pop()?;
                 let lhs = self.pop()?;
                 let size = Self::size(lhs.ty);
                 let lhs_reg = self.value_reg(lhs, SCRATCH0)?;
                 let rhs_reg = self.value_reg(rhs, SCRATCH1)?;
                 let dst = self.alloc()?;
-                self.emit_binary(op, size, dst, lhs_reg, rhs_reg, instr.wasm_offset)?;
+                self.emit_binary(
+                    op,
+                    size,
+                    dst,
+                    lhs_reg,
+                    rhs_reg,
+                    instr.wasm_offset,
+                    stack_map,
+                )?;
                 self.free(lhs.loc);
                 self.free(rhs.loc);
                 self.push(lhs.ty, dst);
             }
             Op::Block { .. } => {}
             Op::Loop { start, .. } => {
+                let stack_map = self.stack_map(0);
                 let label = self.label_for(start)?;
-                self.enc
+                let offset = self
+                    .enc
                     .bind_label(label)
                     .map_err(|_| LowerError::Invalid("loop label"))?;
+                self.loops.push(LoopSite {
+                    instruction: start,
+                    end_instruction: op.end_instruction().unwrap_or(usize::MAX),
+                    offset,
+                    end_offset: usize::MAX,
+                    wasm_offset: instr.wasm_offset,
+                    base: self.values.len() as u32,
+                    stack_map,
+                    exit_stack_map: self.stack_map(0),
+                });
             }
             Op::If { else_target, .. } => {
                 let condition = self.pop()?;
@@ -1735,9 +2336,8 @@ impl Emitter {
                     if value.ty != expected {
                         return Err(LowerError::Invalid("else result type"));
                     }
-                    let reg = self.value_reg(value, SCRATCH0)?;
                     let offset = self.layout.join_offset(join);
-                    store_slot(&mut self.enc, &self.layout, offset, reg)?;
+                    self.store_value(value, offset)?;
                 }
                 self.truncate(base as usize)?;
                 let end_label = self.label_for(end)?;
@@ -1764,9 +2364,8 @@ impl Emitter {
                     if value.ty != expected {
                         return Err(LowerError::Invalid("end result type"));
                     }
-                    let reg = self.value_reg(value, SCRATCH0)?;
                     let offset = self.layout.join_offset(join);
-                    store_slot(&mut self.enc, &self.layout, offset, reg)?;
+                    self.store_value(value, offset)?;
                 }
                 self.truncate(base as usize)?;
                 if live && let Some(ty) = result {
@@ -1775,10 +2374,20 @@ impl Emitter {
                         loc: Location::Join(join),
                     });
                 }
+                let exit_stack_map = self.stack_map(0);
                 let label = self.label_for(index + 1)?;
-                self.enc
+                let offset = self
+                    .enc
                     .bind_label(label)
                     .map_err(|_| LowerError::Invalid("end label"))?;
+                if let Some(loop_site) = self
+                    .loops
+                    .iter_mut()
+                    .find(|site| site.end_instruction == index)
+                {
+                    loop_site.end_offset = offset;
+                    loop_site.exit_stack_map = exit_stack_map;
+                }
             }
             Op::Br {
                 target,
@@ -1792,9 +2401,8 @@ impl Emitter {
                         .values
                         .last()
                         .ok_or(LowerError::Invalid("branch value"))?;
-                    let reg = self.value_reg(carried, SCRATCH0)?;
                     let offset = self.layout.join_offset(join);
-                    store_slot(&mut self.enc, &self.layout, offset, reg)?;
+                    self.store_value(carried, offset)?;
                 }
                 self.truncate(base as usize)?;
                 let label = self.label_for(target)?;
@@ -1815,15 +2423,40 @@ impl Emitter {
                         .values
                         .last()
                         .ok_or(LowerError::Invalid("branch value"))?;
-                    let reg = self.value_reg(carried, SCRATCH0)?;
                     let offset = self.layout.join_offset(join);
-                    store_slot(&mut self.enc, &self.layout, offset, reg)?;
+                    self.store_value(carried, offset)?;
                 }
                 let label = self.label_for(target)?;
                 self.enc
                     .cbnz_label(DataSize::W, condition_reg, label)
                     .map_err(|_| LowerError::Invalid("conditional branch"))?;
                 self.free(condition.loc);
+            }
+            Op::Select(ty) if matches!(ty, ValType::F32 | ValType::F64) => {
+                let condition = self.pop()?;
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let size = if ty == ValType::F32 {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                let destination = self.alloc_fpr()?;
+                let condition_reg = self.value_reg(condition, SCRATCH0)?;
+                self.enc.cmp_imm(DataSize::W, condition_reg, 0, 0)?;
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                self.enc.emit_instruction_word(super::fp::fcsel_word(
+                    size,
+                    destination,
+                    lhs_fpr,
+                    rhs_fpr,
+                    Condition::Ne.bits(),
+                ));
+                self.free(condition.loc);
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push_location(ty, Location::Fpr(destination));
             }
             Op::Select(ty) => {
                 let condition = self.pop()?;
@@ -1855,6 +2488,127 @@ impl Emitter {
                 self.free(rhs.loc);
                 self.push(ty, destination);
             }
+            Op::CallIndirect {
+                type_index,
+                table_index,
+                arguments,
+                result,
+            } => {
+                let count = arguments as usize;
+                if self.values.len() < count + 1 {
+                    return Err(LowerError::Invalid("call_indirect operands"));
+                }
+                let stack_map = self.stack_map(arguments + 1);
+                let start = self.values.len() - count - 1;
+                let params: Vec<ValType> = self.values[start..start + count]
+                    .iter()
+                    .map(|value| value.ty)
+                    .collect();
+
+                let table_value = self.pop()?;
+                let table_reg = self.value_reg(table_value, SCRATCH1)?;
+                let table_slot = self.layout.stack_offset((start + count) as u32);
+                store_slot(&mut self.enc, &self.layout, table_slot, table_reg)?;
+                self.free(table_value.loc);
+
+                for (index, &ty) in params.iter().enumerate() {
+                    let position = start + index;
+                    let value = self.values[position];
+                    let slot = self.layout.stack_offset(position as u32);
+                    if matches!(ty, ValType::F32 | ValType::F64) {
+                        let size = if ty == ValType::F32 {
+                            MemSize::W
+                        } else {
+                            MemSize::X
+                        };
+                        let fpr = self.value_fpr(value, Fpr::D30)?;
+                        store_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                    } else {
+                        let reg = self.value_reg(value, SCRATCH1)?;
+                        store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    }
+                    self.free(value.loc);
+                }
+                self.values.truncate(start);
+                self.spill_caller_saved()?;
+                let live_stack_map = self.stack_map(0);
+
+                let table_slot = self.layout.stack_offset((start + count) as u32);
+                load_slot(&mut self.enc, &self.layout, table_slot, RETURN)?;
+                self.enc.mov_reg(DataSize::X, Gpr::X1, MEMORY_BASE);
+                self.enc.mov_reg(DataSize::X, Gpr::X2, MEMORY_LEN);
+                let mut integer_args = 0u8;
+                let mut float_args = 0u8;
+                for (index, &ty) in params.iter().enumerate() {
+                    let slot = self.layout.stack_offset((start + index) as u32);
+                    match ty {
+                        ValType::I32 | ValType::I64 => {
+                            let reg = Gpr::new(3 + integer_args).ok_or(LowerError::Unsupported(
+                                "more than six integer call_indirect arguments",
+                            ))?;
+                            load_slot(&mut self.enc, &self.layout, slot, reg)?;
+                            integer_args += 1;
+                        }
+                        ValType::F32 | ValType::F64 => {
+                            let fpr = Fpr::new(float_args).ok_or(LowerError::Unsupported(
+                                "more than eight float call_indirect arguments",
+                            ))?;
+                            let size = if ty == ValType::F32 {
+                                MemSize::W
+                            } else {
+                                MemSize::X
+                            };
+                            load_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                            float_args += 1;
+                        }
+                        _ => {
+                            return Err(LowerError::Unsupported(
+                                "non-numeric call_indirect argument",
+                            ));
+                        }
+                    }
+                }
+
+                let label = self.enc.new_label();
+                let offset = self
+                    .enc
+                    .bl_label(label)
+                    .map_err(|_| LowerError::Invalid("call_indirect branch"))?;
+                self.enc
+                    .bind_label(label)
+                    .map_err(|_| LowerError::Invalid("call_indirect label"))?;
+                self.call_indirects.push(CallIndirectSite {
+                    offset,
+                    wasm_offset: instr.wasm_offset,
+                    type_index,
+                    table_index,
+                    arguments,
+                    params,
+                    result,
+                    stack_map,
+                    live_stack_map,
+                });
+                if let Some(ty) = result {
+                    if matches!(ty, ValType::F32 | ValType::F64) {
+                        let size = if ty == ValType::F32 {
+                            MemSize::W
+                        } else {
+                            MemSize::X
+                        };
+                        let destination = self.alloc_fpr()?;
+                        self.enc.emit_instruction_word(super::fp::fmov_reg_word(
+                            size,
+                            destination,
+                            Fpr::D0,
+                        ));
+                        self.push_location(ty, Location::Fpr(destination));
+                    } else {
+                        let destination = self.alloc()?;
+                        self.enc.mov_reg(Self::size(ty), destination, RETURN);
+                        self.push(ty, destination);
+                    }
+                }
+            }
             Op::Call {
                 callee,
                 arguments,
@@ -1864,25 +2618,62 @@ impl Emitter {
                 if count > self.values.len() {
                     return Err(LowerError::Invalid("call arguments"));
                 }
+                let stack_map = self.stack_map(arguments);
                 let start = self.values.len() - count;
-                for position in start..start + count {
+                let arg_types: Vec<ValType> = self.values[start..start + count]
+                    .iter()
+                    .map(|value| value.ty)
+                    .collect();
+                for (index, &ty) in arg_types.iter().enumerate() {
+                    let position = start + index;
                     let value = self.values[position];
-                    let reg = self.value_reg(value, SCRATCH1)?;
                     let slot = self.layout.stack_offset(position as u32);
-                    store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    if matches!(ty, ValType::F32 | ValType::F64) {
+                        let size = if ty == ValType::F32 {
+                            MemSize::W
+                        } else {
+                            MemSize::X
+                        };
+                        let fpr = self.value_fpr(value, Fpr::D30)?;
+                        store_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                    } else {
+                        let reg = self.value_reg(value, SCRATCH1)?;
+                        store_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    }
                     self.free(value.loc);
                 }
                 self.values.truncate(start);
                 self.spill_caller_saved()?;
+                let live_stack_map = self.stack_map(0);
                 self.enc.mov_reg(DataSize::X, RETURN, MEMORY_BASE);
                 self.enc.mov_reg(DataSize::X, Gpr::X1, MEMORY_LEN);
-                for index in 0..count {
-                    let reg = Gpr::new(2 + index as u8)
-                        .ok_or(LowerError::Unsupported("more than six call arguments"))?;
+                let mut integer_args = 0u8;
+                let mut float_args = 0u8;
+                for (index, &ty) in arg_types.iter().enumerate() {
                     let slot = self.layout.stack_offset((start + index) as u32);
-                    load_slot(&mut self.enc, &self.layout, slot, reg)?;
+                    match ty {
+                        ValType::I32 | ValType::I64 => {
+                            let reg = Gpr::new(2 + integer_args).ok_or(LowerError::Unsupported(
+                                "more than six integer call arguments",
+                            ))?;
+                            load_slot(&mut self.enc, &self.layout, slot, reg)?;
+                            integer_args += 1;
+                        }
+                        ValType::F32 | ValType::F64 => {
+                            let fpr = Fpr::new(float_args).ok_or(LowerError::Unsupported(
+                                "more than eight float call arguments",
+                            ))?;
+                            let size = if ty == ValType::F32 {
+                                MemSize::W
+                            } else {
+                                MemSize::X
+                            };
+                            load_fp_slot(&mut self.enc, &self.layout, slot, fpr, size)?;
+                            float_args += 1;
+                        }
+                        _ => return Err(LowerError::Unsupported("non-numeric call argument")),
+                    }
                 }
-                let stack_map = self.stack_map();
                 let label = self.enc.new_label();
                 let offset = self
                     .enc
@@ -1898,11 +2689,27 @@ impl Emitter {
                     arguments,
                     result,
                     stack_map,
+                    live_stack_map,
                 });
                 if let Some(ty) = result {
-                    let destination = self.alloc()?;
-                    self.enc.mov_reg(Self::size(ty), destination, RETURN);
-                    self.push(ty, destination);
+                    if matches!(ty, ValType::F32 | ValType::F64) {
+                        let size = if ty == ValType::F32 {
+                            MemSize::W
+                        } else {
+                            MemSize::X
+                        };
+                        let destination = self.alloc_fpr()?;
+                        self.enc.emit_instruction_word(super::fp::fmov_reg_word(
+                            size,
+                            destination,
+                            Fpr::D0,
+                        ));
+                        self.push_location(ty, Location::Fpr(destination));
+                    } else {
+                        let destination = self.alloc()?;
+                        self.enc.mov_reg(Self::size(ty), destination, RETURN);
+                        self.push(ty, destination);
+                    }
                 }
             }
             Op::Load {
@@ -1911,34 +2718,78 @@ impl Emitter {
                 result,
                 offset,
             } => {
+                let stack_map = self.stack_map(1);
                 let pointer = self.pop()?;
                 let pointer_reg = self.value_reg(pointer, SCRATCH0)?;
                 let (address, access_offset) =
-                    self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
-                let destination = self.alloc()?;
-                self.enc
-                    .load_store_unsigned(size, mem_op, destination, address, access_offset)?;
-                self.free(pointer.loc);
-                self.free(Location::Reg(address));
-                self.push(result, destination);
+                    self.memory_guard(pointer_reg, offset, size, instr.wasm_offset, stack_map)?;
+                if matches!(result, ValType::F32 | ValType::F64) {
+                    let destination = self.alloc_fpr()?;
+                    let word = super::fp::fp_load_store_unsigned_word(
+                        size,
+                        mem_op,
+                        destination,
+                        address,
+                        access_offset,
+                    )?;
+                    self.enc.emit_instruction_word(word);
+                    self.free(pointer.loc);
+                    self.free(Location::Reg(address));
+                    self.push_location(result, Location::Fpr(destination));
+                } else {
+                    let destination = self.alloc()?;
+                    self.enc.load_store_unsigned(
+                        size,
+                        mem_op,
+                        destination,
+                        address,
+                        access_offset,
+                    )?;
+                    self.free(pointer.loc);
+                    self.free(Location::Reg(address));
+                    self.push(result, destination);
+                }
             }
-            Op::Store { size, offset } => {
+            Op::Store {
+                size,
+                value: value_type,
+                offset,
+            } => {
+                let stack_map = self.stack_map(2);
                 let value = self.pop()?;
                 let pointer = self.pop()?;
-                let value_reg = self.value_reg(value, SCRATCH0)?;
-                let pointer_reg = self.value_reg(pointer, SCRATCH1)?;
-                let (address, access_offset) =
-                    self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
-                self.enc.load_store_unsigned(
-                    size,
-                    MemOp::Store,
-                    value_reg,
-                    address,
-                    access_offset,
-                )?;
-                self.free(value.loc);
-                self.free(pointer.loc);
-                self.free(Location::Reg(address));
+                if matches!(value_type, ValType::F32 | ValType::F64) {
+                    let value_fpr = self.value_fpr(value, Fpr::D30)?;
+                    let pointer_reg = self.value_reg(pointer, SCRATCH1)?;
+                    let (address, access_offset) =
+                        self.memory_guard(pointer_reg, offset, size, instr.wasm_offset, stack_map)?;
+                    let word = super::fp::fp_load_store_unsigned_word(
+                        size,
+                        MemOp::Store,
+                        value_fpr,
+                        address,
+                        access_offset,
+                    )?;
+                    self.enc.emit_instruction_word(word);
+                    self.free(value.loc);
+                    self.free(pointer.loc);
+                    self.free(Location::Reg(address));
+                } else {
+                    let value_reg = self.value_reg(value, SCRATCH0)?;
+                    let pointer_reg = self.value_reg(pointer, SCRATCH1)?;
+                    let (address, access_offset) =
+                        self.memory_guard(pointer_reg, offset, size, instr.wasm_offset, stack_map)?;
+                    self.enc.load_store_unsigned(
+                        size,
+                        MemOp::Store,
+                        value_reg,
+                        address,
+                        access_offset,
+                    )?;
+                    self.free(value.loc);
+                    self.free(pointer.loc);
+                    self.free(Location::Reg(address));
+                }
             }
             Op::MemorySize => {
                 let destination = self.alloc()?;
@@ -1947,13 +2798,14 @@ impl Emitter {
                 self.push(ValType::I32, destination);
             }
             Op::MemoryGrow => {
+                let stack_map = self.stack_map(1);
                 let delta = self.pop()?;
                 let delta_reg = self.value_reg(delta, SCRATCH0)?;
                 self.spill_caller_saved()?;
                 self.enc.mov_reg(DataSize::W, RETURN, delta_reg);
                 self.enc.mov_reg(DataSize::X, Gpr::X1, MEMORY_LEN);
                 self.free(delta.loc);
-                let stack_map = self.stack_map();
+                let live_stack_map = self.stack_map(0);
                 let label = self.enc.new_label();
                 let offset = self
                     .enc
@@ -1966,17 +2818,339 @@ impl Emitter {
                     offset,
                     wasm_offset: instr.wasm_offset,
                     stack_map,
+                    live_stack_map,
                 });
                 self.enc.mov_reg(DataSize::X, MEMORY_LEN, Gpr::X1);
                 let destination = self.alloc()?;
                 self.enc.mov_reg(DataSize::W, destination, RETURN);
                 self.push(ValType::I32, destination);
             }
+            Op::F32Const(bits) => {
+                let destination = self.alloc_fpr()?;
+                self.enc.materialize_u32(bits, SCRATCH0);
+                self.enc.emit_instruction_word(fmov_from_gpr_word(
+                    MemSize::W,
+                    destination,
+                    SCRATCH0,
+                ));
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F32Add | Op::F32Sub | Op::F32Mul | Op::F32Div | Op::F32Min | Op::F32Max
+            ) =>
+            {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                let destination = self.alloc_fpr()?;
+                if matches!(op, Op::F32Min | Op::F32Max) {
+                    let nan = Fpr::D29;
+                    self.enc.materialize_u32(f32::NAN.to_bits(), SCRATCH0);
+                    self.enc
+                        .emit_instruction_word(fmov_from_gpr_word(MemSize::W, nan, SCRATCH0));
+                    let nan_label = self.enc.new_label();
+                    let done = self.enc.new_label();
+                    self.enc
+                        .emit_instruction_word(fcmp_word(MemSize::W, lhs_fpr, lhs_fpr));
+                    self.enc
+                        .b_cond_label(Condition::Vs, nan_label)
+                        .map_err(|_| LowerError::Invalid("f32 min/max NaN"))?;
+                    self.enc
+                        .emit_instruction_word(fcmp_word(MemSize::W, rhs_fpr, rhs_fpr));
+                    self.enc
+                        .b_cond_label(Condition::Vs, nan_label)
+                        .map_err(|_| LowerError::Invalid("f32 min/max NaN"))?;
+                    let word = if op == Op::F32Min {
+                        fmin_word(MemSize::W, destination, lhs_fpr, rhs_fpr)
+                    } else {
+                        fmax_word(MemSize::W, destination, lhs_fpr, rhs_fpr)
+                    };
+                    self.enc.emit_instruction_word(word);
+                    self.enc
+                        .b_label(done)
+                        .map_err(|_| LowerError::Invalid("f32 min/max branch"))?;
+                    self.enc
+                        .bind_label(nan_label)
+                        .map_err(|_| LowerError::Invalid("f32 min/max NaN label"))?;
+                    self.enc
+                        .emit_instruction_word(fmov_reg_word(MemSize::W, destination, nan));
+                    self.enc
+                        .bind_label(done)
+                        .map_err(|_| LowerError::Invalid("f32 min/max done label"))?;
+                } else {
+                    let word = match op {
+                        Op::F32Add => fadd_word(MemSize::W, destination, lhs_fpr, rhs_fpr),
+                        Op::F32Sub => fsub_word(MemSize::W, destination, lhs_fpr, rhs_fpr),
+                        Op::F32Mul => fmul_word(MemSize::W, destination, lhs_fpr, rhs_fpr),
+                        Op::F32Div => fdiv_word(MemSize::W, destination, lhs_fpr, rhs_fpr),
+                        _ => unreachable!(),
+                    };
+                    self.enc.emit_instruction_word(word);
+                }
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F32Abs
+                    | Op::F32Neg
+                    | Op::F32Sqrt
+                    | Op::F32Ceil
+                    | Op::F32Floor
+                    | Op::F32Trunc
+                    | Op::F32Nearest
+            ) =>
+            {
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                let destination = self.alloc_fpr()?;
+                let word = match op {
+                    Op::F32Abs => fabs_word(MemSize::W, destination, source_fpr),
+                    Op::F32Neg => fneg_word(MemSize::W, destination, source_fpr),
+                    Op::F32Sqrt => fsqrt_word(MemSize::W, destination, source_fpr),
+                    Op::F32Ceil => frintp_word(MemSize::W, destination, source_fpr),
+                    Op::F32Floor => frintm_word(MemSize::W, destination, source_fpr),
+                    Op::F32Trunc => frintz_word(MemSize::W, destination, source_fpr),
+                    Op::F32Nearest => frintn_word(MemSize::W, destination, source_fpr),
+                    _ => unreachable!(),
+                };
+                self.enc.emit_instruction_word(word);
+                self.free(source.loc);
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F32Eq | Op::F32Ne | Op::F32Lt | Op::F32Gt | Op::F32Le | Op::F32Ge
+            ) =>
+            {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                self.enc
+                    .emit_instruction_word(fcmp_word(MemSize::W, lhs_fpr, rhs_fpr));
+                let destination = self.alloc()?;
+                let condition = match op {
+                    Op::F32Eq => Condition::Eq,
+                    Op::F32Ne => Condition::Ne,
+                    Op::F32Lt => Condition::Mi,
+                    Op::F32Gt => Condition::Gt,
+                    Op::F32Le => Condition::Ls,
+                    Op::F32Ge => Condition::Ge,
+                    _ => unreachable!(),
+                };
+                self.enc.emit_instruction_word(super::encoder::cset_word(
+                    DataSize::W,
+                    destination,
+                    condition,
+                )?);
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push(ValType::I32, destination);
+            }
+            Op::F32ConvertI32S | Op::F32ConvertI32U | Op::F32ConvertI64S | Op::F32ConvertI64U => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc_fpr()?;
+                let word = match op {
+                    Op::F32ConvertI32S => scvtf_word(false, false, destination, source_reg),
+                    Op::F32ConvertI32U => ucvtf_word(false, false, destination, source_reg),
+                    Op::F32ConvertI64S => scvtf_word(false, true, destination, source_reg),
+                    Op::F32ConvertI64U => ucvtf_word(false, true, destination, source_reg),
+                    _ => unreachable!(),
+                };
+                self.enc.emit_instruction_word(word);
+                self.free(source.loc);
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            Op::I32TruncF32S | Op::I32TruncF32U | Op::I64TruncF32S | Op::I64TruncF32U => {
+                let stack_map = self.stack_map(1);
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                self.enc
+                    .emit_instruction_word(frintz_word(MemSize::W, Fpr::D31, source_fpr));
+                self.emit_truncation_check_f32(op, instr.wasm_offset, stack_map)?;
+                let destination = self.alloc()?;
+                let dest64 = matches!(op, Op::I64TruncF32S | Op::I64TruncF32U);
+                let word = if matches!(op, Op::I32TruncF32S | Op::I64TruncF32S) {
+                    fcvtzs_word(dest64, false, destination, Fpr::D31)
+                } else {
+                    fcvtzu_word(dest64, false, destination, Fpr::D31)
+                };
+                self.enc.emit_instruction_word(word);
+                self.free(source.loc);
+                let ty = if dest64 { ValType::I64 } else { ValType::I32 };
+                self.push(ty, destination);
+            }
+            Op::F32DemoteF64 => {
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                let destination = self.alloc_fpr()?;
+                self.enc
+                    .emit_instruction_word(super::fp::fcvt_s_from_d_word(destination, source_fpr));
+                self.free(source.loc);
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            Op::F64PromoteF32 => {
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                let destination = self.alloc_fpr()?;
+                self.enc
+                    .emit_instruction_word(super::fp::fcvt_d_from_s_word(destination, source_fpr));
+                self.free(source.loc);
+                self.push_location(ValType::F64, Location::Fpr(destination));
+            }
+            Op::I32ReinterpretF32 => {
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                let destination = self.alloc()?;
+                self.enc.emit_instruction_word(fmov_to_gpr_word(
+                    MemSize::W,
+                    destination,
+                    source_fpr,
+                ));
+                self.free(source.loc);
+                self.push(ValType::I32, destination);
+            }
+            Op::F32ReinterpretI32 => {
+                let source = self.pop()?;
+                let source_reg = self.value_reg(source, SCRATCH0)?;
+                let destination = self.alloc_fpr()?;
+                self.enc.emit_instruction_word(fmov_from_gpr_word(
+                    MemSize::W,
+                    destination,
+                    source_reg,
+                ));
+                self.free(source.loc);
+                self.push_location(ValType::F32, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F64Add | Op::F64Sub | Op::F64Mul | Op::F64Div | Op::F64Min | Op::F64Max
+            ) =>
+            {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                let destination = self.alloc_fpr()?;
+                if matches!(op, Op::F64Min | Op::F64Max) {
+                    let nan = Fpr::D29;
+                    self.enc.materialize_u64(f64::NAN.to_bits(), SCRATCH0);
+                    self.enc
+                        .emit_instruction_word(fmov_from_gpr_word(MemSize::X, nan, SCRATCH0));
+                    let nan_label = self.enc.new_label();
+                    let done = self.enc.new_label();
+                    self.enc
+                        .emit_instruction_word(fcmp_word(MemSize::X, lhs_fpr, lhs_fpr));
+                    self.enc
+                        .b_cond_label(Condition::Vs, nan_label)
+                        .map_err(|_| LowerError::Invalid("f64 min/max NaN"))?;
+                    self.enc
+                        .emit_instruction_word(fcmp_word(MemSize::X, rhs_fpr, rhs_fpr));
+                    self.enc
+                        .b_cond_label(Condition::Vs, nan_label)
+                        .map_err(|_| LowerError::Invalid("f64 min/max NaN"))?;
+                    let word = if op == Op::F64Min {
+                        fmin_word(MemSize::X, destination, lhs_fpr, rhs_fpr)
+                    } else {
+                        fmax_word(MemSize::X, destination, lhs_fpr, rhs_fpr)
+                    };
+                    self.enc.emit_instruction_word(word);
+                    self.enc
+                        .b_label(done)
+                        .map_err(|_| LowerError::Invalid("f64 min/max branch"))?;
+                    self.enc
+                        .bind_label(nan_label)
+                        .map_err(|_| LowerError::Invalid("f64 min/max NaN label"))?;
+                    self.enc
+                        .emit_instruction_word(fmov_reg_word(MemSize::X, destination, nan));
+                    self.enc
+                        .bind_label(done)
+                        .map_err(|_| LowerError::Invalid("f64 min/max done label"))?;
+                } else {
+                    let word = match op {
+                        Op::F64Add => fadd_word(MemSize::X, destination, lhs_fpr, rhs_fpr),
+                        Op::F64Sub => fsub_word(MemSize::X, destination, lhs_fpr, rhs_fpr),
+                        Op::F64Mul => fmul_word(MemSize::X, destination, lhs_fpr, rhs_fpr),
+                        Op::F64Div => fdiv_word(MemSize::X, destination, lhs_fpr, rhs_fpr),
+                        _ => unreachable!(),
+                    };
+                    self.enc.emit_instruction_word(word);
+                }
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push_location(ValType::F64, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F64Abs
+                    | Op::F64Neg
+                    | Op::F64Sqrt
+                    | Op::F64Ceil
+                    | Op::F64Floor
+                    | Op::F64Trunc
+                    | Op::F64Nearest
+            ) =>
+            {
+                let source = self.pop()?;
+                let source_fpr = self.value_fpr(source, Fpr::D30)?;
+                let destination = self.alloc_fpr()?;
+                let word = match op {
+                    Op::F64Abs => fabs_word(MemSize::X, destination, source_fpr),
+                    Op::F64Neg => fneg_word(MemSize::X, destination, source_fpr),
+                    Op::F64Sqrt => fsqrt_word(MemSize::X, destination, source_fpr),
+                    Op::F64Ceil => frintp_word(MemSize::X, destination, source_fpr),
+                    Op::F64Floor => frintm_word(MemSize::X, destination, source_fpr),
+                    Op::F64Trunc => frintz_word(MemSize::X, destination, source_fpr),
+                    Op::F64Nearest => frintn_word(MemSize::X, destination, source_fpr),
+                    _ => unreachable!(),
+                };
+                self.enc.emit_instruction_word(word);
+                self.free(source.loc);
+                self.push_location(ValType::F64, Location::Fpr(destination));
+            }
+            op if matches!(
+                op,
+                Op::F64Eq | Op::F64Ne | Op::F64Lt | Op::F64Gt | Op::F64Le | Op::F64Ge
+            ) =>
+            {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
+                let lhs_fpr = self.value_fpr(lhs, Fpr::D30)?;
+                let rhs_fpr = self.value_fpr(rhs, Fpr::D31)?;
+                self.enc
+                    .emit_instruction_word(fcmp_word(MemSize::X, lhs_fpr, rhs_fpr));
+                let destination = self.alloc()?;
+                let condition = match op {
+                    Op::F64Eq => Condition::Eq,
+                    Op::F64Ne => Condition::Ne,
+                    Op::F64Lt => Condition::Mi,
+                    Op::F64Gt => Condition::Gt,
+                    Op::F64Le => Condition::Ls,
+                    Op::F64Ge => Condition::Ge,
+                    _ => unreachable!(),
+                };
+                self.enc.emit_instruction_word(super::encoder::cset_word(
+                    DataSize::W,
+                    destination,
+                    condition,
+                )?);
+                self.free(lhs.loc);
+                self.free(rhs.loc);
+                self.push(ValType::I32, destination);
+            }
             Op::F64Const(bits) => {
                 let destination = self.alloc_fpr()?;
                 self.enc.materialize_u64(bits, SCRATCH0);
-                self.enc
-                    .emit_instruction_word(fmov_from_gpr_word(destination, SCRATCH0));
+                self.enc.emit_instruction_word(fmov_from_gpr_word(
+                    MemSize::X,
+                    destination,
+                    SCRATCH0,
+                ));
                 self.push_location(ValType::F64, Location::Fpr(destination));
             }
             Op::F64ConvertI32S | Op::F64ConvertI32U | Op::F64ConvertI64S | Op::F64ConvertI64U => {
@@ -1984,10 +3158,10 @@ impl Emitter {
                 let source_reg = self.value_reg(source, SCRATCH0)?;
                 let destination = self.alloc_fpr()?;
                 let word = match op {
-                    Op::F64ConvertI32S => scvtf_w_word(destination, source_reg),
-                    Op::F64ConvertI32U => ucvtf_w_word(destination, source_reg),
-                    Op::F64ConvertI64S => scvtf_x_word(destination, source_reg),
-                    Op::F64ConvertI64U => ucvtf_x_word(destination, source_reg),
+                    Op::F64ConvertI32S => scvtf_word(true, false, destination, source_reg),
+                    Op::F64ConvertI32U => ucvtf_word(true, false, destination, source_reg),
+                    Op::F64ConvertI64S => scvtf_word(true, true, destination, source_reg),
+                    Op::F64ConvertI64U => ucvtf_word(true, true, destination, source_reg),
                     _ => unreachable!(),
                 };
                 self.enc.emit_instruction_word(word);
@@ -1995,17 +3169,18 @@ impl Emitter {
                 self.push_location(ValType::F64, Location::Fpr(destination));
             }
             Op::I32TruncF64S | Op::I32TruncF64U | Op::I64TruncF64S | Op::I64TruncF64U => {
+                let stack_map = self.stack_map(1);
                 let source = self.pop()?;
                 let source_fpr = self.value_fpr(source, Fpr::D30)?;
                 self.enc
-                    .emit_instruction_word(frintz_word(Fpr::D31, source_fpr));
-                self.emit_truncation_check(op, instr.wasm_offset)?;
+                    .emit_instruction_word(frintz_word(MemSize::X, Fpr::D31, source_fpr));
+                self.emit_truncation_check(op, instr.wasm_offset, stack_map)?;
                 let destination = self.alloc()?;
                 let word = match op {
-                    Op::I32TruncF64S => fcvtzs_w_word(destination, Fpr::D31),
-                    Op::I32TruncF64U => fcvtzu_w_word(destination, Fpr::D31),
-                    Op::I64TruncF64S => fcvtzs_x_word(destination, Fpr::D31),
-                    Op::I64TruncF64U => fcvtzu_x_word(destination, Fpr::D31),
+                    Op::I32TruncF64S => fcvtzs_word(false, true, destination, Fpr::D31),
+                    Op::I32TruncF64U => fcvtzu_word(false, true, destination, Fpr::D31),
+                    Op::I64TruncF64S => fcvtzs_word(true, true, destination, Fpr::D31),
+                    Op::I64TruncF64U => fcvtzu_word(true, true, destination, Fpr::D31),
                     _ => unreachable!(),
                 };
                 self.enc.emit_instruction_word(word);
@@ -2021,8 +3196,11 @@ impl Emitter {
                 let source = self.pop()?;
                 let source_fpr = self.value_fpr(source, Fpr::D30)?;
                 let destination = self.alloc()?;
-                self.enc
-                    .emit_instruction_word(fmov_to_gpr_word(destination, source_fpr));
+                self.enc.emit_instruction_word(fmov_to_gpr_word(
+                    MemSize::X,
+                    destination,
+                    source_fpr,
+                ));
                 self.free(source.loc);
                 self.push(ValType::I64, destination);
             }
@@ -2030,8 +3208,11 @@ impl Emitter {
                 let source = self.pop()?;
                 let source_reg = self.value_reg(source, SCRATCH0)?;
                 let destination = self.alloc_fpr()?;
-                self.enc
-                    .emit_instruction_word(fmov_from_gpr_word(destination, source_reg));
+                self.enc.emit_instruction_word(fmov_from_gpr_word(
+                    MemSize::X,
+                    destination,
+                    source_reg,
+                ));
                 self.free(source.loc);
                 self.push_location(ValType::F64, Location::Fpr(destination));
             }
@@ -2040,16 +3221,22 @@ impl Emitter {
         Ok(())
     }
 
-    fn stack_map(&self) -> Vec<ValueLocation> {
-        self.values
-            .iter()
-            .map(|value| match value.loc {
-                Location::Reg(reg) => ValueLocation::Register(reg.code()),
-                Location::Slot(index) => ValueLocation::Slot(index),
-                Location::Join(index) => ValueLocation::Join(index),
-                Location::Fpr(fpr) => ValueLocation::Fpr(fpr.code()),
-            })
-            .collect()
+    fn location_of(value: &Value) -> ValueLocation {
+        match value.loc {
+            Location::Reg(reg) => ValueLocation::Register(reg.code()),
+            Location::Slot(index) => ValueLocation::Slot(index),
+            Location::Join(index) => ValueLocation::Join(index),
+            Location::Fpr(fpr) => ValueLocation::Fpr(fpr.code()),
+        }
+    }
+
+    fn stack_map(&self, consumed: u32) -> StackMap {
+        StackMap {
+            operands: self.values.iter().map(Self::location_of).collect(),
+            operand_types: self.values.iter().map(|value| value.ty).collect(),
+            consumed,
+            locals: (0..self.layout.locals).map(ValueLocation::Local).collect(),
+        }
     }
 
     /// Spills every live value held in a caller-saved register so a callee may
@@ -2066,7 +3253,7 @@ impl Emitter {
                 }
                 Location::Fpr(fpr) => {
                     let slot = self.layout.stack_offset(position as u32);
-                    store_fp_slot(&mut self.enc, &self.layout, slot, fpr)?;
+                    store_fp_slot(&mut self.enc, &self.layout, slot, fpr, MemSize::X)?;
                     self.values[position].loc = Location::Slot(position as u32);
                     self.spills += 1;
                     self.free_fp.push(fpr);
@@ -2077,13 +3264,18 @@ impl Emitter {
         Ok(())
     }
 
-    fn record_trap(&mut self, offset: usize, wasm_offset: usize, kind: TrapKind) {
+    fn record_trap(
+        &mut self,
+        offset: usize,
+        wasm_offset: usize,
+        kind: TrapKind,
+        stack_map: StackMap,
+    ) {
         self.traps.push(TrapSite {
             offset,
             wasm_offset,
             kind,
         });
-        let stack_map = self.stack_map();
         self.exits.push(ExitSite {
             offset,
             kind: ExitKind::Trap(kind),
@@ -2093,41 +3285,47 @@ impl Emitter {
 
     /// Checks the value in `d31` against the truncation range for `op` and
     /// branches to a recorded trap on NaN or out of range.
-    fn emit_truncation_check(&mut self, op: Op, wasm_offset: usize) -> Result<(), LowerError> {
+    fn emit_truncation_check_f32(
+        &mut self,
+        op: Op,
+        wasm_offset: usize,
+        stack_map: StackMap,
+    ) -> Result<(), LowerError> {
         let (lower, upper) = match op {
-            Op::I32TruncF64S => (Some(0xc1e0_0000_0000_0000), 0x41e0_0000_0000_0000),
-            Op::I32TruncF64U => (None, 0x41f0_0000_0000_0000),
-            Op::I64TruncF64S => (Some(0xc3e0_0000_0000_0000), 0x43e0_0000_0000_0000),
-            Op::I64TruncF64U => (None, 0x43f0_0000_0000_0000),
+            Op::I32TruncF32S => (Some(0xcf00_0000), 0x4f00_0000),
+            Op::I32TruncF32U => (None, 0x4f80_0000),
+            Op::I64TruncF32S => (Some(0xdf00_0000), 0x5f00_0000),
+            Op::I64TruncF32U => (None, 0x5f80_0000),
             _ => return Err(LowerError::Unsupported("truncation")),
         };
         let trap = self.enc.new_label();
         let ok = self.enc.new_label();
         self.enc
-            .emit_instruction_word(fcmp_word(Fpr::D31, Fpr::D31));
+            .emit_instruction_word(fcmp_word(MemSize::W, Fpr::D31, Fpr::D31));
         self.enc
             .b_cond_label(Condition::Vs, trap)
             .map_err(|_| LowerError::Invalid("truncation NaN branch"))?;
         if let Some(lower) = lower {
-            self.enc.materialize_u64(lower, SCRATCH0);
+            self.enc.materialize_u32(lower, SCRATCH0);
             self.enc
-                .emit_instruction_word(fmov_from_gpr_word(Fpr::D30, SCRATCH0));
+                .emit_instruction_word(fmov_from_gpr_word(MemSize::W, Fpr::D30, SCRATCH0));
             self.enc
-                .emit_instruction_word(fcmp_word(Fpr::D31, Fpr::D30));
+                .emit_instruction_word(fcmp_word(MemSize::W, Fpr::D31, Fpr::D30));
             self.enc
                 .b_cond_label(Condition::Lt, trap)
                 .map_err(|_| LowerError::Invalid("truncation lower bound"))?;
         } else {
-            self.enc.emit_instruction_word(fcmp_zero_word(Fpr::D31));
+            self.enc
+                .emit_instruction_word(fcmp_zero_word(MemSize::W, Fpr::D31));
             self.enc
                 .b_cond_label(Condition::Lt, trap)
                 .map_err(|_| LowerError::Invalid("truncation lower bound"))?;
         }
-        self.enc.materialize_u64(upper, SCRATCH0);
+        self.enc.materialize_u32(upper, SCRATCH0);
         self.enc
-            .emit_instruction_word(fmov_from_gpr_word(Fpr::D30, SCRATCH0));
+            .emit_instruction_word(fmov_from_gpr_word(MemSize::W, Fpr::D30, SCRATCH0));
         self.enc
-            .emit_instruction_word(fcmp_word(Fpr::D31, Fpr::D30));
+            .emit_instruction_word(fcmp_word(MemSize::W, Fpr::D31, Fpr::D30));
         self.enc
             .b_cond_label(Condition::Ge, trap)
             .map_err(|_| LowerError::Invalid("truncation upper bound"))?;
@@ -2139,10 +3337,85 @@ impl Emitter {
             .map_err(|_| LowerError::Invalid("truncation trap label"))?;
         let offset = self.enc.len();
         self.enc.brk(0);
-        self.record_trap(offset, wasm_offset, TrapKind::OutOfBoundsTrunc);
+        self.record_trap(offset, wasm_offset, TrapKind::OutOfBoundsTrunc, stack_map);
         self.enc
             .bind_label(ok)
             .map_err(|_| LowerError::Invalid("truncation ok label"))?;
+        Ok(())
+    }
+
+    fn emit_truncation_check(
+        &mut self,
+        op: Op,
+        wasm_offset: usize,
+        stack_map: StackMap,
+    ) -> Result<(), LowerError> {
+        let (lower, upper) = match op {
+            Op::I32TruncF64S => (Some(0xc1e0_0000_0000_0000), 0x41e0_0000_0000_0000),
+            Op::I32TruncF64U => (None, 0x41f0_0000_0000_0000),
+            Op::I64TruncF64S => (Some(0xc3e0_0000_0000_0000), 0x43e0_0000_0000_0000),
+            Op::I64TruncF64U => (None, 0x43f0_0000_0000_0000),
+            _ => return Err(LowerError::Unsupported("truncation")),
+        };
+        let trap = self.enc.new_label();
+        let ok = self.enc.new_label();
+        self.enc
+            .emit_instruction_word(fcmp_word(MemSize::X, Fpr::D31, Fpr::D31));
+        self.enc
+            .b_cond_label(Condition::Vs, trap)
+            .map_err(|_| LowerError::Invalid("truncation NaN branch"))?;
+        if let Some(lower) = lower {
+            self.enc.materialize_u64(lower, SCRATCH0);
+            self.enc
+                .emit_instruction_word(fmov_from_gpr_word(MemSize::X, Fpr::D30, SCRATCH0));
+            self.enc
+                .emit_instruction_word(fcmp_word(MemSize::X, Fpr::D31, Fpr::D30));
+            self.enc
+                .b_cond_label(Condition::Lt, trap)
+                .map_err(|_| LowerError::Invalid("truncation lower bound"))?;
+        } else {
+            self.enc
+                .emit_instruction_word(fcmp_zero_word(MemSize::X, Fpr::D31));
+            self.enc
+                .b_cond_label(Condition::Lt, trap)
+                .map_err(|_| LowerError::Invalid("truncation lower bound"))?;
+        }
+        self.enc.materialize_u64(upper, SCRATCH0);
+        self.enc
+            .emit_instruction_word(fmov_from_gpr_word(MemSize::X, Fpr::D30, SCRATCH0));
+        self.enc
+            .emit_instruction_word(fcmp_word(MemSize::X, Fpr::D31, Fpr::D30));
+        self.enc
+            .b_cond_label(Condition::Ge, trap)
+            .map_err(|_| LowerError::Invalid("truncation upper bound"))?;
+        self.enc
+            .b_label(ok)
+            .map_err(|_| LowerError::Invalid("truncation branch"))?;
+        self.enc
+            .bind_label(trap)
+            .map_err(|_| LowerError::Invalid("truncation trap label"))?;
+        let offset = self.enc.len();
+        self.enc.brk(0);
+        self.record_trap(offset, wasm_offset, TrapKind::OutOfBoundsTrunc, stack_map);
+        self.enc
+            .bind_label(ok)
+            .map_err(|_| LowerError::Invalid("truncation ok label"))?;
+        Ok(())
+    }
+
+    fn store_value(&mut self, value: Value, offset: u32) -> Result<(), LowerError> {
+        if matches!(value.ty, ValType::F32 | ValType::F64) {
+            let size = if value.ty == ValType::F32 {
+                MemSize::W
+            } else {
+                MemSize::X
+            };
+            let fpr = self.value_fpr(value, Fpr::D30)?;
+            store_fp_slot(&mut self.enc, &self.layout, offset, fpr, size)?;
+        } else {
+            let reg = self.value_reg(value, SCRATCH0)?;
+            store_slot(&mut self.enc, &self.layout, offset, reg)?;
+        }
         Ok(())
     }
 
@@ -2168,12 +3441,22 @@ impl Emitter {
             Location::Fpr(fpr) => Ok(fpr),
             Location::Slot(index) => {
                 let slot = self.layout.stack_offset(index);
-                load_fp_slot(&mut self.enc, &self.layout, slot, scratch)?;
+                let size = if value.ty == ValType::F32 {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                load_fp_slot(&mut self.enc, &self.layout, slot, scratch, size)?;
                 Ok(scratch)
             }
             Location::Join(index) => {
                 let slot = self.layout.join_offset(index);
-                load_fp_slot(&mut self.enc, &self.layout, slot, scratch)?;
+                let size = if value.ty == ValType::F32 {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                load_fp_slot(&mut self.enc, &self.layout, slot, scratch, size)?;
                 Ok(scratch)
             }
             Location::Reg(_) => Err(LowerError::Invalid("expected an f64 operand")),
@@ -2192,6 +3475,7 @@ impl Emitter {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_binary(
         &mut self,
         op: Op,
@@ -2200,6 +3484,7 @@ impl Emitter {
         lhs: Gpr,
         rhs: Gpr,
         wasm_offset: usize,
+        stack_map: StackMap,
     ) -> Result<(), LowerError> {
         match op {
             Op::I32Add | Op::I64Add => {
@@ -2257,15 +3542,15 @@ impl Emitter {
                 self.enc.shift_reg(size, Shift::Lsr, dst, lhs, rhs)?;
             }
             Op::I32DivS | Op::I64DivS | Op::I32DivU | Op::I64DivU => {
-                self.zero_check(size, rhs, wasm_offset)?;
+                self.zero_check(size, rhs, wasm_offset, stack_map.clone())?;
                 let signed = matches!(op, Op::I32DivS | Op::I64DivS);
                 if signed {
-                    self.overflow_check(size, lhs, rhs, wasm_offset)?;
+                    self.overflow_check(size, lhs, rhs, wasm_offset, stack_map)?;
                 }
                 self.enc.divide(size, signed, dst, lhs, rhs);
             }
             Op::I32RemS | Op::I64RemS | Op::I32RemU | Op::I64RemU => {
-                self.zero_check(size, rhs, wasm_offset)?;
+                self.zero_check(size, rhs, wasm_offset, stack_map)?;
                 let signed = matches!(op, Op::I32RemS | Op::I64RemS);
                 let quotient = self.alloc()?;
                 self.enc.divide(size, signed, quotient, lhs, rhs);
@@ -2291,6 +3576,7 @@ impl Emitter {
         offset: u32,
         size: MemSize,
         wasm_offset: usize,
+        stack_map: StackMap,
     ) -> Result<(Gpr, i64), LowerError> {
         let boundary = u64::from(offset) + u64::from(size.bytes()) - 1;
         let ok = self.enc.new_label();
@@ -2328,7 +3614,12 @@ impl Emitter {
         }
         let trap_offset = self.enc.len();
         self.enc.brk(0);
-        self.record_trap(trap_offset, wasm_offset, TrapKind::OutOfBoundsMemory);
+        self.record_trap(
+            trap_offset,
+            wasm_offset,
+            TrapKind::OutOfBoundsMemory,
+            stack_map,
+        );
         self.enc
             .bind_label(ok)
             .map_err(|_| LowerError::Invalid("memory guard label"))?;
@@ -2365,6 +3656,7 @@ impl Emitter {
         lhs: Gpr,
         rhs: Gpr,
         wasm_offset: usize,
+        stack_map: StackMap,
     ) -> Result<(), LowerError> {
         let ok = self.enc.new_label();
         let temp = self.alloc()?;
@@ -2392,7 +3684,7 @@ impl Emitter {
             .map_err(|_| LowerError::Invalid("branch"))?;
         let offset = self.enc.len();
         self.enc.brk(0);
-        self.record_trap(offset, wasm_offset, TrapKind::IntegerOverflow);
+        self.record_trap(offset, wasm_offset, TrapKind::IntegerOverflow, stack_map);
         self.enc
             .bind_label(ok)
             .map_err(|_| LowerError::Invalid("label"))?;
@@ -2405,6 +3697,7 @@ impl Emitter {
         size: DataSize,
         divisor: Gpr,
         wasm_offset: usize,
+        stack_map: StackMap,
     ) -> Result<(), LowerError> {
         let ok = self.enc.new_label();
         self.enc.cmp_imm(size, divisor, 0, 0)?;
@@ -2413,7 +3706,12 @@ impl Emitter {
             .map_err(|_| LowerError::Invalid("branch"))?;
         let offset = self.enc.len();
         self.enc.brk(0);
-        self.record_trap(offset, wasm_offset, TrapKind::IntegerDivideByZero);
+        self.record_trap(
+            offset,
+            wasm_offset,
+            TrapKind::IntegerDivideByZero,
+            stack_map,
+        );
         self.enc
             .bind_label(ok)
             .map_err(|_| LowerError::Invalid("label"))?;
@@ -2421,26 +3719,40 @@ impl Emitter {
     }
 
     fn emit_return(&mut self) -> Result<(), LowerError> {
-        let mut stack_map = Vec::new();
-        if let Some(value) = self.values.last().copied() {
-            let size = Self::size(value.ty);
-            match value.loc {
-                Location::Reg(reg) => {
-                    self.enc.mov_reg(size, RETURN, reg);
+        let stack_map = self.stack_map(u32::from(self.result.is_some()));
+        if let Some(result_type) = self.result
+            && let Some(value) = self.values.last().copied()
+        {
+            if matches!(result_type, ValType::F32 | ValType::F64) {
+                let size = if result_type == ValType::F32 {
+                    MemSize::W
+                } else {
+                    MemSize::X
+                };
+                let source = self.value_fpr(value, Fpr::D0)?;
+                if source != Fpr::D0 {
+                    self.enc
+                        .emit_instruction_word(super::fp::fmov_reg_word(size, Fpr::D0, source));
                 }
-                Location::Slot(index) => {
-                    let slot = self.layout.stack_offset(index);
-                    load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
-                }
-                Location::Join(index) => {
-                    let slot = self.layout.join_offset(index);
-                    load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
-                }
-                Location::Fpr(_) => {
-                    return Err(LowerError::Unsupported("floating-point result"));
+            } else {
+                let size = Self::size(value.ty);
+                match value.loc {
+                    Location::Reg(reg) => {
+                        self.enc.mov_reg(size, RETURN, reg);
+                    }
+                    Location::Slot(index) => {
+                        let slot = self.layout.stack_offset(index);
+                        load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
+                    }
+                    Location::Join(index) => {
+                        let slot = self.layout.join_offset(index);
+                        load_slot(&mut self.enc, &self.layout, slot, RETURN)?;
+                    }
+                    Location::Fpr(_) => {
+                        return Err(LowerError::Invalid("integer result in an fpr"));
+                    }
                 }
             }
-            stack_map.push(ValueLocation::Register(RETURN.code()));
         }
         emit_epilogue(&mut self.enc, &self.layout)?;
         let offset = self.enc.len().saturating_sub(4);
