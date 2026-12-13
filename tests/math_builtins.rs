@@ -116,6 +116,452 @@ fn math_is_shadowable() {
 }
 
 #[test]
+fn math_min_max_convert_arguments_left_to_right() {
+    // No arguments, single argument, signed zero and NaN propagation.
+    assert_eq!(value("Math.min()").to_number(), f64::INFINITY);
+    assert_eq!(value("Math.max()").to_number(), f64::NEG_INFINITY);
+    assert_eq!(value("1/Math.min(-0)").to_number(), f64::NEG_INFINITY);
+    assert_eq!(value("1/Math.max(0)").to_number(), f64::INFINITY);
+    assert_eq!(value("1/Math.min(-0,0)").to_number(), f64::NEG_INFINITY);
+    assert_eq!(value("1/Math.max(-0,0)").to_number(), f64::INFINITY);
+    assert_eq!(value("1/Math.min(0,-0)").to_number(), f64::NEG_INFINITY);
+    assert_eq!(value("1/Math.max(0,-0)").to_number(), f64::INFINITY);
+    assert!(value("isNaN(Math.min(1,NaN,3))").truthy());
+    assert!(value("isNaN(Math.max(1,NaN,3))").truthy());
+    assert!(value("isNaN(Math.min(NaN,1))").truthy());
+    assert_eq!(value("Math.min(3,1,2)").to_number(), 1.0);
+    assert_eq!(value("Math.max(3,1,2)").to_number(), 3.0);
+    // Primitive coercions: strings, booleans, null, undefined.
+    assert_eq!(value(r#"Math.min("5","2")"#).to_number(), 2.0);
+    assert_eq!(value(r#"Math.max("5","2")"#).to_number(), 5.0);
+    assert_eq!(value("Math.min(true,false)").to_number(), 0.0);
+    assert_eq!(value("Math.min(null,1)").to_number(), 0.0);
+    assert!(value("isNaN(Math.max(undefined,1))").truthy());
+    // BigInt and Symbol throw the pinned TypeErrors.
+    let bigint = value("try{Math.min(1n,2)}catch(e){e.name+'|'+e.message}");
+    assert_eq!(
+        bigint.as_utf16().unwrap(),
+        "TypeError|Conversion from 'BigInt' to 'number' is not allowed."
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    let symbol = value("try{Math.max(Symbol(),1)}catch(e){e.name+'|'+e.message}");
+    assert_eq!(
+        symbol.as_utf16().unwrap(),
+        "TypeError|Cannot convert a symbol to a number"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    // Evaluation order is observable, and continues after a NaN.
+    assert_eq!(
+        value(
+            "let order='';\
+             function obj(v){ return { valueOf(){ order+='v'+v; return v; } }; }\
+             Math.min(obj(5),obj(2),obj(9)); order"
+        )
+        .as_utf16()
+        .unwrap(),
+        "v5v2v9".encode_utf16().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        value(
+            "let seen='';\
+             function track(v){ return { valueOf(){ seen+=v+','; return v; } }; }\
+             Math.max(NaN,track(7),track(3)); seen"
+        )
+        .as_utf16()
+        .unwrap(),
+        "7,3,".encode_utf16().collect::<Vec<_>>()
+    );
+    // A throwing valueOf unwinds with its own error.
+    let thrown = value(
+        "function bad(){ return { valueOf(){ throw new RangeError('boom'); } }; }\
+         try{ Math.min(1,bad(),3) }catch(e){ e.name+':'+e.message }",
+    );
+    assert_eq!(
+        thrown.as_utf16().unwrap(),
+        "RangeError:boom".encode_utf16().collect::<Vec<_>>()
+    );
+    // Date converts to its time value; arrays to their joined string.
+    assert_eq!(value("Math.min(new Date(5),10)").to_number(), 5.0);
+    assert_eq!(value("Math.max([3],[1])").to_number(), 3.0);
+}
+
+#[test]
+fn math_min_max_extracted_calls_convert_in_vm_frames() {
+    // An extracted `Math.min`/`Math.max` (local binding, computed member,
+    // indirect call) goes through the generic call path, so observable
+    // conversions still run per argument.
+    assert_eq!(value("let f=Math.min; f(3,1)").to_number(), 1.0);
+    assert_eq!(value("Math['max'](3,1)").to_number(), 3.0);
+    assert_eq!(value("(0,Math.min)(3,1)").to_number(), 1.0);
+    assert_eq!(value("Math.min(...[3,1])").to_number(), 1.0);
+    assert_eq!(value("let f=Math.min; f(new Date(5),10)").to_number(), 5.0);
+    assert_eq!(value("let f=Math.max; f([3],[1])").to_number(), 3.0);
+    let bigint = value("let f=Math.min; try{f(1n,2)}catch(e){e.name+'|'+e.message}");
+    assert_eq!(
+        bigint.as_utf16().unwrap(),
+        "TypeError|Conversion from 'BigInt' to 'number' is not allowed."
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+    let order = value(
+        "let f=Math.min; let order='';\
+         function obj(v){ return { valueOf(){ order+='v'+v; return v; } }; }\
+         f(obj(5),obj(2),obj(9)); order",
+    );
+    assert_eq!(
+        order.as_utf16().unwrap(),
+        "v5v2v9".encode_utf16().collect::<Vec<_>>()
+    );
+    // `new` on the intrinsic is a TypeError, as natively.
+    let constructed = value("try{new Math.min([1])}catch(e){e.name}");
+    assert_eq!(
+        constructed.as_utf16().unwrap(),
+        "TypeError".encode_utf16().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn math_min_max_call_apply_realms_proxies_and_hooks() {
+    // call / apply including sparse arrays, array-likes, and Proxy argument lists.
+    assert_eq!(
+        script(
+            r#"
+            Math.min.call(null, 5, 2, 8) === 2 &&
+                Math.max.call(undefined, -3, -1, -7) === -1 &&
+                Math.min.apply(null, [5, 2, 8]) === 2 &&
+                Math.max.apply(null, { length: 3, 0: 4, 1: 9, 2: 1 }) === 9 &&
+                Number.isNaN(Math.min.apply(null, [3, , 1])) &&
+                Number.isNaN(Math.max.apply(null, { length: 2, 0: 3 }))
+            "#
+        )
+        .execute(100_000),
+        Ok(Word::TRUE)
+    );
+
+    // Proxy argument list to apply observes length and indexed gets in order.
+    assert_eq!(
+        value(
+            r#"
+            let log = [];
+            let pArgs = new Proxy([5, 2, 8], {
+                get(t, k, r) { log.push(String(k)); return Reflect.get(t, k, r); }
+            });
+            let out = Math.min.apply(null, pArgs);
+            out + "|" + log.join(",")
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "2|length,0,1,2".encode_utf16().collect::<Vec<_>>()
+    );
+
+    // Proxy-wrapped Math methods, Proxy-wrapped Math namespace, Proxy arguments,
+    // and revoked Proxy arguments.
+    assert_eq!(
+        value(
+            r#"
+            let log = [];
+            let pMin = new Proxy(Math.min, {});
+            let pMax = new Proxy(Math.max, {
+                apply(t, th, a) { log.push("trap:" + a.length); return Reflect.apply(t, th, a); }
+            });
+            let pMath = new Proxy(Math, {
+                get(t, k, r) { log.push("m:" + String(k)); return Reflect.get(t, k, r); }
+            });
+            let pArg = new Proxy({ valueOf() { log.push("val"); return 4; } }, {
+                get(t, k, r) { log.push("a:" + String(k)); return Reflect.get(t, k, r); }
+            });
+            let a = pMin(9, pArg);
+            let b = pMax(1, 7);
+            let c = pMath.min(6, 3);
+            let rev = Proxy.revocable({}, {});
+            rev.revoke();
+            let revErr = "";
+            try { Math.max(1, rev.proxy); } catch (e) { revErr = e.name; }
+            a + "," + b + "," + c + "," + revErr + "|" + log.join(",")
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "4,7,3,TypeError|a:Symbol(Symbol.toPrimitive),a:valueOf,val,trap:2,m:min"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    // Symbol.toPrimitive receives "number" hint, rejects non-callable or object
+    // results, and OrdinaryToPrimitive falls back from valueOf to toString.
+    assert_eq!(
+        value(
+            r#"
+            let hints = [];
+            let prim = { [Symbol.toPrimitive](h) { hints.push(h); return "2"; } };
+            let fallback = { valueOf() { return {}; }, toString() { return "5"; } };
+            let r1 = Math.min(prim, fallback);
+            let e1 = "", e2 = "", e3 = "";
+            try { Math.min({ [Symbol.toPrimitive]: 42 }); } catch (e) { e1 = e.name; }
+            try { Math.max({ [Symbol.toPrimitive]() { return {}; } }); } catch (e) { e2 = e.name; }
+            try { Math.min({ valueOf() { return {}; }, toString() { return {}; } }); } catch (e) { e3 = e.name; }
+            r1 + "|" + hints.join(",") + "|" + e1 + "," + e2 + "," + e3
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "2|number|TypeError,TypeError,TypeError"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    // Ordering: exceptions unwind before subsequent hooks, and hooks still run
+    // after NaN or Infinity.
+    assert_eq!(
+        value(
+            r#"
+            let seen = [];
+            let track = v => ({ valueOf() { seen.push(v); return v; } });
+            let bomb = { valueOf() { seen.push("bomb"); throw new RangeError("stop"); } };
+            let e1 = "", e2 = "";
+            try { Math.min(NaN, track(1), bomb, track(2)); } catch (e) { e1 = e.name; }
+            try { Math.max(Infinity, 1n, bomb); } catch (e) { e2 = e.name; }
+            e1 + "," + e2 + "|" + seen.join(",")
+            "#
+        )
+        .as_utf16()
+        .unwrap(),
+        "RangeError,TypeError|1,bomb"
+            .encode_utf16()
+            .collect::<Vec<_>>()
+    );
+
+    // Foreign-realm Math.min / Math.max throw TypeErrors from the callee realm.
+    assert_eq!(
+        script(
+            r#"
+            let g = createGlobalObject();
+            let ok = true;
+            for (let m of ["min", "max"]) {
+                for (let bad of [1n, Symbol(), { valueOf() { return 1n; } }, { [Symbol.toPrimitive]() { return {}; } }]) {
+                    let caught = null;
+                    try { g.Math[m](1, bad); } catch (e) { caught = e; }
+                    if (!(caught instanceof g.TypeError) || (caught instanceof TypeError)) ok = false;
+                }
+            }
+            ok
+            "#
+        )
+        .execute(200_000),
+        Ok(Word::TRUE)
+    );
+
+    // Callee resolves before argument evaluation; hostile Array.prototype hooks
+    // must not interfere with the internal numeric_list rest array.
+    assert_eq!(
+        script(
+            r#"
+            let origMin = Math.min;
+            let resolvedFirst = Math.min(5, (Math.min = () => 99, 2)) === 2;
+            Math.min = origMin;
+            Object.defineProperty(Array.prototype, 0, {
+                set() { throw new Error("proto setter"); },
+                configurable: true,
+            });
+            let origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = () => { throw new Error("iter called"); };
+            let ok = resolvedFirst && Math.min(5, 2, 8) === 2 && Math.max(5, 2, 8) === 8;
+            Array.prototype[Symbol.iterator] = origIter;
+            delete Array.prototype[0];
+            ok
+            "#
+        )
+        .execute(100_000),
+        Ok(Word::TRUE)
+    );
+}
+
+#[test]
+fn math_min_max_gc_and_budget() {
+    // Full and eden collections inside conversion hooks keep remaining args and
+    // foreign-realm intrinsics alive.
+    assert_eq!(
+        script(
+            r#"
+            let g = createGlobalObject();
+            let fMin = g.Math.min;
+            let fMax = g.Math.max;
+            let count = 0;
+            function mk(v) {
+                return {
+                    valueOf() {
+                        gc();
+                        edenGC();
+                        fullGC();
+                        count++;
+                        return v;
+                    }
+                };
+            }
+            let r1 = Math.min(mk(9), mk(2), mk(7));
+            let r2 = Math.max(mk(-5), mk(4), mk(1));
+            let r3 = fMin(mk(6), mk(3));
+            let r4 = fMax(mk(6), mk(3));
+            r1 === 2 && r2 === 4 && r3 === 3 && r4 === 6 && count === 10
+            "#
+        )
+        .execute(200_000),
+        Ok(Word::TRUE)
+    );
+
+    // Budget exhaustion stops numeric_list conversion cleanly.
+    let list_code = script("let a = Array(200).fill(1); Math.min(...a)");
+    assert!(matches!(
+        list_code.execute(300),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    let hook_code = script("Math.max(1, { valueOf() { while (true) {} } })");
+    assert!(matches!(
+        hook_code.execute(300),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+}
+
+/// Bounded differential test of `Math.min`/`Math.max` against the pinned
+/// native jsc: fixed conversion/evaluation-order cases plus 4096 bounded
+/// pseudo-random calls, compared bit-for-bit. Native runs only through the
+/// bounded wrapper named by NATIVE_JSC.
+#[test]
+#[ignore = "requires the NATIVE_JSC shell"]
+fn math_min_max_match_native() {
+    use std::process::Command;
+    let script = r#"
+        const f=new Float64Array(1),b=new BigUint64Array(f.buffer);
+        function bits(x){if(Number.isNaN(x))return "nan";if(x===Infinity)return "7ff0000000000000";if(x===-Infinity)return "fff0000000000000";if(x===0)return 1/x<0?"8000000000000000":"0";f[0]=x;return b[0].toString(16);}
+        function T(name, f){ try { print(name+"="+bits(f())); } catch(e){ print(name+"!"+e.name+":"+e.message); } }
+        T("min0", ()=>Math.min());
+        T("max0", ()=>Math.max());
+        T("min1", ()=>Math.min(-0));
+        T("max1", ()=>Math.max(0));
+        T("min2", ()=>Math.min(3,1,2));
+        T("max2", ()=>Math.max(3,1,2));
+        T("minNaN", ()=>Math.min(1,NaN,3));
+        T("maxNaN", ()=>Math.max(1,NaN,3));
+        T("minNaNfirst", ()=>Math.min(NaN,1));
+        T("minnegzero", ()=>Math.min(-0,0));
+        T("maxnegzero", ()=>Math.max(-0,0));
+        T("minnegzero2", ()=>Math.min(0,-0));
+        T("maxnegzero2", ()=>Math.max(0,-0));
+        T("minstr", ()=>Math.min("5","2"));
+        T("maxstr", ()=>Math.max("5","2"));
+        T("minbool", ()=>Math.min(true,false));
+        T("minbigint", ()=>Math.min(1n,2));
+        T("maxsym", ()=>Math.max(Symbol(),1));
+        T("minnull", ()=>Math.min(null,1));
+        T("maxundef", ()=>Math.max(undefined,1));
+        let order="";
+        function obj(v){ return { valueOf(){ order+="v"+v; return v; } }; }
+        T("order-min", ()=>Math.min(obj(5),obj(2),obj(9)));
+        print("order="+order);
+        let thrown="";
+        function bad(){ return { valueOf(){ thrown="threw"; throw new RangeError("boom"); } }; }
+        T("throwing", ()=>Math.min(1,bad(),3));
+        print("thrown="+thrown);
+        let seen="";
+        function track(v){ return { valueOf(){ seen+=v+","; return v; } }; }
+        T("afterNaN", ()=>Math.max(NaN,track(7),track(3)));
+        print("seen="+seen);
+        T("minDate", ()=>Math.min(new Date(5), 10));
+        T("maxArr", ()=>Math.max([3],[1]));
+        let seed=24680;
+        function next(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed;}
+        function r(){return next()/4294967296;}
+        const specials=[0,-0,NaN,Infinity,-Infinity,"5","abc","",null,undefined,true,false];
+        for(let i=0;i<4096;i++){
+            const which=next()%2;
+            const n=next()%6;
+            const args=[];
+            for(let j=0;j<n;j++){
+                const pick=next()%10;
+                let v;
+                if(pick<4) v=(r()*2-1)*Math.pow(2,(next()%120)-60);
+                else if(pick===4) v=specials[next()%specials.length];
+                else if(pick===5){const g=new Float64Array(1),h=new BigUint64Array(g.buffer);h[0]=BigInt(next())<<32n|BigInt(next());v=g[0];}
+                else if(pick===6) v=Math.floor(r()*2000)-1000;
+                else if(pick===7) v=(next()%3===0?"1":"2.5");
+                else if(pick===8) v=new Date(next()%1000);
+                else v=[next()%100];
+                args.push(v);
+            }
+            let line;
+            try{
+                if(which===0){
+                    if(n===0) line=bits(Math.min());
+                    else if(n===1) line=bits(Math.min(args[0]));
+                    else if(n===2) line=bits(Math.min(args[0],args[1]));
+                    else if(n===3) line=bits(Math.min(args[0],args[1],args[2]));
+                    else if(n===4) line=bits(Math.min(args[0],args[1],args[2],args[3]));
+                    else line=bits(Math.min(args[0],args[1],args[2],args[3],args[4]));
+                } else {
+                    if(n===0) line=bits(Math.max());
+                    else if(n===1) line=bits(Math.max(args[0]));
+                    else if(n===2) line=bits(Math.max(args[0],args[1]));
+                    else if(n===3) line=bits(Math.max(args[0],args[1],args[2]));
+                    else if(n===4) line=bits(Math.max(args[0],args[1],args[2],args[3]));
+                    else line=bits(Math.max(args[0],args[1],args[2],args[3],args[4]));
+                }
+            }catch(e){ line=e.name; }
+            print(line);
+        }
+    "#;
+    let jsc = std::env::var_os("NATIVE_JSC").expect("NATIVE_JSC must name the bounded jsc wrapper");
+    let path = std::env::temp_dir().join(format!(
+        "jsc-rs-minmax-{}-{}.js",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&path, script).unwrap();
+    let output = Command::new(&jsc)
+        .arg(&path)
+        .output()
+        .expect("run native jsc");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "native jsc failed: {} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let native = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = native.lines().collect();
+    // 28 fixed lines (25 cases + order/thrown/seen) + 4096 bounded random ones.
+    assert_eq!(lines.len(), 28 + 4096, "bounded line count");
+
+    // Run the identical script through the Rust shell.
+    let code = compile(&script.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let mut rust_lines = Vec::new();
+    code.execute_value_with_output(50_000_000, |args| {
+        let line = args
+            .iter()
+            .map(|arg| match arg {
+                RuntimeValue::String(units) => String::from_utf16_lossy(units),
+                other => other
+                    .try_display(jsc_rs::interpreter::HOST_STRING_LIMIT)
+                    .unwrap(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        rust_lines.push(line);
+    })
+    .unwrap();
+    assert_eq!(rust_lines.len(), lines.len());
+    for (index, (got, want)) in rust_lines.iter().zip(lines.iter()).enumerate() {
+        assert_eq!(got, want, "line {index} differs");
+    }
+}
+
+#[test]
 fn random_evaluates_arguments_without_coercing_them() {
     assert_eq!(
         script(
