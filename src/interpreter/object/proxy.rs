@@ -47,16 +47,42 @@ impl ObjectRef {
             .map_err(|_| Error::Heap)
     }
 
-    /// IsArray checks the target without consulting the get trap. The
-    /// proxy itself has no array storage for intrinsic fast paths to use.
+    /// IsArray follows nested proxy targets without consulting the get trap.
+    /// The proxy itself has no array storage for intrinsic fast paths to use.
+    /// A revoked proxy in the chain reports the native message for its caller.
     pub(crate) fn proxy_is_array(&self) -> Result<bool, Error> {
-        let (target, _) = self.live_slots()?;
-        self.0
-            .realm
-            .space
-            .array_length(target)
-            .map(|length| length.is_some())
-            .map_err(|_| Error::Heap)
+        self.proxy_is_array_for(None)
+    }
+
+    /// IsArray called by `Array.isArray`, whose revocation TypeError names the
+    /// callee rather than repeating the generic proxy message.
+    pub(crate) fn proxy_is_array_with_revoked(&self, revoked: &'static str) -> Result<bool, Error> {
+        self.proxy_is_array_for(Some(revoked))
+    }
+
+    fn proxy_is_array_for(&self, revoked: Option<&'static str>) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let mut current = self.identity();
+        for _ in 0..MAX_PROXY_CHAIN {
+            let Some(slots) = realm.space.proxy_slots(current).map_err(|_| Error::Heap)? else {
+                return realm
+                    .space
+                    .array_length(current)
+                    .map(|length| length.is_some())
+                    .map_err(|_| Error::Heap);
+            };
+            if slots.handler == Value::NULL {
+                realm.refuse(
+                    "TypeError",
+                    revoked.unwrap_or(
+                        "Proxy has already been revoked. No more operations are allowed to be performed on it",
+                    ),
+                );
+                return Err(Error::Property);
+            }
+            current = slots.target;
+        }
+        Err(Error::StackOverflow)
     }
 
     pub(crate) fn check_proxy(&self) -> Result<(), Error> {

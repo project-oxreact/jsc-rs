@@ -99,6 +99,7 @@ impl Runtime<'_> {
             object.ordinary_for_proxy()
                 || object.has_array_storage()
                 || object.callback_info().is_some()
+                || object.is_proxy()
         };
         let collection_target = target.collection_kind().is_some()
             || matches!(

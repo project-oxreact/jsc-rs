@@ -1933,7 +1933,10 @@ impl Builtin {
                 if let RuntimeValue::Object(obj) = first
                     && obj.is_proxy()
                 {
-                    return Ok(Word::from_bool(obj.proxy_is_array()?).into());
+                    return Ok(Word::from_bool(obj.proxy_is_array_with_revoked(
+                        "Array.isArray cannot be called on a Proxy that has been revoked",
+                    )?)
+                    .into());
                 }
                 Word::from_bool(first.is_array())
             }

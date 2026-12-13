@@ -491,7 +491,9 @@ impl Runtime<'_> {
             }
             CollectionFunction::IsArray => {
                 let is_array = match args.first() {
-                    Some(R::Object(o)) if o.is_proxy() => o.proxy_is_array()?,
+                    Some(R::Object(o)) if o.is_proxy() => o.proxy_is_array_with_revoked(
+                        "Array.isArray cannot be called on a Proxy that has been revoked",
+                    )?,
                     Some(value) => value.is_array(),
                     None => false,
                 };
