@@ -45,8 +45,15 @@ use super::value::{
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
+/// Maximum number of entrypoints supported by `EntrySwitch`.
+pub const MAX_ENTRYPOINTS: usize = 64;
+/// Maximum number of scalar elements in a single `Type::Tuple`.
+pub const MAX_TUPLE_ELEMENTS: usize = 64;
+/// Maximum number of explicit cases in a single `Switch`.
+pub const MAX_SWITCH_CASES: usize = 4_096;
+
 /// The value arena and control-flow graph. Mirrors `B3::Procedure` for
-/// scalar values, `Variable`s, and Jump/Branch/Return/Oops basic blocks.
+/// scalar/tuple values, `Variable`s, and Jump/Branch/Switch/EntrySwitch/Return/Oops basic blocks.
 #[derive(Debug)]
 pub struct Procedure {
     /// Unique monotonic identity checked against minted handles and cached analyses.
@@ -62,7 +69,8 @@ pub struct Procedure {
     owner: Vec<Option<BlockId>>,
     /// Outgoing edges of each block in explicit successor order
     /// (`BasicBlock::m_successors` as `FrequentedBlock`s without the
-    /// frequency: Jump has one, Branch has taken then not-taken).
+    /// frequency: Jump has one, Branch has taken then not-taken, Switch has
+    /// case targets then fall-through, EntrySwitch has `num_entrypoints`).
     successors: Vec<Vec<BlockId>>,
     /// Incoming edges of each block, maintained incrementally by the edge
     /// setters (`BasicBlock::addPredecessor`); `recompute_predecessors`
@@ -72,6 +80,13 @@ pub struct Procedure {
     /// `Procedure::m_variables`: live variables (`Some(ty)`) and deleted
     /// tombstones (`None`), preserving stable [`VariableId`] indices.
     variables: Vec<Option<Type>>,
+    /// `Procedure::m_tuples`: registered tuple element type lists indexed by
+    /// `Type::Tuple(idx)`.
+    tuples: Vec<Vec<Type>>,
+    /// `SwitchValue::m_values` side table indexed by `Payload::Switch(id)`.
+    switch_cases: Vec<Vec<i64>>,
+    /// `Procedure::m_numEntrypoints`: number of procedure entrypoints (`>= 1`).
+    num_entrypoints: usize,
     /// Monotonic CFG version counter bumped on every block, terminal, or
     /// edge mutation and on explicit [`Procedure::invalidate_cfg`].
     cfg_epoch: u64,
@@ -100,6 +115,9 @@ impl Procedure {
             successors: Vec::new(),
             predecessors: Vec::new(),
             variables: Vec::new(),
+            tuples: Vec::new(),
+            switch_cases: Vec::new(),
+            num_entrypoints: 1,
             cfg_epoch: 0,
             dominators: None,
             natural_loops: None,
@@ -1283,7 +1301,7 @@ impl Procedure {
                 detail: "block must be non-empty",
             });
         }
-        let mut last_opcode = None;
+        let mut last_value_id = None;
         for (i, &v) in values.iter().enumerate() {
             // Values in a block always belong to this arena, but stay
             // panic-free even if that invariant is ever broken.
@@ -1297,10 +1315,10 @@ impl Procedure {
                 if !terminal {
                     return Err(ValueError::BadTerminalPlacement {
                         block,
-                        detail: "last value must be terminal (Jump/Branch/Return/Oops)",
+                        detail: "last value must be terminal (Jump/Branch/Switch/EntrySwitch/Return/Oops)",
                     });
                 }
-                last_opcode = Some(value.opcode());
+                last_value_id = Some(v);
             } else if terminal {
                 return Err(ValueError::BadTerminalPlacement {
                     block,
@@ -1311,7 +1329,7 @@ impl Procedure {
         // Edge checks (B3Validate: `blocks.contains(successor)` and
         // predecessor consistency): every successor must be a live block of
         // this procedure, and the successor count must match the terminal's
-        // arity (one edge for Jump, two for Branch, none for Return/Oops).
+        // arity (Jump=1, Branch=2, Switch=cases+1, EntrySwitch=num_entrypoints, Return/Oops=0).
         let Some(succs) = self.successors_of(block) else {
             return Err(ValueError::OutOfRange {
                 id: HandleId::Block(block),
@@ -1325,17 +1343,63 @@ impl Procedure {
                 });
             }
         }
-        let expected = match last_opcode {
-            Some(Opcode::Branch) => 2,
-            Some(Opcode::Jump) => 1,
-            Some(Opcode::Return) | Some(Opcode::Oops) => 0,
-            _ => 0,
-        };
-        if succs.len() != expected {
-            return Err(ValueError::BadEdge {
-                block,
-                detail: "successor count does not match the terminal (Jump=1, Branch=2)",
-            });
+        let last_val = last_value_id.and_then(|id| self.get_value(id));
+        match last_val.map(Value::opcode) {
+            Some(Opcode::Branch) => {
+                if succs.len() != 2 {
+                    return Err(ValueError::BadEdge {
+                        block,
+                        detail: "Branch must have exactly 2 successors (taken, not-taken)",
+                    });
+                }
+            }
+            Some(Opcode::Jump) => {
+                if succs.len() != 1 {
+                    return Err(ValueError::BadEdge {
+                        block,
+                        detail: "Jump must have exactly 1 successor",
+                    });
+                }
+            }
+            Some(Opcode::Switch) => {
+                let Some(case_vals) = last_value_id.and_then(|id| self.switch_case_values(id))
+                else {
+                    return Err(ValueError::BadEdge {
+                        block,
+                        detail: "Switch terminal missing case value table",
+                    });
+                };
+                if succs.len() != case_vals.len() + 1 {
+                    return Err(ValueError::BadEdge {
+                        block,
+                        detail: "Switch successor count must equal num_cases + 1 (fall-through last)",
+                    });
+                }
+                // B3Validate.cpp:981-985: duplicate switch case values are illegal.
+                let mut sorted = case_vals.to_vec();
+                sorted.sort_unstable();
+                if sorted.windows(2).any(|w| w[0] == w[1]) {
+                    return Err(ValueError::BadEdge {
+                        block,
+                        detail: "Switch contains duplicate case values",
+                    });
+                }
+            }
+            Some(Opcode::EntrySwitch)
+                if self.num_entrypoints == 0 || succs.len() != self.num_entrypoints =>
+            {
+                return Err(ValueError::BadEdge {
+                    block,
+                    detail: "EntrySwitch successor count must match Procedure::num_entrypoints",
+                });
+            }
+            Some(Opcode::Return | Opcode::Oops) | None if !succs.is_empty() => {
+                return Err(ValueError::BadEdge {
+                    block,
+                    detail: "Return/Oops must have 0 successors",
+                });
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -2126,10 +2190,10 @@ impl Procedure {
     /// `Procedure::addVariable(Type)`: allocate a new non-Void B3 variable
     /// with a stable [`VariableId`] tagged with this procedure's identity.
     pub fn add_variable(&mut self, ty: Type) -> Result<VariableId, ValueError> {
-        if ty == Type::Void {
+        if ty == Type::Void || (ty.is_tuple() && !self.is_valid_tuple(ty)) {
             return Err(ValueError::BadType {
                 opcode: Opcode::Get,
-                detail: "variable type must be non-Void",
+                detail: "variable type must be non-Void numeric or a valid Tuple in this procedure",
             });
         }
         let id = VariableId::with_proc(self.variables.len() as u32, self.proc_id);
@@ -2264,9 +2328,271 @@ impl Procedure {
         )
     }
 
+    /// `Procedure::addTuple(Vector<Type>)`: register a non-empty flat tuple of
+    /// numeric scalar types and return its [`Type::Tuple`] handle.
+    pub fn add_tuple(&mut self, elements: Vec<Type>) -> Result<Type, ValueError> {
+        if elements.is_empty() || elements.len() > MAX_TUPLE_ELEMENTS {
+            return Err(ValueError::BadType {
+                opcode: Opcode::BottomTuple,
+                detail: "tuple must have between 1 and MAX_TUPLE_ELEMENTS scalar elements",
+            });
+        }
+        if elements.iter().any(|t| !t.is_numeric()) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::BottomTuple,
+                detail: "tuple elements must all be numeric scalar types (no Void or nested Tuple)",
+            });
+        }
+        let idx = self.tuples.len() as u32;
+        self.tuples.push(elements);
+        Ok(Type::Tuple(idx))
+    }
+
+    /// All registered tuple definitions (`Procedure::tuples()`).
+    pub fn tuples(&self) -> &[Vec<Type>] {
+        &self.tuples
+    }
+
+    /// `Procedure::isValidTuple(Type)`.
+    pub fn is_valid_tuple(&self, ty: Type) -> bool {
+        ty.tuple_index()
+            .is_some_and(|idx| (idx as usize) < self.tuples.len())
+    }
+
+    /// `Procedure::tupleForType(Type)`.
+    pub fn tuple_for_type(&self, ty: Type) -> Option<&[Type]> {
+        let idx = ty.tuple_index()? as usize;
+        self.tuples.get(idx).map(Vec::as_slice)
+    }
+
+    /// `Procedure::extractFromTuple(Type, unsigned)`.
+    pub fn extract_from_tuple(&self, ty: Type, index: usize) -> Option<Type> {
+        self.tuple_for_type(ty)?.get(index).copied()
+    }
+
+    /// `proc.add<Value>(BottomTuple, type, origin)`: childless all-zero tuple.
+    pub fn add_bottom_tuple(&mut self, origin: Origin, ty: Type) -> Result<ValueId, ValueError> {
+        if !self.is_valid_tuple(ty) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::BottomTuple,
+                detail: "BottomTuple requires a registered Tuple type in this procedure",
+            });
+        }
+        self.add(
+            Kind::new(Opcode::BottomTuple),
+            origin,
+            Vec::new(),
+            Payload::BottomTuple(ty),
+        )
+    }
+
+    /// `proc.add<ExtractValue>(origin, elem_ty, tuple_val, index)`.
+    pub fn add_extract(
+        &mut self,
+        origin: Origin,
+        tuple_val: ValueId,
+        index: usize,
+    ) -> Result<ValueId, ValueError> {
+        let Some(tuple_ty) = self.get_value(tuple_val).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(tuple_val),
+            });
+        };
+        let Some(elem_ty) = self.extract_from_tuple(tuple_ty, index) else {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Extract,
+                detail: "Extract child is not a valid Tuple or element index is out of bounds",
+            });
+        };
+        self.add(
+            Kind::new(Opcode::Extract),
+            origin,
+            vec![tuple_val],
+            Payload::Extract {
+                index: index as u32,
+                ty: elem_ty,
+            },
+        )
+    }
+
+    /// `Procedure::numEntrypoints()`.
+    pub fn num_entrypoints(&self) -> usize {
+        self.num_entrypoints
+    }
+
+    /// `Procedure::setNumEntrypoints(unsigned)`: configure the number of
+    /// entrypoints (`1..=MAX_ENTRYPOINTS`) and invalidate CFG analyses.
+    pub fn set_num_entrypoints(&mut self, count: usize) -> Result<(), ValueError> {
+        if count == 0 || count > MAX_ENTRYPOINTS {
+            return Err(ValueError::BadEdge {
+                block: self.block_id(0),
+                detail: "num_entrypoints must be between 1 and MAX_ENTRYPOINTS",
+            });
+        }
+        self.num_entrypoints = count;
+        self.invalidate_cfg();
+        Ok(())
+    }
+
+    /// `proc.add<Value>(EntrySwitch, Void, origin)`.
+    pub fn add_entry_switch(&mut self, origin: Origin) -> ValueId {
+        self.add(
+            Kind::new(Opcode::EntrySwitch),
+            origin,
+            Vec::new(),
+            Payload::None,
+        )
+        .expect("EntrySwitch construction is always valid")
+    }
+
+    /// Wire an `EntrySwitch` block's entrypoint successors in exact order
+    /// `0..num_entrypoints`.
+    pub fn set_entry_switch(
+        &mut self,
+        block: BlockId,
+        targets: &[BlockId],
+    ) -> Result<(), ValueError> {
+        if targets.len() != self.num_entrypoints {
+            return Err(ValueError::BadEdge {
+                block,
+                detail: "EntrySwitch target count must match Procedure::num_entrypoints",
+            });
+        }
+        self.set_successors(block, targets)
+    }
+
+    /// `proc.add<SwitchValue>(origin, discriminant)` initialized with
+    /// distinct `case_values`. Rejects non-Int discriminants, duplicate case
+    /// values, or more than `MAX_SWITCH_CASES` cases.
+    pub fn add_switch(
+        &mut self,
+        origin: Origin,
+        discriminant: ValueId,
+        case_values: Vec<i64>,
+    ) -> Result<ValueId, ValueError> {
+        if case_values.len() > MAX_SWITCH_CASES {
+            return Err(ValueError::BudgetExceeded {
+                pass: "add_switch",
+                limit: MAX_SWITCH_CASES,
+            });
+        }
+        let mut sorted = case_values.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Switch,
+                detail: "Switch case values must be distinct",
+            });
+        }
+        let Some(disc_ty) = self.get_value(discriminant).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(discriminant),
+            });
+        };
+        if !disc_ty.is_int() {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Switch,
+                detail: "Switch discriminant must be Int32 or Int64",
+            });
+        }
+        let switch_id = self.switch_cases.len() as u32;
+        self.switch_cases.push(case_values);
+        self.add(
+            Kind::new(Opcode::Switch),
+            origin,
+            vec![discriminant],
+            Payload::Switch(switch_id),
+        )
+    }
+
+    /// Wire a `Switch` block's successors: `case_targets` (1-to-1 with
+    /// `case_values`) followed by `fall_through` as the last successor.
+    pub fn set_switch(
+        &mut self,
+        block: BlockId,
+        case_targets: &[BlockId],
+        fall_through: BlockId,
+    ) -> Result<(), ValueError> {
+        let mut targets = Vec::with_capacity(case_targets.len() + 1);
+        targets.extend_from_slice(case_targets);
+        targets.push(fall_through);
+        self.set_successors(block, &targets)
+    }
+
+    /// Case discriminant values for a `Switch` value (`SwitchValue::caseValues`).
+    pub fn switch_case_values(&self, id: ValueId) -> Option<&[i64]> {
+        let sid = self.get_value(id)?.as_switch_id()? as usize;
+        self.switch_cases.get(sid).map(Vec::as_slice)
+    }
+
+    /// Update the case values of an existing `Switch` value after verifying
+    /// they are distinct and within `MAX_SWITCH_CASES`.
+    pub fn set_switch_case_values(
+        &mut self,
+        id: ValueId,
+        new_cases: Vec<i64>,
+    ) -> Result<(), ValueError> {
+        if new_cases.len() > MAX_SWITCH_CASES {
+            return Err(ValueError::BudgetExceeded {
+                pass: "set_switch_case_values",
+                limit: MAX_SWITCH_CASES,
+            });
+        }
+        let mut sorted = new_cases.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Switch,
+                detail: "Switch case values must be distinct",
+            });
+        }
+        let Some(sid) = self.get_value(id).and_then(Value::as_switch_id) else {
+            return Err(ValueError::BadPayload {
+                opcode: Opcode::Switch,
+            });
+        };
+        self.switch_cases[sid as usize] = new_cases;
+        self.invalidate_cfg();
+        Ok(())
+    }
+
+    /// Explicit `(case_value, target_block)` pairs of a `Switch` block.
+    pub fn switch_cases_of(&self, block: BlockId) -> Option<Vec<(i64, BlockId)>> {
+        let term = *self.get_block_values(block)?.last()?;
+        let cases = self.switch_case_values(term)?;
+        let succs = self.successors_of(block)?;
+        if succs.len() != cases.len() + 1 {
+            return None;
+        }
+        Some(
+            cases
+                .iter()
+                .copied()
+                .zip(succs[..cases.len()].iter().copied())
+                .collect(),
+        )
+    }
+
+    /// Mandatory fall-through target of a `Switch` block (`SwitchValue::fallThrough`).
+    pub fn switch_fall_through(&self, block: BlockId) -> Option<BlockId> {
+        let term = *self.get_block_values(block)?.last()?;
+        let cases = self.switch_case_values(term)?;
+        let succs = self.successors_of(block)?;
+        if succs.len() != cases.len() + 1 {
+            return None;
+        }
+        succs.last().copied()
+    }
+
     /// `proc.add<Value>(Phi, type, origin)`: SSA merge node (`readsLocalState`).
-    /// Childless, non-Void result type. Values are fed into it via `Upsilon`.
+    /// Childless, non-Void result type (scalar or valid Tuple). Values are fed into it via `Upsilon`.
     pub fn add_phi(&mut self, origin: Origin, ty: Type) -> Result<ValueId, ValueError> {
+        if ty.is_tuple() && !self.is_valid_tuple(ty) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Phi,
+                detail: "Phi Tuple type is not registered in this procedure",
+            });
+        }
         self.add(Kind::new(Opcode::Phi), origin, Vec::new(), Payload::Phi(ty))
     }
 
@@ -2358,6 +2684,12 @@ impl Procedure {
         children: Vec<ValueId>,
         meta: PatchpointMeta,
     ) -> Result<ValueId, ValueError> {
+        if ty.is_tuple() && !self.is_valid_tuple(ty) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Patchpoint,
+                detail: "Patchpoint Tuple result type is not registered in this procedure",
+            });
+        }
         self.add(
             Kind::new(Opcode::Patchpoint),
             origin,

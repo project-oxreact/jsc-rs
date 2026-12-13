@@ -20,41 +20,71 @@ use super::procedure::Procedure;
 use super::validate::validate_procedure;
 use super::value::{BlockId, HeapRange, Opcode, Payload, Type, ValueError, ValueId};
 
-/// A concrete scalar value produced during B3 evaluation.
-#[derive(Clone, Copy, Debug)]
+/// A concrete scalar or flat tuple value produced during B3 evaluation.
+#[derive(Clone, Debug)]
 pub enum EvalValue {
     I32(i32),
     I64(i64),
     F32(f32),
     F64(f64),
+    Tuple(Vec<EvalValue>),
 }
 
 impl EvalValue {
     /// Bit-exact equality (distinguishes `+0.0` from `-0.0` and distinct NaN payloads).
-    pub fn bit_eq(self, other: EvalValue) -> bool {
+    pub fn bit_eq(&self, other: &EvalValue) -> bool {
         match (self, other) {
             (EvalValue::I32(a), EvalValue::I32(b)) => a == b,
             (EvalValue::I64(a), EvalValue::I64(b)) => a == b,
             (EvalValue::F32(a), EvalValue::F32(b)) => a.to_bits() == b.to_bits(),
             (EvalValue::F64(a), EvalValue::F64(b)) => a.to_bits() == b.to_bits(),
+            (EvalValue::Tuple(a), EvalValue::Tuple(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.bit_eq(y))
+            }
             _ => false,
         }
     }
 
-    pub fn is_nonzero_int(self) -> Option<bool> {
-        match self {
+    pub fn is_nonzero_int(&self) -> Option<bool> {
+        match *self {
             EvalValue::I32(v) => Some(v != 0),
             EvalValue::I64(v) => Some(v != 0),
             _ => None,
         }
     }
 
-    fn as_u64_bits(self) -> u64 {
+    fn as_u64_bits(&self) -> u64 {
         match self {
-            EvalValue::I32(v) => u64::from(v as u32),
-            EvalValue::I64(v) => v as u64,
+            EvalValue::I32(v) => u64::from(*v as u32),
+            EvalValue::I64(v) => *v as u64,
             EvalValue::F32(v) => u64::from(v.to_bits()),
             EvalValue::F64(v) => v.to_bits(),
+            EvalValue::Tuple(elems) => {
+                let mut acc = 0x517c_c1b7_2722_0a95u64;
+                for e in elems {
+                    acc = acc.wrapping_mul(31).wrapping_add(e.as_u64_bits());
+                }
+                acc
+            }
+        }
+    }
+
+    fn zero_for_type(proc: &Procedure, ty: Type) -> EvalValue {
+        match ty {
+            Type::Int32 => EvalValue::I32(0),
+            Type::Int64 => EvalValue::I64(0),
+            Type::Float => EvalValue::F32(0.0),
+            Type::Double => EvalValue::F64(0.0),
+            Type::Tuple(_) => {
+                let elems = proc
+                    .tuple_for_type(ty)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|&t| EvalValue::zero_for_type(proc, t))
+                    .collect();
+                EvalValue::Tuple(elems)
+            }
+            Type::Void => unreachable!("zero_for_type called on Void"),
         }
     }
 }
@@ -82,11 +112,7 @@ impl PatchpointEvent {
     pub fn bit_eq(&self, other: &PatchpointEvent) -> bool {
         self.tag == other.tag
             && self.args.len() == other.args.len()
-            && self
-                .args
-                .iter()
-                .zip(&other.args)
-                .all(|(&a, &b)| a.bit_eq(b))
+            && self.args.iter().zip(&other.args).all(|(a, b)| a.bit_eq(b))
     }
 }
 
@@ -117,9 +143,7 @@ impl EvalOutcome {
     /// counts.
     pub fn semantically_eq(&self, other: &EvalOutcome) -> bool {
         let term_ok = match (&self.termination, &other.termination) {
-            (EvalTermination::Returned(Some(a)), EvalTermination::Returned(Some(b))) => {
-                a.bit_eq(*b)
-            }
+            (EvalTermination::Returned(Some(a)), EvalTermination::Returned(Some(b))) => a.bit_eq(b),
             (EvalTermination::Returned(None), EvalTermination::Returned(None)) => true,
             (
                 EvalTermination::SideExit { kind: a, .. },
@@ -188,6 +212,20 @@ pub fn eval_procedure_with_memory(
     initial_memory: &[u8],
     step_budget: usize,
 ) -> Result<EvalOutcome, ValueError> {
+    eval_procedure_at_entrypoint(proc, 0, args, initial_memory, step_budget)
+}
+
+/// Evaluate a validated B3 [`Procedure`] iteratively starting at block 0 with
+/// `entrypoint` selecting the outgoing arm of any `EntrySwitch` terminal,
+/// `args` bound to GPR `ArgumentReg(0..args.len())`, `initial_memory` for
+/// `Load`/`Store`, and an explicit `step_budget`.
+pub fn eval_procedure_at_entrypoint(
+    proc: &Procedure,
+    entrypoint: usize,
+    args: &[i64],
+    initial_memory: &[u8],
+    step_budget: usize,
+) -> Result<EvalOutcome, ValueError> {
     if initial_memory.len() > MAX_EVAL_MEMORY_BYTES {
         return Err(ValueError::BudgetExceeded {
             pass: "eval_memory",
@@ -195,6 +233,12 @@ pub fn eval_procedure_with_memory(
         });
     }
     validate_procedure(proc)?;
+    if entrypoint >= proc.num_entrypoints() {
+        return Err(ValueError::BadEdge {
+            block: proc.block_id(0),
+            detail: "entrypoint index out of range for Procedure::num_entrypoints",
+        });
+    }
     let mut memory = initial_memory.to_vec();
     if proc.block_len() == 0 || !proc.is_block_live(proc.block_id(0)) {
         return Ok(EvalOutcome {
@@ -231,11 +275,13 @@ pub fn eval_procedure_with_memory(
             let val = proc.value(vid);
             let get =
                 |cid: ValueId, slots: &[Option<EvalValue>]| -> Result<EvalValue, ValueError> {
-                    slots[cid.index() as usize].ok_or(ValueError::Validation {
-                        block: Some(cur_block),
-                        value: Some(vid),
-                        detail: "evaluator read uninitialized SSA value",
-                    })
+                    slots[cid.index() as usize]
+                        .clone()
+                        .ok_or(ValueError::Validation {
+                            block: Some(cur_block),
+                            value: Some(vid),
+                            detail: "evaluator read uninitialized SSA value",
+                        })
                 };
 
             let produced: Option<EvalValue> = match val.opcode() {
@@ -259,11 +305,14 @@ pub fn eval_procedure_with_memory(
                     }
                 }
                 Opcode::Phi => {
-                    let v = phi_shadow[vid.index() as usize].ok_or(ValueError::Validation {
-                        block: Some(cur_block),
-                        value: Some(vid),
-                        detail: "evaluator read Phi without prior Upsilon",
-                    })?;
+                    let v =
+                        phi_shadow[vid.index() as usize]
+                            .clone()
+                            .ok_or(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "evaluator read Phi without prior Upsilon",
+                            })?;
                     Some(v)
                 }
                 Opcode::Upsilon => {
@@ -282,13 +331,9 @@ pub fn eval_procedure_with_memory(
                         value: Some(vid),
                         detail: "Get missing VariableId",
                     })?;
-                    let v = var_slots[var.index() as usize].unwrap_or(match val.ty() {
-                        Type::Int32 => EvalValue::I32(0),
-                        Type::Int64 => EvalValue::I64(0),
-                        Type::Float => EvalValue::F32(0.0),
-                        Type::Double => EvalValue::F64(0.0),
-                        Type::Void => unreachable!("validated non-Void Get"),
-                    });
+                    let v = var_slots[var.index() as usize]
+                        .clone()
+                        .unwrap_or_else(|| EvalValue::zero_for_type(proc, val.ty()));
                     Some(v)
                 }
                 Opcode::Set => {
@@ -350,7 +395,7 @@ pub fn eval_procedure_with_memory(
                         Type::Double => {
                             EvalValue::F64(f64::from_le_bytes(slice.try_into().expect("8 bytes")))
                         }
-                        Type::Void => unreachable!("validated non-Void Load"),
+                        Type::Void | Type::Tuple(_) => unreachable!("validated scalar Load"),
                     };
                     Some(loaded)
                 }
@@ -422,6 +467,31 @@ pub fn eval_procedure_with_memory(
                     fences.push((read, write));
                     None
                 }
+                Opcode::BottomTuple => Some(EvalValue::zero_for_type(proc, val.ty())),
+                Opcode::Extract => {
+                    let idx = val.as_extract_index().ok_or(ValueError::Validation {
+                        block: Some(cur_block),
+                        value: Some(vid),
+                        detail: "Extract missing element index",
+                    })? as usize;
+                    match get(val.child(0), &slots)? {
+                        EvalValue::Tuple(elems) => {
+                            let elem = elems.get(idx).cloned().ok_or(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Extract index out of bounds",
+                            })?;
+                            Some(elem)
+                        }
+                        _ => {
+                            return Err(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Extract child did not evaluate to a Tuple",
+                            });
+                        }
+                    }
+                }
                 Opcode::Patchpoint => {
                     let meta = val.as_patchpoint().expect("Patchpoint metadata");
                     let mut pp_args = Vec::with_capacity(val.num_children());
@@ -445,6 +515,26 @@ pub fn eval_procedure_with_memory(
                         Type::Int64 => Some(EvalValue::I64(acc as i64)),
                         Type::Float => Some(EvalValue::F32((acc as i32) as f32)),
                         Type::Double => Some(EvalValue::F64((acc as i64) as f64)),
+                        Type::Tuple(_) => {
+                            let elem_tys = proc.tuple_for_type(val.ty()).unwrap_or(&[]);
+                            let mut elems = Vec::with_capacity(elem_tys.len());
+                            for (ei, &ety) in elem_tys.iter().enumerate() {
+                                let e_acc = acc
+                                    .wrapping_add(ei as u64)
+                                    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                                let ev = match ety {
+                                    Type::Int32 => EvalValue::I32(e_acc as i32),
+                                    Type::Int64 => EvalValue::I64(e_acc as i64),
+                                    Type::Float => EvalValue::F32((e_acc as i32) as f32),
+                                    Type::Double => EvalValue::F64((e_acc as i64) as f64),
+                                    Type::Void | Type::Tuple(_) => {
+                                        unreachable!("validated flat numeric tuple")
+                                    }
+                                };
+                                elems.push(ev);
+                            }
+                            Some(EvalValue::Tuple(elems))
+                        }
                     }
                 }
                 Opcode::Check => {
@@ -956,6 +1046,7 @@ pub fn eval_procedure_with_memory(
                     EvalValue::I64(a) => Some(EvalValue::I64(a.wrapping_neg())),
                     EvalValue::F32(a) => Some(EvalValue::F32(-a)),
                     EvalValue::F64(a) => Some(EvalValue::F64(-a)),
+                    EvalValue::Tuple(_) => None,
                 },
                 Opcode::Abs => match get(val.child(0), &slots)? {
                     EvalValue::F32(a) => Some(EvalValue::F32(a.abs())),
@@ -1015,6 +1106,7 @@ pub fn eval_procedure_with_memory(
                     EvalValue::F32(a) => Some(EvalValue::I32(a.to_bits() as i32)),
                     EvalValue::I64(a) => Some(EvalValue::F64(f64::from_bits(a as u64))),
                     EvalValue::F64(a) => Some(EvalValue::I64(a.to_bits() as i64)),
+                    EvalValue::Tuple(_) => None,
                 },
                 Opcode::PurifyNaN => match get(val.child(0), &slots)? {
                     EvalValue::F32(a) => Some(EvalValue::F32(purify_nan_f32(a))),
@@ -1033,6 +1125,34 @@ pub fn eval_procedure_with_memory(
                     } else {
                         succs[1]
                     };
+                    break;
+                }
+                Opcode::Switch => {
+                    let disc = match get(val.child(0), &slots)? {
+                        EvalValue::I32(v) => i64::from(v),
+                        EvalValue::I64(v) => v,
+                        _ => {
+                            return Err(ValueError::Validation {
+                                block: Some(cur_block),
+                                value: Some(vid),
+                                detail: "Switch discriminant did not evaluate to Int32/Int64",
+                            });
+                        }
+                    };
+                    let cases = proc.switch_case_values(vid).expect("validated Switch");
+                    let succs = proc.successors_of(cur_block).expect("validated Switch");
+                    let matched = cases.iter().position(|&c| c == disc);
+                    cur_block = match matched {
+                        Some(idx) => succs[idx],
+                        None => *succs.last().expect("validated Switch fall-through"),
+                    };
+                    break;
+                }
+                Opcode::EntrySwitch => {
+                    let succs = proc
+                        .successors_of(cur_block)
+                        .expect("validated EntrySwitch");
+                    cur_block = succs[entrypoint];
                     break;
                 }
                 Opcode::Return => {

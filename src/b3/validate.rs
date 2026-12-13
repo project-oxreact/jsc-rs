@@ -137,9 +137,82 @@ pub fn validate_procedure(proc: &Procedure) -> Result<(), ValueError> {
                     detail: "value result type disagrees with type_for",
                 });
             }
+            if val.ty().is_tuple() && !proc.is_valid_tuple(val.ty()) {
+                return Err(ValueError::Validation {
+                    block: Some(block),
+                    value: Some(vid),
+                    detail: "value references an unregistered Tuple type",
+                });
+            }
 
-            // Phi / Upsilon validation (B3Validate.cpp:931-944).
+            // Phi / Upsilon / Variable / Memory / Tuple / Switch validation.
             match val.opcode() {
+                Opcode::BottomTuple if !proc.is_valid_tuple(val.ty()) => {
+                    return Err(ValueError::Validation {
+                        block: Some(block),
+                        value: Some(vid),
+                        detail: "BottomTuple references an unregistered Tuple type",
+                    });
+                }
+                Opcode::Extract => {
+                    let Some(idx) = val.as_extract_index() else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Extract missing element index payload",
+                        });
+                    };
+                    let Some(elem_ty) = proc.extract_from_tuple(child_vals[0].ty(), idx as usize)
+                    else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Extract index out of bounds for child Tuple type",
+                        });
+                    };
+                    if val.ty() != elem_ty {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Extract result type does not match Tuple element type",
+                        });
+                    }
+                }
+                Opcode::Switch => {
+                    let Some(case_vals) = proc.switch_case_values(vid) else {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Switch missing case value table",
+                        });
+                    };
+                    let succs = proc.successors_of(block).unwrap_or(&[]);
+                    if succs.len() != case_vals.len() + 1 {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Switch successor count does not equal num_cases + 1",
+                        });
+                    }
+                    let mut sorted = case_vals.to_vec();
+                    sorted.sort_unstable();
+                    if sorted.windows(2).any(|w| w[0] == w[1]) {
+                        return Err(ValueError::Validation {
+                            block: Some(block),
+                            value: Some(vid),
+                            detail: "Switch has duplicate case values",
+                        });
+                    }
+                }
+                Opcode::EntrySwitch
+                    if proc.successors_of(block).unwrap_or(&[]).len() != proc.num_entrypoints() =>
+                {
+                    return Err(ValueError::Validation {
+                        block: Some(block),
+                        value: Some(vid),
+                        detail: "EntrySwitch successor count does not match Procedure::num_entrypoints",
+                    });
+                }
                 Opcode::Upsilon => {
                     let Some(phi_id) = val.as_upsilon_phi() else {
                         return Err(ValueError::Validation {

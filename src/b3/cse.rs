@@ -106,6 +106,8 @@ fn compute_pure_key(proc: &Procedure, id: ValueId) -> Option<PureKey> {
         | Opcode::Load
         | Opcode::Store
         | Opcode::Fence
+        | Opcode::BottomTuple
+        | Opcode::Extract
         | Opcode::Patchpoint
         | Opcode::Check
         | Opcode::CheckAdd
@@ -113,6 +115,8 @@ fn compute_pure_key(proc: &Procedure, id: ValueId) -> Option<PureKey> {
         | Opcode::CheckMul
         | Opcode::Jump
         | Opcode::Branch
+        | Opcode::Switch
+        | Opcode::EntrySwitch
         | Opcode::Return
         | Opcode::Oops => None,
         Opcode::FramePointer => Some(PureKey::FramePointer),

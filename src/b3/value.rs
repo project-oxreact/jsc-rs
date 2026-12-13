@@ -104,7 +104,7 @@ impl BudgetTracker {
     }
 }
 
-/// B3 scalar type, from `b3/B3Type.h` (`TypeKind` without tuples/V128).
+/// B3 value type, from `b3/B3Type.h` (`TypeKind` with indexed `Tuple`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
@@ -112,6 +112,7 @@ pub enum Type {
     Int64,
     Float,
     Double,
+    Tuple(u32),
 }
 
 impl Type {
@@ -123,6 +124,24 @@ impl Type {
     /// `Type::isFloat()`.
     pub const fn is_float(self) -> bool {
         matches!(self, Type::Float | Type::Double)
+    }
+
+    /// `Type::isNumeric()`: scalar integer or floating-point value.
+    pub const fn is_numeric(self) -> bool {
+        self.is_int() || self.is_float()
+    }
+
+    /// `Type::isTuple()`.
+    pub const fn is_tuple(self) -> bool {
+        matches!(self, Type::Tuple(_))
+    }
+
+    /// Tuple table index into `Procedure::tuples()`, or `None` for non-tuples.
+    pub const fn tuple_index(self) -> Option<u32> {
+        match self {
+            Type::Tuple(idx) => Some(idx),
+            _ => None,
+        }
     }
 
     /// `pointerType()` in `B3Type.h`: pointers are Int64.
@@ -235,9 +254,13 @@ pub enum Opcode {
     Load,
     Store,
     Fence,
+    BottomTuple,
+    Extract,
     Patchpoint,
     Jump,
     Branch,
+    Switch,
+    EntrySwitch,
     Return,
     Oops,
 }
@@ -258,7 +281,7 @@ impl Opcode {
             Type::Int64 => Some(Opcode::Const64),
             Type::Float => Some(Opcode::ConstFloat),
             Type::Double => Some(Opcode::ConstDouble),
-            Type::Void => None,
+            Type::Void | Type::Tuple(_) => None,
         }
     }
 }
@@ -595,13 +618,14 @@ impl MemoryMeta {
         match self.access_type {
             Type::Int32 | Type::Float => 4,
             Type::Int64 | Type::Double => 8,
-            Type::Void => 0,
+            Type::Void | Type::Tuple(_) => 0,
         }
     }
 }
 
 /// The per-value payload, the data behind `Value::dumpMeta` and the
-/// `Const*Value`/`ArgumentRegValue`/`UpsilonValue`/`MemoryValue`/`FenceValue`/`PatchpointValue` members.
+/// `Const*Value`/`ArgumentRegValue`/`UpsilonValue`/`MemoryValue`/`FenceValue`/
+/// `ExtractValue`/`SwitchValue`/`PatchpointValue` members.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Payload {
     None,
@@ -615,6 +639,9 @@ pub enum Payload {
     Variable { id: VariableId, ty: Type },
     Memory(MemoryMeta),
     Fence { read: HeapRange, write: HeapRange },
+    BottomTuple(Type),
+    Extract { index: u32, ty: Type },
+    Switch(u32),
     Patchpoint { ty: Type, meta: PatchpointMeta },
 }
 
@@ -756,7 +783,12 @@ impl Value {
                 }
                 _ => Effects::for_call(),
             },
-            Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops => {
+            Opcode::Jump
+            | Opcode::Branch
+            | Opcode::Switch
+            | Opcode::EntrySwitch
+            | Opcode::Return
+            | Opcode::Oops => {
                 let mut e = Effects::none();
                 e.terminal = true;
                 e
@@ -795,13 +827,17 @@ impl Value {
     }
 
     /// Whether this value is a terminal (`Effects::terminal`): control never
-    /// falls through past it. In the pinned `constantEffectsForOpcode` the
-    /// terminal set in this scalar subset is Jump/Branch/Switch/Return/Oops/
-    /// EntrySwitch; this port supports Jump, Branch, Return and Oops.
+    /// falls through past it. Covers `Jump`, `Branch`, `Switch`, `EntrySwitch`,
+    /// `Return`, and `Oops`.
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self.kind.opcode(),
-            Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops
+            Opcode::Jump
+                | Opcode::Branch
+                | Opcode::Switch
+                | Opcode::EntrySwitch
+                | Opcode::Return
+                | Opcode::Oops
         )
     }
 
@@ -923,6 +959,22 @@ impl Value {
     pub fn as_fence(&self) -> Option<(HeapRange, HeapRange)> {
         match self.payload {
             Payload::Fence { read, write } => Some((read, write)),
+            _ => None,
+        }
+    }
+
+    /// Element index of an `Extract` value (`ExtractValue::index()`).
+    pub fn as_extract_index(&self) -> Option<u32> {
+        match self.payload {
+            Payload::Extract { index, .. } => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Table index of a `Switch` value's case list in `Procedure`.
+    pub fn as_switch_id(&self) -> Option<u32> {
+        match self.payload {
+            Payload::Switch(id) => Some(id),
             _ => None,
         }
     }
@@ -1321,20 +1373,16 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::PurifyNaN
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
-        // Phi, Get, and Fence are childless; Upsilon, Set, and Load take 1 child;
-        // Store takes 2 children (value, pointer); Patchpoint is varargs.
-        Opcode::Phi | Opcode::Get | Opcode::Fence => num_args == 0,
-        Opcode::Upsilon | Opcode::Set | Opcode::Load => num_args == 1,
+        // Phi, Get, Fence, and BottomTuple are childless; Upsilon, Set, Load,
+        // and Extract take 1 child; Store takes 2 children; Patchpoint is varargs.
+        Opcode::Phi | Opcode::Get | Opcode::Fence | Opcode::BottomTuple => num_args == 0,
+        Opcode::Upsilon | Opcode::Set | Opcode::Load | Opcode::Extract => num_args == 1,
         Opcode::Store => num_args == 2,
         Opcode::Patchpoint => true,
         Opcode::Return => num_args <= 1,
-        // Jump is childless and Branch takes exactly its predicate child
-        // (pinned numChildrenForKind: `case Jump: ... Zero`,
-        // `case Branch: ... One`).
-        Opcode::Jump => num_args == 0,
-        Opcode::Branch => num_args == 1,
-        // Oops is childless (pinned numChildrenForKind `case Oops: ... Zero`).
-        Opcode::Oops => num_args == 0,
+        // Jump, EntrySwitch, and Oops are childless; Branch and Switch take 1 Int child.
+        Opcode::Jump | Opcode::EntrySwitch | Opcode::Oops => num_args == 0,
+        Opcode::Branch | Opcode::Switch => num_args == 1,
     };
     if ok {
         Ok(num_args)
@@ -1434,13 +1482,13 @@ pub(crate) fn type_for(
                 opcode,
                 Opcode::UDiv | Opcode::UMod | Opcode::MulHigh | Opcode::UMulHigh
             );
-            if first == Type::Void || first != second || (int_only && !first.is_int()) {
+            if !first.is_numeric() || first != second || (int_only && !first.is_int()) {
                 return Err(ValueError::BadType {
                     opcode,
                     detail: if int_only {
                         "UDiv/UMod/MulHigh/UMulHigh require two same-typed Int operands"
                     } else {
-                        "binary arithmetic requires two operands of the same non-Void type"
+                        "binary arithmetic requires two operands of the same numeric type"
                     },
                 });
             }
@@ -1599,7 +1647,7 @@ pub(crate) fn type_for(
         // a numeric child whose type equals the result.
         Opcode::Neg => {
             let child = children[0].ty;
-            if child == Type::Void {
+            if !child.is_numeric() {
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "Neg requires a numeric child",
@@ -1707,7 +1755,7 @@ pub(crate) fn type_for(
                 Type::Double => Some(Type::Int64),
                 Type::Int32 => Some(Type::Float),
                 Type::Float => Some(Type::Int32),
-                Type::Void => None,
+                Type::Void | Type::Tuple(_) => None,
             };
             match result {
                 Some(ty) => ty,
@@ -1796,9 +1844,9 @@ pub(crate) fn type_for(
             }
             _ => return Err(ValueError::BadPayload { opcode }),
         },
-        // Load: 1 Int64 pointer child, non-Void result type carried in MemoryMeta.
+        // Load: 1 Int64 pointer child, numeric result type carried in MemoryMeta.
         Opcode::Load => match payload {
-            Payload::Memory(meta) if meta.access_type != Type::Void => {
+            Payload::Memory(meta) if meta.access_type.is_numeric() => {
                 if children[0].ty != Type::pointer_type() {
                     return Err(ValueError::BadType {
                         opcode,
@@ -1810,14 +1858,14 @@ pub(crate) fn type_for(
             Payload::Memory(_) => {
                 return Err(ValueError::BadType {
                     opcode,
-                    detail: "Load requires a non-Void access type",
+                    detail: "Load requires a numeric scalar access type",
                 });
             }
             _ => return Err(ValueError::BadPayload { opcode }),
         },
-        // Store: 2 children (non-Void value matching access_type, Int64 pointer), Void result.
+        // Store: 2 children (numeric value matching access_type, Int64 pointer), Void result.
         Opcode::Store => match payload {
-            Payload::Memory(meta) if meta.access_type != Type::Void => {
+            Payload::Memory(meta) if meta.access_type.is_numeric() => {
                 if children[0].ty != meta.access_type {
                     return Err(ValueError::BadType {
                         opcode,
@@ -1835,7 +1883,7 @@ pub(crate) fn type_for(
             Payload::Memory(_) => {
                 return Err(ValueError::BadType {
                     opcode,
-                    detail: "Store requires a non-Void access type",
+                    detail: "Store requires a numeric scalar access type",
                 });
             }
             _ => return Err(ValueError::BadPayload { opcode }),
@@ -1845,6 +1893,51 @@ pub(crate) fn type_for(
             Payload::Fence { .. } => Type::Void,
             _ => return Err(ValueError::BadPayload { opcode }),
         },
+        // BottomTuple: childless zero tuple of declared Tuple type.
+        Opcode::BottomTuple => match payload {
+            Payload::BottomTuple(ty) if ty.is_tuple() => ty,
+            Payload::BottomTuple(_) => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "BottomTuple requires a Tuple type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Extract: 1 Tuple child, scalar numeric result type carried in payload.
+        Opcode::Extract => match payload {
+            Payload::Extract { ty, .. } if ty.is_numeric() => {
+                if !children[0].ty.is_tuple() {
+                    return Err(ValueError::BadType {
+                        opcode,
+                        detail: "Extract child must have a Tuple type",
+                    });
+                }
+                ty
+            }
+            Payload::Extract { .. } => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Extract result type must be numeric",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Switch: 1 Int child, Void result, switch case table id in payload.
+        Opcode::Switch => {
+            if !matches!(payload, Payload::Switch(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            if !children[0].ty.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Switch requires an Int32 or Int64 discriminant child",
+                });
+            }
+            Type::Void
+        }
+        // EntrySwitch: childless multi-entrypoint dispatch terminal, Void result.
+        Opcode::EntrySwitch => Type::Void,
         // Patchpoint: varargs non-Void children, declared result type (may be Void).
         Opcode::Patchpoint => match payload {
             Payload::Patchpoint { ty, .. } => {

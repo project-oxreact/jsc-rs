@@ -154,6 +154,8 @@ fn is_hoistable_opcode(op: Opcode) -> bool {
             | Opcode::CheckMul
             | Opcode::Jump
             | Opcode::Branch
+            | Opcode::Switch
+            | Opcode::EntrySwitch
             | Opcode::Return
             | Opcode::Oops
     )

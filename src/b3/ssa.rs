@@ -30,12 +30,17 @@ fn peel_identity(proc: &Procedure, mut id: ValueId) -> ValueId {
     id
 }
 
-fn add_bottom_constant(proc: &mut Procedure, origin: Origin, ty: Type) -> ValueId {
+fn add_bottom_constant(
+    proc: &mut Procedure,
+    origin: Origin,
+    ty: Type,
+) -> Result<ValueId, ValueError> {
     match ty {
-        Type::Int32 => proc.add_const32(origin, 0),
-        Type::Int64 => proc.add_const64(origin, 0),
-        Type::Float => proc.add_const_float(origin, 0.0),
-        Type::Double => proc.add_const_double(origin, 0.0),
+        Type::Int32 => Ok(proc.add_const32(origin, 0)),
+        Type::Int64 => Ok(proc.add_const64(origin, 0)),
+        Type::Float => Ok(proc.add_const_float(origin, 0.0)),
+        Type::Double => Ok(proc.add_const_double(origin, 0.0)),
+        Type::Tuple(_) => proc.add_bottom_tuple(origin, ty),
         Type::Void => unreachable!("variables never have Void type"),
     }
 }
@@ -403,7 +408,7 @@ pub fn fix_ssa(proc: &mut Procedure, budget: WorkBudget) -> Result<bool, ValueEr
                                 existing
                             } else {
                                 let ty = proc.value(vid).ty();
-                                let bottom = add_bottom_constant(proc, origin, ty);
+                                let bottom = add_bottom_constant(proc, origin, ty)?;
                                 proc.insert_before_value_in_block(block, vid, bottom)?;
                                 undo_log.push((vi, reaching_defs[vi]));
                                 reaching_defs[vi] = Some(bottom);
@@ -451,7 +456,7 @@ pub fn fix_ssa(proc: &mut Procedure, budget: WorkBudget) -> Result<bool, ValueEr
                             peel_identity(proc, existing)
                         } else {
                             let ty = proc.value(phi).ty();
-                            let bottom = add_bottom_constant(proc, term_origin, ty);
+                            let bottom = add_bottom_constant(proc, term_origin, ty)?;
                             proc.insert_before_last_in_block(block, bottom)?;
                             undo_log.push((vi, reaching_defs[vi]));
                             reaching_defs[vi] = Some(bottom);

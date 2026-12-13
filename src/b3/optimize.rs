@@ -349,6 +349,8 @@ fn safe_fold_constant(proc: &Procedure, id: ValueId) -> Option<Folded> {
         | Opcode::Load
         | Opcode::Store
         | Opcode::Fence
+        | Opcode::BottomTuple
+        | Opcode::Extract
         | Opcode::ArgumentReg
         | Opcode::FramePointer
         | Opcode::Nop
@@ -359,6 +361,8 @@ fn safe_fold_constant(proc: &Procedure, id: ValueId) -> Option<Folded> {
         | Opcode::CheckMul
         | Opcode::Jump
         | Opcode::Branch
+        | Opcode::Switch
+        | Opcode::EntrySwitch
         | Opcode::Return
         | Opcode::Oops => return None,
         // Guard non-chilled integer Div/Mod against divide-by-zero and MIN/-1 traps.
