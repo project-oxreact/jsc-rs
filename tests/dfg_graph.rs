@@ -1788,3 +1788,106 @@ fn predict_to_numeric_mixed_and_constant_cases() {
     assert_eq!(r.kind, ResultKind::Double);
     assert!(!r.speculates_int32());
 }
+
+#[test]
+fn graph_to_string_is_spec_string_with_def_use() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-2), Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ts_start = enter.len() + mov.len();
+    let ts = encode(
+        opcode_id("op_to_string").unwrap(),
+        &[Value::Register(-3), Value::Register(-2)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, mov, ts, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ToString)
+        .expect("ToString node");
+    let node = &graph.nodes[idx];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    let inst = decode_at(&code.bytes, ts_start).unwrap();
+    assert_eq!(inst.opcode().name, "op_to_string");
+    assert_eq!(inst.operands().count(), 2, "schema: dst, operand");
+    assert_eq!(node.origin.offset, ts_start);
+    let Prediction::ToString(pred) = node.prediction.unwrap() else {
+        panic!("to_string prediction")
+    };
+    assert_eq!(pred.kind, ResultKind::String);
+    assert_eq!(pred.result.bits(), SpeculatedType::STRING);
+}
+
+#[test]
+fn graph_to_string_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let ts = encode(
+        opcode_id("op_to_string").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [ts, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn compiler_emits_op_to_string() {
+    use jsc_rs::bytecode::instructions;
+    let program = script("function f(x){ return `v=${x}` } f(1)");
+    let fb = program.function_block(0).unwrap();
+    let found = instructions(&fb.bytecode().bytes).any(|item| {
+        let inst = item.unwrap();
+        if inst.opcode().name == "op_to_string" {
+            assert_eq!(inst.operands().count(), 2);
+            return true;
+        }
+        false
+    });
+    assert!(
+        found,
+        "compiler emitted op_to_string with dst,operand shape"
+    );
+}
