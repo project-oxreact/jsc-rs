@@ -84,6 +84,7 @@ mod math_builtins;
 mod methods;
 mod object_assign;
 mod object_builtins;
+mod object_define_property;
 mod object_enumerable;
 mod object_spread;
 mod private;

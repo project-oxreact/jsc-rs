@@ -7,7 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
-use crate::interpreter::ObjectMethod;
+use crate::interpreter::{ObjectMethod, ReflectMethod};
 use crate::parser::FunctionId;
 
 impl Compiler<'_> {
@@ -411,6 +411,9 @@ impl Compiler<'_> {
             if method == ObjectMethod::Assign {
                 return self.object_assign(&inputs, call);
             }
+            if method == ObjectMethod::DefineProperty {
+                return self.object_define_property(&inputs, call, false);
+            }
             if matches!(method, ObjectMethod::Values | ObjectMethod::Entries) {
                 return self.object_enumerable(method, &inputs, call);
             }
@@ -420,6 +423,9 @@ impl Compiler<'_> {
                 return Err(unsupported());
             }
             return self.sum_precise(&inputs, call);
+        }
+        if let Callee::Host(Host::Reflect(ReflectMethod::DefineProperty)) = callee {
+            return self.object_define_property(&inputs, call, true);
         }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct

@@ -3,8 +3,12 @@
 //!
 //! Descriptor conversion follows `ToPropertyDescriptor`: fields are read with
 //! ordinary `HasProperty`/`Get` so inherited descriptor fields and getters are
-//! observable, and writable/enumerable/configurable use `ToBoolean`. The actual
-//! definition and array length rules live in `ObjectSpace` and `crate::array`.
+//! observable, and writable/enumerable/configurable use `ToBoolean`. For
+//! `Object.defineProperty` and `Reflect.defineProperty` the reads are lowered to
+//! bytecode so a script getter resumes in its own VM frame; `to_descriptor`
+//! remains the host conversion path for the descriptor-batch builtins. The
+//! actual definition and array length rules live in `ObjectSpace` and
+//! `crate::array`.
 //!
 //! A script getter or setter keeps its function identity in the accessor
 //! property. The object model cannot see the interpreter's callback table, so
@@ -124,6 +128,169 @@ pub(super) fn to_descriptor(
         },
     )
     .map_err(|error| descriptor_error(runtime, error, site))
+}
+
+fn descriptor_callable(runtime: &Runtime<'_>, value: &R) -> bool {
+    let R::Object(object) = value else {
+        return false;
+    };
+    runtime
+        .realm()
+        .space
+        .is_callable(object.0.id)
+        .unwrap_or(false)
+        || object.callback_info().is_some()
+}
+
+impl Runtime<'_> {
+    /// Validate the target before the property key or descriptor is touched.
+    pub(crate) fn define_property_target(
+        &self,
+        target: &R,
+        property: &R,
+        descriptor: &R,
+        reflect: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
+        if if reflect {
+            proxy(target)
+        } else {
+            [target, property, descriptor]
+                .iter()
+                .any(|value| proxy(value))
+        } {
+            return Err(super::proxy::unsupported());
+        }
+        if !reflect
+            && [target, property, descriptor]
+                .iter()
+                .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        {
+            return Err(self.unsupported(site));
+        }
+        if matches!(target, R::Object(_)) {
+            return Ok(target.clone());
+        }
+        let message = if reflect {
+            "Reflect.defineProperty requires the first argument be an object"
+        } else {
+            "Properties can only be defined on Objects."
+        };
+        Err(self.throw_type_error(message, site))
+    }
+
+    /// `ToPropertyKey` once, before any descriptor field is read.
+    pub(crate) fn define_property_key(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        match key(value, site)? {
+            PropertyKey::String(units) => Ok(R::String(units.into())),
+            PropertyKey::Symbol(id) => self.realm().symbol_value(id)?.ok_or(Error::Heap),
+        }
+    }
+
+    /// `ToPropertyDescriptor`'s initial `Type(Desc) is Object` check.
+    pub(crate) fn descriptor_prepare(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        match value {
+            R::Object(_) => Ok(value.clone()),
+            _ => Err(descriptor_error(self, DescriptorError::NotAnObject, site)),
+        }
+    }
+
+    /// `HasProperty(Desc, field)` for one `ToPropertyDescriptor` field.
+    pub(crate) fn descriptor_has_field(
+        &self,
+        descriptor: &R,
+        name: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let R::Object(object) = descriptor else {
+            return Err(descriptor_error(self, DescriptorError::NotAnObject, site));
+        };
+        let key = name.key().map_err(|_| self.unsupported(site))?;
+        let found = self
+            .realm()
+            .space
+            .has_property(object.0.id, &key)
+            .map_err(|error| fail(self, error, site))?;
+        Ok(Word::from_bool(found).into())
+    }
+
+    /// Validate the `get` field immediately after reading it, before `set` is
+    /// read, matching `ToPropertyDescriptor`'s observable order.
+    pub(crate) fn descriptor_check_getter(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(self, value) {
+            Ok(value.clone())
+        } else {
+            Err(self.throw_type_error(DescriptorError::GetterNotCallable.message(), site))
+        }
+    }
+
+    /// Validate the `set` field immediately after reading it.
+    pub(crate) fn descriptor_check_setter(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        if value.as_scalar().is_some_and(Word::is_undefined) || descriptor_callable(self, value) {
+            Ok(value.clone())
+        } else {
+            Err(self.throw_type_error(DescriptorError::SetterNotCallable.message(), site))
+        }
+    }
+
+    /// Validate the completed field record and perform the definition. Presence
+    /// flags are interleaved with values after `target` and `key`.
+    pub(crate) fn define_property_finish(
+        &self,
+        args: &[R],
+        reflect: bool,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let target = argument(args, 0);
+        let R::Object(object) = target else {
+            return Err(Error::Property);
+        };
+        let property = key(argument(args, 1), site)?;
+        let present =
+            |value_index: usize| -> bool { args.get(value_index + 1).is_some_and(R::truthy) };
+        let boolean = |value_index: usize| -> TriState {
+            present(value_index).then(|| args[value_index].truthy())
+        };
+        self.realm().collect()?;
+        let stored = |value_index: usize| -> Result<Option<Value>, Error> {
+            if !present(value_index) {
+                return Ok(None);
+            }
+            self.realm()
+                .store_with(args[value_index].clone(), false)
+                .map(Some)
+        };
+        let enumerable = boolean(2);
+        let configurable = boolean(4);
+        let value = stored(6)?;
+        let writable = boolean(8);
+        let get = stored(10)?;
+        let set = stored(12)?;
+        let realm = self.realm();
+        let descriptor = to_property_descriptor(
+            Some(DescriptorFields {
+                value,
+                writable,
+                enumerable,
+                configurable,
+                get,
+                set,
+            }),
+            |value| *value == Value::UNDEFINED,
+            |value| {
+                realm.space.is_callable(*value).unwrap_or(false)
+                    || matches!(realm.load(*value), Ok(R::Object(f)) if f.callback_info().is_some())
+            },
+        )
+        .map_err(|error| descriptor_error(self, error, site))?;
+        let success = define_one(self, object.0.id, &property, &descriptor, site, reflect)?;
+        Ok(if reflect {
+            Word::from_bool(success).into()
+        } else {
+            target.clone()
+        })
+    }
 }
 
 fn descriptor_object(
