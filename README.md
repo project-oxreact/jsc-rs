@@ -97,13 +97,15 @@ script classes. Static fields and initialization blocks run in source order.
 Computed field names are evaluated once per class. Instance initializers run
 on each construction, after `super()` in derived classes. Methods can read,
 write and call inherited members through `super`. Calling a class without
-`new` throws a `TypeError`. Private elements, subclassing builtins and
-`Reflect.construct` remain unsupported.
+`new` throws a `TypeError`. `Reflect.construct` accepts script constructors
+and an optional new target. Private elements and subclassing builtins
+remain unsupported.
 
 Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
-collection lookup. Scripts can read well-known symbols, use
+collection lookup. `Object(symbol)` wraps a symbol, and the wrapper's
+`valueOf()` returns the original symbol. Scripts can read well-known symbols, use
 `Symbol.toStringTag` and inspect built-in iterator methods. Calling
 custom script iterators remains unsupported. `Object.fromEntries` builds
 objects from iterable key-value pairs, including symbol keys. Maps and
@@ -121,8 +123,8 @@ through typed arrays and `DataView`. Typed arrays support `set`, `fill`,
 `copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
 `forEach`, `map`, `filter`, `reduce`, `reduceRight`, `every`, `some` and the
 four `find` variants. `BigInt64Array` and `BigUint64Array` support construction,
-shared buffer views and indexed reads and writes. Their method support is
-still incomplete.
+shared buffer views, indexed reads and writes, `at`, `includes`, `indexOf`,
+`lastIndexOf` and `reverse`. Their callback methods remain unsupported.
 UTC date operations work in the default build. Local time requires the `system-icu` feature.
 
 Scripts can escape literal pattern text with `RegExp.escape` and inspect
@@ -134,9 +136,9 @@ strings. Patterns can use positive and negative lookbehind and scoped
 modifiers such as `(?i:word)`. Legacy properties such as `RegExp.$1`
 reflect the last successful match in the current realm. Unicode mode
 handles code points while reporting UTF-16 offsets.
-Unicode property escapes support binary properties and general categories,
-including `\p{ASCII}`, `\p{Letter}` and `\P{gc=Nd}`. Script properties and the
-`v` flag remain unsupported.
+Unicode mode supports binary properties, general categories, scripts and
+script extensions. Examples include `\p{ASCII}`, `\p{Letter}`, `\P{gc=Nd}`
+and `\p{Script=Greek}`. Unicode Sets mode (`v`) remains unsupported.
 Large strings can share storage through
 [ropes](src/rope.rs).
 
@@ -171,8 +173,10 @@ The interpreter records arithmetic operand and result types separately
 for each bytecode site. A [warmup counter](src/tiering.rs) records the first
 entry, loop or return that reaches the Baseline threshold in each block.
 The Rust [Baseline API](src/baseline.rs) can use these observations to plan
-integer addition in a script or a nested function. The plan identifies
-type checks, overflow handling and where execution would resume after a
+integer addition and subtraction in a script or a nested function.
+Large blocks require more calls before reaching that threshold. Loops can
+still reach it earlier. The plan identifies type checks, overflow
+handling and where execution would resume after a
 slow path. See the [function examples](tests/baseline_functions.rs).
 
 [Air](src/air.rs), the low-level representation used by the B3 backend,
@@ -188,7 +192,7 @@ machine code. All JavaScript execution still uses the interpreter.
 | VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes and selected builtins | Full call and construction semantics, realms, host callbacks, builtins, promises, microtasks and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
-| JavaScript execution | Rust interpreter, inline caches, arithmetic profiling and Baseline addition plans | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
+| JavaScript execution | Rust interpreter, inline caches, arithmetic profiling and Baseline addition and subtraction plans | Low-level interpreter parity, full profiling, Baseline JIT, DFG and FTL optimization, on-stack replacement and deoptimization |
 | Machine code | Air temporary liveness analysis | B3 and Air lowering, register allocation, assemblers, relocation, executable memory, disassembly and DOMJIT integration |
 | Regular expressions | Pattern parsing, Yarr matching, literal execution and replacement components | Full Unicode and capture semantics, string method integration and regular expression JIT |
 | WebAssembly | Decoding, validation, interpretation and synchronous calls from JavaScript | Full import support, shared memory, advanced reference types, full JavaScript interoperation, IPInt interpretation and the BBQ and OMG compiler tiers |
@@ -239,6 +243,15 @@ C-side global object per context. `JSObjectGetGlobalContext` borrows the
 context that created an object, even when another context uses it. Keep the
 object and group alive while using this borrowed context. Script evaluations
 have independent global bindings and do not see edits to the C-side global.
+
+A C client can create a function with `JSObjectMakeFunctionWithCallback`
+and invoke it with `JSObjectCallAsFunction`. Script evaluation cannot call
+these functions yet. See the [callback client](src/embedding/functions.c)
+for reentrant calls and shared context groups.
+
+C clients can also [wrap caller-owned buffers](src/embedding/external.c)
+without copying. Keep the storage valid until the deallocator runs, or
+through final group teardown if no deallocator was provided.
 
 Private APIs include reusable scripts and no-copy strings. A script can run
 repeatedly in its original context group. For
