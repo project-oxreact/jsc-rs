@@ -1205,17 +1205,29 @@ impl Prepared {
     }
 }
 
+/// One turn of a VM-owned invocation. Resuming consumes the suspension.
+/// Dropping it (e.g. on a throw) discards just this activation.
+pub(crate) enum Turn {
+    Returned(Vec<Value>),
+    Import(Box<Suspension>),
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Suspension {
+    pub request: interp::Request,
+    state: interp::State,
+    results: Vec<ValueType>,
+}
+
 impl Instance {
-    /// Runs function `index` of the function index space, imports first.
-    ///
-    /// Each call is an activation of its own, with its own stack, over the
-    /// state of the instance, which is shared: a host function it calls can
-    /// run this instance again.
-    fn invoke(&self, index: usize, args: &[u64], fuel: u64) -> Result<Vec<u64>, Stop> {
+    fn invoke(&self, index: usize, args: &[u64], fuel: u64) -> Result<(), Stop> {
         let mut state = self.state.activation(fuel);
         let outcome = interp::run(&self.funcs, &self.linked, &mut state, index, args);
         self.left.set(state.fuel);
-        outcome
+        match outcome? {
+            None => Ok(()),
+            Some(_) => Err(Stop::Host(HostError::new("start requires a VM activation"))),
+        }
     }
 
     fn entry(&self, name: &str) -> Option<&ExportEntry> {
@@ -1338,16 +1350,18 @@ impl Instance {
         args: &[Value],
         fuel: u64,
     ) -> (Result<Vec<Value>, CallError>, u64) {
-        let outcome = self.call_index_inner(index, args, fuel);
+        let outcome = self.begin(index, args, fuel).and_then(|turn| match turn {
+            Turn::Returned(values) => Ok(values),
+            Turn::Import(call) => Err(CallError::Host(HostError::new(format!(
+                "import {} requires a VM activation",
+                call.request.slot
+            )))),
+        });
         (outcome, self.left.get())
     }
 
-    fn call_index_inner(
-        &self,
-        index: u32,
-        args: &[Value],
-        fuel: u64,
-    ) -> Result<Vec<Value>, CallError> {
+    pub(crate) fn begin(&self, index: u32, args: &[Value], fuel: u64) -> Result<Turn, CallError> {
+        self.left.set(fuel);
         let ty = self
             .function_type_at(index)
             .ok_or(CallError::BadFunctionReference(index))?;
@@ -1376,12 +1390,52 @@ impl Instance {
         }
         let result_types = ty.results.clone();
         let slots: Vec<u64> = args.iter().map(|arg| arg.bits()).collect();
-        let results = self
-            .invoke(index, &slots, fuel)
-            .map_err(|stop| match stop {
-                Stop::Trap(trap) => CallError::Trap(trap),
-                Stop::Host(error) => CallError::Host(error),
-            })?;
+        let mut state = self.state.activation(fuel);
+        let outcome = interp::run(&self.funcs, &self.linked, &mut state, index, &slots);
+        self.turn(state, result_types, outcome)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn resume(
+        &self,
+        call: Suspension,
+        values: &[Value],
+        fuel: u64,
+    ) -> Result<Turn, CallError> {
+        let Suspension {
+            mut state,
+            results,
+            request,
+        } = call;
+        if !Rc::ptr_eq(&state.data, &self.state.data) {
+            return Err(CallError::Trap(Trap::Inconsistent));
+        }
+        // Reentry may have spent some of the original budget.
+        state.fuel = state.fuel.min(fuel);
+        let outcome = state
+            .accept(values, &request.results)
+            .and_then(|()| interp::drive(&self.funcs, &self.linked, &mut state));
+        self.turn(state, results, outcome)
+    }
+
+    fn turn(
+        &self,
+        state: interp::State,
+        result_types: Vec<ValueType>,
+        outcome: Result<Option<interp::Request>, Stop>,
+    ) -> Result<Turn, CallError> {
+        self.left.set(state.fuel);
+        if let Some(request) = outcome.map_err(|stop| match stop {
+            Stop::Trap(t) => CallError::Trap(t),
+            Stop::Host(h) => CallError::Host(h),
+        })? {
+            return Ok(Turn::Import(Box::new(Suspension {
+                state,
+                request,
+                results: result_types,
+            })));
+        }
+        let results = state.stack;
         if results.len() != result_types.len() {
             return Err(CallError::Trap(Trap::Inconsistent));
         }
@@ -1391,7 +1445,8 @@ impl Instance {
             .map(|(&ty, bits)| {
                 Value::from_bits(ty, bits).ok_or(CallError::Trap(Trap::Inconsistent))
             })
-            .collect()
+            .collect::<Result<_, _>>()
+            .map(Turn::Returned)
     }
 
     /// The current value of the exported global `name`.

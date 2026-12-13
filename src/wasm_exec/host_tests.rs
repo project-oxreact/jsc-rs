@@ -1056,3 +1056,61 @@ fn a_callee_that_is_running_is_refused_not_re_entered() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn suspended_import_preserves_frames_operands_and_charges_each_call_once() {
+    let mut m = Module::new();
+    let unary = m.ty(&[I32], &[I32]);
+    let f = m.import_func("env", "f", unary);
+    m.table(1, None);
+    m.elements(0, 0, &[f]);
+    let inner = m.func(
+        unary,
+        &[],
+        Code::new().get(0).call(f).i32(0).call_indirect(unary, 0),
+    );
+    let outer = m.func(
+        unary,
+        &[],
+        Code::new().i32(7).get(0).call(inner).op(op::I32_ADD),
+    );
+    let mut imports = Imports::new();
+    imports.function(
+        "env",
+        "f",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 42),
+    );
+    let instance = Instance::with_imports(&m.build(), imports).unwrap();
+    let suspend = |index| {
+        let Turn::Import(call) = instance.begin(index, &[Value::I32(3)], 4).unwrap() else {
+            panic!()
+        };
+        assert_eq!(call.request.slot, 42);
+        assert_eq!(call.request.args, [Value::I32(3)]);
+        assert_eq!(call.request.results, [ValueType::I32]);
+        *call
+    };
+    let first = suspend(outer);
+    assert_eq!(instance.fuel_left(), 1);
+    let Turn::Import(second) = instance.resume(first, &[Value::I32(5)], 100).unwrap() else {
+        panic!()
+    };
+    assert_eq!(instance.fuel_left(), 0);
+    assert_eq!(second.request.args, [Value::I32(5)]);
+    let Turn::Returned(result) = instance.resume(*second, &[Value::I32(9)], 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(result, [Value::I32(16)]);
+    assert!(matches!(
+        instance.resume(suspend(outer), &[Value::I32(5)], 0),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    ));
+    assert!(matches!(
+        instance.resume(suspend(f), &[Value::I64(3)], 1),
+        Err(CallError::Host(_))
+    ));
+    let Turn::Returned(result) = instance.resume(suspend(f), &[Value::I32(1)], 1).unwrap() else {
+        panic!()
+    };
+    assert_eq!(result, [Value::I32(1)]);
+}

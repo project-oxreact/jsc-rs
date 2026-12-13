@@ -142,6 +142,9 @@ type SharedClosure = dyn Fn(&mut Caller<'_>, &[Value]) -> Result<Vec<Value>, Hos
 /// How a host function runs.
 #[derive(Clone)]
 enum Callee {
+    /// A slot managed by the embedding VM. No closure or VM value crosses
+    /// the boundary into the instruction loop.
+    Suspend(u32),
     /// A closure with state of its own, which cannot be entered while it
     /// runs.
     Mutable(Rc<RefCell<Box<Closure>>>),
@@ -165,6 +168,23 @@ pub struct HostFunction {
 }
 
 impl HostFunction {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn suspending(params: &[ValueType], results: &[ValueType], slot: u32) -> Self {
+        Self {
+            params: params.to_vec(),
+            results: results.to_vec(),
+            call: Callee::Suspend(slot),
+            origin: None,
+        }
+    }
+
+    pub(super) fn vm_slot(&self) -> Option<u32> {
+        match self.call {
+            Callee::Suspend(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
     /// A host function of the given signature. The closure gets the arguments
     /// (of the types in `params`) and must return values of the types in
     /// `results`, or an error.
@@ -211,6 +231,7 @@ impl HostFunction {
         args: &[Value],
     ) -> Result<Vec<Value>, HostError> {
         match &self.call {
+            Callee::Suspend(_) => Err(HostError::new("import requires a VM activation")),
             Callee::Shared(call) => call(caller, args),
             Callee::Mutable(call) => {
                 let mut call = call

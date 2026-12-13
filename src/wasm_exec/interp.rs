@@ -16,6 +16,14 @@ use super::host::{Caller, HostError, HostFunction, Linked};
 use super::shared::{Memory, Table};
 use super::{Trap, Value, numeric};
 
+/// The call arguments have already been removed and charged against fuel.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Request {
+    pub slot: u32,
+    pub args: Vec<Value>,
+    pub results: Vec<crate::wasm_module::ValueType>,
+}
+
 /// Why execution stopped before the function returned.
 #[derive(Debug)]
 pub(super) enum Stop {
@@ -79,7 +87,7 @@ struct Frame {
 
 /// Everything an instance can change.
 pub(super) struct State {
-    stack: Vec<u64>,
+    pub(super) stack: Vec<u64>,
     frames: Vec<Frame>,
     /// The linear memory, shared with whoever else holds the handle.
     pub memory: Memory,
@@ -198,7 +206,7 @@ impl State {
 
     /// Calls the host function behind import `import` with the arguments on
     /// top of the stack, and pushes its results.
-    fn call_host(&mut self, linked: &Linked, import: usize) -> Result<(), Stop> {
+    fn call_host(&mut self, linked: &Linked, import: usize) -> Result<Option<Request>, Stop> {
         let slot = *linked.slots.get(import).ok_or(Trap::Inconsistent)?;
         let host = linked.hosts.get(slot).ok_or(Trap::Inconsistent)?;
         self.call_function(host)
@@ -208,7 +216,7 @@ impl State {
     /// results. A host function can run wasm code, which calls host functions
     /// again, on the native stack: the nesting is bounded by
     /// [`MAX_HOST_DEPTH`].
-    fn call_function(&mut self, host: &HostFunction) -> Result<(), Stop> {
+    fn call_function(&mut self, host: &HostFunction) -> Result<Option<Request>, Stop> {
         let _nested = Nested::enter()?;
         self.tick()?;
         let base = self
@@ -227,6 +235,13 @@ impl State {
             args.push(Value::from_bits(ty, bits).ok_or(Trap::Inconsistent)?);
         }
         self.stack.truncate(base);
+        if let Some(slot) = host.vm_slot() {
+            return Ok(Some(Request {
+                slot,
+                args,
+                results: host.results.clone(),
+            }));
+        }
         let results = {
             let mut caller = Caller {
                 memory: &self.memory,
@@ -238,17 +253,29 @@ impl State {
                     None => Stop::Host(error),
                 })?
         };
-        let matches = results.len() == host.results.len()
+        self.accept(&results, &host.results)?;
+        Ok(None)
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        results: &[Value],
+        expected: &[crate::wasm_module::ValueType],
+    ) -> Result<(), Stop> {
+        let matches = results.len() == expected.len()
             && results
                 .iter()
-                .zip(&host.results)
+                .zip(expected)
                 .all(|(value, &ty)| value.ty() == ty);
         if !matches {
             return Err(Stop::Host(HostError::bad_results(format!(
                 "the host function returned {} values where {} of the declared types were expected",
                 results.len(),
-                host.results.len()
+                expected.len()
             ))));
+        }
+        if self.stack.len().saturating_add(results.len()) > self.max_slots {
+            return Err(Trap::StackOverflow.into());
         }
         self.stack.extend(results.iter().map(|value| value.bits()));
         Ok(())
@@ -512,20 +539,56 @@ pub(super) fn run(
     state: &mut State,
     function: usize,
     args: &[u64],
-) -> Result<Vec<u64>, Stop> {
+) -> Result<Option<Request>, Stop> {
     let imported = linked.slots.len();
     state.stack.clear();
     state.frames.clear();
     state.stack.extend_from_slice(args);
     if function < imported {
-        state.call_host(linked, function)?;
-        return Ok(std::mem::take(&mut state.stack));
+        return state.call_host(linked, function);
     }
-    let function = function - imported;
-    let mut func_index = function;
-    let mut func = funcs.get(function).ok_or(Trap::Inconsistent)?;
-    let (mut base, mut sp0) = state.enter(func)?;
-    let mut pc = 0usize;
+    let func = function - imported;
+    let (base, sp0) = state.enter(funcs.get(func).ok_or(Trap::Inconsistent)?)?;
+    state.frames.push(Frame {
+        func,
+        pc: 0,
+        base,
+        sp0,
+    });
+    drive(funcs, linked, state)
+}
+
+pub(super) fn drive(
+    funcs: &[Func],
+    linked: &Linked,
+    state: &mut State,
+) -> Result<Option<Request>, Stop> {
+    // An imported function called as the entry point has no caller.
+    let Some(Frame {
+        func: mut func_index,
+        mut pc,
+        mut base,
+        mut sp0,
+    }) = state.frames.pop()
+    else {
+        return Ok(None);
+    };
+    let imported = linked.slots.len();
+    let mut func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
+    macro_rules! host {
+        ($call:expr) => {
+            if let Some(request) = $call? {
+                // pc already points past the call, even for call_indirect.
+                state.frames.push(Frame {
+                    func: func_index,
+                    pc,
+                    base,
+                    sp0,
+                });
+                return Ok(Some(request));
+            }
+        };
+    }
 
     // Opens a call to `$callee`, saving the current frame.
     macro_rules! call {
@@ -593,7 +656,7 @@ pub(super) fn run(
                 state.stack.copy_within(from..len, base);
                 state.stack.truncate(base + results);
                 match state.frames.pop() {
-                    None => return Ok(std::mem::take(&mut state.stack)),
+                    None => return Ok(None),
                     Some(frame) => {
                         func_index = frame.func;
                         func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
@@ -604,7 +667,7 @@ pub(super) fn run(
                 }
             }
             Op::Call(callee) => call!(callee as usize),
-            Op::CallHost(import) => state.call_host(linked, import as usize)?,
+            Op::CallHost(import) => host!(state.call_host(linked, import as usize)),
             Op::CallIndirect { ty, table } => {
                 let index = state.pop()? as u32;
                 let entry = state
@@ -620,7 +683,7 @@ pub(super) fn run(
                     if linked.type_ids.get(callee) != Some(&ty) {
                         return Err(Trap::BadSignature.into());
                     }
-                    state.call_host(linked, callee)?;
+                    host!(state.call_host(linked, callee));
                 } else if callee - imported < funcs.len() {
                     if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
                         return Err(Trap::BadSignature.into());
@@ -640,7 +703,7 @@ pub(super) fn run(
                             None => return Err(Trap::Inconsistent.into()),
                         }
                     };
-                    state.call_function(&held)?;
+                    host!(state.call_function(&held));
                 }
             }
             Op::Drop => {
