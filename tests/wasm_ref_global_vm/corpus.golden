@@ -10,6 +10,7 @@ ext zero and negative zero => [true,true]
 ext nan => true
 ext string => "hi"
 ext empty string => true
+ext toString => "x"
 ext boolean => [true,false]
 ext bigint => true
 ext symbol identity => true

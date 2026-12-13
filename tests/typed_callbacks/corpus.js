@@ -1301,3 +1301,5 @@ try { print([1, , 3].forEach(function (x, i) { print(i) })) } catch (e) { print(
 try { print([1, 2, 3].filter(function (x) { return x > 1 }) + '') } catch (e) { print(e) }
 try { print(new Map([[1, 2]]).forEach(function (v, k) { print(k, v) })) } catch (e) { print(e) }
 try { print(new Set([5]).forEach(function (v) { print(v) })) } catch (e) { print(e) }
+try { new Map().map(function () {}) } catch (e) { print(e.name) }
+try { new Set().filter(function () {}) } catch (e) { print(e.name) }

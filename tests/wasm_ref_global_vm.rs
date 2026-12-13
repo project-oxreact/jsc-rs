@@ -181,7 +181,6 @@ const REFUSED: &[&str] = &[
     "inst(EXTM, { e: { get x() { return 1 }, m: G('externref', true) } })",
     // A member the script gave a global would run in place of the conversion.
     "var g = G('externref', true, {}); g.valueOf = function () { return 1 }; print(g + 1)",
-    "var g = G('externref', true, 1); g.toString = function () { return 'x' }; print(String(g))",
     // An exported function that takes a reference cannot be called from a script.
     "inst(REFFN).exports.f({})",
     // The prototype members are not function values here.

@@ -332,7 +332,7 @@ fn results_reserve_storage_and_give_it_back() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 11] = [
+const REFUSED: [&str; 9] = [
     "print(typeof new Uint8Array(2).map)",
     "print(typeof new Uint8Array(2).forEach)",
     // The species constructor would be user code.
@@ -345,8 +345,6 @@ const REFUSED: [&str; 11] = [
     // Converting the result of a callback that is an object needs its valueOf.
     "print(new Uint8Array(2).map(function () { return {valueOf: function () { return 3 }} }) + '')",
     "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
-    "try { new Map().map(function () {}) } catch (e) { print(e.name) }",
-    "try { new Set().filter(function () {}) } catch (e) { print(e.name) }",
 ];
 
 #[test]
