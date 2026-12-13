@@ -805,6 +805,15 @@ impl Procedure {
         )
     }
 
+    /// `proc.add<Value>(proc, Oops, origin)`: the unreachable terminal ("we
+    /// will never get here"). Childless, Void result (pinned typeFor /
+    /// B3Validate), terminal effect (`constantEffectsForOpcode` sets
+    /// `terminal = true`), origin preserved. Never folds.
+    pub fn add_oops(&mut self, origin: Origin) -> ValueId {
+        self.add(Kind::new(Opcode::Oops), origin, Vec::new(), Payload::None)
+            .expect("Oops construction is always valid")
+    }
+
     /// Exercise the landed constant folds through this representation:
     /// fold a binary value whose children are both constants of the value's
     /// type. Returns `Some(folded)` when a fold applies, `None` when either
@@ -1370,6 +1379,8 @@ impl Procedure {
             // fold_checked, which preserves the overflow exit. The bare
             // Check side-exit likewise never folds to a plain value.
             Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => None,
+            // Terminals (Return/Oops) have no value to fold to.
+            Opcode::Return | Opcode::Oops => None,
             _ => None,
         }
     }

@@ -146,6 +146,7 @@ pub enum Opcode {
     SExt8To64,
     SExt16To64,
     Return,
+    Oops,
 }
 
 impl Opcode {
@@ -354,6 +355,14 @@ impl Value {
             self.kind.opcode(),
             Opcode::Div | Opcode::UDiv | Opcode::Mod | Opcode::UMod
         )
+    }
+
+    /// Whether this value is a terminal (`Effects::terminal`): control never
+    /// falls through past it. In the pinned `constantEffectsForOpcode` the
+    /// terminal set in this scalar subset is Jump/Branch/Switch/Return/Oops/
+    /// EntrySwitch; this port supports Return and Oops.
+    pub const fn is_terminal(&self) -> bool {
+        matches!(self.kind.opcode(), Opcode::Return | Opcode::Oops)
     }
 
     /// `Value::returnsBool()`: comparison opcodes always return bool
@@ -586,6 +595,8 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
         Opcode::Return => num_args <= 1,
+        // Oops is childless (pinned numChildrenForKind `case Oops: ... Zero`).
+        Opcode::Oops => num_args == 0,
     };
     if ok {
         Ok(num_args)
@@ -998,7 +1009,7 @@ pub(crate) fn type_for(
         // pointer; no host address is ever materialized.
         Opcode::FramePointer => Type::pointer_type(),
         // Nop: no children, result Void (pinned typeFor / B3Validate).
-        Opcode::Nop | Opcode::Return => Type::Void,
+        Opcode::Nop | Opcode::Return | Opcode::Oops => Type::Void,
     };
     Ok(ty)
 }

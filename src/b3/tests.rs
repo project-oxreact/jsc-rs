@@ -3530,3 +3530,52 @@ fn control_dependent_flags_match_pinned_scalar_subset() {
         );
     }
 }
+
+// ---- Oops terminal node through the SSA representation ----
+
+#[test]
+fn oops_is_childless_void_terminal_and_never_folds() {
+    let mut proc = Procedure::new();
+    let id = proc.add_oops(Origin::bytecode(2400));
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Oops);
+    assert_eq!(v.num_children(), 0, "B3Validate: no children");
+    assert_eq!(v.ty(), Type::Void, "typeFor returns Void");
+    assert_eq!(v.origin().bytecode_index(), Some(2400));
+    assert!(v.is_terminal(), "constantEffectsForOpcode sets terminal");
+    assert!(!v.exits_sideways(), "terminal, not a side-exit");
+    assert!(!v.is_free() && !v.is_pure());
+    assert_eq!(proc.fold_binary(id), None, "Oops never folds");
+    // A child is rejected by arity validation.
+    assert!(matches!(
+        super::value::num_children_for_kind(Kind::new(Opcode::Oops), 1),
+        Err(ValueError::BadChildCount {
+            opcode: Opcode::Oops,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn terminal_query_covers_return_and_oops_only() {
+    let mut proc = Procedure::new();
+    let r = proc.add_return(Origin::bytecode(2410), None).unwrap();
+    let o = proc.add_oops(Origin::bytecode(2411));
+    assert!(proc.value(r).is_terminal(), "Return is terminal");
+    assert!(proc.value(o).is_terminal(), "Oops is terminal");
+    // Non-terminals in the supported set.
+    let c = proc.add_const32(Origin::NONE, 1);
+    let add = proc.add_add(Origin::NONE, c, c).unwrap();
+    let chk = proc.add_check(Origin::NONE, c).unwrap();
+    let nop = proc.add_nop(Origin::NONE);
+    for id in [c, add, chk, nop] {
+        assert!(
+            !proc.value(id).is_terminal(),
+            "{:?} is not terminal",
+            proc.value(id).opcode()
+        );
+    }
+    // Check exits sideways but is NOT terminal (pinned effects are distinct).
+    assert!(proc.value(chk).exits_sideways());
+    assert!(!proc.value(chk).is_terminal());
+}
