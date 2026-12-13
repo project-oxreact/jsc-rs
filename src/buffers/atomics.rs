@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A VM owns every alias to a backing store. A read-modify-write runs
-//! uninterrupted under one exclusive borrow after all script hooks.
+//! A read-modify-write holds one exclusive storage guard across both
+//! operations. All script hooks run before acquiring that guard.
 //! No pointer escapes and no result conversion can call back into the VM.
 
 use super::*;

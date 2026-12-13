@@ -173,14 +173,15 @@
 //! throwing, and JSC's platform-specific `MAX_ARRAY_BUFFER_SIZE` limit is not
 //! enforced.
 //!
-//! Shared storage is confined to one VM thread. Bulk TypedArray methods live
-//! in [`crate::typed_methods`].
+//! SharedArrayBuffer wrappers are VM-local. Only their synchronized backing
+//! bytes can cross threads. Bulk methods live in [`crate::typed_methods`].
 
 use crate::wasm_exec::Memory;
 use core::fmt;
 use std::cell::{Ref, RefCell, RefMut};
 use std::ops::{Deref, DerefMut, Range};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The largest exact integer index accepted by `ToIndex`, 2^53 - 1.
 pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -727,14 +728,27 @@ impl Value {
     }
 }
 
+/// No VM pointers or views cross the agent boundary. The length is the
+/// initialized prefix of the vector, published under the same lock as
+/// scalar stores, DataView access and atomic read-modify-write operations.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedBacking {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    maximum: Option<usize>,
+}
+
+impl SharedBacking {
+    fn lock(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.bytes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Where the bytes of a buffer are.
 #[derive(Debug)]
 enum Storage {
     /// Bytes the buffer owns.
     Owned(Vec<u8>),
-    /// Non-detachable storage. All aliases use the same VM-local borrow
-    /// guard. Neither the handle nor any view can cross a thread boundary.
-    Shared(Vec<u8>),
+    Shared(SharedBacking),
     /// The bytes of a WebAssembly memory, shared with whoever else holds the
     /// memory (its instances, and the host). The buffer is good only for as
     /// long as the memory has not grown since it was made: `generation` is
@@ -751,7 +765,8 @@ enum Storage {
 /// Bytes read out of a [`Storage`].
 enum Bytes<'a> {
     Plain(&'a [u8]),
-    Shared(Ref<'a, [u8]>),
+    Memory(Ref<'a, [u8]>),
+    Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
 }
 
 impl Deref for Bytes<'_> {
@@ -760,7 +775,8 @@ impl Deref for Bytes<'_> {
     fn deref(&self) -> &[u8] {
         match self {
             Bytes::Plain(bytes) => bytes,
-            Bytes::Shared(bytes) => bytes,
+            Bytes::Memory(bytes) => bytes,
+            Bytes::Locked(bytes, range) => &bytes[range.clone()],
         }
     }
 }
@@ -768,7 +784,8 @@ impl Deref for Bytes<'_> {
 /// Bytes written into a [`Storage`].
 enum BytesMut<'a> {
     Plain(&'a mut [u8]),
-    Shared(RefMut<'a, [u8]>),
+    Memory(RefMut<'a, [u8]>),
+    Locked(MutexGuard<'a, Vec<u8>>, Range<usize>),
 }
 
 impl Deref for BytesMut<'_> {
@@ -777,7 +794,8 @@ impl Deref for BytesMut<'_> {
     fn deref(&self) -> &[u8] {
         match self {
             BytesMut::Plain(bytes) => bytes,
-            BytesMut::Shared(bytes) => bytes,
+            BytesMut::Memory(bytes) => bytes,
+            BytesMut::Locked(bytes, range) => &bytes[range.clone()],
         }
     }
 }
@@ -786,7 +804,8 @@ impl DerefMut for BytesMut<'_> {
     fn deref_mut(&mut self) -> &mut [u8] {
         match self {
             BytesMut::Plain(bytes) => bytes,
-            BytesMut::Shared(bytes) => bytes,
+            BytesMut::Memory(bytes) => bytes,
+            BytesMut::Locked(bytes, range) => &mut bytes[range.clone()],
         }
     }
 }
@@ -794,7 +813,8 @@ impl DerefMut for BytesMut<'_> {
 impl Storage {
     fn len(&self) -> usize {
         match self {
-            Storage::Owned(data) | Storage::Shared(data) => data.len(),
+            Storage::Owned(data) => data.len(),
+            Storage::Shared(data) => data.lock().len(),
             Storage::Memory {
                 memory,
                 fixed_shared_length,
@@ -806,33 +826,43 @@ impl Storage {
     /// The bytes in `range`, if they are all inside the storage and, for a
     /// memory, nothing else is writing it.
     fn get(&self, range: Range<usize>) -> Option<Bytes<'_>> {
-        if range.end > self.len() {
-            return None;
-        }
         match self {
-            Storage::Owned(data) | Storage::Shared(data) => data.get(range).map(Bytes::Plain),
+            Storage::Owned(data) => data.get(range).map(Bytes::Plain),
+            Storage::Shared(data) => {
+                let bytes = data.lock();
+                bytes.get(range.clone())?;
+                Some(Bytes::Locked(bytes, range))
+            }
+            Storage::Memory {
+                fixed_shared_length: Some(n),
+                ..
+            } if range.end > *n => None,
             Storage::Memory { memory, .. } => {
                 let bytes = memory.borrow_bytes()?;
                 Ref::filter_map(bytes, |bytes| bytes.get(range))
                     .ok()
-                    .map(Bytes::Shared)
+                    .map(Bytes::Memory)
             }
         }
     }
 
     fn get_mut(&mut self, range: Range<usize>) -> Option<BytesMut<'_>> {
-        if range.end > self.len() {
-            return None;
-        }
         match self {
-            Storage::Owned(data) | Storage::Shared(data) => {
-                data.get_mut(range).map(BytesMut::Plain)
+            Storage::Owned(data) => data.get_mut(range).map(BytesMut::Plain),
+            Storage::Shared(data) => {
+                let bytes = data.lock();
+                bytes.get(range.clone())?;
+                Some(BytesMut::Locked(bytes, range))
             }
+            Storage::Memory {
+                fixed_shared_length: Some(n),
+                ..
+            } if range.end > *n => None,
             Storage::Memory { memory, .. } => {
                 let bytes = memory.borrow_bytes_mut()?;
                 RefMut::filter_map(bytes, |bytes| bytes.get_mut(range))
                     .ok()
-                    .map(BytesMut::Shared)
+                    .map(BytesMut::Memory)
             }
         }
     }
@@ -948,14 +978,28 @@ impl ArrayBuffer {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(length).ok()?;
         bytes.resize(length, 0);
-        Some(Self {
+        Some(Self::from_shared(SharedBacking {
+            bytes: Arc::new(Mutex::new(bytes)),
+            maximum: max,
+        }))
+    }
+
+    pub(crate) fn from_shared(backing: SharedBacking) -> Self {
+        Self {
             inner: SharedBuffer::new(BufferInner {
-                data: Storage::Shared(bytes),
-                max_byte_length: max,
+                max_byte_length: backing.maximum,
+                data: Storage::Shared(backing),
                 detached: false,
                 of_memory: false,
             }),
-        })
+        }
+    }
+
+    pub(crate) fn shared_backing(&self) -> Option<SharedBacking> {
+        match &self.inner.borrow().data {
+            Storage::Shared(backing) => Some(backing.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn is_shared(&self) -> bool {
@@ -963,7 +1007,7 @@ impl ArrayBuffer {
     }
 
     pub(crate) fn grow(&self, length: usize) -> bool {
-        let mut inner = self.inner.borrow_mut();
+        let inner = self.inner.borrow();
         if inner.max_byte_length.is_none_or(|max| length > max) {
             return false;
         }
@@ -973,10 +1017,12 @@ impl ArrayBuffer {
             };
             return delta.is_multiple_of(65536) && memory.grow((delta / 65536) as u32).is_some();
         }
-        let Storage::Shared(data) = &mut inner.data else {
+        let Storage::Shared(data) = &inner.data else {
             return false;
         };
-        if length < data.len() || data.try_reserve_exact(length - data.len()).is_err() {
+        let mut data = data.lock();
+        let current = data.len();
+        if length < current || data.try_reserve_exact(length - current).is_err() {
             return false;
         }
         data.resize(length, 0);
@@ -984,7 +1030,7 @@ impl ArrayBuffer {
     }
 
     /// Copy between distinct buffers after species construction. No borrows
-    /// survive a call into script, and no temporary byte array is necessary.
+    /// survive a call into script.
     pub(crate) fn copy_range_to(&self, start: usize, count: usize, dest: &Self) -> bool {
         if Rc::ptr_eq(&self.inner, &dest.inner) {
             return false;
@@ -992,6 +1038,24 @@ impl ArrayBuffer {
         let Some(end) = start.checked_add(count) else {
             return false;
         };
+        // Concurrent A -> B and B -> A copies must not deadlock. Take
+        // bounded snapshots and release the source before locking the
+        // target. Shared lengths never decrease.
+        if let (Some(src), Some(dst)) = (self.shared_backing(), dest.shared_backing()) {
+            if Arc::ptr_eq(&src.bytes, &dst.bytes)
+                || end > src.lock().len()
+                || count > dst.lock().len()
+            {
+                return false;
+            }
+            let mut chunk = [0; 4096];
+            for i in (0..count).step_by(chunk.len()) {
+                let n = (count - i).min(chunk.len());
+                chunk[..n].copy_from_slice(&src.lock()[start + i..start + i + n]);
+                dst.lock()[i..i + n].copy_from_slice(&chunk[..n]);
+            }
+            return true;
+        }
         let source = self.inner.borrow();
         let mut target = dest.inner.borrow_mut();
         // Different species results may alias the same WebAssembly
@@ -2503,6 +2567,54 @@ mod tests {
                 value.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn shared_backing_crosses_threads_without_wrappers() {
+        let buffer = ArrayBuffer::new_shared(8, Some(16)).unwrap();
+        let view = TypedArray::new(&buffer, ElementType::BigInt64, 0, None).unwrap();
+        let mut jobs = vec![];
+        for _ in 0..3 {
+            let backing = buffer.shared_backing().unwrap();
+            jobs.push(std::thread::spawn(move || {
+                let alias = ArrayBuffer::from_shared(backing);
+                let view = TypedArray::new(&alias, ElementType::BigInt64, 0, None).unwrap();
+                assert!(alias.grow(16));
+                for _ in 0..64 {
+                    view.atomic_access(0, AtomicAction::Add(1)).unwrap();
+                }
+            }));
+        }
+        for job in jobs {
+            job.join().unwrap();
+        }
+        assert_eq!(view.length(), 2);
+        assert_eq!(view.get(0), Some(Value::BigInt64(192)));
+        assert_eq!(view.get(1), Some(Value::BigInt64(0)));
+        assert!(!buffer.grow(8));
+        assert!(ArrayBuffer::new(8).shared_backing().is_none());
+        assert!(
+            ArrayBuffer::from_memory(&Memory::new_shared(1, 2).unwrap())
+                .shared_backing()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn opposite_shared_copies_never_nest_locks() {
+        let a = ArrayBuffer::new_shared(4200, None).unwrap();
+        let b = ArrayBuffer::new_shared(4200, None).unwrap();
+        let x = a.shared_backing().unwrap();
+        let y = b.shared_backing().unwrap();
+        let job = std::thread::spawn(move || {
+            let src = ArrayBuffer::from_shared(y);
+            let dst = ArrayBuffer::from_shared(x);
+            assert!(src.copy_range_to(1, 4199, &dst));
+        });
+        assert!(a.copy_range_to(1, 4199, &b));
+        job.join().unwrap();
+        let alias = ArrayBuffer::from_shared(b.shared_backing().unwrap());
+        assert!(!alias.copy_range_to(0, 1, &b));
     }
 
     #[test]
