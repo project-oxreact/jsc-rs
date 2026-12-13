@@ -211,6 +211,9 @@ enum Exit {
         resume: usize,
         dst: i32,
         branch: Option<(usize, bool)>,
+        /// A register that also receives the value: the operand of an update,
+        /// which goes on from the number its conversion gave.
+        also: Option<i32>,
         operands: Vec<RuntimeValue>,
     },
     InstanceCheck {
@@ -513,6 +516,8 @@ impl Frame<'_> {
                     BuiltinFrame::ShiftRight => "op_rshift",
                     BuiltinFrame::UnsignedShiftRight => "op_urshift",
                     BuiltinFrame::BitNot => "op_bitnot",
+                    BuiltinFrame::Negate => "op_negate",
+                    BuiltinFrame::ToNumeric => "op_to_numeric",
                     _ => "op_to_string",
                 },
             }),
@@ -1361,6 +1366,7 @@ where
                                     resume: pc,
                                     dst: 0,
                                     branch: Some((target, when)),
+                                    also: None,
                                     operands: vec![a, b],
                                 });
                             }
@@ -1376,9 +1382,10 @@ where
                     let dst = reg(0)?;
                     let a = read(1)?;
                     // These convert their operand to a number or a BigInt first.
-                    // An object operand of `~` goes to a frame instead, which
-                    // also reads a WebAssembly global as the value it holds.
-                    let a = if matches!(op, "negate" | "to_number" | "to_numeric" | "unsigned") {
+                    // An object operand of `~`, `-` or an update goes to a frame
+                    // instead, which also reads a WebAssembly global as the
+                    // value it holds.
+                    let a = if matches!(op, "to_number" | "unsigned") {
                         a.wasm_operand()?
                     } else {
                         a
@@ -1412,10 +1419,27 @@ where
                                 resume: pc,
                                 dst,
                                 branch: None,
+                                also: None,
                                 operands: vec![a],
                             });
                         }
                         "to_string" => a.intrinsic_string()?.ok_or_else(|| unsupported.clone())?,
+                        "negate" | "to_numeric" if a.is_object_like() => {
+                            let (frame, also) = if op == "negate" {
+                                (BuiltinFrame::Negate, None)
+                            } else {
+                                (BuiltinFrame::ToNumeric, Some(reg(1)?))
+                            };
+                            return Ok(Exit::Conversion {
+                                frame,
+                                offset: inst.offset(),
+                                resume: pc,
+                                dst,
+                                branch: None,
+                                also,
+                                operands: vec![a],
+                            });
+                        }
                         "negate" => match &a {
                             RuntimeValue::BigInt(number) => bigint::negate(number),
                             _ => Word::from_number_purified(-a.try_to_number()?).into(),
@@ -1428,6 +1452,7 @@ where
                                 resume: pc,
                                 dst,
                                 branch: None,
+                                also: None,
                                 operands: vec![a],
                             });
                         }
@@ -1549,6 +1574,7 @@ where
                                     resume: pc,
                                     dst,
                                     branch: None,
+                                    also: None,
                                     operands,
                                 });
                             }
@@ -1559,6 +1585,7 @@ where
                                     resume: pc,
                                     dst,
                                     branch: None,
+                                    also: None,
                                     operands: vec![a, b],
                                 });
                             }
@@ -1573,6 +1600,7 @@ where
                                     resume: pc,
                                     dst,
                                     branch: None,
+                                    also: None,
                                     operands: vec![a, b],
                                 });
                             }

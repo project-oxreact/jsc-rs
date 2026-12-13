@@ -50,6 +50,10 @@ pub(crate) enum BuiltinFrame {
     UnsignedShiftRight,
     /// `~a` where `a` is an object.
     BitNot,
+    /// `-a` where `a` is an object.
+    Negate,
+    /// The number or BigInt an update reads from an object operand.
+    ToNumeric,
     /// `a * 1` and `1 * a` with an object `a`, which the pinned engine reads
     /// as a unary plus: the number hint, then a number.
     ToNumber,

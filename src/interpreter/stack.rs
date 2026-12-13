@@ -253,6 +253,11 @@ enum Destination {
         target: usize,
         when: bool,
     },
+    /// The value also replaces another register.
+    Both {
+        dst: i32,
+        also: i32,
+    },
     ReflectSet(i32),
     ConstructorPrototype,
 }
@@ -414,6 +419,10 @@ impl<'a, B> Activation<'a, B> {
                     )?;
                 self.dst = Destination::Discard;
                 Ok(())
+            }
+            Destination::Both { dst, also } => {
+                self.frame().0.write(also, value.clone())?;
+                self.frame().0.write(dst, value)
             }
             Destination::Branch { target, when } => {
                 if value.truthy() == when {
@@ -1592,12 +1601,14 @@ fn execute_script_inner<B: ScriptHost>(
                 resume,
                 dst,
                 branch,
+                also,
                 operands,
             } => {
                 active.pc = resume;
-                active.dst = match branch {
-                    Some((target, when)) => Destination::Branch { target, when },
-                    None => Destination::Register(dst),
+                active.dst = match (branch, also) {
+                    (Some((target, when)), _) => Destination::Branch { target, when },
+                    (None, Some(also)) => Destination::Both { dst, also },
+                    (None, None) => Destination::Register(dst),
                 };
                 active.call_site = offset;
                 stack.enter_builtin(

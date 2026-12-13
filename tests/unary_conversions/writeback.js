@@ -1,0 +1,43 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+var log = [];
+function rec(name, v) { return function () { log.push(name); return v; }; }
+function obj(v) { return {valueOf: function () { return v; }}; }
+show("member postfix", function () { var o = {a: obj(5)}; var r = o.a++; return r + " " + o.a + " " + typeof o.a; });
+show("member prefix", function () { var o = {a: obj(5)}; var r = ++o.a; return r + " " + o.a + " " + typeof o.a; });
+show("member decrement", function () { var o = {a: obj(5)}; var r = o.a--; var s = --o.a; return r + " " + s + " " + o.a; });
+show("indexed element", function () { var a = [obj(5), obj(6)]; var r = a[0]++; var s = --a[1]; return [r, s, a[0], a[1], typeof a[0]].join(); });
+show("computed key once", function () { log = []; var o = {k: obj(5)}; function key() { log.push("key"); return "k"; } var r = o[key()]++; return r + " " + o.k + " [" + log.join() + "]"; });
+show("getter and setter order", function () { log = []; var o = {get p() { log.push("get"); return {valueOf: function () { log.push("conv"); return 3; }}; }, set p(v) { log.push("set" + v); }}; var r = o.p++; var s = ++o.p; var t = --o.p; var u = o.p--; return [r, s, t, u].join() + " [" + log.join() + "]"; });
+show("setter sees a number", function () { var seen; var o = {get p() { return obj(10); }, set p(v) { seen = typeof v; }}; o.p++; return seen; });
+show("setter throws", function () { var o = {get p() { return obj(1); }, set p(v) { throw new RangeError("set"); }}; return o.p++; });
+show("getter throws", function () { var o = {get p() { throw new RangeError("get"); }}; return o.p++; });
+show("hook throws before the setter", function () { log = []; var o = {get p() { return {valueOf: function () { throw new RangeError("conv"); }}; }, set p(v) { log.push("set"); }}; try { o.p++; } catch (e) { return e.message + " [" + log.join() + "]"; } });
+show("no setter in strict code", function () { "use strict"; var o = {get p() { return obj(1); }}; return o.p++; });
+show("no setter in sloppy code", function () { var o = {get p() { return obj(1); }}; var r = o.p++; return typeof r + " " + r; });
+show("frozen object in strict code", function () { "use strict"; var o = Object.freeze({a: obj(1)}); return o.a++; });
+show("frozen object in sloppy code", function () { var o = Object.freeze({a: obj(1)}); var r = o.a++; return typeof r + " " + typeof o.a; });
+show("inherited setter", function () { log = []; var proto = {set q(v) { log.push("set" + v); }, get q() { return obj(4); }}; var o = Object.create(proto); o.q++; return log.join(); });
+show("proxy get and set", function () { log = []; var p = new Proxy({a: obj(5)}, {get: function (t, k, r) { log.push("get " + String(k)); return t[k]; }, set: function (t, k, v, r) { log.push("set " + String(k) + " " + typeof v); t[k] = v; return true; }}); var r = p.a++; return r + " [" + log.join(",") + "]"; });
+show("proxy trap throws", function () { var p = new Proxy({a: obj(5)}, {set: function () { throw new RangeError("trap"); }}); return p.a++; });
+show("proxy for the hook", function () { var o = {a: new Proxy({valueOf: function () { return 8; }}, {})}; var r = o.a++; return r + " " + o.a; });
+show("proxy get trap for the hook", function () { log = []; var h = new Proxy({valueOf: function () { return 8; }}, {get: function (t, k) { log.push(typeof k == "symbol" ? k.toString() : k); return t[k]; }}); var o = {a: h}; var r = -o.a; var s = o.a++; return [r, s, o.a].join() + " [" + log.join(",") + "]"; });
+show("revoked proxy", function () { var r = Proxy.revocable({}, {}); r.revoke(); var x = r.proxy; return x++; });
+show("revoked proxy for minus", function () { var r = Proxy.revocable({}, {}); r.revoke(); return -r.proxy; });
+show("private field", function () { class A { #x = obj(5); inc() { return this.#x++; } pre() { return ++this.#x; } get() { return this.#x; } } var a = new A(); var r = a.inc(); var s = a.pre(); return [r, s, a.get()].join(); });
+show("private accessor", function () { log = []; class A { get #p() { log.push("get"); return obj(2); } set #p(v) { log.push("set" + v); } run() { return this.#p++; } } return new A().run() + " [" + log.join() + "]"; });
+show("static field", function () { class A { static s = obj(5); } var r = A.s++; var t = --A.s; return [r, t, A.s].join(); });
+show("super property", function () { class B { get v() { return obj(3); } set v(x) { log.push("set" + x); } } class D extends B { run() { log = []; var r = super.v++; return r + " [" + log.join() + "]"; } } return new D().run(); });
+show("captured variable", function () { var x = obj(5); function f() { return x++; } var r = f(); var s = (function () { return ++x; })(); return [r, s, x].join(); });
+show("captured variable read by the hook", function () { var x; x = {valueOf: function () { return typeof x; }}; var r = x++; return r + " " + x; });
+show("hook changes the variable", function () { var x; x = {valueOf: function () { x = 100; return 5; }}; var r = x++; return r + " " + x; });
+show("hook changes the member", function () { var o = {}; o.a = {valueOf: function () { o.a = 100; return 5; }}; var r = o.a++; return r + " " + o.a; });
+show("const update", function () { const c = obj(1); try { c++; } catch (e) { return e.name + " " + typeof c; } });
+show("const update of a primitive", function () { const c = 1; try { c++; } catch (e) { return e.name + " " + c; } });
+show("let in a loop", function () { var s = []; for (let i = obj(0); i < 3; i++) { s.push(i); } return s.join(); });
+show("update in a for loop", function () { var s = 0; for (var i = obj(0); i < 5; i++) { s += i; } return s; });
+show("update of a parameter", function () { function f(a) { a++; return a; } function g(a) { return a--; } return f(obj(4)) + " " + g(obj(4)); });
+show("update of arguments", function () { function f(a) { arguments[0]++; return a; } return f(obj(4)); });
+show("update of a destructured name", function () { var {a} = {a: obj(3)}; a++; var [b] = [obj(4)]; --b; return a + " " + b; });
+show("update on the result of a call", function () { function f() { return {x: obj(1)}; } var r = f().x++; return r; });
+show("optional chain base", function () { var o = {a: {b: obj(1)}}; var r = o.a.b++; return r + " " + o.a.b; });
+show("with statement is left alone", function () { return typeof eval("var w = 1; w++"); });

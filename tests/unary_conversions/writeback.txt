@@ -1,0 +1,39 @@
+member postfix 5 6 number
+member prefix 6 6 number
+member decrement 5 3 3
+indexed element 5,5,6,5,number
+computed key once 5 6 [key]
+getter and setter order 3,4,2,3 [get,conv,set4,get,conv,set4,get,conv,set2,get,conv,set2]
+setter sees a number number
+setter throws RangeError: set
+getter throws RangeError: get
+hook throws before the setter conv []
+no setter in strict code TypeError: Attempted to assign to readonly property.
+no setter in sloppy code number 1
+frozen object in strict code TypeError: Attempted to assign to readonly property.
+frozen object in sloppy code number object
+inherited setter set5
+proxy get and set 5 [get a,set a number]
+proxy trap throws RangeError: trap
+proxy for the hook 8 9
+proxy get trap for the hook -8,8,9 [Symbol(Symbol.toPrimitive),valueOf,Symbol(Symbol.toPrimitive),valueOf]
+revoked proxy TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+revoked proxy for minus TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+private field 5,7,7
+private accessor 2 [get,set3]
+static field 5,5,5
+super property 3 [set4]
+captured variable 5,7,7
+captured variable read by the hook NaN NaN
+hook changes the variable 5 6
+hook changes the member 5 6
+const update TypeError object
+const update of a primitive TypeError 1
+let in a loop [object Object],1,2
+update in a for loop 10
+update of a parameter 5 4
+update of arguments 5
+update of a destructured name 4 3
+update on the result of a call 1
+optional chain base 1 2
+with statement is left alone number

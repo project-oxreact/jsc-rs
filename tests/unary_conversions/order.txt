@@ -1,0 +1,41 @@
+plus calls the hook once 5 [v]
+minus calls the hook once -5 [v]
+prefix increment once 6,6 [v]
+postfix increment once 5,6 [v]
+prefix decrement once 4,4 [v]
+postfix decrement once 5,4 [v]
+valueOf before toString 8,-8,8,9 [v,v,v]
+object result moves on 9,-9 [v,t,v,t]
+toString only 7,-7,8
+number hint 4,-4,4,3 number,number,number,number
+toPrimitive returns object TypeError: Symbol.toPrimitive returned an object
+toPrimitive returns object for update TypeError: Symbol.toPrimitive returned an object
+toPrimitive not callable TypeError: Symbol.toPrimitive is not a function, undefined, or null
+none callable TypeError: No default value
+null prototype TypeError: No default value
+getter order -3 get
+strings from hooks 12,-12,-16,0,1000,NaN
+object text is NaN NaN,NaN,0,-5,NaN,0,7
+undefined and null from hooks NaN,NaN,0,true
+boolean from hook 1,-1,0
+negative zero true,true,true,true
+update of negative zero true,1
+doubles -1.5,-Infinity,-Infinity,-1e+308,-5e-324
+update arithmetic 2.5,-2,9007199254740992,Infinity,NaN
+update of an int boundary 2147483648,-2147483649
+hook throws RangeError: boom
+hook throws for plus RangeError: boom
+hook throws for increment RangeError: boom
+failed update keeps the value object false
+exception caught in the caller caught in hook
+hooks nest -8
+recursion -3
+negation of negation 4,4,-4,-4,-1
+update in an expression 11,7,12,7
+update order with the right side 11 x,rhs
+in a loop 0 80
+counting loop of hooks 210
+parameters -5,-3,-7,7,8,5,6,1,NaN,1
+generator 10
+class field -6 6
+typeof of results number,number,number,number

@@ -1,0 +1,41 @@
+number wrappers 5,-5,5,6,5,4 0 true
+string wrappers 12,-12,12,13,12,11 NaN,NaN,NaN,NaN,NaN,NaN
+boolean wrappers 1,-1,1,2,1,0 0,0,0,1,0,-1
+wrapper valueOf replaced 9,-9,9,10,9,8
+wrapper toString replaced 8,-8,8,9,8,7
+prototype valueOf replaced 42,-42,42,43,42,41
+bigint hooks -6,6,0,TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+bigint update 6,7,6,5 7,7,5,5 bigint
+bigint update big 1180591620717411303425,-1180591620717411303425
+bigint wrappers -5,5,6,4,4,bigint,bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+bigint from toPrimitive -5,5,6
+unary plus of bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | NaN
+bigint negation of primitives -1,1,0,5
+symbol operand TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number
+symbol from hook TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number
+symbol wrapper TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number
+failed update keeps the symbol symbol Symbol(k)
+array 5,-5,5,6,5,4 0,0,0,1,0,-1 3,-3,3,4,3,2 NaN,NaN,NaN,NaN,NaN,NaN 8,-8,8,9,8,7
+array element hook 9,-9,9,10,9,8
+array join replaced 6,-6,6,7,6,5
+typed array 6,-6,6,7,6,5 NaN,NaN,NaN,NaN,NaN,NaN 0,0,0,1,0,-1
+plain objects NaN,NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN,NaN
+function NaN,NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN,NaN
+error NaN,NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN,NaN
+map and set NaN,NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN,NaN
+regexp NaN,NaN,NaN,NaN,NaN,NaN
+date 10,-10,10,11,10,9 true
+date hook replaced 100,-100,100,101,100,99
+date toPrimitive replaced 0,0,0,1,0,-1
+global NaN,NaN,NaN,NaN,NaN,NaN
+wasm globals -5,5,-7,TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+primitive results 5,6,NaN,-5,0,0,NaN,1,0,NaN,0,0,16,1000
+primitive updates 6,NaN,1,NaN,2,6,2.5,17
+primitive postfix values 5,0,NaN,1,NaN,number
+negation edge cases 0,true,0,NaN,-Infinity,-2147483648,2147483648,-2147483648,0,true
+parameters in a hot loop 300 -4 5
+number loop 499500
+counters 100,2.5,-2,2147483648
+gc inside the hook -1208925819614629174706176,1208925819614629174706176,1208925819614629174706177,1208925819614629174706175
+gc inside the hook of a member 7,8
+gc with live operands 210

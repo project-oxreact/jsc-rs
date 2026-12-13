@@ -1,0 +1,14 @@
+foreign hook 6,-6,6,7
+foreign array NaN,NaN,NaN,NaN
+foreign wrappers 4,-4,4,5 6,-6,6,7 -9
+foreign bigint hook -9,9,10
+foreign bigint for plus true false Conversion from 'BigInt' to 'number' is not allowed.
+foreign hook throws true false far
+foreign hook throws for update true false far
+foreign hook is not callable false true
+foreign toPrimitive returns an object false true
+foreign symbol false true
+foreign symbol for update false true
+foreign proto hook 7,-7,7,8
+foreign member update 3 4 0
+foreign setter number

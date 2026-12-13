@@ -17,7 +17,7 @@
 //! kills a shell that outlives its timeout.
 //!
 //! A protocol that would need a script call, such as a replaced
-//! `Symbol.iterator` function, `Symbol.toPrimitive` or `Symbol.hasInstance`,
+//! `Symbol.iterator` function or `Symbol.hasInstance`,
 //! stops with an explicit unsupported error that names it. The tests below
 //! pin each of those.
 
@@ -287,10 +287,6 @@ fn extracted_string_iterator_requires_a_receiver() {
 #[test]
 fn protocols_that_need_a_script_call_name_themselves() {
     for (source, protocol) in [
-        (
-            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; -o",
-            "Symbol.toPrimitive",
-        ),
         (
             "function C() {} Object.defineProperty(C,Symbol.hasInstance,{value:()=>true}); 1 instanceof C",
             "Symbol.hasInstance",

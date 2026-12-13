@@ -193,12 +193,14 @@ fn a_value_without_text_to_convert_is_refused_by_name() {
 }
 
 #[test]
-fn the_other_operators_still_convert_natively() {
-    // Unary minus and the increments do not observe the hooks yet,
-    // where the binary operators and `~` do.
-    refused(
-        "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; -o",
-        "Symbol.toPrimitive",
+fn the_other_operators_observe_the_hooks_too() {
+    // Every unary and binary operator converts through the hooks of an
+    // object, in a frame of its own.
+    assert_eq!(
+        text(
+            "var o = {}; o[Symbol.toPrimitive] = function () { return 3; }; [-o, +o, o * 2, o | 4, ~o, o < 4].join()"
+        ),
+        "-3,3,6,7,-4,true"
     );
 }
 

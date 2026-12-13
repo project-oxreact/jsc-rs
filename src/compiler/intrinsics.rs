@@ -203,6 +203,25 @@ impl Compiler<'_> {
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }
+            Negate => {
+                let value = self.primitive(first, call, Hint::Compare)?;
+                let value = self.numeric(value)?;
+                let result = self.local()?;
+                self.emit(
+                    "op_negate",
+                    &[
+                        Register(result),
+                        Register(value),
+                        Unsigned(0),
+                        Unsigned(0x7e),
+                    ],
+                )?;
+                return Ok((result, 1));
+            }
+            ToNumeric => {
+                let value = self.primitive(first, call, Hint::Compare)?;
+                return Ok((self.numeric(value)?, 1));
+            }
             BitNot => {
                 let value = self.primitive(first, call, Hint::Compare)?;
                 let value = self.numeric(value)?;
