@@ -35,16 +35,27 @@
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
 //!
-//! JSClassCreate accepts the empty version-zero definition with or without
-//! kJSClassAttributeNoAutomaticPrototype. JSObjectMake accepts those classes
-//! with null private data. Their instances and automatic prototypes have
-//! independent private slots. Keys are copied as UTF-16, and values must
+//! JSClassCreate accepts version-zero callback-free classes with an optional
+//! parent and kJSClassAttributeNoAutomaticPrototype. Class chains are limited
+//! to 4,096 entries. JSValueIsObjectOfClass checks the instance's retained
+//! class chain within its group, independently of JavaScript prototype edits.
+//! Automatic prototypes have a distinct internal class. Names, callbacks,
+//! static members and custom global classes are unsupported.
+//!
+//! JSObjectMake stores the caller's opaque data pointer for class instances.
+//! JSObjectGetPrivate and JSObjectSetPrivate access this slot without a
+//! context. The group retires the slot on final release. The caller owns
+//! the data and synchronizes its use and lifetime, including across threads.
+//! The engine never dereferences or frees the pointer. Automatic prototypes
+//! start with a non-null internal token that callers must treat as opaque.
+//!
+//! Instances and automatic prototypes also have independent private
+//! properties. Keys are copied as UTF-16, and values must
 //! belong to the receiver's group. C null clears a slot. JavaScript null
 //! and undefined are stored values. Private edges count toward graph limits
 //! but do not affect public lookup, inheritance, enumeration or JSON.
 //! Default objects reject private writes and deletes and return C null on
-//! reads. Names, parents, callbacks, static members, raw private data and
-//! custom global classes are outside this class subset.
+//! reads. They ignore the initial data argument to JSObjectMake.
 //!
 //! The four JSObject property operations ending in ForKey accept primitive
 //! keys and their C-created wrappers. Strings keep their exact UTF-16 units.

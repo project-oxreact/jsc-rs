@@ -1,20 +1,29 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Adapted from WebKit Source/JavaScriptCore/API/JSCallbackObject.h,
-// JSClassRef.cpp and JSObjectRef.cpp. See src/embedding/NOTICE.
+// JSCallbackObjectFunctions.h, JSClassRef.cpp, JSValueRef.cpp and
+// JSObjectRef.cpp. See src/embedding/NOTICE.
 
 use super::mutation::{Cost, data, edit, link, payload_units};
-use super::{Entry, MAX_UNITS, Object, OpaqueJSContext, Properties, Value, Values, fresh_id};
+use super::{Entry, MAX_OBJECTS, MAX_UNITS, Object, OpaqueJSContext, Value, Values, fresh_id};
+use crate::embedding::OpaqueJSContextGroup;
 use std::collections::HashMap;
+use std::ffi::c_void;
+use std::ptr;
 use std::sync::{Arc, LazyLock, Mutex};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Class {
     id: usize,
     automatic_prototype: bool,
 }
 
+// A callback-free class is completely described by its immutable identity
+// and prototype flag. Keep the full lineage, derived first, independently
+// of the external handle counts. Flat storage avoids recursive destruction.
+type ClassChain = Arc<[Class]>;
+
 struct Retained {
-    class: Arc<Class>,
+    class: ClassChain,
     references: usize,
 }
 
@@ -23,15 +32,24 @@ struct Retained {
 static CLASSES: LazyLock<Mutex<HashMap<usize, Retained>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(in crate::embedding) fn create(automatic_prototype: bool) -> Option<usize> {
+pub(in crate::embedding) fn create(automatic_prototype: bool, parent: usize) -> Option<usize> {
+    let mut classes = CLASSES.lock().ok()?;
     let id = fresh_id()?;
-    CLASSES.lock().ok()?.insert(
+    let mut chain = vec![Class {
+        id,
+        automatic_prototype,
+    }];
+    if parent != 0 {
+        let parent = &classes.get(&parent)?.class;
+        if parent.len() >= MAX_OBJECTS {
+            return None;
+        }
+        chain.extend_from_slice(parent);
+    }
+    classes.insert(
         id,
         Retained {
-            class: Arc::new(Class {
-                id,
-                automatic_prototype,
-            }),
+            class: chain.into(),
             references: 1,
         },
     );
@@ -60,65 +78,101 @@ pub(in crate::embedding) fn release(id: usize) {
 // edges to values or extra JSValueProtect roots, even for self references.
 #[derive(Clone, Debug)]
 pub(super) struct PrivateProperties {
-    _class: Arc<Class>,
+    // Native automatic prototypes have an internal class of their own.
+    // They never match an externally created class.
+    class: Option<ClassChain>,
     pub(super) entries: HashMap<Arc<[u16]>, usize>,
 }
 
-fn publish(values: &mut Values, id: usize, class: Arc<Class>, mut properties: Properties) {
-    properties.private = Some(Box::new(PrivateProperties {
-        _class: class,
-        entries: HashMap::new(),
-    }));
-    let object = Object::Data {
-        id,
-        array: false,
-        properties: Box::new(properties),
-    };
-    values.insert(
-        id,
-        Entry {
-            value: Value::Object(Arc::new(object)),
-            protections: 0,
-        },
-    );
-}
-
 impl OpaqueJSContext {
-    pub(in crate::embedding) fn make_class_object(&self, class: usize) -> Option<usize> {
-        let class = CLASSES.lock().ok()?.get(&class)?.class.clone();
+    pub(in crate::embedding) fn is_object_of_class(&self, object: usize, class: usize) -> bool {
+        let Ok(values) = self.values.lock() else {
+            return false;
+        };
+        // Only the receiver's retained class chain matters. JavaScript can
+        // replace the prototype without changing this identity.
+        data(values.get(&object))
+            .and_then(|(_, props)| props.private.as_ref()?.class.as_ref())
+            .is_some_and(|chain| chain.iter().any(|entry| entry.id == class))
+    }
+
+    pub(in crate::embedding) fn make_class_object(
+        &self,
+        class: usize,
+        initial: *mut c_void,
+    ) -> Option<usize> {
+        let chain = CLASSES.lock().ok()?.get(&class)?.class.clone();
         let mut values = self.values.lock().ok()?;
         let id = fresh_id()?;
-        let mut props = self.prototypes.properties(false);
-        if class.automatic_prototype {
-            // An automatic prototype is itself a callback object, shared
-            // per global. It has separate, non-inherited private storage.
-            let key = (self.prototypes.object, class.id);
-            let prototype = if let Some(&cached) = values.class_prototypes.get(&key) {
-                Cost {
-                    objects: 1,
-                    ..Cost::default()
-                }
-                .check(&values, vec![cached], None)
-                .ok()?;
-                cached
-            } else {
-                let prototype = fresh_id()?;
-                publish(
-                    &mut values,
-                    prototype,
-                    class.clone(),
-                    self.prototypes.properties(false),
-                );
-                values.class_prototypes.insert(key, prototype);
-                prototype
-            };
-            props.prototype = Some(prototype);
-            publish(&mut values, id, class, props);
-            link(&mut values, id, prototype, true);
-        } else {
-            publish(&mut values, id, class, props);
+        let mut slots = vec![(id, initial)];
+        let mut pending = Vec::new();
+        let mut parent = None;
+        // Stage uncached prototypes before publishing anything. A class
+        // without an automatic prototype ends prototype construction only,
+        // leaving the full class chain available for identity queries.
+        for entry in chain.iter().take_while(|c| c.automatic_prototype) {
+            let key = (self.prototypes.object, entry.id);
+            if let Some(&cached) = values.class_prototypes.get(&key) {
+                parent = Some(cached);
+                break;
+            }
+            let prototype = fresh_id()?;
+            pending.push((key, prototype));
+            // Native JSC stores a per-global class context pointer here.
+            // Represent it by a distinct opaque token, never a Rust address.
+            slots.push((prototype, ptr::without_provenance_mut(fresh_id()?)));
         }
+        if slots.len() > MAX_OBJECTS {
+            return None;
+        }
+        if let Some(cached) = parent {
+            Cost {
+                objects: slots.len(),
+                ..Cost::default()
+            }
+            .check(&values, vec![cached], None)
+            .ok()?;
+        }
+        OpaqueJSContextGroup::register_private(self.group_id, &slots)?;
+        for (key, prototype) in pending.into_iter().rev() {
+            values.class_prototypes.insert(key, prototype);
+            self.publish_class_object(&mut values, prototype, None, parent);
+            parent = Some(prototype);
+        }
+        self.publish_class_object(&mut values, id, Some(chain), parent);
         Some(id)
+    }
+
+    fn publish_class_object(
+        &self,
+        values: &mut Values,
+        id: usize,
+        class: Option<ClassChain>,
+        parent: Option<usize>,
+    ) {
+        let mut properties = self.prototypes.properties(false);
+        if let Some(parent) = parent {
+            properties.prototype = Some(parent);
+        }
+        properties.private = Some(Box::new(PrivateProperties {
+            class,
+            entries: HashMap::new(),
+        }));
+        let object = Object::Data {
+            id,
+            array: false,
+            properties: Box::new(properties),
+        };
+        values.insert(
+            id,
+            Entry {
+                value: Value::Object(Arc::new(object)),
+                protections: 0,
+            },
+        );
+        if let Some(parent) = parent {
+            link(values, id, parent, true);
+        }
     }
 
     pub(in crate::embedding) fn private_property(
@@ -187,20 +241,129 @@ impl OpaqueJSContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedding::OpaqueJSContextGroup;
+    use crate::embedding::{JSObjectGetPrivate, JSObjectSetPrivate};
+
+    #[test]
+    fn retained_class_identity_is_independent_of_prototypes_and_handles() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let base = create(true, 0).unwrap();
+        let parent = create(false, base).unwrap();
+        let child = create(true, parent).unwrap();
+        release(base);
+        release(parent);
+        assert!(create(true, parent).is_none());
+        let obj = ctx.make_class_object(child, ptr::null_mut()).unwrap();
+        let proto = ctx.prototype(obj).unwrap();
+        // NoAutomaticPrototype on the middle class cuts off the JS
+        // prototype chain, while class membership still reaches the base.
+        assert_eq!(ctx.prototype(proto), Some(ctx.prototypes.object));
+        release(child);
+        ctx.set_prototype(obj, 0).unwrap();
+        for cls in [base, parent, child] {
+            assert!(ctx.is_object_of_class(obj, cls));
+            assert!(!ctx.is_object_of_class(proto, cls));
+        }
+        assert!(!ctx.is_object_of_class(obj, obj));
+        assert!(ctx.make_class_object(child, ptr::null_mut()).is_none());
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn final_release_retires_data_even_with_a_live_heap_snapshot() {
+        let group = OpaqueJSContextGroup::create().unwrap();
+        let id = OpaqueJSContext::create_in_group(group).unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let class = create(true, 0).unwrap();
+        let mut bytes = [0u8; 3];
+        let initial = ptr::from_mut(&mut bytes[1]).cast();
+        let obj = ctx.make_class_object(class, initial).unwrap();
+        let proto = ctx.prototype(obj).unwrap();
+        let internal = OpaqueJSContextGroup::get_private(proto).unwrap();
+        assert!(!internal.is_null() && internal != initial);
+        OpaqueJSContext::release(id);
+        assert_eq!(OpaqueJSContextGroup::get_private(obj), Some(initial));
+        OpaqueJSContextGroup::release(group);
+        // ctx still keeps the heap allocated. Neither the old entries nor
+        // an attempted late publication may expose a pointer through it.
+        assert!(ctx.decode(obj).is_some());
+        assert!(ctx.make_class_object(class, initial).is_none());
+        let replacement = OpaqueJSContext::create().unwrap();
+        let other = OpaqueJSContext::lookup(replacement).unwrap();
+        let next = other.make_class_object(class, ptr::null_mut()).unwrap();
+        for token in [obj, proto, id, group, class, 0] {
+            let handle = ptr::without_provenance_mut(token);
+            assert!(JSObjectGetPrivate(handle).is_null());
+            assert!(!JSObjectSetPrivate(handle, initial));
+        }
+        assert_eq!(
+            OpaqueJSContextGroup::get_private(next),
+            Some(ptr::null_mut())
+        );
+        OpaqueJSContext::release(replacement);
+        release(class);
+    }
+
+    #[test]
+    fn concurrent_slots_and_group_retirement_are_serialized() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let class = create(false, 0).unwrap();
+        let obj = ctx.make_class_object(class, ptr::null_mut()).unwrap();
+        let bytes = [1u8, 2];
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for byte in &bytes {
+                scope.spawn(|| {
+                    let object = ptr::without_provenance_mut(obj);
+                    let data = ptr::from_ref(byte).cast_mut().cast();
+                    barrier.wait();
+                    for _ in 0..32 {
+                        assert!(JSObjectSetPrivate(object, data));
+                        let current = JSObjectGetPrivate(object);
+                        assert!(
+                            bytes
+                                .iter()
+                                .any(|b| ptr::from_ref(b).cast_mut().cast() == current)
+                        );
+                        assert!(ctx.is_object_of_class(obj, class));
+                    }
+                });
+            }
+            barrier.wait();
+        });
+        // Either side can win this race. Once release finishes, even
+        // an in-flight writer cannot restore the entry.
+        std::thread::scope(|scope| {
+            for byte in &bytes {
+                scope.spawn(|| {
+                    let object = ptr::without_provenance_mut(obj);
+                    let data = ptr::from_ref(byte).cast_mut().cast();
+                    barrier.wait();
+                    let _ = JSObjectSetPrivate(object, data);
+                });
+            }
+            barrier.wait();
+            OpaqueJSContext::release(id);
+        });
+        let object = ptr::without_provenance_mut(obj);
+        assert!(JSObjectGetPrivate(object).is_null());
+        assert!(!JSObjectSetPrivate(object, ptr::null_mut()));
+        release(class);
+    }
 
     #[test]
     fn private_cycles_follow_group_lifetime_without_protection_counts() {
-        let class = create(true).unwrap();
+        let class = create(true, 0).unwrap();
         let weak_class = Arc::downgrade(&CLASSES.lock().unwrap()[&class].class);
         let group = OpaqueJSContextGroup::create().unwrap();
         let first = OpaqueJSContext::create_in_group(group).unwrap();
         let ctx = OpaqueJSContext::lookup(first).unwrap();
-        let a = ctx.make_class_object(class).unwrap();
-        let b = ctx.make_class_object(class).unwrap();
+        let a = ctx.make_class_object(class, ptr::null_mut()).unwrap();
+        let b = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);
         assert!(retain(class).is_none());
-        assert!(ctx.make_class_object(class).is_none());
+        assert!(ctx.make_class_object(class, ptr::null_mut()).is_none());
         ctx.set_private_property(a, &[0], b).unwrap();
         ctx.set_private_property(b, &[0], a).unwrap();
         let weak_heap = Arc::downgrade(&ctx.values);
@@ -233,8 +396,8 @@ mod tests {
     fn rejected_writes_preserve_links_and_private_payload_budget() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
-        let class = create(false).unwrap();
-        let owner = ctx.make_class_object(class).unwrap();
+        let class = create(false, 0).unwrap();
+        let owner = ctx.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);
         let child = ctx.make_object(None).unwrap();
         let text = ctx
@@ -272,9 +435,9 @@ mod tests {
         let other = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
         let foreign = OpaqueJSContext::lookup(other).unwrap();
-        let class = create(true).unwrap();
-        let a = ctx.make_class_object(class).unwrap();
-        let b = foreign.make_class_object(class).unwrap();
+        let class = create(true, 0).unwrap();
+        let a = ctx.make_class_object(class, ptr::null_mut()).unwrap();
+        let b = foreign.make_class_object(class, ptr::null_mut()).unwrap();
         release(class);
         let plain = ctx.make_object(None).unwrap();
         let before = ctx.values.lock().unwrap().len();

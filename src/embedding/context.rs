@@ -72,6 +72,7 @@ fn register_immediate(values: &mut Values, word: ValueBits) -> Result<usize, Fai
 /// Private storage for an opaque C context. The public token is an ID,
 /// never the address of this allocation.
 pub struct OpaqueJSContext {
+    group_id: usize,
     values: Arc<Mutex<Values>>,
     name: Mutex<Option<Arc<[u16]>>>,
     failures: [usize; 4],
@@ -107,6 +108,7 @@ impl OpaqueJSContext {
         let prototypes = objects::Prototypes::create(&mut values)?;
         drop(values);
         let context = Arc::new(Self {
+            group_id: group.0,
             prototypes,
             values: storage,
             name: Mutex::default(),

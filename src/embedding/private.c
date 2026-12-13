@@ -159,7 +159,6 @@ static void check_invalid(JSContextRef ctx, JSObjectRef owner, JSStringRef key, 
     JSClassDefinition def = kJSClassDefinitionEmpty;
     def.finalize = unsupported;
     assert(!JSClassCreate(&def));
-    assert(!JSObjectMake(ctx, cls, &def));
 }
 #endif
 
@@ -174,8 +173,9 @@ int main(void)
     JSClassRef cls = JSClassCreate(&kJSClassDefinitionEmpty);
     assert(cls && JSClassRetain(cls) == cls);
     JSClassRelease(cls);
-    JSObjectRef owner = JSObjectMake(ctx, cls, NULL);
-    assert(owner);
+    int payload_marker = 42;
+    JSObjectRef owner = JSObjectMake(ctx, cls, &payload_marker);
+    assert(owner && JSObjectGetPrivate(owner) == &payload_marker);
     JSValueProtect(ctx, owner);
     check_prototypes(ctx, peer, cls, owner, slot);
 #ifdef RUST_SUBSET
@@ -183,6 +183,7 @@ int main(void)
 #endif
     JSClassRelease(cls);
     check_public(ctx, owner, slot);
+    assert(JSObjectGetPrivate(owner) == &payload_marker);
     JSStringRelease(slot);
 
     // A private edge is the only persistent link to the payload. Keep the
@@ -200,6 +201,8 @@ int main(void)
     key = JSStringCreateWithCharacters(units, 3);
     assert(JSObjectGetPrivateProperty(peer, owner, key) == payload);
     assert(JSObjectGetPrivateProperty(peer, owner, empty) == owner);
+    assert(JSObjectSetPrivate(owner, NULL) && !JSObjectGetPrivate(owner));
+    assert(JSObjectGetPrivateProperty(peer, owner, key) == payload);
     printf("peer %d %d\n", JSObjectGetPrivateProperty(peer, owner, key) == payload,
         JSObjectGetPrivateProperty(peer, owner, empty) == owner);
     JSObjectRef child = JSValueToObject(peer, JSObjectGetPrivateProperty(peer, owner, key), NULL);
@@ -217,5 +220,6 @@ int main(void)
     JSStringRelease(key);
     JSValueUnprotect(peer, owner);
     JSGlobalContextRelease(peer);
+    assert(payload_marker == 42);
     return ferror(stdout) ? 1 : 0;
 }

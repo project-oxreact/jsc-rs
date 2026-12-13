@@ -576,6 +576,19 @@ fn native_private_properties() {
     );
 }
 
+#[test]
+#[ignore = "requires WEBKIT_RELEASE headers and libJavaScriptCore, cc, pthreads and timeout"]
+fn native_class_identity() {
+    live_clients(
+        "classes",
+        &["src/embedding/classes.c"],
+        |reference, actual, tz| {
+            assert_eq!(reference.lines().count(), 8);
+            assert_eq!(actual, reference, "class identity and private data in {tz}");
+        },
+    );
+}
+
 fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)) {
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -612,11 +625,15 @@ fn live_clients(name: &str, sources: &[&str], compare: impl Fn(&str, &str, &str)
         if library == "jsc_rs" {
             cc.arg("-DRUST_SUBSET");
         }
+        cc.arg("-I").arg(native.join("JavaScriptCore/Headers"));
+        if name == "classes" {
+            // The threaded class client must build with public headers alone.
+            cc.arg("-pthread");
+        } else {
+            cc.arg("-I")
+                .arg(native.join("JavaScriptCore/PrivateHeaders"));
+        }
         let compiled = cc
-            .arg("-I")
-            .arg(native.join("JavaScriptCore/Headers"))
-            .arg("-I")
-            .arg(native.join("JavaScriptCore/PrivateHeaders"))
             .args(sources)
             .arg("-L")
             .arg(dir)

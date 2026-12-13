@@ -131,9 +131,9 @@ pub unsafe extern "C" fn JSObjectGetPropertyAtIndex(
     value_ref(unsafe { finish(&ctx, exception, result) })
 }
 
-/// Default objects ignore private data. Empty classes support private
-/// properties only, so reject raw private data for those objects. No
-/// argument is dereferenced.
+/// Default objects ignore private data. Class objects store the exact
+/// pointer without reading or taking ownership of its target. The caller
+/// remains responsible for the lifetime of the data.
 // SAFETY: This is the unique JSObjectRef.h export with this name and signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn JSObjectMake(
@@ -144,10 +144,8 @@ pub extern "C" fn JSObjectMake(
     value_ref(OpaqueJSContext::lookup(ctx.addr()).and_then(|ctx| {
         if class.is_null() {
             ctx.make_object(None).ok()
-        } else if data.is_null() {
-            ctx.make_class_object(class.addr())
         } else {
-            None
+            ctx.make_class_object(class.addr(), data)
         }
     }))
     .cast_mut()

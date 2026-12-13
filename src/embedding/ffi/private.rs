@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // WebKit Source/JavaScriptCore/API/JSObjectRef.h, JSObjectRefPrivate.h,
-// JSObjectRef.cpp and JSClassRef.cpp. See src/embedding/NOTICE.
+// JSObjectRef.cpp, JSClassRef.cpp and JSValueRef.{h,cpp}. See src/embedding/NOTICE.
 
 use super::{
-    JSClassRef, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext, value_ref,
+    JSClassRef, JSContextRef, JSObjectRef, JSStringRef, JSValueRef, OpaqueJSContext,
+    OpaqueJSContextGroup, value_ref,
 };
 use crate::embedding::context::private;
-use std::ffi::{c_int, c_uint};
+use std::ffi::{c_int, c_uint, c_void};
 use std::ptr;
 
 /// Layout of the pinned Linux x86-64 JSClassDefinition. The four data
 /// pointers and eleven callback pointers all have the size and alignment
-/// of usize and use all-zero bits for null. Only inspect these words for
-/// zero. Never dereference, call or retain any pointer from a definition.
+/// of usize and use all-zero bits for null. The parent is a library-issued
+/// integer token. All other pointer words must be zero. No member is
+/// dereferenced or called.
 #[repr(C)]
 pub struct JSClassDefinition {
     version: c_int,
     attributes: c_uint,
-    pointers: [usize; 15],
+    class_name: usize,
+    parent_class: usize,
+    members: [usize; 13],
 }
 
 const NO_AUTOMATIC_PROTOTYPE: c_uint = 1 << 1;
@@ -28,11 +32,14 @@ const NO_AUTOMATIC_PROTOTYPE: c_uint = 1 << 1;
 pub static kJSClassDefinitionEmpty: JSClassDefinition = JSClassDefinition {
     version: 0,
     attributes: 0,
-    pointers: [0; 15],
+    class_name: 0,
+    parent_class: 0,
+    members: [0; 13],
 };
 
-/// Create an empty class, optionally with kJSClassAttributeNoAutomaticPrototype.
-/// Named classes, parents, static members and callbacks are unsupported.
+/// Create a callback-free class, optionally with a live parent and/or
+/// kJSClassAttributeNoAutomaticPrototype. Named classes and static members
+/// are unsupported.
 ///
 /// # Safety
 /// A non-null definition must point to one aligned, fully initialized
@@ -46,11 +53,14 @@ pub unsafe extern "C" fn JSClassCreate(definition: *const JSClassDefinition) -> 
     };
     if definition.version != 0
         || definition.attributes & !NO_AUTOMATIC_PROTOTYPE != 0
-        || definition.pointers != [0; 15]
+        || definition.class_name != 0
+        || definition.members != [0; 13]
     {
         return ptr::null_mut();
     }
-    ptr::without_provenance_mut(private::create(definition.attributes == 0).unwrap_or(0))
+    ptr::without_provenance_mut(
+        private::create(definition.attributes == 0, definition.parent_class).unwrap_or(0),
+    )
 }
 
 /// Acquire a reference to a live class token. Unknown tokens return null.
@@ -65,6 +75,38 @@ pub extern "C" fn JSClassRetain(class: JSClassRef) -> JSClassRef {
 #[unsafe(no_mangle)]
 pub extern "C" fn JSClassRelease(class: JSClassRef) {
     private::release(class.addr());
+}
+
+/// Test the class chain of a value from this context group. The context,
+/// value and class are opaque tokens. Foreign values and non-objects fail.
+// SAFETY: Unique JSValueRef.h export with the pinned signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSValueIsObjectOfClass(
+    ctx: JSContextRef,
+    value: JSValueRef,
+    class: JSClassRef,
+) -> bool {
+    OpaqueJSContext::lookup(ctx.addr())
+        .is_some_and(|ctx| ctx.is_object_of_class(value.addr(), class.addr()))
+}
+
+/// Return the opaque data of a live class object, or null. Keep the group
+/// and caller-owned storage live and synchronize access to the pointee.
+/// An automatic prototype's initial implementation token is opaque and
+/// must never be dereferenced or freed.
+// SAFETY: Unique JSObjectRef.h export with the pinned signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectGetPrivate(object: JSObjectRef) -> *mut c_void {
+    OpaqueJSContextGroup::get_private(object.addr()).unwrap_or(ptr::null_mut())
+}
+
+/// Replace the opaque pointer, including with null. The library never
+/// dereferences, owns or frees either pointer. The caller synchronizes
+/// pointee access and lifetime independently of slot operations.
+// SAFETY: Unique JSObjectRef.h export with the pinned signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn JSObjectSetPrivate(object: JSObjectRef, data: *mut c_void) -> bool {
+    OpaqueJSContextGroup::set_private(object.addr(), data).is_some()
 }
 
 /// Store a group value in an own private slot. C null clears the slot.
