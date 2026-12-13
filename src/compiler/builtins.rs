@@ -100,7 +100,6 @@ pub(super) enum Host {
     BoundTarget,
     IsOrdinaryInstance,
     BindFunction,
-    BindDefault(bool),
     IteratorOp(crate::interpreter::IteratorOp),
     IteratorCursorMode,
     ArrayCursorIndex,
@@ -1700,7 +1699,6 @@ impl Builtin {
             Host::BoundTarget => return runtime.bound_target(first),
             Host::IsOrdinaryInstance => Word::from_bool(runtime.ordinary_instance_method(first)),
             Host::BindFunction => return runtime.bind_function(args),
-            Host::BindDefault(name) => return runtime.bind_default(first, name),
             Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),
             Host::IteratorCursorMode => {
                 return runtime.iterator_cursor_mode(first, argument(args, 1));

@@ -140,7 +140,6 @@ pub(super) struct Realm {
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
     bound_functions: RefCell<HashMap<Value, bound::Bound>>,
-    bind_defaults: RefCell<HashMap<Value, bound::Defaults>>,
     iterator_slots: RefCell<HashMap<Value, Rc<RefCell<iterator_helpers::Slot>>>>,
     string_cursors: RefCell<HashMap<Value, string_iterator::StringCursor>>,
     // BigInts are primitives but still need a traced cell when stored on an
@@ -288,9 +287,6 @@ impl Realm {
             .borrow_mut()
             .retain(|id| vm.is_live(*id).unwrap_or(true));
         self.bound_functions
-            .borrow_mut()
-            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
-        self.bind_defaults
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.iterator_slots

@@ -682,7 +682,6 @@ impl<'a> Compiler<'a> {
         let code = self.out.finish()?;
         Ok(Block {
             level: self.level,
-            bind_defaults: None,
             module_plan: None,
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,

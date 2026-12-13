@@ -222,7 +222,8 @@ impl Realm {
         let function = if kind.is_object_intrinsic() {
             self.vm_function(parent)?
         } else {
-            self.space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?
+            self.space
+                .new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?
         };
         let length = match kind {
             HostConstructor::Builtin(frame) => f64::from(frame.length()),

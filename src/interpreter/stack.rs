@@ -148,7 +148,6 @@ pub(crate) struct Block<B> {
     pub constants: Vec<RuntimeValue>,
     pub locals: usize,
     pub parameters: usize,
-    pub bind_defaults: Option<(Option<String>, u32)>,
     pub kind: FunctionKind,
     pub function_info: Option<FunctionInfo>,
     /// Local shared by the derived constructor and arrows that can call super.
@@ -724,6 +723,32 @@ impl<'a, B: Copy> Stack<'a, B> {
         Some(self.frame(id))
     }
 
+    fn enter_builtin(
+        &mut self,
+        method: BuiltinFrame,
+        receiver: RuntimeValue,
+        function: Option<RuntimeValue>,
+        args: &[RuntimeValue],
+        realm: &Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        let code = builtin_code(&mut self.builtins, method)?;
+        let parent = self.ancestor(0).ok_or(Error::Heap)?;
+        if let Some(mut child) = self.activate(code, args, parent, None, realm, available)? {
+            let caller = self.last_mut().ok_or(Error::Heap)?;
+            child.builtin_origin = Some((caller.block.clone(), caller.call_site));
+            child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
+            if let Some(function) = function {
+                child.registers[child.block.locals + CALLEE] = function;
+            }
+            self.push(child);
+        }
+        Ok(())
+    }
+
     // Direct calls to generator declarations also need a callee object:
     // the iterator inherits from the current value of its prototype.
     fn callback(
@@ -758,9 +783,6 @@ impl<'a, B: Copy> Stack<'a, B> {
                         Code::Eval(unit) => unit.1.clone(),
                     },
                 )?;
-                if let Some((name, length)) = &code.bind_defaults {
-                    realm.remember_bind_defaults(&value, name.as_deref(), *length)?;
-                }
                 self.capture(parent);
                 if declaration {
                     self.frame(parent.frame)
@@ -1344,11 +1366,11 @@ fn execute_script_inner<B: ScriptHost>(
                 active.pc = resume;
                 active.dst = Destination::Register(dst);
                 active.call_site = offset;
-                stack.builtin(
+                stack.enter_builtin(
                     BuiltinFrame::InstanceOf { ordinary: false },
                     constructor,
-                    &[value],
                     None,
+                    &[value],
                     &realm,
                     &mut available,
                 )?;
@@ -1453,18 +1475,14 @@ fn execute_script_inner<B: ScriptHost>(
                 if let Some(method) = builtin {
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
-                    let code = builtin_code(&mut stack.builtins, method)?;
-                    let parent = stack.ancestor(0).ok_or(Error::Heap)?;
-                    if let Some(mut child) =
-                        stack.activate(code, &args, parent, None, &realm, &mut available)?
-                    {
-                        child.builtin_origin = Some((block.clone(), offset));
-                        child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
-                        if let Some(function) = function {
-                            child.registers[child.block.locals + CALLEE] = function;
-                        }
-                        stack.push(child);
-                    }
+                    stack.enter_builtin(
+                        method,
+                        receiver,
+                        function,
+                        &args,
+                        &realm,
+                        &mut available,
+                    )?;
                     continue;
                 }
                 let request = match host_constructor {

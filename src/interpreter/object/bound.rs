@@ -38,11 +38,6 @@ pub(super) struct Bound {
     count: u32,
     pub(super) constructible: bool,
 }
-pub(super) struct Defaults {
-    name: Option<String>,
-    length: u32,
-}
-
 impl Realm {
     pub(super) fn install_bind(self: &Rc<Self>, function: Value) -> Result<(), ObjError> {
         let bind = self.dynamic_intrinsic(
@@ -66,48 +61,8 @@ impl Realm {
             &Descriptor::data(Some(bind), Some(true), Some(false), Some(true)),
         )
     }
-
-    // Ordinary script declarations do not yet expose all their initial
-    // descriptors. These defaults are private to bind; real descriptors
-    // and proxy operations take precedence.
-    pub(in crate::interpreter) fn remember_bind_defaults(
-        &self,
-        f: &R,
-        name: Option<&str>,
-        length: u32,
-    ) -> Result<(), Error> {
-        self.bind_defaults.borrow_mut().insert(
-            f.object()?.identity(),
-            Defaults {
-                name: name.map(str::to_owned),
-                length,
-            },
-        );
-        Ok(())
-    }
 }
 impl Runtime<'_> {
-    pub(crate) fn bind_default(&self, target: &R, name: bool) -> Result<R, Error> {
-        let realm = self.realm();
-        let id = target.object()?.identity();
-        let defaults = realm.bind_defaults.borrow();
-        let Some(defaults) = defaults.get(&id) else {
-            return Ok(Word::UNDEFINED.into());
-        };
-        if !name {
-            return Ok(Word::from_u32(defaults.length).into());
-        }
-        if !realm
-            .space
-            .has_own_property(id, &"name".into())
-            .map_err(|_| Error::Heap)?
-            && let Some(name) = &defaults.name
-        {
-            return Ok(R::text(name));
-        }
-        Ok(Word::UNDEFINED.into())
-    }
-
     pub(crate) fn bind_function(&self, args: &[R]) -> Result<R, Error> {
         let realm = self.realm();
         let [target, receiver, tail, length, name, proto] = args else {

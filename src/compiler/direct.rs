@@ -180,9 +180,6 @@ impl Compiler<'_> {
             name: function.name.clone(),
             span: function.span.start.offset..function.span.end.offset,
         });
-        if !function.is_async && !function.is_generator {
-            block.bind_defaults = Some((function.name.clone(), length));
-        }
         self.functions[slot] = Some(block);
         Ok(())
     }

@@ -46,12 +46,9 @@ impl Compiler<'_> {
             (0, 0),
             false,
         )?;
-        let length = self.emit_call(
-            Callee::Host(Host::BindDefault(false)),
-            &[target],
-            (0, 0),
-            false,
-        )?;
+        let length = self.local()?;
+        let empty = self.constant(Word::UNDEFINED)?;
+        self.mov(length, empty)?;
         let name_lookup = self.out.new_label();
         self.out.branch(
             opcode("op_jundefined_or_null"),
@@ -61,18 +58,7 @@ impl Compiler<'_> {
         let actual = self.get_member((target, key))?;
         self.mov(length, actual)?;
         self.out.bind(name_lookup)?;
-        let name = self.emit_call(
-            Callee::Host(Host::BindDefault(true)),
-            &[target],
-            (0, 0),
-            false,
-        )?;
-        let ready = self.out.new_label();
-        self.out
-            .branch(opcode("op_jnundefined_or_null"), &[Register(name)], ready)?;
-        let actual = self.iterator_member(target, "name")?;
-        self.mov(name, actual)?;
-        self.out.bind(ready)?;
+        let name = self.iterator_member(target, "name")?;
         let proto = self.emit_call(
             Callee::Host(Host::Reflect(ReflectMethod::GetPrototypeOf)),
             &[target],
