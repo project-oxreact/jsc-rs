@@ -52,16 +52,32 @@ use std::time::Instant;
 /// block. The next entry falls back to the interpreter for the rest of the run.
 pub const DEFAULT_MAX_EXIT_RETRIES: u32 = 2;
 
-/// Bound cached optimizing-tier plans and one batch enumeration.
-const MAX_DFG_ENTRIES: usize = 64;
+/// Bounded DFG admission, cancellation and instability policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfgPolicy {
+    /// Maximum resident compiled or refused plan slots.
+    pub max_entries: usize,
+    /// Maximum script positions examined by one explicit enumeration call.
+    pub scan_positions: usize,
+    /// Compile attempts allowed in one epoch. Exhaustion cancels later trials.
+    pub compile_attempts: usize,
+    /// Consecutive fallback/exit instability that stops a site.
+    pub instability_threshold: u32,
+    /// Stable epochs required before a stopped site may recover.
+    pub stable_epochs: u32,
+}
 
-/// Explicit enumeration examines a bounded number of script positions even
-/// when the cache still has room. Indexed admission handles later sites.
-const MAX_DFG_SCAN_POSITIONS: usize = MAX_DFG_ENTRIES * 4;
-
-/// A compiled graph that never executes natively is retired after this many
-/// consecutive fallbacks. Interpreted work is never charged for the decline.
-const MAX_NONPROFITABLE_FALLBACKS: u32 = 4;
+impl Default for DfgPolicy {
+    fn default() -> Self {
+        Self {
+            max_entries: 64,
+            scan_positions: 256,
+            compile_attempts: 64,
+            instability_threshold: 4,
+            stable_epochs: 8,
+        }
+    }
+}
 
 /// Entry point selected from the optimizing-tier counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +205,16 @@ pub struct DfgStats {
     pub compile_nanos: u64,
     /// Compiled graphs retired because they never executed natively.
     pub nonprofitable_retired: usize,
+    /// Admissions declined by pressure, stop requests or instability.
+    pub admission_declines: usize,
+    /// Compile attempts cancelled before touching the backend.
+    pub cancelled_compiles: usize,
+    /// Dead or stopped cache slots evicted under pressure.
+    pub evicted_slots: usize,
+    /// Stopped sites that became eligible again after stable epochs.
+    pub recovered_sites: usize,
+    /// Sites stopped by instability feedback.
+    pub instability_stops: usize,
     /// `(function index, exit kind, semantic bytecode offset)` of the last
     /// guard exit.
     pub last_exit: Option<(Option<usize>, ExitKind, usize)>,
@@ -214,7 +240,21 @@ pub struct DfgBlockStats {
     pub fallbacks: u32,
     pub exits: u32,
     pub drift_recompiles: u32,
+    pub generation: u64,
+    pub instability: u32,
+    pub stable_epochs: u32,
     pub retired: bool,
+}
+
+/// Session-local instability feedback for one script site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SiteFeedback {
+    generation: u64,
+    instability: u32,
+    stable_epochs: u32,
+    stopped: bool,
+    declines: u32,
+    cancellations: u32,
 }
 
 /// One cached compiled block and its retry state.
@@ -226,6 +266,7 @@ struct DfgCompiledBlock {
     entries: u32,
     osr_entries: u32,
     fallbacks: u32,
+    generation: u64,
     disabled: bool,
 }
 
@@ -358,8 +399,13 @@ pub struct DfgTier<'a> {
     script: &'a Script,
     backend: Box<dyn DfgBackend>,
     cache: HashMap<Option<usize>, Result<DfgCompiledBlock, DfgRefusal>>,
+    feedback: HashMap<Option<usize>, SiteFeedback>,
     stats: DfgStats,
     max_exit_retries: u32,
+    policy: DfgPolicy,
+    attempts_left: usize,
+    scan_cursor: usize,
+    stop_requested: bool,
 }
 
 impl<'a> DfgTier<'a> {
@@ -370,9 +416,86 @@ impl<'a> DfgTier<'a> {
             script,
             backend: Box::new(ReferenceBackend),
             cache: HashMap::new(),
+            feedback: HashMap::new(),
             stats: DfgStats::default(),
             max_exit_retries: DEFAULT_MAX_EXIT_RETRIES,
+            policy: DfgPolicy::default(),
+            attempts_left: DfgPolicy::default().compile_attempts,
+            scan_cursor: 0,
+            stop_requested: false,
         }
+    }
+
+    /// Replace bounded admission and instability limits.
+    #[must_use]
+    pub fn with_policy(mut self, policy: DfgPolicy) -> Self {
+        self.policy = policy;
+        self.attempts_left = policy.compile_attempts;
+        self
+    }
+
+    /// Request cancellation of further compilation in this epoch.
+    pub fn request_stop(&mut self) {
+        self.stop_requested = true;
+    }
+
+    /// Clear an explicit stop request without advancing the epoch.
+    pub fn clear_stop(&mut self) {
+        self.stop_requested = false;
+    }
+
+    #[must_use]
+    pub fn policy(&self) -> DfgPolicy {
+        self.policy
+    }
+
+    fn begin_epoch(&mut self) {
+        self.attempts_left = self.policy.compile_attempts;
+        let stable_needed = self.policy.stable_epochs;
+        for (id, feedback) in &mut self.feedback {
+            feedback.stable_epochs = feedback.stable_epochs.saturating_add(1);
+            if feedback.stopped && feedback.stable_epochs >= stable_needed {
+                feedback.stopped = false;
+                feedback.instability = 0;
+                feedback.stable_epochs = 0;
+                feedback.generation = feedback.generation.saturating_add(1);
+                self.cache.remove(id);
+                self.stats.recovered_sites += 1;
+            }
+        }
+    }
+
+    fn can_compile(&mut self, id: Option<usize>) -> bool {
+        if self.stop_requested || self.attempts_left == 0 {
+            self.stats.admission_declines = self.stats.admission_declines.saturating_add(1);
+            self.stats.cancelled_compiles = self.stats.cancelled_compiles.saturating_add(1);
+            if let Some(feedback) = self.feedback.get_mut(&id) {
+                feedback.cancellations = feedback.cancellations.saturating_add(1);
+            }
+            return false;
+        }
+        self.attempts_left -= 1;
+        true
+    }
+
+    fn site_feedback(&mut self, id: Option<usize>) -> &mut SiteFeedback {
+        self.feedback.entry(id).or_default()
+    }
+
+    fn evict_dead_slot(&mut self) -> bool {
+        let dead = self.cache.iter().find_map(|(id, slot)| {
+            let dead = match slot {
+                Err(_) => true,
+                Ok(block) => block.disabled,
+            };
+            dead.then_some(*id)
+        });
+        let Some(id) = dead else {
+            return false;
+        };
+        self.cache.remove(&id);
+        self.stats.evicted_slots += 1;
+        true
     }
 
     /// Use an alternate compilation backend, such as a native emitter or an
@@ -424,28 +547,36 @@ impl<'a> DfgTier<'a> {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), crate::interpreter::Error>,
     ) -> Result<RuntimeValue, crate::interpreter::Error> {
+        self.begin_epoch();
         self.script.run_with_dfg(budget, print, self)
     }
 
-    /// Compile hot blocks found by a bounded explicit scan. The scan examines
-    /// at most [`MAX_DFG_SCAN_POSITIONS`] script positions and never grows the
-    /// cache past the same [`MAX_DFG_ENTRIES`] ceiling used by indexed
-    /// admission. Refusals are cached and never retried.
+    /// Compile hot blocks found by a bounded, fair scan. The scan starts at a
+    /// rotating cursor, examines at most the policy limit and stops on full
+    /// capacity. Only a live indexed request may evict a dead slot.
     pub fn compile_hot_candidates(&mut self) -> usize {
-        if self.cache.len() >= MAX_DFG_ENTRIES {
+        if self.stop_requested {
+            self.stats.cancelled_compiles = self.stats.cancelled_compiles.saturating_add(1);
             return 0;
         }
-        let positions = self
-            .script
-            .function_count()
-            .saturating_add(1)
-            .min(MAX_DFG_SCAN_POSITIONS);
+        let positions = self.script.function_count().saturating_add(1);
+        if positions == 0 {
+            return 0;
+        }
+        if self.cache.len() >= self.policy.max_entries {
+            self.stats.admission_declines = self.stats.admission_declines.saturating_add(1);
+            return 0;
+        }
+        let scan = self.policy.scan_positions.min(positions);
+        let start = self.scan_cursor % positions;
         let mut newly_compiled = 0;
         let mut scanned = 0_u64;
-        for position in 0..positions {
-            if self.cache.len() >= MAX_DFG_ENTRIES {
+        for step in 0..scan {
+            if self.cache.len() >= self.policy.max_entries {
+                self.stats.admission_declines = self.stats.admission_declines.saturating_add(1);
                 break;
             }
+            let position = (start + step) % positions;
             scanned = scanned.saturating_add(1);
             let id = match position {
                 0 => None,
@@ -455,8 +586,12 @@ impl<'a> DfgTier<'a> {
                 continue;
             };
             self.stats.candidate_yields = self.stats.candidate_yields.saturating_add(1);
-            if self.cache.contains_key(&id) {
+            if self.cache.contains_key(&id) || self.site_is_stopped(id) {
                 continue;
+            }
+            if !self.can_compile(id) {
+                self.site_feedback(id).declines = self.site_feedback(id).declines.saturating_add(1);
+                break;
             }
             match self.compile_timed(candidate) {
                 Ok(block) => {
@@ -466,10 +601,13 @@ impl<'a> DfgTier<'a> {
                 }
                 Err(refusal) => {
                     self.stats.refused_blocks += 1;
+                    self.site_feedback(id).declines =
+                        self.site_feedback(id).declines.saturating_add(1);
                     self.cache.insert(id, Err(refusal));
                 }
             }
         }
+        self.scan_cursor = (start + scanned as usize) % positions;
         self.stats.candidate_visits = self.stats.candidate_visits.saturating_add(scanned);
         newly_compiled
     }
@@ -478,12 +616,20 @@ impl<'a> DfgTier<'a> {
     /// the bounded Baseline ensure() path and avoids rescanning every function
     /// on each hook call.
     fn ensure(&mut self, function_index: Option<usize>) {
-        if self.cache.contains_key(&function_index) || self.cache.len() >= MAX_DFG_ENTRIES {
+        if self.cache.contains_key(&function_index) || self.site_is_stopped(function_index) {
             return;
         }
         let Some(candidate) = self.script.hot_dfg_candidate(function_index) else {
             return;
         };
+        if !self.can_compile(function_index) {
+            return;
+        }
+        if self.cache.len() >= self.policy.max_entries && !self.evict_dead_slot() {
+            self.attempts_left += 1;
+            self.stats.admission_declines = self.stats.admission_declines.saturating_add(1);
+            return;
+        }
         match self.compile_timed(candidate) {
             Ok(block) => {
                 self.stats.compiled_blocks += 1;
@@ -491,8 +637,28 @@ impl<'a> DfgTier<'a> {
             }
             Err(refusal) => {
                 self.stats.refused_blocks += 1;
+                self.site_feedback(function_index).declines = self
+                    .site_feedback(function_index)
+                    .declines
+                    .saturating_add(1);
                 self.cache.insert(function_index, Err(refusal));
             }
+        }
+    }
+
+    fn site_is_stopped(&self, id: Option<usize>) -> bool {
+        self.feedback.get(&id).is_some_and(|site| site.stopped)
+    }
+
+    fn sync_site_generation(&mut self, id: Option<usize>) {
+        let generation = self.feedback.get(&id).map_or(0, |site| site.generation);
+        let stale = self.cache.get(&id).is_some_and(|slot| {
+            slot.as_ref()
+                .is_ok_and(|block| block.generation != generation)
+        });
+        if stale {
+            self.cache.remove(&id);
+            self.stats.invalidations += 1;
         }
     }
 
@@ -518,13 +684,21 @@ impl<'a> DfgTier<'a> {
     #[must_use]
     pub fn block_stats(&self, function_index: Option<usize>) -> Option<DfgBlockStats> {
         let compiled = self.cache.get(&function_index)?.as_ref().ok()?;
+        let feedback = self
+            .feedback
+            .get(&function_index)
+            .copied()
+            .unwrap_or_default();
         Some(DfgBlockStats {
             entries: compiled.entries,
             osr_entries: compiled.osr_entries,
             fallbacks: compiled.fallbacks,
             exits: compiled.exits,
             drift_recompiles: compiled.drift_recompiles,
-            retired: compiled.disabled,
+            generation: feedback.generation,
+            instability: feedback.instability,
+            stable_epochs: feedback.stable_epochs,
+            retired: compiled.disabled || feedback.stopped,
         })
     }
 
@@ -558,6 +732,9 @@ impl<'a> DfgTier<'a> {
                 if let Some(compiled) = self.cache.get_mut(&id).and_then(|e| e.as_mut().ok()) {
                     compiled.disabled = true;
                 }
+                let feedback = self.site_feedback(id);
+                feedback.stopped = true;
+                feedback.stable_epochs = 0;
                 self.stats.retry_exhausted += 1;
             } else {
                 self.recompile_after_exit(id);
@@ -570,6 +747,10 @@ impl<'a> DfgTier<'a> {
         candidate: DfgCandidate<'a>,
     ) -> Result<DfgCompiledBlock, DfgRefusal> {
         let block = candidate.block();
+        let generation = self
+            .feedback
+            .get(&candidate.function_index())
+            .map_or(0, |feedback| feedback.generation);
         let outcome = CompiledDfgPlan::compile_or_skip_with_profiles(
             &block,
             DfgProfileData::empty(),
@@ -597,6 +778,7 @@ impl<'a> DfgTier<'a> {
             entries: 0,
             osr_entries: 0,
             fallbacks: 0,
+            generation,
             disabled: false,
         })
     }
@@ -630,25 +812,15 @@ impl<'a> DfgTier<'a> {
             {
                 compiled.disabled = true;
             }
+            let feedback = self.site_feedback(function_index);
+            feedback.stopped = true;
+            feedback.stable_epochs = 0;
             return;
         };
-        let (exceeded, recompiled) = {
-            let Some(compiled) = self
-                .cache
-                .get(&function_index)
-                .and_then(|entry| entry.as_ref().ok())
-            else {
-                return;
-            };
-            if compiled.exits > self.max_exit_retries {
-                (true, None)
-            } else {
-                (
-                    false,
-                    Some(compiled.plan.recompile(&block, BTreeMap::new())),
-                )
-            }
+        let Some(Ok(compiled)) = self.cache.get(&function_index) else {
+            return;
         };
+        let exceeded = compiled.exits > self.max_exit_retries;
         if exceeded {
             if let Some(compiled) = self
                 .cache
@@ -658,9 +830,21 @@ impl<'a> DfgTier<'a> {
                 compiled.disabled = true;
             }
             self.stats.retry_exhausted += 1;
+            let feedback = self.site_feedback(function_index);
+            feedback.stopped = true;
+            feedback.stable_epochs = 0;
             return;
         }
-        let Some(Ok(plan)) = recompiled else {
+        // An exit may need a new plan, but it shares the admission budget
+        // with first-time compiles. Never reenter stale code on exhaustion.
+        if !self.can_compile(function_index) {
+            self.cache.remove(&function_index);
+            return;
+        }
+        let Some(Ok(compiled)) = self.cache.get(&function_index) else {
+            return;
+        };
+        let Ok(plan) = compiled.plan.recompile(&block, BTreeMap::new()) else {
             if let Some(compiled) = self
                 .cache
                 .get_mut(&function_index)
@@ -669,6 +853,9 @@ impl<'a> DfgTier<'a> {
                 compiled.disabled = true;
             }
             self.stats.refused_blocks += 1;
+            let feedback = self.site_feedback(function_index);
+            feedback.stopped = true;
+            feedback.stable_epochs = 0;
             return;
         };
         let compile_started = Instant::now();
@@ -678,6 +865,7 @@ impl<'a> DfgTier<'a> {
                     .stats
                     .compile_nanos
                     .saturating_add(compile_started.elapsed().as_nanos() as u64);
+                let mut generation = None;
                 if let Some(compiled) = self
                     .cache
                     .get_mut(&function_index)
@@ -685,6 +873,14 @@ impl<'a> DfgTier<'a> {
                 {
                     compiled.plan = plan;
                     compiled.code = code;
+                    compiled.generation = compiled.generation.saturating_add(1);
+                    generation = Some(compiled.generation);
+                }
+                if let Some(generation) = generation {
+                    let feedback = self.site_feedback(function_index);
+                    feedback.generation = generation;
+                    feedback.instability = 0;
+                    feedback.stable_epochs = 0;
                 }
                 self.stats.recompiles += 1;
             }
@@ -700,6 +896,9 @@ impl<'a> DfgTier<'a> {
                 {
                     compiled.disabled = true;
                 }
+                let feedback = self.site_feedback(function_index);
+                feedback.stopped = true;
+                feedback.stable_epochs = 0;
                 self.stats.retry_exhausted += 1;
             }
         }
@@ -717,6 +916,14 @@ impl DfgHook for DfgTier<'_> {
     ) -> Option<DfgExecution> {
         self.stats.hook_calls += 1;
         self.stats.last_hook_function = Some(function_index);
+        if self.stop_requested {
+            self.stats.admission_declines = self.stats.admission_declines.saturating_add(1);
+            return None;
+        }
+        self.sync_site_generation(function_index);
+        if self.site_is_stopped(function_index) {
+            return None;
+        }
         self.ensure(function_index);
         self.refresh_profile_drift();
         let (result, exit) = {
@@ -772,12 +979,14 @@ impl DfgHook for DfgTier<'_> {
             };
             (result, exit)
         };
+        let had_exit = exit.is_some();
         if let Some((origin, kind)) = exit {
             self.stats.osr_exits += 1;
             self.stats.invalidations += 1;
             self.stats.last_exit = Some((function_index, kind, origin.0));
             self.recompile_after_exit(function_index);
         }
+        let threshold = self.policy.instability_threshold.max(1);
         let retired = if matches!(result, DfgExecution::Unsupported) {
             let mut retired = false;
             if let Some(compiled) = self
@@ -788,11 +997,17 @@ impl DfgHook for DfgTier<'_> {
                 compiled.fallbacks = compiled.fallbacks.saturating_add(1);
                 if compiled.entries == 0
                     && compiled.osr_entries == 0
-                    && compiled.fallbacks >= MAX_NONPROFITABLE_FALLBACKS
+                    && compiled.fallbacks >= threshold
                 {
                     compiled.disabled = true;
                     retired = true;
                 }
+            }
+            let feedback = self.site_feedback(function_index);
+            feedback.instability = feedback.instability.saturating_add(1);
+            if retired {
+                feedback.stopped = true;
+                feedback.stable_epochs = 0;
             }
             retired
         } else {
@@ -808,10 +1023,18 @@ impl DfgHook for DfgTier<'_> {
                 }
                 compiled.fallbacks = 0;
             }
+            let feedback = self.site_feedback(function_index);
+            if had_exit {
+                feedback.instability = feedback.instability.saturating_add(1);
+            } else {
+                feedback.instability = 0;
+                feedback.stable_epochs = 0;
+            }
             false
         };
         if retired {
             self.stats.nonprofitable_retired += 1;
+            self.stats.instability_stops += 1;
         }
         if !matches!(result, DfgExecution::Unsupported) {
             if matches!(entry, DfgEntry::FunctionEntry) {
@@ -1282,6 +1505,32 @@ mod scheduling_tests {
     }
 
     #[test]
+    fn cancelled_and_cold_entries_do_not_evict_or_recompile() {
+        let script = warm_upper(
+            "function hot(n) { let s = 0; while (s < n) s = s + 1; return s; } hot(1500);",
+        );
+        let mut tier = DfgTier::new(&script).with_policy(DfgPolicy {
+            max_entries: 1,
+            compile_attempts: 1,
+            ..DfgPolicy::default()
+        });
+        tier.cache.insert(None, Err(DfgRefusal::UnsupportedGraph));
+        tier.ensure(None);
+        assert!(tier.feedback.is_empty());
+        assert_eq!(tier.stats().admission_declines, 0);
+        tier.request_stop();
+        tier.ensure(Some(0));
+        assert!(tier.cache.contains_key(&None));
+        tier.clear_stop();
+        tier.ensure(Some(0));
+        assert!(tier.compiled_plan(Some(0)).is_some());
+        tier.recompile_after_exit(Some(0));
+        assert!(tier.compiled_plan(Some(0)).is_none());
+        assert_eq!(tier.stats().recompiles, 0);
+        assert_eq!(tier.stats().cancelled_compiles, 2);
+    }
+
+    #[test]
     fn mixed_indexed_and_explicit_admission_share_the_total_ceiling() {
         let script = warm_upper(
             "function hot(n) { let s = 0; let i = 0; while (i < n) { s = s + 1; i = i + 1; } return s; }\nhot(1500);\n",
@@ -1290,17 +1539,25 @@ mod scheduling_tests {
             .find(|&index| script.tier_function_name(Some(index)) == Some("hot"))
             .unwrap();
         let mut tier = DfgTier::new(&script);
-        for offset in 0..(MAX_DFG_ENTRIES - 1) {
+        let max_entries = tier.policy().max_entries;
+        for offset in 0..(max_entries - 1) {
             tier.cache
                 .insert(Some(1000 + offset), Err(DfgRefusal::UnsupportedGraph));
         }
-        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES - 1);
+        assert_eq!(tier.cache.len(), max_entries - 1);
         tier.ensure(Some(index));
-        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES);
+        assert_eq!(
+            tier.cache.len(),
+            max_entries,
+            "stats={:?} site={:?} refusal={:?}",
+            tier.stats(),
+            tier.block_stats(Some(index)),
+            tier.refusal(Some(index))
+        );
         assert_eq!(tier.stats().candidate_visits, 0);
         let yields = tier.stats().candidate_yields;
         assert_eq!(tier.compile_hot_candidates(), 0);
-        assert_eq!(tier.cache.len(), MAX_DFG_ENTRIES);
+        assert_eq!(tier.cache.len(), max_entries);
         assert_eq!(tier.stats().candidate_visits, 0);
         assert_eq!(tier.stats().candidate_yields, yields);
     }

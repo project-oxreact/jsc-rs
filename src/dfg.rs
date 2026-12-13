@@ -204,9 +204,9 @@ pub use sub::{
 #[cfg(feature = "dfg-tier")]
 pub use tier::{
     CheckedTransferBackend, CompiledTransferCode, DEFAULT_MAX_EXIT_RETRIES, DfgBackend,
-    DfgBlockStats, DfgCompiledCode, DfgEntry, DfgExecution, DfgFrame, DfgRefusal, DfgStats,
-    DfgTier, ReferenceBackend, ReferenceCode, ReferenceTransferCompiler, TransferCompiler,
-    TransferCounters, TransferRun, supports_runtime_execution,
+    DfgBlockStats, DfgCompiledCode, DfgEntry, DfgExecution, DfgFrame, DfgPolicy, DfgRefusal,
+    DfgStats, DfgTier, ReferenceBackend, ReferenceCode, ReferenceTransferCompiler,
+    TransferCompiler, TransferCounters, TransferRun, supports_runtime_execution,
 };
 pub use tonumber::predict_to_number;
 pub use tonumeric::predict_to_numeric;
