@@ -4,7 +4,7 @@
 //   Source/JavaScriptCore/assembler/{ARM64Assembler.h,ARM64Registers.h,
 //     AssemblerCommon.h}
 //   Source/JavaScriptCore/assembler/MacroAssemblerARM64.h (tryExtractShiftedImm)
-// See src/baseline/WEBKIT-LICENSES for complete original notices and terms.
+// See src/wasm_arm64/WEBKIT-LICENSES for complete original notices and terms.
 
 //! Safe, checked macOS ARM64 (AArch64) instruction encoders for the Wasm JIT.
 //!

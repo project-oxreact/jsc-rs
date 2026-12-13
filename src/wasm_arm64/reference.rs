@@ -9,15 +9,27 @@
 //! comparisons and trap conditions match the interpreter's semantics. It is not
 //! a second execution engine for production use.
 
+use super::encoder::MemSize;
 use super::lower::{Instr, Op, TrapKind};
 use crate::wasm_module::ValType;
 
 /// Evaluates `instructions` with `locals` (parameters first) and returns the
 /// function result, or the trap the Wasm semantics prescribe.
 pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, TrapKind> {
+    evaluate_memory(instructions, locals, &mut [])
+}
+
+/// Evaluates with a linear memory image for loads, stores and `memory.size`.
+pub fn evaluate_memory(
+    instructions: &[Instr],
+    locals: &[i64],
+    memory: &mut [u8],
+) -> Result<Vec<i64>, TrapKind> {
     let mut locals = locals.to_vec();
     let mut stack: Vec<(ValType, i64)> = Vec::new();
-    for instr in instructions {
+    let mut pc = 0usize;
+    while pc < instructions.len() {
+        let instr = &instructions[pc];
         match instr.op {
             Op::LocalGet(index) => {
                 let ty = instr.result.ok_or(TrapKind::Unreachable)?;
@@ -25,7 +37,7 @@ pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, Trap
                 stack.push((ty, value));
             }
             Op::LocalSet(index) => {
-                let (_, value) = stack.pop().ok_or(TrapKind::Unreachable)?;
+                let (_, value) = pop(&mut stack)?;
                 let slot = locals
                     .get_mut(index as usize)
                     .ok_or(TrapKind::Unreachable)?;
@@ -45,6 +57,60 @@ pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, Trap
             }
             Op::Unreachable => return Err(TrapKind::Unreachable),
             Op::Return => return Ok(result(&stack)),
+            Op::Block { .. } | Op::Loop { .. } | Op::End => {}
+            Op::If { else_target, .. } => {
+                let (_, condition) = pop(&mut stack)?;
+                if condition as i32 == 0 {
+                    pc = else_target + 1;
+                    continue;
+                }
+            }
+            Op::Else { end } => {
+                pc = end;
+                continue;
+            }
+            Op::Br { target, drop } => {
+                for _ in 0..drop {
+                    stack.pop();
+                }
+                pc = target;
+                continue;
+            }
+            Op::BrIf { target } => {
+                let (_, condition) = pop(&mut stack)?;
+                if condition as i32 != 0 {
+                    pc = target;
+                    continue;
+                }
+            }
+            Op::Load {
+                size,
+                result,
+                offset,
+            } => {
+                let (_, pointer) = pop(&mut stack)?;
+                let (address, end) = memory_range(pointer, offset, size, memory.len())?;
+                let mut word = 0u64;
+                for (index, &byte) in memory[address..end].iter().enumerate() {
+                    word |= u64::from(byte) << (8 * index);
+                }
+                match result {
+                    ValType::I32 => push_i32(&mut stack, word as u32 as i32),
+                    ValType::I64 => stack.push((ValType::I64, word as i64)),
+                    _ => return Err(TrapKind::Unreachable),
+                }
+            }
+            Op::Store { size, offset } => {
+                let (_, value) = pop(&mut stack)?;
+                let (_, pointer) = pop(&mut stack)?;
+                let (address, end) = memory_range(pointer, offset, size, memory.len())?;
+                for (index, byte) in memory[address..end].iter_mut().enumerate() {
+                    *byte = (value >> (8 * index)) as u8;
+                }
+            }
+            Op::MemorySize => {
+                push_i32(&mut stack, (memory.len() / 65536) as i32);
+            }
             Op::I32Eqz => {
                 let (_, value) = pop(&mut stack)?;
                 push_i32(&mut stack, (value as i32 == 0) as i32);
@@ -95,8 +161,27 @@ pub fn evaluate(instructions: &[Instr], locals: &[i64]) -> Result<Vec<i64>, Trap
             }
             _ => return Err(TrapKind::Unreachable),
         }
+        pc += 1;
     }
     Ok(result(&stack))
+}
+
+fn memory_range(
+    pointer: i64,
+    offset: u32,
+    size: MemSize,
+    length: usize,
+) -> Result<(usize, usize), TrapKind> {
+    let address = (pointer as u32 as usize)
+        .checked_add(offset as usize)
+        .ok_or(TrapKind::OutOfBoundsMemory)?;
+    let end = address
+        .checked_add(size.bytes() as usize)
+        .ok_or(TrapKind::OutOfBoundsMemory)?;
+    if end > length {
+        return Err(TrapKind::OutOfBoundsMemory);
+    }
+    Ok((address, end))
 }
 
 fn pop(stack: &mut Vec<(ValType, i64)>) -> Result<(ValType, i64), TrapKind> {

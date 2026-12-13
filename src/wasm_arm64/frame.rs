@@ -3,7 +3,7 @@
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b,
 // Source/JavaScriptCore/assembler/ARM64Assembler.h and the AAPCS64 frame
 // conventions used by MacroAssemblerARM64.h. Complete upstream notices are in
-// `src/wasm_arm64/encoder.rs` and `src/baseline/WEBKIT-LICENSES`.
+// `src/wasm_arm64/encoder.rs` and `src/wasm_arm64/WEBKIT-LICENSES`.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 
 //! Frame layout and prologue/epilogue for the Wasm ARM64 backend.

@@ -55,7 +55,9 @@
 //! does not fit in 32 bits, a call argument that walks out of the reserved
 //! area, and a partial zero-def of a wider spill are rejected.
 //! [`place_c_call`] places scalar Linux x86-64 System V arguments and
-//! results for that area. The first six integer arguments and the first
+//! results for that area. The [`aarch64`] submodule owns the Darwin ARM64
+//! register file, frame and checked lowering for the same Air procedures.
+//! On System V the first six integer arguments and the first
 //! eight scalar floating-point arguments use registers. Further arguments
 //! use 8-byte stack slots, which [`layout_frame`] resolves.
 //! [`marshal_c_call`] orders copies into those places when the sources

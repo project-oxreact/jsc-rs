@@ -4,7 +4,9 @@
 //! The expected words were recorded once from the local clang assembler for
 //! the pinned target. No instruction is executed.
 
+use super::encoding::*;
 use super::*;
+use crate::air::{AllocateOptions, Bank, Tmp};
 
 fn words(bytes: &[u8]) -> Vec<u32> {
     let (words, remainder) = bytes.as_chunks::<4>();
@@ -214,4 +216,1019 @@ fn a_backwards_branch_has_a_signed_distance() {
     asm.branch(top).unwrap();
     let bytes = asm.finish().unwrap();
     assert_eq!(words(&bytes), [RET, b(-4).unwrap()]);
+}
+
+#[test]
+fn the_frame_prologue_and_epilogue_match_the_assembler_oracle() {
+    let plan = plan_frame(32, &[19, 20, 21]).unwrap();
+    assert_eq!(plan.frame_size, 64);
+    assert_eq!(plan.save_area, 32);
+    assert_eq!(
+        plan.saves,
+        [
+            SaveSlot {
+                bank: Bank::Gp,
+                register: 19,
+                offset_from_sp: 0
+            },
+            SaveSlot {
+                bank: Bank::Gp,
+                register: 20,
+                offset_from_sp: 8
+            },
+            SaveSlot {
+                bank: Bank::Gp,
+                register: 21,
+                offset_from_sp: 16
+            },
+        ]
+    );
+    let expected_prologue = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd101_03ff,
+        0xa900_53f3,
+        0xf900_0bf5,
+    ];
+    let expected_epilogue = [
+        0xf940_0bf5,
+        0xa940_53f3,
+        0x9101_03ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(plan.prologue, expected_prologue);
+    assert_eq!(plan.epilogue, expected_epilogue);
+}
+
+#[test]
+fn a_spill_offset_is_translated_from_fp_to_sp() {
+    let plan = plan_frame(32, &[19, 20]).unwrap();
+    // A slot at fp-8 sits above the 16-byte save area.
+    assert_eq!(plan.spill_offset(-8, 8), Ok(40));
+    assert_eq!(plan.spill_offset(-32, 8), Ok(16));
+    // Below the saves, past the frame, or a positive fp offset is refused.
+    assert_eq!(plan.spill_offset(-48, 8), Err(FrameError::SpillOffset(-48)));
+    assert_eq!(plan.spill_offset(-40, 8), Err(FrameError::SpillOffset(-40)));
+    assert_eq!(plan.spill_offset(8, 8), Err(FrameError::SpillOffset(8)));
+}
+
+#[test]
+fn a_large_frame_materializes_its_size_in_the_scratch_register() {
+    let plan = plan_frame(4096, &[]).unwrap();
+    assert_eq!(plan.frame_size, 4096);
+    // sub sp, sp, #4096 cannot use imm12, so x16 carries the value.
+    let tail = &plan.prologue[2..];
+    assert_eq!(
+        tail,
+        [movz(16, 0x1000, 0, 8).unwrap(), sub_sp_from(16).unwrap()]
+    );
+    assert_eq!(
+        plan.epilogue,
+        [
+            movz(16, 0x1000, 0, 8).unwrap(),
+            add_sp_from(16).unwrap(),
+            ldp_fp_lr_postindex().unwrap(),
+            RET
+        ]
+    );
+}
+
+#[test]
+fn frame_inputs_are_checked() {
+    assert_eq!(plan_frame(8, &[]), Err(FrameError::Alignment(8)));
+    assert_eq!(plan_frame(16, &[0]), Err(FrameError::SaveRegister(0)));
+    assert_eq!(
+        plan_frame(16, &[19, 19]),
+        Err(FrameError::DuplicateSave(19))
+    );
+    assert_eq!(
+        plan_frame(MAX_FRAME_BYTES + 16, &[]),
+        Err(FrameError::TooLarge(MAX_FRAME_BYTES + 16))
+    );
+    assert!(plan_frame(MAX_FRAME_BYTES, &[]).is_ok());
+}
+
+#[test]
+fn register_sets_do_not_overlap_and_exclude_the_reserved_ones() {
+    for register in CALLEE_SAVED_GPR {
+        assert!(is_callee_saved_gpr(register));
+        assert!(!CALLER_SAVED_GPR.contains(&register));
+        assert!(is_allocatable_gpr(register));
+    }
+    for register in CALLER_SAVED_GPR {
+        assert!(!is_callee_saved_gpr(register));
+    }
+    for register in CALLEE_SAVED_FP {
+        assert!(is_callee_saved_fp(register));
+        assert!(!CALLER_SAVED_FP.contains(&register));
+        assert!(is_allocatable_fp(register));
+    }
+    for reserved in [SCRATCH0, SCRATCH1, PLATFORM] {
+        assert!(!DEFAULT_GP_PALETTE.contains(&reserved));
+        assert!(!is_allocatable_gpr(reserved));
+    }
+    for reserved in [SP, FP, LR] {
+        assert!(!DEFAULT_GP_PALETTE.contains(&reserved));
+    }
+    assert_eq!(DEFAULT_GP_PALETTE.len(), 26);
+    assert_eq!(DEFAULT_FP_PALETTE, CALLER_SAVED_FP);
+}
+
+fn allocate_with(procedure: &Procedure, options: AllocateOptions) -> Allocated {
+    let code = procedure.code();
+    let allocation = crate::air::allocate(&code, &options).unwrap();
+    let rewrite = crate::air::rewrite_spills(&code, &options, &allocation).unwrap();
+    Allocated {
+        options,
+        allocation,
+        rewrite,
+    }
+}
+
+#[test]
+fn lowered_arithmetic_and_control_match_the_assembler_oracle() {
+    let a = Tmp::gp(1);
+    let b = Tmp::gp(2);
+    let c = Tmp::gp(3);
+    let d = Tmp::gp(4);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::Add {
+                    dst: d,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Cmp {
+                    left: d,
+                    right: c,
+                    width: 8,
+                },
+                Op::BranchCond {
+                    condition: Condition::Eq,
+                    target: 1,
+                },
+                Op::MoveImm {
+                    dst: d,
+                    value: 7,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [1, 2],
+        ),
+        AirBlock::new(
+            [
+                Op::Sub {
+                    dst: d,
+                    left: a,
+                    right: b,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    for (tmp, register) in [(a, 0), (b, 1), (c, 2), (d, 3)] {
+        options.gp.precolored.insert(tmp, register);
+    }
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0x8b01_0003,
+        0xeb02_007f,
+        0x5400_0060,
+        0xd280_00e3,
+        0x1400_0003,
+        0xcb01_0003,
+        0x1400_0001,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert_eq!(lowering.frame.frame_size, 0);
+    assert_eq!(lowering.block_offsets, [8, 28, 36]);
+    assert_eq!(lowering.block_offset(1), Some(28));
+    assert_eq!(lowering.block_offset(3), None);
+}
+
+#[test]
+fn lowered_memory_and_floating_point_match_the_assembler_oracle() {
+    let base = Tmp::gp(1);
+    let value = Tmp::gp(2);
+    let d0 = Tmp::fp(1);
+    let d1 = Tmp::fp(2);
+    let d2 = Tmp::fp(3);
+    let d3 = Tmp::fp(4);
+    let d4 = Tmp::fp(5);
+    let d5 = Tmp::fp(6);
+    let d6 = Tmp::fp(7);
+    let d7 = Tmp::fp(8);
+    let x3 = Tmp::gp(3);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::Load {
+                dst: value,
+                base,
+                offset: 8,
+                width: 8,
+            },
+            Op::Store {
+                source: value,
+                base,
+                offset: 8,
+                width: 8,
+            },
+            Op::LoadDouble {
+                dst: d0,
+                base,
+                offset: 16,
+            },
+            Op::StoreDouble {
+                source: d0,
+                base,
+                offset: 16,
+            },
+            Op::FAdd {
+                dst: d0,
+                left: d1,
+                right: d2,
+            },
+            Op::FSub {
+                dst: d3,
+                left: d4,
+                right: d5,
+            },
+            Op::FMove {
+                dst: d6,
+                source: d0,
+            },
+            Op::FMoveFromGpr {
+                dst: d7,
+                source: value,
+            },
+            Op::FMoveToGpr {
+                dst: x3,
+                source: d6,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    for (tmp, register) in [
+        (base, 1),
+        (value, 0),
+        (d0, 0),
+        (d1, 1),
+        (d2, 2),
+        (d3, 3),
+        (d4, 4),
+        (d5, 5),
+        (d6, 6),
+        (d7, 7),
+        (x3, 3),
+    ] {
+        match tmp.bank {
+            Bank::Gp => {
+                options.gp.precolored.insert(tmp, register);
+            }
+            Bank::Fp => {
+                options.fp.precolored.insert(tmp, register);
+            }
+        }
+    }
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xf940_0420,
+        0xf900_0420,
+        0xfd40_0820,
+        0xfd00_0820,
+        0x1e62_2820,
+        0x1e65_3883,
+        0x1e60_4006,
+        0x9e67_0007,
+        0x9e66_00c3,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+}
+
+#[test]
+fn lowering_refuses_missing_returns_and_bad_targets() {
+    let t = Tmp::gp(1);
+    let missing = Procedure::new([AirBlock::new(
+        [Op::MoveImm {
+            dst: t,
+            value: 1,
+            width: 8,
+        }],
+        [],
+    )]);
+    let mut options = missing.allocate_options();
+    options.gp.precolored.insert(t, 0);
+    let allocated = allocate_with(&missing, options);
+    assert_eq!(
+        lower(&missing, &allocated),
+        Err(LowerError::MissingReturn { block: 0 })
+    );
+
+    let bad = Procedure::new([AirBlock::new([Op::Branch { target: 3 }, Op::Ret], [])]);
+    let options = bad.allocate_options();
+    let allocated = allocate_with(&bad, options);
+    assert_eq!(lower(&bad, &allocated), Err(LowerError::Block(3)));
+
+    let early = Procedure::new([AirBlock::new([Op::Ret, Op::Branch { target: 0 }], [0])]);
+    let options = early.allocate_options();
+    let allocated = allocate_with(&early, options);
+    assert_eq!(
+        lower(&early, &allocated),
+        Err(LowerError::RetNotLast { block: 0 })
+    );
+}
+
+#[test]
+fn a_spilled_operand_is_filled_and_stored_through_the_frame() {
+    let t1 = Tmp::gp(1);
+    let t2 = Tmp::gp(2);
+    let t3 = Tmp::gp(3);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t3,
+                value: 3,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t1,
+                value: 1,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: t2,
+                value: 2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t2,
+                width: 8,
+            },
+            Op::Add {
+                dst: t1,
+                left: t1,
+                right: t3,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.palette = vec![5];
+    options.gp.precolored.insert(t1, 4);
+    options.gp.precolored.insert(t2, 5);
+    let allocated = allocate_with(&procedure, options);
+    assert_eq!(allocated.allocation.gp.coloring.register(t1), Some(4));
+    assert_eq!(allocated.allocation.gp.coloring.register(t2), Some(5));
+    assert!(allocated.allocation.gp.coloring.spilled(t3));
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd100_43ff,
+        0xd280_0065,
+        0xf900_07e5,
+        0xd280_0024,
+        0xd280_0045,
+        0x8b05_0084,
+        0xf940_07e5,
+        0x8b05_0084,
+        0x9100_43ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert_eq!(lowering.frame.frame_size, 16);
+}
+
+#[test]
+fn a_callee_saved_general_register_is_saved_once() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 5,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(t, 19);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd100_43ff,
+        0xf900_03f3,
+        0xd280_00b3,
+        0xf940_03f3,
+        0x9100_43ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert_eq!(lowering.frame.save_area, 16);
+    assert_eq!(lowering.frame.saves.len(), 1);
+    assert_eq!(lowering.frame.saves[0].register, 19);
+}
+
+#[test]
+fn a_callee_saved_vector_pair_is_saved_once() {
+    let d8 = Tmp::fp(1);
+    let d9 = Tmp::fp(2);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::FMove {
+                dst: d8,
+                source: d9,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.fp.precolored.insert(d8, 8);
+    options.fp.precolored.insert(d9, 9);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0xd100_43ff,
+        0x6d00_27e8,
+        0x1e60_4128,
+        0x6d40_27e8,
+        0x9100_43ff,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+    assert_eq!(lowering.frame.saves.len(), 2);
+    assert_eq!(lowering.frame.saves[0].bank, Bank::Fp);
+}
+
+#[test]
+fn an_abi_call_sequence_matches_the_assembler_oracle() {
+    let plan = CallPlan {
+        callee: Tmp::gp(3),
+        args: vec![
+            CallArg::gp(Tmp::gp(1), 0),
+            CallArg::imm(7, 2),
+            CallArg::fp(Tmp::fp(1), 0),
+        ],
+        result: CallResult::Both {
+            gp_dst: Tmp::gp(4),
+            gp_from: 0,
+            fp_dst: Tmp::fp(5),
+            fp_from: 0,
+        },
+    };
+    let expected = [
+        0xaa01_03e0,
+        0xd280_00e2,
+        0x1e60_4020,
+        0xd63f_0060,
+        0xaa00_03e4,
+        0x1e60_4005,
+    ];
+    assert_eq!(words(&lower_call(&plan).unwrap()), expected);
+}
+
+#[test]
+fn a_call_sequence_checks_places_banks_and_the_callee() {
+    let mut plan = CallPlan::new(Tmp::gp(3));
+    plan.args.push(CallArg::gp(Tmp::gp(1), 0));
+    plan.args.push(CallArg::gp(Tmp::gp(2), 0));
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::DuplicatePlace(ArgPlace::Gp(0)))
+    );
+
+    plan.args = vec![CallArg::gp(Tmp::gp(1), 8)];
+    assert_eq!(lower_call(&plan), Err(CallError::Place(ArgPlace::Gp(8))));
+
+    plan.args = vec![CallArg::fp(Tmp::gp(1), 0)];
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::Bank {
+            place: ArgPlace::Fp(0),
+            tmp: Tmp::gp(1)
+        })
+    );
+
+    plan.args = vec![CallArg::fp(Tmp::fp(1), 8)];
+    assert_eq!(lower_call(&plan), Err(CallError::Place(ArgPlace::Fp(8))));
+
+    plan.args.clear();
+    plan.callee = Tmp::fp(3);
+    assert_eq!(lower_call(&plan), Err(CallError::Callee(3)));
+
+    plan.callee = Tmp::gp(31);
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::Register {
+            bank: Bank::Gp,
+            register: 31
+        })
+    );
+
+    plan.callee = Tmp::gp(3);
+    plan.args = (0..17)
+        .map(|index| CallArg::gp(Tmp::gp(index + 1), index % 8))
+        .collect();
+    assert_eq!(lower_call(&plan), Err(CallError::TooManyArgs(17)));
+}
+
+#[test]
+fn a_call_sequence_rejects_a_clobbered_source_register() {
+    let mut plan = CallPlan::new(Tmp::gp(3));
+    plan.args = vec![CallArg::gp(Tmp::gp(1), 0), CallArg::gp(Tmp::gp(0), 1)];
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::ClobberedSource {
+            bank: Bank::Gp,
+            register: 1
+        })
+    );
+    // An immediate destination also replaces the register for a later source.
+    plan.args = vec![CallArg::imm(7, 0), CallArg::gp(Tmp::gp(0), 1)];
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::ClobberedSource {
+            bank: Bank::Gp,
+            register: 0
+        })
+    );
+    // A source that already sits in its own place needs no move and is fine.
+    plan.args = vec![CallArg::gp(Tmp::gp(0), 0)];
+    assert_eq!(lower_call(&plan).unwrap().len(), 4);
+
+    plan.args = vec![CallArg {
+        value: CallValue::Imm(7),
+        place: ArgPlace::Fp(0),
+    }];
+    assert_eq!(
+        lower_call(&plan),
+        Err(CallError::ImmediatePlace(ArgPlace::Fp(0)))
+    );
+}
+
+fn evaluate_gp(bytes: &[u8], target: u8) -> u64 {
+    // A bounded decoder/evaluator for the straight-line forms in the tests.
+    let mut registers = [0u64; 31];
+    for word in words(bytes) {
+        if word == RET {
+            break;
+        }
+        if word & 0xff80_0000 == 0xd280_0000 {
+            let half = (word >> 21) & 3;
+            let imm = u64::from((word >> 5) & 0xffff);
+            let rd = (word & 31) as usize;
+            registers[rd] = imm << (half * 16);
+        } else if word & 0xff80_0000 == 0xf280_0000 {
+            let half = (word >> 21) & 3;
+            let imm = u64::from((word >> 5) & 0xffff);
+            let rd = (word & 31) as usize;
+            let mask = 0xffffu64 << (half * 16);
+            registers[rd] = (registers[rd] & !mask) | (imm << (half * 16));
+        } else if word & 0x7f20_0000 == 0x0b00_0000 {
+            let rm = ((word >> 16) & 31) as usize;
+            let rn = ((word >> 5) & 31) as usize;
+            let rd = (word & 31) as usize;
+            registers[rd] = registers[rn].wrapping_add(registers[rm]);
+        } else if word & 0x7f20_0000 == 0x4b00_0000 {
+            let rm = ((word >> 16) & 31) as usize;
+            let rn = ((word >> 5) & 31) as usize;
+            let rd = (word & 31) as usize;
+            registers[rd] = registers[rn].wrapping_sub(registers[rm]);
+        } else if word & 0x7f80_0000 == 0x5300_0000 {
+            let imms = (word >> 10) & 63;
+            let immr = (word >> 16) & 63;
+            let rn = ((word >> 5) & 31) as usize;
+            let rd = (word & 31) as usize;
+            if imms != 63 {
+                let shift = 63 - imms;
+                registers[rd] = registers[rn] << shift;
+            } else {
+                registers[rd] = registers[rn] >> immr;
+            }
+        }
+    }
+    registers[target as usize]
+}
+
+#[test]
+fn a_lowered_straight_line_program_evaluates_to_the_expected_value() {
+    let value = Tmp::gp(1);
+    let other = Tmp::gp(2);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: value,
+                value: 5,
+                width: 8,
+            },
+            Op::MoveImm {
+                dst: other,
+                value: 3,
+                width: 8,
+            },
+            Op::Add {
+                dst: value,
+                left: value,
+                right: other,
+                width: 8,
+            },
+            Op::Lsl {
+                dst: value,
+                source: value,
+                shift: 2,
+                width: 8,
+            },
+            Op::Sub {
+                dst: value,
+                left: value,
+                right: other,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(value, 0);
+    options.gp.precolored.insert(other, 1);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    assert_eq!(evaluate_gp(&lowering.bytes, 0), 29);
+}
+
+#[test]
+fn extended_instruction_words_match_the_assembler_oracle() {
+    let cases: &[(u32, &str)] = &[
+        (mul_reg(0, 1, 2, 8).unwrap(), "mul x0, x1, x2"),
+        (mul_reg(3, 4, 5, 4).unwrap(), "mul w3, w4, w5"),
+        (sdiv_reg(0, 1, 2, 8).unwrap(), "sdiv x0, x1, x2"),
+        (udiv_reg(3, 4, 5, 4).unwrap(), "udiv w3, w4, w5"),
+        (neg_reg(0, 1, 8).unwrap(), "neg x0, x1"),
+        (neg_reg(2, 3, 4).unwrap(), "neg w2, w3"),
+        (mvn_reg(0, 1, 8).unwrap(), "mvn x0, x1"),
+        (mvn_reg(2, 3, 4).unwrap(), "mvn w2, w3"),
+        (sxtw(0, 1).unwrap(), "sxtw x0, w1"),
+        (uxtw(2, 3).unwrap(), "uxtw x2, w3"),
+        (
+            csel(0, 1, 2, Condition::Eq, 8).unwrap(),
+            "csel x0, x1, x2, eq",
+        ),
+        (
+            csel(3, 4, 5, Condition::Ne, 4).unwrap(),
+            "csel w3, w4, w5, ne",
+        ),
+        (fcmp_double(0, 1).unwrap(), "fcmp d0, d1"),
+        (fneg_double(0, 1).unwrap(), "fneg d0, d1"),
+        (fabs_double(2, 3).unwrap(), "fabs d2, d3"),
+        (fsqrt_double(4, 5).unwrap(), "fsqrt d4, d5"),
+        (scvtf_double(0, 1, 8).unwrap(), "scvtf d0, x1"),
+        (scvtf_double(2, 3, 4).unwrap(), "scvtf d2, w3"),
+        (fcvtzs_gpr(0, 1, 8).unwrap(), "fcvtzs x0, d1"),
+        (fcvtzs_gpr(2, 3, 4).unwrap(), "fcvtzs w2, d3"),
+        (ldr_signed(0, 1, 3, 8, 1).unwrap(), "ldrsb x0, [x1, #3]"),
+        (ldr_signed(2, 3, 3, 4, 1).unwrap(), "ldrsb w2, [x3, #3]"),
+        (ldr_signed(4, 5, 6, 8, 2).unwrap(), "ldrsh x4, [x5, #6]"),
+        (ldr_signed(6, 7, 6, 4, 2).unwrap(), "ldrsh w6, [x7, #6]"),
+        (ldr_signed(8, 9, 12, 8, 4).unwrap(), "ldrsw x8, [x9, #12]"),
+        (ldur_gpr(0, 1, -8, 8).unwrap(), "ldur x0, [x1, #-8]"),
+        (stur_gpr(0, 1, -8, 8).unwrap(), "stur x0, [x1, #-8]"),
+    ];
+    let expected = [
+        0x9b02_7c20,
+        0x1b05_7c83,
+        0x9ac2_0c20,
+        0x1ac5_0883,
+        0xcb01_03e0,
+        0x4b03_03e2,
+        0xaa21_03e0,
+        0x2a23_03e2,
+        0x9340_7c20,
+        0xd340_7c62,
+        0x9a82_0020,
+        0x1a85_1083,
+        0x1e61_2000,
+        0x1e61_4020,
+        0x1e60_c062,
+        0x1e61_c0a4,
+        0x9e62_0020,
+        0x1e62_0062,
+        0x9e78_0020,
+        0x1e78_0062,
+        0x3980_0c20,
+        0x39c0_0c62,
+        0x7980_0ca4,
+        0x79c0_0ce6,
+        0xb980_0d28,
+        0xf85f_8020,
+        0xf81f_8020,
+    ];
+    assert_eq!(cases.len(), expected.len());
+    for ((word, text), expected) in cases.iter().zip(expected) {
+        assert_eq!(*word, expected, "{text}");
+    }
+}
+
+#[test]
+fn signed_and_unscaled_memory_forms_are_checked() {
+    assert_eq!(ldr_signed(0, 0, 0, 4, 4), Err(EncodeError::Width(4)));
+    assert_eq!(ldr_signed(0, 0, 0, 8, 8), Err(EncodeError::Width(8)));
+    assert_eq!(ldr_signed(0, 0, 1, 8, 2), Err(EncodeError::Offset(1)));
+    assert_eq!(ldur_gpr(0, 0, 256, 8), Err(EncodeError::Offset(256)));
+    assert_eq!(stur_gpr(0, 0, -257, 8), Err(EncodeError::Offset(-257)));
+    assert_eq!(ldur_gpr(0, 0, 0, 3), Err(EncodeError::Width(3)));
+    assert_eq!(stur_gpr(0, 0, 0, 16), Err(EncodeError::Width(16)));
+}
+
+#[test]
+fn extended_allocated_operations_match_the_assembler_oracle() {
+    let x = |index: u32| Tmp::gp(index);
+    let d = |index: u32| Tmp::fp(index);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::Mul {
+                dst: x(0),
+                left: x(1),
+                right: x(2),
+                width: 8,
+            },
+            Op::SDiv {
+                dst: x(3),
+                left: x(4),
+                right: x(5),
+                width: 8,
+            },
+            Op::UDiv {
+                dst: x(6),
+                left: x(7),
+                right: x(8),
+                width: 8,
+            },
+            Op::Neg {
+                dst: x(9),
+                source: x(10),
+                width: 8,
+            },
+            Op::Not {
+                dst: x(11),
+                source: x(12),
+                width: 8,
+            },
+            Op::Sxtw {
+                dst: x(13),
+                source: x(14),
+            },
+            Op::Uxtw {
+                dst: x(15),
+                source: x(14),
+            },
+            Op::Csel {
+                dst: x(0),
+                left: x(1),
+                right: x(2),
+                condition: Condition::Eq,
+                width: 8,
+            },
+            Op::AddImm {
+                dst: x(3),
+                source: x(4),
+                value: 16,
+                width: 8,
+            },
+            Op::SubImm {
+                dst: x(5),
+                source: x(6),
+                value: 16,
+                width: 8,
+            },
+            Op::CmpImm {
+                left: x(7),
+                value: 16,
+                width: 8,
+            },
+            Op::LoadSigned {
+                dst: x(8),
+                base: x(9),
+                offset: 3,
+                width: 8,
+                source_width: 1,
+            },
+            Op::LoadUnscaled {
+                dst: x(10),
+                base: x(11),
+                offset: -8,
+                width: 8,
+            },
+            Op::StoreUnscaled {
+                source: x(10),
+                base: x(11),
+                offset: -8,
+                width: 8,
+            },
+            Op::FCmp {
+                left: d(0),
+                right: d(1),
+            },
+            Op::FNeg {
+                dst: d(2),
+                source: d(3),
+            },
+            Op::FAbs {
+                dst: d(4),
+                source: d(5),
+            },
+            Op::FSqrt {
+                dst: d(6),
+                source: d(7),
+            },
+            Op::Scvtf {
+                dst: d(0),
+                source: x(12),
+                width: 8,
+            },
+            Op::Fcvtzs {
+                dst: x(13),
+                source: d(1),
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = procedure.allocate_options();
+    for index in 0..16 {
+        options.gp.precolored.insert(x(index), index);
+    }
+    for index in 0..8 {
+        options.fp.precolored.insert(d(index), index);
+    }
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let expected = [
+        0xa9bf_7bfd,
+        0x9100_03fd,
+        0x9b02_7c20,
+        0x9ac5_0c83,
+        0x9ac8_08e6,
+        0xcb0a_03e9,
+        0xaa2c_03eb,
+        0x9340_7dcd,
+        0xd340_7dcf,
+        0x9a82_0020,
+        0x9100_4083,
+        0xd100_40c5,
+        0xf100_40ff,
+        0x3980_0d28,
+        0xf85f_816a,
+        0xf81f_816a,
+        0x1e61_2000,
+        0x1e61_4062,
+        0x1e60_c0a4,
+        0x1e61_c0e6,
+        0x9e62_0180,
+        0x9e78_002d,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+    ];
+    assert_eq!(words(&lowering.bytes), expected);
+}
+
+#[test]
+fn the_default_arm64_budgets_validate_and_allocate() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 1,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let options = options(&procedure);
+    assert!(validate_options(&options).is_ok());
+    let allocated = procedure.allocate().unwrap();
+    assert_eq!(allocated.options, options);
+    assert!(allocated.allocation.gp.coloring.register(t).is_some());
+}
+
+#[test]
+fn allocation_rejects_registers_the_backend_cannot_name() {
+    let t = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: t,
+                value: 1,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = options(&procedure);
+    options.gp.palette = vec![16];
+    assert_eq!(
+        validate_options(&options),
+        Err(LowerError::Register {
+            bank: Bank::Gp,
+            register: 16
+        })
+    );
+    options.gp.palette = vec![0];
+    options.gp.precolored.insert(t, 18);
+    assert_eq!(
+        validate_options(&options),
+        Err(LowerError::Register {
+            bank: Bank::Gp,
+            register: 18
+        })
+    );
+    options.gp.precolored.clear();
+    options.fp.palette = vec![32];
+    assert_eq!(
+        validate_options(&options),
+        Err(LowerError::Register {
+            bank: Bank::Fp,
+            register: 32
+        })
+    );
+}
+
+#[test]
+fn lowering_reports_unsupported_widths_and_bad_block_targets() {
+    let base = Tmp::gp(1);
+    let dst = Tmp::gp(2);
+    let bad_width = Procedure::new([AirBlock::new(
+        [
+            Op::Load {
+                dst,
+                base,
+                offset: 0,
+                width: 3,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = bad_width.allocate_options();
+    options.gp.precolored.insert(base, 0);
+    options.gp.precolored.insert(dst, 1);
+    let allocated = allocate_with(&bad_width, options);
+    assert_eq!(
+        lower(&bad_width, &allocated),
+        Err(LowerError::Encode(EncodeError::Width(3)))
+    );
+
+    let bad_target = Procedure::new([AirBlock::new(
+        [
+            Op::BranchZero {
+                value: base,
+                width: 8,
+                non_zero: false,
+                target: 9,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let mut options = bad_target.allocate_options();
+    options.gp.precolored.insert(base, 0);
+    let allocated = allocate_with(&bad_target, options);
+    assert_eq!(lower(&bad_target, &allocated), Err(LowerError::Block(9)));
 }

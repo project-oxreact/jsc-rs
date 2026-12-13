@@ -204,6 +204,16 @@ pub fn mov_sp_from(register: u8) -> Result<u32, EncodeError> {
     Ok(0x91000000 | (31 << 5) | gpr(register)?)
 }
 
+/// `add sp, sp, xm` (extended register, `uxtx`).
+pub fn add_sp_from(register: u8) -> Result<u32, EncodeError> {
+    Ok(0x8b200000 | (gpr(register)? << 16) | (3 << 13) | (31 << 5) | 31)
+}
+
+/// `sub sp, sp, xm` (extended register, `uxtx`).
+pub fn sub_sp_from(register: u8) -> Result<u32, EncodeError> {
+    Ok(0xcb200000 | (gpr(register)? << 16) | (3 << 13) | (31 << 5) | 31)
+}
+
 /// `movz rd, #imm16[, lsl #shift]`.
 pub fn movz(dst: u8, value: i64, shift: u32, width: u32) -> Result<u32, EncodeError> {
     let halfword = shift / 16;
@@ -469,6 +479,32 @@ pub fn stp(rt: u8, rt2: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
         | gpr(rt)?)
 }
 
+/// `stp dt, dt2, [rn, #offset]` for a pair of 8-byte doubles.
+pub fn stp_double(rt: u8, rt2: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
+    let scaled = offset / 8;
+    if offset % 8 != 0 || !(-64..=63).contains(&scaled) {
+        return Err(EncodeError::Offset(offset));
+    }
+    Ok(0x6d000000
+        | ((scaled as u32 & 0x7f) << 15)
+        | (vector(rt2)? << 10)
+        | (gpr_or_sp(base)? << 5)
+        | vector(rt)?)
+}
+
+/// `ldp dt, dt2, [rn, #offset]` for a pair of 8-byte doubles.
+pub fn ldp_double(rt: u8, rt2: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
+    let scaled = offset / 8;
+    if offset % 8 != 0 || !(-64..=63).contains(&scaled) {
+        return Err(EncodeError::Offset(offset));
+    }
+    Ok(0x6d400000
+        | ((scaled as u32 & 0x7f) << 15)
+        | (vector(rt2)? << 10)
+        | (gpr_or_sp(base)? << 5)
+        | vector(rt)?)
+}
+
 /// `ldp rt, rt2, [rn, #offset]` (signed scaled 7-bit offset, no writeback).
 pub fn ldp(rt: u8, rt2: u8, base: u8, offset: i64) -> Result<u32, EncodeError> {
     let scaled = offset / 8;
@@ -642,4 +678,172 @@ impl Assembler {
         }
         Ok(bytes)
     }
+}
+
+/// `mul rd, rn, rm` (`madd rd, rn, rm, xzr`).
+pub fn mul_reg(dst: u8, left: u8, right: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9b007c00
+    } else {
+        0x1b007c00
+    };
+    Ok(base | (gpr(right)? << 16) | (31 << 10) | (gpr(left)? << 5) | gpr(dst)?)
+}
+
+/// `sdiv rd, rn, rm`.
+pub fn sdiv_reg(dst: u8, left: u8, right: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9ac00c00
+    } else {
+        0x1ac00c00
+    };
+    Ok(base | (gpr(right)? << 16) | (gpr(left)? << 5) | gpr(dst)?)
+}
+
+/// `udiv rd, rn, rm`.
+pub fn udiv_reg(dst: u8, left: u8, right: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9ac00800
+    } else {
+        0x1ac00800
+    };
+    Ok(base | (gpr(right)? << 16) | (gpr(left)? << 5) | gpr(dst)?)
+}
+
+/// `neg rd, rm` (`sub rd, xzr, rm`).
+pub fn neg_reg(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0xcb0003e0
+    } else {
+        0x4b0003e0
+    };
+    Ok(base | (gpr(source)? << 16) | gpr(dst)?)
+}
+
+/// `mvn rd, rm` (`orn rd, xzr, rm`).
+pub fn mvn_reg(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0xaa2003e0
+    } else {
+        0x2a2003e0
+    };
+    Ok(base | (gpr(source)? << 16) | gpr(dst)?)
+}
+
+/// `sxtw xd, wn`.
+pub fn sxtw(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x93407c00 | (gpr(source)? << 5) | gpr(dst)?)
+}
+
+/// `uxtw xd, wn` (`ubfm xd, xn, #0, #32`).
+pub fn uxtw(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0xd3407c00 | (gpr(source)? << 5) | gpr(dst)?)
+}
+
+/// `csel rd, rn, rm, cond`.
+pub fn csel(
+    dst: u8,
+    left: u8,
+    right: u8,
+    condition: Condition,
+    width: u32,
+) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9a800000
+    } else {
+        0x1a800000
+    };
+    Ok(base | (gpr(right)? << 16) | ((condition as u32) << 12) | (gpr(left)? << 5) | gpr(dst)?)
+}
+
+/// `fcmp dn, dm`.
+pub fn fcmp_double(left: u8, right: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e602000 | (vector(right)? << 16) | (vector(left)? << 5))
+}
+
+/// `fneg dd, dn`.
+pub fn fneg_double(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e614000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fabs dd, dn`.
+pub fn fabs_double(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e60c000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `fsqrt dd, dn`.
+pub fn fsqrt_double(dst: u8, source: u8) -> Result<u32, EncodeError> {
+    Ok(0x1e61c000 | (vector(source)? << 5) | vector(dst)?)
+}
+
+/// `scvtf dd, xn` or `scvtf dd, wn`.
+pub fn scvtf_double(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9e620000
+    } else {
+        0x1e620000
+    };
+    Ok(base | (gpr(source)? << 5) | vector(dst)?)
+}
+
+/// `fcvtzs xd, dn` or `fcvtzs wd, dn`.
+pub fn fcvtzs_gpr(dst: u8, source: u8, width: u32) -> Result<u32, EncodeError> {
+    let base = if width64(width)? {
+        0x9e780000
+    } else {
+        0x1e780000
+    };
+    Ok(base | (vector(source)? << 5) | gpr(dst)?)
+}
+
+/// A sign-extending load, `ldrsb`/`ldrsh`/`ldrsw`.
+///
+/// `width` is the destination width (4 or 8); `source_width` is 1, 2 or 4.
+pub fn ldr_signed(
+    dst: u8,
+    base: u8,
+    offset: i64,
+    width: u32,
+    source_width: u32,
+) -> Result<u32, EncodeError> {
+    let (opcode, scale) = match (width, source_width) {
+        (8, 1) => (0x39800000, 1),
+        (4, 1) => (0x39c00000, 1),
+        (8, 2) => (0x79800000, 2),
+        (4, 2) => (0x79c00000, 2),
+        (8, 4) => (0xb9800000, 4),
+        _ => return Err(EncodeError::Width(width)),
+    };
+    Ok(opcode | (scaled_imm12(offset, scale)? << 10) | (gpr_or_sp(base)? << 5) | gpr(dst)?)
+}
+
+fn unscaled(offset: i64) -> Result<u32, EncodeError> {
+    if !(-256..=255).contains(&offset) {
+        return Err(EncodeError::Offset(offset));
+    }
+    Ok((offset as u32 & 0x1ff) << 12)
+}
+
+/// `ldur rt, [rn, #offset]` for a 1, 2, 4 or 8 byte general-register load.
+pub fn ldur_gpr(dst: u8, base: u8, offset: i64, width: u32) -> Result<u32, EncodeError> {
+    let opcode = match width {
+        1 => 0x38400000,
+        2 => 0x78400000,
+        4 => 0xb8400000,
+        8 => 0xf8400000,
+        _ => return Err(EncodeError::Width(width)),
+    };
+    Ok(opcode | unscaled(offset)? | (gpr_or_sp(base)? << 5) | gpr(dst)?)
+}
+
+/// `stur rt, [rn, #offset]` for a 1, 2, 4 or 8 byte general-register store.
+pub fn stur_gpr(source: u8, base: u8, offset: i64, width: u32) -> Result<u32, EncodeError> {
+    let opcode = match width {
+        1 => 0x38000000,
+        2 => 0x78000000,
+        4 => 0xb8000000,
+        8 => 0xf8000000,
+        _ => return Err(EncodeError::Width(width)),
+    };
+    Ok(opcode | unscaled(offset)? | (gpr_or_sp(base)? << 5) | gpr(source)?)
 }

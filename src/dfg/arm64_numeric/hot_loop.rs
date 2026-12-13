@@ -37,9 +37,13 @@ pub fn double_accumulation_loop(addend_bits: u64, iterations: u32) -> HotLoop {
                 value: iterations,
             },
             Instruction::MovImm32 { dst: one, value: 1 },
-            Instruction::FmovBits {
+            Instruction::MovImm64 {
+                dst: Gpr(3),
+                value: addend_bits,
+            },
+            Instruction::FmovFromGpr {
                 dst: addend,
-                bits: addend_bits,
+                src: Gpr(3),
             },
             Instruction::Label(0),
             Instruction::Cmp32 {

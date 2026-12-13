@@ -15,9 +15,11 @@
 //! edits shared DFG internals; the model is a portable differential oracle and
 //! the assembler text is Apple-syntax fixture material.
 
+pub mod adapter;
 pub mod compare;
 pub mod convert;
 pub mod double;
+pub mod encode;
 pub mod hot_loop;
 pub mod int32;
 pub mod int52;
@@ -88,7 +90,7 @@ impl Condition {
 }
 
 /// Why a speculation check exits to the baseline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BailoutKind {
     Overflow,
     NegativeZero,
@@ -208,6 +210,10 @@ pub enum Instruction {
         dst: Fpr,
         bits: u64,
     },
+    FmovFromGpr {
+        dst: Fpr,
+        src: Gpr,
+    },
     Scvtf32 {
         dst: Fpr,
         src: Gpr,
@@ -278,6 +284,10 @@ pub enum Instruction {
     },
     Eor32 {
         dst: Gpr,
+        lhs: Gpr,
+        rhs: Gpr,
+    },
+    Tst32 {
         lhs: Gpr,
         rhs: Gpr,
     },
@@ -358,6 +368,7 @@ impl Instruction {
             Self::MovImm64 { dst, value } => format!("mov {}, #{}", dst.x(), value),
             Self::FmovZero { dst } => format!("fmov {}, #0.0", dst.d()),
             Self::FmovBits { dst, bits } => format!("fmov {}, #bits(0x{bits:016x})", dst.d()),
+            Self::FmovFromGpr { dst, src } => format!("fmov {}, {}", dst.d(), src.x()),
             Self::Scvtf32 { dst, src } => format!("scvtf {}, {}", dst.d(), src.w()),
             Self::Ucvtf32 { dst, src } => format!("ucvtf {}, {}", dst.d(), src.w()),
             Self::Scvtf64 { dst, src } => format!("scvtf {}, {}", dst.d(), src.x()),
@@ -375,6 +386,7 @@ impl Instruction {
             Self::Neg32 { dst, src } => format!("neg {}, {}", dst.w(), src.w()),
             Self::And32 { dst, lhs, rhs } => format!("and {}, {}, {}", dst.w(), lhs.w(), rhs.w()),
             Self::Eor32 { dst, lhs, rhs } => format!("eor {}, {}, {}", dst.w(), lhs.w(), rhs.w()),
+            Self::Tst32 { lhs, rhs } => format!("tst {}, {}", lhs.w(), rhs.w()),
             Self::Lsl32 { dst, src, shift } => format!("lsl {}, {}, #{}", dst.w(), src.w(), shift),
             Self::Asr32 { dst, src, shift } => format!("asr {}, {}, #{}", dst.w(), src.w(), shift),
             Self::Add64 { dst, lhs, rhs } => format!("add {}, {}, {}", dst.x(), lhs.x(), rhs.x()),
@@ -441,6 +453,8 @@ pub struct Machine {
     pub flags: Flags,
     pub pc: usize,
     pub outcome: RunOutcome,
+    /// Instruction index that bailed out, when `outcome` is `Bailed`.
+    pub bailout_pc: Option<usize>,
 }
 
 impl Default for Machine {
@@ -457,6 +471,7 @@ impl Machine {
             flags: Flags::default(),
             pc: 0,
             outcome: RunOutcome::Completed,
+            bailout_pc: None,
         }
     }
 
@@ -479,6 +494,7 @@ impl Machine {
     pub fn run(&mut self, code: &[Instruction]) -> RunOutcome {
         self.pc = 0;
         self.outcome = RunOutcome::Completed;
+        self.bailout_pc = None;
         let labels: Vec<(u32, usize)> = code
             .iter()
             .enumerate()
@@ -514,6 +530,7 @@ impl Machine {
                 Instruction::BailoutIf(plan) => {
                     if condition_holds(plan.condition, self.flags) {
                         self.outcome = RunOutcome::Bailed(plan.kind);
+                        self.bailout_pc = Some(self.pc);
                         return self.outcome;
                     }
                 }
@@ -589,6 +606,9 @@ impl Machine {
                 }
                 Instruction::FmovBits { dst, bits } => {
                     self.fpr[dst.0 as usize] = *bits;
+                }
+                Instruction::FmovFromGpr { dst, src } => {
+                    self.fpr[dst.0 as usize] = self.gpr[src.0 as usize];
                 }
                 Instruction::Scvtf32 { dst, src } => {
                     self.set_f64(*dst, f64::from(self.gpr[src.0 as usize] as i32));
@@ -678,6 +698,16 @@ impl Machine {
                     let result =
                         (self.gpr[lhs.0 as usize] as u32) ^ (self.gpr[rhs.0 as usize] as u32);
                     self.gpr[dst.0 as usize] = u64::from(result);
+                    self.flags = Flags {
+                        n: (result as i32) < 0,
+                        z: result == 0,
+                        c: false,
+                        v: false,
+                    };
+                }
+                Instruction::Tst32 { lhs, rhs } => {
+                    let result =
+                        (self.gpr[lhs.0 as usize] as u32) & (self.gpr[rhs.0 as usize] as u32);
                     self.flags = Flags {
                         n: (result as i32) < 0,
                         z: result == 0,

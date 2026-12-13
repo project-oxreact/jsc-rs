@@ -129,6 +129,7 @@ use crate::yarr_properties::{self, CASE_MAPPED_RANGES, Resolution};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
+use std::sync::{Mutex, MutexGuard};
 
 mod bytecode;
 mod jit;
@@ -318,6 +319,48 @@ impl Default for Limits {
             max_stack_depth: 4096,
         }
     }
+}
+
+/// Counters for the opt-in ARM64 JIT plan, using the pure-Rust simulator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JitStats {
+    /// Number of searches executed by the simulator.
+    pub searches: u64,
+    /// Searches that found a match.
+    pub matches: u64,
+    /// Searches that completed without a match.
+    pub misses: u64,
+    /// Searches stopped by the shared step budget.
+    pub exhausted: u64,
+    /// Total work units charged, including prefix scanning.
+    pub work: u64,
+    /// Searches that fell back to the reference matcher.
+    pub fallbacks: u64,
+}
+
+// Preserve Regex's thread-safety and copy counters independently when cloning.
+#[derive(Debug, Default)]
+struct PlanCounters(Mutex<JitStats>);
+
+impl PlanCounters {
+    fn lock(&self) -> MutexGuard<'_, JitStats> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+impl Clone for PlanCounters {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(*self.lock()))
+    }
+}
+
+/// Public metadata for the currently selected JIT plan.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JitPlanSummary {
+    pub code_bytes: usize,
+    pub relocations: Vec<(usize, usize, u8)>,
+    pub prefix: Vec<u16>,
+    pub work_per_attempt: u64,
 }
 
 /// One capture slot: `None` means the group did not participate.
@@ -2578,6 +2621,10 @@ pub struct Regex {
     limits: Limits,
     /// Opt-in iterative engine. `None` means disabled or ineligible.
     bytecode: Option<bytecode::Program>,
+    /// Opt-in ARM64 plan executed by the bounded simulator.
+    jit: Option<jit::Plan>,
+    jit_requested: bool,
+    jit_stats: PlanCounters,
 }
 
 impl Regex {
@@ -2611,6 +2658,9 @@ impl Regex {
             },
             limits: Limits::default(),
             bytecode: None,
+            jit: None,
+            jit_requested: false,
+            jit_stats: PlanCounters::default(),
         })
     }
 
@@ -2644,6 +2694,51 @@ impl Regex {
     /// pattern. It is `false` when disabled or when the pattern is ineligible.
     pub fn bytecode_ready(&self) -> bool {
         self.bytecode.is_some()
+    }
+
+    /// Enable or disable the opt-in ARM64 plan executed by the simulator.
+    ///
+    /// Execution uses the pure-Rust ARM64 simulator; no native code is
+    /// generated or invoked. The plan takes precedence over the iterative
+    /// bytecode engine when both are enabled. Ineligible patterns keep the
+    /// reference matcher and count as fallbacks.
+    pub fn set_jit_enabled(&mut self, enabled: bool) {
+        self.jit_requested = enabled;
+        self.jit = enabled.then(|| jit::compile(&self.program)).flatten();
+    }
+
+    /// Return whether a JIT plan was selected for this pattern.
+    pub fn jit_ready(&self) -> bool {
+        self.jit.is_some()
+    }
+
+    /// Return whether JIT execution was requested, even if no plan was
+    /// selected.
+    pub fn jit_requested(&self) -> bool {
+        self.jit_requested
+    }
+
+    /// Return a snapshot of the JIT execution counters.
+    pub fn jit_stats(&self) -> JitStats {
+        *self.jit_stats.lock()
+    }
+
+    /// Reset the JIT execution counters.
+    pub fn reset_jit_stats(&self) {
+        *self.jit_stats.lock() = JitStats::default();
+    }
+
+    /// Return metadata for the selected plan, if any.
+    pub fn jit_plan_summary(&self) -> Option<JitPlanSummary> {
+        self.jit.as_ref().map(|plan| {
+            let summary = plan.summary();
+            JitPlanSummary {
+                code_bytes: summary.code_bytes,
+                relocations: summary.relocations,
+                prefix: summary.prefix,
+                work_per_attempt: summary.work_per_attempt,
+            }
+        })
     }
 
     pub fn group_count(&self) -> usize {
@@ -2721,6 +2816,52 @@ impl Regex {
         let unicode = self.program.flags.unicode;
         let sticky = self.program.flags.sticky;
         let mut steps = 0;
+
+        if self.jit_requested && self.jit.is_none() {
+            let mut stats = self.jit_stats.lock();
+            stats.fallbacks = stats.fallbacks.saturating_add(1);
+        }
+        if let Some(plan) = &self.jit {
+            let remaining = self.limits.max_steps.saturating_sub(steps);
+            match plan.search(input, start, remaining, sticky) {
+                Ok(result) => {
+                    steps = steps.saturating_add(result.work);
+                    let mut stats = self.jit_stats.lock();
+                    stats.searches = stats.searches.saturating_add(1);
+                    stats.work = stats.work.saturating_add(result.work);
+                    let outcome = match result.outcome {
+                        jit::SearchOutcome::Match {
+                            start: match_start,
+                            end,
+                        } => {
+                            stats.matches = stats.matches.saturating_add(1);
+                            Ok((
+                                Some(Match {
+                                    start: match_start,
+                                    end,
+                                    captures: vec![Some((match_start, end))],
+                                }),
+                                steps,
+                            ))
+                        }
+                        jit::SearchOutcome::NoMatch => {
+                            stats.misses = stats.misses.saturating_add(1);
+                            Ok((None, steps))
+                        }
+                        jit::SearchOutcome::Exhausted => {
+                            stats.exhausted = stats.exhausted.saturating_add(1);
+                            Err(MatchError::StepLimit)
+                        }
+                    };
+
+                    return outcome;
+                }
+                Err(_) => {
+                    let mut stats = self.jit_stats.lock();
+                    stats.fallbacks = stats.fallbacks.saturating_add(1);
+                }
+            }
+        }
 
         // Sticky patterns only try the requested position. The prefilter does
         // not get to move that position.
@@ -7499,7 +7640,7 @@ mod tests {
             source.push_str("],\n");
         }
         source.push_str(
-            r#"]; 
+            r#"];
 for (let i = 0; i < cases.length; ++i) {
     const re = new RegExp(cases[i][0], cases[i][1] + 'd');
     re.lastIndex = cases[i][3];

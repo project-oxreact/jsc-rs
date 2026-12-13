@@ -17,8 +17,8 @@ use jsc_rs::dfg::arm64_numeric::hot_loop::{
     double_accumulation_loop, reference_double_accumulation,
 };
 use jsc_rs::dfg::arm64_numeric::int32::{
-    Int32Op, int32_abs, int32_negate, int32_sequence, reference_abs, reference_add, reference_mul,
-    reference_negate, reference_sub,
+    Int32Op, int32_abs, int32_mul_sequence, int32_negate, int32_sequence, reference_abs,
+    reference_add, reference_mul, reference_negate, reference_sub,
 };
 use jsc_rs::dfg::arm64_numeric::int52::{
     Int52Op, double_to_int52_checked, int52_sequence, reference_add as reference_int52_add,
@@ -285,6 +285,37 @@ fn checked_int32_arithmetic_matches_reference() {
             assert_eq!(machine.u64(Gpr(0)) as u32 as i32, expected);
         }
     }
+}
+
+#[test]
+fn int32_mul_negative_zero_checks_match_pinned_mul() {
+    let code = int32_mul_sequence(Gpr(0), Gpr(1), Gpr(2), true, true, Recovery::None);
+    for (lhs, rhs) in [(-1_i32, 2_i32), (2, -1), (-1, -1)] {
+        let mut machine = Machine::new();
+        machine.set_u64(Gpr(1), lhs as u32 as u64);
+        machine.set_u64(Gpr(2), rhs as u32 as u64);
+        assert_eq!(
+            machine.run(&code),
+            RunOutcome::Bailed(BailoutKind::NegativeZero),
+            "{lhs} * {rhs}"
+        );
+    }
+    let mut machine = Machine::new();
+    machine.set_u64(Gpr(1), 3);
+    machine.set_u64(Gpr(2), 2);
+    assert_eq!(machine.run(&code), RunOutcome::Completed);
+    assert_eq!(machine.u64(Gpr(0)) as u32 as i32, 6);
+    assert_eq!(
+        apple_assembly(&code),
+        vec![
+            "mul w0, w1, w2",
+            "b.vs Lbailout // Overflow None",
+            "tst w1, w1",
+            "b.mi Lbailout // NegativeZero None",
+            "tst w2, w2",
+            "b.mi Lbailout // NegativeZero None",
+        ]
+    );
 }
 
 #[test]

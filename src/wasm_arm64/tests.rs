@@ -292,3 +292,374 @@ fn lowered_types_are_integer_only() {
     assert_eq!(Op::I32Eq.result(), Some(ValType::I32));
     assert_eq!(Op::Drop.result(), None);
 }
+
+#[test]
+fn void_if_without_else_matches_the_interpreter() {
+    // (param i32) (result i32), one local.
+    let code = [
+        0x41, 0, 0x21, 1, // result = 0
+        0x20, 0, 0x04, 0x40, // if param
+        0x41, 7, 0x21, 1,    // result = 7
+        0x0b, // end if
+        0x20, 1, 0x0b,
+    ];
+    let bytes = module_for(&[I32], &[I32], &[1, 1, I32], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[0, 0]).unwrap(), [0]);
+    assert_eq!(evaluate(&lowered.instructions, &[1, 0]).unwrap(), [7]);
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(0)]).unwrap(),
+        [Value::I32(0)]
+    );
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(1)]).unwrap(),
+        [Value::I32(7)]
+    );
+}
+
+#[test]
+fn void_if_with_else_matches_the_interpreter() {
+    let code = [
+        0x20, 0, 0x04, 0x40, // if param
+        0x41, 7, 0x21, 1,    // then: 7
+        0x05, // else
+        0x41, 9, 0x21, 1,    // else: 9
+        0x0b, // end if
+        0x20, 1, 0x0b,
+    ];
+    let bytes = module_for(&[I32], &[I32], &[1, 1, I32], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[1, 0]).unwrap(), [7]);
+    assert_eq!(evaluate(&lowered.instructions, &[0, 0]).unwrap(), [9]);
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(1)]).unwrap(),
+        [Value::I32(7)]
+    );
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(0)]).unwrap(),
+        [Value::I32(9)]
+    );
+}
+
+#[test]
+fn block_branch_skips_to_the_end() {
+    let code = [
+        0x41, 1, // base value
+        0x02, 0x40, // block
+        0x41, 5, 0x1a, // 5; drop
+        0x0c, 0,    // br 0
+        0x0b, // end block
+        0x41, 2, 0x6a, 0x0b,
+    ];
+    let bytes = module_for(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[]).unwrap(), [3]);
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(3)]);
+}
+
+#[test]
+fn loop_branch_if_falls_through() {
+    let code = [
+        0x03, 0x40, // loop
+        0x41, 0, // false condition
+        0x0d, 0,    // br_if 0
+        0x0b, // end loop
+        0x41, 42, 0x0b,
+    ];
+    let bytes = module_for(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[]).unwrap(), [42]);
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(42)]);
+}
+
+#[test]
+fn block_branch_if_takes_the_branch() {
+    let code = [
+        0x41, 0, 0x21, 1, // result = 0
+        0x02, 0x40, // block
+        0x20, 0, 0x0d, 0, // br_if 0
+        0x41, 5, 0x21, 1,    // skipped when the branch is taken
+        0x0b, // end block
+        0x20, 1, 0x0b,
+    ];
+    let bytes = module_for(&[I32], &[I32], &[1, 1, I32], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[1, 0]).unwrap(), [0]);
+    assert_eq!(evaluate(&lowered.instructions, &[0, 0]).unwrap(), [5]);
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(1)]).unwrap(),
+        [Value::I32(0)]
+    );
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(0)]).unwrap(),
+        [Value::I32(5)]
+    );
+}
+
+#[test]
+fn unsupported_branch_past_innermost_is_reported() {
+    let code = [0x02, 0x40, 0x02, 0x40, 0x0c, 1, 0x0b, 0x0b, 0x0b];
+    let bytes = module_for(&[], &[], &[0], &code);
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    assert!(matches!(
+        lower_function(&module, &bytes, 0),
+        Err(LowerError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn unsupported_non_void_block_is_reported() {
+    let code = [0x02, I32, 0x41, 1, 0x0b, 0x1a, 0x0b];
+    let bytes = module_for(&[], &[], &[0], &code);
+    let module = wasm_module::parse(&bytes).unwrap();
+    crate::wasm_validate::validate_bodies(&module, &bytes).unwrap();
+    assert!(matches!(
+        lower_function(&module, &bytes, 0),
+        Err(LowerError::Unsupported(_))
+    ));
+}
+
+fn module_for_memory(params: &[u8], results: &[u8], locals: &[u8], code: &[u8]) -> Vec<u8> {
+    module_for_memory_pages(params, results, locals, code, 1)
+}
+
+fn module_for_memory_pages(
+    params: &[u8],
+    results: &[u8],
+    locals: &[u8],
+    code: &[u8],
+    pages: u8,
+) -> Vec<u8> {
+    let mut out = HEADER.to_vec();
+    out.extend(section(1, &vector(&[func_type(params, results)])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    out.extend(section(5, &[1, 0, pages]));
+    out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    out.extend(section(10, &vector(&[body(locals, code)])));
+    out
+}
+
+#[test]
+fn memory_store_and_load_match_the_interpreter() {
+    let code = [
+        0x41, 0, 0x41, 42, 0x36, 2, 0, // store 42 at 0
+        0x41, 0, 0x28, 2, 0, // load at 0
+        0x0b,
+    ];
+    let bytes = module_for_memory(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [42]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(42)]);
+    assert!(
+        lowered
+            .traps
+            .iter()
+            .any(|site| site.kind == TrapKind::OutOfBoundsMemory)
+    );
+}
+
+#[test]
+fn memory_out_of_bounds_traps() {
+    let code = [0x41, 0xff, 0xff, 0x03, 0x28, 2, 0, 0x0b]; // load 4 at 65535
+    let bytes = module_for_memory(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory),
+        Err(TrapKind::OutOfBoundsMemory)
+    );
+    assert!(matches!(
+        interpreter(&bytes, &[]),
+        Err(CallError::Trap(Trap::OutOfBoundsMemory))
+    ));
+}
+
+#[test]
+fn memory_size_matches_the_interpreter() {
+    let code = [0x3f, 0, 0x0b];
+    let bytes = module_for_memory(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [1]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(1)]);
+}
+
+#[test]
+fn narrow_memory_access_and_offsets_match_the_interpreter() {
+    let code = [
+        0x41, 0, 0x41, 0xb4, 0x24, 0x3b, 1, 0, // store16 0x1234 at 0
+        0x41, 0, 0x2f, 1, 0, // load16_u at 0
+        0x0b,
+    ];
+    let bytes = module_for_memory(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [0x1234]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(0x1234)]);
+
+    let code = [
+        0x41, 0, 0x41, 7, 0x36, 2, 4, // store 7 at offset 4
+        0x41, 4, 0x28, 2, 0, // load at pointer 4
+        0x0b,
+    ];
+    let bytes = module_for_memory(&[], &[I32], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [7]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(7)]);
+}
+
+#[test]
+fn large_memory_offset_is_guarded() {
+    let good = [0x41, 0, 0x28, 2, 0xfc, 0xff, 0x03, 0x0b]; // offset 65532, 4 bytes
+    let bytes = module_for_memory(&[], &[I32], &[0], &good);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [0]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(0)]);
+
+    let bad = [0x41, 0, 0x28, 2, 0xfd, 0xff, 0x03, 0x0b]; // offset 65533
+    let bytes = module_for_memory(&[], &[I32], &[0], &bad);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory),
+        Err(TrapKind::OutOfBoundsMemory)
+    );
+    assert!(matches!(
+        interpreter(&bytes, &[]),
+        Err(CallError::Trap(Trap::OutOfBoundsMemory))
+    ));
+}
+
+#[test]
+fn i64_memory_access_matches_the_interpreter() {
+    let code = [
+        0x41, 0, 0x42, 42, 0x37, 3, 0, // store i64 42 at 0
+        0x41, 0, 0x29, 3, 0, // load i64 at 0
+        0x0b,
+    ];
+    let bytes = module_for_memory(&[], &[I64], &[0], &code);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [42]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I64(42)]);
+}
+
+#[test]
+fn i64_division_remainder_and_comparisons_match_the_interpreter() {
+    let cases: [(&[u8], u8, i64); 3] = [
+        (&[0x42, 7, 0x42, 2, 0x7f, 0x0b], I64, 3),    // i64.div_s
+        (&[0x42, 7, 0x42, 2, 0x81, 0x0b], I64, 1),    // i64.rem_s
+        (&[0x42, 0x7f, 0x42, 1, 0x53, 0x0b], I32, 1), // i64.lt_s
+    ];
+    for (code, result_type, expected) in cases {
+        let bytes = module_for(&[], &[result_type], &[0], code);
+        let lowered = lower(&bytes);
+        assert_eq!(evaluate(&lowered.instructions, &[]).unwrap(), [expected]);
+        let value = if result_type == I32 {
+            Value::I32(expected as i32)
+        } else {
+            Value::I64(expected)
+        };
+        assert_eq!(interpreter(&bytes, &[]).unwrap(), [value]);
+    }
+}
+
+#[test]
+fn local_set_matches_the_interpreter() {
+    let code = [0x20, 0, 0x21, 1, 0x41, 3, 0x20, 1, 0x6a, 0x0b];
+    let bytes = module_for(&[I32], &[I32], &[1, 1, I32], &code);
+    let lowered = lower(&bytes);
+    assert_eq!(evaluate(&lowered.instructions, &[39, 0]).unwrap(), [42]);
+    assert_eq!(
+        interpreter(&bytes, &[Value::I32(39)]).unwrap(),
+        [Value::I32(42)]
+    );
+}
+
+#[test]
+fn trap_sites_point_at_brk_words() {
+    let zero = [0x41, 7, 0x41, 0, 0x6d, 0x0b];
+    let bytes = module_for(&[], &[I32], &[0], &zero);
+    let lowered = lower(&bytes);
+    assert!(!lowered.traps.is_empty());
+    for site in &lowered.traps {
+        assert_eq!(
+            u32::from_le_bytes(
+                lowered.bytes[site.offset..site.offset + 4]
+                    .try_into()
+                    .unwrap()
+            ),
+            0xd420_0000,
+            "{site:?}"
+        );
+    }
+
+    let out_of_bounds = [0x41, 0xff, 0xff, 0x03, 0x28, 2, 0, 0x0b];
+    let bytes = module_for_memory(&[], &[I32], &[0], &out_of_bounds);
+    let lowered = lower(&bytes);
+    for site in &lowered.traps {
+        assert_eq!(
+            u32::from_le_bytes(
+                lowered.bytes[site.offset..site.offset + 4]
+                    .try_into()
+                    .unwrap()
+            ),
+            0xd420_0000,
+            "{site:?}"
+        );
+    }
+}
+
+#[test]
+fn frame_prologue_and_epilogue_are_emitted() {
+    let bytes = module_for(&[], &[I32], &[0], &[0x41, 1, 0x0b]);
+    let lowered = lower(&bytes);
+    let first = u32::from_le_bytes(lowered.bytes[0..4].try_into().unwrap());
+    // sub sp, sp, #frame (unsigned immediate form).
+    assert_eq!(first & 0xffc0_03ff, 0xd100_03ff);
+    assert_eq!(first & 0x003f_fc00, (lowered.layout.bytes & 0xfff) << 10);
+    let last = u32::from_le_bytes(lowered.bytes[lowered.bytes.len() - 4..].try_into().unwrap());
+    assert_eq!(last, 0xd65f_03c0); // ret
+}
+
+#[test]
+fn memory_size_tracks_the_declared_pages() {
+    let code = [0x3f, 0, 0x0b];
+    let bytes = module_for_memory_pages(&[], &[I32], &[0], &code, 2);
+    let lowered = lower(&bytes);
+    let mut memory = vec![0u8; 2 * 65536];
+    assert_eq!(
+        crate::wasm_arm64::reference::evaluate_memory(&lowered.instructions, &[], &mut memory)
+            .unwrap(),
+        [2]
+    );
+    assert_eq!(interpreter(&bytes, &[]).unwrap(), [Value::I32(2)]);
+}

@@ -4,7 +4,7 @@
 // Source/JavaScriptCore/wasm/WasmFunctionParser.h (the instruction subset and
 // trap conditions) and assembler/ARM64Assembler.h (through
 // `src/wasm_arm64/encoder.rs`). Complete upstream notices are retained there
-// and in `src/baseline/WEBKIT-LICENSES`.
+// and in `src/wasm_arm64/WEBKIT-LICENSES`.
 // Original jsc-rs contributions are BSD-3-Clause (see LICENSE).
 
 //! Checked lowering of a validated Wasm function to AArch64 words.
@@ -23,11 +23,12 @@
 use core::fmt;
 
 use super::encoder::{
-    AArch64Encoder, Condition, DataSize, EncodeError, Gpr, LogicalOp, Shift, madd_msub_word,
+    AArch64Encoder, Condition, DataSize, EncodeError, Gpr, Label, LogicalOp, MemOp, MemSize, Shift,
+    madd_msub_word,
 };
 use super::frame::{
-    ALLOCATABLE, FrameLayout, RETURN, SCRATCH0, SCRATCH1, emit_epilogue, emit_prologue, load_slot,
-    store_slot,
+    ALLOCATABLE, FrameLayout, MEMORY_BASE, MEMORY_LEN, RETURN, SCRATCH0, SCRATCH1, emit_epilogue,
+    emit_prologue, load_slot, store_slot,
 };
 use crate::wasm::Reader;
 use crate::wasm_module::{Module, ValType};
@@ -75,6 +76,8 @@ pub enum TrapKind {
     IntegerDivideByZero,
     /// Signed division of the minimum value by -1.
     IntegerOverflow,
+    /// A memory access outside the memory.
+    OutOfBoundsMemory,
 }
 
 /// One emitted trap site.
@@ -148,6 +151,50 @@ pub enum Op {
     Drop,
     Unreachable,
     Return,
+    /// A void block; `end` is the instruction after its `End`.
+    Block {
+        end: usize,
+    },
+    /// A void loop; `start` is its first body instruction, `end` the
+    /// instruction after its `End`.
+    Loop {
+        start: usize,
+        end: usize,
+    },
+    /// A void `if`; `else_target` is its `Else` (or synthetic else) and `end`
+    /// the instruction after its `End`.
+    If {
+        else_target: usize,
+        end: usize,
+    },
+    /// The `else` of an `if`; `end` is the instruction after the `End`.
+    Else {
+        end: usize,
+    },
+    /// Closes a block, loop or if.
+    End,
+    /// Unconditional branch to `target`, discarding `drop` operands.
+    Br {
+        target: usize,
+        drop: u32,
+    },
+    /// Conditional branch to `target`; the condition is the top operand.
+    BrIf {
+        target: usize,
+    },
+    /// A guarded load; the pointer is the top operand.
+    Load {
+        size: MemSize,
+        result: ValType,
+        offset: u32,
+    },
+    /// A guarded store; the value is above the pointer.
+    Store {
+        size: MemSize,
+        offset: u32,
+    },
+    /// `memory.size` for the single memory.
+    MemorySize,
 }
 
 impl Op {
@@ -206,7 +253,21 @@ impl Op {
             | Op::I64LeU
             | Op::I64GeS
             | Op::I64GeU => Some(ValType::I32),
-            Op::LocalSet(_) | Op::LocalTee(_) | Op::Drop | Op::Unreachable | Op::Return => None,
+            Op::LocalSet(_)
+            | Op::LocalTee(_)
+            | Op::Drop
+            | Op::Unreachable
+            | Op::Return
+            | Op::Block { .. }
+            | Op::Loop { .. }
+            | Op::If { .. }
+            | Op::Else { .. }
+            | Op::End
+            | Op::Br { .. }
+            | Op::BrIf { .. }
+            | Op::Store { .. } => None,
+            Op::Load { result, .. } => Some(result),
+            Op::MemorySize => Some(ValType::I32),
         }
     }
 }
@@ -281,7 +342,7 @@ pub fn lower_function(
         locals.extend(std::iter::repeat_n(ty, count as usize));
     }
 
-    let (instructions, max_stack) = decode(&mut reader, &locals, result)?;
+    let (instructions, max_stack, reachable) = decode(&mut reader, &locals, result)?;
     let layout = FrameLayout::new(locals.len() as u32, max_stack);
     let mut enc = AArch64Encoder::new();
     emit_prologue(&mut enc, &layout)?;
@@ -301,13 +362,14 @@ pub fn lower_function(
         values: Vec::new(),
         free: ALLOCATABLE.iter().rev().copied().collect(),
         traps: Vec::new(),
+        labels: std::collections::BTreeMap::new(),
         returned: false,
     };
-    for instr in &instructions {
-        emitter.emit(instr)?;
+    for (index, instr) in instructions.iter().enumerate() {
+        emitter.emit(index, instr)?;
     }
     if !emitter.returned {
-        emitter.finish(result)?;
+        emitter.finish(result, reachable)?;
     }
     emitter
         .enc
@@ -340,13 +402,35 @@ fn local_type(reader: &mut Reader<'_>) -> Result<ValType, LowerError> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlKind {
+    Block,
+    Loop,
+    If,
+    Else,
+}
+
+struct Control {
+    kind: ControlKind,
+    /// Index of the `Block`/`Loop`/`If` instruction.
+    index: usize,
+    /// Operand-stack height at entry.
+    base: usize,
+    entry_reachable: bool,
+    body_reachable: bool,
+    /// Whether a branch targets this control's end.
+    end_targeted: bool,
+}
+
 fn decode(
     reader: &mut Reader<'_>,
     locals: &[ValType],
     result: Option<ValType>,
-) -> Result<(Vec<Instr>, u32), LowerError> {
+) -> Result<(Vec<Instr>, u32, bool), LowerError> {
     let mut stack: Vec<ValType> = Vec::new();
-    let mut instructions = Vec::new();
+    let mut instructions: Vec<Instr> = Vec::new();
+    let mut controls: Vec<Control> = Vec::new();
+    let mut pending: Vec<(usize, usize)> = Vec::new();
     let mut max_stack = 0u32;
     let mut reachable = true;
     loop {
@@ -355,14 +439,199 @@ fn decode(
             .parse_uint8()
             .ok_or(LowerError::Invalid("missing end"))?;
         if opcode == 0x0b {
-            break;
+            let Some(control) = controls.pop() else {
+                if reachable {
+                    if let Some(expected) = result {
+                        pop(&mut stack, expected)?;
+                    }
+                    if !stack.is_empty() {
+                        return Err(LowerError::Invalid("extra values at function end"));
+                    }
+                }
+                break;
+            };
+            if stack.len() != control.base {
+                return Err(LowerError::Invalid("block stack height"));
+            }
+            let body_reachable = control.body_reachable || reachable;
+            let end_index = instructions.len();
+            let target = if control.kind == ControlKind::If {
+                // An if without an else: a synthetic else makes the false
+                // branch skip the then body.
+                let target = end_index + 2;
+                if let Op::If { else_target, .. } = &mut instructions[control.index].op {
+                    *else_target = end_index;
+                }
+                instructions.push(Instr {
+                    op: Op::Else { end: target },
+                    result: None,
+                    wasm_offset: offset,
+                });
+                instructions.push(Instr {
+                    op: Op::End,
+                    result: None,
+                    wasm_offset: offset,
+                });
+                target
+            } else {
+                let target = end_index + 1;
+                match &mut instructions[control.index].op {
+                    Op::Block { end } | Op::Loop { end, .. } => *end = target,
+                    Op::If { end, .. } => *end = target,
+                    _ => {}
+                }
+                if let Op::If { else_target, .. } = instructions[control.index].op
+                    && let Some(else_instr) = instructions.get_mut(else_target)
+                    && let Op::Else { end } = &mut else_instr.op
+                {
+                    *end = target;
+                }
+                instructions.push(Instr {
+                    op: Op::End,
+                    result: None,
+                    wasm_offset: offset,
+                });
+                target
+            };
+            for &(instr_index, control_index) in &pending {
+                if control_index == controls.len() {
+                    match &mut instructions[instr_index].op {
+                        Op::Br { target: site, .. } | Op::BrIf { target: site } => {
+                            *site = target;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            pending.retain(|&(_, control_index)| control_index != controls.len());
+            let continuation = control.entry_reachable && (body_reachable || control.end_targeted);
+            reachable = continuation;
+            continue;
+        }
+        if opcode == 0x05 {
+            let Some(control) = controls.last_mut() else {
+                return Err(LowerError::Invalid("else without if"));
+            };
+            if control.kind != ControlKind::If {
+                return Err(LowerError::Invalid("else without if"));
+            }
+            if stack.len() != control.base {
+                return Err(LowerError::Invalid("else stack height"));
+            }
+            control.kind = ControlKind::Else;
+            control.body_reachable = reachable;
+            let else_index = instructions.len();
+            if let Op::If { else_target, .. } = &mut instructions[control.index].op {
+                *else_target = else_index;
+            }
+            instructions.push(Instr {
+                op: Op::Else { end: usize::MAX },
+                result: None,
+                wasm_offset: offset,
+            });
+            reachable = control.entry_reachable;
+            continue;
+        }
+        if matches!(opcode, 0x02..=0x04) {
+            if !reachable {
+                return Err(LowerError::Unsupported("control after branch"));
+            }
+            if opcode == 0x04 {
+                pop(&mut stack, ValType::I32)?;
+            }
+            let block_type = reader
+                .parse_int7()
+                .ok_or(LowerError::Invalid("block type"))?;
+            if block_type != -64 {
+                return Err(LowerError::Unsupported("non-void block type"));
+            }
+            let kind = match opcode {
+                0x02 => ControlKind::Block,
+                0x03 => ControlKind::Loop,
+                _ => ControlKind::If,
+            };
+            let index = instructions.len();
+            let base = stack.len();
+            let op = match kind {
+                ControlKind::Block => Op::Block { end: usize::MAX },
+                ControlKind::Loop => Op::Loop {
+                    start: index + 1,
+                    end: usize::MAX,
+                },
+                ControlKind::If => Op::If {
+                    else_target: usize::MAX,
+                    end: usize::MAX,
+                },
+                ControlKind::Else => unreachable!(),
+            };
+            instructions.push(Instr {
+                op,
+                result: None,
+                wasm_offset: offset,
+            });
+            controls.push(Control {
+                kind,
+                index,
+                base,
+                entry_reachable: reachable,
+                body_reachable: reachable,
+                end_targeted: false,
+            });
+            continue;
         }
         if !reachable {
-            skip_unreachable(reader, opcode)?;
+            skip_dead(reader, opcode)?;
+            continue;
+        }
+        if matches!(opcode, 0x0c | 0x0d) {
+            let depth = reader
+                .parse_var_uint32()
+                .ok_or(LowerError::Invalid("branch depth"))?;
+            if depth != 0 {
+                return Err(LowerError::Unsupported("branch past the innermost block"));
+            }
+            let Some(control) = controls.last_mut() else {
+                return Err(LowerError::Invalid("branch outside a block"));
+            };
+            if opcode == 0x0d {
+                if stack.len() != control.base + 1 {
+                    return Err(LowerError::Invalid("br_if stack height"));
+                }
+                pop(&mut stack, ValType::I32)?;
+            } else {
+                if stack.len() != control.base {
+                    return Err(LowerError::Invalid("br stack height"));
+                }
+            }
+            let target = if control.kind == ControlKind::Loop {
+                control.index + 1
+            } else {
+                control.end_targeted = true;
+                usize::MAX
+            };
+            let instruction = Instr {
+                op: if opcode == 0x0d {
+                    Op::BrIf { target }
+                } else {
+                    Op::Br { target, drop: 0 }
+                },
+                result: None,
+                wasm_offset: offset,
+            };
+            instructions.push(instruction);
+            if target == usize::MAX {
+                pending.push((instructions.len() - 1, controls.len() - 1));
+            }
+            if opcode == 0x0c {
+                reachable = false;
+            }
             continue;
         }
         let instr = match opcode {
             0x00 => {
+                if !controls.is_empty() {
+                    return Err(LowerError::Unsupported("unreachable inside a block"));
+                }
                 reachable = false;
                 stack.clear();
                 Instr {
@@ -373,12 +642,13 @@ fn decode(
             }
             0x01 => continue,
             0x0f => {
+                if !controls.is_empty() {
+                    return Err(LowerError::Unsupported("return inside a block"));
+                }
                 if let Some(expected) = result {
                     pop(&mut stack, expected)?;
                 }
-                if !stack.is_empty() {
-                    return Err(LowerError::Invalid("return with extra values"));
-                }
+                stack.clear();
                 reachable = false;
                 Instr {
                     op: Op::Return,
@@ -444,26 +714,213 @@ fn decode(
                     wasm_offset: offset,
                 }
             }
+            0x28..=0x3e => {
+                let mem_offset = memarg(reader)?;
+                let (op, result) = match opcode {
+                    0x28 => (
+                        Op::Load {
+                            size: MemSize::W,
+                            result: ValType::I32,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I32),
+                    ),
+                    0x29 => (
+                        Op::Load {
+                            size: MemSize::X,
+                            result: ValType::I64,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I64),
+                    ),
+                    0x2d => (
+                        Op::Load {
+                            size: MemSize::B,
+                            result: ValType::I32,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I32),
+                    ),
+                    0x2f => (
+                        Op::Load {
+                            size: MemSize::H,
+                            result: ValType::I32,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I32),
+                    ),
+                    0x31 => (
+                        Op::Load {
+                            size: MemSize::B,
+                            result: ValType::I64,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I64),
+                    ),
+                    0x33 => (
+                        Op::Load {
+                            size: MemSize::H,
+                            result: ValType::I64,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I64),
+                    ),
+                    0x35 => (
+                        Op::Load {
+                            size: MemSize::W,
+                            result: ValType::I64,
+                            offset: mem_offset,
+                        },
+                        Some(ValType::I64),
+                    ),
+                    0x36 => {
+                        pop(&mut stack, ValType::I32)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::W,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x37 => {
+                        pop(&mut stack, ValType::I64)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::X,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x3a => {
+                        pop(&mut stack, ValType::I32)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::B,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x3b => {
+                        pop(&mut stack, ValType::I32)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::H,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x3c => {
+                        pop(&mut stack, ValType::I64)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::B,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x3d => {
+                        pop(&mut stack, ValType::I64)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::H,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    0x3e => {
+                        pop(&mut stack, ValType::I64)?;
+                        pop(&mut stack, ValType::I32)?;
+                        (
+                            Op::Store {
+                                size: MemSize::W,
+                                offset: mem_offset,
+                            },
+                            None,
+                        )
+                    }
+                    _ => return Err(LowerError::Unsupported("signed load or store width")),
+                };
+                if matches!(op, Op::Load { .. }) {
+                    pop(&mut stack, ValType::I32)?;
+                    stack.push(result.unwrap());
+                }
+                Instr {
+                    op,
+                    result,
+                    wasm_offset: offset,
+                }
+            }
+            0x3f => {
+                let index = reader
+                    .parse_var_uint32()
+                    .ok_or(LowerError::Invalid("memory index"))?;
+                if index != 0 {
+                    return Err(LowerError::Unsupported("multiple memories"));
+                }
+                stack.push(ValType::I32);
+                Instr {
+                    op: Op::MemorySize,
+                    result: Some(ValType::I32),
+                    wasm_offset: offset,
+                }
+            }
+            0x40 => return Err(LowerError::Unsupported("memory.grow")),
             opcode => decode_numeric(opcode, &mut stack, offset)?,
         };
         max_stack = max_stack.max(stack.len() as u32);
         instructions.push(instr);
     }
-    if reachable {
-        if let Some(expected) = result {
-            pop(&mut stack, expected)?;
-        }
-        if !stack.is_empty() {
-            return Err(LowerError::Invalid("extra values at function end"));
-        }
-    }
-    Ok((instructions, max_stack))
+    Ok((instructions, max_stack, reachable))
 }
 
-fn skip_unreachable(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
+/// Consumes the immediates of an instruction that is already unreachable, so
+/// the decoder can reach the enclosing `else`/`end`. Dead instructions are not
+/// emitted.
+fn memarg(reader: &mut Reader<'_>) -> Result<u32, LowerError> {
+    let alignment = reader
+        .parse_var_uint32()
+        .ok_or(LowerError::Invalid("memory alignment"))?;
+    if alignment & 0x40 != 0 {
+        let index = reader
+            .parse_var_uint32()
+            .ok_or(LowerError::Invalid("memory index"))?;
+        if index != 0 {
+            return Err(LowerError::Unsupported("multiple memories"));
+        }
+    }
+    let offset = reader
+        .parse_var_uint64()
+        .ok_or(LowerError::Invalid("memory offset"))?;
+    if offset > u64::from(u32::MAX) {
+        return Err(LowerError::Unsupported("64-bit memory offset"));
+    }
+    Ok(offset as u32)
+}
+
+fn skip_dead(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerError> {
     match opcode {
         0x00 | 0x01 | 0x0f | 0x1a => Ok(()),
-        0x20..=0x22 => {
+        0x0c | 0x0d | 0x20..=0x22 => {
+            let _ = reader.parse_var_uint32();
+            Ok(())
+        }
+        0x28..=0x3e => {
+            let _ = memarg(reader);
+            Ok(())
+        }
+        0x3f | 0x40 => {
             let _ = reader.parse_var_uint32();
             Ok(())
         }
@@ -475,13 +932,9 @@ fn skip_unreachable(reader: &mut Reader<'_>, opcode: u8) -> Result<(), LowerErro
             let _ = reader.parse_var_int64();
             Ok(())
         }
-        opcode if numeric_opcode(opcode) => Ok(()),
-        _ => Err(LowerError::Unsupported("instruction after unreachable")),
+        opcode if (0x45..=0x8a).contains(&opcode) => Ok(()),
+        _ => Err(LowerError::Unsupported("instruction after branch")),
     }
-}
-
-fn numeric_opcode(opcode: u8) -> bool {
-    (0x45..=0x8a).contains(&opcode)
 }
 
 fn decode_numeric(
@@ -582,6 +1035,7 @@ struct Emitter {
     values: Vec<Value>,
     free: Vec<Gpr>,
     traps: Vec<TrapSite>,
+    labels: std::collections::BTreeMap<usize, Label>,
     returned: bool,
 }
 
@@ -635,7 +1089,7 @@ impl Emitter {
         });
     }
 
-    fn emit(&mut self, instr: &Instr) -> Result<(), LowerError> {
+    fn emit(&mut self, index: usize, instr: &Instr) -> Result<(), LowerError> {
         let op = instr.op;
         match op {
             Op::LocalGet(index) => {
@@ -733,6 +1187,96 @@ impl Emitter {
                 self.free(lhs.loc);
                 self.free(rhs.loc);
                 self.push(lhs.ty, dst);
+            }
+            Op::Block { .. } => {}
+            Op::Loop { start, .. } => {
+                let label = self.label_for(start)?;
+                self.enc
+                    .bind_label(label)
+                    .map_err(|_| LowerError::Invalid("loop label"))?;
+            }
+            Op::If { else_target, .. } => {
+                let condition = self.pop()?;
+                let reg = self.value_reg(condition, SCRATCH0)?;
+                self.enc.cmp_imm(DataSize::W, reg, 0, 0)?;
+                let label = self.label_for(else_target)?;
+                self.enc
+                    .b_cond_label(Condition::Eq, label)
+                    .map_err(|_| LowerError::Invalid("if branch"))?;
+                self.free(condition.loc);
+            }
+            Op::Else { end } => {
+                let end_label = self.label_for(end)?;
+                self.enc
+                    .b_label(end_label)
+                    .map_err(|_| LowerError::Invalid("else branch"))?;
+                let else_label = self.label_for(index)?;
+                self.enc
+                    .bind_label(else_label)
+                    .map_err(|_| LowerError::Invalid("else label"))?;
+            }
+            Op::End => {
+                let label = self.label_for(index + 1)?;
+                self.enc
+                    .bind_label(label)
+                    .map_err(|_| LowerError::Invalid("end label"))?;
+            }
+            Op::Br { target, drop } => {
+                for _ in 0..drop {
+                    let value = self.pop()?;
+                    self.free(value.loc);
+                }
+                let label = self.label_for(target)?;
+                self.enc
+                    .b_label(label)
+                    .map_err(|_| LowerError::Invalid("branch"))?;
+            }
+            Op::BrIf { target } => {
+                let condition = self.pop()?;
+                let reg = self.value_reg(condition, SCRATCH0)?;
+                self.enc.cmp_imm(DataSize::W, reg, 0, 0)?;
+                let label = self.label_for(target)?;
+                self.enc
+                    .b_cond_label(Condition::Ne, label)
+                    .map_err(|_| LowerError::Invalid("conditional branch"))?;
+                self.free(condition.loc);
+            }
+            Op::Load {
+                size,
+                result,
+                offset,
+            } => {
+                let pointer = self.pop()?;
+                let pointer_reg = self.value_reg(pointer, SCRATCH0)?;
+                let (address, end) =
+                    self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
+                let destination = self.alloc()?;
+                self.enc
+                    .load_store_unsigned(size, MemOp::Load, destination, address, 0)?;
+                self.free(pointer.loc);
+                self.free(Location::Reg(address));
+                self.free(Location::Reg(end));
+                self.push(result, destination);
+            }
+            Op::Store { size, offset } => {
+                let value = self.pop()?;
+                let pointer = self.pop()?;
+                let value_reg = self.value_reg(value, SCRATCH0)?;
+                let pointer_reg = self.value_reg(pointer, SCRATCH1)?;
+                let (address, end) =
+                    self.memory_guard(pointer_reg, offset, size, instr.wasm_offset)?;
+                self.enc
+                    .load_store_unsigned(size, MemOp::Store, value_reg, address, 0)?;
+                self.free(value.loc);
+                self.free(pointer.loc);
+                self.free(Location::Reg(address));
+                self.free(Location::Reg(end));
+            }
+            Op::MemorySize => {
+                let destination = self.alloc()?;
+                self.enc
+                    .shift_imm(DataSize::W, Shift::Lsr, destination, MEMORY_LEN, 16)?;
+                self.push(ValType::I32, destination);
             }
             _ => return Err(LowerError::Unsupported("instruction")),
         }
@@ -836,6 +1380,52 @@ impl Emitter {
         Ok(())
     }
 
+    /// Computes `memory_base + pointer + offset` into a fresh register and
+    /// checks that the whole access is within `memory_len`, trapping otherwise.
+    /// Returns the address and the end address (both caller-freed).
+    fn memory_guard(
+        &mut self,
+        pointer: Gpr,
+        offset: u32,
+        size: MemSize,
+        wasm_offset: usize,
+    ) -> Result<(Gpr, Gpr), LowerError> {
+        let address = self.alloc()?;
+        self.enc
+            .add_reg(DataSize::X, address, MEMORY_BASE, pointer, Shift::Lsl, 0)?;
+        if offset != 0 {
+            if offset <= 0xfff {
+                self.enc.add_imm(DataSize::X, address, address, offset, 0)?;
+            } else {
+                let displacement = self.alloc()?;
+                self.enc.materialize_u32(offset, displacement);
+                self.enc
+                    .add_reg(DataSize::X, address, address, displacement, Shift::Lsl, 0)?;
+                self.free(Location::Reg(displacement));
+            }
+        }
+        let end = self.alloc()?;
+        self.enc
+            .add_imm(DataSize::X, end, address, u32::from(size.bytes()), 0)?;
+        self.enc
+            .cmp_reg(DataSize::X, end, MEMORY_LEN, Shift::Lsl, 0)?;
+        let ok = self.enc.new_label();
+        self.enc
+            .b_cond_label(Condition::Ls, ok)
+            .map_err(|_| LowerError::Invalid("memory guard"))?;
+        let trap_offset = self.enc.len();
+        self.enc.brk(0);
+        self.traps.push(TrapSite {
+            offset: trap_offset,
+            wasm_offset,
+            kind: TrapKind::OutOfBoundsMemory,
+        });
+        self.enc
+            .bind_label(ok)
+            .map_err(|_| LowerError::Invalid("memory guard label"))?;
+        Ok((address, end))
+    }
+
     /// Rejects `INT_MIN / -1`, which traps in Wasm but is defined in AArch64.
     fn overflow_check(
         &mut self,
@@ -923,8 +1513,8 @@ impl Emitter {
         Ok(())
     }
 
-    fn finish(&mut self, result: Option<ValType>) -> Result<(), LowerError> {
-        if let Some(expected) = result {
+    fn finish(&mut self, result: Option<ValType>, reachable: bool) -> Result<(), LowerError> {
+        if reachable && let Some(expected) = result {
             let value = self
                 .values
                 .last()
@@ -935,6 +1525,15 @@ impl Emitter {
             }
         }
         self.emit_return()
+    }
+
+    fn label_for(&mut self, index: usize) -> Result<Label, LowerError> {
+        if let Some(&label) = self.labels.get(&index) {
+            return Ok(label);
+        }
+        let label = self.enc.new_label();
+        self.labels.insert(index, label);
+        Ok(label)
     }
 }
 

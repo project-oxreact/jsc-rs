@@ -35,6 +35,43 @@ pub fn int32_sequence(
     sequence
 }
 
+/// Checked Int32 multiply with the pinned negative-zero checks.
+///
+/// `compileArithMul`'s Int32 branch tests each source for a negative sign
+/// after the overflow check and exits with `NegativeZero` if either is
+/// negative.
+pub fn int32_mul_sequence(
+    dst: Gpr,
+    lhs: Gpr,
+    rhs: Gpr,
+    check_overflow: bool,
+    check_negative_zero: bool,
+    recovery: Recovery,
+) -> Vec<Instruction> {
+    let mut sequence = vec![Instruction::Mul32 { dst, lhs, rhs }];
+    if check_overflow {
+        sequence.push(Instruction::BailoutIf(BailoutPlan {
+            kind: BailoutKind::Overflow,
+            condition: Condition::Vs,
+            recovery,
+        }));
+    }
+    if check_negative_zero {
+        for source in [lhs, rhs] {
+            sequence.push(Instruction::Tst32 {
+                lhs: source,
+                rhs: source,
+            });
+            sequence.push(Instruction::BailoutIf(BailoutPlan {
+                kind: BailoutKind::NegativeZero,
+                condition: Condition::Mi,
+                recovery: Recovery::None,
+            }));
+        }
+    }
+    sequence
+}
+
 pub fn int32_negate(
     dst: Gpr,
     src: Gpr,

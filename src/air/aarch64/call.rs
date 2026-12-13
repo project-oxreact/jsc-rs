@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Bounded AAPCS64 call sequences.
+//!
+//! A call names its callee register, its arguments and its result. Integer
+//! arguments go to `x0`..`x7` and floating-point arguments to `d0`..`d7`;
+//! the result is read from `x0` or `d0` after the call. No stack argument,
+//! indirect result or variadic case is placed. The sources are already
+//! allocated temporaries, so this layer only orders the moves and the call.
+//!
+//! The caller-saved registers in [`super::registers`] are clobbered by the
+//! call. A procedure that keeps a live value across one of these sequences
+//! must allocate that value to a callee-saved register or to a spill slot;
+//! the allocator's clobber model is outside this bounded layer.
+
+use super::encoding::{Assembler, EncodeError, blr, fmov_double, mov_imm, mov_reg};
+use super::registers::{is_allocatable_fp, is_allocatable_gpr};
+use crate::air::{Bank, Tmp};
+
+/// Largest number of register arguments this layer places.
+pub const MAX_CALL_ARGS: usize = 16;
+
+/// Where an argument goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgPlace {
+    /// An integer register, `x0`..`x7`.
+    Gp(u32),
+    /// A floating-point register, `d0`..`d7`.
+    Fp(u32),
+}
+
+/// Where an argument value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallValue {
+    Gp(Tmp),
+    Fp(Tmp),
+    Imm(i64),
+}
+
+/// One argument and its destination register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallArg {
+    pub value: CallValue,
+    pub place: ArgPlace,
+}
+
+impl CallArg {
+    #[must_use]
+    pub const fn gp(value: Tmp, place: u32) -> Self {
+        Self {
+            value: CallValue::Gp(value),
+            place: ArgPlace::Gp(place),
+        }
+    }
+
+    #[must_use]
+    pub const fn fp(value: Tmp, place: u32) -> Self {
+        Self {
+            value: CallValue::Fp(value),
+            place: ArgPlace::Fp(place),
+        }
+    }
+
+    #[must_use]
+    pub const fn imm(value: i64, place: u32) -> Self {
+        Self {
+            value: CallValue::Imm(value),
+            place: ArgPlace::Gp(place),
+        }
+    }
+}
+
+/// Where the result is read and where it is copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallResult {
+    None,
+    Gp {
+        dst: Tmp,
+        from: u32,
+    },
+    Fp {
+        dst: Tmp,
+        from: u32,
+    },
+    /// An integer and a floating-point result, as two-register returns.
+    Both {
+        gp_dst: Tmp,
+        gp_from: u32,
+        fp_dst: Tmp,
+        fp_from: u32,
+    },
+}
+
+/// One indirect AAPCS64 call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallPlan {
+    pub callee: Tmp,
+    pub args: Vec<CallArg>,
+    pub result: CallResult,
+}
+
+impl CallPlan {
+    pub fn new(callee: Tmp) -> Self {
+        Self {
+            callee,
+            args: Vec::new(),
+            result: CallResult::None,
+        }
+    }
+}
+
+/// Why a call sequence was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallError {
+    TooManyArgs(usize),
+    /// The callee is not a general register usable by `blr`.
+    Callee(u32),
+    /// A place is outside its argument register range.
+    Place(ArgPlace),
+    /// Two arguments use the same place.
+    DuplicatePlace(ArgPlace),
+    /// A value does not match the bank of its place.
+    Bank {
+        place: ArgPlace,
+        tmp: Tmp,
+    },
+    /// An immediate can only be placed in an integer register.
+    ImmediatePlace(ArgPlace),
+    /// A source or destination register is outside the file.
+    Register {
+        bank: Bank,
+        register: u32,
+    },
+    /// A register source is also an argument destination, so the sequential
+    /// moves could read a value another move already replaced.
+    ClobberedSource {
+        bank: Bank,
+        register: u32,
+    },
+    Encode(EncodeError),
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyArgs(count) => write!(f, "{count} arguments exceed the bound"),
+            Self::Callee(register) => write!(f, "x{register} cannot be the callee"),
+            Self::Place(place) => write!(f, "{place:?} is outside the argument range"),
+            Self::DuplicatePlace(place) => write!(f, "{place:?} is used twice"),
+            Self::Bank { place, tmp } => write!(f, "{tmp} does not match {place:?}"),
+            Self::ImmediatePlace(place) => {
+                write!(f, "an immediate cannot be placed in {place:?}")
+            }
+            Self::Register { bank, register } => {
+                write!(f, "register {register} is outside the {bank:?} file")
+            }
+            Self::ClobberedSource { bank, register } => {
+                write!(
+                    f,
+                    "{bank:?} register {register} is both a source and a destination"
+                )
+            }
+            Self::Encode(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
+
+impl From<EncodeError> for CallError {
+    fn from(error: EncodeError) -> Self {
+        Self::Encode(error)
+    }
+}
+
+fn gp(register: u32) -> Result<u8, CallError> {
+    u8::try_from(register)
+        .ok()
+        .filter(|register| is_allocatable_gpr(u32::from(*register)))
+        .ok_or(CallError::Register {
+            bank: Bank::Gp,
+            register,
+        })
+}
+
+fn fp(register: u32) -> Result<u8, CallError> {
+    u8::try_from(register)
+        .ok()
+        .filter(|register| is_allocatable_fp(u32::from(*register)))
+        .ok_or(CallError::Register {
+            bank: Bank::Fp,
+            register,
+        })
+}
+
+fn place(place: ArgPlace) -> Result<(Bank, u8), CallError> {
+    match place {
+        ArgPlace::Gp(register) if register < 8 => Ok((Bank::Gp, gp(register)?)),
+        ArgPlace::Fp(register) if register < 8 => Ok((Bank::Fp, fp(register)?)),
+        _ => Err(CallError::Place(place)),
+    }
+}
+
+/// Emit one call sequence.
+///
+/// A register source that is also another argument's destination is refused
+/// instead of being reordered, so a caller that needs a cycle must break it
+/// explicitly before building the plan.
+pub fn lower_call(plan: &CallPlan) -> Result<Vec<u8>, CallError> {
+    if plan.args.len() > MAX_CALL_ARGS {
+        return Err(CallError::TooManyArgs(plan.args.len()));
+    }
+    if plan.callee.bank != Bank::Gp {
+        return Err(CallError::Callee(plan.callee.index));
+    }
+    let callee = gp(plan.callee.index)?;
+    let mut destinations = Vec::with_capacity(plan.args.len());
+    for arg in &plan.args {
+        let (bank, destination) = place(arg.place)?;
+        let register = match arg.place {
+            ArgPlace::Gp(register) | ArgPlace::Fp(register) => register,
+        };
+        destinations.push((bank, register, u32::from(destination)));
+    }
+    for (index, arg) in plan.args.iter().enumerate() {
+        let (source_bank, source_register) = match arg.value {
+            CallValue::Gp(tmp) => (Bank::Gp, tmp.index),
+            CallValue::Fp(tmp) => (Bank::Fp, tmp.index),
+            CallValue::Imm(_) => continue,
+        };
+        let (own_bank, own_register, _) = destinations[index];
+        if own_bank == source_bank && own_register == source_register {
+            continue;
+        }
+        for &(bank, register, _) in &destinations {
+            if bank == source_bank && register == source_register {
+                return Err(CallError::ClobberedSource {
+                    bank: source_bank,
+                    register: source_register,
+                });
+            }
+        }
+    }
+    let mut seen_gp = Vec::new();
+    let mut seen_fp = Vec::new();
+    let mut asm = Assembler::new();
+    for arg in &plan.args {
+        let (bank, destination) = place(arg.place)?;
+        match (bank, arg.place) {
+            (Bank::Gp, ArgPlace::Gp(register)) => {
+                if seen_gp.contains(&register) {
+                    return Err(CallError::DuplicatePlace(arg.place));
+                }
+                seen_gp.push(register);
+            }
+            (Bank::Fp, ArgPlace::Fp(register)) => {
+                if seen_fp.contains(&register) {
+                    return Err(CallError::DuplicatePlace(arg.place));
+                }
+                seen_fp.push(register);
+            }
+            _ => unreachable!(),
+        }
+        match arg.value {
+            CallValue::Gp(tmp) => {
+                if tmp.bank != Bank::Gp {
+                    return Err(CallError::Bank {
+                        place: arg.place,
+                        tmp,
+                    });
+                }
+                let source = gp(tmp.index)?;
+                if source != destination {
+                    asm.emit(mov_reg(destination, source, 8)?);
+                }
+            }
+            CallValue::Fp(tmp) => {
+                if tmp.bank != Bank::Fp {
+                    return Err(CallError::Bank {
+                        place: arg.place,
+                        tmp,
+                    });
+                }
+                let source = fp(tmp.index)?;
+                if source != destination {
+                    asm.emit(fmov_double(destination, source)?);
+                }
+            }
+            CallValue::Imm(value) => {
+                if bank != Bank::Gp {
+                    return Err(CallError::ImmediatePlace(arg.place));
+                }
+                for word in mov_imm(destination, value, 8)? {
+                    asm.emit(word);
+                }
+            }
+        }
+    }
+    asm.emit(blr(callee)?);
+    match plan.result {
+        CallResult::None => {}
+        CallResult::Gp { dst, from } => {
+            if dst.bank != Bank::Gp {
+                return Err(CallError::Bank {
+                    place: ArgPlace::Gp(from),
+                    tmp: dst,
+                });
+            }
+            let source = gp(from)?;
+            let destination = gp(dst.index)?;
+            if source != destination {
+                asm.emit(mov_reg(destination, source, 8)?);
+            }
+        }
+        CallResult::Fp { dst, from } => {
+            if dst.bank != Bank::Fp {
+                return Err(CallError::Bank {
+                    place: ArgPlace::Fp(from),
+                    tmp: dst,
+                });
+            }
+            let source = fp(from)?;
+            let destination = fp(dst.index)?;
+            if source != destination {
+                asm.emit(fmov_double(destination, source)?);
+            }
+        }
+        CallResult::Both {
+            gp_dst,
+            gp_from,
+            fp_dst,
+            fp_from,
+        } => {
+            if gp_dst.bank != Bank::Gp || fp_dst.bank != Bank::Fp {
+                return Err(CallError::Bank {
+                    place: ArgPlace::Gp(gp_from),
+                    tmp: gp_dst,
+                });
+            }
+            let gp_source = gp(gp_from)?;
+            let gp_destination = gp(gp_dst.index)?;
+            if gp_source != gp_destination {
+                asm.emit(mov_reg(gp_destination, gp_source, 8)?);
+            }
+            let fp_source = fp(fp_from)?;
+            let fp_destination = fp(fp_dst.index)?;
+            if fp_source != fp_destination {
+                asm.emit(fmov_double(fp_destination, fp_source)?);
+            }
+        }
+    }
+    Ok(asm.finish()?)
+}
