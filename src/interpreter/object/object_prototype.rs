@@ -50,8 +50,10 @@
 //! Boolean prototype, whose virtual string properties keep the array-index and
 //! non-enumerable-length rules.
 
+use super::primitive_objects::Primitive;
 use super::*;
 use crate::interpreter::{Error, HOST_STRING_LIMIT, PrototypeKind, RuntimeValue as R, Word};
+use crate::objects::CollectionKind;
 use crate::property::PropertyKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,77 @@ impl Runtime<'_> {
                 self.property_is_enumerable(receiver, args, site)
             }
         }
+    }
+
+    /// `Object.prototype.toString` with the tag already read through the
+    /// ordinary `Get`, so inherited, accessor and throwing tags are observed
+    /// before this step.
+    pub(crate) fn object_prototype_to_string(
+        &self,
+        receiver: &R,
+        tag: &R,
+        _site: Site<'_>,
+    ) -> Result<R, Error> {
+        if let R::Scalar(word) = receiver {
+            if word.is_undefined() {
+                return Ok(R::text("[object Undefined]"));
+            }
+            if word.is_null() {
+                return Ok(R::text("[object Null]"));
+            }
+        }
+        if tag.is_string_like() {
+            let tag = tag.intrinsic_string()?.ok_or(Error::Heap)?;
+            return R::text("[object ").concat(&tag)?.concat(&R::text("]"));
+        }
+        let tag = self.builtin_tag(receiver)?;
+        Ok(R::text(&format!("[object {tag}]")))
+    }
+
+    fn builtin_tag(&self, receiver: &R) -> Result<String, Error> {
+        Ok(match receiver {
+            R::String(_) | R::Rope(_) => "String".to_owned(),
+            R::BigInt(_) => "BigInt".to_owned(),
+            R::Scalar(word) if word.is_boolean() => "Boolean".to_owned(),
+            R::Scalar(_) => "Number".to_owned(),
+            R::Symbol(_) => "Object".to_owned(),
+            R::RegExp { .. } => "RegExp".to_owned(),
+            R::Object(object) => {
+                if object.is_callback() {
+                    "Function".to_owned()
+                } else if object.is_array()? {
+                    "Array".to_owned()
+                } else if object.is_arguments() {
+                    "Arguments".to_owned()
+                } else if object.date_value().is_some() {
+                    "Date".to_owned()
+                } else if object.is_regexp() {
+                    "RegExp".to_owned()
+                } else if object.is_array_buffer() {
+                    "ArrayBuffer".to_owned()
+                } else if object.is_data_view() {
+                    "DataView".to_owned()
+                } else if let Some(view) = object.typed_array_view() {
+                    format!("{}Array", view.element_type().name())
+                } else if let Some(kind) = object.collection_kind() {
+                    match kind {
+                        CollectionKind::Map => "Map".to_owned(),
+                        CollectionKind::Set => "Set".to_owned(),
+                    }
+                } else if let Some((primitive, _)) = object.boxed_value() {
+                    match primitive {
+                        Primitive::Number => "Number".to_owned(),
+                        Primitive::Boolean => "Boolean".to_owned(),
+                        Primitive::String => "String".to_owned(),
+                        Primitive::BigInt => "BigInt".to_owned(),
+                    }
+                } else if object.error_string()?.is_some() {
+                    "Error".to_owned()
+                } else {
+                    "Object".to_owned()
+                }
+            }
+        })
     }
 
     /// Where ordinary method lookup starts for this receiver.

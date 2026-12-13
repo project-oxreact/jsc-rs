@@ -305,6 +305,8 @@ pub(super) enum Host {
     ObjectHasOwnTarget,
     /// Refuse a prototype chain that never reaches null.
     PrototypeChainLimit,
+    /// `Object.prototype.toString` with the already-read `Symbol.toStringTag`.
+    ObjectPrototypeToString,
     /// `Symbol.iterator` and the other well-known symbols.
     WellKnownSymbol(WellKnown),
     /// `Symbol` read as a value.
@@ -2630,6 +2632,9 @@ impl Builtin {
                     offset: self.offset,
                     opcode: "prototype chain limit",
                 });
+            }
+            Host::ObjectPrototypeToString => {
+                return runtime.object_prototype_to_string(first, argument(args, 1), site);
             }
             Host::Symbol(method) => {
                 if self.construct {

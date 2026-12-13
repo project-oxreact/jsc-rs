@@ -187,6 +187,55 @@ const EXPECTED_ERRORS: &[&str] = &[
     "shadowNullValue:TypeError|o.hasOwnProperty is not a function. (In 'o.hasOwnProperty('x')', 'o.hasOwnProperty' is null)",
 ];
 
+const TO_STRING_CALL: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('symbol', function () { return Object.prototype.toString.call(Symbol('x')); });
+show('boxed-symbol', function () { return Object.prototype.toString.call(Object(Symbol('x'))); });
+show('symbol-tag-deleted', function () { var tag = Symbol.prototype[Symbol.toStringTag]; delete Symbol.prototype[Symbol.toStringTag]; try { return [Object.prototype.toString.call(Symbol()), Object.prototype.toString.call(Object(Symbol()))].join('|'); } finally { Symbol.prototype[Symbol.toStringTag] = tag; } });
+show('null', function () { return Object.prototype.toString.call(null); });
+show('undefined', function () { return Object.prototype.toString.call(undefined); });
+show('number', function () { return Object.prototype.toString.call(1); });
+show('boxed-number', function () { return Object.prototype.toString.call(new Number(1)); });
+show('string', function () { return Object.prototype.toString.call('x'); });
+show('array', function () { return Object.prototype.toString.call([]); });
+show('function', function () { return Object.prototype.toString.call(function () {}); });
+show('plain', function () { return Object.prototype.toString.call({}); });
+show('custom', function () { var o = {}; o[Symbol.toStringTag] = 'X'; return Object.prototype.toString.call(o); });
+show('inherited', function () { var p = {}; p[Symbol.toStringTag] = 'P'; var o = Object.create(p); return Object.prototype.toString.call(o); });
+show('getter', function () { var log = [], o = {}; Object.defineProperty(o, Symbol.toStringTag, {get: function () { log.push('get'); return 'G'; }, configurable: true}); return [Object.prototype.toString.call(o), log.join(',')].join('|'); });
+show('inherited-getter', function () { var log = [], p = {}; Object.defineProperty(p, Symbol.toStringTag, {get: function () { log.push('get'); return 'PG'; }, configurable: true}); var o = Object.create(p); return [Object.prototype.toString.call(o), log.join(',')].join('|'); });
+show('getter-throws', function () { var o = {}; Object.defineProperty(o, Symbol.toStringTag, {get: function () { throw new RangeError('tag'); }, configurable: true}); return Object.prototype.toString.call(o); });
+show('nonstring', function () { var o = {}; o[Symbol.toStringTag] = 5; return Object.prototype.toString.call(o); });
+show('accessor-nonstring', function () { var o = {}; Object.defineProperty(o, Symbol.toStringTag, {get: function () { return 5; }, configurable: true}); return Object.prototype.toString.call(o); });
+show('tag-symbol', function () { var o = {}; o[Symbol.toStringTag] = Symbol('t'); return Object.prototype.toString.call(o); });
+show('proxy', function () { var log = [], o = {}; o[Symbol.toStringTag] = 'PX'; var p = new Proxy(o, {get: function (t, k) { log.push('get:' + String(k)); return t[k]; }}); return [Object.prototype.toString.call(p), log.join(',')].join('|'); });
+show('array-nonstring', function () { Object.defineProperty(Array.prototype, Symbol.toStringTag, {get: function () { return 5; }, configurable: true}); try { return Object.prototype.toString.call([]); } finally { delete Array.prototype[Symbol.toStringTag]; } });
+"#;
+
+const EXPECTED_TO_STRING_CALL: &[&str] = &[
+    "symbol:[object Symbol]",
+    "boxed-symbol:[object Symbol]",
+    "symbol-tag-deleted:[object Object]|[object Object]",
+    "null:[object Null]",
+    "undefined:[object Undefined]",
+    "number:[object Number]",
+    "boxed-number:[object Number]",
+    "string:[object String]",
+    "array:[object Array]",
+    "function:[object Function]",
+    "plain:[object Object]",
+    "custom:[object X]",
+    "inherited:[object P]",
+    "getter:[object G]|get",
+    "inherited-getter:[object PG]|get",
+    "getter-throws:RangeError|tag",
+    "nonstring:[object Object]",
+    "accessor-nonstring:[object Object]",
+    "tag-symbol:[object Object]",
+    "proxy:[object PX]|get:Symbol(Symbol.toStringTag)",
+    "array-nonstring:[object Array]",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -235,6 +284,31 @@ fn object_prototype_methods_use_descriptors_and_prototypes() {
     assert_success("rust", &output);
     let actual = String::from_utf8(output.stdout).unwrap();
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED);
+}
+
+#[test]
+fn object_prototype_to_string_call_observes_tags() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TO_STRING_CALL);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED_TO_STRING_CALL);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn object_prototype_to_string_call_matches_native() {
+    let (native, lib) = native_shell();
+    let native_output = run_script(&native, Some(&lib), TO_STRING_CALL);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, TO_STRING_CALL);
+    assert_success("native", &native_output);
+    assert_success("rust", &actual);
+    assert_eq!(
+        String::from_utf8_lossy(&native_output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        EXPECTED_TO_STRING_CALL
+    );
+    assert_eq!(actual.stdout, native_output.stdout);
 }
 
 #[test]

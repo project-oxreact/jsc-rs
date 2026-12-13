@@ -29,6 +29,7 @@ enum Borrowed {
     Some,
     Every,
     RegExpToString,
+    ObjectToString,
     HasOwnProperty,
     IsPrototypeOf,
     PropertyIsEnumerable,
@@ -144,6 +145,10 @@ impl Compiler<'_> {
             ))
         } else if matches!(host, Some(Host::Forward(false))) {
             if let Some((shadow, args)) =
+                self.object_prototype_keyed_shadow(p, *object, depth, call, "toString")?
+            {
+                Some((Borrowed::ObjectToString, shadow, args))
+            } else if let Some((shadow, args)) =
                 self.object_prototype_keyed_shadow(p, *object, depth, call, "hasOwnProperty")?
             {
                 Some((Borrowed::HasOwnProperty, shadow, args))
@@ -554,6 +559,9 @@ impl Compiler<'_> {
                 }
                 Some((Borrowed::RegExpToString, _, _)) => {
                     self.regexp_to_string_generic(&inputs[1..], call)?
+                }
+                Some((Borrowed::ObjectToString, _, _)) => {
+                    self.borrowed_object_to_string(&inputs[1..], call)?
                 }
                 Some((Borrowed::HasOwnProperty, _, _)) => self.borrowed_object_prototype_keyed(
                     ObjectPrototypeMethod::HasOwnProperty,
@@ -1236,6 +1244,44 @@ impl Compiler<'_> {
         self.out
             .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
         Ok(Some((shadow, args)))
+    }
+
+    fn borrowed_object_to_string(&mut self, args: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = args.first().copied().unwrap_or(undefined);
+        let result = self.local()?;
+        let nullish = self.out.new_label();
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(receiver)],
+            nullish,
+        )?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(WellKnown::ToStringTag)),
+            &[],
+            call,
+            false,
+        )?;
+        let tag = self.get_member((receiver, key))?;
+        let value = self.emit_call(
+            Callee::Host(Host::ObjectPrototypeToString),
+            &[receiver, tag],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(nullish)?;
+        let value = self.emit_call(
+            Callee::Host(Host::ObjectPrototypeToString),
+            &[receiver, undefined],
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     fn borrowed_object_prototype_keyed(
