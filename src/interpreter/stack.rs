@@ -726,6 +726,11 @@ impl<'a, B: Copy> Stack<'a, B> {
                     call = *next;
                     continue;
                 }
+                Err(Error::Property) => {
+                    let value = realm.property_error()?;
+                    self.raise(available, offset, value)?;
+                    return Ok(());
+                }
                 Err(error) => return Err(error),
             }
         }
