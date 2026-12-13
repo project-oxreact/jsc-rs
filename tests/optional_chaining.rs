@@ -5,6 +5,12 @@ use std::{path::PathBuf, process::Command};
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let m=new WebAssembly.Memory({initial:1,maximum:2}), n=0;
+         print(({}).grow?.(++n),n,m.grow?.(1),m?.grow?.(0));
+         m.grow=null; print(m.grow?.(++n),n)",
+        "undefined 0 1 2\nundefined 0",
+    ),
+    (
         "let n=0, m=new Map, s=new Set;
          function compute(x){n+=10;return x*3}
          print(s.getOrInsertComputed?.(++n,compute),n);

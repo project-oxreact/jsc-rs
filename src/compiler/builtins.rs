@@ -549,6 +549,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
         }
         Host::Date(_) => object.is_some_and(|o| o.date_value().is_some()),
         Host::RegExpMethod(_) => object.is_some_and(|o| o.is_regexp()),
+        Host::WasmMemoryGrow => object.is_some_and(|o| o.is_wasm_memory()),
         Host::BufferResize => object.is_some_and(|o| o.is_array_buffer()),
         Host::TypedSubarray => typed,
         Host::DataViewAccess { .. } => object.is_some_and(|o| o.is_data_view()),
