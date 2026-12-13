@@ -123,7 +123,12 @@ pub trait Trace: Sized {
     /// make a dead cell reachable (it can only read liveness).
     fn prune(&mut self, _live: &Liveness<'_>) {}
 
-    /// Bytes charged to the allocation budget when the cell is allocated.
+    /// Opt in only if cost changes exclusively through mutable access
+    /// (including prune). Otherwise queries and safepoints remeasure every
+    /// cell to include interior mutations. Cost must be a pure observation.
+    const TRACKED_COST: bool = false;
+
+    /// Current bytes charged to this payload, including owned storage.
     fn cost(&self) -> usize {
         size_of::<Self>()
     }
@@ -375,6 +380,11 @@ impl Default for Config {
 /// What one collection did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Collection {
+    /// New payloads and observed positive cost deltas since the previous
+    /// collection, including growth during weak processing.
+    pub allocated_bytes: usize,
+    /// Cost decreases on existing payloads, separate from sweeping.
+    pub released_bytes: usize,
     /// Cells swept.
     pub freed_cells: usize,
     /// Bytes swept.
@@ -392,6 +402,33 @@ pub struct Collection {
     pub stale_edges: usize,
 }
 
+fn bytes(total: u128) -> usize {
+    total.try_into().unwrap_or(usize::MAX)
+}
+
+#[derive(Default, Clone, Copy)]
+struct Costs {
+    allocated: usize,
+    released: usize,
+    since_full: usize,
+}
+
+impl Costs {
+    fn update(&mut self, live: &mut u128, old: usize, new: usize) {
+        *live = *live - old as u128 + new as u128;
+        let growth = new.saturating_sub(old);
+        self.since_full = self.since_full.saturating_add(growth);
+        self.allocated = self.allocated.saturating_add(growth);
+        self.released = self.released.saturating_add(old.saturating_sub(new));
+    }
+
+    fn refresh<T: Trace>(&mut self, live: &mut u128, cell: &mut Cell<T>) {
+        let new = cell.value.cost();
+        self.update(live, cell.cost, new);
+        cell.cost = new;
+    }
+}
+
 enum WeakState {
     Live(Handle),
     Dead,
@@ -405,8 +442,11 @@ pub struct Heap<T: Trace> {
     marks: Vec<u32>,
     roots: Slab<Handle>,
     weaks: Slab<WeakState>,
-    live_bytes: usize,
-    allocated_since_collect: usize,
+    // u32 slots times usize per slot fits in u128, even when the public
+    // byte counts saturate. Removing a large cell must undo saturation.
+    live_bytes: u128,
+    pending_cost: Option<u32>,
+    costs: Costs,
     allowance: usize,
     collections: u64,
 }
@@ -435,7 +475,8 @@ impl<T: Trace> Heap<T> {
             roots: Slab::new(),
             weaks: Slab::new(),
             live_bytes: 0,
-            allocated_since_collect: 0,
+            pending_cost: None,
+            costs: Costs::default(),
             allowance: config.min_bytes_per_cycle,
             collections: 0,
         }
@@ -459,8 +500,7 @@ impl<T: Trace> Heap<T> {
             tenured: false,
         })?;
         self.marks.resize(self.cells.entries.len(), 0);
-        self.live_bytes = self.live_bytes.saturating_add(cost);
-        self.allocated_since_collect = self.allocated_since_collect.saturating_add(cost);
+        self.costs.update(&mut self.live_bytes, 0, cost);
         Ok(Handle(Key {
             heap: self.id,
             index,
@@ -477,9 +517,35 @@ impl<T: Trace> Heap<T> {
     /// every collection marks the whole heap.
     pub fn get_mut(&mut self, handle: Handle) -> Result<&mut T, HeapError> {
         self.cell(handle.0)?;
+        self.finish_write();
         let key = handle.0;
+        self.pending_cost = Some(key.index);
         let cell = self.cells.get_mut(key.index, key.generation);
         cell.map(|c| &mut c.value).ok_or(HeapError::StaleHandle)
+    }
+
+    // get_mut returns a plain &mut T. Only one such borrow can be
+    // outstanding. Settle it before another write or any sweep, including
+    // after an unwinding VM writer. Shared queries preview the same delta.
+    pub(crate) fn finish_write(&mut self) {
+        if let Some(index) = self.pending_cost.take() {
+            let cell = self.cells.entries[index as usize].value.as_mut().unwrap();
+            self.costs.refresh(&mut self.live_bytes, cell);
+        }
+    }
+
+    fn current_costs(&self) -> (u128, Costs) {
+        let mut total = self.live_bytes;
+        let mut costs = self.costs;
+        let mut charge = |cell: &Cell<T>| costs.update(&mut total, cell.cost, cell.value.cost());
+        if !T::TRACKED_COST {
+            for (_, _, cell) in self.cells.iter() {
+                charge(cell);
+            }
+        } else if let Some(index) = self.pending_cost {
+            charge(self.cells.entries[index as usize].value.as_ref().unwrap());
+        }
+        (total, costs)
     }
 
     /// Whether `handle` names a live cell of this heap.
@@ -546,8 +612,8 @@ impl<T: Trace> Heap<T> {
 
     /// Whether bytes allocated since the last full collection exceed the allowance.
     #[must_use]
-    pub const fn should_collect(&self) -> bool {
-        self.allocated_since_collect > self.allowance
+    pub fn should_collect(&self) -> bool {
+        self.allocated_since_collect() > self.allowance
     }
 
     /// Collects if the budget is exhausted. Call only at a safepoint.
@@ -568,7 +634,12 @@ impl<T: Trace> Heap<T> {
 
     pub(crate) fn collect_scope(&mut self, scope: CollectionScope) -> Collection {
         let before = self.cells.len;
-        let bytes_before = self.live_bytes;
+        self.finish_write();
+        if !T::TRACKED_COST {
+            for (_, _, cell) in self.cells.iter_mut() {
+                self.costs.refresh(&mut self.live_bytes, cell);
+            }
+        }
         let mut work = Vec::new();
         let mut waiting = HashMap::new();
         let mut tracer = Tracer {
@@ -627,38 +698,40 @@ impl<T: Trace> Heap<T> {
         for (index, _, cell) in self.cells.iter_mut() {
             if self.marks[index as usize] != 0 {
                 cell.value.prune(&live);
+                self.costs.refresh(&mut self.live_bytes, cell);
                 cell.tenured = true;
             }
         }
 
-        let mut surviving_bytes = 0_usize;
+        let mut freed = 0u128;
         self.cells.retain(|index, cell| {
-            let keep = marks[index as usize] != 0;
-            if keep {
-                surviving_bytes = surviving_bytes.saturating_add(cell.cost);
+            if marks[index as usize] == 0 {
+                freed += cell.cost as u128;
+                return false;
             }
-            keep
+            true
         });
         self.marks.fill(0);
-
-        // Recomputed rather than subtracted, so saturation in `alloc` cannot leave drift.
-        let freed_bytes = bytes_before.saturating_sub(surviving_bytes);
-        self.live_bytes = surviving_bytes;
-        // Repeated Eden requests must never postpone an automatic full sweep.
+        self.live_bytes -= freed;
+        let costs = std::mem::take(&mut self.costs);
+        // Eden never postpones an automatic full collection.
         if scope == CollectionScope::Full {
-            self.allocated_since_collect = 0;
-            self.allowance = self.config.min_bytes_per_cycle.max(
+            self.allowance = self.config.min_bytes_per_cycle.max(bytes(
                 self.live_bytes
-                    .saturating_mul(self.config.growth_percent)
-                    .saturating_div(100),
-            );
+                    .saturating_mul(self.config.growth_percent as u128)
+                    / 100,
+            ));
+        } else {
+            self.costs.since_full = costs.since_full;
         }
         self.collections += 1;
         Collection {
+            allocated_bytes: costs.allocated,
+            released_bytes: costs.released,
             freed_cells: before - self.cells.len,
-            freed_bytes,
+            freed_bytes: bytes(freed),
             live_cells: self.cells.len,
-            live_bytes: self.live_bytes,
+            live_bytes: bytes(self.live_bytes),
             weaks_cleared,
             ephemeron_marks,
             stale_edges,
@@ -679,14 +752,14 @@ impl<T: Trace> Heap<T> {
 
     /// Bytes charged to live cells.
     #[must_use]
-    pub const fn live_bytes(&self) -> usize {
-        self.live_bytes
+    pub fn live_bytes(&self) -> usize {
+        bytes(self.current_costs().0)
     }
 
     /// Bytes allocated since the last full collection.
     #[must_use]
-    pub const fn allocated_since_collect(&self) -> usize {
-        self.allocated_since_collect
+    pub fn allocated_since_collect(&self) -> usize {
+        self.current_costs().1.since_full
     }
 
     /// Bytes that may be allocated per cycle before [`Self::should_collect`] is true.
@@ -731,7 +804,8 @@ impl<T: Trace> Heap<T> {
         let bytes = self
             .cells
             .iter()
-            .fold(0_usize, |sum, (_, _, c)| sum.saturating_add(c.cost));
+            .map(|(_, _, c)| c.cost as u128)
+            .sum::<u128>();
         if bytes != self.live_bytes {
             return Err("live byte count does not match the cells");
         }

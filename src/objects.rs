@@ -396,6 +396,10 @@ impl Object {
 }
 
 impl Trace for Object {
+    // Edge sources may change what they visit, but do not own any of the
+    // storage charged below. All capacity changes pass through Vm::write.
+    const TRACKED_COST: bool = true;
+
     fn trace(&self, tracer: &mut Tracer<'_, Self>) {
         self.visit_values(&mut |value| value.trace(tracer));
         // A symbol key keeps the symbol's cell, and so its description, alive

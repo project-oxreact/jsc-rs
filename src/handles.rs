@@ -401,7 +401,9 @@ impl<T: Trace> Vm<T> {
     pub fn write<R>(&self, cell: Value, f: impl FnOnce(&mut T) -> R) -> Result<R, VmError> {
         let mut state = self.st()?;
         let handle = cell.handle().ok_or(VmError::NotACell)?;
-        Ok(f(state.heap.get_mut(handle)?))
+        let result = f(state.heap.get_mut(handle)?);
+        state.heap.finish_write();
+        Ok(result)
     }
 
     /// Whether `value` is a scalar or a live cell of this VM.

@@ -28,6 +28,7 @@ impl Drop for DropCounter {
 }
 
 impl Trace for Node {
+    const TRACKED_COST: bool = true;
     fn trace(&self, tracer: &mut Tracer<'_, Self>) {
         for &edge in &self.edges {
             tracer.visit(edge);
@@ -736,5 +737,59 @@ fn eden_marks_ephemerons_with_promoted_keys_and_prunes_dead_young_keys() {
     assert_eq!(heap.collect().freed_cells, 2);
     assert!(heap.get(map).unwrap().entries.is_empty());
     heap.remove_root(map_root).unwrap();
+    heap.verify().unwrap();
+}
+
+#[test]
+fn charge_growth_without_refunding_full_budget_on_shrink() {
+    let mut heap = TestHeap::with_config(config(150, 0));
+    let a = node(&mut heap, 0);
+    heap.add_root(a).unwrap();
+    assert_eq!(heap.collect().allocated_bytes, 100);
+    heap.get_mut(a).unwrap().cost = 300;
+    assert_eq!(heap.live_bytes(), 300);
+    assert!(heap.should_collect());
+    heap.get_mut(a).unwrap().cost = 50;
+    let report = heap.collect_eden();
+    assert_eq!(
+        (
+            report.allocated_bytes,
+            report.released_bytes,
+            report.live_bytes
+        ),
+        (200, 250, 50)
+    );
+    assert_eq!(heap.allocated_since_collect(), 200);
+    assert_eq!(heap.collect_if_needed().unwrap().allocated_bytes, 0);
+    assert_eq!(heap.allocated_since_collect(), 0);
+    heap.verify().unwrap();
+}
+
+#[test]
+fn interior_cost_and_pruning_are_remeasured_and_saturation_is_reversible() {
+    struct Variable(Rc<StdCell<usize>>);
+    impl Trace for Variable {
+        fn trace(&self, _: &mut Tracer<'_, Self>) {}
+        fn prune(&mut self, _: &Liveness<'_>) {
+            self.0.set(self.0.get() / 2);
+        }
+        fn cost(&self) -> usize {
+            self.0.get()
+        }
+    }
+    let mut heap = Heap::new();
+    let cost = Rc::new(StdCell::new(5));
+    let a = heap.alloc(Variable(cost.clone())).unwrap();
+    heap.add_root(a).unwrap();
+    cost.set(20);
+    assert_eq!(heap.live_bytes(), 20);
+    assert_eq!(heap.allocated_since_collect(), 20);
+    let report = heap.collect();
+    assert_eq!((report.live_bytes, report.released_bytes), (10, 10));
+    heap.alloc(Variable(Rc::new(StdCell::new(usize::MAX))))
+        .unwrap();
+    assert_eq!(heap.live_bytes(), usize::MAX);
+    let report = heap.collect_eden();
+    assert_eq!((report.freed_bytes, report.live_bytes), (usize::MAX, 5));
     heap.verify().unwrap();
 }
