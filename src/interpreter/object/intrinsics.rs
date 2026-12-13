@@ -17,6 +17,8 @@ pub(crate) enum BuiltinFrame {
     IsError,
     ErrorToString,
     Bind,
+    FunctionCall,
+    FunctionApply,
     ForwardBound {
         construct: bool,
     },
@@ -78,7 +80,7 @@ impl BuiltinFrame {
         match self {
             Self::Iterator(method) => method.length(),
             Self::Object(method) => method.length(),
-            Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
+            Self::FunctionApply | Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply => 3,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,

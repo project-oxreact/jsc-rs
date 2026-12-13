@@ -678,7 +678,12 @@ impl<'a, B: Copy> Stack<'a, B> {
         if let Some(RuntimeValue::Object(iterator)) = frame.generator.take() {
             iterator.set_generator_state(GeneratorState::Completed);
         }
-        if frame.last_capture.is_some() || frame.suspension.is_some() {
+        // Indirect eval can arrive through a bound job after the main
+        // activation has returned. Its compiled scope still uses frame 0.
+        if (id == 0 && frame.block.global_eval.is_some())
+            || frame.last_capture.is_some()
+            || frame.suspension.is_some()
+        {
             frame.job_callback = false;
             self.retired_words = self.retired_words.saturating_add(frame.words());
         } else {
@@ -699,6 +704,12 @@ impl<'a, B: Copy> Stack<'a, B> {
     ) -> Result<(), Error> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
+        if self.frames[0]
+            .as_ref()
+            .is_some_and(|frame| frame.block.global_eval.is_some())
+        {
+            pending.push(0);
+        }
         let mut objects = ClosureTrace::new(realm);
         if let Some(Ok(value) | Err(Error::Thrown { value, .. })) = &self.completion {
             objects.register(value);
@@ -1461,9 +1472,10 @@ fn execute_script_inner<B: ScriptHost>(
                 }
                 let mut receiver = receiver;
                 let mut args = args;
+                let mut bound = false;
                 let function = if let Callee::Register(reg) = target {
                     let mut function = active.frame().0.read(reg)?;
-                    let bound = function.object().is_ok_and(|o| o.is_bound());
+                    bound = function.object().is_ok_and(|o| o.is_bound());
                     if bound {
                         if construct && !function.object()?.bound_constructor() {
                             let value = realm.not_constructor(
@@ -1558,7 +1570,7 @@ fn execute_script_inner<B: ScriptHost>(
                             )?;
                             continue;
                         };
-                        let direct = if realm.current_global() == active.global {
+                        let direct = if !bound && realm.current_global() == active.global {
                             block.eval_sites.get(&offset)
                         } else {
                             None
@@ -1608,8 +1620,18 @@ fn execute_script_inner<B: ScriptHost>(
                     active.call_site = offset;
                     active.dst = Destination::Register(dst);
                     let callee_value = if conversion { function.clone() } else { None };
-                    let hops = if direct.is_some() { 0 } else { block.level };
-                    let parent = stack.ancestor(hops).ok_or(Error::Heap)?;
+                    // Builtin forwarding frames do not have a script lexical
+                    // level. Indirect eval and dynamic functions always use
+                    // the global environment, independent of call depth.
+                    let parent = if direct.is_none() && main.global_eval.is_some() {
+                        Link {
+                            frame: 0,
+                            version: stack.frame(0).version,
+                        }
+                    } else {
+                        let hops = if direct.is_some() { 0 } else { block.level };
+                        stack.ancestor(hops).ok_or(Error::Heap)?
+                    };
                     let actuals = if conversion { args.as_slice() } else { &[] };
                     if let Some(mut child) =
                         stack.activate(code, actuals, parent, None, &realm, &mut available)?

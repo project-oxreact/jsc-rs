@@ -158,3 +158,89 @@ fn indirect_calls() {
 fn live_indirect() {
     check(INDIRECT, true)
 }
+const NATIVE: &[(&str, &str)] = &[
+    (
+        "function f(x,y){return x+y}let apply=Function.prototype.apply.bind(f);let a=[1,2];Object.defineProperty(a,0,{get(){a[1]=7;return 3}});print(apply(null,a));",
+        "10",
+    ),
+    (
+        "let x=3;function f(){let x=4;let eval=globalThis.eval.bind(null);return eval('x')}print(f());Promise.resolve('x+2').then(globalThis.eval.bind(null)).then(print)",
+        "3\n5",
+    ),
+    (
+        "let x=7;let c=Function.prototype.call.bind(eval);print(c(null,'x'));let a=Function.prototype.apply.bind(eval);print(a(null,['x+1']))",
+        "7\n8",
+    ),
+    (
+        "function f(a,b){return this.n+a+b}let call=f.call.bind(f);let apply=Function.prototype.apply.bind(f);print(call({n:1},2,3),apply({n:4},[5,6]),call.name,apply.length);print(Function.prototype.call.bind(Math.max)(null,3,6))",
+        "6 15 bound call 2\n6",
+    ),
+    (
+        "let s=new Set();let add=Set.prototype.add.bind(s);[2,3].forEach(add);print(s.size,add.name,add.length);let m=new Map();let set=m.set.bind(m,1);set(3);print(m.get(1));let max=Math.max.bind(0,6);print(max(4),max(9));",
+        "2 bound add 1\n3\n6 9",
+    ),
+    (
+        "let other=createGlobalObject();other.x=42;let f=other.eval('(function(a){return this.x+a})');let h=Function.prototype.bind.call(f,null,1);fullGC();print(h(),Object.getPrototypeOf(h)===other.Function.prototype);let g=other.eval('(function F(x){this.x=x})').bind(null,7);let o=new g();print(o.x,o instanceof g,o instanceof other.Object)",
+        "43 true\n7 true true",
+    ),
+    (
+        "let base={x:4};let f=Function('n','return this.x+n').bind(base);print(f(2));let h=eval('(function(k){return this.x+k})').bind(base,7);gc();print(h());let k=eval.bind(null,'1+2');print(k());",
+        "6\n11\n3",
+    ),
+    (
+        "let f=function(x){return x};for(let i=0;i<40;i++)f=f.bind(i);print(f(42),f.length,f.name.length);",
+        "42 1 241",
+    ),
+];
+#[test]
+fn native_targets() {
+    check(NATIVE, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_native_targets() {
+    check(NATIVE, true)
+}
+
+#[test]
+fn shares_limits() {
+    let s = "let count=0;let f=function(x){print(x);return x};for(let i=0;i<24;i++)f=f.bind(null);for(let j=0;j<20;j++)count+=f(j);count";
+    let code = script(s);
+    let mut steps = 0;
+    let v = code
+        .execute_value_with_output(100000, |_| steps += 1)
+        .unwrap();
+    assert_eq!(v.to_number(), 190.);
+    assert_eq!(steps, 20);
+    assert!(matches!(
+        code.execute_value_with_output(1000, |_| {}),
+        Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        output(
+            "function recur(n){return n?f(n-1):1}let f=recur.bind(null);try{f(320)}catch(e){print(e instanceof RangeError)}"
+        ),
+        "true"
+    );
+}
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_calls() {
+    for &(source, expected) in CALLS.iter().chain(CONSTRUCT).chain(INDIRECT).chain(NATIVE) {
+        let mut lines = Vec::new();
+        jsc_rs::baseline::execute_script_with_baseline_and_output(
+            &script(source),
+            200000,
+            |args| {
+                lines.push(
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            },
+        )
+        .unwrap_or_else(|e| panic!("{source} {e:?}"));
+        assert_eq!(lines.join("\n"), expected, "{source}");
+    }
+}

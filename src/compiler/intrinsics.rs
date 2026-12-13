@@ -43,6 +43,11 @@ impl Compiler<'_> {
         let (host, inputs) = match method {
             InstanceOf { ordinary } => return self.instance_frame(ordinary),
             ForwardBound { construct } => return self.forward_bound_frame(construct),
+            FunctionCall => return self.forward_bound_frame(false),
+            FunctionApply => {
+                let value = self.forward_call(first - 1, &[first, first + 1], call, true)?;
+                return Ok((value, 2));
+            }
             Bind => return self.bind_frame(),
             Object(method) => return self.object_frame(method),
             Reflect(method) => return self.reflect_frame(method, false),

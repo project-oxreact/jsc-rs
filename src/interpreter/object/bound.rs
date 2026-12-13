@@ -40,6 +40,17 @@ pub(super) struct Bound {
 }
 impl Realm {
     pub(super) fn install_bind(self: &Rc<Self>, function: Value) -> Result<(), ObjError> {
+        for (name, method) in [
+            ("call", BuiltinFrame::FunctionCall),
+            ("apply", BuiltinFrame::FunctionApply),
+        ] {
+            let id = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
+            self.space.define_own_property(
+                function,
+                &name.into(),
+                &Descriptor::data(Some(id), Some(true), Some(false), Some(true)),
+            )?;
+        }
         let bind = self.dynamic_intrinsic(
             function,
             "bind",

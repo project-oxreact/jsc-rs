@@ -222,6 +222,7 @@ fn dynamic_execution_limits() {
             "class C { #v=3; f(){return eval('this.#v')} } new C().f()",
             "eval syntax",
         ),
+        ("eval('var JSON=1')", "eval replacing a host global"),
         (
             "Function(['return 2'])",
             "Function intrinsic object conversion",
