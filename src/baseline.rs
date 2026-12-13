@@ -61,7 +61,13 @@ use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
 
 mod add;
+#[cfg(feature = "baseline-jit")]
+mod function;
+#[cfg(feature = "baseline-jit")]
+mod platform;
 mod profile;
+#[cfg(feature = "baseline-jit")]
+mod runtime;
 pub mod x86_64;
 
 pub use add::{
@@ -76,8 +82,22 @@ pub use add::{
     lower_script_function_adds, lower_script_function_arith, lower_script_function_subs,
     lower_script_subs, lower_stream_adds, lower_stream_arith, lower_stream_subs,
 };
+#[cfg(feature = "baseline-jit")]
+pub(crate) use function::EntryKind;
+#[cfg(feature = "baseline-jit")]
+pub use function::{
+    CompileError, CompiledBaselineBlock, ExecError, NativeExecution, RefusalReason, SlowExitReason,
+    compile_baseline_candidate, compile_script_entry, compile_script_function,
+};
+#[cfg(feature = "baseline-jit")]
+pub use platform::PlatformError;
 pub use profile::{
     BinaryArithProfile, ObservedResults, ObservedType, OperandTypes, ResultType, SnippetOperand,
+};
+#[cfg(feature = "baseline-jit")]
+pub use runtime::{
+    BaselineRunResult, BaselineStats, BaselineTier, execute_script_with_baseline,
+    execute_script_with_baseline_and_output,
 };
 
 /// Pinned JS opcode ID for `op_add` (`Bytecodes.h` / `src/bytecode/schema.rs`).

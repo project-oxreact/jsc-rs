@@ -42,6 +42,8 @@ pub(crate) use object::{
 };
 use std::rc::Rc;
 mod stack;
+#[cfg(feature = "baseline-jit")]
+pub(crate) use stack::{BaselineHook, execute_script_with_baseline};
 pub(crate) use stack::{
     Block, CALLEE, Callee, DynamicCode, DynamicGoal, DynamicSource, EvalCompiler, FIRST_ARGUMENT,
     FunctionKind, Handler, NEW_TARGET, execute_script,
@@ -225,6 +227,11 @@ enum Exit {
         receiver: RuntimeValue,
         args: Vec<RuntimeValue>,
     },
+    #[cfg(feature = "baseline-jit")]
+    LoopOsr {
+        offset: usize,
+        resume: usize,
+    },
 }
 
 pub(crate) fn number(value: Word) -> f64 {
@@ -407,6 +414,8 @@ struct SourceText<'a> {
     warm_up: Option<&'a crate::tiering::WarmUp>,
     arithmetic_profiles: &'a [BinaryArithProfile],
     expression_spans: Option<&'a std::collections::HashMap<usize, (usize, usize)>>,
+    #[cfg(feature = "baseline-jit")]
+    enable_loop_osr: bool,
 }
 
 impl Frame<'_> {
@@ -427,6 +436,8 @@ impl Frame<'_> {
                 spread_sites: &[],
                 warm_up: None,
                 arithmetic_profiles: &[],
+                #[cfg(feature = "baseline-jit")]
+                enable_loop_osr: false,
             },
         )? {
             Exit::Return(value) => value.try_into(),
@@ -457,6 +468,11 @@ impl Frame<'_> {
             Exit::Call { offset, kind, .. } => Err(Error::Unsupported {
                 offset,
                 opcode: kind.opcode(),
+            }),
+            #[cfg(feature = "baseline-jit")]
+            Exit::LoopOsr { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_loop_hint",
             }),
         }
     }
@@ -1063,6 +1079,17 @@ where
                         // The loop branch still spends a step, so even an empty
                         // loop consumes budget. Raw streams pay for every opcode.
                         *budget += 1;
+                        #[cfg(feature = "baseline-jit")]
+                        if source.enable_loop_osr
+                            && let Some(opp) = counter.opportunity()
+                            && opp.event == crate::tiering::Event::Loop
+                            && opp.offset == inst.offset()
+                        {
+                            return Ok(Exit::LoopOsr {
+                                offset: inst.offset(),
+                                resume: pc,
+                            });
+                        }
                     }
                 }
                 "inc" | "dec" => {

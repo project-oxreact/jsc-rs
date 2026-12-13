@@ -18,6 +18,9 @@ default = []
 # Local time zones for Date through the system ICU, loaded at run time (Linux only). Off by
 # default: without it the crate has no time zone support and no `unsafe` ICU bindings.
 system-icu = []
+# Opt-in Linux x86-64 strict-W^X native Baseline JIT execution. Off by default: without it
+# static bytecode lowering and x86-64 encoding stay available with zero `unsafe` JIT code.
+baseline-jit = []
 
 [lints]
 workspace = true

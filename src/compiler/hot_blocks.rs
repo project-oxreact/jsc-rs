@@ -12,6 +12,10 @@ pub struct BaselineCandidate<'a> {
     block: BlockView<'a>,
     opportunity: Opportunity,
     has_handlers: bool,
+    #[cfg(feature = "baseline-jit")]
+    has_eval_sites: bool,
+    #[cfg(feature = "baseline-jit")]
+    unsupported_kind: Option<&'static str>,
 }
 
 /// A loop entry must never use a partial live set.
@@ -44,6 +48,10 @@ impl<'a> BaselineCandidate<'a> {
             block: BlockView::from_block(block),
             opportunity: block.warm_up.opportunity()?,
             has_handlers: !block.handlers.is_empty(),
+            #[cfg(feature = "baseline-jit")]
+            has_eval_sites: !block.eval_sites.is_empty(),
+            #[cfg(feature = "baseline-jit")]
+            unsupported_kind: super::unsupported_baseline_kind(&block.kind),
         })
     }
 
@@ -58,6 +66,21 @@ impl<'a> BaselineCandidate<'a> {
 
     pub fn opportunity(self) -> Opportunity {
         self.opportunity
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn has_handlers(self) -> bool {
+        self.has_handlers
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn has_eval_sites(self) -> bool {
+        self.has_eval_sites
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn unsupported_kind(self) -> Option<&'static str> {
+        self.unsupported_kind
     }
 
     /// Locals needed just before the loop hint, excluding arguments and constants.

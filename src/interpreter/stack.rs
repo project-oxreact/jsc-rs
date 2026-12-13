@@ -152,6 +152,12 @@ enum Destination {
 
 struct Activation<'a, B> {
     block: Code<'a, B>,
+    #[cfg(feature = "baseline-jit")]
+    block_id: Option<Option<usize>>,
+    #[cfg(feature = "baseline-jit")]
+    native_entry_attempted: bool,
+    #[cfg(feature = "baseline-jit")]
+    osr_attempted: bool,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -190,6 +196,12 @@ impl<'a, B> Activation<'a, B> {
         // the observable argument count. Both consume the stack budget.
         formals[..args.len()].clone_from_slice(args);
         Ok(Self {
+            #[cfg(feature = "baseline-jit")]
+            block_id: None,
+            #[cfg(feature = "baseline-jit")]
+            native_entry_attempted: false,
+            #[cfg(feature = "baseline-jit")]
+            osr_attempted: false,
             parent,
             last_capture: None,
             version: 0,
@@ -287,6 +299,36 @@ impl<'a, B> Activation<'a, B> {
             &mut self.arguments,
         )
     }
+
+    #[cfg(feature = "baseline-jit")]
+    fn baseline_eligible(&self) -> Option<Option<usize>> {
+        if !matches!(self.block, Code::Script(_)) {
+            return None;
+        }
+        if !self.block.handlers.is_empty()
+            || !self.block.eval_sites.is_empty()
+            || matches!(
+                self.block.kind,
+                FunctionKind::Async { .. }
+                    | FunctionKind::ClassConstructor(_)
+                    | FunctionKind::FieldInitializer(_)
+            )
+        {
+            return None;
+        }
+        if self.last_capture.is_some()
+            || !self.saved.is_empty()
+            || !self.declarations.is_empty()
+            || self.constructing
+            || self.trap.is_some()
+            || self.job_callback
+            || self.async_promise.is_some()
+            || self.field_site.is_some()
+        {
+            return None;
+        }
+        self.block_id
+    }
 }
 
 // The call stack and the lexical chain need different lifetimes. A frame
@@ -380,6 +422,12 @@ impl<'a, B: Copy> Stack<'a, B> {
             realm,
             available,
         )? {
+            // Proxy traps and dynamic eval blocks remain excluded; ordinary script
+            // property accessors can promote when not executing a proxy trap.
+            #[cfg(feature = "baseline-jit")]
+            if call.proxy.is_none() && matches!(callee, Code::Script(_)) {
+                child.block_id = Some(Some(info.index));
+            }
             child.registers[callee.locals + CALLEE] = RuntimeValue::Object(call.function);
             if construct {
                 return self.construct(child, call.receiver, functions, realm, available);
@@ -572,19 +620,80 @@ impl<'a, B: Copy> Stack<'a, B> {
     }
 }
 
+#[cfg(feature = "baseline-jit")]
+pub(crate) trait BaselineHook {
+    fn try_execute(
+        &mut self,
+        block_id: Option<usize>,
+        entry: crate::baseline::EntryKind,
+        locals: &mut [RuntimeValue],
+        arguments: &[RuntimeValue],
+        budget: usize,
+    ) -> Option<Result<crate::baseline::NativeExecution, crate::baseline::ExecError>>;
+}
+
 // JavaScript recursion never recurses through Rust. Bound both the number
 // of calls and their aggregate register storage, including the script.
 pub(crate) fn execute_script<B: Copy>(
+    main: &Block<B>,
+    functions: &[Block<B>],
+    budget: usize,
+    script_source: &[u16],
+    print: B,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+) -> Result<RuntimeValue, Error> {
+    #[cfg(feature = "baseline-jit")]
+    {
+        execute_script_with_baseline(main, functions, budget, script_source, print, host, None)
+    }
+    #[cfg(not(feature = "baseline-jit"))]
+    {
+        execute_script_inner(main, functions, budget, script_source, print, host)
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn execute_script_with_baseline<B: Copy>(
+    main: &Block<B>,
+    functions: &[Block<B>],
+    budget: usize,
+    script_source: &[u16],
+    print: B,
+    host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    baseline: Option<&mut dyn BaselineHook>,
+) -> Result<RuntimeValue, Error> {
+    execute_script_inner(
+        main,
+        functions,
+        budget,
+        script_source,
+        print,
+        host,
+        baseline,
+    )
+}
+
+fn execute_script_inner<B: Copy>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
     script_source: &[u16],
     print: B,
     mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
+    #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
+    #[cfg(feature = "baseline-jit")]
+    let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
+    #[cfg(feature = "baseline-jit")]
+    let entry = {
+        let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
+        entry.block_id = Some(None);
+        entry
+    };
+    #[cfg(not(feature = "baseline-jit"))]
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
@@ -615,29 +724,147 @@ pub(crate) fn execute_script<B: Copy>(
             Code::Script(_) => script_source,
             Code::Eval(unit) => unit.1.as_ref(),
         };
-        let pc = active.pc;
         let field_site = active.field_site;
-        let (mut frame, arguments) = active.frame();
-        let result = frame.resume(
-            &block.code.bytes,
-            pc,
-            &mut budget,
-            &realm,
-            arguments,
-            super::SourceText {
-                text: source,
-                field_site,
-                expression_spans: Some(&block.expression_spans),
-                spread_sites: &block.spread_sites,
-                warm_up: Some(&block.warm_up),
-                arithmetic_profiles: &block.arithmetic_profiles,
-            },
-        );
+
+        #[cfg(feature = "baseline-jit")]
+        let native_result = if active.pc == 0
+            && !active.native_entry_attempted
+            && let Some(block_id) = active.baseline_eligible()
+            && block.warm_up.opportunity().is_some()
+            && let Some(hook) = baseline.as_deref_mut()
+        {
+            active.native_entry_attempted = true;
+            let (locals, arguments) = active.registers.split_at_mut(block.locals);
+            match hook.try_execute(
+                block_id,
+                crate::baseline::EntryKind::FunctionEntry,
+                locals,
+                arguments,
+                budget,
+            ) {
+                Some(Ok(crate::baseline::NativeExecution::Return {
+                    value,
+                    remaining_budget,
+                })) => {
+                    budget = remaining_budget;
+                    Some(Ok(Exit::Return(value)))
+                }
+                Some(Ok(crate::baseline::NativeExecution::SlowExit {
+                    pc,
+                    remaining_budget,
+                    ..
+                })) => {
+                    budget = remaining_budget;
+                    active.pc = pc;
+                    None
+                }
+                Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
+                    Some(Err(Error::BudgetExceeded(pc)))
+                }
+                None | Some(Err(_)) => None,
+            }
+        } else {
+            None
+        };
+
+        let pc = active.pc;
+        #[cfg(feature = "baseline-jit")]
+        let result = if let Some(native) = native_result {
+            native
+        } else {
+            let enable_loop_osr =
+                baseline.is_some() && !active.osr_attempted && active.baseline_eligible().is_some();
+            let (mut frame, arguments) = active.frame();
+            frame.resume(
+                &block.code.bytes,
+                pc,
+                &mut budget,
+                &realm,
+                arguments,
+                super::SourceText {
+                    text: source,
+                    field_site,
+                    expression_spans: Some(&block.expression_spans),
+                    spread_sites: &block.spread_sites,
+                    warm_up: Some(&block.warm_up),
+                    arithmetic_profiles: &block.arithmetic_profiles,
+                    enable_loop_osr,
+                },
+            )
+        };
+
+        #[cfg(not(feature = "baseline-jit"))]
+        let result = {
+            let (mut frame, arguments) = active.frame();
+            frame.resume(
+                &block.code.bytes,
+                pc,
+                &mut budget,
+                &realm,
+                arguments,
+                super::SourceText {
+                    text: source,
+                    field_site,
+                    expression_spans: Some(&block.expression_spans),
+                    spread_sites: &block.spread_sites,
+                    warm_up: Some(&block.warm_up),
+                    arithmetic_profiles: &block.arithmetic_profiles,
+                },
+            )
+        };
         if let Err(Error::Thrown { offset, value }) = result {
             stack.raise(&mut available, offset, value)?;
             continue;
         }
-        match result? {
+        let exit = result?;
+        #[cfg(feature = "baseline-jit")]
+        let exit = match exit {
+            Exit::LoopOsr { offset, resume } => {
+                if !active.osr_attempted
+                    && let Some(block_id) = active.baseline_eligible()
+                    && let Some(hook) = baseline.as_deref_mut()
+                {
+                    active.osr_attempted = true;
+                    let (locals, arguments) = active.registers.split_at_mut(block.locals);
+                    match hook.try_execute(
+                        block_id,
+                        crate::baseline::EntryKind::OsrLoop(offset),
+                        locals,
+                        arguments,
+                        budget,
+                    ) {
+                        Some(Ok(crate::baseline::NativeExecution::Return {
+                            value,
+                            remaining_budget,
+                        })) => {
+                            budget = remaining_budget;
+                            Exit::Return(value)
+                        }
+                        Some(Ok(crate::baseline::NativeExecution::SlowExit {
+                            pc,
+                            remaining_budget,
+                            ..
+                        })) => {
+                            budget = remaining_budget;
+                            active.pc = pc;
+                            continue;
+                        }
+                        Some(Ok(crate::baseline::NativeExecution::BudgetExceeded { pc })) => {
+                            return Err(Error::BudgetExceeded(pc));
+                        }
+                        None | Some(Err(_)) => {
+                            active.pc = resume;
+                            continue;
+                        }
+                    }
+                } else {
+                    active.pc = resume;
+                    continue;
+                }
+            }
+            other => other,
+        };
+        match exit {
             Exit::Await {
                 offset,
                 resume,
@@ -1225,6 +1452,10 @@ pub(crate) fn execute_script<B: Copy>(
                         else {
                             continue;
                         };
+                        #[cfg(feature = "baseline-jit")]
+                        if index < script_function_count && matches!(callee, Code::Script(_)) {
+                            child.block_id = Some(Some(index));
+                        }
                         if let FunctionKind::FieldInitializer(site) = callee.kind {
                             child.field_site = Some(match site {
                                 FieldSite::Derived(..) => {
@@ -1254,6 +1485,8 @@ pub(crate) fn execute_script<B: Copy>(
                     (None, Callee::Host(_)) => return Err(unsupported),
                 }
             }
+            #[cfg(feature = "baseline-jit")]
+            Exit::LoopOsr { .. } => unreachable!("LoopOsr handled before exit dispatch"),
         }
     }
 }

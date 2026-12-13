@@ -65,19 +65,56 @@ const OP_ADD_EAX_IV: u8 = 0x05;
 const OP_OR_EV_GV: u8 = 0x09;
 const OP_2BYTE_ESCAPE: u8 = 0x0f;
 const OP_SUB_EV_GV: u8 = 0x29;
+const OP_SUB_EAX_IV: u8 = 0x2d;
+const OP_XOR_EV_GV: u8 = 0x31;
 const OP_CMP_EV_GV: u8 = 0x39;
+const OP_CMP_EAX_IV: u8 = 0x3d;
 const PRE_REX: u8 = 0x40;
+const OP_PUSH_EAX: u8 = 0x50;
+const OP_POP_EAX: u8 = 0x58;
 const OP_GROUP1_EV_IZ: u8 = 0x81;
 const OP_GROUP1_EV_IB: u8 = 0x83;
+const OP_TEST_EV_GV: u8 = 0x85;
 const OP_MOV_EV_GV: u8 = 0x89;
+const OP_MOV_GV_EV: u8 = 0x8b;
+const OP_MOV_EAX_IV: u8 = 0xb8;
+const OP_RET: u8 = 0xc3;
+const OP_GROUP11_EV_IZ: u8 = 0xc7;
 const OP_JMP_REL32: u8 = 0xe9;
+const OP_GROUP5_EV: u8 = 0xff;
 
 const OP2_JCC_REL32: u8 = 0x80;
+const OP2_SETCC: u8 = 0x90;
+const OP2_MOVZX_GV_EB: u8 = 0xb6;
+
 const GROUP1_OP_ADD: u8 = 0;
+const GROUP1_OP_SUB: u8 = 5;
+const GROUP1_OP_CMP: u8 = 7;
+const GROUP5_OP_DEC: u8 = 1;
+const GROUP11_MOV: u8 = 0;
+
+const MOD_RM_MEMORY_NO_DISP: u8 = 0b00 << 6;
+const MOD_RM_MEMORY_DISP8: u8 = 0b01 << 6;
+const MOD_RM_MEMORY_DISP32: u8 = 0b10 << 6;
 const MOD_RM_REGISTER: u8 = 0b11 << 6;
+const SIB_NO_INDEX_BASE_ESP: u8 = 0x24;
 
 const CONDITION_OVERFLOW: u8 = 0x0; // X86Assembler::ConditionO
 const CONDITION_BELOW: u8 = 0x2; // X86Assembler::ConditionB
+
+/// x86-64 condition codes (`assembler/X86Assembler.h`, `X86Assembler::Condition`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Condition {
+    Overflow = 0x0,
+    Below = 0x2,
+    Equal = 0x4,
+    NotEqual = 0x5,
+    Less = 0xc,
+    GreaterOrEqual = 0xd,
+    LessOrEqual = 0xe,
+    Greater = 0xf,
+}
 
 /// x86-64 general-purpose register identifier (`assembler/X86_64Registers.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -290,6 +327,8 @@ pub enum BranchKind {
     JoRel32,
     /// `E9 <rel32>` (`jmp rel32`): unconditional direct slow-path jump.
     JmpRel32,
+    /// `0F 8x <rel32>` (`jCC rel32`): general conditional near branch.
+    JccRel32(Condition),
 }
 
 impl BranchKind {
@@ -297,7 +336,7 @@ impl BranchKind {
     #[must_use]
     pub const fn instruction_len(self) -> usize {
         match self {
-            Self::JbRel32 | Self::JoRel32 => 6,
+            Self::JbRel32 | Self::JoRel32 | Self::JccRel32(_) => 6,
             Self::JmpRel32 => 5,
         }
     }
@@ -306,7 +345,7 @@ impl BranchKind {
     #[must_use]
     pub const fn disp32_relative_offset(self) -> usize {
         match self {
-            Self::JbRel32 | Self::JoRel32 => 2,
+            Self::JbRel32 | Self::JoRel32 | Self::JccRel32(_) => 2,
             Self::JmpRel32 => 1,
         }
     }
@@ -615,6 +654,188 @@ impl X86_64Encoder {
         self.one_byte_op64_rr(OP_OR_EV_GV, src.code(), dst);
     }
 
+    /// Emit `pushq reg` (`OP_PUSH_EAX + low3`, `X86Assembler::push_r`).
+    pub fn push_r(&mut self, reg: Gpr) {
+        if reg.requires_rex() {
+            self.emit_rex(false, 0, reg);
+        }
+        self.bytes.push(OP_PUSH_EAX + reg.low3());
+    }
+
+    /// Emit `popq reg` (`OP_POP_EAX + low3`, `X86Assembler::pop_r`).
+    pub fn pop_r(&mut self, reg: Gpr) {
+        if reg.requires_rex() {
+            self.emit_rex(false, 0, reg);
+        }
+        self.bytes.push(OP_POP_EAX + reg.low3());
+    }
+
+    /// Emit `ret` (`OP_RET = 0xC3`, `X86Assembler::ret`).
+    pub fn ret(&mut self) {
+        self.bytes.push(OP_RET);
+    }
+
+    /// Emit `movq [base + disp], dst` (`OP_MOV_GvEv = 0x8B`, `X86Assembler::movq_mr`).
+    pub fn movq_mr(&mut self, disp: i32, base: Gpr, dst: Gpr) {
+        self.one_byte_op64_mr(OP_MOV_GV_EV, dst.code(), base, disp);
+    }
+
+    /// Emit `movq src, [base + disp]` (`OP_MOV_EvGv = 0x89`, `X86Assembler::movq_rm`).
+    pub fn movq_rm(&mut self, src: Gpr, disp: i32, base: Gpr) {
+        self.one_byte_op64_mr(OP_MOV_EV_GV, src.code(), base, disp);
+    }
+
+    /// Emit `movq imm32, [base + disp]` (sign-extended `i32` store, `X86Assembler::movq_i32m`).
+    pub fn movq_i32m(&mut self, imm: i32, disp: i32, base: Gpr) {
+        self.one_byte_op64_mr(OP_GROUP11_EV_IZ, GROUP11_MOV, base, disp);
+        self.bytes.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    /// Emit `movl imm32, dst` (zero-extends bits 32..63, `X86Assembler::movl_i32r`).
+    pub fn movl_i32r(&mut self, imm: i32, dst: Gpr) {
+        if dst.requires_rex() {
+            self.emit_rex(false, 0, dst);
+        }
+        self.bytes.push(OP_MOV_EAX_IV + dst.low3());
+        self.bytes.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    /// Emit `movabs imm64, dst` (`X86Assembler::movq_i64r`).
+    pub fn movq_i64r(&mut self, imm: u64, dst: Gpr) {
+        self.emit_rex(true, 0, dst);
+        self.bytes.push(OP_MOV_EAX_IV + dst.low3());
+        self.bytes.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    /// Emit `xorl src, dst` (`OP_XOR_EvGv = 0x31`, `X86Assembler::xorl_rr`).
+    pub fn xorl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_XOR_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `subl imm32, dst` (`X86Assembler::subl_ir`).
+    pub fn subl_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op32_rr(OP_GROUP1_EV_IB, GROUP1_OP_SUB, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.bytes.push(OP_SUB_EAX_IV);
+            } else {
+                self.one_byte_op32_rr(OP_GROUP1_EV_IZ, GROUP1_OP_SUB, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `addq imm32, dst` (`X86Assembler::addq_ir`).
+    pub fn addq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_ADD, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_ADD_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_ADD, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `subq imm32, dst` (`X86Assembler::subq_ir`).
+    pub fn subq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_SUB, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_SUB_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_SUB, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `decq dst` (`OP_GROUP5_Ev /1`, `X86Assembler::decq_r`).
+    pub fn decq_r(&mut self, dst: Gpr) {
+        self.one_byte_op64_rr(OP_GROUP5_EV, GROUP5_OP_DEC, dst);
+    }
+
+    /// Emit `cmpl src, dst` (`OP_CMP_EvGv = 0x39`, computing `dst - src`, `X86Assembler::cmpl_rr`).
+    pub fn cmpl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_CMP_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `cmpq imm32, dst` (`X86Assembler::cmpq_ir`).
+    pub fn cmpq_ir(&mut self, imm: i32, dst: Gpr) {
+        if let Ok(imm8) = i8::try_from(imm) {
+            self.one_byte_op64_rr(OP_GROUP1_EV_IB, GROUP1_OP_CMP, dst);
+            self.bytes.push(imm8 as u8);
+        } else {
+            if dst == Gpr::Rax {
+                self.emit_rex(true, 0, Gpr::Rax);
+                self.bytes.push(OP_CMP_EAX_IV);
+            } else {
+                self.one_byte_op64_rr(OP_GROUP1_EV_IZ, GROUP1_OP_CMP, dst);
+            }
+            self.bytes.extend_from_slice(&imm.to_le_bytes());
+        }
+    }
+
+    /// Emit `testl src, dst` (`OP_TEST_EvGv = 0x85`, `X86Assembler::testl_rr`).
+    pub fn testl_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op32_rr(OP_TEST_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `testq src, dst` (`OP_TEST_EvGv = 0x85`, 64-bit, `X86Assembler::testq_rr`).
+    pub fn testq_rr(&mut self, src: Gpr, dst: Gpr) {
+        self.one_byte_op64_rr(OP_TEST_EV_GV, src.code(), dst);
+    }
+
+    /// Emit `setCC dst_low8` (`X86Assembler::setCC_r`).
+    pub fn setcc_r(&mut self, cond: Condition, dst: Gpr) {
+        if dst.code() >= 4 {
+            self.emit_rex(false, 0, dst);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_SETCC | (cond as u8));
+        self.bytes.push(MOD_RM_REGISTER | dst.low3());
+    }
+
+    /// Emit `movzbl src_low8, dst32` (`X86Assembler::movzbl_rr`).
+    pub fn movzbl_rr(&mut self, src: Gpr, dst: Gpr) {
+        if src.code() >= 4 || dst.code() >= 4 {
+            self.emit_rex(false, dst.code(), src);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(OP2_MOVZX_GV_EB);
+        self.bytes
+            .push(MOD_RM_REGISTER | (dst.low3() << 3) | src.low3());
+    }
+
+    /// Emit `jCC rel32` (`0F 8x 00 00 00 00`) with placeholder displacement `0`.
+    pub fn jcc_rel32_cond(&mut self, cond: Condition) -> BranchSite {
+        let kind = match cond {
+            Condition::Overflow => BranchKind::JoRel32,
+            Condition::Below => BranchKind::JbRel32,
+            other => BranchKind::JccRel32(other),
+        };
+        self.jcc_rel32(cond as u8, kind)
+    }
+
+    /// Emit `je rel32` (`0F 84 00 00 00 00`).
+    pub fn je_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::Equal)
+    }
+
+    /// Emit `jne rel32` (`0F 85 00 00 00 00`).
+    pub fn jne_rel32(&mut self) -> BranchSite {
+        self.jcc_rel32_cond(Condition::NotEqual)
+    }
+
     /// Emit `jb rel32` (`0F 82 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jb`).
     pub fn jb_rel32(&mut self) -> BranchSite {
         self.jcc_rel32(CONDITION_BELOW, BranchKind::JbRel32)
@@ -623,6 +844,26 @@ impl X86_64Encoder {
     /// Emit `jo rel32` (`0F 80 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jo`).
     pub fn jo_rel32(&mut self) -> BranchSite {
         self.jcc_rel32(CONDITION_OVERFLOW, BranchKind::JoRel32)
+    }
+
+    /// Patch a `rel32` displacement inside this encoder's own buffer.
+    pub fn patch_rel32(
+        &mut self,
+        site: BranchSite,
+        target_offset: usize,
+    ) -> Result<i32, LinkError> {
+        patch_rel32(
+            &mut self.bytes,
+            site.disp32_offset,
+            site.next_ip_offset,
+            target_offset,
+        )
+    }
+
+    /// Append bytes already produced by [`encode_arith`] inside `src/baseline`.
+    #[cfg(feature = "baseline-jit")]
+    pub(super) fn append_raw_verified_fast_path(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
     }
 
     /// Emit `jmp rel32` (`E9 00 00 00 00`) with placeholder displacement `0` (`X86Assembler::jmp`).
@@ -706,6 +947,44 @@ impl X86_64Encoder {
         self.bytes.push(opcode);
         self.bytes
             .push(MOD_RM_REGISTER | ((reg_field & 0b111) << 3) | rm.low3());
+    }
+
+    fn one_byte_op64_mr(&mut self, opcode: u8, reg_field: u8, base: Gpr, disp: i32) {
+        self.emit_rex(true, reg_field, base);
+        self.bytes.push(opcode);
+        self.memory_mod_rm(reg_field, base, disp);
+    }
+
+    fn memory_mod_rm(&mut self, reg_field: u8, base: Gpr, disp: i32) {
+        // Mirror `X86Assembler::X86InstructionFormatter::memoryModRM` (`X86Assembler.h:6893-6917`).
+        let reg_bits = (reg_field & 0b111) << 3;
+        let has_sib = matches!(base, Gpr::Rsp | Gpr::R12);
+        let no_base = matches!(base, Gpr::Rbp | Gpr::R13);
+        if has_sib {
+            if disp == 0 {
+                self.bytes.push(MOD_RM_MEMORY_NO_DISP | reg_bits | 4);
+                self.bytes.push(SIB_NO_INDEX_BASE_ESP);
+            } else if let Ok(d8) = i8::try_from(disp) {
+                self.bytes.push(MOD_RM_MEMORY_DISP8 | reg_bits | 4);
+                self.bytes.push(SIB_NO_INDEX_BASE_ESP);
+                self.bytes.push(d8 as u8);
+            } else {
+                self.bytes.push(MOD_RM_MEMORY_DISP32 | reg_bits | 4);
+                self.bytes.push(SIB_NO_INDEX_BASE_ESP);
+                self.bytes.extend_from_slice(&disp.to_le_bytes());
+            }
+        } else if disp == 0 && !no_base {
+            self.bytes
+                .push(MOD_RM_MEMORY_NO_DISP | reg_bits | base.low3());
+        } else if let Ok(d8) = i8::try_from(disp) {
+            self.bytes
+                .push(MOD_RM_MEMORY_DISP8 | reg_bits | base.low3());
+            self.bytes.push(d8 as u8);
+        } else {
+            self.bytes
+                .push(MOD_RM_MEMORY_DISP32 | reg_bits | base.low3());
+            self.bytes.extend_from_slice(&disp.to_le_bytes());
+        }
     }
 }
 

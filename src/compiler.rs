@@ -236,6 +236,40 @@ impl Script {
         self.functions.get(index).map(BlockView::from_block)
     }
 
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn block_has_handlers(&self, function_index: Option<usize>) -> bool {
+        match function_index {
+            None => !self.main.handlers.is_empty(),
+            Some(index) => self
+                .functions
+                .get(index)
+                .is_some_and(|block| !block.handlers.is_empty()),
+        }
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn block_has_eval_sites(&self, function_index: Option<usize>) -> bool {
+        match function_index {
+            None => !self.main.eval_sites.is_empty(),
+            Some(index) => self
+                .functions
+                .get(index)
+                .is_some_and(|block| !block.eval_sites.is_empty()),
+        }
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn block_unsupported_kind(
+        &self,
+        function_index: Option<usize>,
+    ) -> Option<&'static str> {
+        let block = match function_index {
+            None => &self.main,
+            Some(index) => self.functions.get(index)?,
+        };
+        unsupported_baseline_kind(&block.kind)
+    }
+
     /// Read-only views of all compiled nested function blocks in function index order.
     pub fn function_blocks(&self) -> impl ExactSizeIterator<Item = BlockView<'_>> + '_ {
         self.functions.iter().map(BlockView::from_block)
@@ -359,6 +393,45 @@ impl Script {
                 builtin.call(args, &mut print, runtime, source, &mut zone)
             },
         )
+    }
+
+    #[cfg(feature = "baseline-jit")]
+    pub(crate) fn run_with_baseline(
+        &self,
+        budget: usize,
+        mut print: impl FnMut(&[RuntimeValue]) -> std::result::Result<(), interpreter::Error>,
+        baseline: &mut dyn interpreter::BaselineHook,
+    ) -> std::result::Result<RuntimeValue, interpreter::Error> {
+        let mut zone = date::Zone::default();
+        interpreter::execute_script_with_baseline(
+            &self.main,
+            &self.functions,
+            budget,
+            &self.source,
+            Builtin {
+                host: Host::Print,
+                offset: 0,
+                call: (0, 0),
+                construct: false,
+            },
+            |builtin, args, runtime, source| {
+                builtin.call(args, &mut print, runtime, source, &mut zone)
+            },
+            Some(baseline),
+        )
+    }
+}
+
+#[cfg(feature = "baseline-jit")]
+pub(crate) fn unsupported_baseline_kind(kind: &interpreter::FunctionKind) -> Option<&'static str> {
+    match kind {
+        interpreter::FunctionKind::Async { .. } => Some("async"),
+        interpreter::FunctionKind::ClassConstructor(_) => Some("class constructor"),
+        interpreter::FunctionKind::FieldInitializer(_) => Some("field initializer"),
+        interpreter::FunctionKind::Callable
+        | interpreter::FunctionKind::Ordinary
+        | interpreter::FunctionKind::Accessor { .. }
+        | interpreter::FunctionKind::ClassMethod => None,
     }
 }
 
