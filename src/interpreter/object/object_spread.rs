@@ -59,8 +59,11 @@ impl Runtime<'_> {
     }
 
     /// Whether the snapshot key is still an enumerable own property when its
-    /// turn arrives. Typed array indices are always enumerable while in range.
-    /// Object spread and `Object.values`/`Object.entries` share this check.
+    /// turn arrives. Typed array indices are always enumerable while in range;
+    /// the current view length is read again here, so a target setter that
+    /// detaches the source or shrinks its resizable buffer skips later indices,
+    /// while named and symbol keys remain ordinary own properties. Object
+    /// spread and `Object.values`/`Object.entries` share this check.
     pub(crate) fn object_key_allowed(
         &self,
         source: &R,

@@ -162,6 +162,151 @@ const ASSIGN: &str = r"function show(name, f) {
               catch (e) { return [e.name, e.message, a[0]].join(' '); }
           });";
 
+const ASSIGN_SOURCES: &str = r"function show(name, f) {
+              try { print(name, f()); }
+              catch (e) { print(name, e.name + ': ' + e.message); }
+          }
+          show('basic', function () {
+              var a = new Uint8Array([7, 8]), k = Symbol('k');
+              a.x = 9;
+              a[k] = 10;
+              var t = Object.assign({}, a);
+              return [t[0], t[1], t.x, t[k], Object.getOwnPropertySymbols(t)[0] === k].join(' ');
+          });
+          show('bigint', function () {
+              var a = new BigInt64Array([1n, -2n]), k = Symbol('k');
+              a.x = 3n;
+              a[k] = 4n;
+              var t = Object.assign({}, a);
+              return [t[0], t[1], t.x, t[k], typeof t[0], Object.getOwnPropertySymbols(t)[0] === k].join(' ');
+          });
+          show('order', function () {
+              var a = new Uint8Array([1, 2]), k = Symbol('k'), log = [];
+              a.x = 3;
+              a[k] = 4;
+              var t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return log.join(',');
+          });
+          show('named-order', function () {
+              var a = new Uint8Array([1]), k = Symbol('k'), log = [];
+              a.x = 3; a['01'] = 4; a[k] = 5;
+              var t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, '01', {set: function (v) { log.push('01=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return log.join(',');
+          });
+          show('symbol-first-order', function () {
+              var a = new Uint8Array([1]), k = Symbol('k'), log = [];
+              a[k] = 2; a.x = 3;
+              var t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return log.join(',');
+          });
+          show('shrink-during', function () {
+              var b = new ArrayBuffer(4, {maxByteLength: 8}), a = new Uint8Array(b);
+              a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4; a.x = 5;
+              var k = Symbol('k'); a[k] = 6;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.resize(2); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, '2', {set: function (v) { log.push('2=' + v); }, configurable: true});
+              Object.defineProperty(t, '3', {set: function (v) { log.push('3=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return [log.join(','), a.length, a.x, a[k]].join(' | ');
+          });
+          show('oob-shrink-during', function () {
+              var b = new ArrayBuffer(4, {maxByteLength: 8}), a = new Uint8Array(b, 0, 4);
+              a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.resize(2); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, '2', {set: function (v) { log.push('2=' + v); }, configurable: true});
+              Object.defineProperty(t, '3', {set: function (v) { log.push('3=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return [log.join(','), a.length, '0' in a].join(' | ');
+          });
+          show('grow-during', function () {
+              var b = new ArrayBuffer(2, {maxByteLength: 8}), a = new Uint8Array(b);
+              a[0] = 1; a[1] = 2;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.resize(4); a[2] = 3; a[3] = 4; }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, '2', {set: function (v) { log.push('2=' + v); }, configurable: true});
+              Object.defineProperty(t, '3', {set: function (v) { log.push('3=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return [log.join(','), a.length].join(' | ');
+          });
+          show('detach-during', function () {
+              var b = new ArrayBuffer(4), a = new Uint8Array(b), k = Symbol('k');
+              a[0] = 1; a[1] = 2; a.x = 3; a[k] = 4;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.transfer(); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return [log.join(','), a.length, a.x, a[k]].join(' | ');
+          });
+          show('bigint-detach-during', function () {
+              var b = new ArrayBuffer(16), a = new BigInt64Array(b), k = Symbol('k');
+              a[0] = 1n; a[1] = 2n; a.x = 3n; a[k] = 4n;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.transfer(); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return log.join(',');
+          });
+          show('detach-start', function () {
+              var b = new ArrayBuffer(4), a = new Uint8Array(b), k = Symbol('k');
+              a[0] = 1; a.x = 2; a[k] = 3;
+              b.transfer();
+              var t = Object.assign({}, a);
+              return [t[0], t.x, t[k], Object.getOwnPropertySymbols(t)[0] === k].join(' ');
+          });
+          show('shrink-start', function () {
+              var b = new ArrayBuffer(4, {maxByteLength: 8}), a = new Uint8Array(b);
+              a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4;
+              b.resize(2);
+              var t = Object.assign({}, a);
+              return [t[0], t[1], t[2], t[3]].join(' ');
+          });
+          show('delete-named-during', function () {
+              var a = new Uint8Array([1]), k = Symbol('k'), log = [];
+              a.x = 2; a[k] = 3;
+              var t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); delete a.x; }, configurable: true});
+              Object.defineProperty(t, 'x', {set: function (v) { log.push('x=' + v); }, configurable: true});
+              Object.defineProperty(t, k, {set: function (v) { log.push('sym=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return log.join(',');
+          });
+          show('bigint-shrink-during', function () {
+              var b = new ArrayBuffer(32, {maxByteLength: 64}), a = new BigInt64Array(b);
+              a[0] = 1n; a[1] = 2n; a[2] = 3n; a[3] = 4n;
+              var log = [], t = {};
+              Object.defineProperty(t, '0', {set: function (v) { log.push('0=' + v); b.resize(16); }, configurable: true});
+              Object.defineProperty(t, '1', {set: function (v) { log.push('1=' + v); }, configurable: true});
+              Object.defineProperty(t, '2', {set: function (v) { log.push('2=' + v); }, configurable: true});
+              Object.defineProperty(t, '3', {set: function (v) { log.push('3=' + v); }, configurable: true});
+              Object.assign(t, a);
+              return [log.join(','), a.length].join(' | ');
+          });";
+
 const RESIZABLE: &str = r"let r = new ArrayBuffer(4, {maxByteLength: 16});
           let t = new Uint8Array(r), f = new Uint8Array(r, 0, 4), o = new Uint8Array(r, 2);
           let w = new Uint16Array(r);
@@ -345,6 +490,39 @@ fn object_assign_writes_typed_array_targets() {
 fn object_assign_matches_native() {
     let expected = compare_with_native("assign", ASSIGN);
     assert_eq!(expected.lines().count(), 18);
+}
+
+#[test]
+fn object_assign_reads_typed_array_sources() {
+    let out = lines(ASSIGN_SOURCES);
+    assert_eq!(
+        out,
+        [
+            "basic 7 8 9 10 true",
+            "bigint 1 -2 3 4 bigint true",
+            "order 0=1,1=2,x=3,sym=4",
+            "named-order 0=1,x=3,01=4,sym=5",
+            "symbol-first-order 0=1,x=3,sym=2",
+            "shrink-during 0=1,1=2,x=5,sym=6 | 2 | 5 | 6",
+            "oob-shrink-during 0=1 | 0 | false",
+            "grow-during 0=1,1=2 | 4",
+            "detach-during 0=1,x=3,sym=4 | 0 | 3 | 4",
+            "bigint-detach-during 0=1,x=3,sym=4",
+            "detach-start  2 3 true",
+            "shrink-start 1 2  ",
+            "delete-named-during 0=1,sym=3",
+            "bigint-shrink-during 0=1,1=2 | 2",
+        ]
+    );
+}
+
+/// The pinned shell resolves the same index snapshot against the current view
+/// length after a target setter detaches or resizes the source buffer.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn object_assign_sources_match_native() {
+    let expected = compare_with_native("assign-sources", ASSIGN_SOURCES);
+    assert_eq!(expected.lines().count(), 14);
 }
 
 #[test]

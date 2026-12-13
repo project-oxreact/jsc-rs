@@ -866,6 +866,12 @@ impl Runtime<'_> {
             return Err(Error::Property);
         };
         for index in 0..length {
+            // A target setter can detach the source or shrink its resizable
+            // buffer. Re-read the current length so later indices are skipped
+            // rather than read as `undefined`, as the lowered loop does.
+            if index >= source.typed_array_length().ok_or(Error::Property)? {
+                continue;
+            }
             let key = PropertyKey::from(index.to_string());
             let value = source.typed_array_element(index)?;
             self.object_assign_write_key(object, &key, &value, site)?;
