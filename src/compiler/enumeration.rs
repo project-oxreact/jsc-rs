@@ -79,7 +79,6 @@ impl Compiler<'_> {
             done: self.local()?,
         };
         let open = self.out.new_label();
-        let ready = self.out.new_label();
         // Use the cursor's existing null/undefined diagnostics without
         // looking up a property on a nullish receiver.
         self.out
@@ -131,6 +130,26 @@ impl Compiler<'_> {
         self.out.bind(opened)?;
         let next = self.iterator_member(regs.state, "next")?;
         self.mov(regs.cursor, next)?;
+        self.classify_iterator(regs)
+    }
+
+    // Helpers use GetIteratorDirect, with no Symbol.iterator lookup.
+    pub(super) fn direct_iterator(&mut self, state: i32, next: i32) -> Result<IteratorRegs> {
+        let regs = IteratorRegs {
+            asynchronous: None,
+            cursor_mode: self.local()?,
+            script: self.constant(Word::TRUE)?,
+            source: state,
+            cursor: self.snapshot(next)?,
+            state,
+            item: self.local()?,
+            done: self.local()?,
+        };
+        self.classify_iterator(regs)
+    }
+
+    fn classify_iterator(&mut self, regs: IteratorRegs) -> Result<IteratorRegs> {
+        let ready = self.out.new_label();
         let mode = self.emit_call(
             Callee::Host(Host::IteratorCursorMode),
             &[regs.state, regs.cursor],

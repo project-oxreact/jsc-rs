@@ -47,6 +47,9 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let this = first - 1;
         let value = match method {
+            ToArray | ForEach | Reduce | SomeMatch | Every | Find => {
+                self.terminal(method, this, first)?
+            }
             Construct => {
                 let ctor = self.helper_op(Constructor, &[])?;
                 let derived = self.out.new_label();
@@ -102,5 +105,176 @@ impl Compiler<'_> {
             }
         };
         Ok((value, method.length() as usize))
+    }
+}
+impl Compiler<'_> {
+    // Emit a handler around just the operation that owns the cleanup.
+    // In particular, a failing outer step must never call return.
+    fn helper_catch(
+        &mut self,
+        start: usize,
+        cleanup: impl FnOnce(&mut Self, i32) -> Result<()>,
+    ) -> Result<()> {
+        let end = self.out.position();
+        let ok = self.out.new_label();
+        self.out.branch(opcode("op_jmp"), &[], ok)?;
+        let error = self.local()?;
+        self.handlers.push(interpreter::Handler {
+            range: start..end,
+            temporaries: 0..0,
+            target: self.out.position(),
+            binding: error,
+        });
+        cleanup(self, error)?;
+        self.out.bind(ok)?;
+        Ok(())
+    }
+
+    fn suppress_close(&mut self, iter: i32) -> Result<()> {
+        let start = self.out.position();
+        self.close_iterator(iter, (0, 0))?;
+        self.helper_catch(start, |_, _| Ok(()))
+    }
+
+    fn close_on_error(&mut self, start: usize, iter: i32) -> Result<()> {
+        self.helper_catch(start, |c, error| {
+            c.suppress_close(iter)?;
+            c.emit("op_throw", &[Register(error)])
+        })
+    }
+
+    fn check_helper_args(
+        &mut self,
+        iter: i32,
+        callback: i32,
+        method: IteratorBuiltin,
+    ) -> Result<()> {
+        use IteratorBuiltin::*;
+        let name = match method {
+            ToArray => "toArray",
+            ForEach => "forEach",
+            Reduce => "reduce",
+            SomeMatch => "some",
+            Every => "every",
+            Find => "find",
+            _ => unreachable!(),
+        };
+        let object = self.conversion_test("op_is_object", iter)?;
+        let valid = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], valid)?;
+        self.throw_error(
+            "TypeError",
+            &format!("Iterator.prototype.{name} requires that |this| be an Object."),
+        )?;
+        self.out.bind(valid)?;
+        if method != ToArray {
+            let callable = self.conversion_test("op_is_callable", callback)?;
+            let ok = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(callable)], ok)?;
+            self.suppress_close(iter)?;
+            let reason = match method {
+                ForEach => "requires the callback argument to be callable.",
+                Reduce => "reducer argument must be a function.",
+                _ => "callback must be a function.",
+            };
+            self.throw_error("TypeError", &format!("Iterator.prototype.{name} {reason}"))?;
+            self.out.bind(ok)?;
+        }
+        Ok(())
+    }
+
+    fn terminal(&mut self, method: IteratorBuiltin, iter: i32, callback: i32) -> Result<i32> {
+        use IteratorBuiltin::*;
+        self.check_helper_args(iter, callback, method)?;
+        let next = self.iterator_member(iter, "next")?;
+        // Pinned JSC uses its native iterator protocol for these two
+        // consumers, which reports a generic error for non-callable next.
+        if matches!(method, ToArray | ForEach) {
+            let callable = self.conversion_test("op_is_callable", next)?;
+            let ok = self.out.new_label();
+            self.out
+                .branch(opcode("op_jtrue"), &[Register(callable)], ok)?;
+            self.iterator_error("Type error", (0, 0))?;
+            self.out.bind(ok)?;
+        }
+        let regs = self.direct_iterator(iter, next)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let loop_head = self.out.new_label();
+        let done = self.out.new_label();
+        let result = match method {
+            ToArray => {
+                let array = self.local()?;
+                self.emit("op_new_array_with_size", &[Register(array), Register(zero)])?;
+                array
+            }
+            Reduce => {
+                // The second argument may be explicitly undefined.
+                let tail = self.local()?;
+                self.emit("op_create_rest", &[Register(tail), Unsigned(1)])?;
+                let count = self.iterator_member(tail, "length")?;
+                let empty = self.out.new_label();
+                let acc = self.local()?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(count)], empty)?;
+                let initial = self.get_member((tail, zero))?;
+                self.mov(acc, initial)?;
+                self.out.branch(opcode("op_jmp"), &[], loop_head)?;
+                self.out.bind(empty)?;
+                self.iterator_next(&regs)?;
+                self.mov(acc, regs.item)?;
+                self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(regs.done)], loop_head)?;
+                self.iterator_error("Iterator.prototype.reduce requires an initial value or an iterator that is not done.",(0,0))?;
+                acc
+            }
+            SomeMatch | Every => self.constant(Word::from_bool(method == Every))?,
+            _ => self.constant(Word::UNDEFINED)?,
+        };
+        self.out.bind(loop_head)?;
+        self.iterator_next(&regs)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(regs.done)], done)?;
+        if method == ToArray {
+            self.set_member((result, index), regs.item, true)?;
+        } else {
+            let args = if method == Reduce {
+                vec![result, regs.item, index]
+            } else {
+                vec![regs.item, index]
+            };
+            let start = self.out.position();
+            let value = self.emit_call(Callee::Register(callback), &args, (0, 0), false)?;
+            self.close_on_error(start, iter)?;
+            if method == Reduce {
+                self.mov(result, value)?;
+            } else if method != ForEach {
+                let more = self.out.new_label();
+                self.out.branch(
+                    opcode(if method == Every {
+                        "op_jtrue"
+                    } else {
+                        "op_jfalse"
+                    }),
+                    &[Register(value)],
+                    more,
+                )?;
+                self.close_iterator(iter, (0, 0))?;
+                let early = if method == Find {
+                    regs.item
+                } else {
+                    self.constant(Word::from_bool(method == SomeMatch))?
+                };
+                self.emit("op_ret", &[Register(early)])?;
+                self.out.bind(more)?;
+            }
+        }
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], loop_head)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 }

@@ -10,11 +10,22 @@ pub(crate) enum IteratorBuiltin {
     From,
     WrapperNext,
     WrapperReturn,
+    ToArray,
+    ForEach,
+    Reduce,
+    SomeMatch,
+    Every,
+    Find,
 }
 impl IteratorBuiltin {
     pub(crate) fn length(self) -> u32 {
         match self {
-            Self::From => 1,
+            Self::From
+            | Self::ForEach
+            | Self::Reduce
+            | Self::SomeMatch
+            | Self::Every
+            | Self::Find => 1,
             _ => 0,
         }
     }
@@ -81,6 +92,12 @@ impl Realm {
             (constructor, "from", From),
             (wrapper, "next", WrapperNext),
             (wrapper, "return", WrapperReturn),
+            (proto, "toArray", ToArray),
+            (proto, "forEach", ForEach),
+            (proto, "reduce", Reduce),
+            (proto, "some", SomeMatch),
+            (proto, "every", Every),
+            (proto, "find", Find),
         ] {
             let f = self.dynamic_intrinsic(
                 function,

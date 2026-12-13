@@ -76,3 +76,42 @@ fn iterator_and_wrappers() {
 fn live_wrappers() {
     check(FROM, true)
 }
+const TERMINAL: &[(&str, &str)] = &[
+    (
+        "for(let k of ['forEach','toArray','every'])try{Iterator.prototype[k].call({},()=>true)}catch(e){print(e.message)}",
+        "Type error\nType error\nundefined is not a function",
+    ),
+    (
+        "let s=new Set([1,2,3,4,5]);let it=s.values();it.next();it.forEach(v=>{gc();print(v,it.next().value)});print(it.next().done);let a=[1,2];Object.defineProperty(a,0,{get(){gc();return 8}});print(a.entries().toArray().join(':'))",
+        "2 3\n4 5\ntrue\n0,8:1,2",
+    ),
+    (
+        "print([2,3].values().reduce((a,b,i)=>a+b+i), [].values().reduce(()=>1,undefined));try{[].values().reduce(()=>1)}catch(e){print(e instanceof TypeError)} print([2,3].values().reduce((a,b,i)=>a+b+i,4));",
+        "6 undefined\ntrue\n10",
+    ),
+    (
+        "let m=new Map([[2,'a'],[3,'b']]);print(m.entries().toArray().join(':'));let s=new Set([4,5]);print(s.values().forEach(function(v,i){'use strict';print(v,i,this===undefined,arguments.length)})); print([...s].values().find(x=>x>4),m.keys().some(x=>x>2),m.keys().every(x=>x>2));",
+        "2,a:3,b\n4 0 true 2\n5 1 true 2\nundefined\n5 true false",
+    ),
+    (
+        "let it={i:0,get next(){print('next');return function(){return {value:this.i++,done:this.i>3}}},get return(){print('return');throw 8}};for(let k of ['some','every','find','forEach','reduce']){it.i=0;try{Iterator.prototype[k].call(it,()=>{throw 4})}catch(e){print(e)}}try{Iterator.prototype.some.call(it,null)}catch(e){print(e instanceof TypeError)}",
+        "next\nreturn\n4\nnext\nreturn\n4\nnext\nreturn\n4\nnext\nreturn\n4\nnext\nreturn\n4\nreturn\ntrue",
+    ),
+    (
+        "function* g(){try{yield 2;yield 4}finally{print('closed')}}print(g().some(v=>v===2),g().every(v=>v<1),g().find(v=>v===2)); print(g().toArray().join(','))",
+        "closed\nclosed\nclosed\ntrue false 2\nclosed\n2,4",
+    ),
+    (
+        "let it={get next(){print('get');return function(){return {get done(){throw 5}}}},return(){print('closed')}};try{Iterator.prototype.find.call(it,()=>true)}catch(e){print(e)};try{Iterator.prototype.every.call({next(){return {value:1}},return(){return 0}},()=>false)}catch(e){print(e instanceof TypeError)}",
+        "get\n5\ntrue",
+    ),
+];
+#[test]
+fn terminal_consumers() {
+    check(TERMINAL, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn live_terminal() {
+    check(TERMINAL, true)
+}
