@@ -1673,6 +1673,23 @@ pub(crate) enum ObservedCallCallee {
         new_target_identity: crate::handles::Value,
         prototype_identity: crate::handles::Value,
     },
+    /// Bound call (`Function.prototype.bind`, single or chained) whose unwrapped target
+    /// is an ordinary synchronous script function.
+    BoundScript {
+        callee_index: usize,
+        bound_identity: crate::handles::Value,
+    },
+    /// Bound construct (`new boundCtor(...)` or `Reflect.construct(boundCtor, ...)`)
+    /// targeting an ordinary synchronous JS constructor with guarded `new.target` and prototype.
+    BoundConstructScript {
+        callee_index: usize,
+        bound_identity: crate::handles::Value,
+        new_target_identity: crate::handles::Value,
+        prototype_identity: crate::handles::Value,
+    },
+    /// Bound callee that cannot take the fast path (non-constructible bound arrow,
+    /// bound Proxy/native/generator/async, deep chain, argument overflow, or tight budget).
+    BoundUnsupported,
     /// Construct site whose `new.target.prototype` cannot be guarded (getter, proxy, deleted).
     ConstructPrototypeInvalidated,
     /// Varargs site whose arguments list cannot take the dense guarded fast path (holey,
@@ -1948,6 +1965,17 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
             )
     };
 
+    let base_budget_cost = if let Some(args) = &varargs_list {
+        1 + args.len()
+    } else {
+        1
+    };
+    let call_arg_count = if let Some(args) = &varargs_list {
+        args.len()
+    } else {
+        count - 1
+    };
+
     let (observed, resolved) = match target {
         Callee::Function(index) if !is_construct => {
             if let Some(callee) = (index < script_function_count)
@@ -1973,29 +2001,116 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                     ObservedCallCallee::DirectScript {
                         callee_index: index,
                     },
-                    Some((index, parent, None, None)),
+                    Some((index, parent, None, None, None)),
                 )
             } else {
                 (ObservedCallCallee::Unsupported, None)
             }
         }
         Callee::Register(callee_reg) => {
-            let (callee_val, new_target_val) = {
+            let (callee_val, initial_receiver) = {
                 let active = stack.frames[caller_id].as_mut().ok_or(Error::Heap)?;
-                let nt = if is_construct {
-                    if is_varargs {
-                        varargs_receiver.clone()
-                    } else {
-                        Some(active.registers[end].clone())
-                    }
+                let recv = if is_varargs {
+                    varargs_receiver.clone()
                 } else {
-                    None
+                    Some(active.registers[end].clone())
                 };
                 let callee_val = active.frame().0.read(callee_reg)?;
-                (callee_val, nt)
+                (callee_val, recv)
             };
             if let RuntimeValue::Object(obj) = &callee_val
-                && !obj.is_bound()
+                && obj.is_bound()
+            {
+                let Some(init_recv) = initial_receiver else {
+                    return fallback(stack);
+                };
+                let available_for_bound = remaining_budget.saturating_sub(base_budget_cost);
+                if let Some(bound_resolved) = realm.inspect_bound_chain(
+                    obj,
+                    &init_recv,
+                    is_construct,
+                    call_arg_count,
+                    available_for_bound,
+                )? && let RuntimeValue::Object(target_obj) = &bound_resolved.target
+                    && !target_obj.is_bound()
+                    && !target_obj.is_proxy()
+                    && target_obj.promise_function().is_none()
+                    && target_obj.host_constructor().is_none()
+                    && !target_obj.is_wasm_function()
+                    && target_obj.generator_method().is_none()
+                    && !target_obj.is_revoker()
+                    && target_obj.collection_function().is_none()
+                    && let Some(info) = target_obj.callback_info()
+                    && info.index < script_function_count
+                    && let Some(callee) = functions.get(info.index)
+                    && is_ordinary_sync_script(callee)
+                    && (!is_construct
+                        || (info.constructible
+                            && callee.derived_this.is_none()
+                            && matches!(callee.kind, FunctionKind::Ordinary)))
+                    && stack
+                        .frames
+                        .get(info.parent.frame)
+                        .and_then(|f| f.as_ref())
+                        .is_some_and(|f| f.version == info.parent.version)
+                {
+                    let bound_id = obj.identity();
+                    if is_construct {
+                        if let RuntimeValue::Object(nt_obj) = &bound_resolved.receiver
+                            && let Some(proto_root) =
+                                realm.inspect_construct_prototype(&bound_resolved.receiver)?
+                        {
+                            let nt_id = nt_obj.identity();
+                            let proto_id = proto_root.identity();
+                            let target_val = bound_resolved.target;
+                            let bound_data = (
+                                bound_resolved.receiver,
+                                bound_resolved.prefix_args,
+                                bound_resolved.extra_budget,
+                            );
+                            (
+                                ObservedCallCallee::BoundConstructScript {
+                                    callee_index: info.index,
+                                    bound_identity: bound_id,
+                                    new_target_identity: nt_id,
+                                    prototype_identity: proto_id,
+                                },
+                                Some((
+                                    info.index,
+                                    info.parent,
+                                    Some(target_val),
+                                    Some(proto_root),
+                                    Some(bound_data),
+                                )),
+                            )
+                        } else {
+                            (ObservedCallCallee::ConstructPrototypeInvalidated, None)
+                        }
+                    } else {
+                        let target_val = bound_resolved.target;
+                        let bound_data = (
+                            bound_resolved.receiver,
+                            bound_resolved.prefix_args,
+                            bound_resolved.extra_budget,
+                        );
+                        (
+                            ObservedCallCallee::BoundScript {
+                                callee_index: info.index,
+                                bound_identity: bound_id,
+                            },
+                            Some((
+                                info.index,
+                                info.parent,
+                                Some(target_val),
+                                None,
+                                Some(bound_data),
+                            )),
+                        )
+                    }
+                } else {
+                    (ObservedCallCallee::BoundUnsupported, None)
+                }
+            } else if let RuntimeValue::Object(obj) = &callee_val
                 && !obj.is_proxy()
                 && obj.promise_function().is_none()
                 && obj.host_constructor().is_none()
@@ -2019,7 +2134,7 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
             {
                 let identity = obj.identity();
                 if is_construct {
-                    let Some(nt_val) = new_target_val else {
+                    let Some(nt_val) = initial_receiver else {
                         return fallback(stack);
                     };
                     if let RuntimeValue::Object(nt_obj) = &nt_val
@@ -2032,7 +2147,13 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                                 new_target_identity: nt_obj.identity(),
                                 prototype_identity: proto_root.identity(),
                             },
-                            Some((info.index, info.parent, Some(callee_val), Some(proto_root))),
+                            Some((
+                                info.index,
+                                info.parent,
+                                Some(callee_val),
+                                Some(proto_root),
+                                None,
+                            )),
                         )
                     } else {
                         (ObservedCallCallee::ConstructPrototypeInvalidated, None)
@@ -2043,7 +2164,7 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
                             callee_index: info.index,
                             identity,
                         },
-                        Some((info.index, info.parent, Some(callee_val), None)),
+                        Some((info.index, info.parent, Some(callee_val), None, None)),
                     )
                 }
             } else {
@@ -2056,11 +2177,11 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
     if !hook.try_call_fast_path(block_id, pc, observed) {
         return fallback(stack);
     }
-    let Some((callee_index, parent, callee_val, construct_proto)) = resolved else {
+    let Some((callee_index, parent, callee_val, construct_proto, bound_override)) = resolved else {
         return fallback(stack);
     };
 
-    let (receiver, args, budget_cost) = if is_varargs {
+    let (mut receiver, mut args, mut budget_cost) = if is_varargs {
         let Some(receiver) = varargs_receiver else {
             return fallback(stack);
         };
@@ -2096,6 +2217,12 @@ fn try_baseline_call_fast_path<'a, B: ScriptHost>(
         });
         (receiver, args, 1)
     };
+    if let Some((bound_receiver, mut prefix_args, extra_budget)) = bound_override {
+        receiver = bound_receiver;
+        prefix_args.extend(args);
+        args = prefix_args;
+        budget_cost += extra_budget;
+    }
     stack.budget = remaining_budget - budget_cost;
     let callee = functions[callee_index].clone();
     realm.enter_global(stack.frame(parent.frame).global);

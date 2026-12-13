@@ -3345,3 +3345,227 @@ fn guarded_varargs_spread_calls_and_constructs_no_replay_and_exact_budgets() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_bound_calls_and_bound_constructs_chains_gc_limits_and_exact_budgets() {
+    use jsc_rs::baseline::JettisonReason;
+
+    let source = "
+        'use strict';
+        let proxyApplies = 0;
+        let finHits = 0;
+
+        function compute(a, b, c, d) {
+            return this.bias + a * 1000 + b * 100 + c * 10 + d;
+        }
+        function BoundPoint(a, b, c) {
+            this.sum = a * 100 + b * 10 + c;
+            this.nt = new.target;
+            if (c === -1) return { sum: 777, tag: 0 };
+            if (c === -2) throw 53;
+        }
+        BoundPoint.prototype.tag = 40;
+
+        function recOverflow(n) {
+            return recBound(n + 1) + 1;
+        }
+        let recBound = recOverflow.bind(null);
+
+        function callBound(fn, x, y) {
+            let out = 0;
+            try {
+                out = fn(x, y);
+            } catch (e) {
+                out = typeof e === 'number' ? e : 900;
+            } finally {
+                finHits++;
+            }
+            return out;
+        }
+
+        function callBoundSpread(fn, arr) {
+            return fn(...arr);
+        }
+
+        function newBound(C, x) {
+            let out = 0;
+            try {
+                let o = new C(x);
+                out = o.sum + o.tag;
+            } catch (e) {
+                out = typeof e === 'number' ? e : 950;
+            } finally {
+                finHits++;
+            }
+            return out;
+        }
+
+        function newBoundSpread(C, arr) {
+            let o = new C(...arr);
+            return o.sum + o.tag;
+        }
+
+        let rA = { bias: 7 };
+        let rB = { bias: 999 };
+        let bSingle = compute.bind(rA, 1, 2);
+        let bChain = compute.bind(rA, 1).bind(rB, 2);
+        let cSingle = BoundPoint.bind({ ignored: 1 }, 3, 4);
+        let cChain = BoundPoint.bind({ ignored: 1 }, 3).bind({ ignored: 2 }, 4);
+
+        let total = 0;
+        for (let i = 0; i < 80; i++) {
+            // Ephemeral bound functions with heap-allocated receivers exercise GC rooting.
+            let ephem = compute.bind({ bias: i % 5 }, 1, 2);
+            total += callBound(bSingle, i % 6, 3);
+            total += callBound(bChain, i % 6, 4);
+            total += callBound(ephem, 2, 5);
+            total += callBoundSpread(bChain, [i % 5, 6]);
+            total += newBound(cSingle, i % 5);
+            total += newBound(cChain, i % 5);
+            total += newBoundSpread(cChain, [i % 5]);
+        }
+
+        // Arbitrary new.target preserved across Reflect.construct(boundCtor, args, CustomNT).
+        function CustomNT() {}
+        CustomNT.prototype.tag = 600;
+        let rcInst = Reflect.construct(cChain, [5], CustomNT);
+        let rReflectBound = rcInst.sum + rcInst.tag + (rcInst.nt === CustomNT ? 1 : 0);
+
+        // Object return, throw, and prototype watch invalidation through bound construct.
+        let rCtorObj = newBound(cChain, -1);
+        let rCtorThrow = newBound(cChain, -2);
+        BoundPoint.prototype = { tag: 800 };
+        let rProtoMut = newBound(cChain, 2) + newBound(cChain, 3);
+        BoundPoint.prototype = { tag: 40 };
+
+        // Excluded bound callees: bound Proxy, bound native builtin, non-constructible bound arrow.
+        let pFn = new Proxy(compute, {
+            apply(target, thisArg, args) {
+                proxyApplies++;
+                return target.apply(thisArg, args) + 1;
+            }
+        });
+        let bProxy = pFn.bind(rA, 1, 2);
+        let bNative = Math.max.bind(null, 50);
+        let bArrow = ((a, b) => a + b).bind(null, 3);
+        let rExcluded = callBound(bProxy, 4, 5) + callBound(bNative, 10, 70) + newBound(bArrow, 4);
+
+        // Re-link after excluded callees so `compute` (fn 0) & `BoundPoint` (fn 1) remain linked.
+        for (let i = 0; i < 6; i++) {
+            total += callBound(bChain, i, 2);
+            total += newBound(cChain, i);
+        }
+
+        // Recursive bound call StackOverflow caught cleanly.
+        let rOv = 'none';
+        try { recBound(0); } catch (e) { rOv = e.name; }
+
+        '' + total + '|' + rReflectBound + '|' + rCtorObj + '|' + rCtorThrow + '|' + rProtoMut
+            + '|' + rExcluded + '|' + rOv + '|' + proxyApplies + '|' + finHits;
+    ";
+
+    let interp_script = compile_js(source);
+    let expected = interp_script
+        .execute_value(12_000_000)
+        .expect("interpreter ok");
+
+    let jit_script = compile_js(source);
+    let mut tier = BaselineTier::new(&jit_script);
+    let actual = tier.execute_value(12_000_000).expect("baseline ok");
+    assert_eq!(actual, expected);
+
+    let stats = tier.stats();
+    assert!(
+        stats.bound_call_hits >= 200,
+        "expected guarded bound call & construct hits: {stats:?}"
+    );
+    assert!(
+        stats.construct_ic_hits >= 80,
+        "expected guarded bound construct hits: {stats:?}"
+    );
+    assert!(
+        stats.varargs_call_hits >= 80,
+        "expected guarded bound varargs hits: {stats:?}"
+    );
+    assert!(
+        stats.bound_call_misses >= 4,
+        "expected bound cold + excluded misses: {stats:?}"
+    );
+    assert!(
+        stats.construct_ic_invalidations >= 1,
+        "expected bound construct prototype invalidation: {stats:?}"
+    );
+
+    // Explicitly jettison unwrapped targets `compute` (fn 0) and `BoundPoint` (fn 1):
+    // incoming bound call & bound construct sites must unlink and re-link cleanly on rerun!
+    let inv_before = tier.stats().call_ic_invalidations;
+    let ctor_inv_before = tier.stats().construct_ic_invalidations;
+    assert!(tier.invalidate_block(Some(0), JettisonReason::Explicit));
+    assert!(tier.invalidate_block(Some(1), JettisonReason::Explicit));
+    assert!(
+        tier.stats().call_ic_invalidations > inv_before,
+        "expected incoming bound call sites targeting compute to unlink: {:?}",
+        tier.stats()
+    );
+    assert!(
+        tier.stats().construct_ic_invalidations > ctor_inv_before,
+        "expected incoming bound construct sites targeting BoundPoint to unlink: {:?}",
+        tier.stats()
+    );
+    assert_eq!(tier.recompile_block(Some(0)), Ok(true));
+    assert_eq!(tier.recompile_block(Some(1)), Ok(true));
+    let rerun = tier.execute_value(12_000_000).expect("rerun ok");
+    assert_eq!(rerun, expected);
+
+    // Exact instruction budget sweep across chained bound calls + bound constructs.
+    let budget_src = "
+        function f(a, b, c) { return this.k + a + b + c; }
+        function C(a, b) { this.v = a + b; if (b === 3) throw 17; }
+        let fb = f.bind({ k: 5 }, 1).bind({ k: 99 }, 2);
+        let cb = C.bind(null, 10);
+        function step(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                try {
+                    s += fb(i % 4);
+                    s += (new cb(i % 4)).v;
+                } catch (e) {
+                    s += e;
+                }
+            }
+            return s;
+        }
+        let acc = 0;
+        for (let r = 0; r < 14; r++) acc += step(12);
+        acc;
+    ";
+    let probe = compile_js(budget_src);
+    let mut low = 0usize;
+    let mut high = 500_000usize;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if probe.execute_value(mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let min_budget = low;
+    assert!(min_budget > 500 && min_budget < 500_000);
+    let mut budgets: Vec<usize> = (0..=30).collect();
+    let tail = min_budget.saturating_sub(120);
+    budgets.extend(tail..=min_budget + 2);
+    for b in (30..tail).step_by(113) {
+        budgets.push(b);
+    }
+    for budget in budgets {
+        let i_s = compile_js(budget_src);
+        let j_s = compile_js(budget_src);
+        assert_eq!(
+            execute_script_with_baseline(&j_s, budget).map(|r| r.value),
+            i_s.execute_value(budget),
+            "bound call budget mismatch at budget={budget} (min_budget={min_budget})"
+        );
+    }
+}

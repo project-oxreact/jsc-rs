@@ -227,7 +227,110 @@ impl ObjectRef {
     }
 }
 
+#[cfg(feature = "baseline-jit")]
+pub(in crate::interpreter) struct ResolvedBoundCall {
+    pub target: R,
+    pub receiver: R,
+    pub prefix_args: Vec<R>,
+    pub extra_budget: usize,
+}
+
+#[cfg(feature = "baseline-jit")]
+const MAX_FAST_BOUND_DEPTH: usize = 16;
+
 impl Realm {
+    /// Side-effect-free inspection of a single or chained `Function.prototype.bind`
+    /// target for Baseline guarded bound-call and bound-construct fast paths
+    /// (`runtime/JSBoundFunction.cpp`).
+    ///
+    /// Mirrors [`Self::expand_bound`] without mutating the caller budget: validates
+    /// `bound_constructor` when constructing, enforces `MAX_ARGUMENTS` and exact
+    /// per-link `1 + count` budget headroom, resolves the innermost bound `this`
+    /// (for calls) or `new.target` substitution (for constructs), and prepends bound
+    /// argument prefixes in exact ECMA-262 order. Returns `Ok(None)` whenever VM
+    /// dispatch is required (non-constructible bound target, deep chain, argument
+    /// overflow, or insufficient budget).
+    #[cfg(feature = "baseline-jit")]
+    pub(in crate::interpreter) fn inspect_bound_chain(
+        self: &Rc<Self>,
+        bound_obj: &ObjectRef,
+        initial_receiver: &R,
+        construct: bool,
+        call_arg_count: usize,
+        available_budget: usize,
+    ) -> Result<Option<ResolvedBoundCall>, Error> {
+        if construct && !bound_obj.bound_constructor() {
+            return Ok(None);
+        }
+        let mut current = R::Object(bound_obj.clone());
+        let mut receiver = initial_receiver.clone();
+        let mut prefixes = Vec::new();
+        let mut total_args = call_arg_count;
+        let mut extra_budget = 0usize;
+        let mut depth = 0usize;
+
+        while let R::Object(f) = &current {
+            let record = self.bound_functions.borrow().get(&f.identity()).copied();
+            let Some(bound) = record else { break };
+            depth += 1;
+            if depth > MAX_FAST_BOUND_DEPTH {
+                return Ok(None);
+            }
+            if construct && !bound.constructible {
+                return Ok(None);
+            }
+            let Some(link_cost) = 1usize.checked_add(bound.count as usize) else {
+                return Ok(None);
+            };
+            let Some(next_budget) = extra_budget.checked_add(link_cost) else {
+                return Ok(None);
+            };
+            if next_budget > available_budget {
+                return Ok(None);
+            }
+            extra_budget = next_budget;
+
+            let Some(next_total) = total_args
+                .checked_add(bound.count as usize)
+                .filter(|&n| n <= crate::interpreter::MAX_ARGUMENTS)
+            else {
+                return Ok(None);
+            };
+            total_args = next_total;
+
+            if bound.count != 0 {
+                prefixes.push((self.root(bound.tail)?, bound.count));
+            }
+            if !construct {
+                receiver = self.load(bound.receiver)?;
+            } else if receiver
+                .object()
+                .is_ok_and(|o| o.identity() == f.identity())
+            {
+                receiver = self.load(bound.target)?;
+            }
+            current = self.load(bound.target)?;
+        }
+
+        if depth == 0 {
+            return Ok(None);
+        }
+
+        let mut prefix_args = Vec::with_capacity(total_args - call_arg_count);
+        for (tail, count) in prefixes.into_iter().rev() {
+            for index in 0..count {
+                prefix_args.push(tail.array_get(index)?);
+            }
+        }
+
+        Ok(Some(ResolvedBoundCall {
+            target: current,
+            receiver,
+            prefix_args,
+            extra_budget,
+        }))
+    }
+
     // Walk from the outermost binding to the original target. Prefixes
     // are appended in reverse group order, never by recursive calls or
     // repeated insertions at the front of the actual argument list.

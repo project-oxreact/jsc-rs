@@ -209,6 +209,7 @@ struct ArrayAccessProfile {
 struct CallVariantEntry {
     callee_index: usize,
     identity: Option<crate::handles::Value>,
+    is_bound: bool,
     new_target_identity: Option<crate::handles::Value>,
     expected_prototype: Option<crate::handles::Value>,
 }
@@ -703,6 +704,12 @@ impl BaselineHook for BaselineTier<'_> {
             site_kind,
             CallSiteKind::CallVarargs | CallSiteKind::ConstructVarargs
         );
+        let is_bound_obs = matches!(
+            observed,
+            ObservedCallCallee::BoundScript { .. }
+                | ObservedCallCallee::BoundConstructScript { .. }
+                | ObservedCallCallee::BoundUnsupported
+        );
         if observed == ObservedCallCallee::VarargsSlowPath {
             let fb = self.call_feedback.entry((block_id, pc)).or_default();
             fb.misses += 1;
@@ -726,6 +733,7 @@ impl BaselineHook for BaselineTier<'_> {
             match observed {
                 ObservedCallCallee::VarargsSlowPath => unreachable!(),
                 ObservedCallCallee::Unsupported
+                | ObservedCallCallee::BoundUnsupported
                 | ObservedCallCallee::ConstructPrototypeInvalidated => {
                     if matches!(
                         link.state,
@@ -737,10 +745,16 @@ impl BaselineHook for BaselineTier<'_> {
                     }
                 }
                 ObservedCallCallee::DirectScript { callee_index }
-                | ObservedCallCallee::ClosureScript { callee_index, .. } => {
-                    let observed_id = match observed {
-                        ObservedCallCallee::ClosureScript { identity, .. } => Some(identity),
-                        _ => None,
+                | ObservedCallCallee::ClosureScript { callee_index, .. }
+                | ObservedCallCallee::BoundScript { callee_index, .. } => {
+                    let (observed_id, is_bound) = match observed {
+                        ObservedCallCallee::ClosureScript { identity, .. } => {
+                            (Some(identity), false)
+                        }
+                        ObservedCallCallee::BoundScript { bound_identity, .. } => {
+                            (Some(bound_identity), true)
+                        }
+                        _ => (None, false),
                     };
                     match link.state {
                         CallSiteState::Unlinked => {
@@ -751,6 +765,7 @@ impl BaselineHook for BaselineTier<'_> {
                             link.variants.push(CallVariantEntry {
                                 callee_index,
                                 identity: observed_id,
+                                is_bound,
                                 new_target_identity: None,
                                 expected_prototype: None,
                             });
@@ -758,11 +773,12 @@ impl BaselineHook for BaselineTier<'_> {
                         CallSiteState::Monomorphic => {
                             if let Some(variant) = link.variants.first_mut()
                                 && variant.callee_index == callee_index
+                                && variant.is_bound == is_bound
                                 && variant.new_target_identity.is_none()
                             {
                                 if variant.identity.is_some() && variant.identity != observed_id {
-                                    // Multiple closure instances of the same script function
-                                    // share one monomorphic `callee_index` guard.
+                                    // Multiple closure or bound instances of the same target
+                                    // script function share one monomorphic `callee_index` guard.
                                     variant.identity = None;
                                 }
                                 hit = true;
@@ -773,6 +789,7 @@ impl BaselineHook for BaselineTier<'_> {
                                 link.variants.push(CallVariantEntry {
                                     callee_index,
                                     identity: observed_id,
+                                    is_bound,
                                     new_target_identity: None,
                                     expected_prototype: None,
                                 });
@@ -780,7 +797,9 @@ impl BaselineHook for BaselineTier<'_> {
                         }
                         CallSiteState::Polymorphic => {
                             if let Some(variant) = link.variants.iter_mut().find(|v| {
-                                v.callee_index == callee_index && v.new_target_identity.is_none()
+                                v.callee_index == callee_index
+                                    && v.is_bound == is_bound
+                                    && v.new_target_identity.is_none()
                             }) {
                                 if variant.identity.is_some() && variant.identity != observed_id {
                                     variant.identity = None;
@@ -791,6 +810,7 @@ impl BaselineHook for BaselineTier<'_> {
                                 link.variants.push(CallVariantEntry {
                                     callee_index,
                                     identity: observed_id,
+                                    is_bound,
                                     new_target_identity: None,
                                     expected_prototype: None,
                                 });
@@ -810,78 +830,93 @@ impl BaselineHook for BaselineTier<'_> {
                     callee_identity,
                     new_target_identity,
                     prototype_identity,
-                } => match link.state {
-                    CallSiteState::Unlinked => {
-                        link.state = CallSiteState::Monomorphic;
-                        link.variants.clear();
-                        link.variants.push(CallVariantEntry {
-                            callee_index,
-                            identity: Some(callee_identity),
-                            new_target_identity: Some(new_target_identity),
-                            expected_prototype: Some(prototype_identity),
-                        });
-                    }
-                    CallSiteState::Monomorphic => {
-                        if let Some(variant) = link.variants.first_mut()
-                            && variant.callee_index == callee_index
-                            && variant.new_target_identity == Some(new_target_identity)
-                        {
-                            if variant.expected_prototype == Some(prototype_identity) {
-                                if variant.identity.is_some()
-                                    && variant.identity != Some(callee_identity)
-                                {
-                                    variant.identity = None;
-                                }
-                                hit = true;
-                            } else {
-                                // Prototype watch/guard fired: `new.target.prototype` mutated.
-                                link.state = CallSiteState::Unlinked;
-                                link.variants.clear();
-                                invalidated_now = true;
-                            }
-                        } else {
-                            link.state = CallSiteState::Polymorphic;
-                            link.variants.push(CallVariantEntry {
-                                callee_index,
-                                identity: Some(callee_identity),
-                                new_target_identity: Some(new_target_identity),
-                                expected_prototype: Some(prototype_identity),
-                            });
-                        }
-                    }
-                    CallSiteState::Polymorphic => {
-                        if let Some(variant) = link.variants.iter_mut().find(|v| {
-                            v.callee_index == callee_index
-                                && v.new_target_identity == Some(new_target_identity)
-                        }) {
-                            if variant.expected_prototype == Some(prototype_identity) {
-                                if variant.identity.is_some()
-                                    && variant.identity != Some(callee_identity)
-                                {
-                                    variant.identity = None;
-                                }
-                                hit = true;
-                                polymorphic_hit = true;
-                            } else {
-                                link.state = CallSiteState::Unlinked;
-                                link.variants.clear();
-                                invalidated_now = true;
-                            }
-                        } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
-                            link.variants.push(CallVariantEntry {
-                                callee_index,
-                                identity: Some(callee_identity),
-                                new_target_identity: Some(new_target_identity),
-                                expected_prototype: Some(prototype_identity),
-                            });
-                        } else {
-                            link.state = CallSiteState::Megamorphic;
+                }
+                | ObservedCallCallee::BoundConstructScript {
+                    callee_index,
+                    bound_identity: callee_identity,
+                    new_target_identity,
+                    prototype_identity,
+                } => {
+                    let is_bound =
+                        matches!(observed, ObservedCallCallee::BoundConstructScript { .. });
+                    match link.state {
+                        CallSiteState::Unlinked => {
+                            link.state = CallSiteState::Monomorphic;
                             link.variants.clear();
-                            invalidated_now = true;
+                            link.variants.push(CallVariantEntry {
+                                callee_index,
+                                identity: Some(callee_identity),
+                                is_bound,
+                                new_target_identity: Some(new_target_identity),
+                                expected_prototype: Some(prototype_identity),
+                            });
                         }
+                        CallSiteState::Monomorphic => {
+                            if let Some(variant) = link.variants.first_mut()
+                                && variant.callee_index == callee_index
+                                && variant.is_bound == is_bound
+                                && variant.new_target_identity == Some(new_target_identity)
+                            {
+                                if variant.expected_prototype == Some(prototype_identity) {
+                                    if variant.identity.is_some()
+                                        && variant.identity != Some(callee_identity)
+                                    {
+                                        variant.identity = None;
+                                    }
+                                    hit = true;
+                                } else {
+                                    // Prototype watch/guard fired: `new.target.prototype` mutated.
+                                    link.state = CallSiteState::Unlinked;
+                                    link.variants.clear();
+                                    invalidated_now = true;
+                                }
+                            } else {
+                                link.state = CallSiteState::Polymorphic;
+                                link.variants.push(CallVariantEntry {
+                                    callee_index,
+                                    identity: Some(callee_identity),
+                                    is_bound,
+                                    new_target_identity: Some(new_target_identity),
+                                    expected_prototype: Some(prototype_identity),
+                                });
+                            }
+                        }
+                        CallSiteState::Polymorphic => {
+                            if let Some(variant) = link.variants.iter_mut().find(|v| {
+                                v.callee_index == callee_index
+                                    && v.is_bound == is_bound
+                                    && v.new_target_identity == Some(new_target_identity)
+                            }) {
+                                if variant.expected_prototype == Some(prototype_identity) {
+                                    if variant.identity.is_some()
+                                        && variant.identity != Some(callee_identity)
+                                    {
+                                        variant.identity = None;
+                                    }
+                                    hit = true;
+                                    polymorphic_hit = true;
+                                } else {
+                                    link.state = CallSiteState::Unlinked;
+                                    link.variants.clear();
+                                    invalidated_now = true;
+                                }
+                            } else if link.variants.len() < MAX_POLYMORPHIC_CALL_VARIANTS {
+                                link.variants.push(CallVariantEntry {
+                                    callee_index,
+                                    identity: Some(callee_identity),
+                                    is_bound,
+                                    new_target_identity: Some(new_target_identity),
+                                    expected_prototype: Some(prototype_identity),
+                                });
+                            } else {
+                                link.state = CallSiteState::Megamorphic;
+                                link.variants.clear();
+                                invalidated_now = true;
+                            }
+                        }
+                        CallSiteState::Megamorphic => {}
                     }
-                    CallSiteState::Megamorphic => {}
-                },
+                }
             }
             (
                 link.state,
@@ -937,6 +972,10 @@ impl BaselineHook for BaselineTier<'_> {
                 self.stats.varargs_call_hits += 1;
                 self.counters_mut(block_id).varargs_call_hits += 1;
             }
+            if is_bound_obs {
+                self.stats.bound_call_hits += 1;
+                self.counters_mut(block_id).bound_call_hits += 1;
+            }
             if polymorphic_hit {
                 self.stats.call_ic_polymorphic_hits += 1;
                 self.counters_mut(block_id).call_ic_polymorphic_hits += 1;
@@ -952,6 +991,10 @@ impl BaselineHook for BaselineTier<'_> {
             if is_varargs_site {
                 self.stats.varargs_call_misses += 1;
                 self.counters_mut(block_id).varargs_call_misses += 1;
+            }
+            if is_bound_obs {
+                self.stats.bound_call_misses += 1;
+                self.counters_mut(block_id).bound_call_misses += 1;
             }
             false
         }
