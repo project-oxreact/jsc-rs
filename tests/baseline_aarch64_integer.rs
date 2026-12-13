@@ -568,3 +568,292 @@ fn integer_add_op_roundtrip_is_consistent() {
     assert_eq!(AddOp::Add.bit(), 0);
     assert_eq!(AddOp::Sub.bit(), 1);
 }
+
+use jsc_rs::baseline::aarch64::Condition;
+use jsc_rs::baseline::aarch64::integer::{LabelId, RelocError, RelocKind, checked_relocation};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn integer_countdown_loop_matches_clang() {
+    let lloop = LabelId(0);
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(3),
+        },
+        Instr::Move {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Operand::imm(0),
+        },
+        Instr::Bind {
+            site: SiteId(2),
+            label: lloop,
+        },
+        Instr::Binary {
+            site: SiteId(3),
+            op: BinOp::Add,
+            dst: Gpr::X1,
+            lhs: Operand::reg(Gpr::X1),
+            rhs: Operand::reg(Gpr::X0),
+            checked: false,
+        },
+        Instr::Binary {
+            site: SiteId(4),
+            op: BinOp::Sub,
+            dst: Gpr::X0,
+            lhs: Operand::reg(Gpr::X0),
+            rhs: Operand::imm(1),
+            checked: false,
+        },
+        Instr::Compare {
+            site: SiteId(5),
+            mode: CompareMode::Compare,
+            lhs: Gpr::X0,
+            rhs: Operand::imm(0),
+        },
+        Instr::CondBranch {
+            site: SiteId(6),
+            condition: Condition::Ne,
+            target: lloop,
+        },
+    ];
+    let block = lower_integer_ops(&instrs, BudgetLimit::per_words(64)).expect("lower loop");
+    assert!(block.slow_exits().is_empty());
+    assert_eq!(block.relocations().len(), 1);
+    let reloc = block.relocations()[0];
+    assert_eq!(reloc.kind, RelocKind::Branch19);
+    assert_eq!(reloc.target_label, lloop);
+    assert_eq!(reloc.site_offset, 20);
+    assert_eq!(reloc.target_offset, 8);
+
+    let f = Fixture::new("loop");
+    let expected = f.assemble(
+        "movz w0, #3\n\
+         movz w1, #0\n\
+         Lloop:\n\
+         add w1, w1, w0\n\
+         sub w0, w0, #1\n\
+         cmp w0, #0\n\
+         b.ne Lloop\n",
+    );
+    assert_eq!(block.bytes(), expected);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn integer_forward_unconditional_and_conditional_branches_match_clang() {
+    let skip = LabelId(0);
+    let done = LabelId(1);
+    let instrs = [
+        Instr::Branch {
+            site: SiteId(0),
+            target: skip,
+        },
+        Instr::Move {
+            site: SiteId(1),
+            dst: Gpr::X0,
+            src: Operand::imm(99),
+        },
+        Instr::Bind {
+            site: SiteId(2),
+            label: skip,
+        },
+        Instr::Compare {
+            site: SiteId(3),
+            mode: CompareMode::Compare,
+            lhs: Gpr::X0,
+            rhs: Operand::imm(0),
+        },
+        Instr::CondBranch {
+            site: SiteId(4),
+            condition: Condition::Eq,
+            target: done,
+        },
+        Instr::Move {
+            site: SiteId(5),
+            dst: Gpr::X1,
+            src: Operand::imm(5),
+        },
+        Instr::Bind {
+            site: SiteId(6),
+            label: done,
+        },
+    ];
+    let block = lower_integer_ops(&instrs, BudgetLimit::per_words(64)).expect("lower branches");
+    assert_eq!(block.relocations().len(), 2);
+    assert_eq!(block.relocations()[0].kind, RelocKind::Branch26);
+    assert_eq!(block.relocations()[0].target_offset, 8);
+    assert_eq!(block.relocations()[1].kind, RelocKind::Branch19);
+    assert_eq!(block.relocations()[1].target_offset, 20);
+
+    let f = Fixture::new("branches");
+    let expected = f.assemble(
+        "b Lskip\n\
+         movz w0, #99\n\
+         Lskip:\n\
+         cmp w0, #0\n\
+         b.eq Ldone\n\
+         movz w1, #5\n\
+         Ldone:\n",
+    );
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn integer_reference_model_runs_countdown_loop() {
+    let lloop = LabelId(0);
+    let instrs = [
+        Instr::Move {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Operand::imm(3),
+        },
+        Instr::Move {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Operand::imm(0),
+        },
+        Instr::Bind {
+            site: SiteId(2),
+            label: lloop,
+        },
+        Instr::Binary {
+            site: SiteId(3),
+            op: BinOp::Add,
+            dst: Gpr::X1,
+            lhs: Operand::reg(Gpr::X1),
+            rhs: Operand::reg(Gpr::X0),
+            checked: false,
+        },
+        Instr::Binary {
+            site: SiteId(4),
+            op: BinOp::Sub,
+            dst: Gpr::X0,
+            lhs: Operand::reg(Gpr::X0),
+            rhs: Operand::imm(1),
+            checked: false,
+        },
+        Instr::Compare {
+            site: SiteId(5),
+            mode: CompareMode::Compare,
+            lhs: Gpr::X0,
+            rhs: Operand::imm(0),
+        },
+        Instr::CondBranch {
+            site: SiteId(6),
+            condition: Condition::Ne,
+            target: lloop,
+        },
+    ];
+    let outcome = reference_eval(&instrs, &[]).unwrap();
+    assert!(!outcome.overflowed);
+    let get = |reg: Gpr| {
+        outcome
+            .registers
+            .iter()
+            .find(|(code, _)| *code == reg.code())
+            .map(|(_, value)| *value)
+            .unwrap()
+    };
+    assert_eq!(get(Gpr::X1), 3 + 2 + 1);
+    assert_eq!(get(Gpr::X0), 0);
+}
+
+#[test]
+fn integer_label_errors_are_explicit() {
+    let l = LabelId(7);
+    let unbound = [Instr::Branch {
+        site: SiteId(0),
+        target: l,
+    }];
+    assert_eq!(
+        lower_integer_ops(&unbound, BudgetLimit::per_words(16)),
+        Err(IntegerError::UnboundLabel(l))
+    );
+
+    let duplicate = [
+        Instr::Bind {
+            site: SiteId(0),
+            label: l,
+        },
+        Instr::Bind {
+            site: SiteId(1),
+            label: l,
+        },
+    ];
+    assert_eq!(
+        lower_integer_ops(&duplicate, BudgetLimit::per_words(16)),
+        Err(IntegerError::DuplicateLabel(l))
+    );
+
+    // `b.al` is not a valid conditional branch.
+    let al = [
+        Instr::Bind {
+            site: SiteId(0),
+            label: l,
+        },
+        Instr::CondBranch {
+            site: SiteId(1),
+            condition: Condition::Al,
+            target: l,
+        },
+    ];
+    assert!(matches!(
+        lower_integer_ops(&al, BudgetLimit::per_words(16)),
+        Err(IntegerError::Encode(_))
+    ));
+}
+
+#[test]
+fn integer_checked_relocation_boundaries() {
+    use jsc_rs::baseline::aarch64::{BRANCH_DISP_MAX, COND_BRANCH_DISP_MAX};
+
+    assert_eq!(
+        checked_relocation(RelocKind::Branch26, 0, (BRANCH_DISP_MAX as usize) * 4),
+        Ok(BRANCH_DISP_MAX)
+    );
+    assert!(matches!(
+        checked_relocation(RelocKind::Branch26, 0, ((BRANCH_DISP_MAX as usize) + 1) * 4),
+        Err(RelocError::OutOfRange {
+            kind: RelocKind::Branch26,
+            ..
+        })
+    ));
+    assert_eq!(
+        checked_relocation(RelocKind::Branch19, 0, (COND_BRANCH_DISP_MAX as usize) * 4),
+        Ok(COND_BRANCH_DISP_MAX)
+    );
+    assert!(matches!(
+        checked_relocation(
+            RelocKind::Branch19,
+            0,
+            ((COND_BRANCH_DISP_MAX as usize) + 1) * 4
+        ),
+        Err(RelocError::OutOfRange {
+            kind: RelocKind::Branch19,
+            ..
+        })
+    ));
+    // A distance valid for Branch26 is out of range for Branch19.
+    assert!(matches!(
+        checked_relocation(RelocKind::Branch19, 0, (BRANCH_DISP_MAX as usize) * 4),
+        Err(RelocError::OutOfRange { .. })
+    ));
+    // Alignment is checked before range.
+    assert_eq!(
+        checked_relocation(RelocKind::Branch26, 2, 0),
+        Err(RelocError::Misaligned {
+            site_offset: 2,
+            target_offset: 0
+        })
+    );
+    assert_eq!(
+        checked_relocation(RelocKind::Branch26, 0, 6),
+        Err(RelocError::Misaligned {
+            site_offset: 0,
+            target_offset: 6
+        })
+    );
+}

@@ -11,11 +11,12 @@
 //! Generalized, bounded macOS ARM64 Baseline integer lowering.
 //!
 //! This layer lowers a small explicit integer IR — moves, checked add/sub/mul,
-//! bitwise and/or/xor, register and immediate shifts, and compare/test — into a
-//! little-endian AArch64 code block. It complements [`super::lower`], which
-//! handles the boxed `JSVALUE64` guard/box envelope for `op_add`/`op_sub`:
-//! [`lower_integer_ops`] operates on already-unboxed 32-bit values in registers
-//! and records explicit overflow slow exits plus per-site metadata.
+//! bitwise and/or/xor, register and immediate shifts, compare/test, and
+//! unconditional/conditional branches with named labels — into a little-endian
+//! AArch64 code block. It complements [`super::lower`], which handles the boxed
+//! `JSVALUE64` guard/box envelope for `op_add`/`op_sub`: [`lower_integer_ops`]
+//! operates on already-unboxed 32-bit values in registers and records explicit
+//! overflow slow exits, per-site metadata and resolved branch relocations.
 //!
 //! Every emitted word is charged against a [`Budget`] *after* its operands have
 //! been validated, so range errors are reported before budget exhaustion for the
@@ -23,6 +24,11 @@
 //! (`addSubtract*`, `logical*`, `shift*`, `dataProcessing3Source`) and
 //! `MacroAssemblerARM64.h` (`branchAdd32`, `branchMul32`) plus the matching
 //! `jit/JIT*Generator.cpp` snippets.
+//!
+//! Branch labels may be bound before or after their uses, so forward branches,
+//! backward branches and loops are all supported. [`checked_relocation`] checks
+//! alignment and the signed `imm26`/`imm19` range without patching or publishing
+//! anything; `b`/`bl` resolve through `imm26` and `b.cond` through `imm19`.
 //!
 //! Nothing here allocates executable memory, publishes code, or runs native
 //! code; only data buffers and metadata are produced.
@@ -41,6 +47,118 @@ use super::{
 /// A stable per-instruction identity used to key emitted metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SiteId(pub u32);
+
+/// A logical label identity referenced by branches and bound in the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LabelId(pub u32);
+
+/// PC-relative relocation class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RelocKind {
+    /// `b`/`bl` (`imm26`).
+    Branch26,
+    /// `b.cond` (`imm19`).
+    Branch19,
+}
+
+impl RelocKind {
+    fn limits(self) -> (i32, i32) {
+        match self {
+            Self::Branch26 => (super::BRANCH_DISP_MIN, super::BRANCH_DISP_MAX),
+            Self::Branch19 => (super::COND_BRANCH_DISP_MIN, super::COND_BRANCH_DISP_MAX),
+        }
+    }
+}
+
+/// Errors from standalone relocation checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelocError {
+    /// A site or target is not on a 4-byte boundary.
+    Misaligned {
+        site_offset: usize,
+        target_offset: usize,
+    },
+    /// The word displacement does not fit the selected branch form.
+    OutOfRange { kind: RelocKind, words: i32 },
+    /// The byte difference does not fit a signed 32-bit word count.
+    Overflow {
+        site_offset: usize,
+        target_offset: usize,
+    },
+}
+
+impl fmt::Display for RelocError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Misaligned {
+                site_offset,
+                target_offset,
+            } => write!(
+                f,
+                "AArch64 relocation from {site_offset:#x} to {target_offset:#x} is not 4-byte aligned"
+            ),
+            Self::OutOfRange { kind, words } => {
+                write!(
+                    f,
+                    "AArch64 {kind:?} relocation displacement {words} is out of range"
+                )
+            }
+            Self::Overflow {
+                site_offset,
+                target_offset,
+            } => write!(
+                f,
+                "AArch64 relocation from {site_offset:#x} to {target_offset:#x} overflows"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RelocError {}
+
+/// Check that a branch between two byte offsets is aligned and in range for its
+/// form, returning the word displacement. This performs only arithmetic; no
+/// bytes are patched or published.
+pub fn checked_relocation(
+    kind: RelocKind,
+    site_offset: usize,
+    target_offset: usize,
+) -> Result<i32, RelocError> {
+    if !site_offset.is_multiple_of(4) || !target_offset.is_multiple_of(4) {
+        return Err(RelocError::Misaligned {
+            site_offset,
+            target_offset,
+        });
+    }
+    let site = i64::try_from(site_offset).map_err(|_| RelocError::Overflow {
+        site_offset,
+        target_offset,
+    })?;
+    let target = i64::try_from(target_offset).map_err(|_| RelocError::Overflow {
+        site_offset,
+        target_offset,
+    })?;
+    let words = i32::try_from((target - site) / 4).map_err(|_| RelocError::Overflow {
+        site_offset,
+        target_offset,
+    })?;
+    let (min, max) = kind.limits();
+    if words < min || words > max {
+        return Err(RelocError::OutOfRange { kind, words });
+    }
+    Ok(words)
+}
+
+/// A resolved branch relocation recorded for a lowered block. Recording is not
+/// publication: the bytes remain a plain in-memory buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Relocation {
+    pub kind: RelocKind,
+    pub site: SiteId,
+    pub site_offset: usize,
+    pub target_label: LabelId,
+    pub target_offset: usize,
+}
 
 /// A 32-bit integer operand: an explicit register or an immediate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +267,16 @@ pub enum Instr {
         lhs: Gpr,
         rhs: Operand,
     },
+    /// Unconditional `b label`.
+    Branch { site: SiteId, target: LabelId },
+    /// Conditional `b.cond label`.
+    CondBranch {
+        site: SiteId,
+        condition: Condition,
+        target: LabelId,
+    },
+    /// Bind `label` to the current offset.
+    Bind { site: SiteId, label: LabelId },
 }
 
 impl Instr {
@@ -156,9 +284,12 @@ impl Instr {
     #[must_use]
     pub const fn site(self) -> SiteId {
         match self {
-            Self::Move { site, .. } | Self::Binary { site, .. } | Self::Compare { site, .. } => {
-                site
-            }
+            Self::Move { site, .. }
+            | Self::Binary { site, .. }
+            | Self::Compare { site, .. }
+            | Self::Branch { site, .. }
+            | Self::CondBranch { site, .. }
+            | Self::Bind { site, .. } => site,
         }
     }
 }
@@ -329,6 +460,7 @@ pub struct LoweredIntegerBlock {
     pub bytes: Vec<u8>,
     pub sites: Vec<SiteRecord>,
     pub slow_exits: Vec<IntegerSlowExit>,
+    pub relocations: Vec<Relocation>,
     pub slow_path_offset: usize,
     pub budget: Budget,
 }
@@ -347,6 +479,12 @@ impl LoweredIntegerBlock {
     #[must_use]
     pub fn slow_exits(&self) -> &[IntegerSlowExit] {
         &self.slow_exits
+    }
+
+    /// Resolved branch relocations in emission order.
+    #[must_use]
+    pub fn relocations(&self) -> &[Relocation] {
+        &self.relocations
     }
 
     /// Whether each slow exit targets the shared slow-path entry.
@@ -375,6 +513,16 @@ pub enum IntegerError {
     ShiftAmountOutOfRange {
         amount: i32,
     },
+    /// A branch referenced a label that was never bound.
+    UnboundLabel(LabelId),
+    /// A label was bound more than once.
+    DuplicateLabel(LabelId),
+    /// A relocation failed its alignment or range check.
+    Relocation(RelocError),
+    /// The reference model exceeded its bounded step count (possible loop).
+    ReferenceStepLimit {
+        steps: usize,
+    },
 }
 
 impl fmt::Display for IntegerError {
@@ -398,6 +546,16 @@ impl fmt::Display for IntegerError {
             Self::ShiftAmountOutOfRange { amount } => {
                 write!(f, "ARM64 immediate shift amount {amount} is outside 0..=31")
             }
+            Self::UnboundLabel(label) => {
+                write!(f, "ARM64 integer label {} was never bound", label.0)
+            }
+            Self::DuplicateLabel(label) => {
+                write!(f, "ARM64 integer label {} was bound twice", label.0)
+            }
+            Self::Relocation(error) => write!(f, "AArch64 relocation error: {error}"),
+            Self::ReferenceStepLimit { steps } => {
+                write!(f, "ARM64 reference model exceeded {steps} steps")
+            }
         }
     }
 }
@@ -413,6 +571,12 @@ impl From<EncodeError> for IntegerError {
 impl From<LabelError> for IntegerError {
     fn from(error: LabelError) -> Self {
         Self::Label(error)
+    }
+}
+
+impl From<RelocError> for IntegerError {
+    fn from(error: RelocError) -> Self {
+        Self::Relocation(error)
     }
 }
 
@@ -465,6 +629,11 @@ impl BoundedEmitter {
         self.enc.new_label()
     }
 
+    fn b_label(&mut self, label: Label) -> Result<usize, IntegerError> {
+        self.charge(1)?;
+        Ok(self.enc.b_label(label)?)
+    }
+
     fn b_cond_label(&mut self, cond: Condition, label: Label) -> Result<usize, IntegerError> {
         // Reject unconditional AL before charging so range/condition errors win.
         let _ = cond_branch_word(cond, 0)?;
@@ -474,6 +643,10 @@ impl BoundedEmitter {
 
     fn bind_label(&mut self, label: Label) -> Result<usize, IntegerError> {
         Ok(self.enc.bind_label(label)?)
+    }
+
+    fn label_bound_offset(&self, label: Label) -> Option<Option<usize>> {
+        self.enc.label_bound_offset(label)
     }
 
     fn resolve_labels(&mut self) -> Result<usize, IntegerError> {
@@ -520,12 +693,50 @@ pub fn lower_integer_ops_with_contract(
     contract.validate()?;
     let mut em = BoundedEmitter::new(limit);
     let mut site_map: BTreeMap<u32, SiteRecord> = BTreeMap::new();
-    let mut pending: Vec<PendingSlow> = Vec::new();
+    let mut pending_slow: Vec<PendingSlow> = Vec::new();
+    let mut label_map: BTreeMap<u32, Label> = BTreeMap::new();
+    let mut pending_relocs: Vec<PendingReloc> = Vec::new();
 
     for instr in instrs {
         let site = instr.site();
         let start = em.len();
-        lower_instr(&mut em, contract, *instr, &mut pending)?;
+        match *instr {
+            Instr::Branch { target, .. } => {
+                let label = label_for(&mut em, &mut label_map, target);
+                let site_offset = em.b_label(label)?;
+                pending_relocs.push(PendingReloc {
+                    site,
+                    kind: RelocKind::Branch26,
+                    target,
+                    site_offset,
+                });
+            }
+            Instr::CondBranch {
+                condition, target, ..
+            } => {
+                // Validate the condition before creating labels or charging.
+                let _ = cond_branch_word(condition, 0)?;
+                let label = label_for(&mut em, &mut label_map, target);
+                let site_offset = em.b_cond_label(condition, label)?;
+                pending_relocs.push(PendingReloc {
+                    site,
+                    kind: RelocKind::Branch19,
+                    target,
+                    site_offset,
+                });
+            }
+            Instr::Bind { label, .. } => {
+                let enc_label = label_for(&mut em, &mut label_map, label);
+                match em.label_bound_offset(enc_label) {
+                    Some(Some(_)) => return Err(IntegerError::DuplicateLabel(label)),
+                    Some(None) => {
+                        em.bind_label(enc_label)?;
+                    }
+                    None => return Err(IntegerError::UnboundLabel(label)),
+                }
+            }
+            other => lower_instr(&mut em, contract, other, &mut pending_slow)?,
+        }
         let end = em.len();
         let words = u32::try_from((end - start) / 4).unwrap_or(u32::MAX);
         site_map
@@ -542,13 +753,20 @@ pub fn lower_integer_ops_with_contract(
             });
     }
 
+    // Every referenced label must have been bound before resolution.
+    for (&id, &label) in &label_map {
+        if em.label_bound_offset(label) == Some(None) {
+            return Err(IntegerError::UnboundLabel(LabelId(id)));
+        }
+    }
+
     let slow_path_offset = em.len();
-    for exit in &pending {
+    for exit in &pending_slow {
         em.bind_label(exit.label)?;
     }
     em.resolve_labels()?;
 
-    let slow_exits = pending
+    let slow_exits = pending_slow
         .into_iter()
         .map(|exit| IntegerSlowExit {
             site: exit.site,
@@ -560,14 +778,51 @@ pub fn lower_integer_ops_with_contract(
         })
         .collect();
 
+    let mut relocations = Vec::with_capacity(pending_relocs.len());
+    for reloc in pending_relocs {
+        let label = *label_map
+            .get(&reloc.target.0)
+            .ok_or(IntegerError::UnboundLabel(reloc.target))?;
+        let target_offset = em
+            .label_bound_offset(label)
+            .flatten()
+            .ok_or(IntegerError::UnboundLabel(reloc.target))?;
+        // Re-check alignment and range as an explicit relocation record.
+        checked_relocation(reloc.kind, reloc.site_offset, target_offset)?;
+        relocations.push(Relocation {
+            kind: reloc.kind,
+            site: reloc.site,
+            site_offset: reloc.site_offset,
+            target_label: reloc.target,
+            target_offset,
+        });
+    }
+
     let (bytes, budget) = em.finish();
     Ok(LoweredIntegerBlock {
         bytes,
         sites: site_map.into_values().collect(),
         slow_exits,
+        relocations,
         slow_path_offset,
         budget,
     })
+}
+
+struct PendingReloc {
+    site: SiteId,
+    kind: RelocKind,
+    target: LabelId,
+    site_offset: usize,
+}
+
+fn label_for(em: &mut BoundedEmitter, map: &mut BTreeMap<u32, Label>, id: LabelId) -> Label {
+    if let Some(&label) = map.get(&id.0) {
+        return label;
+    }
+    let label = em.new_label();
+    map.insert(id.0, label);
+    label
 }
 
 fn lower_instr(
@@ -607,6 +862,11 @@ fn lower_instr(
             lhs,
             rhs,
         } => lower_compare(em, contract, mode, lhs, rhs)?,
+        Instr::Branch { .. } | Instr::CondBranch { .. } | Instr::Bind { .. } => {
+            return Err(IntegerError::Malformed(
+                "control-flow instruction reached the non-control lowerer",
+            ));
+        }
     }
     Ok(())
 }
@@ -925,12 +1185,72 @@ pub struct ReferenceOutcome {
     pub overflowed: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Flags {
+    n: bool,
+    z: bool,
+    c: bool,
+    v: bool,
+}
+
+fn flags_add(left: u32, right: u32) -> Flags {
+    let sum = left.wrapping_add(right);
+    Flags {
+        n: (sum as i32) < 0,
+        z: sum == 0,
+        c: sum < left,
+        v: (left as i32).checked_add(right as i32).is_none(),
+    }
+}
+
+fn flags_sub(left: u32, right: u32) -> Flags {
+    let diff = left.wrapping_sub(right);
+    Flags {
+        n: (diff as i32) < 0,
+        z: diff == 0,
+        c: left >= right,
+        v: (left as i32).checked_sub(right as i32).is_none(),
+    }
+}
+
+fn flags_test(left: u32, right: u32) -> Flags {
+    let bits = left & right;
+    Flags {
+        n: (bits as i32) < 0,
+        z: bits == 0,
+        c: false,
+        v: false,
+    }
+}
+
+fn eval_condition(condition: Condition, flags: Flags) -> bool {
+    match condition {
+        Condition::Eq => flags.z,
+        Condition::Ne => !flags.z,
+        Condition::Hs => flags.c,
+        Condition::Lo => !flags.c,
+        Condition::Mi => flags.n,
+        Condition::Pl => !flags.n,
+        Condition::Vs => flags.v,
+        Condition::Vc => !flags.v,
+        Condition::Hi => flags.c && !flags.z,
+        Condition::Ls => !flags.c || flags.z,
+        Condition::Ge => flags.n == flags.v,
+        Condition::Lt => flags.n != flags.v,
+        Condition::Gt => !flags.z && flags.n == flags.v,
+        Condition::Le => flags.z || flags.n != flags.v,
+        Condition::Al => true,
+    }
+}
+
 /// Evaluate the integer IR with wrapping 32-bit semantics, mirroring the
-/// lowering's operand rules and overflow exits without executing machine code.
+/// lowering's operand rules, overflow exits and conditional branches without
+/// executing machine code.
 ///
 /// `initial` seeds register values (low 32 bits used). The model stops on the
-/// first checked overflow and reports it, matching the single slow exit that a
-/// checked site emits.
+/// first checked overflow and reports it. Control flow is bounded: exceeding
+/// `instrs.len() * 256` executed instructions (a likely non-terminating loop)
+/// returns [`IntegerError::ReferenceStepLimit`].
 pub fn reference_eval(
     instrs: &[Instr],
     initial: &[(Gpr, i32)],
@@ -946,11 +1266,30 @@ pub fn reference_eval(
         }
     };
 
-    for instr in instrs {
-        match *instr {
+    let mut labels: BTreeMap<u32, usize> = BTreeMap::new();
+    for (index, instr) in instrs.iter().enumerate() {
+        if let Instr::Bind { label, .. } = *instr
+            && labels.insert(label.0, index).is_some()
+        {
+            return Err(IntegerError::DuplicateLabel(label));
+        }
+    }
+
+    let mut flags = Flags::default();
+    let mut pc = 0usize;
+    let mut steps = 0usize;
+    let step_limit = instrs.len().saturating_mul(256).max(256);
+
+    while pc < instrs.len() {
+        steps += 1;
+        if steps > step_limit {
+            return Err(IntegerError::ReferenceStepLimit { steps });
+        }
+        match instrs[pc] {
             Instr::Move { dst, src, .. } => {
                 let value = read(&regs, src)?;
                 regs.insert(dst.code(), value);
+                pc += 1;
             }
             Instr::Binary {
                 op,
@@ -966,8 +1305,8 @@ pub fn reference_eval(
                     ));
                 }
                 let left = read(&regs, lhs)?;
-                let right_operand = rhs;
                 let right = read(&regs, rhs)?;
+                let mut new_flags = None;
                 let result = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         let (left_i, right_i) = (left as i32, right as i32);
@@ -978,21 +1317,41 @@ pub fn reference_eval(
                             _ => unreachable!(),
                         };
                         match checked_result {
-                            Some(value) => value as u32,
+                            Some(value) => {
+                                if checked {
+                                    new_flags = Some(match op {
+                                        BinOp::Add => flags_add(left, right),
+                                        BinOp::Sub => flags_sub(left, right),
+                                        // `cmp` after the widened multiply covers
+                                        // the overflow check and leaves Z set.
+                                        _ => Flags {
+                                            n: false,
+                                            z: true,
+                                            c: true,
+                                            v: false,
+                                        },
+                                    });
+                                }
+                                value as u32
+                            }
                             None if checked => {
                                 return Ok(ReferenceOutcome {
                                     registers: regs.into_iter().collect(),
                                     overflowed: true,
                                 });
                             }
-                            None => left.wrapping_add(right),
+                            None => match op {
+                                BinOp::Add => left.wrapping_add(right),
+                                BinOp::Sub => left.wrapping_sub(right),
+                                _ => left.wrapping_mul(right),
+                            },
                         }
                     }
                     BinOp::And => left & right,
                     BinOp::Or => left | right,
                     BinOp::Xor => left ^ right,
                     BinOp::Lsl | BinOp::Lsr | BinOp::Asr => {
-                        let amount = match right_operand {
+                        let amount = match rhs {
                             Operand::Imm(value) => u32::try_from(value)
                                 .ok()
                                 .filter(|&amount| amount < 32)
@@ -1007,9 +1366,38 @@ pub fn reference_eval(
                         }
                     }
                 };
+                if let Some(flags_value) = new_flags {
+                    flags = flags_value;
+                }
                 regs.insert(dst.code(), result);
+                pc += 1;
             }
-            Instr::Compare { .. } => {}
+            Instr::Compare { mode, lhs, rhs, .. } => {
+                let left = *regs.get(&lhs.code()).unwrap_or(&0);
+                let right = read(&regs, rhs)?;
+                flags = match mode {
+                    CompareMode::Compare => flags_sub(left, right),
+                    CompareMode::Test => flags_test(left, right),
+                };
+                pc += 1;
+            }
+            Instr::Branch { target, .. } => {
+                pc = *labels
+                    .get(&target.0)
+                    .ok_or(IntegerError::UnboundLabel(target))?;
+            }
+            Instr::CondBranch {
+                condition, target, ..
+            } => {
+                if eval_condition(condition, flags) {
+                    pc = *labels
+                        .get(&target.0)
+                        .ok_or(IntegerError::UnboundLabel(target))?;
+                } else {
+                    pc += 1;
+                }
+            }
+            Instr::Bind { .. } => pc += 1,
         }
     }
 
