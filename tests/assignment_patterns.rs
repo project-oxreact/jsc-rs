@@ -260,3 +260,67 @@ fn native_collection_assignments() {
         assert_eq!(output(&source), "");
     }
 }
+
+const SCOPE: &[(&str, &str)] = &[
+    ("function outer(){let x=0;let held={id:13};held.self=held;return [()=>{[x]=[held]},()=>x]}let [set,get]=outer();gc();set();fullGC();print(get().self===get(),get().id)",
+      "true 13"),
+    ("function f(){function write(){[x]=[3]}try{write()}catch(e){print(e.name)}let x=1;write();print(x)}f();
+      let a=0;try{[a,b]=[5,7];const b=0}catch(e){print(e.name,a)}",
+      "ReferenceError\n3\nReferenceError 5"),
+    ("function foo(){return 1}let old=foo;[foo]=[()=>3];print(old(),foo());
+      const c=()=>4;try{({c}={c:5})}catch(e){print(e.name,c())}
+      function f(){let a;eval('[a]=[8]');print(a)}f()",
+      "1 3\nTypeError 4\n8"),
+    ("[freshName]=[3];for ({v:otherName} of [{v:5}]){}print(freshName,globalThis.freshName,otherName);
+      function f(){'use strict';try{[unknownName]=[1]}catch(e){print(e.name)}}f()",
+      "3 3 5\nReferenceError"),
+    ("function* g(o){let it={[Symbol.iterator](){return this},next(){return {value:7}},return(){fullGC();print('closed');return {}}};it.self=it;
+      let result=([o[yield 1]]=it);print(result===it,o.x)}
+      let a=g({});print(a.next().value);fullGC();a.next('x');let b=g({});b.next();gc();print(b.return(4).value)",
+      "1\nclosed\ntrue 7\nclosed\n4"),
+    ("class Base {set x(v){this.n=v}}class C extends Base {#p;run(){[super.x,this.#p]=[3,5];print(this.n,this.#p)}}
+      new C().run();class D extends Base{constructor(out){super();let self=this;(async()=>{[this.a,this[await 'b']]=[await 6,await 7];fullGC();({c:this.c}=await {c:8});out.push(self===this,this.a,this.b,this.c)})()}}
+      let out=[];new D(out);drainMicrotasks();print(out.join())",
+      "3 5\ntrue,6,7,8"),
+    ("let a,r,k='x',src={x:1,y:2,z:3};let p=new Proxy(src,{get(t,n){print('get',n);return t[n]},ownKeys(t){print('keys');return ['x','y','z']},getOwnPropertyDescriptor(t,n){print('desc',n);return Object.getOwnPropertyDescriptor(t,n)}});
+      ({[k]:k,...r}=p);print(k,r.y,r.z,r.x)",
+      "get x\nkeys\ndesc y\nget y\ndesc z\nget z\n1 2 3 undefined"),
+];
+
+#[test]
+fn captures_tdz_and_suspended_targets() {
+    check(SCOPE, false);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_scope() {
+    check(SCOPE, true);
+}
+
+const BUDGET: &[&str] = &[
+    "let n=0,o={};let src={[Symbol.iterator](){return this},next(){print(n);return {value:n++,done:n>11}}};[...o.items]=src;o.items.length",
+    "let r,o={};for(let i=0;i<12;i++)o[i]=i;let p=new Proxy(o,{get(t,k){print(k);return t[k]}});({...r}=p);r[11]",
+];
+
+#[test]
+fn shared_instruction_budget() {
+    for source in BUDGET {
+        let code = script(source);
+        let mut steps = 0;
+        let result = code.execute_value_with_output(250, |_| steps += 1);
+        assert!(
+            matches!(result, Err(jsc_rs::interpreter::Error::BudgetExceeded(_))),
+            "{source}: {result:?}"
+        );
+        assert!((1..12).contains(&steps), "{source}: {steps}");
+        let mut steps = 0;
+        assert_eq!(
+            code.execute_value_with_output(10_000, |_| steps += 1)
+                .unwrap()
+                .to_number(),
+            11.
+        );
+        assert_eq!(steps, 12);
+    }
+}

@@ -15,6 +15,7 @@ pub(super) enum Destination {
 pub(super) struct BlockNames<'a> {
     hidden: HashSet<&'a str>,
     pub(super) has_classes: bool,
+    pub(super) pattern_writes: HashSet<&'a str>,
 }
 
 // A strict block function can be referred to outside its block. If no
@@ -42,6 +43,7 @@ pub(super) fn block_names(p: &Program) -> BlockNames<'_> {
     }
     BlockNames {
         hidden: names,
+        pattern_writes: bindings::pattern_writes(p),
         has_classes,
     }
 }

@@ -9,6 +9,7 @@
 use super::*;
 
 mod assignment_patterns;
+pub(super) use assignment_patterns::pattern_writes;
 
 /// Absolute function nesting level, independent of block nesting or recursion.
 #[derive(Clone, Copy)]

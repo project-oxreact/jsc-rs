@@ -34,7 +34,9 @@ impl Compiler<'_> {
     // scopes. Global property resolution is also needed for indirect calls.
     pub(super) fn prepare_vars(&mut self, p: &Program, body: &[StmtId]) -> Result<()> {
         if !self.eval
-            && ((self.base == 0 && self.argument_references.dynamic)
+            && ((self.base == 0
+                && (self.argument_references.dynamic
+                    || !self.block_names.pattern_writes.is_empty()))
                 || (!self.strict && self.argument_references.direct_eval))
         {
             let object = if self.base == 0 {
@@ -132,12 +134,16 @@ impl Compiler<'_> {
         body: &[StmtId],
         aliases: &mut HashSet<&'p str>,
     ) -> Result<()> {
-        if self.functions.base.is_none() && !self.argument_references.dynamic {
+        let all = self.functions.base.is_some() || self.argument_references.dynamic;
+        if !all && self.block_names.pattern_writes.is_empty() {
             return Ok(());
         }
         for &id in body {
             if let StmtKind::Function(id) = p.stmt(id).kind {
                 let name = p.function(id).name.as_deref().unwrap();
+                if !all && !self.block_names.pattern_writes.contains(name) {
+                    continue;
+                }
                 if !self.object_vars() && !self.scopes.last().unwrap().contains_key(name) {
                     let entry = Entry::local(self.level, self.local()?, true);
                     self.scopes.last_mut().unwrap().insert(name.into(), entry);
@@ -165,7 +171,9 @@ impl Compiler<'_> {
         if name == "Array" && self.binding(name).is_none() {
             return true;
         }
-        (self.functions.base.is_some() || self.argument_references.dynamic)
+        (self.functions.base.is_some()
+            || self.argument_references.dynamic
+            || self.block_names.pattern_writes.contains(name))
             && name != "this"
             && !name.contains('.')
             && self.var_objects(name).next().is_some()

@@ -7,6 +7,61 @@
 use super::*;
 use parser::{ObjectKey, ObjectProperty};
 
+// Function declarations targeted by a pattern need mutable slots. A
+// write to an unresolved name can also introduce a sloppy global that
+// other expressions must find. Member bases and keys are reads only.
+pub(in crate::compiler) fn pattern_writes(p: &Program) -> std::collections::HashSet<&str> {
+    let mut names = std::collections::HashSet::new();
+    let mut pending = Vec::new();
+    for expr in &p.expressions {
+        if let ExprKind::Assignment { target, .. } = expr.kind
+            && p.expr(target).kind.is_pattern()
+        {
+            pending.push(target);
+        }
+    }
+    for stmt in &p.statements {
+        if let StmtKind::ForIn { left, .. }
+        | StmtKind::ForOf { left, .. }
+        | StmtKind::ForAwaitOf { left, .. } = &stmt.kind
+            && let ForInit::Expression(id) = left
+            && p.expr(*id).kind.is_pattern()
+        {
+            pending.push(*id);
+        }
+    }
+    while let Some(id) = pending.pop() {
+        match &p.expr(id).kind {
+            ExprKind::Identifier(name) => {
+                names.insert(name.as_str());
+            }
+            ExprKind::Spread(target) => pending.push(*target),
+            ExprKind::Assignment { target, .. } => {
+                // A nested default with a pattern on its left already
+                // contributed that pattern in the expression scan.
+                if !p.expr(*target).kind.is_pattern() {
+                    pending.push(*target);
+                }
+            }
+            ExprKind::Array(items) => pending.extend(items.iter().flatten()),
+            ExprKind::Object(props) => pending.extend(props.iter().map(|(_, id)| *id)),
+            ExprKind::ObjectLiteral(props) => {
+                for prop in props {
+                    match *prop {
+                        ObjectProperty::Shorthand(id)
+                        | ObjectProperty::Spread(id)
+                        | ObjectProperty::Prototype(id)
+                        | ObjectProperty::Data { value: id, .. } => pending.push(id),
+                        ObjectProperty::Method { .. } => unreachable!("validated pattern"),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 // Resolve a simple reference before taking the next item. A nested
 // pattern starts only once its input (including any default) is ready.
 enum Destination<'p> {
@@ -21,7 +76,14 @@ impl Compiler<'_> {
         id: ExprId,
         depth: u16,
     ) -> Result<Destination<'p>> {
-        if p.expr(id).kind.is_pattern() {
+        if let ExprKind::Identifier(name) = &p.expr(id).kind {
+            // Resolve names at PutValue. An initializer can introduce a
+            // closer binding through direct eval before the write.
+            Ok(Destination::Reference(Target::Name(
+                name,
+                p.expr(id).span.start.offset,
+            )))
+        } else if p.expr(id).kind.is_pattern() {
             Ok(Destination::Nested(id))
         } else {
             Ok(Destination::Reference(self.target(p, id, depth)?))
@@ -45,7 +107,7 @@ impl Compiler<'_> {
                 ready,
             )?;
             let fallback = match destination {
-                Destination::Reference(Target::Name(name, _) | Target::Dynamic(name, ..)) => {
+                Destination::Reference(Target::Name(name, _)) => {
                     if let ExprKind::Function(function) | ExprKind::Arrow { function, .. } =
                         p.expr(id).kind
                     {
@@ -70,7 +132,25 @@ impl Compiler<'_> {
             Target::Name(name, _) => {
                 // A pattern assigns, it never initializes a lexical slot.
                 // Check readiness at PutValue, after the getter and default.
-                if self.resolve(name)?.is_none() && self.strict {
+                if self.dynamic_name(name) {
+                    let object = self.resolve_object(name)?;
+                    return self.write_object_name(name, object, value);
+                }
+                let binding = self.resolve(name)?;
+                if self.is_private_function(name) && !self.strict {
+                    return Ok(());
+                }
+                if matches!(binding, Some(Binding::Function(_)))
+                    || self.is_private_function(name)
+                    || (binding.is_none() && matches!(name, "undefined" | "NaN" | "Infinity"))
+                {
+                    if !self.strict && binding.is_none() {
+                        return Ok(());
+                    }
+                    return self
+                        .throw_error("TypeError", "Attempted to assign to readonly property.");
+                }
+                if binding.is_none() && self.strict && !self.host_global(name) {
                     return self
                         .throw_error("ReferenceError", &format!("Can't find variable: {name}"));
                 }
