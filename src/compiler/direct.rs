@@ -434,16 +434,22 @@ impl Compiler<'_> {
     // caller, mutate later entries or unwind through the enclosing handler.
     // Snapshot every index, including holes, without consulting @@iterator.
     pub(super) fn snapshot_arguments(&mut self, list: i32, call: (usize, usize)) -> Result<i32> {
+        // The immediately following varargs instruction snapshots the list
+        // and charges for each argument. Only materialize a second array if
+        // a lookup may have to suspend for script.
+        let args = self.snapshot(list)?;
+        let plain = self.emit_call(Callee::Host(Host::PlainArguments), &[list], call, false)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(plain)], done)?;
         let key = self.constant(RuntimeValue::text("length"))?;
         let length = self.get_member((list, key))?;
         let length = self.primitive(length, call, conversion::Hint::Number)?;
         let count = self.emit_call(Callee::Host(Host::ArgumentCount), &[length], call, false)?;
-        let args = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
         self.emit("op_new_array_with_size", &[Register(args), Register(zero)])?;
         let index = self.snapshot(zero)?;
         let step = self.out.new_label();
-        let done = self.out.new_label();
         self.out.bind(step)?;
         self.out.branch(
             opcode("op_jstricteq"),

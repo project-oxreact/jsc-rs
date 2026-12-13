@@ -25,6 +25,12 @@ try {collect.apply(null,{length:1n})}catch(e){print(e.name)}
 try {(function(){throw 123}).call()}catch(e){print(e)}
 function recur(n){return n?1+recur.apply(null,[n-1]):0}
 print(recur(7));
+let hooked=[1,2];
+Object.defineProperty(hooked,0,{get(){hooked[1]=4;return 3}});
+print(collect.apply('own',hooked));
+let sparse=[,6];
+Object.setPrototypeOf(sparse,{get 0(){return 5}});
+print(Reflect.apply(collect,'proto',sparse));
 "#;
 
 #[test]
@@ -55,9 +61,22 @@ fn forward_script_calls() {
             "TypeError",
             "TypeError",
             "123",
-            "7"
+            "7",
+            "own|3|4||2",
+            "proto|5|6||2"
         ]
     );
+}
+
+#[test]
+fn plain_arguments_are_charged_once() {
+    let source = "function f(){return arguments.length} f.apply(null,new Array(1200))";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        code.execute_value(1100),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(code.execute_value(2000).unwrap().to_string(), "1200");
 }
 
 #[test]

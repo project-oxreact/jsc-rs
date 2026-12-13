@@ -237,6 +237,21 @@ impl ObjectRef {
             .map_err(|_| Error::Property)
     }
 
+    /// A hole may reach an inherited getter or proxy. Restrict the fast path
+    /// to ordinary prototype chains with no indexed properties.
+    pub(crate) fn plain_arguments(&self) -> Result<bool, Error> {
+        let roots = self.0.realm.prototypes()?;
+        let space = &self.0.realm.space;
+        let prototype = |id| space.get_prototype_of(id).map_err(|_| Error::Property);
+        if prototype(self.0.id)? != Some(roots.array)
+            || prototype(roots.array)? != Some(roots.object)
+            || prototype(roots.object)?.is_some()
+        {
+            return Ok(false);
+        }
+        self.plain_search(None)
+    }
+
     pub(crate) fn has_array_storage(&self) -> bool {
         self.0
             .realm

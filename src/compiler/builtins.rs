@@ -90,6 +90,7 @@ pub(super) enum Host {
     ReflectKeyTarget(ReflectMethod),
     ReflectConstruct,
     ReflectApply,
+    PlainArguments,
     ArgumentCount,
     Array,
     ArrayOf,
@@ -1752,6 +1753,9 @@ impl Builtin {
             Host::ReflectConstruct => {
                 return runtime.reflect_construct_target(args, self.construct, site);
             }
+            Host::PlainArguments => Word::from_bool(matches!(first,
+                RuntimeValue::Object(obj) if obj.has_array_storage() && obj.plain_arguments()?
+            )),
             Host::ArgumentCount => {
                 return Ok(Word::from_u32(runtime.argument_count(first, site)?).into());
             }
