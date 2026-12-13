@@ -61,10 +61,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("map-set-create-bucket.js", Passes),
     ("set-add-create-bucket.js", Passes),
     ("map-cse-correctness.js", Passes),
-    (
-        "map-set-does-not-clobber-weak-map-get.js",
-        Fails("Unsupported constructor"),
-    ),
+    ("map-set-does-not-clobber-weak-map-get.js", Passes),
     ("map-set-clone-large-table.js", Passes),
     // Subclasses.
     ("map-inherit-set.js", Passes),

@@ -90,7 +90,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         PassesWithBudget("4000000000"),
     ),
     // A custom set-like object with a user-defined membership test.
-    ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
+    ("set-iteration-reference.js", Passes),
     // Array.from.call with a custom constructor.
     ("array-from-set-length.js", Passes),
     // Array.from consumes the iterators of derived collections.
