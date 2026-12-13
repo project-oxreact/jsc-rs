@@ -1178,16 +1178,22 @@ fn execute_script_inner<B: Copy>(
                         };
                         Some((dynamic::Input::Eval(input), block.eval_sites.get(&offset)))
                     }
-                    Some(HostConstructor::Function)
+                    Some(HostConstructor::Function | HostConstructor::GeneratorFunction)
                         if args
                             .iter()
                             .any(|arg| matches!(arg, RuntimeValue::Object(_))) =>
                     {
                         Some((dynamic::Input::Convert, None))
                     }
-                    Some(HostConstructor::Function) => {
-                        Some((dynamic::Input::Function(&args), None))
-                    }
+                    Some(
+                        kind @ (HostConstructor::Function | HostConstructor::GeneratorFunction),
+                    ) => Some((
+                        dynamic::Input::Function {
+                            args: &args,
+                            generator: kind == HostConstructor::GeneratorFunction,
+                        },
+                        None,
+                    )),
                     _ => None,
                 };
                 if let Some((input, direct)) = request {
@@ -1262,7 +1268,9 @@ fn execute_script_inner<B: Copy>(
                             .and_then(|&(start, end)| source.get(start..end))
                             .unwrap_or_default();
                         Some(match host_constructor.expect("checked above") {
-                            HostConstructor::Function => unreachable!(),
+                            HostConstructor::Function | HostConstructor::GeneratorFunction => {
+                                unreachable!()
+                            }
                             HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
                                 &args,
                                 construct,

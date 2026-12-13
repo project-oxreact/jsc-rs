@@ -670,7 +670,11 @@ impl<'a> Compiler<'a> {
         let mut aliases = self.reserve_hoists(p, owner)?;
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
-        if self.base == 0 && self.argument_references.dynamic {
+        // Every generator exposes GeneratorFunction via its prototype,
+        // even when the script never mentions Function or eval by name.
+        if self.base == 0
+            && (self.argument_references.dynamic || p.functions.iter().any(|f| f.is_generator))
+        {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.
             self.global_eval = Some(self.eval_compiler(false)?);

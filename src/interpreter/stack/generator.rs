@@ -97,3 +97,69 @@ impl<B: Copy> Stack<'_, B> {
             .receive(realm.iterator_result(result, true)?, realm)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_last_external_edge_releases_a_suspended_cycle() {
+        let realm = Rc::<Realm>::default();
+        let block = Block::<()> {
+            code: crate::emitter::Emitter::new().finish().unwrap(),
+            level: 0,
+            locals: 2,
+            parameters: 0,
+            kind: FunctionKind::default(),
+            derived_this: None,
+            global_eval: None,
+            constants: vec![],
+            handlers: vec![],
+            environments: vec![],
+            calls: HashMap::new(),
+            eval_sites: HashMap::new(),
+            expression_spans: HashMap::new(),
+            spread_sites: vec![],
+            warm_up: Default::default(),
+            arithmetic_profiles: vec![],
+        };
+        let frame = || Activation::new(Code::Script(&block), &[], MAX_STACK_WORDS, None).unwrap();
+        let iterator = realm.create(None).unwrap();
+        let mut caller = frame();
+        let mut child = frame();
+        caller.registers[0] = iterator.clone();
+        child.registers[0] = iterator.clone();
+        child.generator = Some(iterator.clone());
+        child
+            .suspend(&realm, 1, 2, -1, Word::UNDEFINED.into())
+            .unwrap();
+        let words = child.words();
+        let mut stack = Stack {
+            frames: vec![Some(caller), Some(child)],
+            live: vec![0, 1],
+            free: vec![],
+            retired_words: 0,
+            tasks: microtasks::Tasks::default(),
+            completion: None,
+        };
+        let mut available = 0;
+        stack.pop(&mut available);
+        stack.reclaim(&realm, &mut available, None).unwrap();
+        assert_eq!(available, 0);
+        let object = iterator.object().unwrap();
+        assert!(matches!(
+            object.generator_state(),
+            Some(GeneratorState::Suspended(1))
+        ));
+
+        // The dormant frame's own register is a protected heap handle.
+        // It cannot keep the cycle alive once the caller loses its edge.
+        stack.frame(0).registers[0] = Word::UNDEFINED.into();
+        stack.reclaim(&realm, &mut available, None).unwrap();
+        assert_eq!(available, words);
+        assert_eq!(stack.free, [1]);
+        stack.push(frame());
+        assert_eq!(stack.live, [0, 1]);
+        assert!(object.generator_state().is_none());
+    }
+}

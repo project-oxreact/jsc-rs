@@ -777,6 +777,31 @@ impl Realm {
         )?;
         let (generator, generator_function) =
             self.generator_prototypes(iterator_prototype, function_prototype)?;
+        let generator_constructor = self.dynamic_intrinsic(
+            function,
+            "GeneratorFunction",
+            HostConstructor::GeneratorFunction,
+        )?;
+        for (owner, key, value, configurable) in [
+            (
+                generator_constructor,
+                "prototype",
+                generator_function,
+                false,
+            ),
+            (
+                generator_function,
+                "constructor",
+                generator_constructor,
+                true,
+            ),
+        ] {
+            space.define_own_property(
+                owner,
+                &key.into(),
+                &Descriptor::data(Some(value), Some(false), Some(false), Some(configurable)),
+            )?;
+        }
         let roots = Prototypes {
             generator,
             generator_function,

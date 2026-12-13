@@ -114,7 +114,10 @@ pub(crate) enum DynamicGoal {
 pub(super) enum Input<'a> {
     Convert,
     Eval(&'a RuntimeValue),
-    Function(&'a [RuntimeValue]),
+    Function {
+        args: &'a [RuntimeValue],
+        generator: bool,
+    },
 }
 
 impl Input<'_> {
@@ -162,14 +165,14 @@ impl Input<'_> {
                 append(value, &mut text)?;
                 DynamicGoal::Eval
             }
-            Self::Function(args) => {
+            Self::Function { args, generator } => {
                 if args.len() > MAX_SOURCE {
                     return Err(limit);
                 }
                 let (body, params) = args
                     .split_last()
                     .map_or((None, &[][..]), |(last, params)| (Some(last), params));
-                text.extend("function".encode_utf16());
+                text.extend(if generator { "function*" } else { "function" }.encode_utf16());
                 let start = text.len();
                 text.push(b'(' as u16);
                 for (i, param) in params.iter().enumerate() {

@@ -231,6 +231,12 @@ impl Compiler<'_> {
                             let key = self.literal_key(p, key, depth)?;
                             let index = self.direct_function(p, *function, None, depth)?;
                             let value = self.function_value(index, false)?;
+                            if p.function(*function).is_generator {
+                                self.emit(
+                                    "op_set_function_name",
+                                    &[Register(value), Register(key)],
+                                )?;
+                            }
                             if *kind != MethodKind::Ordinary {
                                 self.put_accessor(
                                     dst,

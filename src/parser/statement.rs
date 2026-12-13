@@ -480,7 +480,14 @@ impl Parser<'_> {
         let name_span = self.token.span;
         let block = declaration && self.scopes.len() > self.function_scope + 1;
         let name = if declaration || !self.at("(") {
+            // A nested ordinary function expression parses its private
+            // name in its own yield context. Declarations bind outside.
+            let outer = self.yield_mode;
+            if !declaration && !is_generator {
+                self.yield_mode = KeywordMode::Identifier;
+            }
             let name = self.identifier()?;
+            self.yield_mode = outer;
             if block {
                 if is_generator
                     || is_async

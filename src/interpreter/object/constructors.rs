@@ -12,6 +12,7 @@ use crate::property::Descriptor;
 pub(crate) enum HostConstructor {
     Eval,
     Function,
+    GeneratorFunction,
     FunctionPrototype,
     RegExp,
     Proxy,
@@ -355,10 +356,12 @@ impl Realm {
             && object.is_callback()
             && object.callback_info().is_none()
             && !object.is_wasm_function()
+            && object.generator_method().is_none()
             && !matches!(
                 object.host_constructor(),
                 Some(
                     HostConstructor::Function
+                        | HostConstructor::GeneratorFunction
                         | HostConstructor::Eval
                         | HostConstructor::FunctionPrototype
                 )
