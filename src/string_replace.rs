@@ -330,11 +330,11 @@ pub(crate) fn get_substitution_with_limit(
 /// This is used to reject an oversized replacement before allocating the
 /// output buffer. It runs the same substitution rules as
 /// [`get_substitution_with_limit`].
-pub(crate) fn get_substitution_length_with_limit(
+pub(crate) fn get_substitution_length_with_limit<T: AsRef<[u16]>>(
     matched: &[u16],
     input: &[u16],
     position: usize,
-    captures: &[Option<Vec<u16>>],
+    captures: &[Option<T>],
     named_captures: Option<&NamedCaptureLookup<'_>>,
     replacement: &[u16],
     limit: usize,
@@ -352,12 +352,12 @@ pub(crate) fn get_substitution_length_with_limit(
     Ok(result.len())
 }
 
-fn substitute_into(
+fn substitute_into<T: AsRef<[u16]>>(
     result: &mut LimitedBuffer,
     matched: &[u16],
     input: &[u16],
     position: usize,
-    captures: &[Option<Vec<u16>>],
+    captures: &[Option<T>],
     named_captures: Option<&NamedCaptureLookup<'_>>,
     replacement: &[u16],
 ) -> Result<(), ReplaceError> {
@@ -1016,7 +1016,15 @@ mod tests {
             assert_eq!(length, built.len());
         }
         assert_eq!(
-            get_substitution_length_with_limit(&utf16("b"), &input, 1, &[], None, &utf16("XX"), 1,),
+            get_substitution_length_with_limit::<Vec<u16>>(
+                &utf16("b"),
+                &input,
+                1,
+                &[],
+                None,
+                &utf16("XX"),
+                1,
+            ),
             Err(ReplaceError::OutputTooLarge)
         );
     }

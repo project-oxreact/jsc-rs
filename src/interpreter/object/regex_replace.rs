@@ -59,8 +59,11 @@
 //! collect, throw or enter a second replacement without sharing cursors.
 
 use super::*;
+use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
 use crate::regex_replace::{self, RegexReplaceError};
-use crate::string_replace::ReplaceError;
+use crate::string_replace::{self, LimitedBuffer, ReplaceError};
+use crate::yarr::NamedGroup;
+use std::collections::VecDeque;
 
 /// Match the compiler's `MAX_UNITS` host bound for direct string results.
 const REPLACE_LIMIT: usize = 1 << 24;
@@ -118,8 +121,6 @@ impl Runtime<'_> {
         }
     }
 }
-
-use crate::string_replace::{self, LimitedBuffer};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReplaceStep {
@@ -213,7 +214,7 @@ impl Runtime<'_> {
             }
             (Begin, [input, flags, template]) => {
                 let flags = units(flags)?;
-                let unicode = flags.contains(&117) || flags.contains(&118);
+                let unicode = flags.contains(&u16::from(b'u')) || flags.contains(&u16::from(b'v'));
                 self.regex_job(input, unicode, optional_text(template)?, None)
             }
             (Builtin, [rx, exec]) => {
@@ -302,13 +303,10 @@ impl Runtime<'_> {
     }
 }
 
-use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
-use std::collections::VecDeque;
-
 // The generic protocol retains all results until exec returns null. Store
 // ranges for native matches, but keep custom results rooted by identity.
 enum Found {
-    Native(ExecResult, R),
+    Native(ExecResult, Rc<[NamedGroup]>),
     Custom(R),
 }
 
@@ -318,6 +316,8 @@ struct RegexJob {
     stream: Option<RegExp>,
     pending: VecDeque<Found>,
     slots: usize,
+    names: Rc<[NamedGroup]>,
+    name_units: usize,
     current: Replacement,
 }
 
@@ -327,18 +327,16 @@ struct Replacement {
     matched: Arc<[u16]>,
     captures: Vec<Option<Arc<[u16]>>>,
     count: usize,
+    capture_units: usize,
     groups: Option<R>,
     cursor: usize,
     fragment: Option<LimitedBuffer>,
 }
 
 fn boolean(value: bool) -> R {
-    if value {
-        Word::TRUE.into()
-    } else {
-        Word::FALSE.into()
-    }
+    Word::from_bool(value).into()
 }
+
 fn optional_text(value: &R) -> Result<Option<Arc<[u16]>>, Error> {
     if value.as_scalar().is_some_and(Word::is_undefined) {
         Ok(None)
@@ -346,6 +344,7 @@ fn optional_text(value: &R) -> Result<Option<Arc<[u16]>>, Error> {
         units(value).map(Some)
     }
 }
+
 fn length(value: &R) -> usize {
     value.to_number().clamp(0., 9_007_199_254_740_991.) as usize
 }
@@ -501,31 +500,48 @@ impl Runtime<'_> {
                 stream,
                 pending: VecDeque::new(),
                 slots: 0,
+                names: Rc::default(),
+                name_units: 0,
                 current: Replacement::default(),
             })),
         })
     }
 
-    fn native_match(
+    fn materialize_match(
         &self,
-        input: &Arc<[u16]>,
-        pattern: &RegExp,
-        mut matched: ExecResult,
-    ) -> Result<Found, Error> {
-        matched.indices = None;
-        self.realm
-            .record_shared_legacy_match(input.clone(), &matched);
-        let groups = if pattern.named_groups().is_empty() {
+        input: &[u16],
+        matched: ExecResult,
+        names: &[NamedGroup],
+        site: Site<'_>,
+    ) -> Result<Replacement, Error> {
+        // Even a short match can contain many overlapping lookahead
+        // captures. Bound their total materialized size before copying.
+        let mut remaining = REPLACE_LIMIT;
+        for &(start, end) in matched.captures.iter().skip(1).flatten() {
+            remaining = remaining
+                .checked_sub(end - start)
+                .ok_or_else(|| self.throw_range_error("Out of memory", site))?;
+        }
+        let groups = if names.is_empty() {
             Word::UNDEFINED.into()
         } else {
-            R::Object(self.realm.regex_named_groups_object(
-                &matched,
-                input,
-                pattern.named_groups(),
-                false,
-            )?)
+            R::Object(
+                self.realm
+                    .regex_named_groups_object(&matched, input, names, false)?,
+            )
         };
-        Ok(Found::Native(matched, groups))
+        Ok(Replacement {
+            position: matched.index,
+            matched: input[matched.index..matched.end].into(),
+            captures: matched
+                .captures
+                .into_iter()
+                .skip(1)
+                .map(|slot| slot.map(|(a, b)| input[a..b].into()))
+                .collect(),
+            groups: Some(groups),
+            ..Default::default()
+        })
     }
 
     fn regex_step(
@@ -556,12 +572,28 @@ impl Runtime<'_> {
                 if pattern.uses_last_index() {
                     rx.set_last_index(pattern.last_index())?;
                 }
-                let Some(matched) = matched else {
+                let Some(mut matched) = matched else {
                     return Ok(Word::NULL.into());
                 };
                 let empty = matched.index == matched.end;
-                let found = self.native_match(input, &pattern, matched)?;
-                state.enqueue(found).map_err(|_| oom())?;
+                self.realm
+                    .record_shared_legacy_match(input.clone(), &matched);
+                matched.indices = None;
+                // A subsequent exec can recompile the pattern. Share one
+                // immutable name table until a different one is observed.
+                let names = pattern.named_groups();
+                if state.names.as_ref() != names {
+                    for group in names {
+                        state.name_units += group.name.len();
+                        if state.name_units > REPLACE_LIMIT {
+                            return Err(oom());
+                        }
+                    }
+                    state.names = names.into();
+                }
+                state
+                    .enqueue(Found::Native(matched, state.names.clone()))
+                    .map_err(|_| oom())?;
                 Ok(boolean(empty))
             }
             (Record, [result]) => {
@@ -579,7 +611,7 @@ impl Runtime<'_> {
             (Next, []) => {
                 // The String builtin's unobservable fast path streams matches,
                 // preserving the per-callback legacy RegExp state.
-                let found = if let Some(pattern) = &mut state.stream {
+                if let Some(pattern) = &mut state.stream {
                     let Some(matched) = pattern.exec_utf16(input).map_err(|_| unsupported(site))?
                     else {
                         return Ok(undefined());
@@ -591,31 +623,20 @@ impl Runtime<'_> {
                             state.unicode,
                         ));
                     }
-                    let found = self.native_match(input, pattern, matched)?;
+                    self.realm
+                        .record_shared_legacy_match(input.clone(), &matched);
+                    *current =
+                        self.materialize_match(input, matched, pattern.named_groups(), site)?;
                     if !pattern.global() {
                         state.stream = None;
                     }
-                    found
-                } else if let Some(found) = state.pending.pop_front() {
-                    found
-                } else {
-                    return Ok(undefined());
-                };
-                match found {
-                    Found::Custom(result) => Ok(result),
-                    Found::Native(matched, groups) => {
-                        *current = Replacement {
-                            position: matched.index,
-                            matched: input[matched.index..matched.end].into(),
-                            captures: matched
-                                .captures
-                                .into_iter()
-                                .skip(1)
-                                .map(|slot| slot.map(|(a, b)| input[a..b].into()))
-                                .collect(),
-                            groups: Some(groups),
-                            ..Default::default()
-                        };
+                    return Ok(boolean(true));
+                }
+                match state.pending.pop_front() {
+                    None => Ok(undefined()),
+                    Some(Found::Custom(result)) => Ok(result),
+                    Some(Found::Native(matched, names)) => {
+                        *current = self.materialize_match(input, matched, &names, site)?;
                         Ok(boolean(true))
                     }
                 }
@@ -635,6 +656,10 @@ impl Runtime<'_> {
                 Ok(current.next_capture())
             }
             (Capture, [value]) => {
+                current.capture_units += value.string_len().unwrap_or(0);
+                if current.capture_units > REPLACE_LIMIT {
+                    return Err(oom());
+                }
                 current.captures.push(optional_text(value)?);
                 Ok(current.next_capture())
             }

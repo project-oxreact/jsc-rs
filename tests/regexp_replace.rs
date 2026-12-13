@@ -228,3 +228,47 @@ fn regexp_budget_and_capture_bounds() {
         "RangeError Out of memory"
     );
 }
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn related_pinned_protocols() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    for case in [
+        "regexp-replace-in-other-realm-should-work",
+        "regexp-replace-should-work-with-objects-not-inheriting-object-prototype",
+        "regexp-prototype-replace-builtin-should-not-use-for-of",
+        "string-replace-regexp-deopt-lastindex",
+        "string-replace-regexp-fast-path-tostring-side-effects",
+        "string-replaceall-regexp-fast-path-tostring-side-effects",
+        "regexp-replace-proxy",
+        "string-replace-proxy",
+        "dfg-string-replace-regexp-unicode-empty-match-surrogate-pair",
+    ] {
+        eprintln!("checking {case}");
+        let script = std::fs::read_to_string(root.join(format!("{case}.js"))).unwrap();
+        let mut script = script.replace("testLoopCount", "4");
+        if case == "string-replace-regexp-deopt-lastindex" {
+            // This fixture assigns a sloppy implicit global, outside the
+            // static compiler subset. Supply its binding to both shells.
+            assert!(script.contains("regexLastIndex = {};"));
+            script.insert_str(0, "var regexLastIndex;\n");
+        }
+        compare(&script);
+    }
+}
+
+#[test]
+fn generic_replacement_bounds_output_and_keeps_oversized_hook_inputs_lazy() {
+    let source = r#"
+        let huge='Ā'.padEnd(2147483644,'123');
+        print(huge.replace({[Symbol.replace](s){return s.length}},''));
+        try { /a/[Symbol.replace](huge,'x') } catch(e) { print(e.name,e.message) }
+        try { /(.+)/[Symbol.replace]('a'.repeat(1024),'$1'.repeat(16385)) } catch(e) { print(e.name,e.message) }
+    "#;
+    assert_eq!(
+        run(source),
+        "2147483644\nRangeError Out of memory\nRangeError Out of memory"
+    );
+}

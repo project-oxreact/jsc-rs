@@ -107,7 +107,7 @@ use crate::regex_exec::{ExecResult, RegExp, advance_string_index};
 use crate::regexp::Flags;
 use crate::string_replace::{
     LimitedBuffer, MAX_STRING_LENGTH, NamedCaptureLookup, ReplaceError,
-    get_substitution_length_with_limit, get_substitution_with_limit,
+    get_substitution_length_with_limit, substitute_fragment,
 };
 use crate::yarr::NamedGroup;
 use crate::yarr::{CompileError, MatchError};
@@ -324,7 +324,14 @@ pub fn replace_with_limit_last(
 
     while let Some(matched) = regex.exec(input).map_err(RegexReplaceError::Match)? {
         if matched.index >= next_source_position {
-            let captures = capture_texts(input, &matched);
+            // Check and emit against borrowed spans. Nested captures can
+            // cover the same input many times, even for a tiny output.
+            let captures: Vec<_> = matched
+                .captures
+                .iter()
+                .skip(1)
+                .map(|slot| slot.map(|(start, end)| &input[start..end]))
+                .collect();
             let matched_text = &input[matched.index..matched.end];
             let named_lookup =
                 |name: &[u16]| named_capture_text(input, &matched, &named_groups, name);
@@ -353,16 +360,15 @@ pub fn replace_with_limit_last(
             }
 
             output.push(&input[next_source_position..matched.index])?;
-            let substitution = get_substitution_with_limit(
+            substitute_fragment(
+                &mut output,
                 matched_text,
                 input,
                 matched.index,
                 &captures,
                 named,
                 replacement,
-                limit,
             )?;
-            output.push(&substitution)?;
             next_source_position = matched.end;
         }
 

@@ -100,7 +100,8 @@
 //!
 //! Unicode mode (`u`) is passed through to [`crate::yarr`], whose supported
 //! subset matches UTF-16 surrogate pairs as single code points. Unicode Sets
-//! (`v`) accepts standalone classes of literal characters and ranges.
+//! (`v`) accepts flat literal classes and structural patterns such as
+//! empty groups and wildcard repetitions.
 //! Empty-match advances use [`advance_string_index`] so Unicode patterns
 //! never stop between a high and low surrogate.
 //!
@@ -332,12 +333,12 @@ impl RegExp {
 
     /// Compile a pattern with an already parsed flag set.
     ///
-    /// A flat Unicode set of literal characters and ranges can use the
-    /// existing code-point class matcher. Reject other set syntax before
-    /// passing it to Yarr: in particular, subtraction is not a range.
+    /// The structural subset and flat Unicode sets can use the existing
+    /// code-point matcher. Reject other set syntax before passing it to
+    /// Yarr: in particular, subtraction is not a range.
     pub fn new_with_flags(pattern: &[u16], flags: Flags) -> Result<Self, CompileError> {
         if flags.contains(Flags::UNICODE_SETS)
-            && (flags.contains(Flags::UNICODE) || !flat_unicode_set(pattern))
+            && (flags.contains(Flags::UNICODE) || !supported_unicode_sets_pattern(pattern))
         {
             return Err(CompileError::Unsupported("Unicode Sets flag"));
         }
@@ -588,7 +589,16 @@ impl RegExp {
 // Restrict the common subset to ClassSetCharacter literals with no
 // reserved ASCII punctuators, escapes, strings, nesting or set operations.
 // Yarr validates range ordering and handles supplementary code points.
-fn flat_unicode_set(pattern: &[u16]) -> bool {
+fn supported_unicode_sets_pattern(pattern: &[u16]) -> bool {
+    // Empty groups, anchors and wildcard repetitions have no set syntax
+    // but still require code-point matching and Unicode empty advancement.
+    // Leave structural syntax validation to the regular expression parser.
+    if pattern
+        .iter()
+        .all(|&unit| u8::try_from(unit).is_ok_and(|c| b"^$().?:*+|".contains(&c)))
+    {
+        return true;
+    }
     let [91, body @ .., 93] = pattern else {
         return false;
     };
@@ -882,6 +892,15 @@ mod tests {
 
     #[test]
     fn unicode_set_classes_keep_their_flag_and_use_code_points() {
+        let empty = regex("(?:)", "gv");
+        assert_eq!(
+            empty
+                .match_all_str("😀")
+                .unwrap()
+                .map(|m| m.unwrap().index)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
         let mut pattern = regex("[a-c😀]", "gv");
         assert_eq!(pattern.flags_string().as_str(), "gv");
         assert_eq!(pattern.exec_str("d😀b").unwrap().unwrap().end, 3);
