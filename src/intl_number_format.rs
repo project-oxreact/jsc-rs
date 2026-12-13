@@ -336,6 +336,37 @@ fn valid_identifier(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+fn valid_simple_unit(text: &str) -> bool {
+    let mut parts = text.split('-');
+    let Some(kind) = parts.next() else {
+        return false;
+    };
+    let Some(subtype) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && !kind.is_empty()
+        && !subtype.is_empty()
+        && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && subtype.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn valid_unit_option(text: &str) -> bool {
+    match text.split_once("-per-") {
+        Some((numerator, denominator)) => {
+            valid_simple_unit(numerator) && valid_simple_unit(denominator)
+        }
+        None => valid_simple_unit(text),
+    }
+}
+
+fn unit_identifier(unit: &UnitData) -> String {
+    match &unit.denominator {
+        Some(denominator) => format!("{}-per-{}", unit.numerator, denominator),
+        None => unit.numerator.clone(),
+    }
+}
+
 impl CurrencyData {
     /// Validates the explicit currency record.
     pub fn validate(&self) -> Result<(), NumberFormatError> {
@@ -501,6 +532,331 @@ pub struct NumberFormatOptions {
     pub currency_sign: Option<CurrencySign>,
     pub unit_display: Option<UnitDisplay>,
     pub compact_display: Option<CompactDisplay>,
+    pub currency: Option<String>,
+    pub unit: Option<String>,
+}
+
+/// Option names in the order the ECMA-402 NumberFormat constructor reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OptionKey {
+    Style,
+    Currency,
+    CurrencyDisplay,
+    CurrencySign,
+    Unit,
+    UnitDisplay,
+    Notation,
+    MinimumIntegerDigits,
+    MinimumFractionDigits,
+    MaximumFractionDigits,
+    MinimumSignificantDigits,
+    MaximumSignificantDigits,
+    RoundingIncrement,
+    RoundingMode,
+    RoundingPriority,
+    TrailingZeroDisplay,
+    CompactDisplay,
+    UseGrouping,
+    SignDisplay,
+}
+
+/// A raw option value supplied by a callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionValue {
+    String(String),
+    Integer(i64),
+    Boolean(bool),
+}
+
+/// Fallible option access. The formatter requests keys in constructor order;
+/// an error stops the remaining reads.
+pub trait OptionSource {
+    fn get(&mut self, key: OptionKey) -> Result<Option<OptionValue>, NumberFormatError>;
+}
+
+fn wrong_type(key: &'static str) -> NumberFormatError {
+    NumberFormatError::Type(key)
+}
+
+fn option_string(
+    value: Option<OptionValue>,
+    key: &'static str,
+) -> Result<Option<String>, NumberFormatError> {
+    match value {
+        None => Ok(None),
+        Some(OptionValue::String(text)) => Ok(Some(text)),
+        Some(_) => Err(wrong_type(key)),
+    }
+}
+
+fn option_integer(
+    value: Option<OptionValue>,
+    key: &'static str,
+) -> Result<Option<i64>, NumberFormatError> {
+    match value {
+        None => Ok(None),
+        Some(OptionValue::Integer(number)) => Ok(Some(number)),
+        Some(_) => Err(wrong_type(key)),
+    }
+}
+
+fn option_enum<T: Copy>(
+    value: Option<OptionValue>,
+    key: &'static str,
+    choices: &[(&str, T)],
+) -> Result<Option<T>, NumberFormatError> {
+    match option_string(value, key)? {
+        None => Ok(None),
+        Some(text) => choices
+            .iter()
+            .find(|(name, _)| *name == text)
+            .map(|(_, value)| Some(*value))
+            .ok_or(NumberFormatError::Range(key)),
+    }
+}
+
+fn option_boolean_or_grouping(
+    value: Option<OptionValue>,
+    key: &'static str,
+) -> Result<Option<UseGrouping>, NumberFormatError> {
+    match value {
+        None => Ok(None),
+        Some(OptionValue::Boolean(true)) => Ok(Some(UseGrouping::Always)),
+        Some(OptionValue::Boolean(false)) => Ok(Some(UseGrouping::False)),
+        Some(OptionValue::String(text)) => match text.as_str() {
+            "min2" => Ok(Some(UseGrouping::Min2)),
+            "auto" => Ok(Some(UseGrouping::Auto)),
+            "always" => Ok(Some(UseGrouping::Always)),
+            _ => Err(NumberFormatError::Range(key)),
+        },
+        Some(_) => Err(wrong_type(key)),
+    }
+}
+
+fn digit_option(
+    value: Option<i64>,
+    minimum: i64,
+    maximum: i64,
+    key: &'static str,
+) -> Result<Option<u8>, NumberFormatError> {
+    match value {
+        None => Ok(None),
+        Some(number) if (minimum..=maximum).contains(&number) => Ok(Some(number as u8)),
+        Some(_) => Err(NumberFormatError::Range(key)),
+    }
+}
+
+impl NumberFormatOptions {
+    /// Reads options from a fallible source in ECMA-402 constructor order.
+    ///
+    /// `minimumIntegerDigits` and `roundingIncrement` are range-checked as they
+    /// are read, matching the pinned implementation. The four fraction and
+    /// significant values are collected first and range-checked after every
+    /// option has been requested, so a callback observes the full read order
+    /// before a digit-range error is reported.
+    pub fn from_source<S: OptionSource>(source: &mut S) -> Result<Self, NumberFormatError> {
+        let style = option_enum(
+            source.get(OptionKey::Style)?,
+            "style must be \"decimal\", \"percent\", \"currency\", or \"unit\"",
+            &[
+                ("decimal", Style::Decimal),
+                ("percent", Style::Percent),
+                ("currency", Style::Currency),
+                ("unit", Style::Unit),
+            ],
+        )?
+        .unwrap_or(Style::Decimal);
+
+        let currency = if style == Style::Currency {
+            option_string(
+                source.get(OptionKey::Currency)?,
+                "currency must be a string",
+            )?
+        } else {
+            None
+        };
+        let currency_display = option_enum(
+            source.get(OptionKey::CurrencyDisplay)?,
+            "currencyDisplay is invalid",
+            &[
+                ("code", CurrencyDisplay::Code),
+                ("symbol", CurrencyDisplay::Symbol),
+                ("narrowSymbol", CurrencyDisplay::NarrowSymbol),
+                ("name", CurrencyDisplay::Name),
+            ],
+        )?;
+        let currency_sign = option_enum(
+            source.get(OptionKey::CurrencySign)?,
+            "currencySign is invalid",
+            &[
+                ("standard", CurrencySign::Standard),
+                ("accounting", CurrencySign::Accounting),
+            ],
+        )?;
+        let unit = option_string(source.get(OptionKey::Unit)?, "unit must be a string")?;
+        let unit_display = option_enum(
+            source.get(OptionKey::UnitDisplay)?,
+            "unitDisplay is invalid",
+            &[
+                ("short", UnitDisplay::Short),
+                ("narrow", UnitDisplay::Narrow),
+                ("long", UnitDisplay::Long),
+            ],
+        )?;
+        let notation = option_enum(
+            source.get(OptionKey::Notation)?,
+            "notation is invalid",
+            &[
+                ("standard", Notation::Standard),
+                ("scientific", Notation::Scientific),
+                ("engineering", Notation::Engineering),
+                ("compact", Notation::Compact),
+            ],
+        )?;
+
+        let minimum_integer_digits = match option_integer(
+            source.get(OptionKey::MinimumIntegerDigits)?,
+            "minimumIntegerDigits must be a number",
+        )? {
+            Some(number) if (1..=21).contains(&number) => Some(number as u8),
+            Some(_) => {
+                return Err(NumberFormatError::Range(
+                    "minimumIntegerDigits is out of range",
+                ));
+            }
+            None => None,
+        };
+        let raw_minimum_fraction = option_integer(
+            source.get(OptionKey::MinimumFractionDigits)?,
+            "minimumFractionDigits must be a number",
+        )?;
+        let raw_maximum_fraction = option_integer(
+            source.get(OptionKey::MaximumFractionDigits)?,
+            "maximumFractionDigits must be a number",
+        )?;
+        let raw_minimum_significant = option_integer(
+            source.get(OptionKey::MinimumSignificantDigits)?,
+            "minimumSignificantDigits must be a number",
+        )?;
+        let raw_maximum_significant = option_integer(
+            source.get(OptionKey::MaximumSignificantDigits)?,
+            "maximumSignificantDigits must be a number",
+        )?;
+        let rounding_increment = match option_integer(
+            source.get(OptionKey::RoundingIncrement)?,
+            "roundingIncrement must be a number",
+        )? {
+            Some(number)
+                if (1..=5000).contains(&number)
+                    && ROUNDING_INCREMENTS.contains(&(number as u32)) =>
+            {
+                Some(number as u32)
+            }
+            Some(_) => {
+                return Err(NumberFormatError::Range(
+                    "roundingIncrement is not an allowed value",
+                ));
+            }
+            None => None,
+        };
+        let rounding_mode = option_enum(
+            source.get(OptionKey::RoundingMode)?,
+            "roundingMode is invalid",
+            &[
+                ("ceil", RoundingMode::Ceil),
+                ("floor", RoundingMode::Floor),
+                ("expand", RoundingMode::Expand),
+                ("trunc", RoundingMode::Trunc),
+                ("halfCeil", RoundingMode::HalfCeil),
+                ("halfFloor", RoundingMode::HalfFloor),
+                ("halfExpand", RoundingMode::HalfExpand),
+                ("halfTrunc", RoundingMode::HalfTrunc),
+                ("halfEven", RoundingMode::HalfEven),
+            ],
+        )?;
+        let rounding_priority = option_enum(
+            source.get(OptionKey::RoundingPriority)?,
+            "roundingPriority is invalid",
+            &[
+                ("auto", RoundingPriority::Auto),
+                ("morePrecision", RoundingPriority::MorePrecision),
+                ("lessPrecision", RoundingPriority::LessPrecision),
+            ],
+        )?;
+        let trailing_zero_display = option_enum(
+            source.get(OptionKey::TrailingZeroDisplay)?,
+            "trailingZeroDisplay is invalid",
+            &[
+                ("auto", TrailingZeroDisplay::Auto),
+                ("stripIfInteger", TrailingZeroDisplay::StripIfInteger),
+            ],
+        )?;
+        let compact_display = option_enum(
+            source.get(OptionKey::CompactDisplay)?,
+            "compactDisplay is invalid",
+            &[
+                ("short", CompactDisplay::Short),
+                ("long", CompactDisplay::Long),
+            ],
+        )?;
+        let use_grouping = option_boolean_or_grouping(
+            source.get(OptionKey::UseGrouping)?,
+            "useGrouping is invalid",
+        )?;
+        let sign_display = option_enum(
+            source.get(OptionKey::SignDisplay)?,
+            "signDisplay is invalid",
+            &[
+                ("auto", SignDisplay::Auto),
+                ("never", SignDisplay::Never),
+                ("always", SignDisplay::Always),
+                ("exceptZero", SignDisplay::ExceptZero),
+                ("negative", SignDisplay::Negative),
+            ],
+        )?;
+
+        Ok(Self {
+            style: Some(style),
+            notation,
+            minimum_integer_digits,
+            minimum_fraction_digits: digit_option(
+                raw_minimum_fraction,
+                0,
+                100,
+                "minimumFractionDigits is out of range",
+            )?,
+            maximum_fraction_digits: digit_option(
+                raw_maximum_fraction,
+                0,
+                100,
+                "maximumFractionDigits is out of range",
+            )?,
+            minimum_significant_digits: digit_option(
+                raw_minimum_significant,
+                1,
+                21,
+                "minimumSignificantDigits is out of range",
+            )?,
+            maximum_significant_digits: digit_option(
+                raw_maximum_significant,
+                1,
+                21,
+                "maximumSignificantDigits is out of range",
+            )?,
+            rounding_increment,
+            rounding_mode,
+            rounding_priority,
+            trailing_zero_display,
+            sign_display,
+            use_grouping,
+            currency_display,
+            currency_sign,
+            unit_display,
+            compact_display,
+            currency,
+            unit,
+        })
+    }
 }
 
 /// The validated and defaulted digit, notation and display options.
@@ -524,6 +880,8 @@ pub struct ResolvedNumberFormat {
     pub currency_sign: CurrencySign,
     pub unit_display: UnitDisplay,
     pub compact_display: CompactDisplay,
+    pub currency: Option<String>,
+    pub unit: Option<String>,
 }
 
 const ROUNDING_INCREMENTS: [u32; 15] = [
@@ -725,6 +1083,17 @@ impl NumberFormat {
         })
     }
 
+    /// Reads options in ECMA-402 constructor order from a fallible source,
+    /// then validates them with the supplied explicit data.
+    pub fn from_source<S: OptionSource>(
+        source: &mut S,
+        symbols: NumberSymbols,
+        data: NumberFormatData,
+    ) -> Result<Self, NumberFormatError> {
+        let options = NumberFormatOptions::from_source(source)?;
+        Self::with_data(options, symbols, data)
+    }
+
     pub fn resolved(&self) -> &ResolvedNumberFormat {
         &self.resolved
     }
@@ -774,6 +1143,51 @@ pub fn resolve_options_with_data(
             "compact notation requires explicit compact data",
         ));
     }
+
+    let resolved_currency = if style == Style::Currency {
+        let currency = currency.expect("currency style was checked above");
+        match &options.currency {
+            Some(text) => {
+                let code = text.to_ascii_uppercase();
+                if code.len() != 3 || !code.bytes().all(|byte| byte.is_ascii_uppercase()) {
+                    return Err(NumberFormatError::Range(
+                        "currency must be a three-letter ASCII code",
+                    ));
+                }
+                if code != currency.code {
+                    return Err(NumberFormatError::Unsupported(
+                        "currency data for the requested code is not supplied",
+                    ));
+                }
+                Some(code)
+            }
+            None => Some(currency.code.clone()),
+        }
+    } else {
+        None
+    };
+
+    if let Some(text) = &options.unit {
+        if !valid_unit_option(text) {
+            return Err(NumberFormatError::Range(
+                "unit is not a well-formed unit identifier",
+            ));
+        }
+    }
+    let resolved_unit = if style == Style::Unit {
+        let unit = unit.expect("unit style was checked above");
+        let identifier = unit_identifier(unit);
+        if let Some(text) = &options.unit {
+            if text != &identifier {
+                return Err(NumberFormatError::Unsupported(
+                    "unit data for the requested identifier is not supplied",
+                ));
+            }
+        }
+        Some(identifier)
+    } else {
+        None
+    };
 
     let minimum_integer_digits = options.minimum_integer_digits.unwrap_or(1);
     if !(1..=21).contains(&minimum_integer_digits) {
@@ -954,6 +1368,8 @@ pub fn resolve_options_with_data(
         currency_sign: options.currency_sign.unwrap_or(CurrencySign::Standard),
         unit_display: options.unit_display.unwrap_or(UnitDisplay::Short),
         compact_display: options.compact_display.unwrap_or(CompactDisplay::Short),
+        currency: resolved_currency,
+        unit: resolved_unit,
     })
 }
 
@@ -1009,7 +1425,7 @@ pub enum PluralType {
 }
 
 /// Plural categories from ECMA-402.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PluralCategory {
     Zero,
     One,
@@ -1175,6 +1591,86 @@ pub struct PluralResult {
     pub category: PluralCategory,
     pub formatted: String,
     pub operands: Option<PluralOperands>,
+}
+
+/// One explicitly supplied plural-range mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralRangeRecord {
+    pub plural_type: PluralType,
+    pub start: PluralCategory,
+    pub end: PluralCategory,
+    pub category: PluralCategory,
+}
+
+/// Largest number of explicit plural-range records accepted.
+pub const MAX_PLURAL_RANGE_RECORDS: usize = 256;
+
+/// A complete, explicitly supplied plural rule set for cardinal, ordinal and
+/// range selection. No CLDR rule tables are embedded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralRules {
+    pub cardinal: PluralFixture,
+    pub ordinal: PluralFixture,
+    pub ranges: Vec<PluralRangeRecord>,
+    pub range_default: PluralCategory,
+}
+
+impl PluralRules {
+    /// Validates both fixtures and the range records.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        self.cardinal.validate()?;
+        self.ordinal.validate()?;
+        if self.ranges.len() > MAX_PLURAL_RANGE_RECORDS {
+            return Err(NumberFormatError::InvalidInput(
+                "too many plural range records",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for record in &self.ranges {
+            if !seen.insert((record.plural_type, record.start, record.end)) {
+                return Err(NumberFormatError::InvalidInput(
+                    "duplicate plural range record",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fixture(&self, plural_type: PluralType) -> &PluralFixture {
+        match plural_type {
+            PluralType::Cardinal => &self.cardinal,
+            PluralType::Ordinal => &self.ordinal,
+        }
+    }
+
+    /// Selects a single-value category from the matching fixture.
+    pub fn select(&self, plural_type: PluralType, operands: &PluralOperands) -> PluralCategory {
+        self.fixture(plural_type).select(plural_type, operands)
+    }
+
+    /// Selects a range category from explicit records, or the range default.
+    pub fn select_range(
+        &self,
+        plural_type: PluralType,
+        start: PluralCategory,
+        end: PluralCategory,
+    ) -> PluralCategory {
+        self.ranges
+            .iter()
+            .find(|record| {
+                record.plural_type == plural_type && record.start == start && record.end == end
+            })
+            .map(|record| record.category)
+            .unwrap_or(self.range_default)
+    }
+}
+
+/// The result of resolving a plural range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralRangeResult {
+    pub category: PluralCategory,
+    pub start: PluralResult,
+    pub end: PluralResult,
 }
 
 /// The unsigned rounding modes from ECMA-402 Table 31.
@@ -2190,6 +2686,40 @@ impl NumberFormat {
             }
         }
     }
+
+    /// Resolves a plural range from an explicit rule set.
+    ///
+    /// NaN endpoints are rejected. Equal formatted endpoints keep the start
+    /// category, matching `ResolvePluralRange`; otherwise the explicit range
+    /// record or the supplied default is used.
+    pub fn resolve_plural_range(
+        &self,
+        start: NumberInput<'_>,
+        end: NumberInput<'_>,
+        plural_type: PluralType,
+        rules: &PluralRules,
+    ) -> Result<PluralRangeResult, NumberFormatError> {
+        rules.validate()?;
+        let start_quantity = DecimalQuantity::from_input(start)?;
+        let end_quantity = DecimalQuantity::from_input(end)?;
+        if start_quantity.category == InputCategory::Nan
+            || end_quantity.category == InputCategory::Nan
+        {
+            return Err(NumberFormatError::Range("Passed numbers are out of range"));
+        }
+        let start_result = self.resolve_plural(start, plural_type, rules.fixture(plural_type))?;
+        let end_result = self.resolve_plural(end, plural_type, rules.fixture(plural_type))?;
+        let category = if start_result.formatted == end_result.formatted {
+            start_result.category
+        } else {
+            rules.select_range(plural_type, start_result.category, end_result.category)
+        };
+        Ok(PluralRangeResult {
+            category,
+            start: start_result,
+            end: end_result,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2198,6 +2728,218 @@ mod tests {
 
     fn decimal_options() -> NumberFormatOptions {
         NumberFormatOptions::default()
+    }
+
+    struct TestSource {
+        values: Vec<(OptionKey, OptionValue)>,
+        log: Vec<OptionKey>,
+        fail_at: Option<OptionKey>,
+    }
+
+    impl TestSource {
+        fn new(values: Vec<(OptionKey, OptionValue)>) -> Self {
+            Self {
+                values,
+                log: Vec::new(),
+                fail_at: None,
+            }
+        }
+    }
+
+    impl OptionSource for TestSource {
+        fn get(&mut self, key: OptionKey) -> Result<Option<OptionValue>, NumberFormatError> {
+            self.log.push(key);
+            if self.fail_at == Some(key) {
+                return Err(NumberFormatError::InvalidInput("callback failed"));
+            }
+            Ok(self
+                .values
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, value)| value.clone()))
+        }
+    }
+
+    const FULL_ACCESS_ORDER: [OptionKey; 19] = [
+        OptionKey::Style,
+        OptionKey::Currency,
+        OptionKey::CurrencyDisplay,
+        OptionKey::CurrencySign,
+        OptionKey::Unit,
+        OptionKey::UnitDisplay,
+        OptionKey::Notation,
+        OptionKey::MinimumIntegerDigits,
+        OptionKey::MinimumFractionDigits,
+        OptionKey::MaximumFractionDigits,
+        OptionKey::MinimumSignificantDigits,
+        OptionKey::MaximumSignificantDigits,
+        OptionKey::RoundingIncrement,
+        OptionKey::RoundingMode,
+        OptionKey::RoundingPriority,
+        OptionKey::TrailingZeroDisplay,
+        OptionKey::CompactDisplay,
+        OptionKey::UseGrouping,
+        OptionKey::SignDisplay,
+    ];
+
+    #[test]
+    fn option_source_reads_in_constructor_order() {
+        let mut source = TestSource::new(vec![(
+            OptionKey::Style,
+            OptionValue::String(String::from("currency")),
+        )]);
+        let options = NumberFormatOptions::from_source(&mut source).unwrap();
+        assert_eq!(source.log, FULL_ACCESS_ORDER);
+        assert_eq!(options.style, Some(Style::Currency));
+
+        let mut decimal = TestSource::new(vec![]);
+        NumberFormatOptions::from_source(&mut decimal).unwrap();
+        let mut expected = FULL_ACCESS_ORDER.to_vec();
+        expected.remove(1);
+        assert_eq!(decimal.log, expected);
+    }
+
+    #[test]
+    fn option_source_stops_on_callback_error() {
+        let mut source = TestSource::new(vec![]);
+        source.fail_at = Some(OptionKey::RoundingMode);
+        assert!(matches!(
+            NumberFormatOptions::from_source(&mut source),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+        assert_eq!(source.log.last(), Some(&OptionKey::RoundingMode));
+        assert_eq!(source.log.len(), 13);
+    }
+
+    #[test]
+    fn option_source_parses_values_and_validates_ranges() {
+        let mut source = TestSource::new(vec![
+            (
+                OptionKey::Style,
+                OptionValue::String(String::from("percent")),
+            ),
+            (OptionKey::MinimumFractionDigits, OptionValue::Integer(2)),
+            (OptionKey::MaximumFractionDigits, OptionValue::Integer(2)),
+            (OptionKey::RoundingIncrement, OptionValue::Integer(5)),
+            (
+                OptionKey::RoundingMode,
+                OptionValue::String(String::from("halfEven")),
+            ),
+            (
+                OptionKey::SignDisplay,
+                OptionValue::String(String::from("always")),
+            ),
+            (OptionKey::UseGrouping, OptionValue::Boolean(false)),
+        ]);
+        let options = NumberFormatOptions::from_source(&mut source).unwrap();
+        assert_eq!(options.style, Some(Style::Percent));
+        assert_eq!(options.minimum_fraction_digits, Some(2));
+        assert_eq!(options.maximum_fraction_digits, Some(2));
+        assert_eq!(options.rounding_increment, Some(5));
+        assert_eq!(options.rounding_mode, Some(RoundingMode::HalfEven));
+        assert_eq!(options.sign_display, Some(SignDisplay::Always));
+        assert_eq!(options.use_grouping, Some(UseGrouping::False));
+
+        let mut bad_enum = TestSource::new(vec![(
+            OptionKey::Style,
+            OptionValue::String(String::from("bogus")),
+        )]);
+        assert!(matches!(
+            NumberFormatOptions::from_source(&mut bad_enum),
+            Err(NumberFormatError::Range(_))
+        ));
+
+        let mut bad_type = TestSource::new(vec![(OptionKey::Style, OptionValue::Integer(1))]);
+        assert!(matches!(
+            NumberFormatOptions::from_source(&mut bad_type),
+            Err(NumberFormatError::Type(_))
+        ));
+
+        let mut early_range = TestSource::new(vec![(
+            OptionKey::MinimumIntegerDigits,
+            OptionValue::Integer(0),
+        )]);
+        assert!(matches!(
+            NumberFormatOptions::from_source(&mut early_range),
+            Err(NumberFormatError::Range(_))
+        ));
+        assert_eq!(
+            early_range.log.last(),
+            Some(&OptionKey::MinimumIntegerDigits)
+        );
+
+        let mut late_range = TestSource::new(vec![(
+            OptionKey::MaximumFractionDigits,
+            OptionValue::Integer(101),
+        )]);
+        assert!(matches!(
+            NumberFormatOptions::from_source(&mut late_range),
+            Err(NumberFormatError::Range(_))
+        ));
+        assert_eq!(late_range.log.len(), 18);
+    }
+
+    #[test]
+    fn option_source_end_to_end_with_explicit_data() {
+        let data = NumberFormatData {
+            currency: Some(CurrencyData {
+                code: String::from("USD"),
+                symbol: String::from("$"),
+                narrow_symbol: String::from("$"),
+                name: String::from("US dollars"),
+                digits: 2,
+                position: CurrencyPosition::Prefix,
+                accounting_prefix: String::from("("),
+                accounting_suffix: String::from(")"),
+            }),
+            unit: Some(UnitData {
+                numerator: String::from("meter"),
+                denominator: Some(String::from("second")),
+                short: String::from(" m/s"),
+                narrow: String::from(" m/s"),
+                long: String::from(" meters per second"),
+                position: UnitPosition::Suffix,
+            }),
+            compact: None,
+        };
+
+        let mut source = TestSource::new(vec![
+            (
+                OptionKey::Style,
+                OptionValue::String(String::from("currency")),
+            ),
+            (
+                OptionKey::CurrencySign,
+                OptionValue::String(String::from("accounting")),
+            ),
+        ]);
+        let format =
+            NumberFormat::from_source(&mut source, NumberSymbols::en_us(), data.clone()).unwrap();
+        assert_eq!(format.resolved().currency.as_deref(), Some("USD"));
+        assert_eq!(format.format(NumberInput::Number(-1.0)).unwrap(), "($1.00)");
+
+        let mut mismatch = TestSource::new(vec![
+            (
+                OptionKey::Style,
+                OptionValue::String(String::from("currency")),
+            ),
+            (
+                OptionKey::Currency,
+                OptionValue::String(String::from("EUR")),
+            ),
+        ]);
+        assert!(matches!(
+            NumberFormat::from_source(&mut mismatch, NumberSymbols::en_us(), data.clone()),
+            Err(NumberFormatError::Unsupported(_))
+        ));
+
+        let mut unit = TestSource::new(vec![(
+            OptionKey::Style,
+            OptionValue::String(String::from("unit")),
+        )]);
+        let format = NumberFormat::from_source(&mut unit, NumberSymbols::en_us(), data).unwrap();
+        assert_eq!(format.resolved().unit.as_deref(), Some("meter-per-second"));
+        assert_eq!(format.format(NumberInput::Number(5.0)).unwrap(), "5 m/s");
     }
 
     #[test]
@@ -3203,6 +3945,160 @@ mod tests {
             too_many.validate(),
             Err(NumberFormatError::InvalidInput(_))
         ));
+    }
+
+    fn plural_rules() -> PluralRules {
+        PluralRules {
+            cardinal: plural_fixture(),
+            ordinal: PluralFixture {
+                records: vec![PluralRuleRecord {
+                    plural_type: PluralType::Ordinal,
+                    n: String::from("1"),
+                    c: 0,
+                    category: PluralCategory::Two,
+                }],
+                default: PluralCategory::Other,
+            },
+            ranges: vec![
+                PluralRangeRecord {
+                    plural_type: PluralType::Cardinal,
+                    start: PluralCategory::One,
+                    end: PluralCategory::Other,
+                    category: PluralCategory::Few,
+                },
+                PluralRangeRecord {
+                    plural_type: PluralType::Ordinal,
+                    start: PluralCategory::Two,
+                    end: PluralCategory::Other,
+                    category: PluralCategory::Many,
+                },
+            ],
+            range_default: PluralCategory::Other,
+        }
+    }
+
+    #[test]
+    fn plural_rules_select_cardinal_and_ordinal() {
+        let rules = plural_rules();
+        rules.validate().unwrap();
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+
+        assert_eq!(
+            format
+                .resolve_plural(
+                    NumberInput::Number(1.0),
+                    PluralType::Cardinal,
+                    rules.fixture(PluralType::Cardinal)
+                )
+                .unwrap()
+                .category,
+            PluralCategory::One
+        );
+        assert_eq!(
+            format
+                .resolve_plural(
+                    NumberInput::Number(1.0),
+                    PluralType::Ordinal,
+                    rules.fixture(PluralType::Ordinal)
+                )
+                .unwrap()
+                .category,
+            PluralCategory::Two
+        );
+
+        let operands = PluralOperands::from_decimal_string("1", 0).unwrap();
+        assert_eq!(
+            rules.select(PluralType::Cardinal, &operands),
+            PluralCategory::One
+        );
+        assert_eq!(
+            rules.select(PluralType::Ordinal, &operands),
+            PluralCategory::Two
+        );
+    }
+
+    #[test]
+    fn plural_ranges_use_explicit_records_and_equality() {
+        let rules = plural_rules();
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        let range = format
+            .resolve_plural_range(
+                NumberInput::Number(1.0),
+                NumberInput::Number(2.0),
+                PluralType::Cardinal,
+                &rules,
+            )
+            .unwrap();
+        assert_eq!(range.start.category, PluralCategory::One);
+        assert_eq!(range.end.category, PluralCategory::Other);
+        assert_eq!(range.category, PluralCategory::Few);
+
+        let rounded = NumberFormat::new(options_with(|options| {
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        }))
+        .unwrap();
+        let equal = rounded
+            .resolve_plural_range(
+                NumberInput::Number(1.001),
+                NumberInput::Number(1.002),
+                PluralType::Cardinal,
+                &rules,
+            )
+            .unwrap();
+        assert_eq!(equal.start.formatted, equal.end.formatted);
+        assert_eq!(equal.category, PluralCategory::One);
+
+        assert!(matches!(
+            format.resolve_plural_range(
+                NumberInput::Number(f64::NAN),
+                NumberInput::Number(1.0),
+                PluralType::Cardinal,
+                &rules,
+            ),
+            Err(NumberFormatError::Range(_))
+        ));
+    }
+
+    #[test]
+    fn plural_rules_validate_ranges_and_keep_large_decimals_exact() {
+        let mut rules = plural_rules();
+        rules.ranges.push(rules.ranges[0].clone());
+        assert!(matches!(
+            rules.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        let huge = format
+            .resolve_plural(
+                NumberInput::BigIntDecimal("1234567890123456789012345678901234567890"),
+                PluralType::Cardinal,
+                &plural_rules().cardinal,
+            )
+            .unwrap();
+        let operands = huge.operands.unwrap();
+        assert_eq!(operands.i, "1234567890123456789012345678901234567890");
+        assert_eq!(operands.v, 0);
+
+        let exact_format = NumberFormat::new(options_with(|options| {
+            options.maximum_fraction_digits = Some(20);
+        }))
+        .unwrap();
+        let exact = exact_format
+            .resolve_plural(
+                NumberInput::ExactDecimal {
+                    negative: false,
+                    digits: "123456789012345678901234567890",
+                    exponent: -10,
+                },
+                PluralType::Cardinal,
+                &plural_rules().cardinal,
+            )
+            .unwrap();
+        let operands = exact.operands.unwrap();
+        assert_eq!(operands.n, "12345678901234567890.123456789");
+        assert_eq!(operands.v, 9);
     }
 
     #[test]
