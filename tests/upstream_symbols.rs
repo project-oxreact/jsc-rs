@@ -221,7 +221,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
-        Fails("Can't find variable: createGlobalObject"),
+        Fails("Unsupported call target"),
     ),
     (
         "symbol-enumeration-order.js",
