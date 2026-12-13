@@ -165,10 +165,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "out-of-memory-while-describing-symbol-for-error.js",
         Fails("StringLimit"),
     ),
-    (
-        "proxy-with-private-symbols.js",
-        Fails("Invalid or unsupported binding target at UTF-16 offset 1350"),
-    ),
+    ("proxy-with-private-symbols.js", Passes),
     // The script replaces `String.prototype[Symbol.toPrimitive]`.
     ("ropes-symbol-toprimitive.js", Passes),
     (
