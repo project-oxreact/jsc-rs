@@ -2240,7 +2240,7 @@ fn unsupported_cases() -> Vec<Case> {
             T_VOID,
             &[1, 1, 0x64, 0],
             &[],
-            Expect::Unsupported,
+            Expect::Ok,
         ),
         void("v128 block type", &[0x02, 0x7b, 0x0b], Expect::Unsupported),
         void("unreachable try", &[0x00, 0x06, 0x40, 0x0b], Expect::Ok),
@@ -2361,7 +2361,7 @@ fn locals_cases() -> Vec<Case> {
             T_VOID,
             &[1, 1, 0x64, 0x00],
             &[],
-            Expect::Unsupported,
+            Expect::Ok,
         ),
         whole(
             "typed reference local truncated heap",
@@ -2556,15 +2556,20 @@ fn typed_reference_locals_are_defaultable() {
 }
 
 #[test]
-fn non_null_typed_locals_are_unsupported() {
+fn non_null_typed_locals_require_initialization_before_read() {
     let types = [func_type(&[], &[])];
     // One local of `(ref 0)`, which needs initialization tracking.
     let locals = [1, 1, 0x64, 0x00];
     let bytes = custom_module(&types, &[0], &[], &[body(&locals, &[0x0b])]);
+    validate(&bytes).unwrap();
+    let bytes = custom_module(&types, &[0], &[], &[body(&locals, &[0x20, 0, 0x1a, 0x0b])]);
     let module = parse(&bytes).unwrap();
     let error = validate_function(&module, &bytes, 0).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert!(error.message.contains("non-defaultable"), "{error:?}");
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert_eq!(
+        error.message,
+        "non-defaultable function local 0 is accessed before initialization"
+    );
 }
 
 #[test]

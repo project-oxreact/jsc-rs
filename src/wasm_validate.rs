@@ -62,7 +62,7 @@
 //! * typed function references in parameters, results, locals, block
 //!   signatures, tables and element segments (`(ref $t)` and `(ref null $t)`),
 //!   with structurally identical function types sharing a canonical index and
-//!   non-defaultable declared locals reported as unsupported;
+//!   definite initialization checks for non-defaultable locals;
 //! * typed and catch-all handlers, throws, rethrows, delegates, `throw_ref` and `try_table` reference branches;
 //! * all loads and stores, `memory.size` and `memory.grow`;
 //! * every numeric, comparison, conversion and sign extension instruction;
@@ -78,8 +78,7 @@
 //! valid: `ref.eq`, GC instructions other than tests and casts to indexed
 //! function types, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
 //! and wide arithmetic (`0xfc 19` to `0xfc 22`).
-//! GC aggregate types, and declared non-null reference locals (which
-//! need initialization tracking), are unsupported for the same reason.
+//! GC aggregate types remain unsupported.
 //!
 //! # Limits
 //!

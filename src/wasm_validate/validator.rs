@@ -64,6 +64,7 @@ enum Kind {
 }
 
 struct Control {
+    initialized_at_entry: usize,
     kind: Kind,
     sig: Sig,
     /// Height of the operand stack below this block's values: its parameters
@@ -158,6 +159,10 @@ struct Validator<'c, 'm, 'a> {
     reader: Reader<'c>,
     function: usize,
     locals: Vec<Ty>,
+    initialized: Vec<bool>,
+    // Only first writes to non-defaultable locals are logged. A control
+    // boundary restores the incoming set without copying every local.
+    first_writes: Vec<usize>,
     stack: Vec<Ty>,
     controls: Vec<Control>,
     /// Height of the operand stack at the start of the innermost block.
@@ -181,8 +186,11 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             reader: Reader::new(body),
             function,
             locals: Vec::new(),
+            initialized: Vec::new(),
+            first_writes: vec![],
             stack: Vec::new(),
             controls: vec![Control {
+                initialized_at_entry: 0,
                 kind: Kind::TopLevel,
                 sig: Sig::Type(type_index),
                 begin: 0,
@@ -752,6 +760,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         };
         let groups = self.var_u32("can't get local groups count")?;
         self.locals.extend(signature.params.iter().copied());
+        self.initialized.resize(self.locals.len(), true);
         let mut total = signature.params.len() as u64;
         for group in 0..groups {
             let count = self.var_u32(&format!(
@@ -772,11 +781,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 }
                 Err(TypeFailure::Unsupported(what)) => return Err(self.unsupported(what)),
             };
-            // A declared non-null reference local needs the engine's
-            // initialization tracking, which this port does not model.
-            if !ty.is_defaultable() {
-                return Err(self.unsupported("non-defaultable function locals are not supported"));
-            }
+            self.initialized.resize(total as usize, ty.is_defaultable());
             self.locals.extend(std::iter::repeat_n(ty, count as usize));
         }
         Ok(())
@@ -862,6 +867,11 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x1c => self.annotated_select()?,
             0x20 => {
                 let index = self.local_index()?;
+                if !self.initialized[index as usize] {
+                    return Err(self.invalid(format!(
+                        "non-defaultable function local {index} is accessed before initialization"
+                    )));
+                }
                 self.push(self.locals[index as usize]);
             }
             0x21 => self.set_local()?,
@@ -1067,6 +1077,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
         self.unreachable_blocks = 0;
         self.stack.truncate(self.begin);
+        self.restore_locals(self.controls[top].initialized_at_entry);
         self.controls[top].kind = if let Some(sig) = tag {
             self.push_parameters(sig);
             Kind::Catch
@@ -1116,7 +1127,12 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
     /// Opens a block whose parameters are the top of the operand stack.
     fn enter(&mut self, kind: Kind, sig: Sig) {
         let begin = self.stack.len() - self.param_count(sig);
-        self.controls.push(Control { kind, sig, begin });
+        self.controls.push(Control {
+            kind,
+            sig,
+            begin,
+            initialized_at_entry: self.first_writes.len(),
+        });
         self.begin = begin;
     }
 
@@ -1131,6 +1147,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         self.check_results_and_widen(self.controls[top].sig)?;
         self.stack.truncate(self.begin);
         self.push_parameters(self.controls[top].sig);
+        self.restore_locals(self.controls[top].initialized_at_entry);
         self.controls[top].kind = Kind::Else;
         Ok(())
     }
@@ -1139,6 +1156,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         let Some(control) = self.controls.pop() else {
             return Err(self.malformed("can't decode opcode"));
         };
+        self.restore_locals(control.initialized_at_entry);
         if control.kind == Kind::If {
             self.check_results_and_widen(control.sig)?;
             self.stack.truncate(self.begin);
@@ -1542,6 +1560,20 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(())
     }
 
+    fn restore_locals(&mut self, height: usize) {
+        for index in self.first_writes.drain(height..) {
+            self.initialized[index] = false;
+        }
+    }
+
+    fn initialize(&mut self, index: u32) {
+        let i = index as usize;
+        if !self.initialized[i] {
+            self.initialized[i] = true;
+            self.first_writes.push(i);
+        }
+    }
+
     fn set_local(&mut self) -> Res<()> {
         let index = self.local_index()?;
         let value = self.pop("set_local")?;
@@ -1553,6 +1585,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 local.describe()
             )));
         }
+        self.initialize(index);
         Ok(())
     }
 
@@ -1570,6 +1603,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
                 local.describe()
             )));
         }
+        self.initialize(index);
         self.push(local);
         Ok(())
     }
@@ -2162,6 +2196,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         }
         self.stack.truncate(self.begin);
         self.push_parameters(self.controls[top].sig);
+        self.restore_locals(self.controls[top].initialized_at_entry);
         self.controls[top].kind = Kind::Else;
         Ok(())
     }
@@ -2171,6 +2206,7 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             let Some(control) = self.controls.pop() else {
                 return Err(self.malformed("can't decode opcode"));
             };
+            self.restore_locals(control.initialized_at_entry);
             if control.kind == Kind::If {
                 self.stack.truncate(self.begin);
                 self.push_parameters(control.sig);

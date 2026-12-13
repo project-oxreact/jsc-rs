@@ -673,3 +673,36 @@ fn native_internal_exception_signatures() {
         INTERNAL_EXCEPTION_SIGNATURES_RESULT,
     );
 }
+
+const TYPED_LOCAL_INITIALIZATION: &str = r#"function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))}
+var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven;
+function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}}
+
+function local(op){return mod(T([neg,[[nn],[[I32]]]]),funcs([1]),exports([exp('x',0,0)]),code([body(op,[1,1,100,0])]))}
+var read=[65,7,32,1,20,0],set=[32,0,33,1];
+var cases=[read,set.concat(read),[2,64].concat(set,[11],read),[65,1,4,64].concat(set,[5,32,1,26,11],read),set.concat([2,64,11],read),[6,64].concat(set,[25,32,1,26,11],read),[65,7,32,0,34,1,21,0]];
+for(var i=0;i<cases.length;i++){var m=local(cases[i]);if(WebAssembly.validate(m))print(inst(m).exports.x(f));else print('invalid')}"#;
+const TYPED_LOCAL_INITIALIZATION_RESULT: &str = "invalid
+-7
+invalid
+invalid
+-7
+invalid
+-7";
+
+#[test]
+fn typed_local_initialization() {
+    validated_fixture(
+        TYPED_LOCAL_INITIALIZATION,
+        TYPED_LOCAL_INITIALIZATION_RESULT,
+    );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_typed_local_initialization() {
+    native_fixture(
+        TYPED_LOCAL_INITIALIZATION,
+        TYPED_LOCAL_INITIALIZATION_RESULT,
+    );
+}
