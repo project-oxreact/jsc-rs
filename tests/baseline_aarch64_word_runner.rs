@@ -1220,6 +1220,11 @@ fn word_runner_call_frames_are_disjoint_and_record_arguments() {
         )
         .unwrap();
     assert_eq!(outcome.call_traces.len(), 3);
+    assert_eq!(outcome.stack.base, config.stack_base);
+    assert_eq!(outcome.stack.top, config.stack_base);
+    assert_eq!(outcome.stack.used_bytes, 0);
+    assert!(outcome.stack.peak_bytes >= 3 * 16);
+    assert_eq!(outcome.stack.max_depth, 3);
     let mut ranges: Vec<(u64, u64)> = outcome
         .call_traces
         .iter()
@@ -1228,9 +1233,19 @@ fn word_runner_call_frames_are_disjoint_and_record_arguments() {
     ranges.sort_unstable();
     for (index, (base, end)) in ranges.iter().enumerate() {
         assert!(end > base);
+        assert_eq!(base % 16, 0);
+        assert_eq!(end % 16, 0);
         if index > 0 {
-            assert!(ranges[index - 1].1 <= *base, "frames overlap: {ranges:?}");
+            assert_eq!(
+                ranges[index - 1].1,
+                *base,
+                "frames must be contiguous: {ranges:?}"
+            );
         }
+    }
+    for trace in &outcome.call_traces {
+        assert_eq!(trace.frame_pointer % 16, 0);
+        assert!(trace.frame_pointer < trace.spill_end);
     }
     let root = &outcome.call_traces[0];
     assert_eq!(root.receiver_slot, root.spill_base);
@@ -1240,8 +1255,9 @@ fn word_runner_call_frames_are_disjoint_and_record_arguments() {
         outcome.state.memory[&root.receiver_slot],
         ValueBits::UNDEFINED.raw()
     );
-    assert_eq!(outcome.state.memory[&root.argument_slots[0]], 0xF000);
-    assert_eq!(outcome.state.memory[&root.argument_slots[1]], int(2));
+    for (slot, argument) in root.argument_slots.iter().zip(&root.arguments) {
+        assert_eq!(outcome.state.memory[slot], *argument);
+    }
     assert_eq!(outcome.state.memory[&root.return_slot], int(0));
     let again = runner
         .run(
@@ -1361,4 +1377,329 @@ fn word_runner_nested_call_crosses_safepoint() {
     assert!(order.contains(&"safepoint"));
     assert!(call < ret);
     assert_eq!(order.iter().filter(|event| **event == "return").count(), 1);
+}
+
+#[test]
+fn word_runner_nested_script_body_calls_registered_leaf() {
+    let script = compile_source(
+        "function inc(x){ return x+1; } function loop(h,a){ var s=0,i=0; while(i<2){ s=s+h(a); i=i+1; } return s; } function f(g,h,a){ return g(h,a); } inc(0); loop(0,0); f(0,0,0);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 2, config);
+    runner
+        .add_leaf(
+            0xF001,
+            script.function_block(1).unwrap(),
+            BlockClass::Function(1),
+        )
+        .unwrap();
+    runner
+        .add_leaf(
+            0xF002,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let outcome = runner
+        .run(
+            &[
+                WordArg::Function(0xF001),
+                WordArg::Function(0xF002),
+                WordArg::Number(int(3)),
+            ],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(8));
+    assert_eq!(outcome.counters.calls, 3);
+    assert_eq!(outcome.call_traces.len(), 3);
+    assert!(
+        outcome
+            .call_traces
+            .iter()
+            .all(|trace| trace.return_value.is_some())
+    );
+}
+
+#[test]
+fn word_runner_recovers_nested_slow_exit_with_live_values() {
+    let script = compile_source(
+        "function loop(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; i=i+1; } return s; } function f(g,a,n){ return g(a,n); } loop(0,0); f(0,0,0);",
+    );
+    let mut config = WordConfig::default();
+    config.runner.max_steps = 100_000;
+    config.budget = 1;
+    let mut runner = word_runner(&script, 1, config);
+    runner
+        .add_leaf(
+            0xF001,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let array = objects
+        .add_dense(
+            vec![Some(int(1)), Some(int(2)), Some(int(3)), Some(int(4))],
+            1,
+            2,
+        )
+        .unwrap();
+    let outcome = runner
+        .run(
+            &[
+                WordArg::Function(0xF001),
+                WordArg::Object(array),
+                WordArg::Number(int(4)),
+            ],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(10));
+    assert_eq!(outcome.counters.nested_recoveries, 1);
+    assert_eq!(outcome.call_traces.len(), 1);
+    let trace = &outcome.call_traces[0];
+    assert!(trace.recovered);
+    assert!(!trace.live_values.is_empty());
+    assert_eq!(trace.return_value, Some(int(10)));
+}
+
+#[test]
+fn word_runner_traces_budget_exhaustion_at_depth() {
+    let script =
+        compile_source("function f(g,n){ if (n <= 0) return 0; return g(g,n-1); } f(f,3);");
+    let config = WordConfig {
+        max_nested_steps: 1,
+        ..WordConfig::default()
+    };
+    let mut runner = word_runner(&script, 0, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let result = runner.run(
+        &[WordArg::Function(0xF000), WordArg::Number(int(3))],
+        &mut objects,
+    );
+    assert!(matches!(
+        result,
+        Err(WordError::Limit { .. }) | Err(WordError::StepLimit { .. })
+    ));
+    assert!(runner.counters().budget_exhaustions > 0);
+    assert!(runner.counters().max_budget_depth >= 1);
+    assert!(runner.last_state().is_some());
+}
+
+#[test]
+fn word_runner_rejects_malformed_stack_base() {
+    let script =
+        compile_source("function h(x){ return x+1; } function f(g,a){ return g(a); } f(h,2);");
+    for base in [0x1008, 0x1000] {
+        let config = WordConfig {
+            stack_base: base,
+            ..WordConfig::default()
+        };
+        let mut runner = word_runner(&script, 1, config);
+        runner
+            .add_leaf(
+                0xF000,
+                script.function_block(0).unwrap(),
+                BlockClass::Function(0),
+            )
+            .unwrap();
+        let mut objects = RuntimeObjects::new(config.runner);
+        assert!(matches!(
+            runner.run(
+                &[WordArg::Function(0xF000), WordArg::Number(int(2))],
+                &mut objects
+            ),
+            Err(WordError::MalformedFrame { .. })
+        ));
+    }
+}
+
+#[test]
+fn word_runner_refreshes_descriptor_after_call_mutation() {
+    let script = compile_source(
+        "function h(x){ return x+1; } function f(a,g){ var z=a[0]; var y=g(1); return z+a[0]+y; } f(0,0);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let array = objects.add_dense(vec![Some(int(1))], 1, 2).unwrap();
+    let outcome = runner
+        .run_with_events(
+            &[WordArg::Object(array), WordArg::Function(0xF000)],
+            &mut objects,
+            &mut |event, objects| {
+                if matches!(event, WordEvent::Call { .. }) {
+                    objects.mutate_dense(array, 0, Some(int(9)))?;
+                    Ok(WordHookAction::Continue)
+                } else {
+                    Ok(WordHookAction::Continue)
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(12));
+    assert!(outcome.counters.plans_compiled >= 2);
+    assert_eq!(outcome.counters.hot_loads, 2);
+    assert_eq!(outcome.counters.safepoints, 0);
+}
+
+#[test]
+fn word_runner_call_trace_matches_independent_loop_semantics() {
+    let script = compile_source(
+        "function h(x){ return x+2; } function f(g,a,n){ var s=0,i=0; while(i<n){ s=s+g(a[i]); i=i+1; } return s; } f(0,0,0);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 1, config);
+    runner
+        .add_leaf(
+            0xF000,
+            script.function_block(0).unwrap(),
+            BlockClass::Function(0),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let values = [1, 2, 3];
+    let array = objects
+        .add_dense(values.iter().map(|value| Some(int(*value))).collect(), 1, 2)
+        .unwrap();
+    let outcome = runner
+        .run(
+            &[
+                WordArg::Function(0xF000),
+                WordArg::Object(array),
+                WordArg::Number(int(3)),
+            ],
+            &mut objects,
+        )
+        .unwrap();
+    let expected: i32 = values.iter().map(|value| value + 2).sum();
+    assert_eq!(outcome.value, int(expected));
+    assert_eq!(outcome.call_traces.len(), 3);
+    let traced: Vec<i32> = outcome
+        .call_traces
+        .iter()
+        .filter_map(|trace| {
+            trace
+                .return_value
+                .map(|value| ValueBits::from_raw(value).as_i32().unwrap())
+        })
+        .collect();
+    assert_eq!(traced, vec![3, 4, 5]);
+}
+
+#[test]
+fn word_runner_typed_store_admission_and_dense_store_decline() {
+    let script = compile_source("function f(v,x){ v[0]=x; return 2; } f(0,0);");
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 0, config);
+    let mut objects = RuntimeObjects::new(config.runner);
+    let buffer = objects.add_buffer(vec![0]).unwrap();
+    let view = objects
+        .add_view(1, 2, TypedKind::Int8, buffer, 1, 0, true)
+        .unwrap();
+    let outcome = runner
+        .run(
+            &[WordArg::Object(view), WordArg::Number(double(2.5))],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(outcome.value, int(2));
+    assert_eq!(objects.buffer_bytes(buffer), Some([2].as_slice()));
+    assert_eq!(outcome.counters.hot_stores, 0);
+    assert_eq!(outcome.counters.slow_stores, 1);
+    assert_eq!(outcome.counters.guard_failures, 1);
+
+    let dense_script = compile_source("function f(a,x){ a[0]=x; return 1; } f(0,0);");
+    let mut dense = word_runner(&dense_script, 0, config);
+    let array = objects.add_dense(vec![Some(int(4))], 1, 2).unwrap();
+    assert!(matches!(
+        dense.run(
+            &[WordArg::Object(array), WordArg::Number(double(1.5))],
+            &mut objects
+        ),
+        Err(WordError::Runner(_))
+    ));
+}
+
+#[test]
+fn word_runner_nested_call_target_check_stops_at_callee() {
+    let script = compile_source(
+        "function h(x){ return x+1; } function loop(g,a){ return g(a); } function f(g,a){ return g(g,a); } h(0); loop(0,0); f(0,0);",
+    );
+    let config = WordConfig::default();
+    let mut runner = word_runner(&script, 2, config);
+    runner
+        .add_leaf(
+            0xF001,
+            script.function_block(1).unwrap(),
+            BlockClass::Function(1),
+        )
+        .unwrap();
+    let mut objects = RuntimeObjects::new(config.runner);
+    let result = runner.run(
+        &[WordArg::Function(0xF001), WordArg::Number(0x7777)],
+        &mut objects,
+    );
+    assert!(matches!(result, Err(WordError::CallDeclined { .. })));
+    assert_eq!(runner.counters().call_aborts, 1);
+    assert!(runner.last_state().is_some());
+}
+
+#[test]
+fn word_runner_access_trace_matches_bytecode_reference() {
+    let script = compile_source(
+        "function f(a,n){ var s=0,i=0; while(i<n){ s=s+a[i]; a[i]=s; i=i+1; } return s; } f(0,3);",
+    );
+    let config = WordConfig::default();
+    let mut word = word_runner(&script, 0, config);
+    let mut bytecode = bytecode_runner(&script, 0, config.runner);
+    let mut objects = RuntimeObjects::new(config.runner);
+    let word_array = objects
+        .add_dense(vec![Some(int(1)), Some(int(2)), Some(int(3))], 1, 2)
+        .unwrap();
+    let bytecode_array = objects
+        .add_dense(vec![Some(int(1)), Some(int(2)), Some(int(3))], 1, 2)
+        .unwrap();
+    let word_outcome = word
+        .run(
+            &[WordArg::Object(word_array), WordArg::Number(int(3))],
+            &mut objects,
+        )
+        .unwrap();
+    let bytecode_outcome = bytecode
+        .run(
+            &[RunnerArg::Object(bytecode_array), RunnerArg::Number(int(3))],
+            &mut objects,
+        )
+        .unwrap();
+    assert_eq!(word_outcome.value, bytecode_outcome.value);
+    assert_eq!(word_outcome.value, int(6));
+    assert_eq!(word_outcome.counters.hot_loads, 3);
+    assert_eq!(word_outcome.counters.hot_stores, 3);
+    assert_eq!(bytecode_outcome.counters.hot_loads, 3);
+    assert_eq!(bytecode_outcome.counters.hot_stores, 3);
+    for index in 0..3 {
+        assert_eq!(
+            objects.load(word_array, int(index)).unwrap(),
+            objects.load(bytecode_array, int(index)).unwrap(),
+            "element {index}"
+        );
+    }
+    assert_eq!(objects.load(word_array, int(2)).unwrap(), int(6));
 }

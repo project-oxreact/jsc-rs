@@ -51,6 +51,8 @@ pub struct WordConfig {
     pub max_nested_steps: usize,
     pub max_shadow_frames: usize,
     pub max_shadow_bytes: usize,
+    /// Aligned base of the modeled software stack.
+    pub stack_base: u64,
     pub safepoint_interval: Option<usize>,
 }
 
@@ -63,6 +65,7 @@ impl Default for WordConfig {
             max_nested_steps: 4096,
             max_shadow_frames: 16,
             max_shadow_bytes: 1 << 16,
+            stack_base: SHADOW_STACK_BASE,
             safepoint_interval: None,
         }
     }
@@ -109,6 +112,9 @@ pub struct WordCounters {
     pub snippet_steps: usize,
     pub call_aborts: usize,
     pub registers_restored: usize,
+    pub nested_recoveries: usize,
+    pub budget_exhaustions: usize,
+    pub max_budget_depth: usize,
 }
 
 /// One explicit call argument derived from the bytecode's argument temporaries.
@@ -169,6 +175,7 @@ pub struct ShadowFrame {
     pub dst_home: Option<ScriptHome>,
     pub saved_callee: Vec<(Gpr, u64)>,
     pub caller_sp: u64,
+    pub frame_pointer: u64,
     pub spill_base: u64,
     pub spill_end: u64,
     pub receiver_slot: u64,
@@ -227,11 +234,14 @@ pub struct WordCallTrace {
     pub resume_live: usize,
     pub dst_home: Option<ScriptHome>,
     pub return_value: Option<u64>,
+    pub frame_pointer: u64,
     pub spill_base: u64,
     pub spill_end: u64,
     pub receiver_slot: u64,
     pub return_slot: u64,
     pub argument_slots: Vec<u64>,
+    pub recovered: bool,
+    pub live_values: Vec<TypedStackValue>,
 }
 
 /// Architectural state after a bounded decoded run.
@@ -242,6 +252,17 @@ pub struct WordState {
     pub memory: BTreeMap<u64, u64>,
     pub flags: WordFlags,
     pub sp: u64,
+    pub fp: u64,
+}
+
+/// Bounded single-stack accounting for one word run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordStackStats {
+    pub base: u64,
+    pub top: u64,
+    pub used_bytes: usize,
+    pub peak_bytes: usize,
+    pub max_depth: usize,
 }
 
 /// Result of a bounded decoded run.
@@ -255,6 +276,7 @@ pub struct WordOutcome {
     pub access_slows: Vec<WordAccessSlow>,
     pub access_snippets: Vec<WordAccessSnippet>,
     pub call_traces: Vec<WordCallTrace>,
+    pub stack: WordStackStats,
 }
 
 /// Failure from decoding or executing generated words.
@@ -287,6 +309,9 @@ pub enum WordError {
     },
     InvalidatedCode {
         pc: usize,
+    },
+    MalformedFrame {
+        reason: &'static str,
     },
 }
 
@@ -559,6 +584,16 @@ impl<'a> WordRunner<'a> {
         }
     }
 
+    fn stack_stats(&self) -> WordStackStats {
+        WordStackStats {
+            base: self.config.stack_base,
+            top: self.shared_stack_top.get(),
+            used_bytes: self.shared_shadow_bytes.get(),
+            peak_bytes: self.counters.shadow_bytes_peak,
+            max_depth: self.counters.max_shadow_depth,
+        }
+    }
+
     fn snapshot(&self, state: &WordState) -> WordState {
         state.clone()
     }
@@ -605,10 +640,15 @@ impl<'a> WordRunner<'a> {
     where
         F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
     {
+        if !self.config.stack_base.is_multiple_of(16) || self.config.stack_base < 0x2000 {
+            return Err(WordError::MalformedFrame {
+                reason: "stack base must be 16-byte aligned above the entry frame",
+            });
+        }
         self.shared_nested.set(self.config.max_nested_steps);
         self.shared_shadow_bytes.set(0);
-        self.shared_stack_top.set(SHADOW_STACK_BASE);
-        self.run_with_events_at_sp(arguments, objects, hook, 0x1000)
+        self.shared_stack_top.set(self.config.stack_base);
+        self.run_with_events_at_sp(arguments, objects, hook, 0x1000, BTreeMap::new())
     }
 
     fn run_with_events_at_sp<F>(
@@ -617,6 +657,7 @@ impl<'a> WordRunner<'a> {
         objects: &mut RuntimeObjects,
         hook: &mut F,
         sp: u64,
+        memory: BTreeMap<u64, u64>,
     ) -> Result<WordOutcome, WordError>
     where
         F: FnMut(&WordEvent, &mut RuntimeObjects) -> Result<WordHookAction, WordError>,
@@ -631,9 +672,10 @@ impl<'a> WordRunner<'a> {
         let mut state = WordState {
             x: [0; 32],
             fpr: [0.0; 32],
-            memory: BTreeMap::new(),
+            memory,
             flags: WordFlags::default(),
             sp,
+            fp: sp.saturating_sub(u64::from(self.compiled.linked.frame.frame_size)),
         };
         state.x[27] = ValueBits::from_i32(0).raw();
         state.x[28] = self.config.budget;
@@ -703,6 +745,10 @@ impl<'a> WordRunner<'a> {
                 });
             }
             if steps >= self.config.runner.max_steps {
+                self.counters.budget_exhaustions += 1;
+                self.counters.max_budget_depth =
+                    self.counters.max_budget_depth.max(self.call_depth);
+                self.last_state = Some(state.clone());
                 return Err(WordError::StepLimit {
                     limit: self.config.runner.max_steps,
                 });
@@ -784,12 +830,17 @@ impl<'a> WordRunner<'a> {
                     access_slows: self.access_slows.clone(),
                     access_snippets: self.access_snippets.clone(),
                     call_traces: self.call_traces.clone(),
+                    stack: self.stack_stats(),
                 });
             }
 
             if self.call_depth > 0 {
                 let remaining = self.shared_nested.get();
                 if remaining == 0 {
+                    self.counters.budget_exhaustions += 1;
+                    self.counters.max_budget_depth =
+                        self.counters.max_budget_depth.max(self.call_depth);
+                    self.last_state = Some(state.clone());
                     return Err(WordError::Limit {
                         what: "nested-steps",
                         limit: self.config.max_nested_steps,
@@ -820,6 +871,7 @@ impl<'a> WordRunner<'a> {
                     access_slows: self.access_slows.clone(),
                     access_snippets: self.access_snippets.clone(),
                     call_traces: self.call_traces.clone(),
+                    stack: self.stack_stats(),
                 });
             }
             if word == 0xD503201F {
@@ -1240,6 +1292,31 @@ impl<'a> WordRunner<'a> {
         Ok(())
     }
 
+    fn unwind_aborted_call(&mut self, state: &mut WordState, leaf: Option<WordCounters>) {
+        if let Some(leaf) = leaf {
+            self.counters.nested_steps += leaf.steps;
+            self.counters.hook_throws += leaf.hook_throws;
+            self.counters.budget_exhaustions += leaf.budget_exhaustions;
+            self.counters.max_budget_depth =
+                self.counters.max_budget_depth.max(leaf.max_budget_depth);
+        }
+        if let Some(frame) = self.shadow.pop() {
+            self.shared_shadow_bytes
+                .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
+            self.shared_stack_top.set(frame.spill_base);
+            for (register, value) in &frame.caller_saved {
+                state.x[register.code() as usize] = *value;
+            }
+            for (register, value) in &frame.saved_callee {
+                state.x[register.code() as usize] = *value;
+            }
+            self.counters.registers_restored += frame.caller_saved.len() + frame.saved_callee.len();
+            self.counters.shadow_pops += 1;
+        }
+        self.counters.call_aborts += 1;
+        self.last_state = Some(state.clone());
+    }
+
     fn service_call<F>(
         &mut self,
         site: super::script::CallHandoffSite,
@@ -1330,9 +1407,9 @@ impl<'a> WordRunner<'a> {
             .map(|index| spill_base + 16 + index as u64 * 8)
             .collect();
         let saved_base = spill_base + 16 + argument_count as u64 * 8;
-        let child_sp = (spill_base + record_bytes as u64).next_multiple_of(16);
-        let child_spill = u64::from(leaf.compiled.linked.frame.spill_bytes);
-        let spill_end = (child_sp + child_spill.max(8)).next_multiple_of(16);
+        let child_frame = u64::from(leaf.compiled.linked.frame.frame_size);
+        let child_sp = (spill_base + record_bytes as u64 + child_frame + 16).next_multiple_of(16);
+        let spill_end = child_sp;
         let frame_bytes = (spill_end - spill_base) as usize;
         let total_shadow_bytes = self.shared_shadow_bytes.get();
         if self.call_depth + 1 > self.config.max_shadow_frames
@@ -1344,7 +1421,8 @@ impl<'a> WordRunner<'a> {
                 actual: self.shadow.len() + 1,
             });
         }
-        if self.call_traces.len() < self.config.runner.max_slow_events {
+        let trace_index = if self.call_traces.len() < self.config.runner.max_slow_events {
+            let index = self.call_traces.len();
             self.call_traces.push(WordCallTrace {
                 pc: site.pc,
                 resume_pc: site.resume_pc,
@@ -1353,13 +1431,19 @@ impl<'a> WordRunner<'a> {
                 resume_live: descriptor.resume_map.len(),
                 dst_home: descriptor.dst_home,
                 return_value: None,
+                frame_pointer: child_sp - child_frame,
                 spill_base,
                 spill_end,
                 receiver_slot,
                 return_slot,
                 argument_slots: argument_slots.clone(),
+                recovered: false,
+                live_values: Vec::new(),
             });
-        }
+            Some(index)
+        } else {
+            None
+        };
         self.counters.hook_events += 1;
         let action = hook(
             &WordEvent::Call {
@@ -1395,6 +1479,7 @@ impl<'a> WordRunner<'a> {
             dst_home: descriptor.dst_home,
             saved_callee: saved_callee.clone(),
             caller_sp: state.sp,
+            frame_pointer: child_sp - child_frame,
             spill_base,
             spill_end,
             receiver_slot,
@@ -1431,30 +1516,36 @@ impl<'a> WordRunner<'a> {
             objects,
             hook,
             child_sp,
+            state.memory.clone(),
         );
         let outcome = match leaf_result {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.counters.nested_steps += leaf_runner.counters().steps;
-                self.counters.hook_throws += leaf_runner.counters().hook_throws;
-                self.counters.call_aborts += 1;
-                let frame = self.shadow.pop().expect("shadow frame");
-                self.shared_shadow_bytes
-                    .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
-                self.shared_stack_top.set(frame.spill_base);
-                for (register, value) in &frame.caller_saved {
-                    state.x[register.code() as usize] = *value;
-                }
-                for (register, value) in &frame.saved_callee {
-                    state.x[register.code() as usize] = *value;
-                }
-                self.counters.registers_restored +=
-                    frame.caller_saved.len() + frame.saved_callee.len();
-                self.counters.shadow_pops += 1;
-                self.last_state = Some(state.clone());
+                let leaf_counters = leaf_runner.counters();
+                self.unwind_aborted_call(state, Some(leaf_counters));
                 return Err(error);
             }
         };
+        let call_value = if let Some(exit) = &outcome.side_exit {
+            match leaf_runner.recover(exit, objects) {
+                Ok(recovered) => {
+                    self.counters.nested_recoveries += 1;
+                    if let Some(index) = trace_index {
+                        self.call_traces[index].recovered = true;
+                        self.call_traces[index].live_values = exit.live.clone();
+                    }
+                    recovered.value
+                }
+                Err(error) => {
+                    let leaf_counters = leaf_runner.counters();
+                    self.unwind_aborted_call(state, Some(leaf_counters));
+                    return Err(error);
+                }
+            }
+        } else {
+            outcome.value
+        };
+        state.memory = outcome.state.memory.clone();
         self.counters.nested_steps += outcome.steps + outcome.counters.nested_steps;
         self.counters.calls += 1 + outcome.counters.calls;
         self.counters.shadow_pushes += outcome.counters.shadow_pushes;
@@ -1468,6 +1559,12 @@ impl<'a> WordRunner<'a> {
         self.counters.returns += outcome.counters.returns;
         self.counters.call_aborts += outcome.counters.call_aborts;
         self.counters.registers_restored += outcome.counters.registers_restored;
+        self.counters.nested_recoveries += outcome.counters.nested_recoveries;
+        self.counters.budget_exhaustions += outcome.counters.budget_exhaustions;
+        self.counters.max_budget_depth = self
+            .counters
+            .max_budget_depth
+            .max(outcome.counters.max_budget_depth);
         self.counters.max_shadow_depth = self
             .counters
             .max_shadow_depth
@@ -1482,14 +1579,10 @@ impl<'a> WordRunner<'a> {
             }
             self.call_traces.push(trace.clone());
         }
-        if let Some(index) = self
-            .call_traces
-            .iter()
-            .rposition(|trace| trace.pc == site.pc && trace.return_value.is_none())
-        {
-            self.call_traces[index].return_value = Some(outcome.value);
+        if let Some(index) = trace_index {
+            self.call_traces[index].return_value = Some(call_value);
         }
-        state.memory.insert(return_slot, outcome.value);
+        state.memory.insert(return_slot, call_value);
         let frame = self.shadow.pop().expect("shadow frame");
         self.shared_shadow_bytes
             .set(self.shared_shadow_bytes.get().saturating_sub(frame.bytes));
@@ -1504,7 +1597,7 @@ impl<'a> WordRunner<'a> {
         }
         self.counters.shadow_pops += 1;
         if let Some(home) = descriptor.dst_home {
-            self.write_home(state, home, outcome.value);
+            self.write_home(state, home, call_value);
         }
         self.counters.returns += 1;
         self.counters.hook_events += 1;
@@ -1512,7 +1605,7 @@ impl<'a> WordRunner<'a> {
             &WordEvent::Return {
                 pc: site.pc,
                 resume_pc: site.resume_pc,
-                value: outcome.value,
+                value: call_value,
             },
             objects,
         )?;
