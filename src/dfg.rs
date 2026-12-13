@@ -55,6 +55,7 @@ mod dominators;
 mod eval;
 mod frontiers;
 mod graph;
+mod heap;
 mod incdec;
 mod ir;
 mod lognot;
@@ -108,6 +109,11 @@ pub use graph::{
     CodeOrigin, ConstantValue, ConvKind, DfgGraph, GraphError, IsPred, LooseEqKind, Node, NodeKind,
     NullishKind, Prediction, RelOp, StrictEqKind, TypeTestKind, build_function_graph, build_graph,
     build_script_graph,
+};
+pub use heap::{
+    AbstractHeap, AbstractHeapKind, ArrayAccessFeedback, ArrayBoundsMode, ArrayMode, ArrayShape,
+    CallFeedback, CalleeId, ClobberSet, DfgProfileData, HeapPayload, PropertyAccessFeedback,
+    PropertyId, PropertyOffset, PrototypeChainId, StructureId, clobberize,
 };
 pub use incdec::{
     DEFAULT_INCDEC_INSTRUCTION_BUDGET, DEFAULT_INCDEC_SITE_BUDGET, DfgIncDecPlan, DfgIncDecSite,

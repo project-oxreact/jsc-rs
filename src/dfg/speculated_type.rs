@@ -17,6 +17,16 @@ pub struct SpeculatedType(u64);
 impl SpeculatedType {
     /// `SpecNone`.
     pub const NONE: u64 = 0;
+    /// `SpecFinalObject`.
+    pub const FINAL_OBJECT: u64 = 1 << 0;
+    /// `SpecArray`.
+    pub const ARRAY: u64 = 1 << 1;
+    /// `SpecFunction`.
+    pub const FUNCTION: u64 = 1 << 2;
+    /// `SpecObjectOther`.
+    pub const OBJECT_OTHER: u64 = 1 << 31;
+    /// `SpecObject` (bits 0..=31 cover all JSObject subtypes in `SpeculatedType.h`).
+    pub const OBJECT: u64 = 0xFFFF_FFFF;
     /// `SpecStringIdent | SpecStringVar` (`SpecString`).
     pub const STRING: u64 = (1 << 32) | (1 << 33) | (1 << 34);
     /// `SpecSymbol`.
@@ -51,6 +61,10 @@ impl SpeculatedType {
     pub const MISC: u64 = Self::BOOLEAN | Self::OTHER;
     /// `SpecHeapBigInt` (`SpecBigInt`).
     pub const HEAP_BIGINT: u64 = 1 << 48;
+    /// `SpecCell` (`SpecObject | SpecString | SpecSymbol | SpecHeapBigInt`).
+    pub const CELL: u64 = Self::OBJECT | Self::STRING | Self::SYMBOL | Self::HEAP_BIGINT;
+    /// `SpecBytecodeTop` (all bytecode-observable JS value types).
+    pub const BYTECODE_TOP: u64 = Self::CELL | Self::BYTECODE_NUMBER | Self::MISC;
 
     /// `SpecNone`: nothing known.
     #[must_use]
