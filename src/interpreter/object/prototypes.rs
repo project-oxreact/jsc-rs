@@ -78,6 +78,7 @@ pub(super) struct Prototypes {
     function: Value,
     pub(super) async_iterator: Value,
     pub(super) async_generator: Value,
+    pub(super) async_function: Value,
     pub(super) async_generator_function: Value,
     pub(super) generator: Value,
     pub(super) generator_function: Value,
@@ -140,6 +141,7 @@ impl Prototypes {
             self.function,
             self.async_iterator,
             self.async_generator,
+            self.async_function,
             self.async_generator_function,
             self.generator,
             self.generator_function,
@@ -956,31 +958,6 @@ impl Realm {
         )?;
         let (generator, generator_function) =
             self.generator_prototypes(iterator_prototype, function_prototype, false)?;
-        let generator_constructor = self.dynamic_intrinsic(
-            function,
-            "GeneratorFunction",
-            HostConstructor::GeneratorFunction,
-        )?;
-        for (owner, key, value, configurable) in [
-            (
-                generator_constructor,
-                "prototype",
-                generator_function,
-                false,
-            ),
-            (
-                generator_function,
-                "constructor",
-                generator_constructor,
-                true,
-            ),
-        ] {
-            space.define_own_property(
-                owner,
-                &key.into(),
-                &Descriptor::data(Some(value), Some(false), Some(false), Some(configurable)),
-            )?;
-        }
         let async_iterator = space.new_object(Some(object))?;
         for (symbol, name, method) in [
             (
@@ -1004,6 +981,39 @@ impl Realm {
         }
         let (async_generator, async_generator_function) =
             self.generator_prototypes(async_iterator, function_prototype, true)?;
+        let async_function = space.new_object(Some(function_prototype))?;
+        self.define_tag(async_function, "AsyncFunction")?;
+        // These constructors are reached through each kind's prototype,
+        // not global bindings. Each realm owns its native constructor.
+        for (prototype, label, kind) in [
+            (
+                generator_function,
+                "GeneratorFunction",
+                HostConstructor::GeneratorFunction,
+            ),
+            (
+                async_function,
+                "AsyncFunction",
+                HostConstructor::AsyncFunction,
+            ),
+            (
+                async_generator_function,
+                "AsyncGeneratorFunction",
+                HostConstructor::AsyncGeneratorFunction,
+            ),
+        ] {
+            let constructor = self.dynamic_intrinsic(function, label, kind)?;
+            for (owner, key, value, configurable) in [
+                (constructor, "prototype", prototype, false),
+                (prototype, "constructor", constructor, true),
+            ] {
+                space.define_own_property(
+                    owner,
+                    &key.into(),
+                    &Descriptor::data(Some(value), Some(false), Some(false), Some(configurable)),
+                )?;
+            }
+        }
         let object_constructor = self.install_object(global, object, function_prototype)?;
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let (date, date_constructor) = self.install_date(global, object, function_prototype)?;
@@ -1023,6 +1033,7 @@ impl Realm {
             array_constructor,
             async_iterator,
             async_generator,
+            async_function,
             async_generator_function,
             generator,
             generator_function,

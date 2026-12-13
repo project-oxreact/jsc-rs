@@ -25,6 +25,8 @@ pub(crate) enum HostConstructor {
     Eval,
     Function,
     GeneratorFunction,
+    AsyncFunction,
+    AsyncGeneratorFunction,
     FunctionPrototype,
     RegExp,
     Proxy,
@@ -35,6 +37,18 @@ pub(crate) enum HostConstructor {
     BigInt,
     /// A function of the `WebAssembly` namespace.
     Wasm(super::wasm::WasmFunction),
+}
+
+impl HostConstructor {
+    pub(in crate::interpreter) fn dynamic_function_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::Function => Some("function"),
+            Self::GeneratorFunction => Some("function*"),
+            Self::AsyncFunction => Some("async function"),
+            Self::AsyncGeneratorFunction => Some("async function*"),
+            _ => None,
+        }
+    }
 }
 
 impl ObjectRef {
@@ -414,6 +428,8 @@ impl Realm {
                     HostConstructor::Array
                         | HostConstructor::Function
                         | HostConstructor::GeneratorFunction
+                        | HostConstructor::AsyncFunction
+                        | HostConstructor::AsyncGeneratorFunction
                         | HostConstructor::Eval
                         | HostConstructor::FunctionPrototype
                 )

@@ -116,7 +116,7 @@ pub(super) enum Input<'a> {
     Eval(&'a RuntimeValue),
     Function {
         args: &'a [RuntimeValue],
-        generator: bool,
+        prefix: &'static str,
     },
 }
 
@@ -165,14 +165,14 @@ impl Input<'_> {
                 append(value, &mut text)?;
                 DynamicGoal::Eval
             }
-            Self::Function { args, generator } => {
+            Self::Function { args, prefix } => {
                 if args.len() > MAX_SOURCE {
                     return Err(limit);
                 }
                 let (body, params) = args
                     .split_last()
                     .map_or((None, &[][..]), |(last, params)| (Some(last), params));
-                text.extend(if generator { "function*" } else { "function" }.encode_utf16());
+                text.extend(prefix.encode_utf16());
                 text.extend(" anonymous".encode_utf16());
                 let start = text.len();
                 text.push(b'(' as u16);

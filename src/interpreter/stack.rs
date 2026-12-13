@@ -1626,22 +1626,20 @@ fn execute_script_inner<B: ScriptHost>(
                         };
                         Some((dynamic::Input::Eval(input), direct))
                     }
-                    Some(HostConstructor::Function | HostConstructor::GeneratorFunction)
-                        if args
+                    Some(kind) if let Some(prefix) = kind.dynamic_function_prefix() => {
+                        let input = if args
                             .iter()
-                            .any(|arg| matches!(arg, RuntimeValue::Object(_))) =>
-                    {
-                        Some((dynamic::Input::Convert, None))
+                            .any(|arg| matches!(arg, RuntimeValue::Object(_)))
+                        {
+                            dynamic::Input::Convert
+                        } else {
+                            dynamic::Input::Function {
+                                args: &args,
+                                prefix,
+                            }
+                        };
+                        Some((input, None))
                     }
-                    Some(
-                        kind @ (HostConstructor::Function | HostConstructor::GeneratorFunction),
-                    ) => Some((
-                        dynamic::Input::Function {
-                            args: &args,
-                            generator: kind == HostConstructor::GeneratorFunction,
-                        },
-                        None,
-                    )),
                     _ => None,
                 };
                 if let Some((input, direct)) = request {

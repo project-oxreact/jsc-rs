@@ -70,6 +70,8 @@ impl Realm {
             } else {
                 self.prototypes()?.generator_function
             }
+        } else if matches!(kind, FunctionKind::Async { .. }) {
+            self.prototypes()?.async_function
         } else {
             self.prototypes()?.function_prototype
         };

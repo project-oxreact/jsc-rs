@@ -722,10 +722,22 @@ impl<'a> Compiler<'a> {
         let mut aliases = self.reserve_hoists(p, owner)?;
         self.mutable_functions(p, body, &mut aliases)?;
         self.compile_declarations(p, body, &aliases, depth)?;
-        // Every generator exposes GeneratorFunction via its prototype,
+        // A function can expose a dynamic constructor via its prototype,
         // even when the script never mentions Function or eval by name.
         if self.base == 0
-            && (self.argument_references.dynamic || p.functions.iter().any(|f| f.is_generator))
+            && (self.argument_references.dynamic
+                || p.functions.iter().any(|f| f.is_generator || f.is_async)
+                || p.expressions.iter().any(|e| {
+                    let ExprKind::Member {property, ..}=&e.kind else {return false};
+                    match property {
+                        parser::Property::Named(key)=> key=="constructor",
+                        parser::Property::Computed(key)=>matches!(
+                            &p.expr(*key).kind,
+                            ExprKind::String(units) if units.iter().copied().eq("constructor".encode_utf16())
+                        ),
+                        _=>false,
+                    }
+                }))
         {
             // Capture script lexical addresses before any initializer can
             // run. Global code may be invoked on either side of the TDZ.

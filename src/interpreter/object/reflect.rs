@@ -106,6 +106,10 @@ impl Runtime<'_> {
                     .callback_info()
                     .is_some_and(|info| info.constructible)
                     || object.bound_constructor()
+                    || object
+                        .host_constructor()
+                        .and_then(super::HostConstructor::dynamic_function_prefix)
+                        .is_some()
                     || object.proxy_callable(true)
                     || object.host_constructor() == Some(super::HostConstructor::Proxy)
                 {
@@ -191,7 +195,14 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        if native {
+        if native
+            || (target != new_target
+                && target
+                    .object()?
+                    .host_constructor()
+                    .and_then(super::HostConstructor::dynamic_function_prefix)
+                    .is_some())
+        {
             return Err(Error::Unsupported {
                 offset: site.offset,
                 opcode: "Reflect.construct native constructor",

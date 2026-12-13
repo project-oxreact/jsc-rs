@@ -526,9 +526,12 @@ impl HostConstructor {
                 let this = if construct { &undefined } else { receiver };
                 runtime.wasm_function(function, this, args, construct, target, site)
             }
-            Self::Date | Self::Function | Self::GeneratorFunction | Self::Error(_) => {
-                Err(runtime.unsupported(site))
-            }
+            Self::Date
+            | Self::Function
+            | Self::GeneratorFunction
+            | Self::AsyncFunction
+            | Self::AsyncGeneratorFunction
+            | Self::Error(_) => Err(runtime.unsupported(site)),
             Self::CreateGlobalObject | Self::Eval | Self::Builtin(_) if !construct => {
                 Err(runtime.unsupported(site))
             }

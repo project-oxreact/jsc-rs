@@ -96,6 +96,14 @@ fn unpaired_surrogate_and_nul() {
 
 const CLASSES: &[Case] = &[
     (
+        "let A=(async()=>{}).constructor;let G=(async function*(){}).constructor;let a=A('x','return await x');let g=new G('x','yield x');gc();return [A.name,G.name,a.toString(),g.toString(),G.toString()].join('|')",
+        "AsyncFunction|AsyncGeneratorFunction|async function anonymous(x\n) {\nreturn await x\n}|async function* anonymous(x\n) {\nyield x\n}|function AsyncGeneratorFunction() {\n    [native code]\n}",
+    ),
+    (
+        "let C=(function(){})['constructor'];let f=C({toString(){return 'return 3'}});return f.toString()+'|'+f()",
+        "function anonymous(\n) {\nreturn 3\n}|3",
+    ),
+    (
         "class C /* c */ { constructor (x){this.x=x} static /*s*/ m ( ) { } get x(){return 0} } let t=Function.prototype.toString;return [t.call(C),C.m.toString(),Object.getOwnPropertyDescriptor(C.prototype,'x').get.toString()].join('|')",
         "class C /* c */ { constructor (x){this.x=x} static /*s*/ m ( ) { } get x(){return 0} }|m ( ) { }|get x(){return 0}",
     ),

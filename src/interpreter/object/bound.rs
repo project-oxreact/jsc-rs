@@ -181,6 +181,8 @@ impl ObjectRef {
                         | HostConstructor::Collection(_)
                         | HostConstructor::Function
                         | HostConstructor::GeneratorFunction
+                        | HostConstructor::AsyncFunction
+                        | HostConstructor::AsyncGeneratorFunction
                         | HostConstructor::RegExp
                         | HostConstructor::Proxy
                         | HostConstructor::Number
@@ -267,6 +269,8 @@ impl Realm {
                         | HostConstructor::RegExp
                         | HostConstructor::Function
                         | HostConstructor::GeneratorFunction
+                        | HostConstructor::AsyncFunction
+                        | HostConstructor::AsyncGeneratorFunction
                 )
             )
         {
