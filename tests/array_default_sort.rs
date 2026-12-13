@@ -440,17 +440,14 @@ fn default_sort_compares_functions_by_their_source() {
     assert_eq!(lines(FUNCTION_ORDER), FUNCTION_ORDER_OUT);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 1] = [
-    // The string of a date needs the time zone.
-    "print([new Date(0), 'a'].sort().length)",
-];
+const SORT_DATE: &str = "print([new Date(0), 'a'].sort().length)";
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
+fn sorting_dates_requires_local_time() {
+    if cfg!(feature = "system-icu") {
+        assert_eq!(lines(SORT_DATE), ["2"]);
+    } else {
+        assert!(refused(SORT_DATE));
     }
 }
 
@@ -551,15 +548,13 @@ fn native_programs() {
     }
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
+/// Check the native result even when this build has no local time zone.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_sort_results() {
     let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
-    }
+    let file = program_file(SORT_DATE);
+    let output = run_program(&native, Some(&library), &file);
+    std::fs::remove_file(&file).expect("remove the program");
+    assert_eq!(output.trim(), "2");
 }

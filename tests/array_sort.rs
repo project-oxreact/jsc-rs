@@ -191,14 +191,15 @@ fn sort_rejects_unsupported_inputs_and_bounds_cached_keys() {
     let output = run_script(
         env!("CARGO_BIN_EXE_jsc").as_ref(),
         None,
-        "var a=[new Date(2000),new Date(1000)];a.sort();",
+        "var a=[new Date(2000),new Date(1000)];a.sort();print(a[0].getTime(), a[1].getTime())",
     );
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Unsupported"),
-        "{:?}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if cfg!(feature = "system-icu") {
+        assert_success("rust", &output);
+        assert_eq!(output.stdout, b"1000 2000\n");
+    } else {
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Unsupported"));
+    }
 
     let output = run_script(
         env!("CARGO_BIN_EXE_jsc").as_ref(),

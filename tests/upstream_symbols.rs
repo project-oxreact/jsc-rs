@@ -186,10 +186,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("Invalid or unsupported binding target at UTF-16 offset 1350"),
     ),
     // The script replaces `String.prototype[Symbol.toPrimitive]`.
-    (
-        "ropes-symbol-toprimitive.js",
-        Fails("Unsupported { offset: 0, opcode: \"Symbol.toPrimitive\" }"),
-    ),
+    ("ropes-symbol-toprimitive.js", Passes),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
         Passes,

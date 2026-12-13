@@ -420,20 +420,23 @@ fn a_sort_that_script_reads_reserves_storage_and_gives_it_back() {
     assert_eq!(out, ["1 99"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 2] = [
-    // An object that does not inherit the method is a TypeError natively.
-    "try { print(({ length: 2, 0: 2, 1: 1 }).sort()) } catch (e) { print(e.name) }",
-    // The string of a date needs the time zone.
-    "var a = [new Date(0), 'a']; Object.defineProperty(a, 1, { get: function () { return 'b' }, set: function () {}, configurable: true }); print(a.sort().length)",
-];
+const SORT_DATE: &str = "var a = [new Date(0), 'a']; Object.defineProperty(a, 1, { get: function () { return 'b' }, set: function () {}, configurable: true }); print(a.sort().length)";
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
+fn sorting_dates_requires_local_time() {
+    if cfg!(feature = "system-icu") {
+        assert_eq!(lines(SORT_DATE), ["2"]);
+    } else {
+        assert!(refused(SORT_DATE));
     }
+}
+
+const MISSING_METHOD: &str =
+    "try { print(({ length: 2, 0: 2, 1: 1 }).sort()) } catch (e) { print(e.name) }";
+
+#[test]
+fn missing_method_is_refused() {
+    assert!(refused(MISSING_METHOD));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -546,15 +549,15 @@ fn native_throws_what_this_engine_reports_as_a_limit() {
     );
 }
 
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
+/// Check the native result even when this build has no local time zone.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
+fn native_sort_results() {
     let (native, library) = live_binaries();
-    for source in REFUSED {
+    for (source, expected) in [(SORT_DATE, "2"), (MISSING_METHOD, "TypeError")] {
         let file = program_file(source);
         let output = run_program(&native, Some(&library), &file);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
+        assert_eq!(output.trim(), expected, "{source}");
     }
 }

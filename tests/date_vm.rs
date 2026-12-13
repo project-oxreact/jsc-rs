@@ -161,13 +161,15 @@ fn now_is_whole_milliseconds_inside_the_call_window() {
             .as_millis() as f64
     };
     let before = millis();
-    let out = lines("print(Date.now(), new Date().getTime(), new Date().getTime() - Date.now())");
+    let out = lines(
+        "let beforeDate = new Date().getTime(); print(Date.now(), beforeDate, Date.now() - beforeDate)",
+    );
     let after = millis();
     let numbers: Vec<f64> = out[0].split(' ').map(|n| n.parse().unwrap()).collect();
     for n in &numbers[..2] {
         assert!(before <= *n && *n <= after && n.fract() == 0.0, "{n}");
     }
-    assert!((0.0..=5000.0).contains(&numbers[2]));
+    assert!((0.0..=after - before).contains(&numbers[2]));
 }
 
 #[test]
@@ -221,25 +223,42 @@ fn unsupported_paths_fail_explicitly() {
         "let d=new Date(0);d.valueOf=()=>NaN;JSON.stringify(d)",
         "let d=new Date(0);d.toString=()=>1;print(d)",
         "[[new Date(0)], 2].toString()",
-        // These operations still lack a general ToPrimitive call path.
-        "new Date(0) + 1",
-        "1 + new Date(0)",
-        "'' + new Date(0)",
-        "`${new Date(0)}`",
         "parseInt(new Date(0))",
         "parseFloat(new Date(0))",
         "'abc'.indexOf(new Date(0))",
         "'abc'.concat(new Date(0))",
-        // Loose equality converts by the default hint.
-        "new Date(0) == 0",
-        "0 != new Date(0)",
-        "new Date(0) == 'x'",
     ] {
         let result = script(source).execute_value(10_000);
         assert!(
             matches!(result, Err(Error::Unsupported { .. })),
             "{source}: {result:?}"
         );
+    }
+}
+
+#[test]
+fn implicit_date_conversions_use_the_local_zone() {
+    let cases = [
+        ("new Date(0) + 1", "text + 1"),
+        ("1 + new Date(0)", "1 + text"),
+        ("'' + new Date(0)", "text"),
+        ("`${new Date(0)}`", "text"),
+        ("new Date(0) == 0", "false"),
+        ("0 != new Date(0)", "true"),
+        ("new Date(0) == 'x'", "false"),
+    ];
+    for (source, expected) in cases {
+        if cfg!(feature = "system-icu") {
+            let test =
+                format!("let text = new Date(0).toString(); print(({source}) === ({expected}))");
+            assert_eq!(lines(&test), ["true"], "{source}");
+        } else {
+            let result = script(source).execute_value(10_000);
+            assert!(
+                matches!(result, Err(Error::Unsupported { .. })),
+                "{source}: {result:?}"
+            );
+        }
     }
 }
 
