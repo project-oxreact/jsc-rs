@@ -263,7 +263,9 @@ impl Runtime<'_> {
             return Ok(true);
         }
         if is_nullish(receiver) {
-            return Ok(false);
+            // Let the ordinary property read throw at the member expression
+            // before any arguments run, even for a virtual method name.
+            return Ok(true);
         }
         // Method syntax must perform [[Get]] on a proxy, never a speculative [[HasProperty]].
         if let R::Object(proxy) = receiver

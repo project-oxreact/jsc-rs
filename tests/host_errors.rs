@@ -55,6 +55,9 @@ try { let s='x'; s.toPrecision(2); } catch(e) { print(e.name+'|'+e.message); }
 try { let o={}; o.toExponential(2); } catch(e) { print(e.name+'|'+e.message); }
 try { let n=null; n.toFixed(2); } catch(e) { print(e.name+'|'+e.message); }
 try { let n; n.toFixed(2); } catch(e) { print(e.name+'|'+e.message); }
+let calls=0;
+try { let n=null; n.toPrecision(++calls); } catch(e) { print(e.name, calls); }
+try { let n; n.toExponential(++calls); } catch(e) { print(e.name, calls); }
 try { let s='x'; s.toFixed(101); } catch(e) { print(e.name+'|'+e.message); }
 try { 'x'.repeat(-1); } catch(e) { print(e.name+'|'+e.message); }
 try { 'x'.repeat(Infinity); } catch(e) { print(e.name+'|'+e.message); }
