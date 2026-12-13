@@ -163,6 +163,12 @@ impl Procedure {
         right: ValueId,
     ) -> Result<ValueId, ValueError> {
         let kind = if chill {
+            if !Kind::new(opcode).has_is_chill() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "chill bit on a non-Div/Mod opcode",
+                });
+            }
             Kind::chill(opcode)
         } else {
             Kind::new(opcode)
@@ -234,10 +240,15 @@ impl Procedure {
         left: ValueId,
         right: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(
+        if !matches!(
             opcode,
             Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
-        ));
+        ) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a checked arithmetic opcode",
+            });
+        }
         self.add_binary(opcode, false, origin, left, right)
     }
 
@@ -278,10 +289,15 @@ impl Procedure {
         value: ValueId,
         count: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(
+        if !matches!(
             opcode,
             Opcode::Shl | Opcode::SShr | Opcode::ZShr | Opcode::RotR | Opcode::RotL
-        ));
+        ) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a shift or rotate opcode",
+            });
+        }
         self.add_binary(opcode, false, origin, value, count)
     }
 
@@ -295,7 +311,12 @@ impl Procedure {
         left: ValueId,
         right: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(super::value::COMPARE_OPCODES.contains(&opcode));
+        if !super::value::COMPARE_OPCODES.contains(&opcode) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a comparison opcode",
+            });
+        }
         self.add_binary(opcode, false, origin, left, right)
     }
 
@@ -327,10 +348,12 @@ impl Procedure {
         origin: Origin,
         child: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(
-            opcode,
-            Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32
-        ));
+        if !matches!(opcode, Opcode::Trunc | Opcode::ZExt32 | Opcode::SExt32) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected an integer conversion opcode",
+            });
+        }
         self.add(Kind::new(opcode), origin, vec![child], Payload::None)
     }
 
@@ -355,10 +378,12 @@ impl Procedure {
         left: ValueId,
         right: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(
-            opcode,
-            Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor
-        ));
+        if !matches!(opcode, Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a bitwise opcode",
+            });
+        }
         self.add_binary(opcode, false, origin, left, right)
     }
 
@@ -394,10 +419,12 @@ impl Procedure {
         origin: Origin,
         child: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(
-            opcode,
-            Opcode::Ceil | Opcode::Floor | Opcode::FTrunc
-        ));
+        if !matches!(opcode, Opcode::Ceil | Opcode::Floor | Opcode::FTrunc) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a floating point rounding opcode",
+            });
+        }
         self.add(Kind::new(opcode), origin, vec![child], Payload::None)
     }
 
@@ -422,7 +449,12 @@ impl Procedure {
         left: ValueId,
         right: ValueId,
     ) -> Result<ValueId, ValueError> {
-        debug_assert!(matches!(opcode, Opcode::FMin | Opcode::FMax));
+        if !matches!(opcode, Opcode::FMin | Opcode::FMax) {
+            return Err(ValueError::BadType {
+                opcode,
+                detail: "expected a floating point minimum or maximum opcode",
+            });
+        }
         self.add_binary(opcode, false, origin, left, right)
     }
 

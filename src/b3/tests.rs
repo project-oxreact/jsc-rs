@@ -2267,3 +2267,30 @@ fn fminmax_folds_handle_signed_zero_and_nan() {
     let id = proc.add_fmin(Origin::NONE, idd, cd).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+#[test]
+fn specialized_builders_reject_wrong_opcodes_before_insertion() {
+    let mut p = Procedure::new();
+    let origin = Origin::NONE;
+    let x = p.add_const32(origin, 1);
+    let y = p.add_const_double(origin, 2.0);
+    let before = p.len();
+    // Each input would be legal for the general builder. The specialized
+    // builders must enforce the requested operation in release builds too.
+    for result in [
+        p.add_binary(Opcode::Add, true, origin, x, x),
+        p.add_checked(Opcode::Add, origin, x, x),
+        p.add_shift(Opcode::Add, origin, x, x),
+        p.add_compare(Opcode::Add, origin, x, x),
+        p.add_conversion(Opcode::Neg, origin, x),
+        p.add_bitwise(Opcode::Add, origin, x, x),
+        p.add_rounding(Opcode::Neg, origin, y),
+        p.add_fminmax(Opcode::Add, origin, y, y),
+    ] {
+        assert!(
+            matches!(result, Err(ValueError::BadType { .. })),
+            "{result:?}"
+        );
+    }
+    assert_eq!(p.len(), before);
+}
