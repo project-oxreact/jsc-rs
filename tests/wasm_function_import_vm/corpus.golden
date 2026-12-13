@@ -1,0 +1,65 @@
+var q=p(); return c(CADD,q.add).call(2,3); => 5
+var q=p(); return c(CSEVEN,q.seven).call(); => 7
+var q=p(); return c(CNEG,q.neg).call(5); => -5
+var q=p(); return c(CI64,q.id64).call(123456789012345678n)+""; => "123456789012345678"
+var q=p(); return c(CF64,q.fadd).call(1.5,2.25); => 3.75
+var q=p(); return c(CADD,q.add).call(2147483647,1); => -2147483648
+var q=p(); return c(CADD,q.add).call("7",1.9); => 8
+var q=p(); return c(CADD,q.add).call(); => 0
+var q=p(); return c(CI64,q.id64).call(1); !! TypeError: Invalid argument type in ToBigInt operation
+var q=p(); return c(CI64,q.id64).call(2n**64n+5n)+""; => "5"
+var q=p(); var d=c(CADD,q.add); return [d.re===q.add,d.re2===q.add,d.re===d.re2]; => [true,true,true]
+var q=p(); var d=c(CADD,q.add); return [d.re.name,d.re.length,typeof d.re,d.re instanceof Function]; => ["0",2,"function",true]
+var q=p(); var d=c(CADD,q.add); return [d.call===q.add,d.call===d.re,d.call.name,d.call.length]; => [false,false,"1",2]
+var q=p(); var d=c(CADD,q.add); return [d.tab.get(0)===q.add,d.tab.get(0)===d.re,d.tab.get(1)===d.call]; => [true,true,true]
+var q=p(); var d=c(CADD,q.add2); return [d.re===q.add,d.re===q.add2]; => [true,true]
+var q=p(); var d=c(CSEVEN,q.seven); return [d.re===q.seven,d.re()]; => [true,7]
+var q=p(); var d=c(CADD,q.add); return [d.re(4,5),d.re2(6,7),d.tab.get(0)(1,1),d.tab.get(1)(3,4)]; => [9,13,2,7]
+var q=p(); var d=c(CADD,q.add); var e=c(CADD,d.re); return [e.re===q.add,e.call(1,2),e.tab.get(0)===q.add]; => [true,3,true]
+var q=p(); var d=c(CADD,q.add); var e=c(CADD,d.re); var f=c(CADD,e.re2); return [f.re===q.add,f.call(8,9)]; => [true,17]
+var q=p(); var d=c(CADD,q.add); var e=c(CADD,d.call); return [e.re===d.call,e.re===q.add,e.call(10,11)]; => [true,false,21]
+var q=p(); var d=c(CADD,q.add), e=c(CADD,q.add); return [d.re===e.re,d.call===e.call,d.call(1,2)+e.call(3,4)]; => [true,false,10]
+var q=p(), r=p(); var d=c(CADD,q.add), e=c(CADD,r.add); return [d.re===e.re,d.re===q.add,e.re===r.add,e.call(1,1)]; => [false,true,true,2]
+var q=p(); var h=q.tab.get(2); var d=c(CNEG,h); return [d.re===h,d.re.name,d.call(21),d.tab.get(0)===h]; => [true,"8",42,true]
+var q=p(); var h=q.tab.get(2); var d=c(CNEG,h); return [d.re===q.tab.get(2),h(4)]; => [true,8]
+var q=p(); var d=c(CADD,q.tab.get(0)); return [d.re===q.add,d.call(2,2)]; => [true,4]
+var q=p(); return c(CSEVEN,q.add); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CADD,q.seven); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CNEG,q.add); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CADD,q.neg); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CI64,q.neg); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CF64,q.add); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CVOID,q.seven); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CSEVEN,q.boom); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CADD,q.fadd); !! LinkError: imported function env:f signature doesn't match the provided WebAssembly function's signature (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CSEVEN,1); !! LinkError: import function env:f must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CSEVEN,undefined); !! LinkError: import function env:f must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CSEVEN,{}); !! LinkError: import function env:f must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return c(CSEVEN,q.tab); !! LinkError: import function env:f must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return inst(CSEVEN,{env:{}}); !! LinkError: import function env:f must be callable (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return inst(CSEVEN,{}); !! TypeError: import env:f must be an object (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); var d=c(CVOID,q.boom); return d.call(); !! RuntimeError: Unreachable code should not be executed (evaluating 'd.call()')
+var q=p(); var d=c(CVOID,q.boom); try{d.call()}catch(e){} return [d.call===q.boom,q.add(1,2)]; => [false,3]
+var q=p(); var d=c(CVOID,q.boom); try{d.call()}catch(e){} try{d.call()}catch(e){return e.name+e.message} => "RuntimeErrorUnreachable code should not be executed (evaluating 'd.call()')"
+var q=p(); var d=c(CADD,q.div); return [d.call(7,2),d.call(-7,2)]; => [3,-3]
+var q=p(); var d=c(CADD,q.div); return d.call(1,0); !! RuntimeError: Division by zero (evaluating 'd.call(1,0)')
+var q=p(); var d=c(CADD,q.div); return d.call(-2147483648,-1); !! RuntimeError: Integer overflow (evaluating 'd.call(-2147483648,-1)')
+var q=p(); var d=c(CADD,q.div); try{d.call(1,0)}catch(e){} return [d.call(9,3),q.div(8,2)]; => [3,4]
+var q=p(); return inst(STARTI,{env:{f:q.boom}}); !! RuntimeError: Unreachable code should not be executed (evaluating 'new WebAssembly.Instance(new WebAssembly.Module(b),i)')
+var q=p(); return inst(CVOID,{env:{f:q.boom}}).call; => undefined
+var q=p(); var v=c(CVOID,q.boom); return [typeof v.call,v.call===q.boom]; => ["function",false]
+var q=p(); var d=c(CADD,q.add); var t=new WebAssembly.Table({element:'funcref',initial:2}); t.set(0,d.re); t.set(1,d.call); return [t.get(0)===q.add,t.get(1)===d.call]; => [true,true]
+var q=p(); var d=c(CADD,q.add); return [Object.getOwnPropertyNames(d.re),Object.getOwnPropertyNames(d.call)]; => [["length","name"],["length","name"]]
+var q=p(); var d=c(CADD,q.add); return [JSON.stringify(d.re),JSON.stringify({a:d.re})]; => [null,"{}"]
+var q=p(); var d=c(CADD,q.add); var o=Object.keys(d); return o; => ["call","re","re2","tab"]
+var q=p(); var d=c(CADD,q.add); d.re.extra=1; return [q.add.extra===undefined,d.re.extra,d.re2.extra]; => [false,1,1]
+var q=p(); var d=c(CADD,q.add); q.add.mark=5; return [d.re.mark,d.call.mark,d.tab.get(0).mark]; => [5,null,5]
+var q=p(); var d=c(CADD,q.add); var f=d.re; d=null; q=null; churn(); return [f(2,3),f.name,f.length,f instanceof Function]; => [5,"0",2,true]
+var f=(function(){return c(CADD,p().add)})(); churn(); return [f.call(2,3),f.re(1,2),f.re.name,f.re===f.tab.get(0),f.re2===f.re]; => [5,3,"0",true,true]
+var f=(function(){var q=p(); var d=c(CADD,q.add); q=null; return d})(); churn(); churn(); var g=f.re; return [f.call(5,6),g===f.tab.get(0),g.name]; => [11,true,"0"]
+var f=(function(){return c(CNEG,p().tab.get(2))})(); churn(); return [f.call(8),f.re.name,f.re===f.tab.get(0),f.re(1)]; => [16,"8",true,2]
+var n=0; for(var i=0;i<30;i++){var d=c(CADD,p().add); n+=d.call(i,1)} churn(); return n; => 465
+var n=0; for(var i=0;i<30;i++){var q=p(); var d=c(CADD,q.add); var e=c(CADD,d.re); n+=e.call(i,1)} churn(); return n; => 465
+var q=p(); var d=c(CADD,q.add); var f=d.re; var wr=[f,d.call]; d=null; churn(); return [wr[0]===q.add,wr[1](3,3),wr[0](1,1)]; => [true,6,2]
+var q=p(); var d=c(CADD,q.add); churn(); return [d.re===q.add,d.call(1,2),d.tab.get(0)===q.add]; => [true,3,true]
+var q=p(); var d=c(CADD,q.add); var h=d.tab.get(1); d=null; churn(); return [h(2,2),h.name,h.length,h instanceof Function]; => [4,"1",2,true]

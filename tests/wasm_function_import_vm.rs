@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! WebAssembly functions imported from another instance: linking an exported function (also one a
+//! table holds and no export names), the signature check and its message, the same function
+//! object when the importer exports or tabulates it again, traps and the one budget across
+//! instances, and lifetime. Script functions as imports stay refused. The live tests compare the
+//! real shell with the pinned native one.
+//!
+//! ```text
+//! NATIVE_JSC=<path to jsc> WEBKIT_RELEASE=<release dir> \
+//!     cargo test --test wasm_function_import_vm -- --include-ignored
+//! ```
+
+use jsc_rs::compiler::{Error as CompileError, compile};
+use jsc_rs::interpreter::Error;
+use std::process::Command;
+
+/// The programs both shells run: the modules, then one independent statement per line, and what
+/// the pinned native shell printed for them.
+const CORPUS: &str = include_str!("wasm_function_import_vm/corpus.js");
+const GOLDEN: &str = include_str!("wasm_function_import_vm/corpus.golden");
+
+fn lines(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(100_000_000, |args| {
+            out.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap();
+    out
+}
+
+fn refused(source: &str) -> bool {
+    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
+        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
+        Err(other) => panic!("{source}: {other:?}"),
+        Ok(script) => matches!(
+            script.execute_value(100_000_000),
+            Err(Error::Unsupported { .. })
+        ),
+    }
+}
+
+/// The corpus up to its first test, which defines the modules and helpers.
+fn prelude() -> &'static str {
+    let end = CORPUS.find("t('").expect("the corpus has tests");
+    &CORPUS[..end]
+}
+
+fn program(body: &str) -> String {
+    format!("{}\n{body}", prelude())
+}
+
+#[test]
+fn the_corpus_prints_what_the_native_shell_printed() {
+    let printed = lines(CORPUS).join("\n");
+    let out: Vec<&str> = printed.lines().collect();
+    let expected: Vec<&str> = GOLDEN.lines().collect();
+    for (index, (got, want)) in out.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "output line {}", index + 1);
+    }
+    assert_eq!(out.len(), expected.len());
+    assert!(expected.len() > 60, "{} lines", expected.len());
+}
+
+/// Programs the native shell runs and prints the same here, spelled out beside the corpus: what
+/// an import of a function of another instance is.
+const SPELLED_OUT: &[(&str, &[&str])] = &[
+    (
+        // The same object on both sides, however the importer hands it out.
+        "var q = p(), d = c(CADD, q.add);
+print(d.re === q.add, d.re2 === q.add, d.tab.get(0) === q.add, d.call === q.add, d.call(2, 3));",
+        &["true true true false 5"],
+    ),
+    (
+        // A function only a table names is imported as itself.
+        "var q = p(), h = q.tab.get(2), d = c(CNEG, h);
+print(d.re === h, d.re.name, d.call(21), d.tab.get(0) === h);",
+        &["true 8 42 true"],
+    ),
+    (
+        // A chain of imports is one function.
+        "var q = p(), d = c(CADD, q.add), e = c(CADD, d.re), f = c(CADD, e.re2);
+print(f.re === q.add, f.call(8, 9));",
+        &["true 17"],
+    ),
+    (
+        // The signature must be the one the module imports, and the message is the engine's.
+        "try { c(CSEVEN, p().add) } catch (e) { print(e.name, e.message.split(' (evaluating')[0]) }
+try { c(CI64, p().neg) } catch (e) { print(e.name, e.message.split(' (evaluating')[0]) }",
+        &[
+            "LinkError imported function env:f signature doesn't match the provided WebAssembly function's signature",
+            "LinkError imported function env:f signature doesn't match the provided WebAssembly function's signature",
+        ],
+    ),
+    (
+        // A trap in the callee is the importer's trap, and both go on.
+        "var q = p(), d = c(CADD, q.div);
+try { d.call(1, 0) } catch (e) { print(e.name, e.message.split(' (evaluating')[0]) }
+try { d.call(-2147483648, -1) } catch (e) { print(e.name, e.message.split(' (evaluating')[0]) }
+print(d.call(9, 3), q.div(8, 2));",
+        &[
+            "RuntimeError Division by zero",
+            "RuntimeError Integer overflow",
+            "3 4",
+        ],
+    ),
+];
+
+#[test]
+fn an_imported_function_is_the_function_of_the_other_instance() {
+    for &(body, expected) in SPELLED_OUT {
+        assert_eq!(lines(&program(body)), expected, "{body}");
+    }
+}
+
+/// The same programs natively, so the expectations above are native.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_agrees_with_the_spelled_out_programs() {
+    compare_with_native(&program(CYCLES));
+    for &(body, expected) in SPELLED_OUT {
+        let printed = compare_with_native(&program(body));
+        assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{body}");
+    }
+}
+
+/// Instances and functions that hold each other through properties of their own, with tables
+/// reserving room, are garbage once the script lets go: a leak would fill the room.
+const CYCLES: &str = r#"for (var i = 0; i < 20; i++) {
+  var T = new WebAssembly.Table({ element: 'externref', initial: 1000000 });
+  var q = p();
+  var d = c(CADD, q.add);
+  q.add.keep = { d: d, T: T, q: q };
+  d.call.keep = { q: q, d: d };
+}
+print('cycles', q.add.keep.d.re === q.add, q.add.keep.d.call(1, 2));"#;
+
+#[test]
+fn imports_between_instances_are_collected_with_their_cycles() {
+    assert_eq!(lines(&program(CYCLES)), ["cycles true 3"]);
+}
+
+/// How many tables of 8 MiB the realm lets a script hold, after `setup`, before it refuses the
+/// next: the room the instances still alive have reserved is not available.
+fn tables_that_fit(setup: &str) -> usize {
+    let source = program(&format!(
+        "var CLEAN = mod(typesec([[[I32, I32], [I32]]]), sec(2, vec([imp('env', 'f', [0, 0])])), funcs([0]), exports([exp('call', 0, 1)]), code([body([0x20, 0, 0x20, 1, 0x10, 0])]));
+{setup}; churn(); churn();
+var held = [];
+for (var i = 0; i < 40; i++) {{ held.push(new WebAssembly.Table({{ element: 'externref', initial: 1000000 }})); print(i + 1) }}"
+    ));
+    let mut fitted = 0;
+    let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap()
+        .execute_value_with_output(100_000_000, |_| fitted += 1);
+    assert!(
+        matches!(result, Err(Error::Unsupported { .. })),
+        "{result:?}"
+    );
+    fitted
+}
+
+/// An instance's reservation lasts as long as the instance, and an importer keeps the instances
+/// whose functions it imports, though it exports nothing of them: a function it only calls keeps
+/// the room of its instance, and lets it go with the importer.
+#[test]
+fn an_importer_keeps_the_room_of_the_instances_it_calls() {
+    let none = tables_that_fit("");
+    let kept = tables_that_fit("var d = (function () { return c(CLEAN, p().add) })()");
+    let dropped = tables_that_fit("(function () { c(CLEAN, p().add) })()");
+    assert!(kept < none, "{kept} {none}");
+    assert_eq!(dropped, none);
+}
+
+/// A callee that never ends is stopped by the one budget, through any number of importers, and
+/// the error is the engine's budget error, not a hang.
+#[test]
+fn the_budget_bounds_a_callee_through_importers() {
+    for body in [
+        "var q = p(); c(CVOID, q.spin).call()",
+        "var q = p(); var d = c(CVOID, q.spin); var e = c(CVOID, d.re); c(CVOID, e.call).call()",
+        "var q = p(); for (var i = 0; i < 50; i++) { c(CVOID, q.spin).call() }",
+    ] {
+        let source = program(body);
+        let result = compile(&source.encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(100_000_000);
+        assert!(matches!(result, Err(Error::BudgetExceeded(_))), "{body}");
+    }
+}
+
+/// What the engine runs natively and this one does not, refused explicitly: a script function as
+/// an import, and a function of another instance put into a table with `set`.
+const REFUSED: &[&str] = &[
+    "var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(1)",
+    "var q = p(); var d = c(CADD, q.add); d.tab.set(1, q.add); print(d.tab.get(1) === q.add)",
+];
+
+#[test]
+fn what_is_not_a_function_of_an_instance_is_refused() {
+    for &body in REFUSED {
+        assert!(refused(&program(body)), "{body}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Live comparison with the pinned native shell.
+// ---------------------------------------------------------------------------------------
+
+fn required(name: &str, value: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    value.unwrap_or_else(|| panic!("set {name} to run the live comparison"))
+}
+
+fn live_binaries() -> (std::ffi::OsString, std::path::PathBuf) {
+    let native = required("NATIVE_JSC", std::env::var_os("NATIVE_JSC"));
+    let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
+    (native, std::path::Path::new(&release).join("lib"))
+}
+
+fn run_program(
+    shell: &std::ffi::OsStr,
+    library: Option<&std::path::Path>,
+    file: &std::path::Path,
+    extra: &[&str],
+) -> String {
+    let mut command = Command::new("timeout");
+    command.arg("120s").arg(shell).args(extra).arg(file);
+    if let Some(library) = library {
+        command.env("LD_LIBRARY_PATH", library);
+    }
+    let output = command.output().expect("run the shell");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{}: {}",
+        shell.to_string_lossy(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("UTF-8 output")
+}
+
+static PROGRAMS_WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn program_file(program: &str) -> std::path::PathBuf {
+    let number = PROGRAMS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!(
+        "jsc_rs_wasm_function_import_vm_{}_{number}.js",
+        std::process::id()
+    ));
+    std::fs::write(&file, program).expect("write the program");
+    file
+}
+
+/// Run `program` in both shells and return the output they agree on.
+fn compare_with_native(program: &str) -> String {
+    let (native, library) = live_binaries();
+    let file = program_file(program);
+    let expected = run_program(&native, Some(&library), &file, &[]);
+    let actual = run_program(
+        env!("CARGO_BIN_EXE_jsc").as_ref(),
+        None,
+        &file,
+        &["--max-instructions", "100000000"],
+    );
+    std::fs::remove_file(&file).expect("remove the program");
+    assert_eq!(
+        expected.lines().count(),
+        actual.lines().count(),
+        "line counts"
+    );
+    for (index, (want, got)) in expected.lines().zip(actual.lines()).enumerate() {
+        assert_eq!(got, want, "output line {}", index + 1);
+    }
+    expected
+}
+
+/// The recorded output is what the pinned shell prints today, so it cannot rot, and the real
+/// shell prints the same.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_corpus() {
+    let expected = compare_with_native(CORPUS);
+    assert_eq!(expected, GOLDEN, "the recorded output is stale");
+}
+
+/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_runs_what_this_engine_refuses() {
+    let (native, library) = live_binaries();
+    for &body in REFUSED {
+        // The native shell runs the program to its end, whatever it throws.
+        let wrapped =
+            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
+        let file = program_file(&program(&wrapped));
+        let output = run_program(&native, Some(&library), &file, &[]);
+        std::fs::remove_file(&file).expect("remove the program");
+        assert!(output.ends_with("done\n"), "{body}: {output}");
+    }
+}
