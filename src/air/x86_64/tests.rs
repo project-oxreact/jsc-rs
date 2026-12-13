@@ -30,12 +30,14 @@ fn encodes_air_gpr_arithmetic_and_frame_access() {
             left: Gpr::Rax,
             right: GprOperand::Reg(Gpr::Rdx),
         },
-        GprInst::Load64 {
+        GprInst::Load {
+            width: GprWidth::W64,
             dst: Gpr::R8,
             base: Gpr::Rbp,
             disp: -8,
         },
-        GprInst::Store64 {
+        GprInst::Store {
+            width: GprWidth::W64,
             src: Gpr::R8,
             base: Gpr::Rbp,
             disp: -8,
@@ -219,12 +221,34 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             att_reg(right, width),
             att_reg(left, width)
         ),
-        GprInst::Load64 { dst, base, disp } => {
-            format!("movq {}({}), {}", disp, att_gp(base), att_gp(dst))
+        GprInst::Load {
+            width,
+            dst,
+            base,
+            disp,
+        } => format!(
+            "mov{} {}({}), {}",
+            att_mnemonic(width),
+            disp,
+            att_gp(base),
+            att_reg(dst, width)
+        ),
+        GprInst::Store {
+            width,
+            src,
+            base,
+            disp,
+        } => format!(
+            "mov{} {}, {}({})",
+            att_mnemonic(width),
+            att_reg(src, width),
+            disp,
+            att_gp(base)
+        ),
+        GprInst::FrameEnter { frame_size } => {
+            format!("pushq %rbp\nmovq %rsp, %rbp\nsubq ${frame_size}, %rsp")
         }
-        GprInst::Store64 { src, base, disp } => {
-            format!("movq {}, {}({})", att_gp(src), disp, att_gp(base))
-        }
+        GprInst::FrameLeave => "movq %rbp, %rsp\npopq %rbp".to_string(),
         // The Air contract is a `rel32` branch, while the assembler picks the
         // shortest form for a nearby local label. Spell out the long opcode
         // and let the assembler compute the displacement, so the fixture still
@@ -390,16 +414,32 @@ fn fixture_program() -> Vec<GprInst> {
             left: Gpr::Rdx,
             right: Gpr::R8,
         },
-        GprInst::Load64 {
+        GprInst::Load {
+            width: GprWidth::W64,
             dst: Gpr::R8,
             base: Gpr::Rbp,
             disp: -8,
         },
-        GprInst::Store64 {
+        GprInst::Store {
+            width: GprWidth::W64,
             src: Gpr::R8,
             base: Gpr::Rbp,
             disp: -16,
         },
+        GprInst::Load {
+            width: GprWidth::W32,
+            dst: Gpr::R9,
+            base: Gpr::Rbp,
+            disp: -24,
+        },
+        GprInst::Store {
+            width: GprWidth::W32,
+            src: Gpr::R9,
+            base: Gpr::Rbp,
+            disp: -28,
+        },
+        GprInst::FrameEnter { frame_size: 32 },
+        GprInst::FrameLeave,
         GprInst::Label(Label(0)),
         GprInst::Add {
             width: GprWidth::W64,
@@ -447,4 +487,84 @@ fn encoded_program_matches_the_local_assembler() {
 fn fixture_directory_is_outside_the_source_tree() {
     let dir = AssembleDir::create();
     assert!(!Path::new(&dir.path).starts_with(env!("CARGO_MANIFEST_DIR")));
+}
+
+#[test]
+fn frame_enter_and_leave_encode_the_expected_bytes() {
+    let program = [
+        frame_enter(32).unwrap(),
+        GprInst::Ret,
+        frame_leave(),
+        GprInst::Ret,
+    ];
+    let encoded = encode_gpr(&program).unwrap();
+    assert_eq!(
+        encoded.bytes,
+        vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
+            0x48, 0x83, 0xec, 0x20, // sub 32, rsp
+            0xc3, // ret
+            0x48, 0x89, 0xec, // mov rsp, rbp
+            0x5d, // pop rbp
+            0xc3,
+        ]
+    );
+    assert_eq!(
+        frame_enter(0).unwrap(),
+        GprInst::FrameEnter { frame_size: 0 }
+    );
+    assert_eq!(frame_enter(8), Err(GprError::UnalignedFrame(8)));
+    let too_large = u32::MAX - 15;
+    assert_eq!(
+        frame_enter(too_large),
+        Err(GprError::FrameOutOfRange(too_large))
+    );
+    assert_eq!(frame_leave(), GprInst::FrameLeave);
+}
+
+#[test]
+fn frame_plan_accesses_become_spill_loads_and_reloads() {
+    use crate::air::{
+        AllocateOptions, Block, Code, StackAccess, allocate, layout_frame, plan_callee_saves,
+        rewrite_spills,
+    };
+    let code = Code::new([Block::new([], [])]);
+    let options = AllocateOptions::default();
+    let allocation = allocate(&code, &options).unwrap();
+    let rewrite = rewrite_spills(&code, &options, &allocation).unwrap();
+    let callee = plan_callee_saves(&code, &allocation, &rewrite).unwrap();
+    let plan = layout_frame(
+        &allocation,
+        &callee,
+        &[StackAccess::call_arg(0, 8), StackAccess::call_arg(8, 4)],
+        false,
+    )
+    .unwrap();
+    let (enter, leave) = frame_code(&plan).unwrap();
+    assert_eq!(enter, GprInst::FrameEnter { frame_size: 16 });
+    assert_eq!(leave, GprInst::FrameLeave);
+    let first = stack_address(&plan, 0).unwrap();
+    let second = stack_address(&plan, 1).unwrap();
+    assert_eq!(first.offset_from_fp, -16);
+    assert_eq!(second.offset_from_fp, -8);
+    assert_eq!(
+        stack_load(GprWidth::W64, Gpr::Rax, first),
+        GprInst::Load {
+            width: GprWidth::W64,
+            dst: Gpr::Rax,
+            base: Gpr::Rbp,
+            disp: -16,
+        }
+    );
+    assert_eq!(
+        stack_store(GprWidth::W32, Gpr::Rcx, second),
+        GprInst::Store {
+            width: GprWidth::W32,
+            src: Gpr::Rcx,
+            base: Gpr::Rbp,
+            disp: -8,
+        }
+    );
+    assert_eq!(stack_address(&plan, 2), Err(GprError::MissingAccess(2)));
 }

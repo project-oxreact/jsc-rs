@@ -5,14 +5,17 @@
 //! `rel32` fixup patcher, and never allocates or executes executable memory.
 //!
 //! Arithmetic, register moves, compares, conditional/unconditional branches,
-//! frame-pointer loads/stores and `ret` are covered. SIMD, byte/word widths,
-//! scaled addressing, calls and patchpoints return an explicit
-//! [`GprError::Unsupported`] rather than being guessed. Labels are resolved
-//! after encoding, with duplicate, undefined and out-of-range fixups rejected.
+//! 32- and 64-bit frame-pointer loads/stores, frame entry and leave, and `ret`
+//! are covered. SIMD, 8- and 16-bit operands, scaled addressing, calls and
+//! patchpoints return an explicit [`GprError::Unsupported`] rather than being
+//! guessed. Labels are resolved after encoding, with duplicate, undefined and
+//! out-of-range fixups rejected. A frame entry requires a 16-byte aligned size
+//! that fits a signed 32-bit displacement.
 //! The fixture program is assembled with the local GNU assembler and must match
 //! byte for byte; `rel32` branches are written with explicit long opcodes in
 //! that listing because the assembler otherwise shortens a nearby label.
 
+use crate::air::{AddressBase, FramePlan, StackAddress};
 use crate::baseline::x86_64::{Condition, Gpr, X86_64Encoder, patch_rel32};
 use std::collections::BTreeMap;
 
@@ -59,16 +62,24 @@ pub enum GprInst {
         left: Gpr,
         right: Gpr,
     },
-    Load64 {
+    Load {
+        width: GprWidth,
         dst: Gpr,
         base: Gpr,
         disp: i32,
     },
-    Store64 {
+    Store {
+        width: GprWidth,
         src: Gpr,
         base: Gpr,
         disp: i32,
     },
+    /// `push rbp; mov rbp, rsp; sub rsp, frame_size`.
+    FrameEnter {
+        frame_size: u32,
+    },
+    /// `mov rsp, rbp; pop rbp`. A `ret` is a separate instruction.
+    FrameLeave,
     Branch {
         condition: Condition,
         target: Label,
@@ -93,6 +104,12 @@ pub enum GprError {
     DuplicateLabel(u32),
     MissingLabel(u32),
     BranchOutOfRange,
+    /// The frame size is not a multiple of the 16-byte stack alignment.
+    UnalignedFrame(u32),
+    /// The frame size does not fit a signed 32-bit displacement.
+    FrameOutOfRange(u32),
+    /// A frame plan access index is outside `FramePlan::accesses`.
+    MissingAccess(usize),
 }
 
 struct Fixup {
@@ -170,8 +187,38 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
                 GprWidth::W64 => encoder.testq_rr(right, left),
                 GprWidth::W32 => encoder.testl_rr(right, left),
             },
-            GprInst::Load64 { dst, base, disp } => encoder.movq_mr(disp, base, dst),
-            GprInst::Store64 { src, base, disp } => encoder.movq_rm(src, disp, base),
+            GprInst::Load {
+                width,
+                dst,
+                base,
+                disp,
+            } => match width {
+                GprWidth::W64 => encoder.movq_mr(disp, base, dst),
+                GprWidth::W32 => encoder.movl_mr(disp, base, dst),
+            },
+            GprInst::Store {
+                width,
+                src,
+                base,
+                disp,
+            } => match width {
+                GprWidth::W64 => encoder.movq_rm(src, disp, base),
+                GprWidth::W32 => encoder.movl_rm(src, disp, base),
+            },
+            GprInst::FrameEnter { frame_size } => {
+                if !frame_size.is_multiple_of(16) {
+                    return Err(GprError::UnalignedFrame(frame_size));
+                }
+                let size =
+                    i32::try_from(frame_size).map_err(|_| GprError::FrameOutOfRange(frame_size))?;
+                encoder.push_r(Gpr::Rbp);
+                encoder.movq_rr(Gpr::Rsp, Gpr::Rbp);
+                encoder.subq_ir(size, Gpr::Rsp);
+            }
+            GprInst::FrameLeave => {
+                encoder.movq_rr(Gpr::Rbp, Gpr::Rsp);
+                encoder.pop_r(Gpr::Rbp);
+            }
             GprInst::Branch { condition, target } => {
                 let site = encoder.jcc_rel32_cond(condition);
                 fixups.push(Fixup {
@@ -214,6 +261,71 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
         labels: labels.into_iter().collect(),
         branch_sites,
     })
+}
+
+/// The prologue instruction for a frame plan, or an explicit alignment or
+/// displacement error.
+#[must_use = "frame entry errors are returned, not logged"]
+pub fn frame_enter(frame_size: u32) -> Result<GprInst, GprError> {
+    if !frame_size.is_multiple_of(16) {
+        return Err(GprError::UnalignedFrame(frame_size));
+    }
+    if i32::try_from(frame_size).is_err() {
+        return Err(GprError::FrameOutOfRange(frame_size));
+    }
+    Ok(GprInst::FrameEnter { frame_size })
+}
+
+/// The matching leave for [`frame_enter`]. Add [`GprInst::Ret`] to return.
+#[must_use]
+pub const fn frame_leave() -> GprInst {
+    GprInst::FrameLeave
+}
+
+/// Prologue and leave for one resolved [`FramePlan`]. The frame size includes
+/// the outgoing call-argument area and the caller header alignment.
+#[must_use = "frame errors are returned, not logged"]
+pub fn frame_code(plan: &FramePlan) -> Result<(GprInst, GprInst), GprError> {
+    Ok((frame_enter(plan.frame_size)?, frame_leave()))
+}
+
+/// Resolve one [`FramePlan`] access to the frame-pointer displacement the
+/// encoder accepts. Both x86-64 base kinds use the frame pointer.
+#[must_use = "frame access errors are returned, not logged"]
+pub fn stack_address(plan: &FramePlan, index: usize) -> Result<StackAddress, GprError> {
+    plan.accesses
+        .get(index)
+        .copied()
+        .ok_or(GprError::MissingAccess(index))
+}
+
+/// A spill or reload from one resolved access. The caller supplies the access
+/// width because [`FramePlan`] records addresses, not widths.
+#[must_use]
+pub fn stack_load(width: GprWidth, dst: Gpr, address: StackAddress) -> GprInst {
+    GprInst::Load {
+        width,
+        dst,
+        base: address_base(address),
+        disp: address.offset_from_fp,
+    }
+}
+
+/// A store into one resolved access.
+#[must_use]
+pub fn stack_store(width: GprWidth, src: Gpr, address: StackAddress) -> GprInst {
+    GprInst::Store {
+        width,
+        src,
+        base: address_base(address),
+        disp: address.offset_from_fp,
+    }
+}
+
+const fn address_base(address: StackAddress) -> Gpr {
+    match address.base {
+        AddressBase::FramePointer | AddressBase::ExtendedFramePointer => Gpr::Rbp,
+    }
 }
 
 #[cfg(test)]

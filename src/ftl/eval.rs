@@ -226,20 +226,34 @@ impl Lowered {
             .sites
             .binary_search_by_key(&id, |s| s.value)
             .map_err(|_| Fault::InvalidCode)?;
-        let site = self.sites[index];
+        self.snapshot(self.sites[index], args.to_vec(), |id| {
+            values[id.index() as usize]
+        })
+        .map(Execution::Exit)
+    }
+    pub(super) fn snapshot(
+        &self,
+        site: Site,
+        arguments: Vec<i32>,
+        read: impl Fn(ValueId) -> i32,
+    ) -> Result<Snapshot, Fault> {
         let saved = self.maps[&site.node]
             .iter()
             .map(|slot| {
-                slot.map(|v| self.read_scalar(v, values).map(|s| (v, s)))
-                    .transpose()
+                slot.map(|v| {
+                    self.source.reps[self.owners[v.index() as usize]]
+                        .decode(read(v))
+                        .map(|s| (v, s))
+                })
+                .transpose()
             })
             .collect::<Result<_, _>>()?;
-        Ok(Execution::Exit(Snapshot {
+        Ok(Snapshot {
             site,
             signature: self.source.signature.clone(),
-            arguments: args.to_vec(),
+            arguments,
             saved,
-        }))
+        })
     }
     /// Evaluate the emitted procedure, recovering the bytecode frame on a guard failure.
     pub fn eval_b3(&self, args: &[i32], fuel: usize) -> Result<Outcome, Fault> {

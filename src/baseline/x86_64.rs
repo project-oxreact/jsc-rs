@@ -815,6 +815,18 @@ impl X86_64Encoder {
         self.one_byte_op64_mr(OP_MOV_EV_GV, src.code(), base, disp);
     }
 
+    /// Emit `movl [base + disp], dst` (`OP_MOV_GvEv = 0x8b`, zero-extends
+    /// bits 32..63, `X86Assembler::movl_mr`).
+    pub fn movl_mr(&mut self, disp: i32, base: Gpr, dst: Gpr) {
+        self.one_byte_op32_mr(OP_MOV_GV_EV, dst.code(), base, disp);
+    }
+
+    /// Emit `movl src, [base + disp]` (`OP_MOV_EvGv = 0x89`,
+    /// `X86Assembler::movl_rm`).
+    pub fn movl_rm(&mut self, src: Gpr, disp: i32, base: Gpr) {
+        self.one_byte_op32_mr(OP_MOV_EV_GV, src.code(), base, disp);
+    }
+
     /// Emit `movq imm32, [base + disp]` (sign-extended `i32` store, `X86Assembler::movq_i32m`).
     pub fn movq_i32m(&mut self, imm: i32, disp: i32, base: Gpr) {
         self.one_byte_op64_mr(OP_GROUP11_EV_IZ, GROUP11_MOV, base, disp);
@@ -1479,6 +1491,14 @@ impl X86_64Encoder {
 
     fn one_byte_op64_mr(&mut self, opcode: u8, reg_field: u8, base: Gpr, disp: i32) {
         self.emit_rex(true, reg_field, base);
+        self.bytes.push(opcode);
+        self.memory_mod_rm(reg_field, base, disp);
+    }
+
+    fn one_byte_op32_mr(&mut self, opcode: u8, reg_field: u8, base: Gpr, disp: i32) {
+        if reg_field >= 8 || base.code() >= 8 {
+            self.emit_rex(false, reg_field, base);
+        }
         self.bytes.push(opcode);
         self.memory_mod_rm(reg_field, base, disp);
     }

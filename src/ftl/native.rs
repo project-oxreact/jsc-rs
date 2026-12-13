@@ -189,21 +189,16 @@ impl NativeFunction {
 impl Lowered {
     pub(crate) fn recover_native(
         &self,
-        id: ValueId,
+        index: usize,
         slots: &[u64],
     ) -> Result<Snapshot, NativeError> {
+        let site = *self.sites.get(index).ok_or(NativeError::InvalidExit)?;
         let (values, regs) = slots.split_at(self.procedure.len());
         let args = regs[..self.signature().len()]
             .iter()
             .map(|&x| x as i32)
-            .collect::<Vec<_>>();
-        let values = values.iter().map(|&x| x as i32).collect::<Vec<_>>();
-        let Execution::Exit(snapshot) = self
-            .exit(id, &args, &values)
-            .map_err(|_| NativeError::InvalidExit)?
-        else {
-            return Err(NativeError::InvalidExit);
-        };
-        Ok(snapshot)
+            .collect();
+        self.snapshot(site, args, |id| values[id.index() as usize] as i32)
+            .map_err(|_| NativeError::InvalidExit)
     }
 }

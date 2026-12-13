@@ -79,15 +79,16 @@ fn guards(a: &mut Asm, code: &Lowered) -> Result<()> {
     }
     Ok(())
 }
-fn charge(a: &mut Asm, step: crate::ftl::native::Step) -> Result<()> {
-    a.testq_rr(R9, R9);
-    let ok = a.jne_rel32();
-    finish(a, EXIT_KIND_BUDGET_EXCEEDED, step.pc as i32);
-    here(a, ok)?;
+// Put the budget epilogues out of line. The unsigned borrow after
+// subtracting one detects exhaustion, including for budgets above i64::MAX.
+fn charge(a: &mut Asm, step: crate::ftl::native::Step) -> BranchSite {
     if step.consumes {
-        a.decq_r(R9);
+        a.subq_ir(1, R9);
+        a.jb_rel32()
+    } else {
+        a.testq_rr(R9, R9);
+        a.je_rel32()
     }
-    Ok(())
 }
 
 /// B3 chill division defines both hardware traps. For -1 use a
@@ -193,6 +194,7 @@ fn emit_value(
 
 pub(crate) struct Image {
     buffer: ExecutableBuffer,
+    scratch: std::cell::Cell<Vec<u64>>,
     resumes: Vec<Option<usize>>,
     code: Lowered,
     size: usize,
@@ -211,6 +213,7 @@ impl Image {
         prologue(&mut a);
         guards(&mut a, code)?;
         let mut exits = Vec::new();
+        let mut budget_exits = Vec::new();
         let mut edges = edges::Edges::default();
         for block in p.blocks() {
             edges.label(&a, block)?;
@@ -219,7 +222,7 @@ impl Image {
                     return Err(ErrKind::Lowering(crate::ftl::Error::Cancelled));
                 }
                 for &step in plan.charges(id) {
-                    charge(&mut a, step)?
+                    budget_exits.push((charge(&mut a, step), step.pc));
                 }
                 if matches!(p.value(id).opcode(), O::Jump | O::Branch) {
                     edges.branch(&mut a, code, block, id)?;
@@ -232,17 +235,22 @@ impl Image {
             }
         }
         let resumes = edges.resolve(&mut a)?;
+        for (site, pc) in budget_exits {
+            here(&mut a, site)?;
+            a.movl_i32r(0, R9);
+            finish(&mut a, EXIT_KIND_BUDGET_EXCEEDED, pc as i32);
+        }
         if exits.len() != code.exits().len() {
             return Err(ErrKind::InvalidPlan);
         }
-        for ((branch, id), site) in exits.into_iter().zip(code.exits()) {
+        for (i, ((branch, id), site)) in exits.into_iter().zip(code.exits()).enumerate() {
             if id != site.value {
                 return Err(ErrKind::InvalidPlan);
             }
             here(&mut a, branch)?;
             // Re-execution in the interpreter charges this operation exactly once.
             a.addq_ir(1, R9);
-            finish(&mut a, EXIT_KIND_SLOW_EXIT, id.index() as i32);
+            finish(&mut a, EXIT_KIND_SLOW_EXIT, i as i32);
         }
         if a.len() > MAX_CODE_BYTES {
             return Err(ErrKind::CodeSize);
@@ -254,6 +262,7 @@ impl Image {
         let buffer = ExecutableBuffer::map(&verified)?;
         Ok(Self {
             buffer,
+            scratch: std::cell::Cell::default(),
             resumes,
             code: plan.into_program(),
             size,
@@ -273,16 +282,19 @@ impl Image {
         if args.len() != self.code.signature().len() {
             return Err(ErrKind::Arity);
         }
-        let mut slots = vec![0u64; self.code.procedure().len() + b3::GPR_COUNT as usize];
-        let words: Vec<_> = args
-            .iter()
-            .map(|arg| arg.as_scalar().unwrap_or(ValueBits::UNDEFINED).raw())
-            .collect();
+        // Take ownership across polls. A callback can reenter this
+        // image without borrowing or aliasing the outer activation.
+        let mut slots = self.scratch.take();
+        slots.resize(self.code.procedure().len() + b3::GPR_COUNT as usize, 0);
+        let mut words = [0; b3::GPR_COUNT as usize];
+        for (word, arg) in words.iter_mut().zip(args) {
+            *word = arg.as_scalar().unwrap_or(ValueBits::UNDEFINED).raw();
+        }
         let mut ctx = NativeFrameContext {
             locals_ptr: slots.as_mut_ptr(),
             locals_len: slots.len(),
             args_ptr: words.as_ptr(),
-            args_len: words.len(),
+            args_len: args.len(),
             constants_ptr: std::ptr::null(),
             constants_len: 0,
             remaining_budget: fuel as u64,
@@ -337,14 +349,13 @@ impl Image {
                     )
                 }
                 GUARD if detail < args.len() => Completion::Guard(detail),
-                EXIT_KIND_SLOW_EXIT => Completion::Exit(
-                    self.code
-                        .recover_native(self.code.procedure().value_id(detail as u32), &slots)?,
-                ),
+                EXIT_KIND_SLOW_EXIT => Completion::Exit(self.code.recover_native(detail, &slots)?),
                 EXIT_KIND_BUDGET_EXCEEDED => Completion::Budget { pc: detail },
                 _ => return Err(ErrKind::InvalidExit),
             };
         };
+        slots.clear();
+        self.scratch.set(slots);
         let remaining = ctx.remaining_budget as usize;
         Ok(NativeRun {
             completion,

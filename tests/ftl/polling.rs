@@ -65,3 +65,37 @@ fn overflow_after_poll_recovers_current_iteration() {
         Execution::Exit(snapshot)
     );
 }
+
+#[test]
+fn poll_reentry_keeps_scratch_private() {
+    let code = function("let i=0;let s=0;while(i<a){s=s+b;i=i+1}return s", &[I, I]);
+    let mut calls = 0;
+    let outer = code
+        .run_batched(&[int(65), int(3)], usize::MAX, || {
+            calls += 1;
+            if calls == 2 {
+                let inner = code.run(&[int(2), int(8)], 100, &ACTIVE).unwrap();
+                assert_eq!(inner.completion, Completion::Return(Scalar::Int32(16)));
+            }
+            false
+        })
+        .unwrap();
+    assert_eq!(outer.completion, Completion::Return(Scalar::Int32(195)));
+    assert_eq!((calls, outer.entries), (2, 2));
+    assert_eq!(outer.remaining, usize::MAX - outer.steps);
+}
+
+#[test]
+fn cache_tracks_signatures_and_refusals_independently() {
+    let (result, stats) =
+        hot("function f(x){return !x}for(var i=0;i<48;i++)f(2);f(true);f(false);f(0)");
+    assert_eq!(result, boolean(true));
+    assert_eq!((stats.compiled, stats.guards, stats.refused), (2, 0, 0));
+    let (result, stats) =
+        hot("function f(x){return x+1}for(var i=0;i<48;i++)f(true);f(3);f(false);f(4)");
+    assert_eq!(result, int(5));
+    assert_eq!(
+        (stats.compiled, stats.refused, stats.native_returns),
+        (1, 1, 2)
+    );
+}

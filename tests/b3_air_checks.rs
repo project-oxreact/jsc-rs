@@ -4,8 +4,8 @@
 // selector records at each exit.
 
 use jsc_rs::b3::{
-    AirOp, AirScalarType, EvalTermination, Opcode, Origin, Procedure, Reg, TrapKind, WorkBudget,
-    eval_air_selection, eval_procedure, select_b3_to_air,
+    AirOp, AirScalarType, AirStackmapLocation, EvalTermination, Opcode, Origin, Procedure, Reg,
+    TrapKind, WorkBudget, eval_air_selection, eval_procedure, select_b3_to_air,
 };
 
 fn checked_procedure(opcode: Opcode) -> Procedure {
@@ -87,8 +87,17 @@ fn b3_to_air_checked_arithmetic_matches_b3_and_exits_on_overflow() {
             );
             assert_eq!(entry.ty, AirScalarType::Int64);
         }
-        sel.allocate_banks(&[0, 1, 2, 3, 6, 7, 8, 9, 10, 11], &[])
+        let allocation = sel
+            .allocate_banks(&[0, 1, 2, 3, 6, 7, 8, 9, 10, 11], &[])
             .unwrap();
+        let placed = sel.stackmap_with_allocation(&allocation, 0).unwrap();
+        assert_eq!(placed.entries.len(), stackmaps[0].entries.len());
+        assert!(
+            placed
+                .entries
+                .iter()
+                .all(|entry| { !matches!(entry.location, AirStackmapLocation::Unassigned) })
+        );
     }
 }
 

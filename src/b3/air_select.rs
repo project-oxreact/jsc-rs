@@ -24,8 +24,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::air::{
     self, AllocateError, AllocateOptions, Allocation, Bank, BankBudget, Block as AirBlock,
-    Code as AirCode, Inst as AirInst, Liveness as AirLiveness, MAX_BLOCKS, MAX_INSTS,
-    MAX_TMP_INDEX, Mention, Options as AirOptions, Role, Tmp,
+    CCallArg, CCallArguments, CCallError, CCallLowering, CCallee, CReturn, CValue,
+    CallingConvention, Code as AirCode, Inst as AirInst, Liveness as AirLiveness, MAX_BLOCKS,
+    MAX_INSTS, MAX_TMP_INDEX, Mention, Options as AirOptions, Role, ShuffleLoc, ShuffleScratch,
+    Tmp,
 };
 
 use super::common::{
@@ -165,6 +167,28 @@ pub struct AirPatchpointValue {
     pub stackmap: u32,
 }
 
+/// One B3 `Patchpoint` to select as a scalar Linux x86-64 System V ABI call.
+///
+/// `arguments` names the C type of each patchpoint child in order. The
+/// selected child temporaries become the call sources. `result` must match
+/// the patchpoint scalar type, or a two-element tuple for [`CReturn::Pair`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirAbiCallSpec {
+    pub patchpoint: ValueId,
+    pub callee: CCallee,
+    pub arguments: Vec<CValue>,
+    pub result: CReturn,
+}
+
+/// One selected ABI call: its lowering, split result patchpoint and the Air
+/// instructions already inserted into the selected block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AirAbiCall {
+    pub b3_value: ValueId,
+    pub patchpoint: u32,
+    pub lowering: CCallLowering,
+}
+
 /// One live B3 value recorded at a checked exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AirStackmapEntry {
@@ -181,6 +205,33 @@ pub struct AirStackmap {
     pub air_block: u32,
     pub inst_index: u32,
     pub entries: Vec<AirStackmapEntry>,
+}
+
+/// Physical destination of one stackmap value after register allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AirStackmapLocation {
+    Register { register: u32 },
+    Spill { offset_from_fp: i64, byte_size: u32 },
+    Unassigned,
+}
+
+/// One live stackmap value placed by an [`Allocation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocatedStackmapEntry {
+    pub b3_value: ValueId,
+    pub tmp: Tmp,
+    pub ty: AirScalarType,
+    pub location: AirStackmapLocation,
+}
+
+/// A checked-exit stackmap with each live value resolved to a register or a
+/// frame slot by a completed [`Allocation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllocatedStackmap {
+    pub block: BlockId,
+    pub air_block: u32,
+    pub inst_index: u32,
+    pub entries: Vec<AllocatedStackmapEntry>,
 }
 
 /// Selected Air operation, 1-to-1 with each [`AirInst`] in [`AirSelection::code`].
@@ -292,6 +343,15 @@ pub enum AirOp {
     Patchpoint {
         patchpoint: u32,
     },
+    /// One argument, preserve or result move of a selected ABI call.
+    AbiMove {
+        call: u32,
+    },
+    /// The patch of a selected ABI call. Evaluates the deterministic
+    /// patchpoint result used by the reference B3 evaluator.
+    CCall {
+        call: u32,
+    },
     Select {
         ty: AirScalarType,
         cond: Tmp,
@@ -352,6 +412,7 @@ pub struct AirSelection {
     phi_to_shadow_tuple: HashMap<ValueId, u32>,
     tuple_values: Vec<AirTupleValue>,
     patchpoints: Vec<AirPatchpointValue>,
+    abi_calls: Vec<AirAbiCall>,
     stackmaps: Vec<AirStackmap>,
     precolored_gprs: BTreeMap<Tmp, u32>,
     precolored_fprs: BTreeMap<Tmp, u32>,
@@ -432,6 +493,10 @@ impl AirSelection {
         &self.patchpoints
     }
 
+    pub fn abi_calls(&self) -> &[AirAbiCall] {
+        &self.abi_calls
+    }
+
     /// Live-value stackmaps recorded at checked exits, in selection order.
     pub fn stackmaps(&self) -> &[AirStackmap] {
         &self.stackmaps
@@ -439,6 +504,46 @@ impl AirSelection {
 
     pub fn stackmap(&self, index: u32) -> Option<&AirStackmap> {
         self.stackmaps.get(index as usize)
+    }
+
+    /// Resolve one stackmap through a completed [`Allocation`]. A live value
+    /// is either in a physical register or in its bank's spill slot; an
+    /// entry that is neither stays explicitly [`AirStackmapLocation::Unassigned`].
+    pub fn stackmap_with_allocation(
+        &self,
+        allocation: &Allocation,
+        index: u32,
+    ) -> Option<AllocatedStackmap> {
+        let stackmap = self.stackmap(index)?;
+        let mut entries = Vec::with_capacity(stackmap.entries.len());
+        for entry in &stackmap.entries {
+            let bank = match entry.tmp.bank {
+                Bank::Gp => &allocation.gp,
+                Bank::Fp => &allocation.fp,
+            };
+            let location = if let Some(register) = bank.coloring.register(entry.tmp) {
+                AirStackmapLocation::Register { register }
+            } else if let Some(slot) = bank.frame.slot(entry.tmp) {
+                AirStackmapLocation::Spill {
+                    offset_from_fp: slot.offset_from_fp,
+                    byte_size: slot.byte_size,
+                }
+            } else {
+                AirStackmapLocation::Unassigned
+            };
+            entries.push(AllocatedStackmapEntry {
+                b3_value: entry.b3_value,
+                tmp: entry.tmp,
+                ty: entry.ty,
+                location,
+            });
+        }
+        Some(AllocatedStackmap {
+            block: stackmap.block,
+            air_block: stackmap.air_block,
+            inst_index: stackmap.inst_index,
+            entries,
+        })
     }
 
     pub fn precolored_gprs(&self) -> &BTreeMap<Tmp, u32> {
@@ -539,6 +644,125 @@ fn scalar_type_of_tmp(
     }
 }
 
+fn note_call_physical_tmp(
+    tmp: Tmp,
+    precolored_gprs: &mut BTreeMap<Tmp, u32>,
+    precolored_fprs: &mut BTreeMap<Tmp, u32>,
+    gp_widths: &mut BTreeMap<Tmp, u32>,
+    fp_widths: &mut BTreeMap<Tmp, u32>,
+) {
+    match tmp.bank {
+        Bank::Gp if tmp.index < u32::from(GPR_COUNT) => {
+            precolored_gprs.entry(tmp).or_insert(tmp.index);
+            gp_widths.entry(tmp).or_insert(8);
+        }
+        Bank::Fp if tmp.index < FPR_COUNT => {
+            precolored_fprs.entry(tmp).or_insert(tmp.index);
+            fp_widths.entry(tmp).or_insert(8);
+        }
+        _ => {}
+    }
+}
+
+fn note_callee_physical_tmps(
+    callee: CCallee,
+    precolored_gprs: &mut BTreeMap<Tmp, u32>,
+    precolored_fprs: &mut BTreeMap<Tmp, u32>,
+    gp_widths: &mut BTreeMap<Tmp, u32>,
+    fp_widths: &mut BTreeMap<Tmp, u32>,
+) {
+    let mut note = |tmp: Tmp| {
+        note_call_physical_tmp(tmp, precolored_gprs, precolored_fprs, gp_widths, fp_widths);
+    };
+    match callee {
+        CCallee::Tmp { tmp, .. } => note(tmp),
+        CCallee::Addr { base, .. } => note(base),
+        CCallee::Index { base, index, .. } => {
+            note(base);
+            note(index);
+        }
+        CCallee::BigImm { .. } | CCallee::Imm | CCallee::Address => {}
+    }
+}
+
+fn abi_value_matches(c_value: CValue, ty: Type) -> bool {
+    matches!(
+        (c_value, ty),
+        (CValue::Int32, Type::Int32)
+            | (CValue::Int64, Type::Int64)
+            | (CValue::Float, Type::Float)
+            | (CValue::Double, Type::Double)
+    )
+}
+
+fn validate_abi_call_spec(proc: &Procedure, spec: &AirAbiCallSpec) -> Result<(), ValueError> {
+    let value = proc
+        .get_value(spec.patchpoint)
+        .ok_or(ValueError::OutOfRange {
+            id: HandleId::Value(spec.patchpoint),
+        })?;
+    if value.opcode() != Opcode::Patchpoint {
+        return Err(ValueError::BadType {
+            opcode: value.opcode(),
+            detail: "ABI call spec must name a Patchpoint value",
+        });
+    }
+    if value.num_children() != spec.arguments.len() {
+        return Err(ValueError::BadChildCount {
+            opcode: Opcode::Patchpoint,
+            num_args: spec.arguments.len(),
+        });
+    }
+    for (index, &c_value) in spec.arguments.iter().enumerate() {
+        if !abi_value_matches(c_value, proc.value(value.child(index)).ty()) {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Patchpoint,
+                detail: "ABI call argument type does not match the patchpoint child",
+            });
+        }
+    }
+    let matches_result = match spec.result {
+        CReturn::Value(CValue::Void) => value.ty() == Type::Void,
+        CReturn::Value(c_value) => abi_value_matches(c_value, value.ty()),
+        CReturn::Pair(first, second) => {
+            let Some(elements) = proc.tuple_for_type(value.ty()) else {
+                return Err(ValueError::BadType {
+                    opcode: Opcode::Patchpoint,
+                    detail: "pair ABI result requires a registered Tuple type",
+                });
+            };
+            elements.len() == 2
+                && abi_value_matches(first, elements[0])
+                && abi_value_matches(second, elements[1])
+        }
+    };
+    if !matches_result {
+        return Err(ValueError::BadType {
+            opcode: Opcode::Patchpoint,
+            detail: "ABI call result type does not match the patchpoint type",
+        });
+    }
+    Ok(())
+}
+
+fn abi_error(_error: CCallError) -> ValueError {
+    ValueError::Validation {
+        block: None,
+        value: None,
+        detail: "selected ABI call was rejected by air::lower_c_call",
+    }
+}
+
+fn c_value_scalar_type(c_value: CValue) -> Option<AirScalarType> {
+    match c_value {
+        CValue::Int32 => Some(AirScalarType::Int32),
+        CValue::Int64 => Some(AirScalarType::Int64),
+        CValue::Float => Some(AirScalarType::Float),
+        CValue::Double => Some(AirScalarType::Double),
+        CValue::Void | CValue::V128 | CValue::Tuple => None,
+    }
+}
+
 fn checked_exit_stackmap(
     liveness: &AirLiveness,
     block: &SelectedAirBlock,
@@ -581,8 +805,18 @@ pub fn select_b3_to_air(
     proc: &mut Procedure,
     budget: WorkBudget,
 ) -> Result<AirSelection, ValueError> {
+    select_b3_to_air_with_abi_calls(proc, budget, &[])
+}
+
+/// Select a validated B3 [`Procedure`] and lower the listed `Patchpoint`
+/// values as Linux x86-64 System V scalar ABI calls.
+pub fn select_b3_to_air_with_abi_calls(
+    proc: &mut Procedure,
+    budget: WorkBudget,
+    calls: &[AirAbiCallSpec],
+) -> Result<AirSelection, ValueError> {
     let plan = LoweringPlan::build(proc)?;
-    select_lowering_plan_to_air(proc, &plan, budget)
+    select_lowering_plan_to_air_with_abi_calls(proc, &plan, budget, calls)
 }
 
 /// Select a frozen [`LoweringPlan`] into a verified [`AirSelection`], checking
@@ -592,7 +826,29 @@ pub fn select_lowering_plan_to_air(
     plan: &LoweringPlan,
     budget: WorkBudget,
 ) -> Result<AirSelection, ValueError> {
+    select_lowering_plan_to_air_with_abi_calls(proc, plan, budget, &[])
+}
+
+/// Select a frozen [`LoweringPlan`] and lower the listed `Patchpoint` values
+/// as scalar ABI calls before verifying the resulting Air code.
+pub fn select_lowering_plan_to_air_with_abi_calls(
+    proc: &Procedure,
+    plan: &LoweringPlan,
+    budget: WorkBudget,
+    calls: &[AirAbiCallSpec],
+) -> Result<AirSelection, ValueError> {
     plan.require_fresh(proc)?;
+    let mut abi_specs: HashMap<ValueId, &AirAbiCallSpec> = HashMap::with_capacity(calls.len());
+    for spec in calls {
+        validate_abi_call_spec(proc, spec)?;
+        if abi_specs.insert(spec.patchpoint, spec).is_some() {
+            return Err(ValueError::Validation {
+                block: None,
+                value: Some(spec.patchpoint),
+                detail: "duplicate ABI call specification for one Patchpoint",
+            });
+        }
+    }
     let mut tracker = budget.tracker("select_b3_to_air");
 
     let lower_blocks = plan.blocks();
@@ -653,9 +909,10 @@ pub fn select_lowering_plan_to_air(
     let mut phi_to_shadow_tuple: HashMap<ValueId, u32> = HashMap::new();
     let mut tuple_values: Vec<AirTupleValue> = Vec::new();
     let mut patchpoints: Vec<AirPatchpointValue> = Vec::new();
+    let mut abi_calls: Vec<AirAbiCall> = Vec::new();
     let mut patchpoint_result_group: HashMap<ValueId, u32> = HashMap::new();
     let mut precolored_gprs: BTreeMap<Tmp, u32> = BTreeMap::new();
-    let precolored_fprs: BTreeMap<Tmp, u32> = BTreeMap::new();
+    let mut precolored_fprs: BTreeMap<Tmp, u32> = BTreeMap::new();
 
     // Pre-assign virtual Tmps in the appropriate GP/FP bank for every scalar B3 value.
     for lb in lower_blocks {
@@ -850,6 +1107,141 @@ pub fn select_lowering_plan_to_air(
             tracker.tick()?;
             let opcode = lo.kind.opcode();
             let b3_val = proc.value(lo.b3_id);
+            if let Some(spec) = abi_specs.get(&lo.b3_id).copied() {
+                let mut call_args = Vec::with_capacity(spec.arguments.len());
+                let mut arg_tmps = Vec::with_capacity(spec.arguments.len());
+                let mut arg_tys = Vec::with_capacity(spec.arguments.len());
+                for (index, &c_value) in spec.arguments.iter().enumerate() {
+                    let child_id = b3_val.child(index);
+                    let tmp = b3_to_tmp
+                        .get(&child_id)
+                        .copied()
+                        .ok_or(ValueError::OutOfRange {
+                            id: HandleId::Value(child_id),
+                        })?;
+                    arg_tmps.push(tmp);
+                    arg_tys.push(c_value_scalar_type(c_value).ok_or(ValueError::BadType {
+                        opcode,
+                        detail: "ABI call argument has no scalar Air type",
+                    })?);
+                    call_args.push(CCallArg::loc(c_value, ShuffleLoc::reg(tmp)));
+                }
+
+                let result_group = patchpoint_result_group.get(&lo.b3_id).copied();
+                let mut destinations = Vec::new();
+                match spec.result {
+                    CReturn::Value(CValue::Void) => {}
+                    CReturn::Value(_) => {
+                        let group = result_group.ok_or(ValueError::BadType {
+                            opcode,
+                            detail: "ABI call result is missing its patchpoint result group",
+                        })?;
+                        destinations.push(ShuffleLoc::reg(tuple_values[group as usize].tmps[0]));
+                    }
+                    CReturn::Pair(_, _) => {
+                        let group = result_group.ok_or(ValueError::BadType {
+                            opcode,
+                            detail: "ABI call pair result is missing its result group",
+                        })?;
+                        let tmps = &tuple_values[group as usize].tmps;
+                        if tmps.len() != 2 {
+                            return Err(ValueError::BadType {
+                                opcode,
+                                detail: "ABI call pair result requires exactly two tuple elements",
+                            });
+                        }
+                        destinations.push(ShuffleLoc::reg(tmps[0]));
+                        destinations.push(ShuffleLoc::reg(tmps[1]));
+                    }
+                }
+
+                let lowering = air::lower_c_call(
+                    CallingConvention::LinuxX64SysV,
+                    spec.callee,
+                    &call_args,
+                    spec.result,
+                    &destinations,
+                    &ShuffleScratch::default(),
+                )
+                .map_err(abi_error)?;
+                let generated = lowering.insts().map_err(abi_error)?;
+                note_callee_physical_tmps(
+                    spec.callee,
+                    &mut precolored_gprs,
+                    &mut precolored_fprs,
+                    &mut gp_tmp_widths,
+                    &mut fp_tmp_widths,
+                );
+                let call_inst = lowering.call.inst().map_err(abi_error)?;
+                for mention in &call_inst.mentions {
+                    note_call_physical_tmp(
+                        mention.tmp,
+                        &mut precolored_gprs,
+                        &mut precolored_fprs,
+                        &mut gp_tmp_widths,
+                        &mut fp_tmp_widths,
+                    );
+                }
+                for &tmp in call_inst
+                    .early_clobbers
+                    .iter()
+                    .chain(&call_inst.late_clobbers)
+                {
+                    note_call_physical_tmp(
+                        tmp,
+                        &mut precolored_gprs,
+                        &mut precolored_fprs,
+                        &mut gp_tmp_widths,
+                        &mut fp_tmp_widths,
+                    );
+                }
+                let argument_moves = match &lowering.arguments {
+                    CCallArguments::Split { stack, registers } => stack.len() + registers.len(),
+                    CCallArguments::Simultaneous { copies, immediates } => {
+                        immediates.len() + copies.steps.len()
+                    }
+                };
+                let patchpoint = patchpoints.len() as u32;
+                patchpoints.push(AirPatchpointValue {
+                    b3_value: lo.b3_id,
+                    tag: b3_val
+                        .as_patchpoint()
+                        .ok_or(ValueError::BadPayload { opcode })?
+                        .tag,
+                    args: arg_tmps,
+                    arg_tys,
+                    result: result_group,
+                    result_is_tuple: lo.ty.is_tuple(),
+                    must_execute: b3_val.must_execute(),
+                    num_gp_scratch_registers: b3_val
+                        .as_patchpoint()
+                        .ok_or(ValueError::BadPayload { opcode })?
+                        .num_gp_scratch_registers,
+                    num_fp_scratch_registers: b3_val
+                        .as_patchpoint()
+                        .ok_or(ValueError::BadPayload { opcode })?
+                        .num_fp_scratch_registers,
+                    stackmap: u32::MAX,
+                });
+                let call = abi_calls.len() as u32;
+                let call_index = lowering.preserve.len() + argument_moves;
+                abi_calls.push(AirAbiCall {
+                    b3_value: lo.b3_id,
+                    patchpoint,
+                    lowering,
+                });
+                for (index, inst) in generated.into_iter().enumerate() {
+                    tracker.tick()?;
+                    insts.push(inst);
+                    ops.push(if index == call_index {
+                        AirOp::CCall { call }
+                    } else {
+                        AirOp::AbiMove { call }
+                    });
+                    b3_values.push(lo.b3_id);
+                }
+                continue;
+            }
             let child_tmp = |ci: usize| -> Result<(Tmp, AirScalarType), ValueError> {
                 let cid = b3_val.child(ci);
                 let c_ty = proc.value(cid).ty();
@@ -1407,7 +1799,10 @@ pub fn select_lowering_plan_to_air(
             .filter_map(|(index, op)| {
                 matches!(
                     op,
-                    AirOp::Check { .. } | AirOp::CheckedBinary { .. } | AirOp::Patchpoint { .. }
+                    AirOp::Check { .. }
+                        | AirOp::CheckedBinary { .. }
+                        | AirOp::Patchpoint { .. }
+                        | AirOp::CCall { .. }
                 )
                 .then_some(index)
             })
@@ -1429,6 +1824,10 @@ pub fn select_lowering_plan_to_air(
                 AirOp::Patchpoint { patchpoint } => {
                     patchpoints[*patchpoint as usize].stackmap = index;
                 }
+                AirOp::CCall { call } => {
+                    let patchpoint = abi_calls[*call as usize].patchpoint;
+                    patchpoints[patchpoint as usize].stackmap = index;
+                }
                 _ => unreachable!("only checked exits reserve a stackmap"),
             }
         }
@@ -1447,6 +1846,7 @@ pub fn select_lowering_plan_to_air(
         phi_to_shadow_tuple,
         tuple_values,
         patchpoints,
+        abi_calls,
         stackmaps,
         precolored_gprs,
         precolored_fprs,
@@ -1467,6 +1867,65 @@ fn check_memory_range(base: i64, offset: i32, size: usize, mem_len: usize) -> Re
         }
         _ => Err(base.wrapping_add(i64::from(offset))),
     }
+}
+
+fn eval_selected_patchpoint(
+    sel: &AirSelection,
+    patchpoint: u32,
+    regs: &mut HashMap<Tmp, u64>,
+    events: &mut Vec<PatchpointEvent>,
+) -> Result<(), ValueError> {
+    let info = &sel.patchpoints[patchpoint as usize];
+    let mut args = Vec::with_capacity(info.args.len());
+    let mut acc = u64::from(info.tag).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for (&arg, &ty) in info.args.iter().zip(&info.arg_tys) {
+        let bits = regs.get(&arg).copied().ok_or(ValueError::Validation {
+            block: None,
+            value: Some(info.b3_value),
+            detail: "Air evaluator read uninitialized Tmp in patchpoint",
+        })?;
+        let value = match ty {
+            AirScalarType::Int32 => EvalValue::I32(bits as i32),
+            AirScalarType::Int64 => EvalValue::I64(bits as i64),
+            AirScalarType::Float => EvalValue::F32(f32::from_bits(bits as u32)),
+            AirScalarType::Double => EvalValue::F64(f64::from_bits(bits)),
+        };
+        acc = acc.wrapping_mul(31).wrapping_add(bits);
+        args.push(value);
+    }
+    if info.must_execute {
+        events.push(PatchpointEvent {
+            tag: info.tag,
+            args,
+        });
+    }
+    if let Some(group) = info.result {
+        let results = &sel.tuple_values[group as usize];
+        if info.result_is_tuple {
+            for (index, &ty) in results.tys.iter().enumerate() {
+                let element = acc
+                    .wrapping_add(index as u64)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let bits = match ty {
+                    AirScalarType::Int32 => u64::from((element as i32) as u32),
+                    AirScalarType::Int64 => element,
+                    AirScalarType::Float => u64::from(((element as i32) as f32).to_bits()),
+                    AirScalarType::Double => ((element as i64) as f64).to_bits(),
+                };
+                regs.insert(results.tmps[index], bits);
+            }
+        } else {
+            let ty = results.tys[0];
+            let bits = match ty {
+                AirScalarType::Int32 => u64::from((acc as i32) as u32),
+                AirScalarType::Int64 => acc,
+                AirScalarType::Float => u64::from(((acc as i32) as f32).to_bits()),
+                AirScalarType::Double => ((acc as i64) as f64).to_bits(),
+            };
+            regs.insert(results.tmps[0], bits);
+        }
+    }
+    Ok(())
 }
 
 /// Bounded pure reference evaluator over [`AirSelection`] with empty memory.
@@ -2203,54 +2662,12 @@ pub fn eval_air_selection_with_memory(
                     }
                 }
                 AirOp::Patchpoint { patchpoint } => {
-                    let info = &sel.patchpoints[patchpoint as usize];
-                    let mut args = Vec::with_capacity(info.args.len());
-                    let mut acc = u64::from(info.tag).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                    for (&arg, &ty) in info.args.iter().zip(&info.arg_tys) {
-                        let bits = read(arg, &regs)?;
-                        let value = match ty {
-                            AirScalarType::Int32 => EvalValue::I32(bits as i32),
-                            AirScalarType::Int64 => EvalValue::I64(bits as i64),
-                            AirScalarType::Float => EvalValue::F32(f32::from_bits(bits as u32)),
-                            AirScalarType::Double => EvalValue::F64(f64::from_bits(bits)),
-                        };
-                        acc = acc.wrapping_mul(31).wrapping_add(bits);
-                        args.push(value);
-                    }
-                    if info.must_execute {
-                        patchpoint_events.push(PatchpointEvent {
-                            tag: info.tag,
-                            args,
-                        });
-                    }
-                    if let Some(group) = info.result {
-                        let results = &sel.tuple_values[group as usize];
-                        if info.result_is_tuple {
-                            for (index, &ty) in results.tys.iter().enumerate() {
-                                let element = acc
-                                    .wrapping_add(index as u64)
-                                    .wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                                let bits = match ty {
-                                    AirScalarType::Int32 => u64::from((element as i32) as u32),
-                                    AirScalarType::Int64 => element,
-                                    AirScalarType::Float => {
-                                        u64::from(((element as i32) as f32).to_bits())
-                                    }
-                                    AirScalarType::Double => ((element as i64) as f64).to_bits(),
-                                };
-                                regs.insert(results.tmps[index], bits);
-                            }
-                        } else {
-                            let ty = results.tys[0];
-                            let bits = match ty {
-                                AirScalarType::Int32 => u64::from((acc as i32) as u32),
-                                AirScalarType::Int64 => acc,
-                                AirScalarType::Float => u64::from(((acc as i32) as f32).to_bits()),
-                                AirScalarType::Double => ((acc as i64) as f64).to_bits(),
-                            };
-                            regs.insert(results.tmps[0], bits);
-                        }
-                    }
+                    eval_selected_patchpoint(sel, patchpoint, &mut regs, &mut patchpoint_events)?;
+                }
+                AirOp::AbiMove { .. } => {}
+                AirOp::CCall { call } => {
+                    let patchpoint = sel.abi_calls[call as usize].patchpoint;
+                    eval_selected_patchpoint(sel, patchpoint, &mut regs, &mut patchpoint_events)?;
                 }
                 AirOp::Select {
                     ty,

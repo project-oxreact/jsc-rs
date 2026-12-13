@@ -10,8 +10,7 @@ use crate::{
 };
 use std::rc::Rc;
 
-const MAX_FUNCTIONS: usize = 32;
-const MAX_BYTES: usize = 4 << 20;
+use super::select::Cache;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Stats {
@@ -30,18 +29,17 @@ pub struct Stats {
     pub last_exit: Option<(usize, Site)>,
 }
 
-/// A bounded, monomorphic cache. The first hot scalar call chooses
-/// the signature. Subsequent mismatches run the original interpreter.
+/// A bounded cache of guarded scalar variants tied to one script.
 pub struct FtlTier<'a> {
     script: &'a Script,
-    cache: HashMap<usize, Result<NativeFunction, NativeError>>,
+    cache: Cache,
     stats: Stats,
 }
 impl<'a> FtlTier<'a> {
     pub fn new(script: &'a Script) -> Self {
         Self {
             script,
-            cache: HashMap::new(),
+            cache: Cache::default(),
             stats: Stats::default(),
         }
     }
@@ -49,10 +47,10 @@ impl<'a> FtlTier<'a> {
         &self.stats
     }
     pub fn compiled(&self, index: usize) -> Option<&NativeFunction> {
-        self.cache.get(&index)?.as_ref().ok()
+        self.cache.compiled(index)
     }
     pub fn refusal(&self, index: usize) -> Option<&NativeError> {
-        self.cache.get(&index)?.as_ref().err()
+        self.cache.refusal(index)
     }
     pub fn execute_value(&mut self, budget: usize) -> Result<RuntimeValue, interpreter::Error> {
         self.execute_with_output(budget, |_| {})
@@ -72,42 +70,6 @@ impl<'a> FtlTier<'a> {
         )
     }
 
-    fn select(&mut self, index: usize, args: &[RuntimeValue]) -> Option<()> {
-        if self.cache.contains_key(&index) {
-            return Some(());
-        }
-        if self.cache.len() >= MAX_FUNCTIONS || self.stats.code_bytes >= MAX_BYTES {
-            return None;
-        }
-        let signature = args
-            .iter()
-            .map(|v| {
-                let word = v.as_scalar()?;
-                if word.is_int32() && word.is_well_formed() {
-                    Some(Rep::Int32)
-                } else if word.is_boolean() {
-                    Some(Rep::Boolean)
-                } else {
-                    None
-                }
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let selected = compile_function(self.script, index, &signature, &ACTIVE).and_then(|f| {
-            if f.code_size() > MAX_BYTES - self.stats.code_bytes {
-                return Err(NativeError::CodeSize);
-            }
-            Ok(f)
-        });
-        match &selected {
-            Ok(f) => {
-                self.stats.compiled += 1;
-                self.stats.code_bytes += f.code_size();
-            }
-            Err(_) => self.stats.refused += 1,
-        }
-        self.cache.insert(index, selected);
-        Some(())
-    }
     fn dispatch(
         &mut self,
         index: usize,
@@ -121,8 +83,9 @@ impl<'a> FtlTier<'a> {
             return None;
         }
         let args = arguments.get(first..first + view.parameters())?;
-        self.select(index, args)?;
-        let f = self.cache.get(&index)?.as_ref().ok()?;
+        let f = self
+            .cache
+            .select(self.script, index, args, &mut self.stats)?;
         let run = match f.run(args, budget, &ACTIVE) {
             Ok(run) => run,
             Err(_) => {

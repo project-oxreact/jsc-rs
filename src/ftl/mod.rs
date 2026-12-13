@@ -28,6 +28,8 @@ mod eval;
 mod lower;
 mod recovery;
 #[cfg(feature = "baseline-jit")]
+mod select;
+#[cfg(feature = "baseline-jit")]
 mod tier;
 use cfg::{Block, Flow, Incoming};
 pub use cfg::{Upsilon, lower_block, prepare_block, prepare_typed_block};
