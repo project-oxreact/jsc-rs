@@ -72,6 +72,18 @@ impl Parser<'_> {
                 Ok(simple) => StmtKind::Declaration(simple),
                 Err(patterns) => StmtKind::PatternDeclaration(patterns),
             }
+        } else if self.word("with") {
+            if self.strict() {
+                return Err(self.error("'with' statements are not valid in strict mode."));
+            }
+            // A valid with statement needs a dynamic object environment.
+            // Parse both operands before refusing it so eval can still
+            // report syntax errors in the expression or body.
+            let unsupported = self.error("with statements are unsupported");
+            self.bump();
+            self.condition()?;
+            self.statement(false)?;
+            return Err(unsupported);
         } else if self.word("if") {
             self.bump();
             let test = self.condition()?;

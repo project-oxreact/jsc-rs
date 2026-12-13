@@ -132,7 +132,7 @@ impl Context {
                 .scopes
                 .iter()
                 .any(|scope| scope.contains_key("class.prototype"));
-            if parser::unsupported_dynamic_syntax(source, &err, self.strict)
+            if parser::unsupported_dynamic_syntax(source, &err)
                 || (class_scope
                     && (err.message.starts_with("private name ")
                         || err.message.starts_with("super ")))

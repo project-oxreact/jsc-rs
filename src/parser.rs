@@ -152,7 +152,7 @@ pub(crate) fn parse_dynamic_function(
 // A rejected script may use a grammar production outside this parser's
 // subset. Do not let a JavaScript catch turn such a refusal into success.
 // Inspect the offending token only after parsing has failed.
-pub(crate) fn unsupported_dynamic_syntax(source: &[u16], error: &ParseError, strict: bool) -> bool {
+pub(crate) fn unsupported_dynamic_syntax(source: &[u16], error: &ParseError) -> bool {
     if error.message == "nesting limit exceeded" || error.message.ends_with("are unsupported") {
         return true;
     }
@@ -160,7 +160,6 @@ pub(crate) fn unsupported_dynamic_syntax(source: &[u16], error: &ParseError, str
         return false;
     };
     match Lexer::utf16(tail).next_token().kind {
-        TokenKind::Keyword("with") => !strict && !strict_prologue(Lexer::utf16(source)),
         TokenKind::Keyword("import") => true,
         TokenKind::Punctuator("*") => error.message == "expected an identifier",
         TokenKind::Punctuator(":") => error.message == "expected ';' or a line break",

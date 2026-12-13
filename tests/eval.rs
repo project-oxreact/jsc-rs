@@ -7,6 +7,9 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("function probe(s){try{eval(s)}catch(e){print(e.name)}}
+      probe('with(1)#a');probe('with( ){}');probe('with(1)');",
+     "SyntaxError\nSyntaxError\nSyntaxError"),
     ("let x=4;let it=eval('function* gen(){yield x; return x+1} gen()');
       print(it.next().value); x=9; print(it.next().value)", "4\n10"),
     ("function handler(x){return eval('({get(t,k,r){return t[k]+x+(r===p)}})')}
