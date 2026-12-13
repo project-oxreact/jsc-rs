@@ -32,6 +32,8 @@
 //! symbols and `BigInt`) or when signed 32-bit addition or subtraction overflows.
 //! The [`x86_64`] submodule lowers these plans into safe Linux x86-64 byte
 //! buffers and slow-exit branch fixups without allocating executable memory.
+//! The [`aarch64`] submodule begins the macOS ARM64 backend with checked
+//! add/sub, `ret` and branch-fixup encoders, also emitting only data buffers.
 //!
 //! ```
 //! use jsc_rs::baseline::{AddStepOutcome, lower_script};
@@ -60,6 +62,7 @@ use crate::compiler::Script;
 use crate::interpreter::RuntimeValue;
 use crate::values::ValueBits;
 
+pub mod aarch64;
 mod add;
 #[cfg(feature = "baseline-jit")]
 mod function;
