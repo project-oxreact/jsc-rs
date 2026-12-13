@@ -27,6 +27,7 @@ pub mod handles;
 pub mod heap;
 pub mod inline_cache;
 pub mod interpreter;
+pub mod intl;
 pub mod jobs;
 pub mod json;
 pub mod lexer;
