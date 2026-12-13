@@ -410,7 +410,8 @@ fn inherited_typed_methods() {
     }
 }
 
-const BOUND_CALLBACK: &str = "var f = function (x) { return x }.bind(null); print(new BigInt64Array([1n]).map(f) + '')";
+const BOUND_CALLBACK: &str =
+    "var f = function (x) { return x }.bind(null); print(new BigInt64Array([1n]).map(f) + '')";
 
 #[test]
 fn bound_callback_receives_typed_values() {
