@@ -246,7 +246,12 @@ pub fn simplify_cfg_with_budget(
                     }
 
                     if let Some((cmp_op, inner)) = as_int_zero_predicate(proc, cond) {
-                        proc.replace_child(term_id, 0, inner)?;
+                        if proc.value(inner).ty() == proc.value(cond).ty() {
+                            proc.replace_child(term_id, 0, inner)?;
+                        } else {
+                            let new_br = proc.add_branch(origin, inner)?;
+                            let _ = proc.replace_last_in_block(block, new_br)?;
+                        }
                         if cmp_op == Opcode::Equal {
                             proc.set_branch(block, not_taken, taken)?;
                         }
@@ -550,6 +555,50 @@ fn try_strength_reduce_value(
 
     // 3. Type-polymorphic & bit-exact float/int identities.
     match op {
+        Opcode::Load | Opcode::Store => {
+            if let Some(meta) = val.as_memory() {
+                let ptr_child = if op == Opcode::Load { 0 } else { 1 };
+                let ptr_id = peel_identity(proc, val.child(ptr_child));
+                if let Some(ptr_val) = proc.get_value(ptr_id)
+                    && ptr_val.ty() == Type::Int64
+                    && ptr_val.num_children() == 2
+                {
+                    let l = peel_identity(proc, ptr_val.child(0));
+                    let r = peel_identity(proc, ptr_val.child(1));
+                    let candidate = match ptr_val.opcode() {
+                        Opcode::Add => proc
+                            .get_value(r)
+                            .and_then(|v| v.as_const64())
+                            .map(|k| (l, k))
+                            .or_else(|| {
+                                proc.get_value(l)
+                                    .and_then(|v| v.as_const64())
+                                    .map(|k| (r, k))
+                            }),
+                        Opcode::Sub => proc
+                            .get_value(r)
+                            .and_then(|v| v.as_const64())
+                            .and_then(|k| k.checked_neg().map(|nk| (l, nk))),
+                        _ => None,
+                    };
+                    if let Some((base, delta)) = candidate
+                        && let Some(sum) = i64::from(meta.offset).checked_add(delta)
+                        && let Ok(new_off) = i32::try_from(sum)
+                    {
+                        // Avoid folding opposite-sign overflow cancellation on trapping accesses.
+                        let trap_safe = !meta.traps
+                            || meta.offset == 0
+                            || delta == 0
+                            || (delta > 0) == (meta.offset > 0);
+                        if trap_safe && proc.get_value(base).is_some_and(|v| v.ty() == Type::Int64)
+                        {
+                            proc.update_memory_address(vid, base, new_off)?;
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
         Opcode::Extract => {
             // Extract(BottomTuple, i) always yields the zero constant of element i.
             let tuple_id = peel_identity(proc, val.child(0));

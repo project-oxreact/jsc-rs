@@ -11,24 +11,36 @@
 //!
 //! Soundness invariants enforced:
 //! - Never hoists `must_execute()` operations (terminals, `Check*`, `Store`,
-//!   `Fence`, `Upsilon`, `Set`, effectful `Patchpoint`, trapping/fenced `Load`)
-//!   or barrier/local-state opcodes (`Phi`, `Opaque`, `Depend`, `Patchpoint`).
+//!   `Fence`, `Upsilon`, `Set`, effectful `Patchpoint`, fenced `Load`) or
+//!   barrier/local-state opcodes (`Phi`, `Opaque`, `Depend`, `Patchpoint`).
+//!   Unfenced trapping `Load`s (`is_trapping_load`) may hoist only when every
+//!   loop entry is guaranteed to execute their block before any exit or
+//!   backedge, no unhoisted trap barrier precedes them along any intra-loop
+//!   path from the header, and no aliasing write or `Fence` occurs in the loop.
 //! - Never hoists a value out of a loop unless all of its children dominate
 //!   the target loop's pre-header.
-//! - Never hoists `control_dependent` operations (`Div`/`Mod`/`UDiv`/`UMod`/
-//!   `Load`) unless the pre-header unconditionally jumps to the loop header,
-//!   the value resides in the loop header itself, and no unhoisted trap barrier
-//!   precedes it in the header.
+//! - Never hoists `control_dependent` or trapping operations (`Div`/`Mod`/
+//!   `UDiv`/`UMod`/`Load`) unless the block post-dominates the loop header
+//!   within the loop (preventing incorrect-path hoisting out of conditional
+//!   branches or unentered `while` bodies) and no unhoisted trap barrier
+//!   precedes it along any intra-loop path from the header.
+//! - For guarded single-entry loops (`Branch(guard) -> (header, exit)`),
+//!   lazily inserts a dedicated `Jump` pre-header block on the entry edge only
+//!   when at least one value actually hoists into it, preventing execution on
+//!   bypassed exit paths and avoiding empty-block ping-pong with `simplify_cfg`.
 //! - Never hoists a `Mutable` `Load` if any write or `Fence` in the loop body
 //!   (including nested inner loops) overlaps its read `HeapRange`;
 //!   `Mutability::Immutable` loads may hoist across loop writes when control
-//!   and trap conditions hold.
+//!   and trap-barrier conditions hold.
+
+use std::collections::{HashMap, HashSet};
 
 use super::dominators::Dominators;
 use super::natural_loops::NaturalLoops;
 use super::procedure::Procedure;
 use super::value::{
-    BlockId, HeapRange, Mutability, Opcode, Origin, ValueError, ValueId, WorkBudget,
+    BlockId, BudgetTracker, HeapRange, Mutability, Opcode, Origin, Value, ValueError, ValueId,
+    WorkBudget,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -38,7 +50,9 @@ struct LoopEffectsSummary {
     writes_pinned: bool,
     exits_sideways: bool,
     has_fence: bool,
-    pre_header: Option<BlockId>,
+    outside_pred: Option<BlockId>,
+    needs_split_pre_header: bool,
+    split_pre_header: Option<BlockId>,
 }
 
 impl LoopEffectsSummary {
@@ -161,6 +175,168 @@ fn is_hoistable_opcode(op: Opcode) -> bool {
     )
 }
 
+/// Adapted from pinned `B3HoistLoopInvariantValues.cpp:isTrappingLoad`:
+/// an unfenced trapping `Load` has `exits_sideways`, which normally marks it
+/// `must_execute()`, yet its fault is its only escaping effect so it may still
+/// hoist when guaranteed to execute first before any trap barrier or aliasing
+/// write.
+fn is_trapping_load(val: &Value) -> bool {
+    val.opcode() == Opcode::Load && val.as_memory().is_some_and(|m| m.traps && !m.has_fence())
+}
+
+fn may_trap_int_div(val: &Value) -> bool {
+    match val.opcode() {
+        Opcode::Div | Opcode::Mod => val.ty().is_int() && !val.kind().is_chill(),
+        Opcode::UDiv | Opcode::UMod => true,
+        _ => false,
+    }
+}
+
+fn is_licm_trap_barrier(val: &Value) -> bool {
+    val.effects().is_trap_barrier() || may_trap_int_div(val)
+}
+
+/// Exact dominance query supporting lazily inserted critical-edge pre-headers
+/// (`outside_pred -> split -> header`) without recomputing `Dominators`.
+fn dominates_with_splits(
+    dom: &Dominators,
+    split_map: &HashMap<BlockId, (BlockId, BlockId)>,
+    a: BlockId,
+    b: BlockId,
+) -> Result<bool, ValueError> {
+    if a == b {
+        return Ok(true);
+    }
+    let a_orig = split_map.get(&a).map_or(a, |&(_, header)| header);
+    let b_orig = split_map
+        .get(&b)
+        .map_or(b, |&(outside_pred, _)| outside_pred);
+    dom.dominates(a_orig, b_orig)
+}
+
+/// Iterative intra-loop post-dominance check: returns `true` iff every path
+/// starting at `header` must pass through `block` before exiting `loop_index`,
+/// exiting the procedure, or revisiting any block on the current path.
+fn block_post_dominates_header_in_loop(
+    proc: &Procedure,
+    loops: &NaturalLoops,
+    loop_index: usize,
+    header: BlockId,
+    block: BlockId,
+    split_map: &HashMap<BlockId, (BlockId, BlockId)>,
+    tracker: &mut BudgetTracker,
+) -> Result<bool, ValueError> {
+    if block == header {
+        return Ok(true);
+    }
+    // A path may loop forever before the candidate, even when it has no
+    // other way out. Only a revisit on the active path is a cycle. Reusing
+    // a fully checked tail is safe, e.g. where the arms of a diamond join.
+    #[derive(Clone, Copy)]
+    enum Visit {
+        New,
+        Active,
+        Done,
+    }
+    let mut states = vec![Visit::New; proc.block_len()];
+    states[header.index() as usize] = Visit::Active;
+    let mut stack = vec![(header, 0)];
+    while let Some((cur, next)) = stack.last_mut() {
+        tracker.tick()?;
+        let succs = proc.successors_of(*cur).unwrap_or(&[]);
+        if succs.is_empty() {
+            return Ok(false);
+        }
+        let Some(&raw) = succs.get(*next) else {
+            states[cur.index() as usize] = Visit::Done;
+            stack.pop();
+            continue;
+        };
+        *next += 1;
+        let succ = split_map.get(&raw).map_or(raw, |&(_, split_hdr)| split_hdr);
+        if succ == block {
+            continue;
+        }
+        if !loops.belongs_to(succ, loop_index)? {
+            return Ok(false);
+        }
+        let status = &mut states[succ.index() as usize];
+        match status {
+            Visit::Active => return Ok(false),
+            Visit::Done => continue,
+            Visit::New => {
+                *status = Visit::Active;
+                stack.push((succ, 0));
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Iterative ancestor scan adapted from pinned
+/// `B3HoistLoopInvariantValues.cpp:isReachedWithoutTrapBarrier`: returns `true`
+/// iff no intra-loop ancestor block on any path from `header` to `block`
+/// contains a trap barrier.
+#[allow(clippy::too_many_arguments)]
+fn is_reached_without_trap_barrier(
+    proc: &Procedure,
+    loops: &NaturalLoops,
+    loop_index: usize,
+    header: BlockId,
+    block: BlockId,
+    block_barriers: &[bool],
+    split_map: &HashMap<BlockId, (BlockId, BlockId)>,
+    split_barriers: &HashSet<BlockId>,
+    tracker: &mut BudgetTracker,
+) -> Result<bool, ValueError> {
+    if block == header {
+        return Ok(true);
+    }
+    let mut seen = vec![false; proc.block_len()];
+    let mut worklist = Vec::new();
+    let enqueue_preds = |cur: BlockId,
+                         seen: &mut [bool],
+                         worklist: &mut Vec<BlockId>,
+                         tracker: &mut BudgetTracker|
+     -> Result<bool, ValueError> {
+        for &raw_pred in proc.predecessors_of(cur).unwrap_or(&[]) {
+            tracker.tick()?;
+            if split_barriers.contains(&raw_pred) {
+                return Ok(false);
+            }
+            let pred = split_map
+                .get(&raw_pred)
+                .map_or(raw_pred, |&(outside_pred, _)| outside_pred);
+            if !proc.is_block_live(pred) || !loops.belongs_to(pred, loop_index)? {
+                continue;
+            }
+            let pidx = pred.index() as usize;
+            if pidx >= seen.len() || seen[pidx] {
+                continue;
+            }
+            seen[pidx] = true;
+            if block_barriers.get(pidx).copied().unwrap_or(false) {
+                return Ok(false);
+            }
+            if pred != header {
+                worklist.push(pred);
+            }
+        }
+        Ok(true)
+    };
+
+    if !enqueue_preds(block, &mut seen, &mut worklist, tracker)? {
+        return Ok(false);
+    }
+    while let Some(cur) = worklist.pop() {
+        tracker.tick()?;
+        if !enqueue_preds(cur, &mut seen, &mut worklist, tracker)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Hoist loop-invariant pure expressions and alias-safe loads to the outermost
 /// valid loop pre-header (`B3::hoistLoopInvariantValues`), bounded by `budget`.
 pub fn hoist_loop_invariant_values_with_budget(
@@ -179,39 +355,55 @@ pub fn hoist_loop_invariant_values_with_budget(
 
     let num_loops = loops.num_loops();
     let mut loop_data: Vec<LoopEffectsSummary> = vec![LoopEffectsSummary::default(); num_loops];
+    let mut block_barriers: Vec<bool> = vec![false; proc.block_len()];
 
-    // Record the unique outside pre-header (if any; root-header loops have none).
+    // Record the unique outside predecessor (if any; root-header loops have none).
+    // When that sole outside predecessor has multiple successors (e.g. a guarded
+    // loop `Branch(guard) -> (header, exit)`), mark it for lazy split-preheader
+    // insertion so hoisted ops never run on the bypassed exit path.
     for (loop_index, data) in loop_data.iter_mut().enumerate() {
         tracker.tick()?;
         let header = loops.get_loop(loop_index).expect("valid loop").header();
         let mut outside_count = 0usize;
         let mut candidate = None;
         for &pred in proc.predecessors_of(header).unwrap_or(&[]) {
-            if proc.is_block_live(pred) && !loops.belongs_to(pred, loop_index)? {
+            if proc.is_block_live(pred)
+                && dom.is_reachable(pred)?
+                && !loops.belongs_to(pred, loop_index)?
+            {
                 outside_count += 1;
                 candidate = Some(pred);
             }
         }
-        if outside_count == 1 {
-            data.pre_header = candidate;
+        if outside_count == 1
+            && let Some(pred) = candidate
+        {
+            data.outside_pred = Some(pred);
+            data.needs_split_pre_header = proc.successors_of(pred) != Some(&[header]);
         }
     }
 
-    // Accumulate write and trap effects per innermost loop.
+    // Accumulate write and trap effects per innermost loop, and mark blocks
+    // containing trap barriers.
     for block in proc.blocks() {
         let Some(innermost) = loops.innermost_loop_of(block)? else {
             continue;
         };
         let lidx = innermost.index();
+        let bidx = block.index() as usize;
         for &vid in proc.get_block_values(block).unwrap_or(&[]) {
             tracker.tick()?;
-            let eff = proc.value(vid).effects();
+            let val = proc.value(vid);
+            let eff = val.effects();
             let d = &mut loop_data[lidx];
             d.add_write_range(eff.writes);
             d.writes_local_state |= eff.writes_local_state;
             d.writes_pinned |= eff.writes_pinned;
             d.exits_sideways |= eff.exits_sideways;
             d.has_fence |= eff.fence;
+            if is_licm_trap_barrier(val) {
+                block_barriers[bidx] = true;
+            }
         }
     }
 
@@ -233,6 +425,9 @@ pub fn hoist_loop_invariant_values_with_budget(
     }
 
     let mut changed = pre_headers_added;
+    // Maps lazily inserted split pre-header -> (original outside_pred, header).
+    let mut split_map: HashMap<BlockId, (BlockId, BlockId)> = HashMap::new();
+    let mut split_barriers: HashSet<BlockId> = HashSet::new();
 
     // Pre-order walk ensures dominating definitions are hoisted before their
     // dependents, enabling cascading loop-invariant hoisting in a single sweep.
@@ -254,17 +449,20 @@ pub fn hoist_loop_invariant_values_with_budget(
             tracker.tick()?;
             let val = proc.value(vid).clone();
             let effects = val.effects();
+            let trapping_load = is_trapping_load(&val);
             let mut hoisted = false;
 
-            if is_hoistable_opcode(val.opcode()) && !effects.must_execute() {
+            if is_hoistable_opcode(val.opcode()) && (!effects.must_execute() || trapping_load) {
                 // Try outermost enclosing loop first.
                 for &loop_index in block_loop_indices.iter().rev() {
                     tracker.tick()?;
-                    let data = &loop_data[loop_index];
-                    let Some(pre_header) = data.pre_header else {
+                    let Some(outside_pred) = loop_data[loop_index].outside_pred else {
                         continue;
                     };
                     let header = loops.get_loop(loop_index).expect("valid loop").header();
+                    let dom_target = loop_data[loop_index]
+                        .split_pre_header
+                        .unwrap_or(outside_pred);
 
                     // All children must dominate the target pre-header.
                     let mut children_ok = true;
@@ -273,7 +471,7 @@ pub fn hoist_loop_invariant_values_with_budget(
                             children_ok = false;
                             break;
                         };
-                        if !dom.dominates(child_block, pre_header)? {
+                        if !dominates_with_splits(&dom, &split_map, child_block, dom_target)? {
                             children_ok = false;
                             break;
                         }
@@ -282,34 +480,89 @@ pub fn hoist_loop_invariant_values_with_budget(
                         continue;
                     }
 
-                    // Control-dependent ops (Div/Mod/UDiv/UMod/Load) may only
-                    // hoist when guaranteed to run on every loop entry without
-                    // crossing any preceding trap barrier or conditional guard.
-                    if effects.control_dependent {
-                        let pre_header_jumps_directly_to_header =
-                            proc.successors_of(pre_header) == Some(&[header]);
-                        if !pre_header_jumps_directly_to_header
-                            || block != header
-                            || trap_barrier_in_block
+                    // Control-dependent ops (Div/Mod/UDiv/UMod/Load) and unfenced
+                    // trapping loads may only hoist when `block` post-dominates
+                    // `header` within the loop and no trap barrier precedes them
+                    // along any intra-loop path from `header`.
+                    if effects.control_dependent || trapping_load {
+                        if !block_post_dominates_header_in_loop(
+                            proc,
+                            &loops,
+                            loop_index,
+                            header,
+                            block,
+                            &split_map,
+                            &mut tracker,
+                        )? {
+                            continue;
+                        }
+                        if (loop_data[loop_index].exits_sideways
+                            || trapping_load
+                            || may_trap_int_div(&val))
+                            && (trap_barrier_in_block
+                                || !is_reached_without_trap_barrier(
+                                    proc,
+                                    &loops,
+                                    loop_index,
+                                    header,
+                                    block,
+                                    &block_barriers,
+                                    &split_map,
+                                    &split_barriers,
+                                    &mut tracker,
+                                )?)
                         {
                             continue;
                         }
                     }
 
-                    if effects.reads_pinned && data.writes_pinned {
+                    if effects.reads_pinned && loop_data[loop_index].writes_pinned {
                         continue;
                     }
-                    if effects.reads_local_state && data.writes_local_state {
+                    if effects.reads_local_state && loop_data[loop_index].writes_local_state {
                         continue;
                     }
                     if !effects.reads.is_empty()
                         && effects.reads_mutability != Mutability::Immutable
-                        && (data.has_fence || data.writes_overlap(effects.reads))
+                        && (loop_data[loop_index].has_fence
+                            || loop_data[loop_index].writes_overlap(effects.reads))
                     {
                         continue;
                     }
 
-                    proc.move_value_before_last_in_block(block, vid, pre_header)?;
+                    // Lazily create a dedicated Jump pre-header on the guarded
+                    // entry edge only when a value actually hoists into it.
+                    let target_pre_header = if loop_data[loop_index].needs_split_pre_header {
+                        if let Some(split) = loop_data[loop_index].split_pre_header {
+                            split
+                        } else {
+                            let origin = proc
+                                .get_block_values(header)
+                                .and_then(|v| v.first())
+                                .map_or(Origin::NONE, |&first_vid| proc.value(first_vid).origin());
+                            let split = proc.append_block();
+                            let jump = proc.add_jump(origin);
+                            proc.append_to_block(split, jump)?;
+                            proc.set_jump(split, header)?;
+                            proc.replace_successor(outside_pred, header, split)?;
+                            loop_data[loop_index].split_pre_header = Some(split);
+                            split_map.insert(split, (outside_pred, header));
+                            split
+                        }
+                    } else {
+                        outside_pred
+                    };
+
+                    proc.move_value_before_last_in_block(block, vid, target_pre_header)?;
+                    if is_licm_trap_barrier(&val) {
+                        if split_map.contains_key(&target_pre_header) {
+                            split_barriers.insert(target_pre_header);
+                        } else if let Some(slot) =
+                            block_barriers.get_mut(target_pre_header.index() as usize)
+                        {
+                            *slot = true;
+                        }
+                    }
                     changed = true;
                     hoisted = true;
                     break;
@@ -317,7 +570,7 @@ pub fn hoist_loop_invariant_values_with_budget(
             }
 
             if !hoisted {
-                trap_barrier_in_block |= effects.is_trap_barrier();
+                trap_barrier_in_block |= is_licm_trap_barrier(&val);
             }
         }
     }

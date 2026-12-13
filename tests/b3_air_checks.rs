@@ -4,8 +4,9 @@
 // selector records at each exit.
 
 use jsc_rs::b3::{
-    AirOp, AirScalarType, AirStackmapLocation, EvalTermination, Opcode, Origin, Procedure, Reg,
-    TrapKind, WorkBudget, eval_air_selection, eval_procedure, select_b3_to_air,
+    AirCondition, AirOp, AirScalarType, AirSelectOptions, AirStackmapLocation, EvalTermination,
+    Opcode, Origin, Procedure, Reg, TrapKind, WorkBudget, eval_air_selection, eval_procedure,
+    select_b3_to_air, select_b3_to_air_with_options,
 };
 
 fn checked_procedure(opcode: Opcode) -> Procedure {
@@ -142,12 +143,16 @@ fn b3_to_air_bare_check_exits_when_predicate_is_true() {
         AirOp::Check { stackmap: index, .. } if sel.stackmap(index) == Some(stackmap)
     ));
     assert!(
-        stackmap
-            .entries
-            .iter()
-            .any(|entry| entry.b3_value == predicate),
-        "check predicate should be live at its own exit"
+        stackmap.entries.iter().any(|entry| entry.b3_value == arg),
+        "fused check preserves the live tested argument in its stackmap"
     );
+    assert!(matches!(
+        sel.blocks()[stackmap.air_block as usize].ops[op_index],
+        AirOp::Check {
+            condition: AirCondition::NonZero { invert: true, .. },
+            ..
+        }
+    ));
     for entry in &stackmap.entries {
         assert_eq!(sel.tmp_of(entry.b3_value), Some(entry.tmp));
         assert!(matches!(
@@ -155,13 +160,27 @@ fn b3_to_air_bare_check_exits_when_predicate_is_true() {
             AirScalarType::Int32 | AirScalarType::Int64
         ));
     }
+    sel.allocate_banks(&[0, 1, 2, 3, 6, 7, 8, 9, 10, 11], &[])
+        .unwrap();
+
+    // Baseline (unfused) selection materializes the Int32 predicate and tracks it in the stackmap.
+    let base_sel = select_b3_to_air_with_options(
+        &mut proc,
+        WorkBudget::DEFAULT,
+        &[],
+        AirSelectOptions::baseline(),
+    )
+    .unwrap();
+    assert!(sel.stats().air_insts < base_sel.stats().air_insts);
+    let base_sm = &base_sel.stackmaps()[0];
     assert!(
-        stackmap
+        base_sm
             .entries
             .iter()
-            .any(|entry| entry.ty == AirScalarType::Int32),
-        "the comparison predicate is a live Int32 at the check"
+            .any(|entry| entry.b3_value == predicate && entry.ty == AirScalarType::Int32),
+        "unfused comparison predicate is tracked as a live Int32 at the check"
     );
-    sel.allocate_banks(&[0, 1, 2, 3, 6, 7, 8, 9, 10, 11], &[])
+    base_sel
+        .allocate_banks(&[0, 1, 2, 3, 6, 7, 8, 9, 10, 11], &[])
         .unwrap();
 }

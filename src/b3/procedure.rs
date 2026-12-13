@@ -1211,6 +1211,47 @@ impl Procedure {
         Ok(())
     }
 
+    /// Update a `Load` or `Store` value's pointer operand and signed 32-bit
+    /// byte displacement in-place while preserving its origin, access type,
+    /// mutability, heap range, fence range, and trap bit.
+    pub fn update_memory_address(
+        &mut self,
+        id: ValueId,
+        new_ptr: ValueId,
+        new_offset: i32,
+    ) -> Result<(), ValueError> {
+        let Some(val) = self.get_value(id) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(id),
+            });
+        };
+        let ptr_child_index = match val.opcode() {
+            Opcode::Load => 0,
+            Opcode::Store => 1,
+            opcode => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "update_memory_address requires Load or Store",
+                });
+            }
+        };
+        let Some(ptr_val) = self.get_value(new_ptr) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(new_ptr),
+            });
+        };
+        if ptr_val.ty() != Type::Int64 {
+            return Err(ValueError::BadType {
+                opcode: val.opcode(),
+                detail: "memory address pointer must have Int64 type",
+            });
+        }
+        let slot = &mut self.values[id.index() as usize];
+        slot.replace_child(ptr_child_index, new_ptr);
+        slot.set_memory_offset(new_offset);
+        Ok(())
+    }
+
     /// Compact `block`'s value list by retaining only values for which `keep`
     /// returns `true`, detaching removed values (`owner = None`) and returning
     /// the count removed.

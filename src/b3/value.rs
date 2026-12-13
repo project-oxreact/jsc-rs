@@ -1029,6 +1029,12 @@ impl Value {
         self.children = children;
         self.payload = Payload::None;
     }
+
+    pub(crate) fn set_memory_offset(&mut self, new_offset: i32) {
+        if let Payload::Memory(meta) = &mut self.payload {
+            meta.offset = new_offset;
+        }
+    }
 }
 
 /// A stable handle to a value in a [`Procedure`](super::procedure::Procedure),

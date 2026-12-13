@@ -85,11 +85,15 @@ pub mod validate;
 pub mod value;
 
 pub use air_select::{
-    AirAbiCall, AirAbiCallSpec, AirAddress, AirIntWidth, AirOp, AirPatchpointValue, AirScalarType,
-    AirSelection, AirStackmap, AirStackmapEntry, AirStackmapLocation, AirTupleValue,
-    AllocatedStackmap, AllocatedStackmapEntry, SelectedAirBlock, eval_air_selection,
+    AirAbiCall, AirAbiCallSpec, AirAddress, AirCompileError, AirCondition, AirIntWidth, AirOp,
+    AirOperand, AirPatchpointValue, AirScalarType, AirSelectOptions, AirSelection,
+    AirSelectionStats, AirStackmap, AirStackmapEntry, AirStackmapLocation, AirTupleValue,
+    AllocatedStackmap, AllocatedStackmapEntry, CompiledAbiCall, CompiledAir, CompiledAirBlock,
+    CompiledAirMetrics, CompiledStackmap, CompiledStackmapEntry, CompiledStackmapLocation,
+    SelectedAirBlock, compile_optimized_b3_to_air, eval_air_selection,
     eval_air_selection_with_memory, select_b3_to_air, select_b3_to_air_with_abi_calls,
-    select_lowering_plan_to_air, select_lowering_plan_to_air_with_abi_calls,
+    select_b3_to_air_with_options, select_lowering_plan_to_air,
+    select_lowering_plan_to_air_with_abi_calls, select_lowering_plan_to_air_with_options,
 };
 pub use common::{
     chill_div, chill_mod, chill_udiv, chill_umod, count_leading_zeros_i32, count_leading_zeros_i64,

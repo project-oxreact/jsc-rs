@@ -27,11 +27,14 @@ use std::collections::HashMap;
 use super::dominators::Dominators;
 use super::procedure::Procedure;
 use super::value::{
-    BlockId, BudgetTracker, HeapRange, Kind, Mutability, Opcode, Type, ValueError, ValueId,
+    BlockId, BudgetTracker, HeapRange, Kind, Mutability, Opcode, Origin, Type, ValueError, ValueId,
     WorkBudget,
 };
 
-fn peel_identity(proc: &Procedure, mut id: ValueId) -> ValueId {
+const MAX_ADDR_NORM_DEPTH: usize = 4;
+const MAX_MEM_ENTRIES_PER_BASE: usize = 32;
+
+pub(crate) fn peel_identity(proc: &Procedure, mut id: ValueId) -> ValueId {
     let limit = proc.len();
     for _ in 0..limit {
         let Some(val) = proc.get_value(id) else {
@@ -43,6 +46,79 @@ fn peel_identity(proc: &Procedure, mut id: ValueId) -> ValueId {
         id = val.child(0);
     }
     id
+}
+
+/// Canonical `(base, signed_offset)` address obtained by iteratively peeling
+/// `Identity` chains and `Add`/`Sub` constant 64-bit displacements that fit `i32`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CanonAddr {
+    pub(crate) base: ValueId,
+    pub(crate) offset: i32,
+}
+
+pub(crate) fn canonical_addr(proc: &Procedure, raw_ptr: ValueId, raw_offset: i32) -> CanonAddr {
+    let mut cur = peel_identity(proc, raw_ptr);
+    let mut offset = i64::from(raw_offset);
+    for _ in 0..MAX_ADDR_NORM_DEPTH {
+        let Some(val) = proc.get_value(cur) else {
+            break;
+        };
+        if val.ty() != Type::Int64 || val.num_children() != 2 {
+            break;
+        }
+        let l = peel_identity(proc, val.child(0));
+        let r = peel_identity(proc, val.child(1));
+        let step = match val.opcode() {
+            Opcode::Add => {
+                if let Some(k) = proc.get_value(r).and_then(|v| v.as_const64()) {
+                    offset
+                        .checked_add(k)
+                        .filter(|&sum| i32::try_from(sum).is_ok())
+                        .map(|sum| (l, sum))
+                } else if let Some(k) = proc.get_value(l).and_then(|v| v.as_const64()) {
+                    offset
+                        .checked_add(k)
+                        .filter(|&sum| i32::try_from(sum).is_ok())
+                        .map(|sum| (r, sum))
+                } else {
+                    None
+                }
+            }
+            Opcode::Sub => proc
+                .get_value(r)
+                .and_then(|v| v.as_const64())
+                .and_then(|k| offset.checked_sub(k))
+                .filter(|&sum| i32::try_from(sum).is_ok())
+                .map(|sum| (l, sum)),
+            _ => None,
+        };
+        if let Some((next, next_off)) = step {
+            cur = next;
+            offset = next_off;
+        } else {
+            break;
+        }
+    }
+    CanonAddr {
+        base: cur,
+        offset: offset as i32,
+    }
+}
+
+pub(crate) fn scalar_byte_size(ty: Type) -> u32 {
+    match ty {
+        Type::Int32 | Type::Float => 4,
+        Type::Int64 | Type::Double => 8,
+        Type::Void | Type::Tuple(_) => 0,
+    }
+}
+
+pub(crate) fn byte_intervals_overlap(off1: i32, size1: u32, off2: i32, size2: u32) -> bool {
+    let s1 = i64::from(off1);
+    let e1 = s1 + i64::from(size1);
+    let s2 = i64::from(off2);
+    let e2 = s2 + i64::from(size2);
+    s1 < e2 && s2 < e1
 }
 
 /// Canonical key for pure CSE matching pinned `B3::ValueKey`.
@@ -161,22 +237,105 @@ fn compute_pure_key(proc: &Procedure, id: ValueId) -> Option<PureKey> {
     }
 }
 
-/// Canonical memory access key `(pointer, byte_offset, scalar_type)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct MemKey {
-    ptr: ValueId,
-    offset: i32,
-    ty: Type,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct MemEntry {
+    def_vid: ValueId,
+    offset: i32,
+    ty: Type,
+    size: u32,
     value: ValueId,
     range: HeapRange,
     mutability: Mutability,
     /// True once an overlapping write or fence occurred after this entry was
     /// recorded; only `Mutability::Immutable` loads may reuse such an entry.
     clobbered_mutable: bool,
+}
+
+/// Optional exact byte-interval write on a known canonical base for defense-in-depth
+/// clobbering alongside `HeapRange` overlap.
+#[derive(Clone, Copy, Debug)]
+struct ExactStoreClobber {
+    base: ValueId,
+    offset: i32,
+    size: u32,
+}
+
+/// Check if a prior access of `(src_off, src_ty)` can soundly forward to a
+/// `Load` of `(dst_off, dst_ty)` on the same little-endian canonical base.
+fn can_forward_mem(src_off: i32, src_ty: Type, dst_off: i32, dst_ty: Type) -> bool {
+    if src_off == dst_off {
+        if src_ty == dst_ty {
+            return true;
+        }
+        if scalar_byte_size(src_ty) == scalar_byte_size(dst_ty) && scalar_byte_size(dst_ty) > 0 {
+            return true;
+        }
+        return matches!(
+            (src_ty, dst_ty),
+            (Type::Int64 | Type::Double, Type::Int32 | Type::Float)
+        );
+    }
+    src_off.checked_add(4) == Some(dst_off)
+        && matches!(
+            (src_ty, dst_ty),
+            (Type::Int64 | Type::Double, Type::Int32 | Type::Float)
+        )
+}
+
+/// Materialize any bit-exact conversion (`BitwiseCast`, `Trunc`, `ZShr(32)`)
+/// required to forward `src_val` (`src_ty` at `src_off`) to a load of `dst_ty`
+/// at `dst_off`, inserting new values immediately before `anchor` in `block`
+/// with `origin`.
+#[allow(clippy::too_many_arguments)]
+fn materialize_forwarded_value(
+    proc: &mut Procedure,
+    block: BlockId,
+    anchor: ValueId,
+    origin: Origin,
+    src_val: ValueId,
+    src_ty: Type,
+    src_off: i32,
+    dst_ty: Type,
+    dst_off: i32,
+) -> Result<Option<ValueId>, ValueError> {
+    if !can_forward_mem(src_off, src_ty, dst_off, dst_ty) {
+        return Ok(None);
+    }
+    if src_off == dst_off && src_ty == dst_ty {
+        return Ok(Some(src_val));
+    }
+    if src_off == dst_off && scalar_byte_size(src_ty) == scalar_byte_size(dst_ty) {
+        let cast = proc.add_bitwise_cast(origin, src_val)?;
+        proc.insert_before_value_in_block(block, anchor, cast)?;
+        return Ok(Some(cast));
+    }
+
+    // 8-byte source -> 4-byte destination (low half at +0, high half at +4).
+    let bits64 = if src_ty == Type::Double {
+        let cast = proc.add_bitwise_cast(origin, src_val)?;
+        proc.insert_before_value_in_block(block, anchor, cast)?;
+        cast
+    } else {
+        src_val
+    };
+    let word64 = if src_off == dst_off {
+        bits64
+    } else {
+        let shift32 = proc.add_const32(origin, 32);
+        proc.insert_before_value_in_block(block, anchor, shift32)?;
+        let shifted = proc.add_binary(Opcode::ZShr, false, origin, bits64, shift32)?;
+        proc.insert_before_value_in_block(block, anchor, shifted)?;
+        shifted
+    };
+    let low32 = proc.add_trunc(origin, word64)?;
+    proc.insert_before_value_in_block(block, anchor, low32)?;
+    if dst_ty == Type::Float {
+        let f = proc.add_bitwise_cast(origin, low32)?;
+        proc.insert_before_value_in_block(block, anchor, f)?;
+        Ok(Some(f))
+    } else {
+        Ok(Some(low32))
+    }
 }
 
 /// Summary of writes occurring inside a single basic block.
@@ -278,39 +437,101 @@ fn collect_join_clobbers(
 }
 
 enum MemUndo {
-    Restore(MemKey, Option<MemEntry>),
+    RestoreBase(ValueId, Option<Vec<MemEntry>>),
+}
+
+fn record_mem_entry(
+    mem_map: &mut HashMap<ValueId, Vec<MemEntry>>,
+    mem_undo: &mut Vec<MemUndo>,
+    base: ValueId,
+    entry: MemEntry,
+) {
+    let prev = mem_map.get(&base).cloned();
+    mem_undo.push(MemUndo::RestoreBase(base, prev));
+    let list = mem_map.entry(base).or_default();
+    // Replace any existing entry with the exact same (offset, ty), or append.
+    list.retain(|e| !(e.offset == entry.offset && e.ty == entry.ty));
+    if list.len() >= MAX_MEM_ENTRIES_PER_BASE {
+        list.remove(0);
+    }
+    list.push(entry);
 }
 
 fn clobber_mem_map(
-    mem_map: &mut HashMap<MemKey, MemEntry>,
+    mem_map: &mut HashMap<ValueId, Vec<MemEntry>>,
     mem_undo: &mut Vec<MemUndo>,
     ranges: &[HeapRange],
     is_fence: bool,
+    exact_store: Option<ExactStoreClobber>,
 ) {
-    if !is_fence && ranges.is_empty() {
+    if !is_fence && ranges.is_empty() && exact_store.is_none() {
         return;
     }
-    let keys: Vec<MemKey> = mem_map.keys().copied().collect();
-    for key in keys {
-        let Some(&entry) = mem_map.get(&key) else {
+    let bases: Vec<ValueId> = mem_map.keys().copied().collect();
+    for base in bases {
+        let Some(entries) = mem_map.get(&base) else {
             continue;
         };
-        let affected = is_fence || ranges.iter().any(|&w| w.overlaps(entry.range));
-        if !affected {
-            continue;
-        }
-        if entry.mutability == Mutability::Immutable {
-            if !entry.clobbered_mutable {
-                mem_undo.push(MemUndo::Restore(key, Some(entry)));
-                let mut updated = entry;
-                updated.clobbered_mutable = true;
-                mem_map.insert(key, updated);
+        let mut modified = false;
+        let mut next_entries = Vec::with_capacity(entries.len());
+        for &entry in entries {
+            let range_hit = is_fence || ranges.iter().any(|&w| w.overlaps(entry.range));
+            let byte_hit = exact_store.is_some_and(|st| {
+                st.base == base
+                    && byte_intervals_overlap(st.offset, st.size, entry.offset, entry.size)
+            });
+            if !range_hit && !byte_hit {
+                next_entries.push(entry);
+                continue;
             }
-        } else {
-            mem_undo.push(MemUndo::Restore(key, Some(entry)));
-            mem_map.remove(&key);
+            if entry.mutability == Mutability::Immutable {
+                if !entry.clobbered_mutable {
+                    let mut updated = entry;
+                    updated.clobbered_mutable = true;
+                    next_entries.push(updated);
+                    modified = true;
+                } else {
+                    next_entries.push(entry);
+                }
+            } else {
+                modified = true;
+            }
+        }
+        if modified {
+            let prev = mem_map.get(&base).cloned();
+            mem_undo.push(MemUndo::RestoreBase(base, prev));
+            if next_entries.is_empty() {
+                mem_map.remove(&base);
+            } else {
+                mem_map.insert(base, next_entries);
+            }
         }
     }
+}
+
+fn find_forwarding_entry(
+    mem_map: &HashMap<ValueId, Vec<MemEntry>>,
+    base: ValueId,
+    offset: i32,
+    load_ty: Type,
+    load_mutability: Mutability,
+) -> Option<MemEntry> {
+    let entries = mem_map.get(&base)?;
+    entries
+        .iter()
+        .rev()
+        .copied()
+        .find(|entry| {
+            (!entry.clobbered_mutable || load_mutability == Mutability::Immutable)
+                && entry.offset == offset
+                && entry.ty == load_ty
+        })
+        .or_else(|| {
+            entries.iter().rev().copied().find(|entry| {
+                (!entry.clobbered_mutable || load_mutability == Mutability::Immutable)
+                    && can_forward_mem(entry.offset, entry.ty, offset, load_ty)
+            })
+        })
 }
 
 fn rewrite_identity_uses(
@@ -356,7 +577,7 @@ pub fn eliminate_common_subexpressions_with_budget(
     let mut pure_undo: Vec<(PureKey, Option<ValueId>)> = Vec::new();
     let mut pure_marks: Vec<usize> = Vec::new();
 
-    let mut mem_map: HashMap<MemKey, MemEntry> = HashMap::new();
+    let mut mem_map: HashMap<ValueId, Vec<MemEntry>> = HashMap::new();
     let mut mem_undo: Vec<MemUndo> = Vec::new();
     let mut mem_marks: Vec<usize> = Vec::new();
 
@@ -388,13 +609,13 @@ pub fn eliminate_common_subexpressions_with_budget(
                 }
                 if let Some(mark) = mem_marks.pop() {
                     while mem_undo.len() > mark {
-                        let MemUndo::Restore(k, prev) = mem_undo.pop().expect("mem undo");
+                        let MemUndo::RestoreBase(base, prev) = mem_undo.pop().expect("mem undo");
                         match prev {
-                            Some(e) => {
-                                mem_map.insert(k, e);
+                            Some(entries) => {
+                                mem_map.insert(base, entries);
                             }
                             None => {
-                                mem_map.remove(&k);
+                                mem_map.remove(&base);
                             }
                         }
                     }
@@ -412,7 +633,13 @@ pub fn eliminate_common_subexpressions_with_budget(
                     if needs_join_clobber && !mem_map.is_empty() {
                         let (clobber_ranges, has_fence) =
                             collect_join_clobbers(proc, idom, block, &block_writes, &mut tracker)?;
-                        clobber_mem_map(&mut mem_map, &mut mem_undo, &clobber_ranges, has_fence);
+                        clobber_mem_map(
+                            &mut mem_map,
+                            &mut mem_undo,
+                            &clobber_ranges,
+                            has_fence,
+                            None,
+                        );
                     }
                 }
 
@@ -436,22 +663,34 @@ pub fn eliminate_common_subexpressions_with_budget(
                             let Some(meta) = val.as_memory() else {
                                 continue;
                             };
-                            let ptr = peel_identity(proc, val.child(0));
-                            let key = MemKey {
-                                ptr,
-                                offset: meta.offset,
-                                ty: meta.access_type,
-                            };
+                            let addr = canonical_addr(proc, val.child(0), meta.offset);
+                            let size = scalar_byte_size(meta.access_type);
 
                             if !meta.traps
                                 && !meta.has_fence()
-                                && let Some(&entry) = mem_map.get(&key)
-                                && (!entry.clobbered_mutable
-                                    || meta.mutability == Mutability::Immutable)
+                                && let Some(entry) = find_forwarding_entry(
+                                    &mem_map,
+                                    addr.base,
+                                    addr.offset,
+                                    meta.access_type,
+                                    meta.mutability,
+                                )
                             {
-                                let target = peel_identity(proc, entry.value);
-                                if target != vid {
-                                    proc.replace_with_identity(vid, target)?;
+                                let src_val = peel_identity(proc, entry.value);
+                                if src_val != vid
+                                    && let Some(forwarded) = materialize_forwarded_value(
+                                        proc,
+                                        block,
+                                        vid,
+                                        val.origin(),
+                                        src_val,
+                                        entry.ty,
+                                        entry.offset,
+                                        meta.access_type,
+                                        addr.offset,
+                                    )?
+                                {
+                                    proc.replace_with_identity(vid, forwarded)?;
                                     changed = true;
                                     continue;
                                 }
@@ -463,20 +702,26 @@ pub fn eliminate_common_subexpressions_with_budget(
                                     &mut mem_undo,
                                     &[meta.fence_range],
                                     true,
+                                    None,
                                 );
                             }
 
                             if !meta.range.is_empty() || meta.mutability == Mutability::Immutable {
-                                let prev = mem_map.insert(
-                                    key,
+                                record_mem_entry(
+                                    &mut mem_map,
+                                    &mut mem_undo,
+                                    addr.base,
                                     MemEntry {
+                                        def_vid: vid,
+                                        offset: addr.offset,
+                                        ty: meta.access_type,
+                                        size,
                                         value: vid,
                                         range: meta.range,
                                         mutability: meta.mutability,
                                         clobbered_mutable: false,
                                     },
                                 );
-                                mem_undo.push(MemUndo::Restore(key, prev));
                             }
                         }
                         Opcode::Store => {
@@ -484,41 +729,46 @@ pub fn eliminate_common_subexpressions_with_budget(
                                 continue;
                             };
                             let stored_val = peel_identity(proc, val.child(0));
-                            let ptr = peel_identity(proc, val.child(1));
+                            let addr = canonical_addr(proc, val.child(1), meta.offset);
+                            let size = scalar_byte_size(meta.access_type);
 
                             clobber_mem_map(
                                 &mut mem_map,
                                 &mut mem_undo,
                                 &[meta.range],
                                 meta.has_fence(),
+                                Some(ExactStoreClobber {
+                                    base: addr.base,
+                                    offset: addr.offset,
+                                    size,
+                                }),
                             );
 
                             // Record store-to-load forwarding entry for non-fenced stores
                             // with a non-empty HeapRange so subsequent overlapping writes
                             // reliably invalidate it.
                             if !meta.has_fence() && !meta.range.is_empty() {
-                                let key = MemKey {
-                                    ptr,
-                                    offset: meta.offset,
-                                    ty: meta.access_type,
-                                };
-                                let prev = mem_map.insert(
-                                    key,
+                                record_mem_entry(
+                                    &mut mem_map,
+                                    &mut mem_undo,
+                                    addr.base,
                                     MemEntry {
+                                        def_vid: vid,
+                                        offset: addr.offset,
+                                        ty: meta.access_type,
+                                        size,
                                         value: stored_val,
                                         range: meta.range,
                                         mutability: Mutability::Mutable,
                                         clobbered_mutable: false,
                                     },
                                 );
-                                mem_undo.push(MemUndo::Restore(key, prev));
                             }
                         }
                         Opcode::Fence => {
-                            let (read, write) =
+                            let (_read, write) =
                                 val.as_fence().unwrap_or((HeapRange::TOP, HeapRange::TOP));
-                            let _ = read;
-                            clobber_mem_map(&mut mem_map, &mut mem_undo, &[write], true);
+                            clobber_mem_map(&mut mem_map, &mut mem_undo, &[write], true, None);
                         }
                         _ => {
                             let eff = val.effects();
@@ -528,7 +778,13 @@ pub fn eliminate_common_subexpressions_with_budget(
                                 } else {
                                     std::slice::from_ref(&eff.writes)
                                 };
-                                clobber_mem_map(&mut mem_map, &mut mem_undo, ranges, eff.fence);
+                                clobber_mem_map(
+                                    &mut mem_map,
+                                    &mut mem_undo,
+                                    ranges,
+                                    eff.fence,
+                                    None,
+                                );
                             } else if let Some(pk) = compute_pure_key(proc, vid) {
                                 if let Some(&dom_val) = pure_map.get(&pk) {
                                     let target = peel_identity(proc, dom_val);
@@ -555,6 +811,372 @@ pub fn eliminate_common_subexpressions_with_budget(
 
     if changed {
         rewrite_identity_uses(proc, &mut tracker)?;
+    }
+
+    if global_load_forwarding(proc, &dom, &mut tracker)? {
+        changed = true;
+        rewrite_identity_uses(proc, &mut tracker)?;
+    }
+
+    Ok(changed)
+}
+
+/// Per-block summary of writes, fences, and surviving memory values at the
+/// block's tail, used for bounded multi-predecessor load forwarding.
+#[derive(Clone, Debug, Default)]
+struct BlockTailSummary {
+    writes: BlockWriteSummary,
+    tail_map: HashMap<ValueId, Vec<MemEntry>>,
+}
+
+fn summarize_block_tails(
+    proc: &Procedure,
+    budget: &mut BudgetTracker,
+) -> Result<Vec<BlockTailSummary>, ValueError> {
+    let mut summaries = vec![BlockTailSummary::default(); proc.block_len()];
+    let mut dummy_undo = Vec::new();
+    for block in proc.blocks() {
+        let s = &mut summaries[block.index() as usize];
+        for &vid in proc.get_block_values(block).unwrap_or(&[]) {
+            budget.tick()?;
+            let val = proc.value(vid);
+            let eff = val.effects();
+            if eff.fence {
+                s.writes.has_fence = true;
+            }
+            if !eff.writes.is_empty() {
+                s.writes.record_range(eff.writes);
+            }
+            match val.opcode() {
+                Opcode::Load => {
+                    let Some(meta) = val.as_memory() else {
+                        continue;
+                    };
+                    if meta.has_fence() {
+                        dummy_undo.clear();
+                        clobber_mem_map(
+                            &mut s.tail_map,
+                            &mut dummy_undo,
+                            &[meta.fence_range],
+                            true,
+                            None,
+                        );
+                    }
+                    if !meta.range.is_empty() || meta.mutability == Mutability::Immutable {
+                        let addr = canonical_addr(proc, val.child(0), meta.offset);
+                        dummy_undo.clear();
+                        record_mem_entry(
+                            &mut s.tail_map,
+                            &mut dummy_undo,
+                            addr.base,
+                            MemEntry {
+                                def_vid: vid,
+                                offset: addr.offset,
+                                ty: meta.access_type,
+                                size: scalar_byte_size(meta.access_type),
+                                value: vid,
+                                range: meta.range,
+                                mutability: meta.mutability,
+                                clobbered_mutable: false,
+                            },
+                        );
+                    }
+                }
+                Opcode::Store => {
+                    let Some(meta) = val.as_memory() else {
+                        continue;
+                    };
+                    let stored_val = peel_identity(proc, val.child(0));
+                    let addr = canonical_addr(proc, val.child(1), meta.offset);
+                    let size = scalar_byte_size(meta.access_type);
+                    dummy_undo.clear();
+                    clobber_mem_map(
+                        &mut s.tail_map,
+                        &mut dummy_undo,
+                        &[meta.range],
+                        meta.has_fence(),
+                        Some(ExactStoreClobber {
+                            base: addr.base,
+                            offset: addr.offset,
+                            size,
+                        }),
+                    );
+                    if !meta.has_fence() && !meta.range.is_empty() {
+                        dummy_undo.clear();
+                        record_mem_entry(
+                            &mut s.tail_map,
+                            &mut dummy_undo,
+                            addr.base,
+                            MemEntry {
+                                def_vid: vid,
+                                offset: addr.offset,
+                                ty: meta.access_type,
+                                size,
+                                value: stored_val,
+                                range: meta.range,
+                                mutability: Mutability::Mutable,
+                                clobbered_mutable: false,
+                            },
+                        );
+                    }
+                }
+                Opcode::Fence => {
+                    let (_read, write) = val.as_fence().unwrap_or((HeapRange::TOP, HeapRange::TOP));
+                    dummy_undo.clear();
+                    clobber_mem_map(&mut s.tail_map, &mut dummy_undo, &[write], true, None);
+                }
+                _ => {
+                    if eff.fence || !eff.writes.is_empty() {
+                        let ranges = if eff.writes.is_empty() {
+                            &[][..]
+                        } else {
+                            std::slice::from_ref(&eff.writes)
+                        };
+                        dummy_undo.clear();
+                        clobber_mem_map(&mut s.tail_map, &mut dummy_undo, ranges, eff.fence, None);
+                    }
+                }
+            }
+        }
+    }
+    Ok(summaries)
+}
+
+/// Resolve the unique available [`MemEntry`] reaching the tail of `start_pred`
+/// along all incoming paths without any intervening clobbering write/fence.
+/// Returns `Ok(None)` if any path reaches procedure entry without a match, hits
+/// an overlapping write/fence, hits a cycle without a match, or produces two
+/// distinct values.
+#[allow(clippy::too_many_arguments)]
+fn resolve_pred_mem_entry(
+    proc: &Procedure,
+    dom: &Dominators,
+    start_pred: BlockId,
+    load_vid: ValueId,
+    addr: CanonAddr,
+    load_ty: Type,
+    load_range: HeapRange,
+    load_mutability: Mutability,
+    summaries: &[BlockTailSummary],
+    budget: &mut BudgetTracker,
+) -> Result<Option<MemEntry>, ValueError> {
+    let mut visited = vec![false; proc.block_len()];
+    visited[start_pred.index() as usize] = true;
+    let mut stack = vec![start_pred];
+    let mut found: Option<MemEntry> = None;
+
+    while let Some(b) = stack.pop() {
+        budget.tick()?;
+        let s = &summaries[b.index() as usize];
+        if let Some(entry) = find_forwarding_entry(
+            &s.tail_map,
+            addr.base,
+            addr.offset,
+            load_ty,
+            load_mutability,
+        ) && entry.def_vid != load_vid
+        {
+            let src_val = peel_identity(proc, entry.value);
+            if src_val == load_vid {
+                return Ok(None);
+            }
+            let Some(def_block) = proc.owner_of(src_val) else {
+                return Ok(None);
+            };
+            if !dom.dominates(def_block, start_pred)? {
+                return Ok(None);
+            }
+            if let Some(prev) = found {
+                if peel_identity(proc, prev.value) != src_val
+                    || prev.offset != entry.offset
+                    || prev.ty != entry.ty
+                {
+                    return Ok(None);
+                }
+            } else {
+                found = Some(entry);
+            }
+            continue;
+        }
+
+        if load_mutability != Mutability::Immutable
+            && (s.writes.has_fence || s.writes.writes.iter().any(|&w| w.overlaps(load_range)))
+        {
+            return Ok(None);
+        }
+
+        let preds: Vec<BlockId> = proc
+            .predecessors_of(b)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|&p| proc.is_block_live(p))
+            .collect();
+        if preds.is_empty() {
+            // Reached procedure entry without a defining load/store on this path.
+            return Ok(None);
+        }
+        for pred in preds {
+            let pidx = pred.index() as usize;
+            if visited[pidx] {
+                // Reached a cycle without finding a defining load/store.
+                return Ok(None);
+            }
+            visited[pidx] = true;
+            stack.push(pred);
+        }
+    }
+
+    Ok(found)
+}
+
+/// Global multi-predecessor (diamond and reducible-loop) load forwarding.
+///
+/// For each non-trapping, non-fenced `Load` at a multi-predecessor block `join`
+/// before any overlapping write or `Fence` in `join`, verifies that every live
+/// incoming predecessor provides an unclobbered matching `Load`/`Store` value
+/// (including mixed-width and cross-bank conversions), then synthesizes a
+/// verified `Phi` at the head of `join` and `Upsilon`s in each predecessor.
+fn global_load_forwarding(
+    proc: &mut Procedure,
+    dom: &Dominators,
+    budget: &mut BudgetTracker,
+) -> Result<bool, ValueError> {
+    let mut summaries = summarize_block_tails(proc, budget)?;
+    let rpo = proc.blocks_in_reverse_post_order();
+    let mut changed = false;
+
+    for join in rpo {
+        budget.tick()?;
+        if !proc.is_block_live(join) {
+            continue;
+        }
+        let mut direct_preds: Vec<BlockId> = Vec::new();
+        let mut has_self_or_dup = false;
+        for &p in proc.predecessors_of(join).unwrap_or(&[]) {
+            if !proc.is_block_live(p) {
+                continue;
+            }
+            if p == join || direct_preds.contains(&p) {
+                has_self_or_dup = true;
+                break;
+            }
+            direct_preds.push(p);
+        }
+        if has_self_or_dup || direct_preds.len() < 2 {
+            continue;
+        }
+        // Only place Upsilons in predecessors ending in Jump or Branch with a
+        // single edge to `join` (no EntrySwitch or duplicate Branch edges).
+        let preds_eligible = direct_preds.iter().all(|&p| {
+            let term_ok = proc
+                .get_block_values(p)
+                .and_then(|v| v.last())
+                .is_some_and(|&tid| {
+                    matches!(proc.value(tid).opcode(), Opcode::Jump | Opcode::Branch)
+                });
+            let edge_count = proc
+                .successors_of(p)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|&&s| s == join)
+                .count();
+            term_ok && edge_count == 1
+        });
+        if !preds_eligible {
+            continue;
+        }
+
+        let mut local_writes = BlockWriteSummary::default();
+        let values: Vec<ValueId> = proc.get_block_values(join).unwrap_or(&[]).to_vec();
+        for vid in values {
+            budget.tick()?;
+            let val = proc.value(vid).clone();
+            let eff = val.effects();
+
+            if val.opcode() == Opcode::Load
+                && let Some(meta) = val.as_memory()
+            {
+                let clobbered_locally = meta.mutability != Mutability::Immutable
+                    && (local_writes.has_fence
+                        || local_writes.writes.iter().any(|&w| w.overlaps(meta.range)));
+                if !meta.traps && !meta.has_fence() && !clobbered_locally && !meta.range.is_empty()
+                {
+                    let addr = canonical_addr(proc, val.child(0), meta.offset);
+                    let mut per_pred: Vec<(BlockId, MemEntry)> =
+                        Vec::with_capacity(direct_preds.len());
+                    let mut all_ok = true;
+                    for &pred in &direct_preds {
+                        if let Some(entry) = resolve_pred_mem_entry(
+                            proc,
+                            dom,
+                            pred,
+                            vid,
+                            addr,
+                            meta.access_type,
+                            meta.range,
+                            meta.mutability,
+                            &summaries,
+                            budget,
+                        )? {
+                            per_pred.push((pred, entry));
+                        } else {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+
+                    if all_ok {
+                        let origin = val.origin();
+                        let phi = proc.add_phi(origin, meta.access_type)?;
+                        let first_in_join = proc.get_block_values(join).unwrap()[0];
+                        proc.insert_before_value_in_block(join, first_in_join, phi)?;
+
+                        for (pred, entry) in per_pred {
+                            let pred_term = *proc.get_block_values(pred).unwrap().last().unwrap();
+                            let src_val = peel_identity(proc, entry.value);
+                            let converted = materialize_forwarded_value(
+                                proc,
+                                pred,
+                                pred_term,
+                                origin,
+                                src_val,
+                                entry.ty,
+                                entry.offset,
+                                meta.access_type,
+                                addr.offset,
+                            )?
+                            .expect("validated forwardable entry");
+                            let up = proc.add_upsilon(origin, converted, Some(phi))?;
+                            proc.insert_before_last_in_block(pred, up)?;
+                        }
+
+                        proc.replace_with_identity(vid, phi)?;
+                        // Update `join`'s tail summary if this Load survived to the tail
+                        // so downstream blocks see `phi` as the value.
+                        if let Some(entries) = summaries[join.index() as usize]
+                            .tail_map
+                            .get_mut(&addr.base)
+                        {
+                            for entry in entries.iter_mut() {
+                                if entry.def_vid == vid {
+                                    entry.value = phi;
+                                }
+                            }
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+
+            if eff.fence {
+                local_writes.has_fence = true;
+            }
+            if !eff.writes.is_empty() {
+                local_writes.record_range(eff.writes);
+            }
+        }
     }
 
     Ok(changed)
