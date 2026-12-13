@@ -947,6 +947,7 @@ impl Instance {
             &self.linked.signatures,
             &self.linked.type_ids,
             threshold,
+            &self.state.memory,
         );
     }
 
@@ -979,7 +980,7 @@ impl Instance {
     #[cfg(feature = "baseline-jit")]
     pub fn enable_native_b3(&mut self) -> crate::wasm_compiler::Report {
         self.enable_b3();
-        crate::wasm_compiler::emit_native(&mut self.funcs)
+        crate::wasm_compiler::emit_native(&mut self.funcs, &self.state.memory)
     }
 
     /// Installed functions and actual block entries since installation.
@@ -1267,6 +1268,7 @@ impl Prepared {
             &self.linked.signatures,
             &self.linked.type_ids,
             threshold,
+            &self.state.memory,
         );
     }
 
@@ -1299,7 +1301,7 @@ impl Prepared {
     #[cfg(feature = "baseline-jit")]
     pub fn enable_native_b3(&mut self) -> crate::wasm_compiler::Report {
         self.enable_b3();
-        crate::wasm_compiler::emit_native(&mut self.funcs)
+        crate::wasm_compiler::emit_native(&mut self.funcs, &self.state.memory)
     }
 
     /// Installed functions and actual block entries since installation.

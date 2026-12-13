@@ -185,6 +185,46 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 const SCRIPT: &[(&str, &[&str])] = &[
+    // Direct word effects, wraparound versus memarg overflow, and
+    // zero-divisor exits after a preceding aliasing store.
+    (
+        r#"var b=mod(typesec([[[I32,I32],[]],[[I32,I32],[I32]],[[I32],[I32]]]),funcs([0,1,2,2]),sec(5,vec([lim(1,2)])),exports([exp('mem',2,0),exp('put',0,1),exp('read',0,3)]),code([body([32,0,32,1,58,0,1]),body([32,0,32,1,16,0,32,0,45,0,1]),body([32,0,44,0,1]),body([32,0,16,2])]));
+var q=inst(b).exports;for(var j=0;j<12;j++){q.put(65534,250+j);q.read(65534)}print(q.put(65534,255),q.read(65534));try{q.put(-1,3)}catch(e){print(e.name,new Uint8Array(q.mem.buffer)[0])}var prior=q.mem.buffer;print(q.mem.grow(1),prior.byteLength,q.put(65535,128),q.read(65535));"#,
+        &["255 -1", "RuntimeError 0", "1 0 128 -128"],
+    ),
+    (
+        r#"var b=mod(typesec([[[I32],[I32]],[[I32,I32],[I32,I32]]]),funcs([0,1]),sec(5,vec([lim(1,2)])),exports([exp('mem',2,0),exp('write',0,0),exp('grow',0,1)]),code([body([32,0,65,1,106,65,219,0,58,0,0,32,0,45,0,1]),body([32,0,65,55,58,0,0,32,1,64,0,32,0,45,0,0,32,0,45,0,1,106])]));
+var q=inst(b).exports;for(var j=0;j<9;j++)q.write(3);try{q.write(-1)}catch(e){print(e.name,new Uint8Array(q.mem.buffer)[0])}print(q.grow(65535,1).join(','));try{q.grow(131071,1)}catch(e){print(e.name,new Uint8Array(q.mem.buffer)[131071])}"#,
+        &["RuntimeError 91", "1,55", "RuntimeError 55"],
+    ),
+    (
+        r#"function pair(op){return body([65,0,65,33,58,0,0,32,0,32,1,op,65,0,65,44,58,0,0])}
+var b=mod(typesec([[[I32,I32],[I32]],[[I64,I64],[I64]]]),funcs([0,1,1]),sec(5,vec([lim(1,1)])),exports([exp('mem',2,0),exp('rem',0,0),exp('div64',0,1),exp('rem64',0,2)]),code([pair(111),pair(128),pair(130)]));
+var q=inst(b).exports;print(q.rem(-2147483648,-1),q.div64(-1n,4294967296n)+'',q.rem64(-1n,4294967296n)+'');try{q.rem64(7n,0n)}catch(e){print(e.name,new Uint8Array(q.mem.buffer)[0])}print(q.rem(-15,4),new Uint8Array(q.mem.buffer)[0]);"#,
+        &["0 4294967295 4294967295", "RuntimeError 33", "-3 44"],
+    ),
+    // The same small memory kernels timed in wasm_exec, and a collecting
+    // import that detaches two views around a reentrant store.
+    (
+        r#"function loop(step){return body([3,64].concat(step,[32,1,65,1,107,34,1,13,0,11,32,2]),[1,1,I32])}
+var b=mod(typesec([[[I32],[I32]],[[I32,I32],[I32]]]),funcs([0,1,1,1,1]),sec(5,vec([lim(1,2)])),exports([exp('mem',2,0),exp('read',0,1),exp('alias',0,2),exp('mix',0,3),exp('call',0,4)]),code([body([32,0,45,0,1]),loop([32,2,32,0,44,0,0,106,32,0,47,0,1,106,33,2]),loop([32,0,32,1,59,0,0,32,2,32,0,45,0,0,106,33,2]),loop([32,2,32,1,192,106,65,5,119,33,2]),loop([32,2,32,0,16,0,106,33,2])]));
+var q=inst(b).exports;new Uint8Array(q.mem.buffer).set([129,18,255],4);print(q.read(4,32),q.alias(16,32),q.mix(0,32),q.call(4,32));try{q.read(65535,1)}catch(e){print(e.name)}print(q.alias(65534,3))"#,
+        &["2085472 528 1385473354 576", "RuntimeError", "6"],
+    ),
+    (
+        r#"var b=mod(typesec([[[I32],[]],[[I32,I32],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('mem',2,0),exp('run',0,1)]),code([body([32,0,32,1,58,0,0,32,0,16,0,32,0,45,0,0,32,0,44,0,0,106])]));
+var n=0,token={},q=c(b,function(p){n++;if(n===9){var a=q.mem.buffer;print(new Uint8Array(a)[p],q.mem.grow(0),a.byteLength);gc();print(q.run(p,130));var d=q.mem.buffer;print(q.mem.grow(1),d.byteLength);new Uint8Array(q.mem.buffer)[p]=201}if(n===11)throw token});
+for(var j=0;j<8;j++)q.run(7,1);print(q.run(7,6));try{q.run(7,42)}catch(e){print(e===token,new Uint8Array(q.mem.buffer)[7])}print(q.run(131071,9),n);try{q.run(-1,4)}catch(e){print(e.name,n)}"#,
+        &[
+            "6 1 0",
+            "4",
+            "1 0",
+            "146",
+            "true 42",
+            "18 12",
+            "RuntimeError 12",
+        ],
+    ),
     // Typed loop OSR with a surviving externref, reentry, collection, and
     // an abrupt import followed by a fresh call to the same instance.
     (

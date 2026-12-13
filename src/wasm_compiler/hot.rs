@@ -52,6 +52,8 @@ struct Pool {
     nodes: Cell<usize>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     native: Cell<usize>,
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    memory: crate::wasm_exec::Memory,
 }
 
 pub(crate) struct Hot {
@@ -66,7 +68,13 @@ impl std::fmt::Debug for Hot {
     }
 }
 
-pub(crate) fn configure(funcs: &mut [Func], types: &Signatures, imports: &[u32], threshold: u32) {
+pub(crate) fn configure(
+    funcs: &mut [Func],
+    types: &Signatures,
+    imports: &[u32],
+    threshold: u32,
+    _memory: &crate::wasm_exec::Memory,
+) {
     let pool = Rc::new(Pool {
         threshold: threshold.max(1),
         types: types.clone(),
@@ -79,6 +87,8 @@ pub(crate) fn configure(funcs: &mut [Func], types: &Signatures, imports: &[u32],
         nodes: Cell::new(MODULE_BUDGET),
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         native: Cell::new(128),
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        memory: _memory.clone(),
     });
     for f in funcs {
         f.invalidate();
@@ -138,7 +148,7 @@ impl Hot {
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         {
             let mut available = self.pool.native.get();
-            emit_leaves(_plan, &mut available);
+            emit_leaves(_plan, &mut available, &self.pool.memory);
             self.pool.native.set(available);
         }
     }

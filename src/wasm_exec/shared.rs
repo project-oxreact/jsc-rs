@@ -151,6 +151,22 @@ impl Memory {
         self.cell.try_borrow_mut().map_err(|_| Trap::Inconsistent)
     }
 
+    // The guard lives only for the synchronous compiled segment. No
+    // borrowed bytes or backing address can be retained by a suspended call.
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn checked_region<T>(
+        &self,
+        range: std::ops::Range<usize>,
+        run: impl FnOnce(&mut [u8], u64) -> T,
+    ) -> Option<T> {
+        if self.is_shared() {
+            return None;
+        }
+        let mut data = self.lock().ok()?;
+        let generation = data.generation;
+        Some(run(data.bytes.get_mut(range)?, generation))
+    }
+
     pub(super) fn bytes(&self) -> Option<Ref<'_, [u8]>> {
         self.cell
             .try_borrow()

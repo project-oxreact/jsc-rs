@@ -89,7 +89,7 @@ pub(super) fn graph(
             if let Some((call, callee)) = ctx.inline
                 && call == pc - 1
             {
-                hot::direct::splice(&mut proc, &mut frame, callee, at, &mut refs)?;
+                hot::direct::splice(&mut proc, &mut frame, callee, at, &mut refs, input.len())?;
                 // The following call needs its own generation, depth and
                 // fuel checks. Its original block starts at this exact PC.
                 if matches!(
@@ -300,7 +300,17 @@ pub(super) fn graph(
     for id in proc.blocks() {
         proc.validate_block(id).ok()?;
     }
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    let immutable = f
+        .code
+        .iter()
+        .fold(((1u32 << slots) - 1) as u16, |mask, op| match op {
+            Op::LocalSet(i) | Op::LocalTee(i) => mask & !1u16.checked_shl(*i).unwrap_or(0),
+            _ => mask,
+        });
     Some(Plan {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        immutable,
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
         region: None,
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]

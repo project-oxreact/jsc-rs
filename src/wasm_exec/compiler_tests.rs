@@ -2153,7 +2153,7 @@ fn linked_entries_share_the_existing_native_block_budget() {
     let report = i.enable_b3();
     assert!(report.blocks > 3);
     for _ in 0..2 {
-        crate::wasm_compiler::emit_bounded(&mut i.funcs, report.blocks - 1);
+        crate::wasm_compiler::emit_bounded(&mut i.funcs, report.blocks - 1, &i.state.memory);
         let r = i.b3_report();
         assert_eq!(r.native_blocks, report.blocks - 1);
         assert_eq!(r.regions, 2);
@@ -2232,6 +2232,760 @@ fn switch_backedge_swaps_typed_arguments_and_charges_only_taken_branches() {
         assert_eq!(
             (r.region_entries, r.batched_backedges, r.ir_entries),
             (10, 10, 0)
+        );
+    }
+}
+
+fn kernel_module() -> Vec<u8> {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("mem", 2, 0);
+    m.data(4, &[0x81, 0x12, 0xff, 0, 7, 0, 0, 0]);
+    let sig = m.ty(&[I32], &[I32]);
+    let fetch = m.func(sig, &[], Code::new().get(0).mem(0x2d, 0, 1));
+    let count = || Code::new().get(1).i32(1).op(0x6b).tee(1).br_if(0);
+    for (name, step) in [
+        (
+            "read",
+            Code::new()
+                .get(2)
+                .get(0)
+                .mem(0x2c, 0, 0)
+                .op(0x6a)
+                .get(0)
+                .mem(0x2f, 0, 1)
+                .op(0x6a)
+                .set(2),
+        ),
+        (
+            "alias",
+            Code::new()
+                .get(0)
+                .get(1)
+                .mem(0x3b, 0, 0)
+                .get(2)
+                .get(0)
+                .mem(0x2d, 0, 0)
+                .op(0x6a)
+                .set(2),
+        ),
+        (
+            "mix",
+            Code::new()
+                .get(2)
+                .get(1)
+                .op(0xc0)
+                .op(0x6a)
+                .i32(5)
+                .op(0x77)
+                .set(2),
+        ),
+        (
+            "call",
+            Code::new().get(2).get(0).call(fetch).op(0x6a).set(2),
+        ),
+    ] {
+        m.export_func(
+            name,
+            &[I32, I32],
+            &[I32],
+            &[(1, I32)],
+            Code::new().loop_(&[0x40], step.then(count())).get(2),
+        );
+    }
+    m.build()
+}
+
+const KERNELS: [(&str, i32, u64); 4] = [
+    ("read", 4, 32),
+    ("alias", 16, 32),
+    ("mix", 0, 32),
+    ("call", 4, 64),
+];
+
+#[test]
+fn checked_kernel_results_and_charges_match_the_interpreter() {
+    let bytes = kernel_module();
+    for (name, base, exact) in KERNELS {
+        let mut cold = Instance::new(&bytes).unwrap();
+        let mut hot = Instance::new(&bytes).unwrap();
+        hot.enable_hot_b3(2);
+        for fuel in [exact, 1, 2, 3, exact - 1, exact + 1] {
+            hot.set_fuel(fuel);
+            cold.set_fuel(fuel);
+            let args = [Value::I32(base), Value::I32(32)];
+            let result = cold.call(name, &args);
+            if fuel < exact {
+                assert_eq!(result, Err(CallError::Trap(Trap::OutOfFuel)));
+            } else {
+                assert!(result.is_ok());
+            }
+            assert_eq!(hot.call(name, &args), result);
+            assert_eq!(hot.fuel_left(), cold.fuel_left());
+            assert_eq!(
+                hot.memory("mem").unwrap()[..24],
+                cold.memory("mem").unwrap()[..24]
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "fixed sample of warmed memory and numeric loops"]
+fn bounded_kernel_timing() {
+    use std::{hint::black_box, time::Instant};
+    let bytes = kernel_module();
+    for (name, base, fuel) in KERNELS {
+        let mut i = Instance::new(&bytes).unwrap();
+        i.enable_hot_b3(2);
+        i.set_fuel(fuel);
+        let mut cold = Instance::new(&bytes).unwrap();
+        let args = [Value::I32(base), Value::I32(32)];
+        let expected = cold.call(name, &args).unwrap();
+        let run = |i: &mut Instance| {
+            assert_eq!(i.call(name, black_box(&args)).unwrap(), expected);
+            assert_eq!(i.fuel_left(), 0);
+        };
+        for _ in 0..3 {
+            run(&mut i);
+        }
+        let before = i.b3_report();
+        let mut samples = [0u128; 7];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..32 {
+                run(&mut i);
+            }
+            *sample = start.elapsed().as_nanos() / 32;
+        }
+        samples.sort_unstable();
+        let r = i.b3_report();
+        eprintln!(
+            "{name} {expected:?} median={} ns/export entries={} regions={} memory={} direct={} ir={}",
+            samples[3],
+            r.native_entries - before.native_entries,
+            r.region_entries - before.region_entries,
+            r.native_memory_entries - before.native_memory_entries,
+            r.direct_calls - before.direct_calls,
+            r.ir_entries - before.ir_entries
+        );
+    }
+}
+
+#[test]
+fn native_integer_kernel_widths_match_portable_results_and_fault_sites() {
+    let mut m = Module::new();
+    for op in [
+        0x6e, 0x70, 0x77, 0x78, 0x86, 0x87, 0x88, 0x89, 0x8a, 0xac, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4,
+    ] {
+        let ty = if (0x86..=0x8a).contains(&op) || op >= 0xc2 {
+            I64
+        } else {
+            I32
+        };
+        let out = if op == 0xac { I64 } else { ty };
+        let body = if op >= 0xac {
+            Code::new().get(0)
+        } else {
+            Code::new().get(0).get(1)
+        };
+        m.export_func(&format!("f{op}"), &[ty, ty], &[out], &[], body.op(op));
+    }
+    let bytes = m.build();
+    let mut cold = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(100);
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    for (idx, op) in [
+        0x6e, 0x70, 0x77, 0x78, 0x86, 0x87, 0x88, 0x89, 0x8a, 0xac, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("f{op}");
+        for n in [0, 1, 31, 32, 63, 65, -1] {
+            let x = -0x1234567876547f01i64;
+            let args = if (0x86..=0x8a).contains(&op) || op >= 0xc2 {
+                [Value::I64(x), Value::I64(n)]
+            } else {
+                [Value::I32(x as i32), Value::I32(n as i32)]
+            };
+            assert_eq!(
+                hot.call(&name, &args),
+                cold.call(&name, &args),
+                "{name} {n}"
+            );
+            assert_eq!(
+                hot.b3_profile(idx as u32).unwrap().last_trap,
+                cold.b3_profile(idx as u32).unwrap().last_trap
+            );
+        }
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!(
+            (r.native_entries, r.ir_entries, r.native_traps),
+            (105, 0, 2)
+        );
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linked_memory_uses_one_guard_for_all_aliasing_iterations() {
+    let mut hot = Instance::new(&kernel_module()).unwrap();
+    hot.enable_hot_b3(1);
+    for (name, base, result) in [("read", 4, 2085472), ("alias", 65534, 528)] {
+        hot.set_fuel(32);
+        let before = hot.b3_report();
+        assert_eq!(
+            hot.call(name, &[Value::I32(base), Value::I32(32)]).unwrap(),
+            [Value::I32(result)]
+        );
+        let r = hot.b3_report();
+        assert_eq!(r.window_checks - before.window_checks, 1, "{r:?}");
+        assert_eq!(r.window_accesses - before.window_accesses, 64);
+        assert_eq!(r.native_entries - before.native_entries, 1);
+        assert_eq!((r.ir_entries, r.window_misses, hot.fuel_left()), (0, 0, 0));
+    }
+    assert_eq!(hot.memory("mem").unwrap()[65534..], [1, 0]);
+}
+
+#[test]
+fn folded_address_wraps_before_the_nonwrapping_memarg_and_precise_fault() {
+    let mut m = Module::new();
+    m.memory(1, Some(1));
+    m.export("mem", 2, 0);
+    let address = || Code::new().get(0).i32(1).op(0x6a);
+    for (name, offset) in [("near", 2), ("far", u32::MAX)] {
+        m.export_func(
+            name,
+            &[I32],
+            &[I32],
+            &[],
+            address()
+                .i32(123)
+                .mem(0x3a, 0, 0)
+                .then(address())
+                .mem(0x2d, 0, offset),
+        );
+    }
+    let bytes = m.build();
+    let mut cold = Instance::new(&bytes).unwrap();
+    let mut hot = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(100);
+    hot.enable_hot_b3(1);
+    for (name, idx, n) in [
+        ("near", 0, -1),
+        ("near", 0, 65534),
+        ("near", 0, -2),
+        ("far", 1, 0),
+    ] {
+        let args = [Value::I32(n)];
+        let result = cold.call(name, &args);
+        assert_eq!(hot.call(name, &args), result);
+        if n != -1 {
+            assert_eq!(result, Err(CallError::Trap(Trap::OutOfBoundsMemory)));
+        }
+        assert_eq!(
+            hot.b3_profile(idx).unwrap().last_trap,
+            cold.b3_profile(idx).unwrap().last_trap
+        );
+        assert_eq!(
+            hot.memory("mem").unwrap()[..3],
+            cold.memory("mem").unwrap()[..3]
+        );
+        assert_eq!(
+            hot.memory("mem").unwrap()[65535],
+            cold.memory("mem").unwrap()[65535]
+        );
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!(r.window_accesses, 2);
+        assert!(r.window_misses >= 2);
+    }
+}
+
+#[test]
+fn linked_stores_commit_before_traps_and_never_span_import_turns() {
+    let mut m = Module::new();
+    let ty = m.ty(&[], &[]);
+    let f = m.import_func("env", "f", ty);
+    m.import_memory_limits("env", "m", 1, Some(2));
+    let start = Code::new().get(0).get(1).mem(0x3a, 0, 0);
+    let end = Code::new()
+        .get(0)
+        .mem(0x2d, 0, 0)
+        .get(0)
+        .mem(0x2c, 0, 0)
+        .op(0x6a);
+    let entry = m.export_func(
+        "run",
+        &[I32, I32],
+        &[I32],
+        &[],
+        start.clone().call(f).then(end.clone()),
+    );
+    let fault = m.export_func(
+        "fail",
+        &[I32, I32],
+        &[I32],
+        &[],
+        start.i32(5).get(1).op(0x6d).op(0x1a).then(end),
+    );
+    let mem = Memory::new(1, Some(2)).unwrap();
+    let mut imports = Imports::new();
+    imports.memory("env", "m", &mem);
+    imports.function("env", "f", HostFunction::suspending(&[], &[], 0));
+    let mut i = Instance::with_imports(&m.build(), imports).unwrap();
+    i.enable_hot_b3(1);
+    let pause = |n| {
+        let Turn::Import(call) = i.begin(entry, &[Value::I32(7), Value::I32(n)], 2).unwrap() else {
+            panic!()
+        };
+        assert_eq!(mem.read(7, 1).unwrap(), [n as u8]);
+        *call
+    };
+    let outer = pause(6);
+    assert_eq!(mem.grow(0), Some(1));
+    let inner = pause(130);
+    let finish = |call, n| {
+        let Turn::Returned(values) = i.resume(call, &[], 10).unwrap() else {
+            panic!()
+        };
+        assert_eq!(values, [Value::I32(n)]);
+        assert_eq!(i.fuel_left(), 0);
+    };
+    finish(inner, 4);
+    assert_eq!(mem.grow(1), Some(1));
+    drop(pause(42));
+    assert!(mem.write(7, &[201]));
+    finish(outer, 146);
+    assert_eq!(
+        i.call("fail", &[Value::I32(7), Value::I32(0)]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    assert_eq!(mem.read(7, 1).unwrap(), [0]);
+    assert_eq!(i.b3_profile(fault).unwrap().last_trap.unwrap().pc, Some(5));
+    assert_eq!(
+        i.call("fail", &[Value::I32(131071), Value::I32(5)])
+            .unwrap(),
+        [Value::I32(10)]
+    );
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = i.b3_report();
+        assert_eq!(
+            (r.window_accesses, r.native_traps, r.relocation_exits),
+            (11, 1, 2)
+        );
+    }
+}
+
+#[test]
+fn mutable_base_and_mixed_width_aliases_observe_current_bytes() {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("mem", 2, 0);
+    m.export_func(
+        "wide",
+        &[I32, I64],
+        &[I64, I64, I32],
+        &[],
+        Code::new()
+            .get(0)
+            .get(1)
+            .mem(0x37, 0, 1)
+            .get(0)
+            .i32(-5)
+            .mem(0x3b, 0, 3)
+            .get(0)
+            .mem(0x32, 0, 3)
+            .get(0)
+            .mem(0x35, 0, 2)
+            .get(0)
+            .mem(0x2c, 0, 4),
+    );
+    m.export_func(
+        "move",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new()
+            .get(0)
+            .i32(9)
+            .mem(0x3a, 0, 0)
+            .get(0)
+            .i32(1)
+            .op(0x6a)
+            .tee(0)
+            .mem(0x2d, 0, 0),
+    );
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let mut cold = Instance::new(&bytes).unwrap();
+    for addr in [0, 65527, 65528, -1] {
+        let args = [Value::I32(addr), Value::I64(0x0102030405060708)];
+        assert_eq!(hot.call("wide", &args), cold.call("wide", &args));
+        assert_eq!(hot.call("move", &args[..1]), cold.call("move", &args[..1]));
+        for range in [0..11, 65525..65536] {
+            assert_eq!(
+                hot.memory("mem").unwrap()[range.clone()],
+                cold.memory("mem").unwrap()[range]
+            );
+        }
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!((r.window_accesses, r.regions), (10, 1));
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn guarded_direct_reads_batch_only_after_admission_and_preserve_the_callee_fault() {
+    let bytes = kernel_module();
+    let mut cold = Instance::new(&bytes).unwrap();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let args = [Value::I32(4), Value::I32(32)];
+    assert_eq!(hot.call("call", &args).unwrap(), [Value::I32(576)]);
+    for fuel in [0, 1, 2, 3, 4, 63, 64, 65] {
+        let before = hot.b3_report();
+        let entries = hot.b3_profile(0).unwrap().entries;
+        hot.set_fuel(fuel);
+        cold.set_fuel(fuel);
+        assert_eq!(hot.call("call", &args), cold.call("call", &args));
+        assert_eq!(hot.fuel_left(), cold.fuel_left());
+        let r = hot.b3_report();
+        assert_eq!(r.direct_calls - before.direct_calls, fuel / 2, "{r:?}");
+        assert_eq!(hot.b3_profile(0).unwrap().entries - entries, fuel / 2);
+        assert_eq!(
+            r.native_memory_entries - before.native_memory_entries,
+            u64::from(fuel >= 2)
+        );
+    }
+    for (fuel, err) in [
+        (1, Trap::OutOfFuel),
+        (2, Trap::OutOfBoundsMemory),
+        (3, Trap::OutOfBoundsMemory),
+    ] {
+        hot.set_fuel(fuel);
+        let before = hot.b3_report();
+        assert_eq!(
+            hot.call("call", &[Value::I32(-1), Value::I32(1)]),
+            Err(CallError::Trap(err))
+        );
+        assert_eq!(hot.b3_report().direct_calls, before.direct_calls);
+        assert_eq!(hot.fuel_left(), fuel.saturating_sub(2));
+        if fuel >= 2 {
+            let fault = hot.b3_profile(0).unwrap().last_trap.unwrap();
+            assert_eq!((fault.trap, fault.pc), (err, Some(1)));
+        }
+    }
+    assert!(hot.b3_report().direct_misses >= 2);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn direct_store_respects_frame_guards_growth_and_the_last_byte() {
+    let mut m = Module::new();
+    let ty = m.ty(&[I32, I32], &[]);
+    m.import_memory_limits("env", "m", 1, Some(2));
+    let put = m.func(ty, &[], Code::new().get(0).get(1).mem(0x3a, 0, 1));
+    let entry = m.export_func(
+        "put",
+        &[I32, I32],
+        &[I32],
+        &[],
+        Code::new().get(0).get(1).call(put).get(0).mem(0x2d, 0, 1),
+    );
+    let memory = Memory::new(1, Some(2)).unwrap();
+    let mut imports = Imports::new();
+    imports.memory("env", "m", &memory);
+    let mut hot = Instance::with_imports(&m.build(), imports).unwrap();
+    hot.enable_hot_b3(1);
+    let args = |x, y| [Value::I32(x), Value::I32(y)];
+    for n in 0..3 {
+        assert_eq!(
+            hot.call("put", &args(65534, n + 256)).unwrap(),
+            [Value::I32(n)]
+        );
+    }
+    assert_eq!(hot.b3_report().direct_calls, 2);
+    hot.set_fuel(1);
+    assert_eq!(
+        hot.call("put", &args(65534, 99)),
+        Err(CallError::Trap(Trap::OutOfFuel))
+    );
+    assert_eq!(memory.read(65535, 1).unwrap(), [2]);
+    hot.set_fuel(2);
+    for addr in [-1, 65535] {
+        assert_eq!(
+            hot.call("put", &args(addr, 99)),
+            Err(CallError::Trap(Trap::OutOfBoundsMemory))
+        );
+        assert_eq!(hot.b3_profile(put).unwrap().last_trap.unwrap().pc, Some(2));
+        assert_eq!(hot.fuel_left(), 0);
+    }
+    assert_eq!(memory.read(0, 1).unwrap(), [0]);
+    assert_eq!(hot.b3_report().direct_calls, 2);
+    assert_eq!(memory.grow(1), Some(1));
+    for n in [31, 32] {
+        assert_eq!(hot.call("put", &args(65535, n)).unwrap(), [Value::I32(n)]);
+        assert_eq!(memory.read(65536, 1).unwrap(), [n as u8]);
+    }
+    let r = hot.b3_report();
+    assert_eq!((r.direct_calls, r.direct_misses), (3, 3));
+    assert_eq!(hot.b3_profile(entry).unwrap().entries, 8);
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn direct_read_reloads_after_grow_and_never_speculates_a_trapping_prefix() {
+    let mut m = Module::new();
+    m.import_memory_limits("env", "m", 1, Some(2));
+    let ty = m.ty(&[I32], &[I32]);
+    let get = m.func(ty, &[], Code::new().get(0).mem(0x2c, 0, 0));
+    m.export_func("read", &[I32], &[I32], &[], Code::new().get(0).call(get));
+    m.export_func(
+        "trap",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().i32(1).i32(0).op(0x6d).op(0x1a).get(0).call(get),
+    );
+    let memory = Memory::new(1, Some(2)).unwrap();
+    let mut imports = Imports::new();
+    imports.memory("env", "m", &memory);
+    let mut hot = Instance::with_imports(&m.build(), imports).unwrap();
+    hot.enable_hot_b3(1);
+    for n in [1, 255, 128] {
+        assert!(memory.write(65535, &[n]));
+        assert_eq!(
+            hot.call("read", &[Value::I32(65535)]).unwrap(),
+            [Value::I32(n as i8 as i32)]
+        );
+    }
+    let before = hot.b3_report();
+    assert_eq!(before.direct_calls, 2);
+    assert_eq!(
+        hot.call("trap", &[Value::I32(-1)]),
+        Err(CallError::Trap(Trap::DivisionByZero))
+    );
+    assert_eq!(
+        hot.b3_report().native_memory_entries,
+        before.native_memory_entries
+    );
+    assert_eq!(memory.grow(0), Some(1));
+    assert!(memory.write(65535, &[89]));
+    for _ in 0..2 {
+        assert_eq!(
+            hot.call("read", &[Value::I32(65535)]).unwrap(),
+            [Value::I32(89)]
+        );
+    }
+    let r = hot.b3_report();
+    assert_eq!((r.direct_calls, r.direct_misses), (3, 1));
+}
+
+#[test]
+fn related_i32_bases_guard_wrap_without_reordering_or_speculating_accesses() {
+    let mut m = Module::new();
+    m.memory(1, Some(1));
+    m.export("mem", 2, 0);
+    let plus_one = Code::new().get(0).i32(1).op(0x6a);
+    m.export_func(
+        "write",
+        &[I32],
+        &[I32],
+        &[],
+        plus_one
+            .clone()
+            .i32(91)
+            .mem(0x3a, 0, 0)
+            .get(0)
+            .mem(0x2d, 0, 1),
+    );
+    m.export_func(
+        "skip",
+        &[I32, I32],
+        &[I32],
+        &[],
+        Code::new().get(1).if_(
+            &[I32],
+            plus_one.mem(0x2d, 0, 0),
+            Some(Code::new().get(0).mem(0x2d, 0, 0)),
+        ),
+    );
+    let bytes = m.build();
+    let mut cold = Instance::new(&bytes).unwrap();
+    let mut hot = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(100);
+    hot.enable_hot_b3(1);
+    for n in [3, 65534, -1] {
+        let args = [Value::I32(n)];
+        let result = cold.call("write", &args);
+        assert_eq!(hot.call("write", &args), result);
+        if n >= 0 {
+            assert_eq!(result.unwrap(), [Value::I32(91)]);
+        } else {
+            assert_eq!(result, Err(CallError::Trap(Trap::OutOfBoundsMemory)));
+            assert_eq!(
+                hot.b3_profile(0).unwrap().last_trap,
+                cold.b3_profile(0).unwrap().last_trap
+            );
+            assert_eq!(hot.memory("mem").unwrap()[0], 91);
+        }
+    }
+    for (n, take) in [(-1, 1), (65535, 0), (65535, 1)] {
+        let args = [Value::I32(n), Value::I32(take)];
+        assert_eq!(hot.call("skip", &args), cold.call("skip", &args));
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!((r.window_accesses, r.native_branches), (4, 3));
+        assert!(r.window_misses >= 5);
+    }
+}
+
+#[test]
+fn wasm_grow_in_a_linked_function_ends_the_prior_memory_proof() {
+    let mut m = Module::new();
+    m.memory(1, Some(2));
+    m.export("mem", 2, 0);
+    m.export_func(
+        "grow",
+        &[I32, I32],
+        &[I32, I32],
+        &[],
+        Code::new()
+            .get(0)
+            .i32(55)
+            .mem(0x3a, 0, 0)
+            .get(1)
+            .memory_grow()
+            .get(0)
+            .mem(0x2d, 0, 0)
+            .get(0)
+            .mem(0x2d, 0, 1)
+            .op(0x6a),
+    );
+    let bytes = m.build();
+    let mut i = Instance::new(&bytes).unwrap();
+    let mut cold = Instance::new(&bytes).unwrap();
+    i.enable_hot_b3(1);
+    for (base, delta) in [(20, 0), (65535, 1), (131071, 1)] {
+        let args = [Value::I32(base), Value::I32(delta)];
+        assert_eq!(i.call("grow", &args), cold.call("grow", &args));
+        assert_eq!(i.memory("mem").unwrap()[base as usize], 55);
+        assert_eq!(i.fuel_left(), cold.fuel_left());
+    }
+    assert_eq!(i.memory("mem").unwrap().len(), 131072);
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = i.b3_report();
+        assert_eq!(r.relocation_exits, 2);
+        assert!(r.window_misses > 0);
+    }
+}
+
+#[test]
+fn native_remainders_and_high_word_divisors_preserve_store_and_trap_order() {
+    let mut m = Module::new();
+    m.memory(1, Some(1));
+    m.export("mem", 2, 0);
+    for (name, ty, op) in [
+        ("rem", I32, 0x6f),
+        ("div64", I64, 0x80),
+        ("rem64", I64, 0x82),
+    ] {
+        m.export_func(
+            name,
+            &[ty, ty],
+            &[ty],
+            &[],
+            Code::new()
+                .i32(0)
+                .i32(33)
+                .mem(0x3a, 0, 0)
+                .get(0)
+                .get(1)
+                .op(op)
+                .i32(0)
+                .i32(44)
+                .mem(0x3a, 0, 0),
+        );
+    }
+    let bytes = m.build();
+    let mut hot = Instance::new(&bytes).unwrap();
+    hot.enable_hot_b3(1);
+    let mut cold = Instance::new(&bytes).unwrap();
+    cold.enable_hot_b3(100);
+    for (idx, name) in ["rem", "div64", "rem64"].into_iter().enumerate() {
+        for (x, y) in [
+            (i32::MIN as i64, -1),
+            (-1, 1i64 << 32),
+            (i64::MIN, -9),
+            (-15, 4),
+            (12, 0),
+        ] {
+            let args = if idx == 0 {
+                [Value::I32(x as i32), Value::I32(y as i32)]
+            } else {
+                [Value::I64(x), Value::I64(y)]
+            };
+            let result = cold.call(name, &args);
+            assert_eq!(hot.call(name, &args), result);
+            assert_eq!(
+                hot.memory("mem").unwrap()[0],
+                if result.is_err() { 33 } else { 44 }
+            );
+            assert_eq!(
+                hot.b3_profile(idx as u32).unwrap().last_trap,
+                cold.b3_profile(idx as u32).unwrap().last_trap
+            );
+        }
+    }
+    if cfg!(all(
+        feature = "baseline-jit",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) {
+        let r = hot.b3_report();
+        assert_eq!(
+            (
+                r.region_entries,
+                r.native_traps,
+                r.window_accesses,
+                r.ir_entries
+            ),
+            (15, 4, 26, 0)
         );
     }
 }

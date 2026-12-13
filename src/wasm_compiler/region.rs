@@ -5,12 +5,16 @@
 
 use super::super::platform::CTX_EXIT_REASON_OFFSET;
 use super::*;
+#[path = "window.rs"]
+mod window;
 use crate::wasm_compiler::{Block, Report, transfer::Edge};
 use crate::wasm_exec::compile::Op;
 use std::collections::{BTreeMap, BTreeSet};
+use window::{Span, Window};
 
 struct Entry {
     offset: usize,
+    cold: Option<usize>,
     inputs: usize,
 }
 struct Exit {
@@ -22,6 +26,7 @@ struct Exit {
 
 pub(crate) struct Region {
     code: ExecutableBuffer,
+    window: Option<Window>,
     entries: BTreeMap<usize, Entry>,
     exits: Vec<Exit>,
     words: usize,
@@ -51,6 +56,9 @@ fn bounded(blocks: &BTreeMap<usize, Block>) -> Option<()> {
             .iter()
             .find(|&&pc| {
                 let block = &blocks[&pc];
+                if matches!(block.exit, Op::Load { .. } | Op::Store { .. }) {
+                    return !remaining.contains(&block.next);
+                }
                 let Some(edges) = &block.transfers else {
                     return true;
                 };
@@ -74,6 +82,27 @@ struct Linker {
 }
 
 impl Linker {
+    // Guard failure has no effects. Run only the current SSA block and
+    // publish its original terminal action, including the real fault PC.
+    fn cold_entry(&mut self, block: &Block, body: &Body, sources: &[usize]) -> Option<usize> {
+        let start = self.enc.len();
+        self.enc.movq_mr(CTX_ARGS_PTR_OFFSET, Rdi, R8);
+        self.enc.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, R9);
+        self.enc.append_raw_verified_fast_path(body.enc.bytes());
+        if let Some(edges) = &block.transfers {
+            if let Some(no) = &edges.no {
+                self.enc.movq_i32m(1, CTX_EXIT_REASON_OFFSET, Rdi);
+                self.enc.testl_rr(Rax, Rax);
+                let yes = self.enc.jne_rel32();
+                self.exit(block.next, no.action, &no.sources)?;
+                self.enc.patch_rel32(yes, self.enc.len()).ok()?;
+            }
+            self.exit(block.next, edges.yes.action, &edges.yes.sources)?;
+        } else {
+            self.exit(block.next, block.exit, sources)?;
+        }
+        Some(start)
+    }
     fn exit(&mut self, next: usize, action: Op, sources: &[usize]) -> Option<()> {
         let status = i32::try_from(self.exits.len()).ok()?.checked_mul(4)?;
         self.exits.push(Exit {
@@ -132,15 +161,13 @@ impl Linker {
 }
 
 impl Region {
-    pub(crate) fn compile(proc: &Procedure, blocks: &BTreeMap<usize, Block>) -> Option<Self> {
-        if blocks.len() > 32
-            || proc.len() > 1024
-            || blocks
-                .values()
-                .filter(|b| matches!(b.exit, Op::BrIf(_) | Op::IfFalse(_)))
-                .count()
-                < 2
-        {
+    pub(crate) fn compile(
+        proc: &Procedure,
+        blocks: &BTreeMap<usize, Block>,
+        immutable: u16,
+        memory: &crate::wasm_exec::Memory,
+    ) -> Option<Self> {
+        if blocks.len() > 32 || proc.len() > 1024 {
             return None;
         }
         bounded(blocks)?;
@@ -152,16 +179,26 @@ impl Region {
             return None;
         }
         let mut bodies = BTreeMap::new();
+        let mut span = None;
+        let mut accesses = BTreeMap::new();
         for (&pc, block) in blocks {
-            if block.transfers.is_none() && !matches!(block.exit, Op::Return | Op::Unreachable) {
-                continue;
-            }
             let ids = proc.get_block_values(block.id)?;
-            if let Some(body) = Leaf::body(proc, ids, block.inputs, &block.outputs) {
-                bodies.insert(pc, body);
+            let Some(body) = Leaf::body(proc, ids, block.inputs, &block.outputs) else {
+                continue;
+            };
+            if block.transfers.is_none() && !matches!(block.exit, Op::Return | Op::Unreachable) {
+                if memory.is_shared() {
+                    continue;
+                }
+                let Some((merged, folded)) = Span::include(span, proc, block, immutable) else {
+                    continue;
+                };
+                accesses.insert(pc, folded);
+                span = Some(merged);
             }
+            bodies.insert(pc, body);
         }
-        if bodies.values().filter(|body| body.branch).count() < 2 {
+        if bodies.values().filter(|body| body.branch).count() + accesses.len() < 2 {
             return None;
         }
         let mut linker = Linker {
@@ -177,10 +214,22 @@ impl Region {
         for (pc, body) in bodies {
             let block = blocks.get(&pc)?;
             let ids = proc.get_block_values(block.id)?;
+            let start = ids.first()?.index();
+            let sources = block
+                .outputs
+                .iter()
+                .map(|v| (v.index() - start) as usize)
+                .collect::<Vec<_>>();
+            let cold = if span.is_some() {
+                Some(linker.cold_entry(block, &body, &sources)?)
+            } else {
+                None
+            };
             reuses += body.reuses;
             entries.insert(
                 pc,
                 Entry {
+                    cold,
                     offset: linker.enc.len(),
                     inputs: block.inputs,
                 },
@@ -205,13 +254,16 @@ impl Region {
                 } else {
                     linker.edge(&edges.yes, block.next, body.slots, blocks)?;
                 }
+            } else if matches!(block.exit, Op::Load { .. } | Op::Store { .. }) {
+                linker.memory_edge(
+                    span?,
+                    *accesses.get(&pc)?,
+                    block,
+                    sources,
+                    body.slots,
+                    blocks,
+                )?;
             } else {
-                let start = ids.first()?.index();
-                let sources = block
-                    .outputs
-                    .iter()
-                    .map(|v| (v.index() - start) as usize)
-                    .collect::<Vec<_>>();
                 linker.exit(block.next, block.exit, &sources)?;
             }
             if linker.enc.len() > 65536 {
@@ -223,13 +275,17 @@ impl Region {
         }
         let bytes = VerifiedCode::from_compiler(
             linker.enc.into_bytes(),
-            entries.values().map(|e| e.offset).collect(),
+            entries
+                .values()
+                .flat_map(|e| e.cold.into_iter().chain([e.offset]))
+                .collect(),
         );
         Some(Self {
             code: ExecutableBuffer::map(&bytes).ok()?,
             entries,
             exits: linker.exits,
-            words: scratch + 16,
+            words: scratch + 16 + span.map_or(0, Span::words),
+            window: span.map(|s| Window::new(s, memory)),
             reuses,
             calls: Cell::new(0),
             handoffs: Cell::new(0),
@@ -246,6 +302,9 @@ impl Region {
         self.entries.contains_key(&pc)
     }
     pub(crate) fn report(&self, r: &mut Report) {
+        if let Some(window) = &self.window {
+            window.report(r);
+        }
         r.native_blocks += self.entries.len();
         r.native_bytes += self.code.code_len();
         r.register_reuses += self.reuses;
@@ -274,31 +333,49 @@ impl Region {
         }
         words.resize(self.words, 0);
         let allowance = (*fuel).min(MAX_REPEATS);
-        let mut frame = NativeFrameContext {
-            locals_ptr: words.as_mut_ptr(),
-            locals_len: words.len(),
-            args_ptr: inputs.as_ptr(),
-            args_len: inputs.len(),
-            constants_ptr: std::ptr::null(),
-            constants_len: 0,
-            remaining_budget: allowance,
-            exit_kind: 0,
-            exit_pc: 0,
-            exit_reason: 0,
-            typed_ptr: std::ptr::null_mut(),
+        let invoke = |words: &mut [u64], offset| -> Result<_, Trap> {
+            let mut frame = NativeFrameContext {
+                locals_ptr: words.as_mut_ptr(),
+                locals_len: words.len(),
+                args_ptr: inputs.as_ptr(),
+                args_len: inputs.len(),
+                constants_ptr: std::ptr::null(),
+                constants_len: 0,
+                remaining_budget: allowance,
+                exit_kind: 0,
+                exit_pc: 0,
+                exit_reason: 0,
+                typed_ptr: std::ptr::null_mut(),
+            };
+            let status = self
+                .code
+                .call(offset, &mut frame)
+                .map_err(|_| Trap::Inconsistent)?;
+            Ok((
+                status,
+                frame.remaining_budget,
+                frame.exit_reason,
+                frame.exit_pc,
+                frame.exit_kind,
+            ))
         };
-        let status = self
-            .code
-            .call(entry.offset, &mut frame)
-            .map_err(|_| Trap::Inconsistent)?;
-        let used = allowance
-            .checked_sub(frame.remaining_budget)
-            .ok_or(Trap::Inconsistent)?;
+        let (status, left, branches, accesses, narrow) = if let Some(window) = &self.window {
+            match window.run(inputs, words, |words| invoke(words, entry.offset)) {
+                Some(result) => result?,
+                None => invoke(words, entry.cold.ok_or(Trap::Inconsistent)?)?,
+            }
+        } else {
+            invoke(words, entry.offset)?
+        };
+        if let Some(window) = &self.window {
+            window.record(accesses, narrow);
+        }
+        let used = allowance.checked_sub(left).ok_or(Trap::Inconsistent)?;
         *fuel -= used;
         self.calls.set(self.calls.get().saturating_add(1));
         self.charged.set(self.charged.get().saturating_add(used));
         self.decisions
-            .set(self.decisions.get().saturating_add(frame.exit_reason));
+            .set(self.decisions.get().saturating_add(branches));
         if status & 2 != 0 {
             *site = (status >> 2) as usize;
             self.faults.set(self.faults.get().saturating_add(1));

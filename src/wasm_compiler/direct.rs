@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Guarded specialization of independent direct call sites. Its alternate B3 body
-//! owns a copy of pure callee operations and a separate sealed mapping.
+//! owns scalar callee operations and a separate sealed mapping.
 //! No instance, callee address or borrowed host state enters generated code.
 
 use super::*;
@@ -14,7 +14,20 @@ pub(crate) struct Site {
     peak_before: usize,
     cache: OnceCell<Option<Specialization>>,
 }
+enum Access {
+    Read {
+        memory: crate::wasm_exec::Memory,
+        slot: usize,
+        offset: u32,
+    },
+    Store {
+        memory: crate::wasm_exec::Memory,
+        offset: u32,
+    },
+}
+
 struct Specialization {
+    access: Option<Access>,
     generation: u64,
     type_id: u32,
     plan: Box<Plan>,
@@ -77,12 +90,33 @@ pub(crate) fn splice(
     callee: &Func,
     at: Origin,
     refs: &mut BTreeSet<ValueId>,
+    inputs: usize,
 ) -> Option<()> {
     let base = frame.len().checked_sub(callee.params as usize)?;
     let mut nested = frame.split_off(base);
     let (&last, body) = callee.code.split_last()?;
     if !matches!(last, Op::Return) || callee.local_types.len() != callee.locals as usize {
         return None;
+    }
+    if let [Op::LocalGet(0), effect @ Op::Load { .. }] = body {
+        // A successful guard supplies the typed invariant result in a
+        // private machine slot. It is never part of a published Wasm frame.
+        if callee.params != 1 || callee.locals != 0 || callee.results != 1 {
+            return None;
+        }
+        let mut types = vec![Slot::Number(Type::Int32)];
+        effects::memory(*effect, &mut types)?;
+        let ty = types.first()?.physical();
+        let mut result =
+            proc.add_argument_reg(at, crate::b3::Reg::gpr(u8::try_from(inputs).ok()?)?);
+        if matches!(ty, Type::Int32 | Type::Float) {
+            result = proc.add_trunc(at, result).ok()?;
+        }
+        if ty.is_float() {
+            result = proc.add_bitwise_cast(at, result).ok()?;
+        }
+        frame.push(result);
+        return Some(());
     }
     // Mirror enter(): locals start at zero on every invocation, including
     // repeated iterations of the same machine-code body.
@@ -125,13 +159,30 @@ impl Hot {
                 .get()
                 .checked_sub(caller.code.len() + callee.code.len() + 1)?,
         );
+        // A write is never repeated speculatively. Compile the caller
+        // through its argument prefix, stopping exactly at the real call.
+        let store = match callee.code.as_slice() {
+            [
+                Op::LocalGet(0),
+                Op::LocalGet(1),
+                effect @ Op::Store { offset, .. },
+                Op::Return,
+            ] if callee.params == 2
+                && callee.results == 0
+                && callee.locals == 0
+                && !pool.memory.is_shared() =>
+            {
+                Some((*effect, *offset))
+            }
+            _ => None,
+        };
         let ctx = Context {
             types: &pool.types,
             functions: &pool.functions,
-            inline: Some((site.call, callee)),
+            inline: store.is_none().then_some((site.call, callee)),
         };
         let mut plan = lower(caller, &ctx)?;
-        let block = plan.blocks.get(&site.start)?;
+        let block = plan.blocks.get_mut(&site.start)?;
         // A synthetic jump to the next leader has no terminal instruction
         // in the original bytecode. Check the entire prefix in that case.
         let end = if matches!(block.exit,Op::Jump(t) if t as usize==block.next) {
@@ -139,13 +190,16 @@ impl Hot {
         } else {
             block.next.checked_sub(1)?
         };
-        if end <= site.call
-            || !matches!(
-                block.exit,
-                Op::BrIf(_) | Op::Return | Op::Jump(_) | Op::Br(_) | Op::IfFalse(_)
-            )
-            || block.switch_miss.is_some()
-        {
+        let supported = if store.is_some() {
+            end == site.call && matches!(block.exit, Op::Call { tail: false, .. })
+        } else {
+            end > site.call
+                && matches!(
+                    block.exit,
+                    Op::BrIf(_) | Op::Return | Op::Jump(_) | Op::Br(_) | Op::IfFalse(_)
+                )
+        };
+        if !supported || block.switch_miss.is_some() {
             return None;
         }
         for (i, &op) in caller.code.get(site.start..end)?.iter().enumerate() {
@@ -154,11 +208,72 @@ impl Hot {
             }
         }
         let left = pool.nodes.get().checked_sub(plan.proc.len())?;
-        let leaf = compile_leaf(&plan.proc, site.start, block)?;
+        let mut access = None;
+        let leaf = if let Some((effect, offset)) = store {
+            access = Some(Access::Store {
+                memory: pool.memory.clone(),
+                offset,
+            });
+            crate::baseline::wasm_native::Leaf::compile(
+                &plan.proc,
+                block.id,
+                block.inputs,
+                &block.outputs,
+                effect,
+                false,
+            )?
+        } else if let [
+            Op::LocalGet(0),
+            effect @ Op::Load { offset, .. },
+            Op::Return,
+        ] = callee.code.as_slice()
+        {
+            // The prefix and suffix have been checked infallible. The last
+            // instruction before the call must forward an immutable local.
+            let Op::LocalGet(local) = *caller.code.get(site.call.checked_sub(1)?)? else {
+                return None;
+            };
+            if site.start >= site.call
+                || plan.immutable & 1u16.checked_shl(local)? == 0
+                || pool.memory.is_shared()
+            {
+                return None;
+            }
+            let extra = plan
+                .proc
+                .get_block_values(block.id)?
+                .iter()
+                .copied()
+                .find(|&id| {
+                    plan.proc
+                        .value(id)
+                        .as_argument_reg()
+                        .is_some_and(|reg| reg.index() as usize == block.inputs)
+                })?;
+            let mut outputs = block.outputs.clone();
+            outputs.push(extra);
+            block.inputs += 1;
+            access = Some(Access::Read {
+                memory: pool.memory.clone(),
+                slot: local as usize,
+                offset: *offset,
+            });
+            crate::baseline::wasm_native::Leaf::compile(
+                &plan.proc,
+                block.id,
+                block.inputs,
+                &outputs,
+                *effect,
+                matches!(block.exit,Op::BrIf(b) if b.target as usize==site.start),
+            )?
+        } else {
+            compile_leaf(&plan.proc, site.start, block)?
+        };
         plan.native.insert(site.start, leaf);
         pool.nodes.set(left);
         pool.native.set(pool.native.get() - 1);
         Some(Specialization {
+            access,
             generation: callee.generation.get(),
             type_id: callee.type_id,
             plan: Box::new(plan),
@@ -169,6 +284,7 @@ impl Hot {
 }
 
 pub(crate) struct Guard<'a> {
+    original: &'a Plan,
     code: &'a Specialization,
     callee: &'a Hot,
 }
@@ -204,6 +320,7 @@ impl Plan {
             return None;
         }
         Some(Guard {
+            original: self,
             code,
             callee: callee.hot.as_ref()?,
         })
@@ -220,15 +337,81 @@ impl Guard<'_> {
         site: &mut usize,
         fuel: &mut u64,
     ) -> Result<(usize, Op, u64), crate::wasm_exec::Trap> {
+        if let Some(Access::Read {
+            memory,
+            slot,
+            offset,
+        }) = &self.code.access
+        {
+            let load = || {
+                let addr = *stack.get(base.checked_add(*slot)?)? as u32;
+                let leaf = self.code.plan.leaf(pc)?;
+                let width = leaf.access_width()?;
+                let start = (addr as usize).checked_add(*offset as usize)?;
+                memory.checked_region(start..start.checked_add(width)?, |bytes, generation| {
+                    let mut checked = [0; 8];
+                    checked[..width].copy_from_slice(bytes);
+                    leaf.access(&mut checked, generation, None)
+                })
+            };
+            if let Some(bits) = load().transpose()?.flatten() {
+                stack.push(bits);
+            } else {
+                // No charge or frame mutation yet. The real call checks
+                // depth, charges fuel and reports a fault in the callee.
+                self.code
+                    .misses
+                    .set(self.code.misses.get().saturating_add(1));
+                let (next, exit) = self
+                    .original
+                    .execute(pc, base, stack, scratch, site, fuel)?;
+                return Ok((next, exit, 0));
+            }
+        }
         // The first call costs one. A native repeat pays both the taken
         // edge and the next call. At the budget boundary the normal
         // dispatcher handles the pending branch and any later admission.
         let available = (*fuel - 1) / 2;
         let mut left = available;
-        let (next, exit) = self
+        let (next, mut exit) = self
             .code
             .plan
             .execute(pc, base, stack, scratch, site, &mut left)?;
+        if let Some(Access::Store { memory, offset }) = &self.code.access {
+            // The original prefix has already published the arguments.
+            // A miss must dispatch that pending call, never replay the prefix.
+            let leaf = self
+                .code
+                .plan
+                .leaf(pc)
+                .ok_or(crate::wasm_exec::Trap::Inconsistent)?;
+            let width = leaf
+                .access_width()
+                .ok_or(crate::wasm_exec::Trap::Inconsistent)?;
+            let [.., address, value] = stack.as_slice() else {
+                return Err(crate::wasm_exec::Trap::Inconsistent);
+            };
+            let start = (*address as u32) as usize + *offset as usize;
+            let stored = memory
+                .checked_region(start..start + width, |bytes, generation| {
+                    let mut checked = [0; 8];
+                    let result = leaf.access(&mut checked, generation, Some(*value))?;
+                    if result.is_some() {
+                        bytes.copy_from_slice(&checked[..width]);
+                    }
+                    Ok::<_, crate::wasm_exec::Trap>(result.is_some())
+                })
+                .transpose()?
+                .unwrap_or(false);
+            if !stored {
+                self.code
+                    .misses
+                    .set(self.code.misses.get().saturating_add(1));
+                return Ok((next, exit, 0));
+            }
+            stack.truncate(stack.len() - 2);
+            exit = Op::Jump(next as u32);
+        }
         let edges = available - left;
         let calls = edges + 1;
         *fuel -= calls + edges;

@@ -58,7 +58,7 @@ fn locations(proc: &Procedure, ids: &[ValueId], outputs: &[ValueId]) -> Option<V
 }
 
 // Both failure paths return before the CPU can execute an exceptional idiv.
-fn checked_div(enc: &mut X86_64Encoder, pc: u32) -> Option<()> {
+fn checked_div(enc: &mut X86_64Encoder, pc: u32, remainder: bool) -> Option<()> {
     // The low two bits distinguish the exit from a boolean decision.
     let origin = i32::try_from(pc.checked_mul(4)?).ok()?;
     enc.testl_rr(Rcx, Rcx);
@@ -68,6 +68,18 @@ fn checked_div(enc: &mut X86_64Encoder, pc: u32) -> Option<()> {
     enc.patch_rel32(nonzero, enc.len()).ok()?;
     enc.cmpl_ir(-1, Rcx);
     let safe = enc.jne_rel32();
+    if remainder {
+        // MIN % -1 is zero even though the machine quotient overflows.
+        // Any dividend modulo -1 gives zero.
+        enc.xorl_rr(Rax, Rax);
+        let done = enc.jmp_rel32();
+        enc.patch_rel32(safe, enc.len()).ok()?;
+        enc.cdq();
+        enc.idivl_r(Rcx);
+        enc.movl_rr(Rdx, Rax);
+        enc.patch_rel32(done, enc.len()).ok()?;
+        return Some(());
+    }
     enc.cmpl_ir(i32::MIN, Rax);
     let valid = enc.jne_rel32();
     enc.movl_i32r(origin | 3, Rax);
@@ -174,7 +186,7 @@ impl Leaf {
             && outputs.len() == inputs
             && !ids.iter().any(|&id| {
                 let v = proc.value(id);
-                v.opcode() == Div && v.ty().is_int()
+                matches!(v.opcode(), Div | Mod | UDiv | UMod) && v.ty().is_int()
             });
         if repeat && branch {
             repeat_edge(&mut enc, header, start, slot, outputs)?;
@@ -232,6 +244,19 @@ impl Leaf {
                 Const64 => enc.movq_i64r(v.as_const64()? as u64, Rax),
                 ConstDouble => enc.movq_i64r(v.as_const_double()?.to_bits(), Rax),
                 ConstFloat => enc.movl_i32r(v.as_const_float()?.to_bits() as i32, Rax),
+                SExt8 | SExt16 | SExt8To64 | SExt16To64 | SExt32 => {
+                    load(&mut enc, 0, Rax)?;
+                    // Fixed register-only movsx forms. Narrow i32 results
+                    // clear the high half of the canonical slot.
+                    enc.append_raw_verified_fast_path(match v.opcode() {
+                        SExt8 => &[0x0f, 0xbe, 0xc0],
+                        SExt16 => &[0x0f, 0xbf, 0xc0],
+                        SExt8To64 => &[0x48, 0x0f, 0xbe, 0xc0],
+                        SExt16To64 => &[0x48, 0x0f, 0xbf, 0xc0],
+                        SExt32 => &[0x48, 0x63, 0xc0],
+                        _ => return None,
+                    });
+                }
                 BitwiseCast | ZExt32 | Trunc => {
                     load(&mut enc, 0, Rax)?;
                     if matches!(v.opcode(), Trunc | ZExt32) {
@@ -322,7 +347,8 @@ impl Leaf {
                     load(&mut enc, 2, Rax)?;
                     enc.patch_rel32(join, enc.len()).ok()?;
                 }
-                Add | Sub | Mul | Div | BitAnd | BitOr | BitXor | Shl | SShr | ZShr => {
+                Add | Sub | Mul | Div | Mod | UDiv | UMod | BitAnd | BitOr | BitXor | Shl
+                | SShr | ZShr | RotL | RotR => {
                     load(&mut enc, 0, Rax)?;
                     load(&mut enc, 1, Rcx)?;
                     match (v.ty(), v.opcode()) {
@@ -360,7 +386,51 @@ impl Leaf {
                             }
                             enc.movq_xmm_gpr(Xmm0, Rax);
                         }
-                        (Type::Int32, Div) => checked_div(&mut enc, v.origin().bytecode_index()?)?,
+                        (Type::Int32, op @ (Div | Mod)) => {
+                            checked_div(&mut enc, v.origin().bytecode_index()?, op == Mod)?
+                        }
+                        (width @ (Type::Int32 | Type::Int64), op @ (UDiv | UMod)) => {
+                            let pc = v.origin().bytecode_index()?;
+                            let fault = i32::try_from(pc.checked_mul(4)?).ok()? | 2;
+                            if width == Type::Int64 {
+                                enc.testq_rr(Rcx, Rcx);
+                            } else {
+                                enc.testl_rr(Rcx, Rcx);
+                            }
+                            let ok = enc.jne_rel32();
+                            enc.movl_i32r(fault, Rax);
+                            enc.ret();
+                            enc.patch_rel32(ok, enc.len()).ok()?;
+                            enc.xorl_rr(Rdx, Rdx);
+                            // With a zero high half, a nonzero divisor
+                            // guarantees a representable unsigned quotient.
+                            if width == Type::Int64 {
+                                enc.append_raw_verified_fast_path(&[0x48, 0xf7, 0xf1]); // div rcx
+                            } else {
+                                enc.append_raw_verified_fast_path(&[0xf7, 0xf1]); // div ecx
+                            }
+                            if op == UMod {
+                                enc.movq_rr(Rdx, Rax);
+                            }
+                        }
+                        // CL masks the count to the Wasm width.
+                        (Type::Int32, RotL) => enc.append_raw_verified_fast_path(&[0xd3, 0xc0]),
+                        (Type::Int32, RotR) => enc.append_raw_verified_fast_path(&[0xd3, 0xc8]),
+                        (Type::Int64, RotL) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0xd3, 0xc0])
+                        }
+                        (Type::Int64, RotR) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0xd3, 0xc8])
+                        }
+                        (Type::Int64, Shl) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0xd3, 0xe0])
+                        }
+                        (Type::Int64, SShr) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0xd3, 0xf8])
+                        }
+                        (Type::Int64, ZShr) => {
+                            enc.append_raw_verified_fast_path(&[0x48, 0xd3, 0xe8])
+                        }
                         (Type::Int32, Shl) => enc.shll_cl_r(Rax),
                         (Type::Int32, SShr) => enc.sarl_cl_r(Rax),
                         (Type::Int32, ZShr) => enc.shrl_cl_r(Rax),
@@ -479,7 +549,7 @@ struct WordAccess {
     generation: Cell<Option<u64>>,
 }
 impl WordAccess {
-    fn emit(enc: &mut X86_64Encoder, exit: crate::wasm_exec::compile::Op) -> Option<Self> {
+    fn template(exit: crate::wasm_exec::compile::Op) -> Option<(bool, usize, &'static [u8])> {
         use crate::wasm_exec::compile::Op;
         // Closed set of fixed forms missing from the shared encoder.
         // All memory operands are [r9+0], with AL/AX/EAX/RAX as the
@@ -507,6 +577,10 @@ impl WordAccess {
             },
             _ => return None,
         };
+        Some((store, width, encoding))
+    }
+    fn emit(enc: &mut X86_64Encoder, exit: crate::wasm_exec::compile::Op) -> Option<Self> {
+        let (store, width, encoding) = Self::template(exit)?;
         let entry = enc.len();
         enc.movq_mr(CTX_LOCALS_PTR_OFFSET, Rdi, R9);
         if store {

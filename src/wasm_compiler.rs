@@ -65,6 +65,10 @@ pub struct Report {
     pub native_memory_entries: u64,
     pub native_narrow_entries: u64,
     pub relocation_exits: u64,
+    /// One validated window can serve many native loads and stores.
+    pub window_checks: u64,
+    pub window_misses: u64,
+    pub window_accesses: u64,
     pub register_reuses: usize,
     pub ir_entries: u64,
     pub safepoints: usize,
@@ -172,25 +176,34 @@ fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
 }
 
 #[cfg(feature = "baseline-jit")]
-pub(crate) fn emit_native(funcs: &mut [Func]) -> Report {
+pub(crate) fn emit_native(funcs: &mut [Func], _memory: &crate::wasm_exec::Memory) -> Report {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    emit_bounded(funcs, 128);
+    emit_bounded(funcs, 128, _memory);
     report(funcs)
 }
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-pub(crate) fn emit_bounded(funcs: &mut [Func], mut available: usize) {
+pub(crate) fn emit_bounded(
+    funcs: &mut [Func],
+    mut available: usize,
+    memory: &crate::wasm_exec::Memory,
+) {
     // Keep the same cap on native blocks when several share one mapping.
     for plan in funcs.iter_mut().filter_map(|f| f.plan.get_mut().as_mut()) {
-        emit_leaves(plan, &mut available);
+        emit_leaves(plan, &mut available, memory);
     }
 }
 #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-fn emit_leaves(plan: &mut Plan, available: &mut usize) {
+fn emit_leaves(plan: &mut Plan, available: &mut usize, memory: &crate::wasm_exec::Memory) {
     if *available == 0 {
         return;
     }
     if plan.region.is_none() && plan.native.is_empty() && plan.blocks.len() <= *available {
-        plan.region = crate::baseline::wasm_native::Region::compile(&plan.proc, &plan.blocks);
+        plan.region = crate::baseline::wasm_native::Region::compile(
+            &plan.proc,
+            &plan.blocks,
+            plan.immutable,
+            memory,
+        );
     }
     if let Some(region) = &plan.region {
         *available = available.saturating_sub(region.block_count());
@@ -227,6 +240,8 @@ fn compile_leaf(
     )
 }
 pub(crate) struct Plan {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    immutable: u16,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     region: Option<crate::baseline::wasm_native::Region>,
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
