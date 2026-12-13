@@ -35,6 +35,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "big-int-type-of-proven-type-non-constant-including-symbol.js",
         Passes,
     ),
+    ("dfg-get-by-val-constant-symbol-key.js", Passes),
     ("dfg-to-primitive-pass-symbol.js", Passes),
     ("fold-compare-greater-eq-symbols.js", Passes),
     ("fold-compare-greater-symbols.js", Passes),
@@ -230,20 +231,13 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         Fails("opcode: \"Symbol.hasInstance\""),
     ),
     ("symbol-tostringtag-watchpoints.js", Passes),
-    // Generator functions.
-    (
-        "dfg-get-by-val-constant-symbol-key.js",
-        Fails("Unsupported generator execution"),
-    ),
+    // Generator bodies now run. Custom Set iteration and the budget for
+    // repeatedly constructing classes still limit these stress cases.
     (
         "spread-set-own-symbol-iterator-side-effects.js",
-        Fails("Unsupported generator execution"),
+        Fails("opcode: \"op_iterator_open\""),
     ),
-    // Generator methods.
-    (
-        "megamorphic-ic-symbol.js",
-        Fails("Unsupported generator execution"),
-    ),
+    ("megamorphic-ic-symbol.js", Fails("BudgetExceeded")),
     // `instanceof`.
     (
         "instanceof-custom-hasinstancesymbol.js",
