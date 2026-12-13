@@ -138,9 +138,12 @@ pub(super) enum Host {
     },
     CheckMethod,
     CheckVirtualMethod,
-    /// Whether a dynamic key reaches the virtual string `slice` on a
-    /// string-like receiver without a concrete shadow.
+    /// Whether a dynamic key reaches one of the virtual string method
+    /// lowerings on a string-like receiver without a concrete shadow.
     DynamicStringMethodCheck,
+    /// Coerce a borrowed string method receiver: reject nullish, unbox a
+    /// string wrapper, and leave other values for ToString.
+    StringMethodReceiver,
     CheckConstructorMember,
     ClassHeritage,
     CheckFunctionMethod,
@@ -1244,6 +1247,8 @@ impl Builtin {
                     [115, 108, 105, 99, 101] => Some(0),
                     [115, 117, 98, 115, 116, 114, 105, 110, 103] => Some(1),
                     [115, 117, 98, 115, 116, 114] => Some(2),
+                    [97, 116] => Some(3),
+                    [99, 104, 97, 114, 65, 116] => Some(4),
                     _ => None,
                 })
             } else {
@@ -1268,7 +1273,19 @@ impl Builtin {
             let undefined = argument(args, 2)
                 .as_scalar()
                 .is_some_and(Word::is_undefined);
-            return Ok(Word::from_i32(if undefined { method + 3 } else { -1 }).into());
+            return Ok(Word::from_i32(if undefined { method + 5 } else { -1 }).into());
+        }
+        if let Host::StringMethodReceiver = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                return Err(runtime.throw_type_error("Type error", site));
+            }
+            if let RuntimeValue::Object(object) = first
+                && object.is_string_wrapper()
+                && let Some(text) = object.boxed_primitive()?
+            {
+                return Ok(text);
+            }
+            return Ok(first.clone());
         }
         if let Host::CheckMethod = self.host {
             if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
@@ -1408,6 +1425,7 @@ impl Builtin {
                     | Host::ArrayPredicateReceiver(_)
                     | Host::PredicateCallbackCheck(_)
                     | Host::DynamicStringMethodCheck
+                    | Host::StringMethodReceiver
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1736,6 +1754,7 @@ impl Builtin {
             | Host::ClassHeritage
             | Host::CheckVirtualMethod
             | Host::DynamicStringMethodCheck
+            | Host::StringMethodReceiver
             | Host::CheckConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),

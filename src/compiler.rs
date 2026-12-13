@@ -138,6 +138,7 @@ mod regex_test;
 mod regex_to_string;
 mod shell;
 mod spread;
+mod string_at;
 mod sum_precise;
 mod switch;
 mod uri;

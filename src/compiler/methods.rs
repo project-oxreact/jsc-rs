@@ -5,6 +5,7 @@
 // and ../interpreter/COPYING.LIB.
 
 use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
+use super::conversion::Hint;
 use super::*;
 use crate::interpreter::{
     ObjectPrototypeMethod, PrototypeKind, ReflectMethod, SymbolMethod, WellKnown,
@@ -38,6 +39,8 @@ enum Borrowed {
     FindLastIndex,
     Reduce,
     ReduceRight,
+    StringAt,
+    StringCharAt,
 }
 
 impl Compiler<'_> {
@@ -194,9 +197,17 @@ impl Compiler<'_> {
                 Some((Borrowed::FindLastIndex, shadow, args))
             } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Reduce, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.reduce_right_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::ReduceRight, shadow, args))
+            {
+                Some((Borrowed::ReduceRight, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "at")?
+            {
+                Some((Borrowed::StringAt, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "charAt")?
+                    .map(|(shadow, args)| (Borrowed::StringCharAt, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -227,9 +238,17 @@ impl Compiler<'_> {
                 Some((Borrowed::FindLastIndex, shadow, args))
             } else if let Some((shadow, args)) = self.reduce_shadow(p, *object, depth, call)? {
                 Some((Borrowed::Reduce, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.reduce_right_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::ReduceRight, shadow, args))
+            {
+                Some((Borrowed::ReduceRight, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "at")?
+            {
+                Some((Borrowed::StringAt, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "charAt")?
+                    .map(|(shadow, args)| (Borrowed::StringCharAt, shadow, args))
             }
         } else {
             None
@@ -557,6 +576,18 @@ impl Compiler<'_> {
                     self.borrowed_reduce(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
                 Some((Borrowed::ReduceRight, _, _)) => self.borrowed_reduce_right(
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringAt, _, _)) => self.borrowed_string_at(
+                    StringMethod::At,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
+                Some((Borrowed::StringCharAt, _, _)) => self.borrowed_string_at(
+                    StringMethod::CharAt,
                     &inputs[1..],
                     matches!(host, Host::Forward(true)),
                     call,
@@ -1334,6 +1365,17 @@ impl Compiler<'_> {
         Ok(result)
     }
 
+    /// `at` and `charAt` read one index argument. Convert it with the ordinary
+    /// number hint so object `valueOf`/`toString` calls and their exceptions
+    /// happen after argument evaluation, then reuse the existing string method.
+    fn string_at_inputs(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<Vec<i32>> {
+        let mut at_inputs = vec![inputs[0]];
+        if let Some(&index) = inputs.get(1) {
+            at_inputs.push(self.primitive(index, call, Hint::Number)?);
+        }
+        Ok(at_inputs)
+    }
+
     /// A dynamic key can name one of the virtual string methods lowered
     /// here. The host returns `-1` for an ordinary/script call, `0..=2` for a
     /// native slice/substring/substr, and `3..=5` for an explicit `undefined`
@@ -1352,15 +1394,20 @@ impl Compiler<'_> {
         let native_slice = self.out.new_label();
         let native_substring = self.out.new_label();
         let native_substr = self.out.new_label();
+        let native_at = self.out.new_label();
+        let native_char_at = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
         let one = self.constant(Word::from_i32(1))?;
+        let two = self.constant(Word::from_i32(2))?;
         let three = self.constant(Word::from_i32(3))?;
+        let four = self.constant(Word::from_i32(4))?;
+        let five = self.constant(Word::from_i32(5))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(not_applicable)], script)?;
-        let undefined = self.binary(BinaryOp::Ge, mode, three, call.0)?;
+        let undefined = self.binary(BinaryOp::Ge, mode, five, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(undefined)], shadow_undefined)?;
         let slice = self.binary(BinaryOp::StrictEq, mode, zero, call.0)?;
@@ -1369,6 +1416,15 @@ impl Compiler<'_> {
         let substring = self.binary(BinaryOp::StrictEq, mode, one, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(substring)], native_substring)?;
+        let substr = self.binary(BinaryOp::StrictEq, mode, two, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(substr)], native_substr)?;
+        let at = self.binary(BinaryOp::StrictEq, mode, three, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(at)], native_at)?;
+        let char_at = self.binary(BinaryOp::StrictEq, mode, four, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(char_at)], native_char_at)?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
         self.out.bind(native_slice)?;
@@ -1395,6 +1451,28 @@ impl Compiler<'_> {
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::Substr)),
             inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_at)?;
+        let at_inputs = self.string_at_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::At)),
+            &at_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_char_at)?;
+        let char_at_inputs = self.string_at_inputs(inputs, call)?;
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::CharAt)),
+            &char_at_inputs,
             call,
             false,
         )?;
