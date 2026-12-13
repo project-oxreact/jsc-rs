@@ -2098,12 +2098,11 @@ mod tests {
         );
         assert_eq!(two.pow(MAX_BIT_LENGTH as u64), Err(BigIntError::TooLarge));
         assert_eq!(two.pow(1_000_000_000), Err(BigIntError::TooLarge));
-        assert_eq!(
+        assert!(
             BigInt::from_i64(-2)
                 .pow((MAX_BIT_LENGTH - 1) as u64)
                 .unwrap()
-                .is_negative(),
-            true
+                .is_negative()
         );
         // O(1) pre-check rejects products whose lower bound exceeds MAX_BIT_LENGTH.
         let big = one.shl(600_000).unwrap();
