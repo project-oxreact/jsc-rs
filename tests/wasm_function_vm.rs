@@ -102,10 +102,80 @@ var h = FT(1, g).get(0); print(h === g, h instanceof Function, h.name);",
     );
 }
 
+/// Function objects with properties of their own that hold their instance, their table and each
+/// other are garbage once the script lets go, with the room their tables reserved, which a leak
+/// would fill.
+const CYCLES: &str = r#"var IMPT2 = mod(TY, sec(2, vec([impTable('env', 't', EXT, 2)])), funcs([0]), exports([exp('size', 0, 0)]), code([body([0xfc, 0x10, 0])]));
+for (var i = 0; i < 20; i++) {
+  var T = new WebAssembly.Table({ element: 'externref', initial: 1000000 });
+  var I = inst(IMPT2, { env: { t: T } });
+  var f = I.exports.size;
+  f.keep = { I: I, T: T, f: f };
+}
+print('instance and function cycles');
+for (var i = 0; i < 20; i++) {
+  var H = new WebAssembly.Table({ element: 'funcref', initial: 1000000 });
+  var g = E().tab.get(2);
+  H.set(0, g);
+  g.keep = { H: H, g: g, E: E() };
+}
+print('function and table cycles', g.name, g.keep.H.get(0) === g);"#;
+
+#[test]
+fn cycles_through_function_objects_are_collected() {
+    assert_eq!(
+        lines(&program(CYCLES)),
+        [
+            "instance and function cycles",
+            "function and table cycles 4 true"
+        ]
+    );
+}
+
+/// The embedder's view of a function a script returns: the same own `name` and `length`, no
+/// `prototype`, and the object is the one the instance keeps, with a table or without.
+#[test]
+fn an_embedder_reads_an_exported_function_like_any_function() {
+    use jsc_rs::interpreter::RuntimeValue;
+    let key = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+    let run = |body: &str| {
+        compile(&program(body).encode_utf16().collect::<Vec<_>>())
+            .unwrap()
+            .execute_value(100_000_000)
+            .unwrap()
+    };
+    for body in ["E().inc", "E().tab.get(1)"] {
+        let RuntimeValue::Object(function) = run(body) else {
+            panic!("{body} is not an object");
+        };
+        assert_eq!(
+            function.get(&key("length")).unwrap().to_string(),
+            "1",
+            "{body}"
+        );
+        assert_eq!(
+            function.get(&key("name")).unwrap().to_string(),
+            "1",
+            "{body}"
+        );
+        assert_eq!(
+            function.get(&key("prototype")).unwrap().to_string(),
+            "undefined",
+            "{body}"
+        );
+    }
+    let RuntimeValue::Object(function) = run("E().tab.get(2)") else {
+        panic!("not an object");
+    };
+    assert_eq!(function.get(&key("name")).unwrap().to_string(), "4");
+    assert_eq!(function.get(&key("length")).unwrap().to_string(), "0");
+}
+
 /// The same program in the native shell, so the expectations above are native.
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_agrees_with_the_spelled_out_programs() {
+    compare_with_native(&program(CYCLES));
     for body in [
         "var f = E().inc; print(f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
 print(f.name, f.length, f.hasOwnProperty('name'), f.hasOwnProperty('length'), f.hasOwnProperty('prototype'), 'prototype' in f);
