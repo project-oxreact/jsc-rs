@@ -191,6 +191,9 @@ pub enum ObjError {
     Thrown(Thrown),
     /// Callbacks nested deeper than [`ObjectSpace::max_call_depth`].
     StackOverflow,
+    /// An indexed exotic object could not answer: its storage is gone, or it has more
+    /// elements than one enumeration may list.
+    IndexedLimit,
 }
 
 impl fmt::Display for ObjError {
@@ -210,6 +213,7 @@ impl fmt::Display for ObjError {
             Self::TypeError(message) => f.write_str(message),
             Self::Thrown(_) => f.write_str("an exception is pending"),
             Self::StackOverflow => f.write_str("callbacks are nested too deeply"),
+            Self::IndexedLimit => f.write_str("an indexed exotic object cannot be listed"),
         }
     }
 }
@@ -284,6 +288,34 @@ enum FunctionName {
 /// while the collector is marking, so it must only read.
 pub type EdgeSource = Rc<dyn Fn(&mut dyn FnMut(Value))>;
 
+/// The elements of indexed exotic objects (typed arrays), which live outside the object
+/// space but take part in its prototype chain walks: `[[Get]]`, `[[HasProperty]]`, `[[Set]]`,
+/// `[[GetOwnProperty]]` and `for-in` ask this about every cell marked with
+/// [`ObjectSpace::mark_indexed`] before they look at its ordinary properties.
+pub trait IndexedElements {
+    /// How `object` answers a canonical numeric `key`. `None` if the key is not one, so the
+    /// ordinary property rules apply. `Some(None)` if no element has that key, which ends the
+    /// walk: such a key is never looked up on a prototype. `Some(Some(value))` for the element.
+    fn element(&self, object: Value, key: &PropertyKey) -> Result<Option<Option<Value>>, ObjError>;
+
+    /// Store `value` in the element `key` names. The caller has found that it exists.
+    fn store(&self, object: Value, key: &PropertyKey, value: Value) -> Result<(), ObjError>;
+
+    /// The keys of the elements, in ascending order, or [`ObjError::IndexedLimit`] if there
+    /// are more than `limit`.
+    fn indices(&self, object: Value, limit: usize) -> Result<Vec<PropertyKey>, ObjError>;
+}
+
+/// The most elements of one prototype that a `for-in` loop lists.
+pub const MAX_INDEXED_KEYS: usize = 1 << 16;
+
+/// Whether `key` could be a canonical numeric string, which is cheap to rule out.
+fn may_be_numeric(key: &PropertyKey) -> bool {
+    key.as_string()
+        .and_then(|units| units.first())
+        .is_some_and(|&unit| matches!(unit, 0x30..=0x39 | 0x2D | 0x49 | 0x4E))
+}
+
 /// The payload of every cell in an [`ObjectSpace`]: an ordinary object that may
 /// also be callable. Obtain and inspect objects through [`ObjectSpace`].
 pub struct Object {
@@ -297,6 +329,8 @@ pub struct Object {
     // computed key can replace it only until script observes that slot.
     function_name: StdCell<FunctionName>,
     module_namespace: bool,
+    // The cell is an indexed exotic object whose elements an [`IndexedElements`] answers for.
+    indexed: bool,
     props: PropertyMap,
     // Private names never enter the property map. Allocate storage only
     // on receivers that actually acquire a private field.
@@ -489,6 +523,8 @@ pub struct ObjectSpace {
     next_symbol: StdCell<u64>,
     has_proxies: StdCell<bool>,
     has_namespaces: StdCell<bool>,
+    has_indexed: StdCell<bool>,
+    elements: RefCell<Option<Rc<dyn IndexedElements>>>,
     max_call_depth: usize,
 }
 
@@ -518,6 +554,8 @@ impl ObjectSpace {
             next_symbol: StdCell::new(0),
             has_proxies: StdCell::new(false),
             has_namespaces: StdCell::new(false),
+            has_indexed: StdCell::new(false),
+            elements: RefCell::new(None),
             max_call_depth: depth,
         }
     }
@@ -704,6 +742,7 @@ impl ObjectSpace {
             has_indexed_props: false,
             function_name: StdCell::new(FunctionName::Unset),
             module_namespace: false,
+            indexed: false,
             props: PropertyMap::default(),
             private_fields: None,
             proxy: None,
@@ -819,6 +858,62 @@ impl ObjectSpace {
         Ok(own)
     }
 
+    /// Makes `elements` answer for the cells marked with [`ObjectSpace::mark_indexed`].
+    pub fn install_indexed_elements(&self, elements: Rc<dyn IndexedElements>) {
+        *self.elements.borrow_mut() = Some(elements);
+    }
+
+    /// Whether elements have been installed, which a caller installing them once can ask.
+    #[must_use]
+    pub fn has_indexed_elements(&self) -> bool {
+        self.elements.borrow().is_some()
+    }
+
+    /// Marks `object` as an indexed exotic object.
+    pub fn mark_indexed(&self, object: Value) -> Result<(), ObjError> {
+        self.object(object)?;
+        self.vm.write(object, |o| o.indexed = true)?;
+        self.has_indexed.set(true);
+        Ok(())
+    }
+
+    fn is_indexed(&self, object: Handle) -> Result<bool, ObjError> {
+        Ok(self.has_indexed.get() && self.vm.read(Value::Cell(object), |o| o.indexed)?)
+    }
+
+    /// The elements, if `object` is an indexed exotic object and `key` may name one.
+    fn indexed_for(
+        &self,
+        object: Handle,
+        key: &PropertyKey,
+    ) -> Result<Option<Rc<dyn IndexedElements>>, ObjError> {
+        if !may_be_numeric(key) || !self.is_indexed(object)? {
+            return Ok(None);
+        }
+        Ok(self.elements.borrow().clone())
+    }
+
+    /// The own property of one step of a prototype chain walk, and whether the walk ends
+    /// there: an indexed exotic object answers a canonical numeric key itself, element or not.
+    fn own_step(
+        &self,
+        object: Handle,
+        key: &PropertyKey,
+    ) -> Result<(Option<Property<Value>>, bool), ObjError> {
+        if let Some(elements) = self.indexed_for(object, key)?
+            && let Some(answer) = elements.element(Value::Cell(object), key)?
+        {
+            let element = answer.map(|value| Property::Data {
+                value,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+            return Ok((element, true));
+        }
+        Ok((self.own(object, key)?, false))
+    }
+
     pub(crate) fn finish_module_namespace(&self, object: Value) -> Result<(), ObjError> {
         self.has_namespaces.set(true);
         self.vm.write(object, |o| {
@@ -903,7 +998,7 @@ impl ObjectSpace {
         key: &PropertyKey,
     ) -> Result<Option<Property<Value>>, ObjError> {
         let handle = self.object(object)?;
-        self.own(handle, key)
+        Ok(self.own_step(handle, key)?.0)
     }
 
     // JSFunction::setFunctionName preserves a name reified by an earlier
@@ -1024,6 +1119,15 @@ impl ObjectSpace {
     pub fn has_property(&self, object: Value, key: &PropertyKey) -> Result<bool, ObjError> {
         let mut cursor = Some(self.object(object)?);
         while let Some(step) = cursor {
+            if self.indexed_for(step, key)?.is_some() {
+                let (found, terminal) = self.own_step(step, key)?;
+                if found.is_some() {
+                    return Ok(true);
+                }
+                if terminal {
+                    return Ok(false);
+                }
+            }
             // HasProperty only checks existence, even for an uninitialized export.
             if self.vm.read(Value::Cell(step), |o| {
                 o.observe_key(key);
@@ -1045,7 +1149,8 @@ impl ObjectSpace {
     ) -> Result<Value, ObjError> {
         let mut cursor = Some(self.object(object)?);
         while let Some(step) = cursor {
-            match self.own(step, key)? {
+            let (found, terminal) = self.own_step(step, key)?;
+            match found {
                 Some(Property::Data { value, .. }) => return Ok(value),
                 Some(Property::Accessor { get, .. }) => {
                     return if get == Value::UNDEFINED {
@@ -1054,6 +1159,7 @@ impl ObjectSpace {
                         self.call_accessor(get, receiver, &[])
                     };
                 }
+                None if terminal => return Ok(Value::UNDEFINED),
                 None => cursor = self.proto_of(step)?,
             }
         }
@@ -1106,7 +1212,21 @@ impl ObjectSpace {
             if self.is_module_namespace(Value::Cell(step))? {
                 return Ok(Err(SetRefusal::ReadOnly));
             }
-            found = self.own(step, key)?;
+            let (own, terminal) = self.own_step(step, key)?;
+            found = own;
+            if terminal {
+                // An element is a writable data property; no element ends the walk, and the
+                // assignment, with nothing to store, succeeds.
+                if found.is_none() {
+                    return Ok(Ok(()));
+                }
+                if receiver == Value::Cell(step) && !primitive_receiver {
+                    if let Some(elements) = self.indexed_for(step, key)? {
+                        elements.store(receiver, key, value)?;
+                    }
+                    return Ok(Ok(()));
+                }
+            }
             if found.is_some() {
                 found_on = Some(step);
                 break;
@@ -1143,6 +1263,18 @@ impl ObjectSpace {
                 let Some(target) = receiver.handle() else {
                     return refused(SetRefusal::ReadOnly);
                 };
+                // A typed array receiver defines an element, or nothing if it has none.
+                if let Some(elements) = self.indexed_for(target, key)?
+                    && let Some(answer) = elements.element(receiver, key)?
+                {
+                    return match answer {
+                        Some(_) => {
+                            elements.store(receiver, key, value)?;
+                            Ok(Ok(()))
+                        }
+                        None => refused(SetRefusal::ReadOnly),
+                    };
+                }
                 match self.own(target, key)? {
                     Some(Property::Accessor { .. }) => refused(SetRefusal::ReadOnly),
                     Some(Property::Data {
@@ -1229,6 +1361,7 @@ impl ObjectSpace {
         let (receiver_shape, mut cursor, ordinary) = self.vm.read(receiver, |o| {
             let ordinary = o.proxy.is_none()
                 && !o.module_namespace
+                && !(o.indexed && may_be_numeric(key))
                 && o.function_name.get() != FunctionName::Pending
                 && !(o.array.is_some() && is_array_exotic_key);
             (o.shape, o.proto, ordinary)
@@ -1243,6 +1376,7 @@ impl ObjectSpace {
             let (shape, next_proto, step_ordinary) = self.vm.read(Value::Cell(step), |o| {
                 let ok = o.proxy.is_none()
                     && !o.module_namespace
+                    && !(o.indexed && may_be_numeric(key))
                     && o.function_name.get() != FunctionName::Pending
                     && !(o.array.is_some() && is_array_exotic_key);
                 (o.shape, o.proto, ok)
@@ -1559,7 +1693,20 @@ impl ObjectSpace {
         let mut cursor = Some(self.object(object)?);
         let mut seen = HashSet::new();
         let mut result = Vec::new();
+        let mut receiver = true;
         while let Some(step) = cursor {
+            // The elements of the object itself are listed lazily by whoever owns them, so a
+            // huge one is never materialized; only those of a prototype are listed here.
+            if !std::mem::take(&mut receiver)
+                && self.is_indexed(step)?
+                && let Some(elements) = self.elements.borrow().clone()
+            {
+                for key in elements.indices(Value::Cell(step), MAX_INDEXED_KEYS)? {
+                    if seen.insert(key.clone()) {
+                        result.push(key);
+                    }
+                }
+            }
             for (key, enumerable) in self.own_string_keys(step)? {
                 if seen.insert(key.clone()) && enumerable {
                     result.push(key);
