@@ -150,8 +150,9 @@ pub use phis::{
     phi_inputs, plan_block_phi_inputs, plan_block_phis, plan_phis, plan_phis_live_in,
 };
 pub use plan::{
-    DfgPlan, ExitKind, ExitProfile, FoldReport, PlanError, PlanReport, inject_exit_profile,
-    perform_backwards_propagation, perform_constant_folding, perform_dce, perform_fixup,
+    CseReport, DfgPlan, ExitKind, ExitProfile, FoldReport, PlanError, PlanReport,
+    inject_exit_profile, perform_backwards_propagation, perform_constant_folding,
+    perform_cse_and_guard_elimination, perform_dce, perform_fixup, perform_fixup_with_profiles,
     perform_prediction_propagation,
 };
 pub use pow::{

@@ -503,6 +503,7 @@ impl CompiledDfgPlan {
                 let mut transformed = (*original).clone();
                 let plan = DfgPlan {
                     exit_profile: exit_profile.clone(),
+                    profiles: super::heap::DfgProfileData::empty(),
                     argument_predictions,
                     validate_each_phase: true,
                 };
@@ -569,6 +570,7 @@ impl CompiledDfgPlan {
         let mut transformed_graph = original_graph.clone();
         let plan = DfgPlan {
             exit_profile: exit_profile.clone(),
+            profiles: super::heap::DfgProfileData::empty(),
             argument_predictions,
             validate_each_phase: true,
         };

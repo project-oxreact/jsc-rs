@@ -35,11 +35,17 @@ use super::bitwise::{BitOp, bitwise_backward_flags, predict_bitwise};
 use super::div::predict_div;
 use super::dominators::DominatorError;
 use super::graph::{ConstantValue, RelOp, TypeTestKind};
+use super::heap::{
+    AbstractHeapKind, ArrayAccessFeedback, ArrayMode, CallFeedback, CalleeId, ClobberSet,
+    DfgProfileData, HeapPayload, PropertyAccessFeedback, PropertyId, PrototypeChainId, StructureId,
+    clobberize,
+};
 use super::incdec::{IncDec, inc_dec_backward_flags, predict_inc_dec};
 use super::ir::{
-    BlockId, ByteOffset, Edge, IrBuildError, IrOp, NodeId, NodeOrigin, SsaGraph, UseKind,
-    sync_edges_from_terminators,
+    BlockId, ByteOffset, Edge, IrBuildError, IrOp, NodeEffects, NodeId, NodeOrigin, SsaGraph,
+    UseKind, sync_edges_from_terminators,
 };
+use super::loops::NO_LOOP;
 use super::mul::predict_mul;
 use super::negate::{negate_backward_flags, predict_negate};
 use super::node_flags::{NodeFlags, RareCaseProfilingSource};
@@ -52,7 +58,7 @@ use super::speculated_type::SpeculatedType;
 use super::sub::predict_sub;
 use super::validate::{ValidationError, validate_ssa_graph};
 use crate::baseline::{OperandTypes, ResultType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// OSR exit reason recorded from prior speculative executions (`ExitKind` subset).
@@ -66,6 +72,18 @@ pub enum ExitKind {
     BadType,
     /// Int52 range overflow (`Int52Overflow`).
     Int52Overflow,
+    /// Structure or prototype-chain watchpoint check failed (`BadCache`).
+    BadCache,
+    /// Array indexing type / shape guard failed (`BadIndexingType`).
+    BadIndexingType,
+    /// Dense array index out of `[0, publicLength)` (`OutOfBounds`).
+    OutOfBounds,
+    /// Dense array element was a hole on a hole-checking load/store (`Hole`).
+    Hole,
+    /// Monomorphic callee identity guard failed (`BadFunction`).
+    BadFunction,
+    /// Observable JS exception or re-entry bailout (`Exception`).
+    Exception,
 }
 
 /// Recorded OSR exit sites fed into a `DFGPlan` recompile (`CodeBlock::exitProfile`).
@@ -105,10 +123,19 @@ pub struct PlanReport {
     pub prediction_iterations: usize,
     pub backprop_iterations: usize,
     pub fixup_rewrites: usize,
+    pub guards_eliminated: usize,
+    pub loads_forwarded: usize,
     pub constants_folded: usize,
     pub branches_folded: usize,
     pub nodes_eliminated: usize,
     pub validations_passed: usize,
+}
+
+/// Metrics returned by [`perform_cse_and_guard_elimination`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CseReport {
+    pub guards_eliminated: usize,
+    pub loads_forwarded: usize,
 }
 
 /// Errors returned by [`DfgPlan::run`] or individual DFG passes.
@@ -141,6 +168,8 @@ impl std::error::Error for PlanError {}
 pub struct DfgPlan {
     /// Exit-site profile injected from prior OSR exits.
     pub exit_profile: ExitProfile,
+    /// Inline-cache feedback for property, dense array, and call sites.
+    pub profiles: DfgProfileData,
     /// Optional argument speculation hints keyed by `VReg::offset()`.
     pub argument_predictions: BTreeMap<i32, SpeculatedType>,
     /// Whether to run `validate_ssa_graph` after every pass (enabled by default).
@@ -151,6 +180,7 @@ impl Default for DfgPlan {
     fn default() -> Self {
         Self {
             exit_profile: ExitProfile::empty(),
+            profiles: DfgProfileData::empty(),
             argument_predictions: BTreeMap::new(),
             validate_each_phase: true,
         }
@@ -162,6 +192,15 @@ impl DfgPlan {
     pub fn with_exit_profile(exit_profile: ExitProfile) -> Self {
         Self {
             exit_profile,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn with_profiles(profiles: DfgProfileData, exit_profile: ExitProfile) -> Self {
+        Self {
+            exit_profile,
+            profiles,
             ..Self::default()
         }
     }
@@ -200,9 +239,9 @@ impl DfgPlan {
             report.validations_passed += 1;
         }
 
-        // Pass 3: Arithmetic & bitwise Fixup (rewrites Value* -> Arith*,
-        // Inc/Dec -> ArithAdd/ArithSub + const 1, sets UseKinds & ArithMode).
-        report.fixup_rewrites += perform_fixup(graph, &self.exit_profile)?;
+        // Pass 3: Arithmetic, bitwise, property, dense array, and call Fixup.
+        report.fixup_rewrites +=
+            perform_fixup_with_profiles(graph, &self.exit_profile, &self.profiles)?;
         graph.phase_generation += 1;
         if self.validate_each_phase {
             validate_ssa_graph(graph).map_err(PlanError::Validation)?;
@@ -221,7 +260,17 @@ impl DfgPlan {
             report.validations_passed += 1;
         }
 
-        // Pass 5: Abstract interpretation + Constant folding + CFG branch folding.
+        // Pass 5: Effect-aware CSE, load forwarding, and redundant guard elimination.
+        let cse = perform_cse_and_guard_elimination(graph)?;
+        report.guards_eliminated = cse.guards_eliminated;
+        report.loads_forwarded = cse.loads_forwarded;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 6: Abstract interpretation + Constant folding + CFG branch folding.
         let fold = perform_constant_folding(graph)?;
         report.constants_folded = fold.constants_folded;
         report.branches_folded = fold.branches_folded;
@@ -231,7 +280,7 @@ impl DfgPlan {
             report.validations_passed += 1;
         }
 
-        // Pass 6: Effect-aware Dead Code Elimination.
+        // Pass 7: Effect-aware Dead Code Elimination.
         report.nodes_eliminated = perform_dce(graph);
         graph.phase_generation += 1;
         if self.validate_each_phase {
@@ -915,13 +964,23 @@ pub fn perform_backwards_propagation(graph: &mut SsaGraph) -> Result<usize, Plan
     })
 }
 
-/// Pass: `DFGFixupPhase` (`DFGFixupPhase.cpp`).
-///
-/// Rewrites pre-fixup `Value*` / `Inc` / `Dec` nodes into typed `Arith*` or
-/// `HeapBigInt` forms, assigns `UseKind` on edges, sets `ArithMode`, and
-/// clears `clobbers_world`/`must_generate` where speculation eliminates JS
-/// side effects. Returns the count of rewritten nodes.
+/// Pass: `DFGFixupPhase` (`DFGFixupPhase.cpp`) without inline-cache profiles.
 pub fn perform_fixup(graph: &mut SsaGraph, exit_profile: &ExitProfile) -> Result<usize, PlanError> {
+    perform_fixup_with_profiles(graph, exit_profile, &DfgProfileData::empty())
+}
+
+/// Pass: `DFGFixupPhase` (`DFGFixupPhase.cpp`) with explicit property, array,
+/// and call inline-cache profiles.
+///
+/// Rewrites pre-fixup `Value*` / `Inc` / `Dec` / `GetById` / `PutById` /
+/// `GetArrayLength` / `GetByVal` / `PutByVal` / `Call` nodes into guarded
+/// typed/offset/dense/monomorphic forms whenever feedback is valid and no
+/// disqualifying exit has been recorded. Returns the count of rewritten nodes.
+pub fn perform_fixup_with_profiles(
+    graph: &mut SsaGraph,
+    exit_profile: &ExitProfile,
+    profiles: &DfgProfileData,
+) -> Result<usize, PlanError> {
     let mut rewrites = 0usize;
     let n_blocks = graph.blocks.len();
     for b_idx in 0..n_blocks {
@@ -1489,11 +1548,755 @@ pub fn perform_fixup(graph: &mut SsaGraph, exit_profile: &ExitProfile) -> Result
                         rewrites += 1;
                     }
                 }
+                IrOp::GetById { base, property } => {
+                    let is_length = graph.property_name(property) == Some("length");
+                    if is_length
+                        && !exit_profile.has_exit_site(origin.semantic, ExitKind::BadIndexingType)
+                        && let Some(ArrayAccessFeedback::Dense { mode, .. }) =
+                            profiles.array_sites.get(&origin.semantic)
+                        && mode.is_dense()
+                    {
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckArray {
+                                base,
+                                array_mode: *mode,
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::GetArrayLength {
+                            base,
+                            array_mode: *mode,
+                        };
+                        n.prediction = SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+                        n.effects = NodeEffects {
+                            must_generate: false,
+                            clobbers_world: false,
+                            may_exit: false,
+                        };
+                        rewrites += 1;
+                        continue;
+                    }
+                    if exit_profile.has_exit_site(origin.semantic, ExitKind::BadCache) {
+                        continue;
+                    }
+                    match profiles.property_sites.get(&origin.semantic) {
+                        Some(PropertyAccessFeedback::StructureLoad {
+                            structure,
+                            offset,
+                            prototype_chain,
+                            watchpoint_valid: true,
+                            result_prediction,
+                        }) => {
+                            insert_node_before(
+                                graph,
+                                bid,
+                                nid,
+                                IrOp::CheckStructure {
+                                    base,
+                                    expected: *structure,
+                                    prototype_chain: *prototype_chain,
+                                },
+                                origin,
+                            )?;
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::GetByOffset {
+                                base,
+                                property,
+                                offset: *offset,
+                                structure: *structure,
+                                prototype_holder: None,
+                            };
+                            if !result_prediction.is_none() {
+                                n.prediction = *result_prediction;
+                            }
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: false,
+                            };
+                            rewrites += 1;
+                        }
+                        Some(PropertyAccessFeedback::PrototypeLoad {
+                            receiver_structure,
+                            holder_structure,
+                            holder_offset,
+                            prototype_chain,
+                            watchpoint_valid: true,
+                            result_prediction,
+                        }) => {
+                            insert_node_before(
+                                graph,
+                                bid,
+                                nid,
+                                IrOp::CheckStructure {
+                                    base,
+                                    expected: *receiver_structure,
+                                    prototype_chain: Some(*prototype_chain),
+                                },
+                                origin,
+                            )?;
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::GetByOffset {
+                                base,
+                                property,
+                                offset: *holder_offset,
+                                structure: *receiver_structure,
+                                prototype_holder: Some(*holder_structure),
+                            };
+                            if !result_prediction.is_none() {
+                                n.prediction = *result_prediction;
+                            }
+                            n.effects = NodeEffects {
+                                must_generate: false,
+                                clobbers_world: false,
+                                may_exit: false,
+                            };
+                            rewrites += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                IrOp::PutById {
+                    base,
+                    property,
+                    value,
+                    ..
+                } => {
+                    if exit_profile.has_exit_site(origin.semantic, ExitKind::BadCache) {
+                        continue;
+                    }
+                    if let Some(PropertyAccessFeedback::StructureStore {
+                        structure,
+                        offset,
+                        transition_to,
+                        prototype_chain,
+                        watchpoint_valid: true,
+                    }) = profiles.property_sites.get(&origin.semantic)
+                    {
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckStructure {
+                                base,
+                                expected: *structure,
+                                prototype_chain: *prototype_chain,
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::PutByOffset {
+                            base,
+                            property,
+                            offset: *offset,
+                            value,
+                            structure: *structure,
+                            transition_to: *transition_to,
+                        };
+                        n.effects = NodeEffects {
+                            must_generate: true,
+                            clobbers_world: false,
+                            may_exit: false,
+                        };
+                        rewrites += 1;
+                    }
+                }
+                IrOp::GetArrayLength { base, array_mode } => {
+                    if array_mode.is_dense()
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::BadIndexingType)
+                    {
+                        continue;
+                    }
+                    if let Some(ArrayAccessFeedback::Dense { mode, .. }) =
+                        profiles.array_sites.get(&origin.semantic)
+                        && mode.is_dense()
+                    {
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckArray {
+                                base,
+                                array_mode: *mode,
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::GetArrayLength {
+                            base,
+                            array_mode: *mode,
+                        };
+                        n.prediction = SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+                        n.effects = NodeEffects {
+                            must_generate: false,
+                            clobbers_world: false,
+                            may_exit: false,
+                        };
+                        rewrites += 1;
+                    }
+                }
+                IrOp::GetByVal {
+                    base,
+                    index,
+                    array_mode,
+                } => {
+                    if array_mode.is_dense()
+                        || has_bad_type
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::BadIndexingType)
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::OutOfBounds)
+                    {
+                        continue;
+                    }
+                    if let Some(ArrayAccessFeedback::Dense {
+                        mode,
+                        result_prediction,
+                    }) = profiles.array_sites.get(&origin.semantic)
+                        && mode.is_dense()
+                        && mode.is_in_bounds()
+                    {
+                        let effective_mode =
+                            if exit_profile.has_exit_site(origin.semantic, ExitKind::Hole) {
+                                if mode.sane_chain {
+                                    mode.with_sane_chain()
+                                } else {
+                                    // Prototype chain may contain indexed properties: cannot
+                                    // safely ignore holes; fall back to generic GetByVal.
+                                    continue;
+                                }
+                            } else {
+                                *mode
+                            };
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckArray {
+                                base,
+                                array_mode: effective_mode,
+                            },
+                            origin,
+                        )?;
+                        let len_id = insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::GetArrayLength {
+                                base,
+                                array_mode: effective_mode,
+                            },
+                            origin,
+                        )?;
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckInBounds {
+                                index: Edge::new(index.node, UseKind::Int32),
+                                length: Edge::new(len_id, UseKind::KnownInt32),
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::GetByVal {
+                            base,
+                            index: Edge::new(index.node, UseKind::Int32),
+                            array_mode: effective_mode,
+                        };
+                        n.prediction = if !result_prediction.is_none()
+                            && !exit_profile.has_exit_site(origin.semantic, ExitKind::Hole)
+                        {
+                            *result_prediction
+                        } else {
+                            effective_mode.load_prediction()
+                        };
+                        n.effects = NodeEffects {
+                            must_generate: effective_mode.hole_check_required,
+                            clobbers_world: false,
+                            may_exit: effective_mode.hole_check_required,
+                        };
+                        rewrites += 1;
+                    }
+                }
+                IrOp::PutByVal {
+                    base,
+                    index,
+                    value,
+                    array_mode,
+                    strict,
+                    direct,
+                } => {
+                    if array_mode.is_dense()
+                        || has_bad_type
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::BadIndexingType)
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::OutOfBounds)
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::Hole)
+                    {
+                        continue;
+                    }
+                    if let Some(ArrayAccessFeedback::Dense { mode, .. }) =
+                        profiles.array_sites.get(&origin.semantic)
+                        && mode.is_dense()
+                        && mode.is_in_bounds()
+                    {
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckArray {
+                                base,
+                                array_mode: *mode,
+                            },
+                            origin,
+                        )?;
+                        let len_id = insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::GetArrayLength {
+                                base,
+                                array_mode: *mode,
+                            },
+                            origin,
+                        )?;
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckInBounds {
+                                index: Edge::new(index.node, UseKind::Int32),
+                                length: Edge::new(len_id, UseKind::KnownInt32),
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::PutByVal {
+                            base,
+                            index: Edge::new(index.node, UseKind::Int32),
+                            value: Edge::new(value.node, mode.store_value_use_kind()),
+                            array_mode: *mode,
+                            strict,
+                            direct,
+                        };
+                        n.effects = NodeEffects {
+                            must_generate: true,
+                            clobbers_world: false,
+                            may_exit: true,
+                        };
+                        rewrites += 1;
+                    }
+                }
+                IrOp::Call {
+                    callee,
+                    receiver,
+                    args,
+                    monomorphic_target,
+                } => {
+                    if monomorphic_target.is_some()
+                        || exit_profile.has_exit_site(origin.semantic, ExitKind::BadFunction)
+                    {
+                        continue;
+                    }
+                    if let Some(CallFeedback::Monomorphic {
+                        callee: expected,
+                        result_prediction,
+                        ..
+                    }) = profiles.call_sites.get(&origin.semantic)
+                    {
+                        insert_node_before(
+                            graph,
+                            bid,
+                            nid,
+                            IrOp::CheckFunction {
+                                callee,
+                                expected: *expected,
+                            },
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Call {
+                            callee,
+                            receiver,
+                            args,
+                            monomorphic_target: Some(*expected),
+                        };
+                        if !result_prediction.is_none() {
+                            n.prediction = *result_prediction;
+                        }
+                        // Calls always clobber World (may mutate heap, throw, or re-enter).
+                        n.effects = NodeEffects {
+                            must_generate: true,
+                            clobbers_world: true,
+                            may_exit: true,
+                        };
+                        rewrites += 1;
+                    }
+                }
                 _ => {}
             }
         }
     }
     Ok(rewrites)
+}
+
+/// Insert an arbitrary newly allocated node immediately before `target_node` inside `block`.
+fn insert_node_before(
+    graph: &mut SsaGraph,
+    block: BlockId,
+    target_node: NodeId,
+    op: IrOp,
+    origin: NodeOrigin,
+) -> Result<NodeId, PlanError> {
+    let nid = graph
+        .alloc_node(block, op, origin, None)
+        .map_err(PlanError::Build)?;
+    let pos = graph.blocks[block.index()]
+        .nodes
+        .iter()
+        .position(|&id| id == target_node)
+        .unwrap_or(0);
+    graph.blocks[block.index()].nodes.insert(pos, nid);
+    Ok(nid)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CseIndexKey {
+    ConstInt32(i32),
+    Node(NodeId),
+}
+
+fn cse_index_key(graph: &SsaGraph, id: NodeId) -> CseIndexKey {
+    match const_of(graph, id) {
+        Some(ConstantValue::Int32(i)) => CseIndexKey::ConstInt32(i),
+        _ => CseIndexKey::Node(id),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct CseHeapState {
+    /// Proven `(StructureId, Option<PrototypeChainId>)` for SSA base nodes.
+    known_structures: BTreeMap<NodeId, (StructureId, Option<PrototypeChainId>)>,
+    /// Proven dense `ArrayMode` for SSA base nodes.
+    known_arrays: BTreeMap<NodeId, ArrayMode>,
+    /// Proven dense `GetArrayLength` node for SSA base nodes.
+    known_lengths: BTreeMap<NodeId, NodeId>,
+    /// Proven bounds checks `(index_key, length_node)`.
+    known_bounds: BTreeSet<(CseIndexKey, NodeId)>,
+    /// Proven immutable callee identity `callee_node -> CalleeId` (survives World clobbers).
+    known_functions: BTreeMap<NodeId, CalleeId>,
+    /// Available named-property values `(base_node, prop_id) -> (value_node, is_prototype_load)`.
+    known_named_props: BTreeMap<(NodeId, PropertyId), (NodeId, bool)>,
+    /// Available dense indexed element values `(base_node, index_key) -> value_node`.
+    known_indexed_props: BTreeMap<(NodeId, CseIndexKey), NodeId>,
+}
+
+impl CseHeapState {
+    fn clear_mutable(&mut self) {
+        self.known_structures.clear();
+        self.known_arrays.clear();
+        self.known_lengths.clear();
+        self.known_bounds.clear();
+        self.known_named_props.clear();
+        self.known_indexed_props.clear();
+    }
+
+    fn apply_clobbers(&mut self, clob: &ClobberSet) {
+        if clob.writes_world() {
+            self.clear_mutable();
+            return;
+        }
+        if clob.clobbers_structure() {
+            self.known_structures.clear();
+            self.known_arrays.clear();
+            // Prototype-chain loads depend on structures along the chain.
+            self.known_named_props.retain(|_, (_, is_proto)| !*is_proto);
+        }
+        if clob.clobbers_indexing_type() {
+            self.known_arrays.clear();
+        }
+        if clob.clobbers_public_length() {
+            self.known_lengths.clear();
+            self.known_bounds.clear();
+        }
+        for &w in clob.writes() {
+            match (w.kind, w.payload) {
+                (AbstractHeapKind::Heap, _)
+                | (AbstractHeapKind::NamedProperties, HeapPayload::Top) => {
+                    self.known_named_props.clear();
+                    if w.kind == AbstractHeapKind::Heap {
+                        self.known_indexed_props.clear();
+                        self.known_lengths.clear();
+                        self.known_bounds.clear();
+                        self.known_structures.clear();
+                        self.known_arrays.clear();
+                    }
+                }
+                (AbstractHeapKind::NamedProperties, HeapPayload::Exact(raw_id)) => {
+                    let prop = PropertyId(raw_id as u32);
+                    // Aliasing soundness: any base `b1` may alias `b2`, so clobber
+                    // `prop` across ALL bases before recording the store's own value.
+                    self.known_named_props.retain(|&(_, p), _| p != prop);
+                }
+                (k, _) if k.is_indexed_subtype() => {
+                    // Aliasing soundness: bases or indices may alias, so clear all indexed facts.
+                    self.known_indexed_props.clear();
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Pass: Effect-aware CSE, load/store-to-load forwarding, and redundant guard
+/// elimination (`DFGCSEPhase.cpp` + `DFGAbstractInterpreterInlines.h`).
+///
+/// Uses [`clobberize`] to preserve aliasing soundness across objects, arrays,
+/// structure transitions, prototype chains, loops, and world-clobbering calls.
+pub fn perform_cse_and_guard_elimination(graph: &mut SsaGraph) -> Result<CseReport, PlanError> {
+    let mut report = CseReport::default();
+    let n_blocks = graph.blocks.len();
+    if n_blocks == 0 {
+        return Ok(report);
+    }
+
+    // Precompute aggregate clobber sets for each natural loop header so loop
+    // headers only inherit dominator facts that are provably invariant across
+    // the entire loop body.
+    let mut loop_header_clobbers: BTreeMap<usize, ClobberSet> = BTreeMap::new();
+    for b_idx in 0..n_blocks {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let mut loop_opt = graph.loops.innermost_loop_of(b_idx).map(|l| l.index);
+        if loop_opt.is_none() {
+            continue;
+        }
+        let mut block_clob = ClobberSet::pure();
+        for &nid in &graph.blocks[b_idx].nodes {
+            if graph.node(nid).alive {
+                block_clob.merge(&clobberize(graph, nid));
+            }
+        }
+        while let Some(l_idx) = loop_opt {
+            let header = graph.loops.loop_at(l_idx).header;
+            loop_header_clobbers
+                .entry(header)
+                .or_default()
+                .merge(&block_clob);
+            let outer = graph.loops.loop_at(l_idx).outer;
+            loop_opt = if outer == NO_LOOP { None } else { Some(outer) };
+        }
+    }
+
+    // Dominator-tree preorder traversal.
+    let mut order = Vec::with_capacity(n_blocks);
+    let mut stack = vec![0usize];
+    while let Some(b) = stack.pop() {
+        order.push(b);
+        for &kid in graph.dominators.idom_children(b).iter().rev() {
+            stack.push(kid);
+        }
+    }
+
+    let mut tail_states: Vec<Option<CseHeapState>> = vec![None; n_blocks];
+    let mut identity_map: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+
+    for b_idx in order {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let mut state = if b_idx == 0 {
+            CseHeapState::default()
+        } else {
+            let idom = graph.dominators.idom(b_idx);
+            let mut inherited = tail_states[idom].clone().unwrap_or_default();
+            let preds = &graph.blocks[b_idx].predecessors;
+            if graph.blocks[b_idx].is_loop_header {
+                // Keep only facts not clobbered anywhere in this loop.
+                if let Some(lclob) = loop_header_clobbers.get(&b_idx) {
+                    inherited.apply_clobbers(lclob);
+                } else {
+                    inherited.clear_mutable();
+                }
+            } else if preds.len() > 1 || (preds.len() == 1 && preds[0].index() != idom) {
+                // Multi-predecessor join (diamond): drop mutable heap facts
+                // conservatively; retain immutable function-identity facts.
+                inherited.clear_mutable();
+            }
+            inherited
+        };
+
+        let block_nodes = graph.blocks[b_idx].nodes.clone();
+        for nid in block_nodes {
+            if !graph.node(nid).alive {
+                continue;
+            }
+
+            // Rewrite any operand edges that refer to CSE-forwarded identities
+            // (preserving UseKind on the edge).
+            if !identity_map.is_empty() {
+                graph.node_mut(nid).op.for_each_edge_mut(|edge| {
+                    let mut cur = edge.node;
+                    for _ in 0..16 {
+                        if let Some(&next) = identity_map.get(&cur) {
+                            cur = next;
+                        } else {
+                            break;
+                        }
+                    }
+                    edge.node = cur;
+                });
+            }
+
+            let op = graph.node(nid).op.clone();
+            let mut eliminated_or_forwarded = false;
+
+            match op {
+                IrOp::CheckStructure {
+                    base,
+                    expected,
+                    prototype_chain,
+                } => {
+                    if state.known_structures.get(&base.node) == Some(&(expected, prototype_chain))
+                    {
+                        graph.node_mut(nid).alive = false;
+                        report.guards_eliminated += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state
+                            .known_structures
+                            .insert(base.node, (expected, prototype_chain));
+                    }
+                }
+                IrOp::CheckArray { base, array_mode } => {
+                    if state.known_arrays.get(&base.node) == Some(&array_mode) {
+                        graph.node_mut(nid).alive = false;
+                        report.guards_eliminated += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state.known_arrays.insert(base.node, array_mode);
+                    }
+                }
+                IrOp::CheckFunction { callee, expected } => {
+                    if state.known_functions.get(&callee.node) == Some(&expected) {
+                        graph.node_mut(nid).alive = false;
+                        report.guards_eliminated += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state.known_functions.insert(callee.node, expected);
+                    }
+                }
+                IrOp::CheckInBounds { index, length } => {
+                    let key = (cse_index_key(graph, index.node), length.node);
+                    if state.known_bounds.contains(&key) {
+                        graph.node_mut(nid).alive = false;
+                        report.guards_eliminated += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state.known_bounds.insert(key);
+                    }
+                }
+                IrOp::GetArrayLength { base, array_mode } if array_mode.is_dense() => {
+                    if let Some(&existing) = state.known_lengths.get(&base.node) {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Identity(Edge::untyped(existing));
+                        n.effects = NodeEffects::default();
+                        identity_map.insert(nid, existing);
+                        report.loads_forwarded += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state.known_lengths.insert(base.node, nid);
+                    }
+                }
+                IrOp::GetByOffset {
+                    base,
+                    property,
+                    prototype_holder,
+                    ..
+                } => {
+                    if let Some(&(existing, _)) =
+                        state.known_named_props.get(&(base.node, property))
+                    {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Identity(Edge::untyped(existing));
+                        n.effects = NodeEffects::default();
+                        identity_map.insert(nid, existing);
+                        report.loads_forwarded += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state
+                            .known_named_props
+                            .insert((base.node, property), (nid, prototype_holder.is_some()));
+                    }
+                }
+                IrOp::GetByVal {
+                    base,
+                    index,
+                    array_mode,
+                } if array_mode.is_dense() && array_mode.is_in_bounds() => {
+                    let key = (base.node, cse_index_key(graph, index.node));
+                    if let Some(&existing) = state.known_indexed_props.get(&key) {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Identity(Edge::untyped(existing));
+                        n.effects = NodeEffects::default();
+                        identity_map.insert(nid, existing);
+                        report.loads_forwarded += 1;
+                        eliminated_or_forwarded = true;
+                    } else {
+                        state.known_indexed_props.insert(key, nid);
+                    }
+                }
+                _ => {}
+            }
+
+            if eliminated_or_forwarded {
+                continue;
+            }
+
+            // Apply clobbers from this node before recording any post-store facts.
+            let clob = clobberize(graph, nid);
+            state.apply_clobbers(&clob);
+
+            match &graph.node(nid).op {
+                IrOp::PutByOffset {
+                    base,
+                    property,
+                    value,
+                    transition_to,
+                    ..
+                } => {
+                    state
+                        .known_named_props
+                        .insert((base.node, *property), (value.node, false));
+                    if let Some(new_struct) = *transition_to {
+                        state.known_structures.insert(base.node, (new_struct, None));
+                    }
+                }
+                IrOp::PutByVal {
+                    base,
+                    index,
+                    value,
+                    array_mode,
+                    ..
+                } if array_mode.is_dense() && array_mode.is_in_bounds() => {
+                    let key = (base.node, cse_index_key(graph, index.node));
+                    state.known_indexed_props.insert(key, value.node);
+                }
+                _ => {}
+            }
+        }
+
+        // Remove dead guards from `block.nodes` while keeping node arena IDs stable.
+        graph.blocks[b_idx]
+            .nodes
+            .retain(|&nid| graph.nodes[nid.index()].alive);
+        tail_states[b_idx] = Some(state);
+    }
+
+    Ok(report)
 }
 
 /// Insert a `JSConstant` node immediately before `target_node` inside `block`.
@@ -1777,11 +2580,15 @@ enum FoldResult {
     ConstantWithCheck(ConstantValue, Edge),
 }
 
-fn const_of(graph: &SsaGraph, id: NodeId) -> Option<ConstantValue> {
-    match &graph.node(id).op {
-        IrOp::JSConstant(cv) => Some(*cv),
-        _ => None,
+fn const_of(graph: &SsaGraph, mut id: NodeId) -> Option<ConstantValue> {
+    for _ in 0..16 {
+        match &graph.node(id).op {
+            IrOp::JSConstant(cv) => return Some(*cv),
+            IrOp::Identity(e) if e.use_kind == UseKind::Untyped => id = e.node,
+            _ => return None,
+        }
     }
+    None
 }
 
 fn constant_truthiness(graph: &SsaGraph, id: NodeId) -> Option<bool> {
@@ -2125,6 +2932,10 @@ fn try_fold_node(graph: &SsaGraph, op: &IrOp, arith_mode: ArithMode) -> Option<F
                 _ => None,
             }
         }
+        IrOp::Identity(e) if e.use_kind == UseKind::Untyped => {
+            let cv = const_of(graph, e.node)?;
+            Some(FoldResult::Constant(cv))
+        }
         _ => None,
     }
 }
@@ -2170,7 +2981,11 @@ pub fn perform_dce(graph: &mut SsaGraph) -> usize {
             if matches!(node.op, IrOp::Upsilon { .. }) {
                 continue;
             }
-            if node.effects.must_generate || node.op.is_terminal() {
+            if node.effects.must_generate
+                || node.effects.clobbers_world
+                || node.op.is_terminal()
+                || !clobberize(graph, nid).writes().is_empty()
+            {
                 live[nid.index()] = true;
                 worklist.push(nid);
             }

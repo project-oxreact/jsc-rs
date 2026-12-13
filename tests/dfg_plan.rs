@@ -20,7 +20,7 @@ fn dfg_plan_specializes_warmed_int32_arithmetic_and_validates_each_phase() {
 
     let plan = DfgPlan::default();
     let report = plan.run(&mut graph).unwrap();
-    assert_eq!(report.validations_passed, 7);
+    assert_eq!(report.validations_passed, 8);
     assert!(report.fixup_rewrites >= 2);
     validate_ssa_graph(&graph).unwrap();
 
