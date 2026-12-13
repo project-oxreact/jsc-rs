@@ -151,10 +151,14 @@ impl Compiler<'_> {
                     }
                     zero
                 };
-                self.emit(
-                    "op_new_array_with_size",
-                    &[Register(result), Register(size)],
-                )?;
+                if method == FlatMap {
+                    self.emit(
+                        "op_new_array_with_size",
+                        &[Register(result), Register(size)],
+                    )?;
+                } else {
+                    self.array_species_create(array, size, result, call)?;
+                }
             }
             _ => {
                 let initial = match method {

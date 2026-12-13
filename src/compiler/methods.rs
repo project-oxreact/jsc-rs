@@ -13,6 +13,7 @@ use parser::Property;
 #[derive(Clone, Copy)]
 enum Borrowed {
     Slice,
+    Transform(array_iteration::Iteration),
     At,
     Includes,
     IndexOf,
@@ -106,8 +107,28 @@ impl Compiler<'_> {
         // replacement uses normal dispatch.
         let borrowed = if spread {
             None
+        } else if matches!(host, Some(Host::Forward(_)))
+            && let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "map")?
+        {
+            Some((
+                Borrowed::Transform(array_iteration::Iteration::Map),
+                shadow,
+                args,
+            ))
+        } else if matches!(host, Some(Host::Forward(_)))
+            && let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "filter")?
+        {
+            Some((
+                Borrowed::Transform(array_iteration::Iteration::Filter),
+                shadow,
+                args,
+            ))
         } else if matches!(host, Some(Host::Forward(false))) {
-            if let Some((shadow, args)) = self.slice_shadow(p, *object, depth, call)? {
+            if let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "slice")?
+            {
                 Some((Borrowed::Slice, shadow, args))
             } else if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
                 Some((Borrowed::At, shadow, args))
@@ -318,6 +339,7 @@ impl Compiler<'_> {
             Host::StringMethod(StringMethod::ToString) => {
                 self.regexp_to_string_call(&inputs, call)?
             }
+            Host::StringMethod(StringMethod::Slice) => self.direct_slice(host, &inputs, call)?,
             Host::StringMethod(StringMethod::At) => {
                 // Arrays use the generic algorithm so a length getter or an
                 // object index conversion stays observable. Other receivers
@@ -389,6 +411,12 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(intrinsic)?;
             let copy = match borrowed {
+                Some((Borrowed::Transform(method), _, _)) => self.borrowed_iteration(
+                    method,
+                    &inputs[1..],
+                    matches!(host, Host::Forward(true)),
+                    call,
+                )?,
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {
                     self.borrowed_at(&inputs[1..], matches!(host, Host::Forward(true)), call)?

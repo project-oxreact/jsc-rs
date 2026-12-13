@@ -91,3 +91,64 @@ impl Runtime<'_> {
         Ok(result)
     }
 }
+
+impl Runtime<'_> {
+    /// Only bypass ArraySpeciesCreate when no observable lookup or
+    /// conversion is skipped. In particular a subclass may inherit the
+    /// standard species getter but it returns the subclass itself.
+    pub(crate) fn plain_array_copy(&self, source: &ObjectRef) -> Result<bool, Error> {
+        let roots = self.realm.prototypes()?;
+        let space = &self.realm.space;
+        let own = |object, key| {
+            space
+                .get_own_property(object, &key)
+                .map_err(|_| Error::Heap)
+        };
+        if space
+            .get_prototype_of(source.identity())
+            .map_err(|_| Error::Heap)?
+            != Some(roots.array)
+            || own(source.identity(), "constructor".into())?.is_some()
+            || own(roots.array, "constructor".into())?.and_then(|p| p.value().copied())
+                != Some(roots.array_constructor)
+        {
+            return Ok(false);
+        }
+        let key = self
+            .realm
+            .well_known_key(WellKnown::Species)
+            .map_err(|_| Error::Heap)?;
+        let Some(getter) = own(roots.array_constructor, key)?.and_then(|p| p.getter().copied())
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.realm.collection_functions.borrow().get(&getter),
+            Some((_, CollectionFunction::Identity))
+        ) && source.plain_search(None)?)
+    }
+
+    pub(crate) fn array_species_is_default(
+        &self,
+        species: &R,
+        site: Site<'_>,
+    ) -> Result<bool, Error> {
+        if let R::Object(o) = species {
+            if o.is_array_constructor() {
+                return Ok(true);
+            }
+            if o.callback_info().is_some_and(|info| info.constructible)
+                || o.is_promise_constructor()
+                || o.is_boxing_constructor()
+                || o.error_constructor_kind().is_some()
+                || o.host_constructor() == Some(HostConstructor::RegExp)
+            {
+                return Ok(false);
+            }
+            if o.proxy_callable(true) {
+                return Err(super::proxy::unsupported());
+            }
+        }
+        Err(self.throw_type_error("Species construction did not get a valid constructor", site))
+    }
+}

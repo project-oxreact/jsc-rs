@@ -153,21 +153,14 @@ fn borrowed_slice_limits() {
         recur.execute_value(500_000).unwrap().to_string(),
         "RangeError"
     );
-    for (source, opcode) in [
-        (
-            "let a=[];a.constructor={[Symbol.species]:function C(){}};Array.prototype.slice.call(a)",
-            "array slice species",
-        ),
-        (
-            "Array.prototype.slice.call([1],[0])",
-            "array slice conversion",
-        ),
-    ] {
-        assert!(
-            matches!(script(source).execute_value(1000), Err(Error::Unsupported{opcode: name,..}) if name==opcode),
-            "{source}"
-        );
-    }
+    let conversion = script("Array.prototype.slice.call([1],[0])");
+    assert!(matches!(
+        conversion.execute_value(1000),
+        Err(Error::Unsupported {
+            opcode: "array slice conversion",
+            ..
+        })
+    ));
 }
 
 #[test]

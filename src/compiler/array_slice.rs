@@ -19,6 +19,7 @@ pub(super) enum Step {
     Start,
     End,
     Species,
+    GenericSlice,
     Count,
 }
 
@@ -73,19 +74,20 @@ impl Step {
                 first.try_to_number()?
             }
             Self::Species => {
-                if matches!(first,RuntimeValue::Object(o) if o.is_array_constructor()) {
-                    return Ok(Word::UNDEFINED.into());
-                }
-                if matches!(first, RuntimeValue::Object(o) if o.is_callback()) {
-                    return Err(VmError::Unsupported {
-                        offset: site.offset,
-                        opcode: "array slice species",
-                    });
-                }
-                return Err(runtime.throw_type_error(
-                    "Species construction did not get a valid constructor",
-                    site,
-                ));
+                return Ok(Word::from_bool(runtime.array_species_is_default(first, site)?).into());
+            }
+            Self::GenericSlice => {
+                let generic = if let RuntimeValue::Object(object) = first
+                    && object.is_array()?
+                {
+                    !args.iter().skip(1).take(2).all(|v| {
+                        v.as_scalar()
+                            .is_some_and(|w| w.is_number() || w.is_undefined())
+                    }) || !runtime.plain_array_copy(object)?
+                } else {
+                    false
+                };
+                return Ok(Word::from_bool(generic).into());
             }
             Self::Length => builtins::to_length(first.try_to_number()?),
             Self::Start | Self::End => {
@@ -117,50 +119,24 @@ impl Step {
 }
 
 impl Compiler<'_> {
-    // Only specialize a literal property chain rooted at the global Array.
-    // Capture the decision before an argument can replace the method.
-    pub(super) fn slice_shadow(
+    pub(super) fn direct_slice(
         &mut self,
-        p: &Program,
-        object: ExprId,
-        depth: u16,
+        host: Host,
+        inputs: &[i32],
         call: (usize, usize),
-    ) -> Result<Option<(i32, Label)>> {
-        let ExprKind::Member {
-            object: prototype,
-            property: method,
-            optional: false,
-        } = &p.expr(object).kind
-        else {
-            return Ok(None);
-        };
-        let ExprKind::Member {
-            object: base,
-            property,
-            optional: false,
-        } = &p.expr(*prototype).kind
-        else {
-            return Ok(None);
-        };
-        if self.prototype_kind(p, *base, property) != Some(PrototypeKind::Array)
-            || Self::spelled_key(p, method).as_deref() != Some("slice")
-        {
-            return Ok(None);
-        }
-        let (array, key) = self.member(p, object, depth)?;
-        let shadow = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: Some(PrototypeKind::Array),
-                optional: false,
-            }),
-            &[key, array],
-            call,
-            false,
-        )?;
-        let args = self.out.new_label();
+    ) -> Result<i32> {
+        let generic = self.slice_step(Step::GenericSlice, inputs, call)?;
+        let slow = self.out.new_label();
+        let done = self.out.new_label();
         self.out
-            .branch(opcode("op_jfalse"), &[Register(shadow)], args)?;
-        Ok(Some((shadow, args)))
+            .branch(opcode("op_jtrue"), &[Register(generic)], slow)?;
+        let result = self.emit_call(Callee::Host(host), inputs, call, false)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(slow)?;
+        let copy = self.borrowed_slice(inputs, call)?;
+        self.mov(result, copy)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     pub(super) fn borrowed_slice(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
@@ -186,13 +162,9 @@ impl Compiler<'_> {
         } else {
             length
         };
-        self.check_slice_species(source, call)?;
         let count = self.slice_step(Step::Count, &[start, end], call)?;
         let result = self.local()?;
-        self.emit(
-            "op_new_array_with_size",
-            &[Register(result), Register(count)],
-        )?;
+        self.array_species_create(source, count, result, call)?;
 
         // Check presence afresh at each index. Earlier getters may have
         // deleted a property, exposed an inherited one or added a new one.
@@ -225,7 +197,22 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(out), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
+        self.set_array_result_length(result, count)?;
         Ok(result)
+    }
+
+    pub(super) fn set_array_result_length(&mut self, result: i32, count: i32) -> Result<()> {
+        let key = self.constant(RuntimeValue::text("length"))?;
+        // Set with Throw=true even when the calling script is sloppy.
+        self.emit(
+            "op_put_by_val",
+            &[
+                Register(result),
+                Register(key),
+                Register(count),
+                Unsigned(0),
+            ],
+        )
     }
 
     fn slice_step(&mut self, step: Step, args: &[i32], call: (usize, usize)) -> Result<i32> {
@@ -233,20 +220,27 @@ impl Compiler<'_> {
     }
 
     // Only arrays consult constructor and @@species. Run both getters
-    // before allocating even an empty result. Custom construction is not
-    // available on this path, so reject it instead of substituting Array.
-    fn check_slice_species(&mut self, source: i32, call: (usize, usize)) -> Result<()> {
+    // before allocating even an empty result. Custom species receive one
+    // numeric argument and can return a non-array object.
+    pub(super) fn array_species_create(
+        &mut self,
+        source: i32,
+        size: i32,
+        result: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        let default = self.out.new_label();
         let done = self.out.new_label();
         let array = self.emit_call(Callee::Host(Host::IsArray), &[source], call, false)?;
         self.out
-            .branch(opcode("op_jfalse"), &[Register(array)], done)?;
+            .branch(opcode("op_jfalse"), &[Register(array)], default)?;
         let key = self.constant(RuntimeValue::text("constructor"))?;
         let ctor = self.get_member((source, key))?;
         let undefined = self.constant(Word::UNDEFINED)?;
         self.out.branch(
             opcode("op_jstricteq"),
             &[Register(ctor), Register(undefined)],
-            done,
+            default,
         )?;
         let object = self.conversion_test("op_is_object", ctor)?;
         let lookup = self.out.new_label();
@@ -264,9 +258,28 @@ impl Compiler<'_> {
             false,
         )?;
         let species = self.get_member((ctor, key))?;
+        self.out.branch(
+            opcode("op_jundefined_or_null"),
+            &[Register(species)],
+            default,
+        )?;
+        let intrinsic = self.slice_step(Step::Species, &[species], call)?;
         self.out
-            .branch(opcode("op_jundefined_or_null"), &[Register(species)], done)?;
-        self.slice_step(Step::Species, &[species], call)?;
+            .branch(opcode("op_jtrue"), &[Register(intrinsic)], default)?;
+        let custom = self.emit_call_with_receiver(
+            Callee::Register(species),
+            &[size],
+            call,
+            true,
+            Some(species),
+        )?;
+        self.mov(result, custom)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(default)?;
+        self.emit(
+            "op_new_array_with_size",
+            &[Register(result), Register(size)],
+        )?;
         self.out.bind(done)?;
         Ok(())
     }

@@ -208,7 +208,7 @@ impl Compiler<'_> {
     /// The intrinsic callback algorithm for
     /// `inputs = [receiver, callback, thisArg]`, or `[receiver, argumentList]`
     /// for `apply`.
-    fn borrowed_iteration(
+    pub(super) fn borrowed_iteration(
         &mut self,
         method: Iteration,
         inputs: &[i32],

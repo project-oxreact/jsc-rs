@@ -4,6 +4,44 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class A extends Array{}let a=new A(4);a[1]=5;a[3]=8;
+         let m=a.map((x,i,s)=>{gc();return s===a?x+i:0}),f=a.filter(x=>x>5),b=a.slice(1);
+         print(m instanceof A,f instanceof A,b instanceof A,m.join(),f.join(),b.join(),0 in m,1 in b);
+         print(Array.prototype.map.call(a,x=>x+1).join(),Array.prototype.filter.apply(a,[x=>true]).join())",
+        "true true true ,6,,11 8 5,,8 false false\n,6,,9 5,8",
+    ),
+    (
+        "class C{constructor(n){print('new',n);this.len=n}set 0(v){print('setter')}}
+         class A extends Array{static get [Symbol.species](){print('get',this===A);gc();return C}}
+         let a=new A(2,3);delete a[1];
+         for(let b of [a.map(x=>x*2),a.filter(x=>true),a.slice()])print(b instanceof C,b[0],b.length,Object.keys(b).join())",
+        "get true\nnew 2\nget true\nnew 0\nget true\nnew 2\ntrue 4 undefined 0,len\ntrue 2 undefined 0,len\ntrue 2 2 0,len,length",
+    ),
+    (
+        "let a=[1,2,3];Object.defineProperty(a,'constructor',{get(){print('ctor');return {get [Symbol.species](){print('species');delete a[1];return C}}}});
+         class C{constructor(n){print('size',n);gc();a.push(4)}set length(n){print('length',n)}}
+         Object.defineProperty(a,'0',{get(){print('index');return 6}});
+         let b=a.slice({valueOf(){print('start');return 0}});print(b[0],1 in b,b[2],3 in b)",
+        "start\nctor\nspecies\nsize 3\nindex\nlength 3\n6 false 3 false",
+    ),
+    (
+        "class A extends Array{static get [Symbol.species](){throw 'getter'}}
+         let a=new A();try{a.map(1)}catch(e){print(e.name)}try{a.filter(x=>false)}catch(e){print(e)}
+         let b=[];b.constructor=3;try{b.slice()}catch(e){print(e.name)}
+         b.constructor={[Symbol.species]:()=>{}};try{b.map(x=>1)}catch(e){print(e.name,e.message)}
+         b.constructor={[Symbol.species]:null};print(b.filter(x=>true) instanceof Array)",
+        "TypeError\ngetter\nTypeError\nTypeError Species construction did not get a valid constructor\ntrue",
+    ),
+    (
+        "let a=[2];a.constructor={[Symbol.species]:function(){return Object.preventExtensions({})}};
+         try{a.map(x=>x)}catch(e){print(e.name)}
+         a.constructor={[Symbol.species]:function(){return {set length(n){throw n}}}};
+         try{a.slice()}catch(e){print(e)}
+         try{a.filter(x=>{throw 'callback'})}catch(e){print(e)}
+         a.constructor={[Symbol.species]:function(){throw 'ctor'}};try{a.map(x=>print('bad'))}catch(e){print(e)}",
+        "TypeError\n1\ncallback\nctor",
+    ),
+    (
         "let A=Array,a=A(2),b=new A('4'),c=Array.call({},3,5);
          print(A===globalThis.Array,A===a.constructor,A.prototype===Object.getPrototypeOf(b),A===Array.prototype.constructor);
          print(typeof A,A.name,A.length,A instanceof Function,Array.isArray(Array.prototype),Array.prototype instanceof Array);
@@ -80,6 +118,28 @@ fn array_subclasses() {
     for &(source, expected) in CASES {
         assert_eq!(output(source), expected, "{source}");
     }
+}
+
+#[test]
+fn species_calls_share_frame_and_instruction_limits() {
+    use jsc_rs::interpreter::Error;
+    let recursive = script(
+        "class A extends Array{static get [Symbol.species](){return new A().slice()}}
+         try{new A().slice()}catch(e){e.name}",
+    );
+    assert!(matches!(
+        recursive.execute_value(200),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(
+        recursive.execute_value(200_000).unwrap().to_string(),
+        "RangeError"
+    );
+    let sparse = script("class A extends Array{} new A(1000).map(x=>x)");
+    assert!(matches!(
+        sparse.execute_value(250),
+        Err(Error::BudgetExceeded(_))
+    ));
 }
 
 #[test]
