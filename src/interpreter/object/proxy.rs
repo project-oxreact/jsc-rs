@@ -23,6 +23,10 @@ use super::{
 };
 use crate::property::Property;
 
+/// A nested proxy target is forwarded iteratively, never recursively. This
+/// bounds the forward chain without changing ordinary property semantics.
+const MAX_PROXY_CHAIN: usize = 1 << 16;
+
 pub(super) fn unsupported() -> Error {
     Error::Unsupported {
         offset: 0,
@@ -172,16 +176,24 @@ impl ObjectRef {
         strict: bool,
         reflect: bool,
     ) -> Result<R, Error> {
-        let mut args = vec![self.key_value(key.clone())?];
-        args.extend(write.iter().cloned());
-        args.push(receiver.clone());
-        let kind = if write.is_some() {
-            Kind::Set(strict)
-        } else {
-            Kind::Get
-        };
-        self.prepare(kind, args, reflect)?
-            .forward_access(key, receiver, write, strict, reflect)
+        let key_value = self.key_value(key.clone())?;
+        let mut current = self.clone();
+        for _ in 0..MAX_PROXY_CHAIN {
+            let mut args = vec![key_value.clone()];
+            args.extend(write.iter().cloned());
+            args.push(receiver.clone());
+            let kind = if write.is_some() {
+                Kind::Set(strict)
+            } else {
+                Kind::Get
+            };
+            let target = current.prepare(kind, args, reflect)?;
+            if !target.is_proxy() {
+                return target.forward_access(key, receiver, write, strict, reflect);
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
     }
 
     fn forward_access(
