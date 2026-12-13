@@ -19,6 +19,25 @@ use crate::interpreter::WellKnown;
 use crate::objects::CollectionKind;
 use crate::property::Descriptor;
 
+const ARRAY_UNSCOPABLES: [&str; 16] = [
+    "at",
+    "copyWithin",
+    "entries",
+    "fill",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "includes",
+    "keys",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "values",
+];
+
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
@@ -346,24 +365,7 @@ impl Realm {
         )?;
         // The names a `with` statement must not capture from an array.
         let unscopables = space.new_object(None)?;
-        for name in [
-            "at",
-            "copyWithin",
-            "entries",
-            "fill",
-            "find",
-            "findIndex",
-            "findLast",
-            "findLastIndex",
-            "flat",
-            "flatMap",
-            "includes",
-            "keys",
-            "toReversed",
-            "toSorted",
-            "toSpliced",
-            "values",
-        ] {
+        for name in ARRAY_UNSCOPABLES {
             space.define_own_property(
                 unscopables,
                 &name.into(),
@@ -649,20 +651,17 @@ impl Realm {
 }
 
 impl ObjectRef {
-    /// The own keys of this object, less the members the engine installs on
-    /// `Array.prototype` while they are still as it made them: `values`,
-    /// `keys`, `entries`, `Symbol.iterator` and `Symbol.unscopables`. A
-    /// snapshot of a pristine `Array.prototype` is one `length` key, however
-    /// many built-ins the realm gave it. Anything a script changed stays in.
-    pub(crate) fn own_keys_beyond_builtins(&self) -> Result<Vec<PropertyKey>, Error> {
-        let keys = self.own_keys()?;
+    /// Array snapshots omit the five built-in methods and symbol members.
+    /// Reject a missing or modified member before sharing the context prototype.
+    pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if realm.prototypes.get().is_none_or(|p| p.array != self.0.id) {
-            return Ok(keys);
+        if keys.len() != 6 {
+            return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
-            matches!(self.own_data(key), Ok(R::Object(f))
-                if matches!(f.collection_function(), Some((_, found)) if found == expected))
+            matches!(self.own_data_property(key), Ok(DataProperty {
+                value: R::Object(f), writable: true, enumerable: false, configurable: true,
+            }) if matches!(f.collection_function(), Some((_, found)) if found == expected))
         };
         let iterator = realm
             .well_known_key(WellKnown::Iterator)
@@ -675,10 +674,15 @@ impl ObjectRef {
                 return function(key, CollectionFunction::Array(IteratorMethod::Values));
             }
             if key == &unscopables {
-                return matches!(self.own_data(key), Ok(R::Object(list))
-                    if list.own_keys().is_ok_and(|names| names.len() == 16
-                        && names.iter().all(|name| list.own_data(name)
-                            .is_ok_and(|value| matches!(value, R::Scalar(w) if w == Word::TRUE)))));
+                return matches!(self.own_data_property(key), Ok(DataProperty {
+                    value: R::Object(list), writable: false, enumerable: false, configurable: true,
+                }) if matches!(list.prototype_info(), Ok((None, None, false)))
+                    && list.own_keys().is_ok_and(|names| names.len() == ARRAY_UNSCOPABLES.len())
+                    && ARRAY_UNSCOPABLES.into_iter().all(|name| matches!(
+                        list.own_data_property(&name.into()),
+                        Ok(DataProperty { value: R::Scalar(word), writable: true,
+                            enumerable: true, configurable: true }) if word == Word::TRUE
+                    )));
             }
             [
                 ("values", IteratorMethod::Values),
@@ -690,6 +694,8 @@ impl ObjectRef {
                 key == &PropertyKey::from(name) && function(key, CollectionFunction::Array(method))
             })
         };
-        Ok(keys.into_iter().filter(|key| !untouched(key)).collect())
+        Ok(keys
+            .iter()
+            .all(|key| key == &PropertyKey::from("length") || untouched(key)))
     }
 }

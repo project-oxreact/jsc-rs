@@ -987,6 +987,11 @@ mod tests {
             "Object.create(Object.preventExtensions({x:1}))",
             "Object.create(Object.seal({x:1}))",
             "let p=Object.getPrototypeOf({}); p.x=1; ({})",
+            "delete Array.prototype.values; []",
+            "delete Array.prototype[Symbol.iterator]; []",
+            "Object.defineProperty(Array.prototype,'keys',{enumerable:true}); []",
+            "let u=Array.prototype[Symbol.unscopables]; delete u.at; u.fake=true; []",
+            "Object.freeze(Array.prototype[Symbol.unscopables]); []",
             "let p=Object.getPrototypeOf([]); p.length=1; []",
         ] {
             assert_eq!(

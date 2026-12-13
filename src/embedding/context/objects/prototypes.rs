@@ -175,9 +175,7 @@ impl Snapshot {
         if frozen {
             return Err(Failure::Unsupported);
         }
-        let keys = object
-            .own_keys_beyond_builtins()
-            .map_err(|_| Failure::Execution)?;
+        let keys = object.own_keys().map_err(|_| Failure::Execution)?;
         let parent = parent.map(|p| self.object(p)).transpose()?;
         match kind {
             PrototypeKind::Object
@@ -189,8 +187,9 @@ impl Snapshot {
             }
             PrototypeKind::Array
                 if parent == Some(self.prototypes.object)
-                    && keys == [PropertyKey::string(LENGTH)]
-                    && matches!(object.own_data(&keys[0]), Ok(RuntimeValue::Scalar(n)) if n.as_number() == Some(0.0)) =>
+                    && object.pristine_array_members(&keys).map_err(|_| Failure::Execution)?
+                    && object.own_data_property(&PropertyKey::string(LENGTH)).is_ok_and(|p|
+                        p.writable && !p.enumerable && !p.configurable && matches!(p.value, RuntimeValue::Scalar(n) if n.as_number() == Some(0.0))) =>
             {
                 Ok(self.prototypes.array)
             }
