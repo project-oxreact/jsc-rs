@@ -32,3 +32,18 @@ print(signed(bits, value).toString(), unsigned(8, value).toString(), log.join('|
 log = [];
 let bad = { [Symbol.toPrimitive](hint) { record(hint); throw bits; } };
 try { signed(bad, value); } catch (e) { print(e === bits, log.join('|')); }
+
+let bytes = Uint8Array;
+let foreign = createGlobalObject();
+let decoded = foreign.Uint8Array.fromHex('02');
+print(bytes.fromHex('ff')[0], bytes.fromBase64('TQ==')[0],
+      decoded instanceof foreign.Uint8Array, decoded instanceof Uint8Array);
+log = [];
+let local = { get fromHex() {
+    record('get');
+    return function (v) { record('call'); return v; };
+} };
+function arg() { record('arg'); return 3; }
+print(local.fromHex(arg()), log.join('|'));
+bytes.fromHex = s => s + '!';
+print(bytes.fromHex('aa'));

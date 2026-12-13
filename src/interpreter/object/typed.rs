@@ -915,6 +915,10 @@ impl ObjectRef {
         matches!(self.typed_slot(), Some(Slot::View(_)))
     }
 
+    pub(crate) fn is_uint8_constructor(&self) -> bool {
+        self.host_constructor() == Some(HostConstructor::TypedArray(Some(ElementType::Uint8)))
+    }
+
     /// Whether this is exactly a `Uint8Array` view, as `dynamicDowncast<JSUint8Array>`
     /// asks of the hex methods' receiver.
     pub(crate) fn is_uint8_array(&self) -> bool {
@@ -1049,10 +1053,13 @@ impl ObjectRef {
     pub(super) fn check_buffer_prototype(&self, key: &[u16]) -> Result<(), Error> {
         let realm = &self.0.realm;
         let id = self.identity();
-        if let Some(HostConstructor::TypedArray(element)) = self.host_constructor()
+        if self.is_uint8_constructor()
             && let Some(name) = name_of(key)
-            && element == Some(ElementType::Uint8)
             && matches!(name.as_str(), "fromHex" | "fromBase64")
+            && !realm
+                .space
+                .has_property(id, &PropertyKey::string(key))
+                .map_err(|_| Error::Heap)?
         {
             return Err(unsupported());
         }
@@ -1389,6 +1396,29 @@ impl ObjectRef {
 }
 
 impl Runtime<'_> {
+    // A dynamic global may resolve to a constructor from another realm.
+    // Decode with that constructor's prototypes and restore the caller on
+    // both success and failure. Neither codec reenters the interpreter.
+    pub(crate) fn uint8_decode_member(
+        &self,
+        constructor: &ObjectRef,
+        base64: bool,
+        args: &[R],
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let realm = self.realm();
+        let owner = realm.intrinsic_global(constructor).ok_or(Error::Heap)?;
+        let caller = realm.current_global();
+        realm.enter_global(owner);
+        let result = if base64 {
+            self.uint8_from_base64(args, site)
+        } else {
+            self.uint8_from_hex(args, site)
+        };
+        realm.enter_global(caller);
+        result
+    }
+
     fn buffer_error(&self, error: buffers::Error, site: Site<'_>) -> Error {
         match error {
             buffers::Error::Type(error) => self.throw_type_error(&error.to_string(), site),

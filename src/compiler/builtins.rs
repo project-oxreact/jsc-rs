@@ -377,9 +377,11 @@ pub(super) enum Host {
     TypedToBase64,
     TypedSetFromBase64,
     /// `Uint8Array.fromHex(string)` and `Uint8Array.fromBase64(string)`,
-    /// statics of the unshadowed `Uint8Array`.
-    Uint8FromHex,
-    Uint8FromBase64,
+    /// resolved either statically or on a live constructor reference.
+    Uint8Decode {
+        base64: bool,
+        member: bool,
+    },
     /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
     TypedIteration(TypedStep),
     Typed(crate::interpreter::TypedOp),
@@ -446,6 +448,7 @@ impl Host {
             | Self::BufferTransfer { .. }
             | Self::DataViewAccess { .. }
             | Self::TypedSubarray
+            | Self::Uint8Decode { member: true, .. }
             | Self::TypedToHex
             | Self::TypedSetFromHex
             | Self::TypedToBase64
@@ -695,8 +698,12 @@ impl Compiler<'_> {
         {
             match name.as_str() {
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
-                "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
-                "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
+                "Uint8Array" if !self.shell && matches!(key, "fromHex" | "fromBase64") => {
+                    return Some(Host::Uint8Decode {
+                        base64: key == "fromBase64",
+                        member: false,
+                    });
+                }
                 "Object" | "Reflect" => return None,
                 "JSON" => return None,
                 // A shell lets a script replace any property of Number, so the
@@ -783,6 +790,12 @@ impl Compiler<'_> {
         }
         if key == "subarray" {
             return Some(Host::TypedSubarray);
+        }
+        if matches!(key, "fromHex" | "fromBase64") {
+            return Some(Host::Uint8Decode {
+                base64: key == "fromBase64",
+                member: true,
+            });
         }
         if key == "toHex" {
             return Some(Host::TypedToHex);
@@ -939,6 +952,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
             object.is_some_and(|o| o.is_array_buffer())
         }
         Host::TypedSubarray => typed,
+        Host::Uint8Decode { .. } => object.is_some_and(|o| o.is_uint8_constructor()),
         // Only a Uint8Array has the hex and base64 methods; elsewhere they are undefined.
         Host::TypedToHex
         | Host::TypedSetFromHex
@@ -2598,7 +2612,7 @@ impl Builtin {
             Host::ArrayBuffer => {
                 return runtime.construct_array_buffer(args, self.construct, site);
             }
-            Host::Uint8FromHex | Host::Uint8FromBase64 => {
+            Host::Uint8Decode { base64, member } => {
                 // A static, not a constructor: `new` on it is the pinned refusal.
                 if self.construct {
                     return Err(runtime.throw_type_error(
@@ -2609,10 +2623,20 @@ impl Builtin {
                         site,
                     ));
                 }
-                if matches!(self.host, Host::Uint8FromHex) {
-                    return runtime.uint8_from_hex(args, site);
+                if member {
+                    let RuntimeValue::Object(constructor) = first else {
+                        return Err(number_receiver_error(first, &runtime, site));
+                    };
+                    if !constructor.is_uint8_constructor() {
+                        return Err(number_receiver_error(first, &runtime, site));
+                    }
+                    return runtime.uint8_decode_member(constructor, base64, &args[1..], site);
                 }
-                return runtime.uint8_from_base64(args, site);
+                return if base64 {
+                    runtime.uint8_from_base64(args, site)
+                } else {
+                    runtime.uint8_from_hex(args, site)
+                };
             }
             Host::TypedArray(element) => {
                 return runtime.construct_typed_array(element, args, self.construct, site);

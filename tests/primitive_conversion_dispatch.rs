@@ -8,6 +8,9 @@ const EXPECTED: &str = "joined joined get join|true|get join|true
 5 get string|call string|value
 7 7 get bits|bits|get value|value|get value|value
 true number
+255 77 true false
+3 get|arg|call
+aa!
 ";
 
 fn output() -> String {
