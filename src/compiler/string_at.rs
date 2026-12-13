@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver and index
-// conversion order of `String.prototype.at`, `charAt`, `charCodeAt` and
-// `codePointAt` is adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+// conversion order of `String.prototype.at`, `charAt`, `charCodeAt`,
+// `codePointAt`, `startsWith` and `endsWith` is adapted from WebKit at
+// revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/runtime/StringPrototype.cpp
 //     stringProtoFuncAt
 //     stringProtoFuncCharAt
 //     stringProtoFuncCharCodeAt
 //     stringProtoFuncCodePointAt
+//     stringProtoFuncStartsWith
+//     stringProtoFuncEndsWith
 //
 // That file is available under the GNU Lesser General Public License, version
 // 2 or later. See COPYING.LIB in this repository.
@@ -47,7 +50,7 @@
 use super::builtins::StringMethod;
 use super::conversion::Hint;
 use super::*;
-use crate::interpreter::PrototypeKind;
+use crate::interpreter::{PrototypeKind, WellKnown};
 
 impl Compiler<'_> {
     pub(super) fn string_at_shadow(
@@ -165,6 +168,117 @@ impl Compiler<'_> {
             call,
             false,
         )
+    }
+
+    /// `startsWith`/`endsWith` convert the receiver, run IsRegExp on the
+    /// search value (including an observable `Symbol.match` get), convert the
+    /// search string, then convert the position.
+    pub(super) fn borrowed_string_starts_ends(
+        &mut self,
+        method: StringMethod,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (search, position) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            (
+                self.emit_call(
+                    Callee::Host(Host::ApplyArgument),
+                    &[list, zero],
+                    call,
+                    false,
+                )?,
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
+            )
+        } else {
+            (
+                inputs.get(1).copied().unwrap_or(undefined),
+                inputs.get(2).copied().unwrap_or(undefined),
+            )
+        };
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        let search = self.string_pattern_value(method, search, call)?;
+        let position = self.string_position_value(position, call)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(method)),
+            &[receiver, search, position],
+            call,
+            false,
+        )
+    }
+
+    /// IsRegExp then ToString for a `startsWith`/`endsWith` search value. A
+    /// `Symbol.match` getter and an own RegExp slot both throw before the
+    /// search string is converted.
+    pub(super) fn string_pattern_value(
+        &mut self,
+        method: StringMethod,
+        value: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let object = self.conversion_test("op_is_object", value)?;
+        let convert = self.out.new_label();
+        let regexp = self.out.new_label();
+        let internal = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], convert)?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(WellKnown::Match)),
+            &[],
+            call,
+            false,
+        )?;
+        let matcher = self.get_member((value, key))?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let is_undefined = self.binary(BinaryOp::StrictEq, matcher, undefined, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_undefined)], internal)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(matcher)], regexp)?;
+        self.out.branch(opcode("op_jmp"), &[], convert)?;
+        self.out.bind(internal)?;
+        let internal_regexp =
+            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[value], call, false)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(internal_regexp)], regexp)?;
+        self.out.branch(opcode("op_jmp"), &[], convert)?;
+        self.out.bind(regexp)?;
+        let name = match method {
+            StringMethod::StartsWith => "startsWith",
+            StringMethod::EndsWith => "endsWith",
+            _ => unreachable!("only startsWith and endsWith use pattern values"),
+        };
+        self.throw_error(
+            "TypeError",
+            &format!("Argument to String.prototype.{name} cannot be a RegExp"),
+        )?;
+        self.out.bind(convert)?;
+        self.string_search_value(value, call)
+    }
+
+    /// A missing or explicit `undefined` position keeps the method default;
+    /// any other value is converted with the number hint and ToNumber.
+    pub(super) fn string_position_value(
+        &mut self,
+        value: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let result = self.local()?;
+        self.mov(result, undefined)?;
+        let is_undefined = self.binary(BinaryOp::StrictEq, value, undefined, call.0)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(is_undefined)], done)?;
+        let primitive = self.primitive(value, call, Hint::Number)?;
+        let number = self.emit_call(Callee::Host(Host::ToNumber), &[primitive], call, false)?;
+        self.mov(result, number)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 
     fn string_receiver(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {

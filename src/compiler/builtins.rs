@@ -144,6 +144,8 @@ pub(super) enum Host {
     /// Coerce a borrowed string method receiver: reject nullish, unbox a
     /// string wrapper, and leave other values for ToString.
     StringMethodReceiver,
+    /// ToNumber for an already-primitive search position.
+    ToNumber,
     CheckConstructorMember,
     ClassHeritage,
     CheckFunctionMethod,
@@ -322,7 +324,7 @@ pub(super) enum Host {
 /// Number of virtual string methods the dynamic-key dispatcher recognizes.
 /// Native codes occupy `0..COUNT`; explicit-undefined shadows use
 /// `COUNT..2*COUNT`.
-pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 9;
+pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 11;
 
 impl Host {
     // A virtual builtin wins over a property farther up the chain, but
@@ -1266,6 +1268,8 @@ impl Builtin {
                         [99, 111, 100, 101, 80, 111, 105, 110, 116, 65, 116] => Some(6),
                         [105, 110, 100, 101, 120, 79, 102] => Some(7),
                         [108, 97, 115, 116, 73, 110, 100, 101, 120, 79, 102] => Some(8),
+                        [115, 116, 97, 114, 116, 115, 87, 105, 116, 104] => Some(9),
+                        [101, 110, 100, 115, 87, 105, 116, 104] => Some(10),
                         _ => None,
                     })
             } else {
@@ -1296,6 +1300,9 @@ impl Builtin {
                 -1
             })
             .into());
+        }
+        if let Host::ToNumber = self.host {
+            return Ok(Word::from_number_purified(first.try_to_number()?).into());
         }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
@@ -1448,6 +1455,7 @@ impl Builtin {
                     | Host::PredicateCallbackCheck(_)
                     | Host::DynamicStringMethodCheck
                     | Host::StringMethodReceiver
+                    | Host::ToNumber
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1778,6 +1786,7 @@ impl Builtin {
             | Host::CheckVirtualMethod
             | Host::DynamicStringMethodCheck
             | Host::StringMethodReceiver
+            | Host::ToNumber
             | Host::CheckConstructorMember
             | Host::Forward(_)
             | Host::CheckFunctionMethod => unreachable!(),
