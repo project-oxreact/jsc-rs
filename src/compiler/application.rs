@@ -14,7 +14,7 @@ use std::rc::Rc;
 #[derive(Debug, Clone)]
 pub struct Handle {
     owner: Rc<()>,
-    value: RuntimeValue,
+    value: Rc<RuntimeValue>,
 }
 
 impl Handle {
@@ -58,6 +58,13 @@ impl From<interpreter::Error> for Error {
     fn from(value: interpreter::Error) -> Self {
         Self::Engine(value)
     }
+}
+
+#[derive(Debug)]
+pub struct Rejection {
+    pub kind: crate::modules::RejectionKind,
+    pub promise: Handle,
+    pub reason: Handle,
 }
 
 pub struct Context<H> {
@@ -150,6 +157,30 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         self.session.remaining_instructions()
     }
 
+    /// Full collection also traces lexical parents of live callback handles.
+    pub fn collect(&mut self) -> Result<usize, Error> {
+        self.check_ready()?;
+        Ok(self.session.collect(&[])?)
+    }
+
+    pub fn set_rejection_tracking(&mut self, enabled: bool) -> Result<(), Error> {
+        Ok(self.session.set_rejection_tracking(enabled)?)
+    }
+
+    /// Drain observations regularly when tracking is enabled. Only Unhandled
+    /// means the rejection survived a complete microtask checkpoint.
+    pub fn take_rejection_events(&mut self) -> Vec<Rejection> {
+        self.session
+            .take_rejection_events()
+            .into_iter()
+            .map(|e| Rejection {
+                kind: e.kind,
+                promise: self.root(e.promise),
+                reason: self.root(e.reason),
+            })
+            .collect()
+    }
+
     pub fn stats(&self) -> DirectStats {
         self.session.direct_stats()
     }
@@ -173,7 +204,7 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         self.check_ready()?;
         let args: Vec<_> = args.iter().cloned().map(Primitive::into_value).collect();
         let step = self.session.call(
-            function.value.clone(),
+            function.value().clone(),
             ValueBits::UNDEFINED.into(),
             &args,
             budget,
@@ -189,15 +220,22 @@ impl<H: FnMut(usize, &[RuntimeValue]) -> Result<Primitive, Primitive>> Context<H
         Ok(())
     }
 
-    fn finish(&mut self, mut step: Step) -> Result<Handle, Error> {
-        let root = |value| Handle {
+    fn root(&mut self, value: RuntimeValue) -> Handle {
+        let value = Rc::new(value);
+        if matches!(*value, RuntimeValue::Object(_)) {
+            self.session.inner.track_handle(&value);
+        }
+        Handle {
             owner: self.owner.clone(),
             value,
-        };
+        }
+    }
+
+    fn finish(&mut self, mut step: Step) -> Result<Handle, Error> {
         loop {
             match step {
-                Step::Done(Outcome::Value(value)) => return Ok(root(value)),
-                Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(root(value))),
+                Step::Done(Outcome::Value(value)) => return Ok(self.root(value)),
+                Step::Done(Outcome::Thrown(value)) => return Err(Error::Thrown(self.root(value))),
                 Step::Host(call) if self.manual && call.id == u32::MAX => {
                     let undefined = RuntimeValue::from(ValueBits::UNDEFINED);
                     let callback = call

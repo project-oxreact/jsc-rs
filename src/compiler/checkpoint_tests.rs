@@ -226,3 +226,126 @@ fn invalid_callbacks_never_enter_the_queue_and_proxy_calls_use_the_vm() {
     assert_eq!(drain(&mut s, 1), 1);
     assert_eq!(log(&mut s), "proxy");
 }
+
+#[test]
+fn unhandled_rejections_wait_for_exhaustion_and_retain_exact_identity() {
+    use crate::jobs::RejectionOperation::{Handle, Reject};
+    use crate::modules::RejectionKind::{Tracker, Unhandled};
+    let mut s = session();
+    s.set_rejection_tracking(true).unwrap();
+    let late = eval(
+        &mut s,
+        "var log='',reason={},early=Promise.reject('early'),late=Promise.reject(reason);Promise.resolve().then(()=>{early.catch(e=>log+=e)});late",
+    );
+    let reason = eval(&mut s, "reason");
+    assert_eq!(drain(&mut s, 0), 0);
+    let start = s.take_rejection_events();
+    assert_eq!(
+        start.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Tracker(Reject), Tracker(Reject)]
+    );
+    assert_eq!(start[1].promise, late);
+    assert_eq!(start[1].reason, reason);
+    s.collect(&[]).unwrap();
+    assert_eq!(drain(&mut s, 1), 1);
+    let handled = s.take_rejection_events();
+    assert_eq!(handled.len(), 1);
+    assert_eq!(handled[0].kind, Tracker(Handle));
+    assert_eq!(handled[0].promise, start[0].promise);
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "early");
+    s.collect(&[]).unwrap();
+    let reports = s.take_rejection_events();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].kind, Unhandled);
+    assert_eq!(reports[0].promise, late);
+    assert_eq!(reports[0].reason, reason);
+    assert_eq!(drain(&mut s, 0), 0);
+    assert!(s.take_rejection_events().is_empty());
+    eval(
+        &mut s,
+        "late.catch(e=>log+=(e===reason));late.catch(()=>{})",
+    );
+    assert_eq!(drain(&mut s, 2), 2);
+    let handled = s.take_rejection_events();
+    assert_eq!(handled.len(), 1);
+    assert_eq!(handled[0].kind, Tracker(Handle));
+    assert_eq!(handled[0].promise, late);
+    assert_eq!(handled[0].reason, reason);
+    assert_eq!(log(&mut s), "earlytrue");
+}
+#[test]
+fn tracking_is_opt_in_and_immediate_rejections_wait_for_an_explicit_boundary() {
+    use crate::modules::RejectionKind::Unhandled;
+    let mut s = session();
+    eval(&mut s, "Promise.reject(1)");
+    assert_eq!(drain(&mut s, 0), 0);
+    assert!(s.take_rejection_events().is_empty());
+    s.set_rejection_tracking(true).unwrap();
+    eval(&mut s, "var p=Promise.reject(2)");
+    s.set_rejection_tracking(true).unwrap();
+    assert_eq!(s.take_rejection_events().len(), 1);
+    eval(&mut s, "p.catch(()=>{})");
+    assert_eq!(drain(&mut s, 1), 1);
+    assert!(
+        s.take_rejection_events()
+            .iter()
+            .all(|e| e.kind != Unhandled)
+    );
+    eval(&mut s, "Promise.reject(3)");
+    let _ = s.take_rejection_events();
+    assert_eq!(drain(&mut s, 0), 0);
+    assert_eq!(s.take_rejection_events()[0].kind, Unhandled);
+    s.set_rejection_tracking(false).unwrap();
+    eval(&mut s, "Promise.reject(4)");
+    assert_eq!(drain(&mut s, 0), 0);
+    assert!(s.take_rejection_events().is_empty());
+}
+#[test]
+fn gc_keeps_queued_lexical_environments_await_and_host_resume_alive() {
+    let mut s = session();
+    host(&s, 1, "pause");
+    let callback = eval(
+        &mut s,
+        "var log=''; (function(x){return ()=>{log+=x;pause();log+=x}})('c')",
+    );
+    s.collect(std::slice::from_ref(&callback)).unwrap();
+    s.enqueue_microtask(callback).unwrap();
+    eval(
+        &mut s,
+        "(async function(x){await 0;log+=x})('a');(function(x){Promise.resolve().then(()=>log+=x)})('p')",
+    );
+    s.collect(&[]).unwrap();
+    let Step::Host(call) = s.microtask_checkpoint(2, BUDGET).unwrap() else {
+        panic!()
+    };
+    assert_eq!(call.id, 1);
+    s.collect(&[]).unwrap();
+    assert_eq!(log(&mut s), "c");
+    done(s.resume(Ok(Word::UNDEFINED.into())).unwrap());
+    assert_eq!(log(&mut s), "cca");
+    s.collect(&[]).unwrap();
+    assert_eq!(drain(&mut s, 8), 1);
+    assert_eq!(log(&mut s), "ccap");
+}
+#[test]
+fn a_rejected_reaction_keeps_an_anonymous_reason_callable_through_gc() {
+    use crate::modules::RejectionKind::Unhandled;
+    let mut s = session();
+    s.set_rejection_tracking(true).unwrap();
+    eval(
+        &mut s,
+        "var log=''; Promise.resolve().then(()=>{let x='reason';throw ()=>log+=x});0",
+    );
+    assert_eq!(drain(&mut s, 1), 1);
+    s.collect(&[]).unwrap();
+    let event = s
+        .take_rejection_events()
+        .into_iter()
+        .find(|e| e.kind == Unhandled)
+        .unwrap();
+    s.enqueue_microtask(event.reason).unwrap();
+    s.collect(&[]).unwrap();
+    assert_eq!(drain(&mut s, 1), 1);
+    assert_eq!(log(&mut s), "reason");
+}

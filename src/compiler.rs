@@ -1220,6 +1220,33 @@ impl Persistent {
         self.inner.enqueue_microtask(callback)
     }
 
+    /// Opt into promise notifications. Drain events regularly, since
+    /// they root their values. Disabling drops all pending observations.
+    #[allow(dead_code)]
+    pub(crate) fn set_rejection_tracking(
+        &mut self,
+        enabled: bool,
+    ) -> std::result::Result<(), interpreter::Error> {
+        self.inner.set_rejection_tracking(enabled)
+    }
+
+    /// Tracker Reject/Handle reflect immediate state changes. Only
+    /// Unhandled means a rejection survived a completed checkpoint.
+    #[allow(dead_code)]
+    pub(crate) fn take_rejection_events(&mut self) -> Vec<crate::modules::RejectionEvent> {
+        self.inner.take_rejection_events()
+    }
+
+    /// Full VM collection, including any additional handles held by the
+    /// host. The VM traces queued jobs and suspended frames itself.
+    #[allow(dead_code)]
+    pub(crate) fn collect(
+        &mut self,
+        roots: &[RuntimeValue],
+    ) -> std::result::Result<usize, interpreter::Error> {
+        self.inner.collect(roots)
+    }
+
     /// Queued jobs only, excluding any currently suspended invocation.
     #[allow(dead_code)]
     pub(crate) fn pending_microtasks(&self) -> usize {

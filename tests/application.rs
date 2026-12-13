@@ -116,3 +116,37 @@ fn host_controls_the_fifo_between_events() {
     drop(app);
     assert_eq!(log, "sabc");
 }
+
+#[test]
+fn gc_preserves_private_closure_frames_and_rejection_handles() {
+    let mut app = Context::with_checkpoints(&[], &[], |_, _| unreachable!()).unwrap();
+    app.set_rejection_tracking(true).unwrap();
+    let cb = app
+        .evaluate(
+            &units("Promise.reject((x=>()=>x)(42)); (x=>()=>++x)(3)"),
+            20000,
+        )
+        .unwrap();
+    app.collect().unwrap();
+    app.checkpoint(10, 5000).unwrap();
+    let event = app
+        .take_rejection_events()
+        .into_iter()
+        .find(|e| e.kind == jsc_rs::modules::RejectionKind::Unhandled)
+        .unwrap();
+    app.collect().unwrap();
+    assert_eq!(
+        app.call(&event.reason, &[], 2000)
+            .unwrap()
+            .value()
+            .to_string(),
+        "42"
+    );
+    for i in 4..8 {
+        app.collect().unwrap();
+        assert_eq!(
+            app.call(&cb, &[], 2000).unwrap().value().to_string(),
+            i.to_string()
+        );
+    }
+}

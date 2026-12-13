@@ -134,6 +134,55 @@ impl<B: ScriptHost + Copy + 'static> Persistent<B> {
         Ok(())
     }
 
+    pub(crate) fn track_handle(&mut self, value: &Rc<RuntimeValue>) {
+        if let Some(machine) = &mut self.machine {
+            let handles = &mut machine.stack.tasks.handles;
+            if handles.len() == handles.capacity() {
+                handles.retain(|handle| handle.strong_count() != 0);
+            }
+            handles.push(Rc::downgrade(value));
+        }
+    }
+
+    pub(crate) fn set_rejection_tracking(&mut self, enabled: bool) -> Result<(), Error> {
+        self.require_idle()?;
+        let tasks = &mut self.machine.as_mut().ok_or(Error::Heap)?.stack.tasks;
+        if enabled {
+            tasks.tracker.get_or_insert_with(Box::default);
+        } else {
+            tasks.tracker = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_rejection_events(&mut self) -> Vec<crate::modules::RejectionEvent> {
+        self.machine
+            .as_mut()
+            .map_or_else(Vec::new, |machine| machine.stack.tasks.take_events())
+    }
+
+    /// In addition to the task queue and active frames, trace any handles
+    /// which only the embedding can see. Heap protection alone does not
+    /// keep the retired lexical parents of callable values alive.
+    pub(crate) fn collect(&mut self, roots: &[RuntimeValue]) -> Result<usize, Error> {
+        let machine = self.machine.as_mut().ok_or(Error::Heap)?;
+        let mut trace = ClosureTrace::new(&self.realm);
+        for value in roots {
+            if matches!(value,RuntimeValue::Object(o)|RuntimeValue::Symbol(o) if !o.belongs_to(&self.realm))
+            {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "foreign persistent root",
+                });
+            }
+            trace.register(value);
+        }
+        machine
+            .stack
+            .reclaim_with(&self.realm, &mut machine.available, None, trace)?;
+        Runtime::new(&self.realm).collect_garbage(crate::heap::CollectionScope::Full)
+    }
+
     pub(crate) fn pending_microtasks(&self) -> usize {
         self.machine
             .as_ref()

@@ -185,6 +185,9 @@ pub(super) struct Tasks {
     /// An embedding owns checkpoint timing. Synchronous continuations
     /// still run immediately, including getters and promise executors.
     pub(super) manual: bool,
+    // Handles live outside the machine. Weak registrations let a dropped
+    // handle release its JS value without waiting for another request.
+    pub(super) handles: Vec<std::rc::Weak<R>>,
     pub(super) modules: Option<Box<Modules>>,
     pub(super) loading: Option<(String, R)>,
     pub(super) installing: Option<(String, R)>,
@@ -303,6 +306,9 @@ impl Tasks {
 
     pub(super) fn trace(&self, trace: &mut ClosureTrace<'_>, frames: &mut Vec<usize>) {
         let mut mark = |v: &R| trace.register(v);
+        for handle in self.handles.iter().filter_map(std::rc::Weak::upgrade) {
+            mark(&handle);
+        }
         if let Some(tracker) = &self.tracker {
             tracker.trace(&mut mark);
         }
