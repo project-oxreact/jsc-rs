@@ -739,13 +739,12 @@ impl ObjectRef {
             {
                 return Ok(Some(prototype));
             }
-            if realm
-                .space
-                .get_own_property(step, key)
-                .map_err(|_| Error::Heap)?
-                .is_some()
-            {
-                return Ok(None);
+            // An uninitialized namespace export is present. Leave its
+            // ReferenceError to the actual read with the original receiver.
+            match realm.space.get_own_property(step, key) {
+                Ok(Some(_)) | Err(ObjError::UninitializedExport) => return Ok(None),
+                Ok(None) => {}
+                Err(_) => return Err(Error::Heap),
             }
             cursor = realm
                 .space
