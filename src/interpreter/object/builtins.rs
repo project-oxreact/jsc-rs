@@ -4,8 +4,9 @@
 //! `isFrozen`, `isSealed`, `isExtensible`, `hasOwn`, `is`, `getPrototypeOf`,
 //! `setPrototypeOf`, `defineProperty`, `defineProperties`,
 //! `getOwnPropertyDescriptor`, `getOwnPropertyDescriptors`,
-//! `getOwnPropertyNames` and `getOwnPropertySymbols`. `Object.groupBy` lives
-//! in `group_by.rs` because its callback runs as bytecode.
+//! `getOwnPropertyNames` and `getOwnPropertySymbols`. `Object.fromEntries` and
+//! `Object.groupBy` live in `from_entries.rs` and `group_by.rs` because their
+//! loops run as bytecode.
 //!
 //! The behaviour, argument coercions and error messages were checked against
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp` in the pinned WebKit

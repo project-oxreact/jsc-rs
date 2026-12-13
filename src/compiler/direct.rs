@@ -291,6 +291,12 @@ impl Compiler<'_> {
             }
             return self.group_by(kind, &inputs, call);
         }
+        if let Callee::Host(Host::ObjectFromEntries) = callee {
+            if construct {
+                return Err(unsupported());
+            }
+            return self.object_from_entries(&inputs, call);
+        }
         if let Callee::Host(Host::CollectionConstructor(kind)) = callee
             && construct
             && let Some(&source) = inputs.first()

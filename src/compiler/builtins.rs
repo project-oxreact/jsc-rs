@@ -118,6 +118,12 @@ pub(super) enum Host {
     GroupBy(GroupByKind),
     GroupByPrepare(GroupByKind),
     GroupByAdd(GroupByKind),
+    /// The `Object.fromEntries` marker, lowered to an iterator loop, plus the
+    /// host calls that loop makes.
+    ObjectFromEntries,
+    ObjectFromEntriesPrepare,
+    ObjectFromEntriesEntry,
+    ObjectFromEntriesAdd,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -346,6 +352,7 @@ impl Compiler<'_> {
                 "Array" if key == "from" => return Some(Host::ArrayFrom),
                 "Array" if key == "isArray" => return Some(Host::IsArray),
                 "ArrayBuffer" if key == "isView" => return Some(Host::IsView),
+                "Object" if key == "fromEntries" => return Some(Host::ObjectFromEntries),
                 "Object" if key == "groupBy" => {
                     return Some(Host::GroupBy(GroupByKind::Object));
                 }
@@ -1249,6 +1256,28 @@ impl Builtin {
                 return runtime
                     .group_by_add(
                         kind,
+                        argument(args, 0),
+                        argument(args, 1),
+                        argument(args, 2),
+                        site,
+                    )
+                    .map(|()| Word::UNDEFINED.into());
+            }
+            Host::ObjectFromEntries => {
+                return Err(Error::Unsupported {
+                    offset: self.offset,
+                    opcode: "op_call",
+                });
+            }
+            Host::ObjectFromEntriesPrepare => {
+                return runtime.object_from_entries_prepare(argument(args, 0), site);
+            }
+            Host::ObjectFromEntriesEntry => {
+                return runtime.object_from_entries_entry(argument(args, 0), site);
+            }
+            Host::ObjectFromEntriesAdd => {
+                return runtime
+                    .object_from_entries_add(
                         argument(args, 0),
                         argument(args, 1),
                         argument(args, 2),

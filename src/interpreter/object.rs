@@ -39,6 +39,7 @@ use std::{
 };
 
 mod builtins;
+mod from_entries;
 mod group_by;
 mod json;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};

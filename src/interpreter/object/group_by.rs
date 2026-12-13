@@ -76,12 +76,12 @@ fn is_nullish(value: &R) -> bool {
 }
 
 impl Runtime<'_> {
-    /// `ToPropertyKey` for an `Object.groupBy` result. String-hint conversion
+    /// `ToPropertyKey` for an own data-property key. String-hint conversion
     /// tries `toString` before `valueOf`, so an ordinary object with only
     /// `valueOf` still becomes the intrinsic `"[object Object]"`. A user
     /// `toString` or `valueOf` would need a script call, which this host path
     /// cannot make.
-    fn group_key(&self, value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
+    pub(super) fn to_property_key(&self, value: &R, site: Site<'_>) -> Result<PropertyKey, Error> {
         let R::Object(object) = value else {
             if matches!(value, R::RegExp { .. }) {
                 return Err(unsupported(site));
@@ -221,7 +221,7 @@ impl Runtime<'_> {
         let realm = self.realm();
         let group = match kind {
             GroupByKind::Object => {
-                let key = self.group_key(key, site)?;
+                let key = self.to_property_key(key, site)?;
                 let group = target.get_symbol(&key)?;
                 if matches!(group, R::Scalar(word) if word.is_undefined()) {
                     let group = realm.create_dense_array(0)?;

@@ -287,7 +287,6 @@ fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
         "Object.defineProperty({}, 'a', {get: undefined})",
         "Object.defineProperty({}, 'a', {set: undefined})",
         "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')",
-        "Object.fromEntries([])",
         // These would box a primitive into a wrapper object.
         "Object.assign(5, {})",
     ] {

@@ -65,6 +65,7 @@ mod destructuring;
 mod direct;
 mod enumeration;
 mod finally;
+mod from_entries;
 mod group_by;
 mod json_builtins;
 mod map_upsert;
