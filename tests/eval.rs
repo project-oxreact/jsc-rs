@@ -7,6 +7,11 @@ use jsc_rs::{
 use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
+    ("function handler(x){return eval('({get(t,k,r){return t[k]+x+(r===p)}})')}
+      let p=new Proxy({v:3},handler(6));print(p.v,eval('p.v'))","10 10"),
+    ("let C=eval('class C { #n=1; #inc(){return ++this.#n} get value(){return this.#inc()} } C');
+      let c=new C; print(c.value,eval('c.value'),new C().value)", "2 3 2"),
+
     ("let o={},s=Symbol(),n=0; print(eval(),eval(null),eval(o,++n)===o,eval(s)===s,eval(7n)===7n,n);
       function f(eval){return eval('2+3')} print(f(x=>x))", "undefined null true true true 1\n2+3"),
     ("let code='x+=4; x*2',x=2;print(eval(code,code='x'),eval(code),eval(''),eval(';;'))",
