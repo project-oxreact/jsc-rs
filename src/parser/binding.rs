@@ -72,6 +72,7 @@ impl<'a> Parser<'a> {
                 .collect(),
             context: self.context,
             await_mode: self.await_mode,
+            top_level_await: false,
             yield_mode: self.yield_mode,
             in_field_initializer: self.in_field_initializer,
             function_scope: 0,

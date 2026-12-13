@@ -89,8 +89,14 @@ fn module_early_errors() {
         "if(1) import 'x'",
         "{ export let x }",
         "function f(){export {f}}",
-        "await 1",
-        "export default await 1",
+        "await",
+        "function f(a=await 1){}",
+        "async function f(a=await 1){}",
+        "function f(){await 1}",
+        "(a=await 1)=>a",
+        "()=>await 1",
+        "class A { x=await 1 }",
+        "class A { static { await 1 } }",
         "import {x as await} from 'dep'",
         "let await",
         "function f(await){}",
@@ -466,4 +472,24 @@ fn imported_assignments_check_initialization_before_the_rhs() {
         output(WRITES),
         "ReferenceError\nReferenceError\nrhs\nTypeError 4\nTypeError 4\ntrue undefined"
     );
+}
+
+#[test]
+fn await_is_scoped_to_the_module_body() {
+    for source in [
+        "await 1",
+        "export default await 1",
+        "if (false) { await 1 }",
+        "export class C { [await key()](){} }",
+        "export const {x=await 1}={}",
+    ] {
+        assert!(parse(source).top_level_await, "{source}");
+        assert!(parser::parse(&source.encode_utf16().collect::<Vec<_>>()).is_err());
+    }
+    assert!(!parse("export async function f(){await 1} const g=async()=>await 2").top_level_await);
+    assert!(parser::parse(&"var await=2;await++".encode_utf16().collect::<Vec<_>>()).is_ok());
+    let sources = HashMap::from([("main", "export * from 'dep'"), ("dep", "if(false)await 1")]);
+    let graph = modules::link("main", &sources).unwrap();
+    assert!(graph.is_async());
+    assert!(matches!(graph.compile(),Err(Error::AsyncRequired {module}) if module=="dep"));
 }

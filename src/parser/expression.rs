@@ -224,6 +224,7 @@ impl Parser<'_> {
             }
         }
         let prefix = if self.await_mode == KeywordMode::Operator && self.word("await") {
+            self.top_level_await |= self.function_scope == 0;
             Some(UnaryOp::Await)
         } else {
             unary(&self.token)

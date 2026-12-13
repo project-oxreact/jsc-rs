@@ -11,6 +11,8 @@ const DEFAULT_BINDING: &str = "*default*";
 pub struct Module {
     /// Executable declarations and statements, without linkage directives.
     pub program: Program,
+    /// Includes statically unreachable awaits, but excludes nested functions.
+    pub top_level_await: bool,
     pub requests: Vec<String>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
@@ -75,6 +77,7 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
     let mut lexer = Lexer::utf16(source);
     lexer.mode = Mode::Module;
     let mut p = new_parser(lexer, false);
+    p.await_mode = KeywordMode::Operator;
     let mut record = Record::default();
     while p.token.kind != TokenKind::Eof {
         if p.word("import") {
@@ -102,6 +105,7 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
     }
     Ok(Module {
         program: p.program,
+        top_level_await: p.top_level_await,
         requests: record.requests,
         imports: record.imports,
         exports: record.exports,

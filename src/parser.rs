@@ -19,7 +19,7 @@
 //! but do not implement the full Yarr grammar.
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
-//! Excludes dynamic import, import attributes, top-level await, decorators,
+//! Excludes dynamic import, import attributes, decorators,
 //! destructuring assignments and catch patterns, labels and for-await-of.
 //! Assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
@@ -115,6 +115,7 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
             Context::Script
         },
         await_mode: KeywordMode::Identifier,
+        top_level_await: false,
         yield_mode: KeywordMode::Identifier,
         in_field_initializer: false,
         function_scope: 0,
@@ -236,6 +237,7 @@ struct Parser<'a> {
     private_scopes: Vec<class::PrivateScope>,
     context: Context,
     await_mode: KeywordMode,
+    top_level_await: bool,
     yield_mode: KeywordMode,
     // Field restrictions cover nested parameter lists but end at an
     // ordinary function body. Arrows inherit them throughout.

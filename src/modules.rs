@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Linking for synchronous ECMAScript modules in a virtual source map.
+//! Linking for ECMAScript modules in a virtual source map.
 //! Module requests are resolved only against caller-supplied source text.
 //! A linked graph can be compiled once and executed repeatedly. Each execution
 //! uses a fresh realm and returns the entry namespace after draining jobs.
@@ -20,7 +20,8 @@
 //! assert_eq!(exports.get(&[b'n' as u16]).unwrap().to_string(), "42");
 //! ```
 //!
-//! This synchronous goal excludes top-level `await`, dynamic import,
+//! The synchronous compiler rejects graphs containing top-level `await`.
+//! The module goal excludes dynamic import,
 //! `import.meta` and import attributes. Async functions can still run inside
 //! modules. Source text and module identifiers must be representable in UTF-8.
 //! Linking bounds the reachable graph to 1,024 modules, 4 MiB of source,
@@ -35,6 +36,9 @@ use std::hash::Hash;
 
 #[derive(Debug)]
 pub enum Error {
+    AsyncRequired {
+        module: String,
+    },
     Compile {
         module: String,
         error: crate::compiler::Error,
@@ -62,6 +66,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::AsyncRequired { module } => {
+                write!(f, "module {module:?} requires asynchronous evaluation")
+            }
             Self::Compile { module, error } => write!(f, "cannot compile {module:?} ({error:?})"),
             Self::Parse { module, error } => write!(f, "cannot parse {module:?} ({error})"),
             Self::MissingModule {
@@ -113,6 +120,11 @@ pub(crate) enum Target {
 }
 
 impl Graph {
+    /// Whether the entry or any reachable dependency contains top-level await.
+    pub fn is_async(&self) -> bool {
+        self.units.iter().any(|unit| unit.syntax.top_level_await)
+    }
+
     /// Module identifiers in synchronous dependency-first evaluation order.
     pub fn evaluation_order(&self) -> impl Iterator<Item = &str> {
         self.order.iter().map(|&i| self.units[i].id.as_str())

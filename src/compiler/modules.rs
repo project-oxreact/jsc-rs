@@ -23,6 +23,11 @@ impl Graph {
     /// global object and job queue. Each run starts with fresh bindings.
     /// The return value of the script is the entry module namespace.
     pub fn compile(&self) -> std::result::Result<Script, ModuleError> {
+        if let Some(unit) = self.units.iter().find(|unit| unit.syntax.top_level_await) {
+            return Err(ModuleError::AsyncRequired {
+                module: unit.id.clone(),
+            });
+        }
         let mut source = Vec::new();
         let mut plans = Vec::new();
         for unit in &self.units {
