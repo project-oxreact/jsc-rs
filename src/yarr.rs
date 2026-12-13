@@ -129,6 +129,11 @@ const QUANTIFY_INFINITE: usize = u32::MAX as usize;
 /// budget because they are flattened into [`Node::CaptureChain`].
 const MAX_NESTING: usize = 256;
 
+/// Maximum number of flattened nested-repeat levels. Longer chains are
+/// rejected explicitly instead of silently returning no match, and the bound
+/// keeps the solver inside a normal test-thread stack.
+const MAX_NESTED_REPEAT_LEVELS: usize = 512;
+
 /// Flags understood by the interpreter. `has_indices` is accepted but does not
 /// change matching, matching `Yarr`'s `d` flag.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -621,6 +626,13 @@ enum Node {
         indices: Vec<usize>,
         body: Box<Node>,
     },
+    /// A run of nested plain capturing groups where some levels are repeated.
+    /// Levels are stored from innermost to outermost, so no repeated `Repeat`
+    /// and `Group` stack is needed in the AST or matcher.
+    NestedRepeats {
+        levels: Vec<RepeatLevel>,
+        body: Box<Node>,
+    },
     Alt(Vec<Node>),
     Concat(Vec<Node>),
     Repeat(RepeatSpec),
@@ -629,6 +641,15 @@ enum Node {
 #[derive(Clone, Debug)]
 struct RepeatSpec {
     body: Box<Node>,
+    min: usize,
+    max: usize,
+    greedy: bool,
+    captures: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Debug)]
+struct RepeatLevel {
+    index: usize,
     min: usize,
     max: usize,
     greedy: bool,
@@ -674,6 +695,37 @@ fn materialize_captures(pending: &mut Vec<usize>, current: Option<usize>, body: 
     }
 }
 
+fn wrap_pending_captures(pending: &mut Vec<usize>, body: Node) -> Node {
+    materialize_captures(pending, None, body)
+}
+
+fn materialize_repeat_levels(levels: Vec<RepeatLevel>, mut body: Node) -> Node {
+    for level in levels {
+        let group = Node::Group {
+            index: level.index,
+            body: Box::new(body),
+        };
+        body = repeat_node(group, level.min, level.max, level.greedy);
+    }
+    body
+}
+
+fn build_nested_repeats(levels: Vec<RepeatLevel>, body: Node) -> Node {
+    let mut levels = levels;
+    let mut span = capture_span(&body);
+    for level in &mut levels {
+        span = Some(match span {
+            Some((first, last)) => (first.min(level.index), last.max(level.index)),
+            None => (level.index, level.index),
+        });
+        level.captures = span;
+    }
+    Node::NestedRepeats {
+        levels,
+        body: Box::new(body),
+    }
+}
+
 fn capture_span(node: &Node) -> Option<(usize, usize)> {
     match node {
         Node::Group { index, body } => {
@@ -686,6 +738,16 @@ fn capture_span(node: &Node) -> Option<(usize, usize)> {
                 span = Some(match span {
                     Some((first, last)) => (first.min(index), last.max(index)),
                     None => (index, index),
+                });
+            }
+            span
+        }
+        Node::NestedRepeats { levels, body } => {
+            let mut span = capture_span(body);
+            for level in levels {
+                span = Some(match span {
+                    Some((first, last)) => (first.min(level.index), last.max(level.index)),
+                    None => (level.index, level.index),
                 });
             }
             span
@@ -1132,14 +1194,60 @@ impl<'a> Parser<'a> {
 
         let mut body = self.parse_alternation()?;
         let mut pending = Vec::new();
+        let mut flat_levels: Vec<RepeatLevel> = Vec::new();
+        let mut flat = true;
+        let mut has_quantifier = false;
         let mut complex_levels = 0usize;
+
         for level in (0..indices.len()).rev() {
             self.expect(b')')?;
             let index = indices[level];
+
             if level == 0 {
+                if flat && has_quantifier {
+                    body = wrap_pending_captures(&mut pending, body);
+                    let inner = if flat_levels.is_empty() {
+                        body
+                    } else {
+                        if flat_levels.len() > MAX_NESTED_REPEAT_LEVELS {
+                            return Err(CompileError::Unsupported("nested repeat depth"));
+                        }
+                        build_nested_repeats(flat_levels, body)
+                    };
+                    return Ok((
+                        Node::Group {
+                            index,
+                            body: Box::new(inner),
+                        },
+                        false,
+                    ));
+                }
                 return Ok((materialize_captures(&mut pending, Some(index), body), false));
             }
+
             if let Some((min, max, greedy)) = self.take_quantifier(false)? {
+                has_quantifier = true;
+                if flat {
+                    body = wrap_pending_captures(&mut pending, body);
+                    flat_levels.push(RepeatLevel {
+                        index,
+                        min,
+                        max,
+                        greedy,
+                        captures: None,
+                    });
+                    if self.peek() == Some(b')' as u16) {
+                        continue;
+                    }
+                    complex_levels = flat_levels.len();
+                    if self.depth + complex_levels > MAX_NESTING {
+                        return Err(CompileError::Unsupported("regular expression nesting"));
+                    }
+                    let inner = materialize_repeat_levels(std::mem::take(&mut flat_levels), body);
+                    flat = false;
+                    body = self.parse_alternation_from(vec![inner], false, false)?;
+                    continue;
+                }
                 complex_levels += 1;
                 if self.depth + complex_levels > MAX_NESTING {
                     return Err(CompileError::Unsupported("regular expression nesting"));
@@ -1157,10 +1265,28 @@ impl<'a> Parser<'a> {
                 };
                 continue;
             }
+
             if self.peek() == Some(b')' as u16) {
                 pending.push(index);
                 continue;
             }
+
+            if flat {
+                complex_levels = flat_levels.len() + 1;
+                if self.depth + complex_levels > MAX_NESTING {
+                    return Err(CompileError::Unsupported("regular expression nesting"));
+                }
+                body = wrap_pending_captures(&mut pending, body);
+                let inner = materialize_repeat_levels(std::mem::take(&mut flat_levels), body);
+                let node = Node::Group {
+                    index,
+                    body: Box::new(inner),
+                };
+                flat = false;
+                body = self.parse_alternation_from(vec![node], true, false)?;
+                continue;
+            }
+
             complex_levels += 1;
             if self.depth + complex_levels > MAX_NESTING {
                 return Err(CompileError::Unsupported("regular expression nesting"));
@@ -2038,6 +2164,17 @@ fn validate_named_groups(
             }
             Ok(names)
         }
+        Node::NestedRepeats { levels, body } => {
+            let mut names = validate_named_groups(body, name_ids)?;
+            for level in levels {
+                if let Some(id) = name_ids.get(level.index).copied().flatten()
+                    && !names.insert(id)
+                {
+                    return Err(CompileError::DuplicateGroupName);
+                }
+            }
+            Ok(names)
+        }
         Node::Alt(alternatives) => {
             let mut names = HashSet::new();
             for alternative in alternatives {
@@ -2096,6 +2233,10 @@ fn resolve_named_backrefs(
         }),
         Node::CaptureChain { indices, body } => Ok(Node::CaptureChain {
             indices,
+            body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
+        }),
+        Node::NestedRepeats { levels, body } => Ok(Node::NestedRepeats {
+            levels,
             body: Box::new(resolve_named_backrefs(*body, named_groups, unicode)?),
         }),
         Node::Alt(alternatives) => Ok(Node::Alt(
@@ -2265,6 +2406,7 @@ impl Regex {
             depth: 0,
             limits: self.limits,
             limit_hit: None,
+            nested_limit_hit: false,
             end: None,
         };
 
@@ -2280,6 +2422,9 @@ impl Regex {
             &mut accept,
         );
 
+        if context.nested_limit_hit {
+            return Err(MatchError::StackLimit);
+        }
         if !matched {
             if let Some(error) = context.limit_hit {
                 return Err(error);
@@ -2442,6 +2587,9 @@ impl Program {
             }
             Node::CaptureChain { indices, body } => {
                 self.match_capture_chain(indices, body, context, position, direction, continuation)
+            }
+            Node::NestedRepeats { levels, body } => {
+                self.match_nested_repeats(levels, body, context, position, direction, continuation)
             }
             Node::Alt(alternatives) => {
                 for alternative in alternatives {
@@ -2615,6 +2763,185 @@ impl Program {
             context.captures = snapshot;
         }
         matched
+    }
+
+    fn match_nested_repeats(
+        &self,
+        levels: &[RepeatLevel],
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        if levels.is_empty() {
+            return self.match_node(body, context, position, direction, continuation);
+        }
+        if levels.len() > MAX_NESTED_REPEAT_LEVELS {
+            context.nested_limit_hit = true;
+            return false;
+        }
+        self.nested_repeat_level(
+            levels,
+            levels.len() - 1,
+            body,
+            context,
+            position,
+            direction,
+            continuation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nested_repeat_level(
+        &self,
+        levels: &[RepeatLevel],
+        level: usize,
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        self.nested_repeat_step(
+            levels,
+            level,
+            body,
+            context,
+            position,
+            0,
+            0,
+            direction,
+            continuation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nested_repeat_step(
+        &self,
+        levels: &[RepeatLevel],
+        level: usize,
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        count: usize,
+        depth: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        const MAX_NESTED_REPEAT_DEPTH: usize = 2048;
+        if depth >= MAX_NESTED_REPEAT_DEPTH {
+            context.nested_limit_hit = true;
+            return false;
+        }
+        let spec = &levels[level];
+        if spec.greedy {
+            if self.nested_repeat_more(
+                levels,
+                level,
+                body,
+                context,
+                position,
+                count,
+                depth,
+                direction,
+                continuation,
+            ) {
+                return true;
+            }
+            if count >= spec.min {
+                let snapshot = context.captures.clone();
+                if continuation(context, position) {
+                    return true;
+                }
+                context.captures = snapshot;
+            }
+            false
+        } else {
+            if count >= spec.min {
+                let snapshot = context.captures.clone();
+                if continuation(context, position) {
+                    return true;
+                }
+                context.captures = snapshot;
+            }
+            self.nested_repeat_more(
+                levels,
+                level,
+                body,
+                context,
+                position,
+                count,
+                depth,
+                direction,
+                continuation,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nested_repeat_more(
+        &self,
+        levels: &[RepeatLevel],
+        level: usize,
+        body: &Node,
+        context: &mut Context<'_>,
+        position: usize,
+        count: usize,
+        depth: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        let spec = &levels[level];
+        if count >= spec.max {
+            return false;
+        }
+        let snapshot = context.captures.clone();
+        clear_captures(context, spec.captures);
+        let mut step = |context: &mut Context<'_>, next: usize| {
+            if next == position && count >= spec.min {
+                return false;
+            }
+            let previous = context.captures[spec.index];
+            context.captures[spec.index] = Some(match direction {
+                Direction::Forward => (position, next),
+                Direction::Backward => (next, position),
+            });
+            let matched = self.nested_repeat_step(
+                levels,
+                level,
+                body,
+                context,
+                next,
+                count + 1,
+                depth + 1,
+                direction,
+                continuation,
+            );
+            if matched {
+                return true;
+            }
+            context.captures[spec.index] = previous;
+            false
+        };
+        let matched = if level == 0 {
+            self.match_node(body, context, position, direction, &mut step)
+        } else {
+            self.nested_repeat_level(
+                levels,
+                level - 1,
+                body,
+                context,
+                position,
+                direction,
+                &mut step,
+            )
+        };
+        if matched {
+            return true;
+        }
+        context.captures = snapshot;
+        false
     }
 
     fn match_backreference(
@@ -2957,6 +3284,7 @@ struct Context<'a> {
     depth: usize,
     limits: Limits,
     limit_hit: Option<MatchError>,
+    nested_limit_hit: bool,
     end: Option<usize>,
 }
 
@@ -3759,6 +4087,54 @@ mod tests {
         assert_eq!((matched.start, matched.end), (0, 2));
         assert_eq!(matched.capture(1), Some((1, 2)));
         assert_eq!(matched.capture(DEPTH), Some((1, 2)));
+    }
+
+    #[test]
+    fn deep_repeated_capture_chains_are_flat() {
+        fn pattern(depth: usize, quantifier: &str) -> String {
+            let mut pattern = String::with_capacity(depth * 4 + 1);
+            for _ in 0..depth {
+                pattern.push('(');
+            }
+            pattern.push('a');
+            for _ in 0..depth {
+                pattern.push(')');
+                pattern.push_str(quantifier);
+            }
+            pattern
+        }
+
+        const DEPTH: usize = 500;
+        let star = pattern(DEPTH, "*");
+        let matched = exec(&star, "", "a").expect("deep repeat body");
+        assert_eq!(matched.captures.len(), DEPTH + 1);
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(DEPTH), Some((0, 1)));
+
+        let matched = exec(&star, "", "").expect("deep repeat empty");
+        assert_eq!(matched.capture(1), None);
+        assert_eq!(matched.capture(DEPTH), None);
+
+        let plus = pattern(200, "+");
+        assert_eq!(exec(&plus, "", "b"), None);
+        let matched = exec(&plus, "", "a").expect("plus body");
+        assert_eq!(matched.capture(1), Some((0, 1)));
+        assert_eq!(matched.capture(200), Some((0, 1)));
+
+        let boundary = pattern(MAX_NESTED_REPEAT_LEVELS + 1, "*");
+        let matched = exec(&boundary, "", "a").expect("boundary body");
+        assert_eq!(matched.capture(MAX_NESTED_REPEAT_LEVELS + 1), Some((0, 1)));
+
+        let beyond = pattern(MAX_NESTED_REPEAT_LEVELS + 2, "*");
+        assert!(matches!(
+            Regex::new(&beyond, ""),
+            Err(CompileError::Unsupported("nested repeat depth"))
+        ));
+        let beyond_nonempty = pattern(600, "*");
+        assert!(matches!(
+            Regex::new(&beyond_nonempty, ""),
+            Err(CompileError::Unsupported("nested repeat depth"))
+        ));
     }
 
     #[test]
@@ -5601,7 +5977,12 @@ mod tests {
         let native = run_native(&cases);
 
         for (index, case) in cases.iter().enumerate() {
-            let pattern = regex(case.pattern, case.flags);
+            let pattern = Regex::new(case.pattern, case.flags).unwrap_or_else(|error| {
+                panic!(
+                    "case {index} pattern {:?} flags {:?} compile error: {error}",
+                    case.pattern, case.flags
+                )
+            });
             let input: Vec<u16> = case.input.encode_utf16().collect();
             let ours = pattern.exec(&input, case.start).unwrap_or_else(|error| {
                 panic!("case {index} ({:?}) match error: {error}", case.pattern)

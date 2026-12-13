@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Bounded regression coverage for long plain capturing chains.
+//! Bounded regression coverage for long plain and repeated capturing chains.
 //!
-//! The shell test builds 1000 nested capturing groups without recursion in the
-//! parser, AST or matcher. The ignored live test runs the pinned WebKit stress
-//! file through both the Rust shell and the bounded native wrapper.
+//! The shell tests build deep nested capturing groups without recursion in the
+//! parser, AST or matcher. The ignored live tests run pinned WebKit stress
+//! files through both the Rust shell and the bounded native wrapper.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,56 @@ fn run_file(shell: &OsStr, native_lib: Option<&Path>, path: &Path) -> Output {
     command.arg(path).output().expect("run deep capture file")
 }
 
+const REPEATED_SCRIPT: &str = r#"
+function pattern(depth) { let p = "a"; for (let i = 0; i < depth; i++) p = "(" + p + ")*"; return p; }
+function cap(value) { return value === undefined ? "u" : JSON.stringify(value); }
+function show(depth, input) {
+    try {
+        let matched = new RegExp(pattern(depth)).exec(input);
+        if (!matched) { print(depth + ":" + JSON.stringify(input) + ":null"); return; }
+        print(depth + ":" + JSON.stringify(input) + ":" + JSON.stringify(matched[0]) + ":" + matched.length + ":" + cap(matched[1]) + ":" + cap(matched[depth]));
+    } catch (error) {
+        print(depth + ":" + JSON.stringify(input) + ":throw:" + error.name + ":" + error.message);
+    }
+}
+show(5, "");
+show(5, "a");
+show(5, "aa");
+show(200, "a");
+show(513, "a");
+show(514, "a");
+show(1000, "");
+"#;
+
+const REPEATED_EXPECTED: &[&str] = &[
+    r#"5:"":"":6:u:u"#,
+    r#"5:"a":"a":6:"a":"a""#,
+    r#"5:"aa":"aa":6:"aa":"a""#,
+    r#"200:"a":"a":201:"a":"a""#,
+    r#"513:"a":"a":514:"a":"a""#,
+    r#"514:"a":throw:SyntaxError:Unsupported regular expression feature: nested repeat depth"#,
+    r#"1000:"":throw:SyntaxError:Unsupported regular expression feature: nested repeat depth"#,
+];
+
+const BOUNDED_REPEATS: &str = r#"
+function pattern(depth, quantifiers) {
+    let p = "a";
+    for (let i = 0; i < depth; i++) p = "(" + p + ")" + quantifiers[i % quantifiers.length];
+    return p;
+}
+function cap(value) { return value === undefined ? "u" : JSON.stringify(value); }
+function show(depth, quantifiers, input) {
+    let matched = new RegExp(pattern(depth, quantifiers)).exec(input);
+    if (!matched) { print(depth + ":" + quantifiers + ":" + JSON.stringify(input) + ":null"); return; }
+    let caps = [];
+    for (let i = 1; i <= depth; i++) caps.push(cap(matched[i]));
+    print(depth + ":" + quantifiers + ":" + JSON.stringify(input) + ":" + JSON.stringify(matched[0]) + ":" + caps.join(","));
+}
+const quantifiers = ["*", "+", "?", "{0,2}", "{1,3}", "{2,3}", "*?", "+?", "{1,2}?"];
+const inputs = ["", "a", "aa", "b", "ab"];
+for (const q of quantifiers) for (const depth of [1, 2, 3, 4]) for (const input of inputs) show(depth, q, input);
+"#;
+
 fn assert_success(label: &str, output: &Output) {
     assert!(
         output.status.success() && output.stderr.is_empty(),
@@ -81,6 +131,42 @@ fn deep_plain_captures_work_in_the_shell() {
     assert_success("rust deep captures", &output);
     let actual = String::from_utf8(output.stdout).expect("rust stdout is UTF-8");
     assert_eq!(actual.lines().collect::<Vec<_>>(), EXPECTED);
+}
+
+#[test]
+fn deep_repeated_captures_work_in_the_shell() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, REPEATED_SCRIPT);
+    assert_success("rust repeated deep captures", &output);
+    let actual = String::from_utf8(output.stdout).expect("rust stdout is UTF-8");
+    assert_eq!(actual.lines().collect::<Vec<_>>(), REPEATED_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn bounded_nested_repeat_cases_match_native() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), BOUNDED_REPEATS);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, BOUNDED_REPEATS);
+    assert_success("native bounded repeats", &expected);
+    assert_success("rust bounded repeats", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
+}
+
+#[test]
+#[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_paren_context_stack_exhaustion_script_matches_native() {
+    let root = PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE")
+            .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
+    );
+    let path = root.join("JSTests/stress/regexp-paren-context-stack-exhaustion.js");
+    let (native, lib) = native_shell();
+    let expected = run_file(&native, Some(&lib), &path);
+    let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
+    assert_success("native paren context stack", &expected);
+    assert_success("rust paren context stack", &actual);
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
 }
 
 #[test]
