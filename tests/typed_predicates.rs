@@ -393,21 +393,38 @@ fn the_searches_reserve_no_storage() {
     );
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 8] = [
-    "print(typeof new Uint8Array(2).every)",
-    "print(typeof new Uint8Array(2).findLastIndex)",
-    // `map` and `filter` still create their result through the species constructor.
-    "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
-    "let a = new Uint8Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
-    // A method of Object.prototype is not on the typed array's own prototype chain natively.
-    "Object.prototype.every = function () { return 'polluted' }; print(new Uint8Array(3).every(function () { return true }))",
-    "Object.prototype.find = function () { return 'polluted' }; print(new Uint8Array([1, 2]).find(function (x) { return x > 1 }))",
-    "Object.prototype.findLast = function () { return 'polluted' }; print(new Uint8Array([1, 2]).findLast(function (x) { return x > 1 }))",
-    // `flatMap` is still not implemented for typed arrays.
-    "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
-];
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        ("print(typeof new Uint8Array(2).every)", "function"),
+        ("print(typeof new Uint8Array(2).findLastIndex)", "function"),
+        (
+            "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        (
+            "let a = new Uint8Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
+            "3",
+        ),
+        (
+            "Object.prototype.every = function () { return 'polluted' }; print(new Uint8Array(3).every(function () { return true }))",
+            "true",
+        ),
+        (
+            "Object.prototype.find = function () { return 'polluted' }; print(new Uint8Array([1, 2]).find(function (x) { return x > 1 }))",
+            "2",
+        ),
+        (
+            "Object.prototype.findLast = function () { return 'polluted' }; print(new Uint8Array([1, 2]).findLast(function (x) { return x > 1 }))",
+            "2",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 1] =
+    ["try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

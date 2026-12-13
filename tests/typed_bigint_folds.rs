@@ -16,12 +16,12 @@
 //!     cargo test --release --test typed_bigint_folds -- --include-ignored
 //! ```
 //!
-//! Not covered: the methods read as values, a callback that is a
+//! Not covered: the methods read as values, a callback that is a bound function or a
 //! constructor, and a sloppy callback that boxes a string `thisArg`. They are refused. A
 //! BigInt mixed with a Number in `*` reports the conversion message of the engine instead of
 //! the multiplication one of the native shell.
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -269,18 +269,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let out = lines(CORPUS);
@@ -366,24 +354,37 @@ fn sloppy_callbacks_receive_a_string_object() {
     assert_eq!(lines(BOXED_THIS), ["object true text"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 6] = [
-    // The methods are no values, and a method of Object.prototype is not on the chain natively.
-    "print(typeof new BigInt64Array(2).every)",
-    "print(typeof new BigUint64Array(2).reduceRight)",
-    "print(typeof new BigUint64Array(2).findLast)",
-    "Object.prototype.find = function () { return 'polluted' }; print(new BigInt64Array(3).find(function () { return true }))",
-    "Object.prototype.reduce = function () { return 'polluted' }; print(new BigInt64Array(3).reduce(function (s) { return s }, 1n))",
-    // A constructor used as a value.
-    "print(BigUint64Array.prototype.some.call(new BigUint64Array(2), function () { return true }))",
-];
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        ("print(typeof new BigInt64Array(2).every)", "function"),
+        (
+            "print(typeof new BigUint64Array(2).reduceRight)",
+            "function",
+        ),
+        ("print(typeof new BigUint64Array(2).findLast)", "function"),
+        (
+            "Object.prototype.find = function () { return 'polluted' }; print(new BigInt64Array(3).find(function () { return true }))",
+            "0",
+        ),
+        (
+            "Object.prototype.reduce = function () { return 'polluted' }; print(new BigInt64Array(3).reduce(function (s) { return s }, 1n))",
+            "1",
+        ),
+        (
+            "print(BigUint64Array.prototype.some.call(new BigUint64Array(2), function () { return true }))",
+            "true",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const BOUND_CALLBACK: &str = "var f = function (x) { return x > 1n }.bind(null); print(new BigInt64Array([1n, 2n]).findIndex(f))";
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
-    }
+fn bound_callback_receives_typed_values() {
+    assert_eq!(lines(BOUND_CALLBACK), ["1"]);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -467,6 +468,7 @@ fn native_corpus() {
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
     for (program, expected) in [
+        (BOUND_CALLBACK, &["1"][..]),
         (SEARCHES, &SEARCHES_OUT[..]),
         (FOLDS, &FOLDS_OUT[..]),
         (LIVE, &LIVE_OUT[..]),
@@ -476,18 +478,5 @@ fn native_programs() {
     ] {
         let output = compare_with_native(program);
         assert_eq!(output.lines().collect::<Vec<_>>(), expected, "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }

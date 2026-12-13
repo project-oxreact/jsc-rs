@@ -398,23 +398,42 @@ fn the_folds_reserve_no_storage() {
     );
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 9] = [
-    "print(typeof new Uint8Array(2).reduce)",
-    "print(typeof new Uint8Array(2).reduceRight)",
-    // A method of Object.prototype is not on the typed array's own prototype chain natively.
-    "Object.prototype.reduce = function () { return 'polluted' }; print(new Uint8Array(3).reduce(function () { return 1 }, 0))",
-    "Object.prototype.reduceRight = function () { return 'polluted' }; print(new Uint8Array(3).reduceRight(function () { return 1 }, 0))",
-    // The argument count decides whether an initial value was given, so a spread is refused.
-    "print(new Uint8Array([1, 2, 3]).reduce(...[function (s, x) { return s + x }, 10]))",
-    // `map` and `filter` still create their result through the species constructor.
-    "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
-    "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
-    // A method taken off the view as a value cannot be called later.
-    "var f = new Uint8Array([1, 2, 3]).reduce; print(typeof f)",
-    "print(new Uint8Array([1, 2, 3]).reduce.call(new Uint8Array([4, 5]), function (s, x) { return s + x }))",
-];
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        (
+            "print(new Uint8Array([1, 2, 3]).reduce(...[function (s, x) { return s + x }, 10]))",
+            "16",
+        ),
+        ("print(typeof new Uint8Array(2).reduce)", "function"),
+        ("print(typeof new Uint8Array(2).reduceRight)", "function"),
+        (
+            "Object.prototype.reduce = function () { return 'polluted' }; print(new Uint8Array(3).reduce(function () { return 1 }, 0))",
+            "1",
+        ),
+        (
+            "Object.prototype.reduceRight = function () { return 'polluted' }; print(new Uint8Array(3).reduceRight(function () { return 1 }, 0))",
+            "1",
+        ),
+        (
+            "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        (
+            "var f = new Uint8Array([1, 2, 3]).reduce; print(typeof f)",
+            "function",
+        ),
+        (
+            "print(new Uint8Array([1, 2, 3]).reduce.call(new Uint8Array([4, 5]), function (s, x) { return s + x }))",
+            "9",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 1] =
+    ["try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

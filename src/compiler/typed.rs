@@ -11,14 +11,32 @@ impl Compiler<'_> {
         self.emit_call(Callee::Host(Host::Typed(op)), inputs, (0, 0), false)
     }
 
-    pub(super) fn typed_prototype(
-        &mut self,
-        name: &'static str,
-        _argc: u8,
-    ) -> Result<(i32, usize)> {
+    pub(super) fn typed_prototype(&mut self, name: &'static str, argc: u8) -> Result<(i32, usize)> {
         use array_slice::Step;
         let first = FIRST_ARGUMENT as i32;
         let receiver = first - 1;
+        if let Some(method) = array_iteration::Iteration::named(name) {
+            self.typed_step(TypedOp::Length { validate: true }, &[receiver])?;
+            self.emit_call(
+                Callee::Host(Host::ArrayIteration(method)),
+                &[receiver, first],
+                (0, 0),
+                false,
+            )?;
+            let result = self.local()?;
+            let done = self.out.new_label();
+            let inputs = [receiver, first, first + 1];
+            self.typed_iteration(
+                method,
+                &inputs[..=usize::from(argc.min(2))],
+                (0, 0),
+                result,
+                done,
+                true,
+            )?;
+            self.out.bind(done)?;
+            return Ok((result, 2));
+        }
         let subarray = name == "subarray";
         let length = self.typed_step(
             TypedOp::Length {

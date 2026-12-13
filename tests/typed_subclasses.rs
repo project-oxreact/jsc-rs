@@ -141,6 +141,17 @@ const d=a.slice(1);print(d.length,d[0],d[1])",
 const c=a.slice();print(c instanceof T,c instanceof A,c[0]);
 const s=Uint8Array.prototype.slice.call(a,1);print(s instanceof Uint8Array,s instanceof T,s[0]);",
 "true false 4\ntrue false 5"),
+("let log='';class E extends Uint16Array {constructor(n){super(n);log+='c'+n}}
+class D extends Uint8Array {static get [Symbol.species](){gc();log+='s';return E}}
+let a=new D([1,2,3]);let b=a.map(x=>{log+='m';return {valueOf(){log+='v';return x+256}}});
+print(log,b instanceof E,b[2]); log='';let c=a.filter(x=>{log+='f';return x>1});print(log,c instanceof E,c[1]);
+class B extends BigInt64Array{}let d=B.of(1n,-2n); print(d.map(x=>x+1n) instanceof B,d.filter(x=>x<0)[0]);
+try{d.constructor=Int8Array;d.map(x=>{throw 1})}catch(e){print(e instanceof TypeError)}",
+"sc3mvmvmv true 259\nfffsc2 true 3\ntrue -2\ntrue"),
+("class D extends Int8Array {map(f){return super.map(f)}} let d=D.of(1,2);
+const p=Object.getPrototypeOf(Uint16Array.prototype);let f=p.reduce;
+print(d.map(x=>x*2) instanceof D,p.map===Int16Array.prototype.map,f.call(d,(a,b)=>a+b),f.call(d,(a,b)=>a===undefined?b:a,undefined));
+try{p.map.call([],x=>x)}catch(e){print(e.name)}","true true 3 1\nTypeError"),
 ];
 
 #[test]

@@ -140,6 +140,21 @@ pub(super) const SHARED_NAMES: [&str; 12] = [
     "__lookupSetter__",
     "__proto__",
 ];
+const INHERITED_METHODS: &[&str] = &[
+    "slice",
+    "subarray",
+    "map",
+    "filter",
+    "every",
+    "some",
+    "forEach",
+    "reduce",
+    "reduceRight",
+    "find",
+    "findLast",
+    "findIndex",
+    "findLastIndex",
+];
 const VIEW_METHODS: [&str; 28] = [
     "copyWithin",
     "sort",
@@ -482,7 +497,7 @@ impl Realm {
             let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
             define(base, name, value, true)?;
         }
-        for name in ["slice", "subarray"] {
+        for &name in INHERITED_METHODS {
             let method = BuiltinFrame::TypedPrototype(name, 0);
             let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
             define(shared, name, value, true)?;
@@ -888,7 +903,7 @@ impl ObjectRef {
                     || (id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name))
             };
             if reserved
-                && !matches!(name, "slice" | "subarray")
+                && !(id != p.buffer && INHERITED_METHODS.contains(&name))
                 && !realm
                     .space
                     .has_property(id, &PropertyKey::string(key))
@@ -985,7 +1000,7 @@ impl ObjectRef {
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
         });
         if (name == Some("constructor")
-            || self.is_typed_array() && matches!(name, Some("slice" | "subarray")))
+            || self.is_typed_array() && name.is_some_and(|n| INHERITED_METHODS.contains(&n)))
             && self.0.realm.prototypes()?.buffers.is_some()
         {
             return Ok(None);
@@ -1069,7 +1084,8 @@ impl ObjectRef {
                 if self.0.realm.prototypes().ok()?.buffers.is_some()
                     && name.is_some_and(|n| {
                         VIEW_READ_ONLY.contains(&n)
-                            || matches!(n, "constructor" | "slice" | "subarray")
+                            || n == "constructor"
+                            || INHERITED_METHODS.contains(&n)
                     })
                 {
                     return None;

@@ -85,7 +85,7 @@ impl Compiler<'_> {
             let array_path = self.out.new_label();
             self.out
                 .branch(opcode("op_jfalse"), &[Register(is_typed)], array_path)?;
-            self.typed_iteration(method, inputs, call, result, done)?;
+            self.typed_iteration(method, inputs, call, result, done, false)?;
             self.out.bind(array_path)?;
         }
         if method == ForEach {
@@ -262,13 +262,14 @@ impl Compiler<'_> {
     /// `undefined`. The searches stop at the first callback that decides the answer. A fold
     /// without an initial value starts from the first (or last) element and is an error on an
     /// empty array before any callback runs.
-    fn typed_iteration(
+    pub(super) fn typed_iteration(
         &mut self,
         method: Iteration,
         inputs: &[i32],
         call: (usize, usize),
         result: i32,
         stop: Label,
+        intrinsic: bool,
     ) -> Result<()> {
         let receiver = inputs[0];
         let undefined = self.constant(Word::UNDEFINED)?;
@@ -279,6 +280,7 @@ impl Compiler<'_> {
         // `map` writes its mapped values into the result, and `filter` captures the kept
         // elements into a scratch array that `Finish` trims.
         let output = match method {
+            Iteration::Map if intrinsic => Some(self.typed_species_create(receiver, length)?),
             Iteration::Map | Iteration::Filter => {
                 Some(self.emit_call(step(TypedStep::NewLike), &[receiver, length], call, false)?)
             }
@@ -372,7 +374,14 @@ impl Compiler<'_> {
             (Iteration::Reduce | Iteration::ReduceRight, _) => self.mov(result, value)?,
             // An ordinary `Set`, which converts the value to the element type, not the
             // `CreateDataProperty` of the array path.
-            (Iteration::Map, _) => self.set_member((result, index), value, false)?,
+            (Iteration::Map, _) => {
+                let value = if intrinsic {
+                    self.primitive(value, call, conversion::Hint::Element)?
+                } else {
+                    value
+                };
+                self.set_member((result, index), value, false)?;
+            }
             (_, Some(kept)) => {
                 self.out
                     .branch(opcode("op_jfalse"), &[Register(value)], advance)?;
@@ -406,7 +415,12 @@ impl Compiler<'_> {
         self.out.branch(opcode("op_jmp"), &[], start)?;
         self.out.bind(finish)?;
         if let (Some(scratch), Some(kept)) = (output, kept) {
-            let trimmed = self.emit_call(step(TypedStep::Finish), &[scratch, kept], call, false)?;
+            let trimmed = if intrinsic {
+                let output = self.typed_species_create(receiver, kept)?;
+                self.typed_step(interpreter::TypedOp::Copy, &[scratch, output, zero, kept])?
+            } else {
+                self.emit_call(step(TypedStep::Finish), &[scratch, kept], call, false)?
+            };
             self.mov(result, trimmed)?;
         }
         self.out.branch(opcode("op_jmp"), &[], stop)?;

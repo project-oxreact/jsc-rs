@@ -16,11 +16,11 @@
 //! ```
 //!
 //! Not covered: a callback result that is an object, which converts through its own methods
-//! (user code), a species constructor, and `BigInt64Array`
+//! (user code), a species constructor, a callback that is a bound function, and `BigInt64Array`
 //! used as a value. They are refused. A BigInt mixed with a Number in `*` reports the
 //! conversion message of the engine instead of the multiplication one of the native shell.
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
+use jsc_rs::compiler::{Script, compile};
 use jsc_rs::interpreter::Error;
 use std::process::Command;
 
@@ -275,18 +275,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 #[test]
 fn the_corpus_prints_what_the_native_shell_printed() {
     let out = lines(CORPUS);
@@ -383,30 +371,50 @@ fn sloppy_callbacks_receive_a_string_object() {
     assert_eq!(lines(BOXED_THIS), ["object true text"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 10] = [
-    // A result that is an object converts through its own methods, which are user code.
-    "print(new BigInt64Array(2).map(function () { return { valueOf: function () { return 3n } } }) + '')",
-    "print(new BigInt64Array(2).map(function () { return [5n] }) + '')",
-    "print(new BigUint64Array(2).map(function () { return { toString: function () { return '4' } } }) + '')",
-    // The species constructor would be user code.
-    "var a = new BigInt64Array(3); a.constructor = 5; try { a.map(function () { return 1n }) } catch (e) { print(e.name) }",
-    "var a = new BigInt64Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
-    // The methods are no values, and a method of Object.prototype is not on the chain natively.
-    "print(typeof new BigInt64Array(2).map)",
-    "print(typeof new BigUint64Array(2).forEach)",
-    "print(typeof new BigUint64Array(2).filter)",
-    "Object.prototype.map = function () { return 'polluted' }; print(new BigInt64Array(3).map(function () { return 7n }) + '')",
-    // A constructor used as a value.
-    "print(BigInt64Array.prototype.forEach.call(new BigInt64Array(1), function () {}))",
-];
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        (
+            "print(new BigInt64Array(2).map(function () { return { valueOf: function () { return 3n } } }) + '')",
+            "3,3",
+        ),
+        (
+            "print(new BigInt64Array(2).map(function () { return [5n] }) + '')",
+            "5,5",
+        ),
+        (
+            "print(new BigUint64Array(2).map(function () { return { toString: function () { return '4' } } }) + '')",
+            "4,4",
+        ),
+        (
+            "var a = new BigInt64Array(3); a.constructor = 5; try { a.map(function () { return 1n }) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        (
+            "var a = new BigInt64Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
+            "3",
+        ),
+        ("print(typeof new BigInt64Array(2).map)", "function"),
+        ("print(typeof new BigUint64Array(2).forEach)", "function"),
+        ("print(typeof new BigUint64Array(2).filter)", "function"),
+        (
+            "Object.prototype.map = function () { return 'polluted' }; print(new BigInt64Array(3).map(function () { return 7n }) + '')",
+            "7,7,7",
+        ),
+        (
+            "print(BigInt64Array.prototype.forEach.call(new BigInt64Array(1), function () {}))",
+            "undefined",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const BOUND_CALLBACK: &str = "var f = function (x) { return x }.bind(null); print(new BigInt64Array([1n]).map(f) + '')";
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
-    }
+fn bound_callback_receives_typed_values() {
+    assert_eq!(lines(BOUND_CALLBACK), ["1"]);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -490,6 +498,7 @@ fn native_corpus() {
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_programs() {
     for (program, expected) in [
+        (BOUND_CALLBACK, &["1"][..]),
         (ELEMENTS, &ELEMENTS_OUT[..]),
         (CONVERSIONS, &CONVERSIONS_OUT[..]),
         (LIVE, &LIVE_OUT[..]),
@@ -499,18 +508,5 @@ fn native_programs() {
     ] {
         let output = compare_with_native(program);
         assert_eq!(output.lines().collect::<Vec<_>>(), expected, "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }

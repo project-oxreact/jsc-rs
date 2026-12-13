@@ -330,22 +330,50 @@ fn results_reserve_storage_and_give_it_back() {
     assert_eq!(out, ["forEach 0"]);
 }
 
-/// Programs that run natively and that this engine must refuse, not answer. Each prints
-/// something natively.
-const REFUSED: [&str; 9] = [
-    "print(typeof new Uint8Array(2).map)",
-    "print(typeof new Uint8Array(2).forEach)",
-    // The species constructor would be user code.
-    "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
-    "let a = new Uint8Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
-    // A method of Object.prototype is not on the typed array's own prototype chain natively.
-    "Object.prototype.map = function () { return 'polluted' }; print(new Uint8Array(3).map(function () { return 7 }) + '')",
-    "Object.prototype.forEach = function () { print('polluted') }; new Uint8Array(2).forEach(function () { print('real') })",
-    "Object.prototype.filter = function () { return 'polluted' }; print(new Uint8Array([1, 2]).filter(function (x) { return x > 1 }) + '')",
-    // Converting the result of a callback that is an object needs its valueOf.
-    "print(new Uint8Array(2).map(function () { return {valueOf: function () { return 3 }} }) + '')",
-    "try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }",
-];
+#[test]
+fn inherited_typed_methods() {
+    for (source, expected) in [
+        (
+            "try { new Set().filter(function () {}) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        (
+            "try { new Map().map(function () {}) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        ("print(typeof new Uint8Array(2).map)", "function"),
+        ("print(typeof new Uint8Array(2).forEach)", "function"),
+        (
+            "let a = new Uint8Array(3); a.constructor = 5; try { a.map(function () { return 1 }) } catch (e) { print(e.name) }",
+            "TypeError",
+        ),
+        (
+            "let a = new Uint8Array(3); a.constructor = undefined; print(a.filter(function () { return true }).length)",
+            "3",
+        ),
+        (
+            "Object.prototype.map = function () { return 'polluted' }; print(new Uint8Array(3).map(function () { return 7 }) + '')",
+            "7,7,7",
+        ),
+        (
+            "Object.prototype.forEach = function () { print('polluted') }; new Uint8Array(2).forEach(function () { print('real') })",
+            "real\nreal",
+        ),
+        (
+            "Object.prototype.filter = function () { return 'polluted' }; print(new Uint8Array([1, 2]).filter(function (x) { return x > 1 }) + '')",
+            "2",
+        ),
+        (
+            "print(new Uint8Array(2).map(function () { return {valueOf: function () { return 3 }} }) + '')",
+            "3,3",
+        ),
+    ] {
+        assert_eq!(lines(source).join("\n"), expected, "{source}");
+    }
+}
+
+const REFUSED: [&str; 1] =
+    ["try { new Uint8Array(2).flatMap(function () {}) } catch (e) { print(e.name) }"];
 
 #[test]
 fn unsupported_paths_fail_explicitly() {

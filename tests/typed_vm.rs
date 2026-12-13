@@ -858,7 +858,6 @@ fn unsupported_paths_fail_explicitly() {
     for source in [
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).fill",
-        "new Uint8Array(2).map",
         "new Uint8Array(2).set",
         "new Uint8Array(2).hasOwnProperty",
         "new Uint8Array(2).__proto__",
@@ -998,7 +997,6 @@ fn native_runs_what_this_engine_refuses() {
     for (index, source) in [
         "print(typeof new Uint8Array(2).fill)",
         "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
-        "print(typeof new Uint8Array(2).map)",
         "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
         "print(Object.keys(new Uint8Array(2)))",
         "print(new ArrayBuffer(4).slice(1).byteLength)",

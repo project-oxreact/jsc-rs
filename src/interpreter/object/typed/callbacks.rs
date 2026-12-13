@@ -117,16 +117,15 @@ impl Runtime<'_> {
             return Err(self.unsupported(site));
         };
         self.validate_view(&view, site)?;
-        if !matches!(callback, R::Object(object) if object.is_callback()) {
+        if !matches!(callback, R::Object(object) if object.is_callable()?) {
             return Err(self.throw_type_error(
                 &format!("TypedArray.prototype.{name} callback must be a function"),
                 site,
             ));
         }
-        // `map` and `filter` create their result through the species constructor, which an
-        // own `constructor` property would replace. That needs a call to user code. The
-        // other methods make no result and never read it.
-        if matches!(name, "map" | "filter")
+        // The embedding subset has no typed intrinsic constructors.
+        if self.realm.prototypes()?.buffers.is_none()
+            && matches!(name, "map" | "filter")
             && receiver.is_own(&"constructor".encode_utf16().collect::<Vec<_>>())?
         {
             return Err(self.unsupported(site));
