@@ -115,7 +115,7 @@ impl Compiler<'_> {
             self.out.branch(opcode("op_jmp"), &[], stop)?;
             self.out.bind(array_path)?;
         }
-        self.indexed_iteration(method, inputs, call, length, result, stop)?;
+        self.indexed_iteration(method, inputs, call, length, result, stop, None)?;
         self.out.bind(done)?;
         Ok(result)
     }
@@ -123,6 +123,7 @@ impl Compiler<'_> {
     /// The indexed loop shared by array and array-like receivers. `length` is
     /// already converted; every present index is read immediately before its
     /// callback so holes, inherited values and side effects stay observable.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn indexed_iteration(
         &mut self,
         method: Iteration,
@@ -131,6 +132,7 @@ impl Compiler<'_> {
         length: i32,
         result: i32,
         stop: Label,
+        missing_seed: Option<i32>,
     ) -> Result<()> {
         use Iteration::*;
         let array = inputs[0];
@@ -171,9 +173,17 @@ impl Compiler<'_> {
             }
         }
         // A missing initial accumulator differs from an explicit undefined.
-        let need_seed = if reducing && inputs.len() < 3 {
-            let flag = self.constant(Word::TRUE)?;
-            Some(self.snapshot(flag)?)
+        // Borrowed reduce passes a runtime flag when its initial value came
+        // from an apply argument list.
+        let need_seed = if reducing {
+            match missing_seed {
+                Some(flag) => Some(self.snapshot(flag)?),
+                None if inputs.len() < 3 => {
+                    let flag = self.constant(Word::TRUE)?;
+                    Some(self.snapshot(flag)?)
+                }
+                None => None,
+            }
         } else {
             None
         };

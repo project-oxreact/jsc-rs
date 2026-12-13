@@ -3,8 +3,9 @@
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver, length,
 // callback and short-circuit order of `Array.prototype.some`,
 // `Array.prototype.every`, `Array.prototype.forEach`, `Array.prototype.find`,
-// `Array.prototype.findLast`, `Array.prototype.findIndex` and
-// `Array.prototype.findLastIndex` is adapted from WebKit at revision
+// `Array.prototype.findLast`, `Array.prototype.findIndex`,
+// `Array.prototype.findLastIndex` and `Array.prototype.reduce` is adapted from
+// WebKit at revision
 // 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/builtins/ArrayPrototype.js
@@ -13,6 +14,7 @@
 //     findIndex
 //     findLast
 //     findLastIndex
+//     reduce
 //     forEach
 //     some
 //
@@ -43,8 +45,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 //! Lower the explicit `Array.prototype.some.call`/`.every.call`/`.forEach.call`
-//! and `.find.call`/`.findIndex.call`/`.findLast.call`/`.findLastIndex.call`
-//! forms for array-like receivers. The
+//! `.find.call`/`.findIndex.call`/`.findLast.call`/`.findLastIndex.call` and
+//! `.reduce.call` forms for array-like receivers. The
 //! receiver is boxed as needed, `length` is read and converted, then the
 //! callback is checked for callability, matching the pinned builtins' order.
 //! The shared indexed loop reads each index with an ordinary get and calls back
@@ -54,7 +56,8 @@
 //! truthy and `findIndex`/`findLastIndex` its index, searching forward or
 //! backward. Holes are skipped by the predicate and forEach methods, while the
 //! find family reads them as `undefined`; inherited values, accessors and
-//! proxies stay visible.
+//! proxies stay visible. `reduce` folds present elements forward, using the
+//! first element when no initial value was passed.
 
 use super::array_iteration::Iteration;
 use super::conversion::Hint;
@@ -142,6 +145,16 @@ impl Compiler<'_> {
         self.predicate_shadow(p, object, depth, call, "findLastIndex")
     }
 
+    pub(super) fn reduce_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "reduce")
+    }
+
     pub(super) fn borrowed_some(
         &mut self,
         inputs: &[i32],
@@ -205,6 +218,91 @@ impl Compiler<'_> {
         self.borrowed_iteration(Iteration::FindLastIndex, inputs, apply, call)
     }
 
+    pub(super) fn borrowed_reduce(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let (callback, initial, missing) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            let callback = self.emit_call(
+                Callee::Host(Host::ApplyArgument),
+                &[list, zero],
+                call,
+                false,
+            )?;
+            let initial =
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?;
+            let present = self.emit_call(
+                Callee::Host(Host::ApplyArgumentPresent),
+                &[list, one],
+                call,
+                false,
+            )?;
+            let missing = self.conversion_test("op_not", present)?;
+            (callback, initial, missing)
+        } else {
+            let callback = inputs.get(1).copied().unwrap_or(undefined);
+            let initial = inputs.get(2).copied().unwrap_or(undefined);
+            let missing = self.constant(Word::from_bool(inputs.len() < 3))?;
+            (callback, initial, missing)
+        };
+
+        let receiver_value = inputs.first().copied().unwrap_or(undefined);
+        let (receiver, length) =
+            self.prepare_callback(Iteration::Reduce, receiver_value, callback, call)?;
+        let result = self.local()?;
+        let stop = self.out.new_label();
+        let iteration_inputs = [receiver, callback, initial];
+        self.indexed_iteration(
+            Iteration::Reduce,
+            &iteration_inputs,
+            call,
+            length,
+            result,
+            stop,
+            Some(missing),
+        )?;
+        Ok(result)
+    }
+
+    /// Box the receiver, read and convert length, then check that the callback
+    /// is callable, in the pinned builtins' order.
+    fn prepare_callback(
+        &mut self,
+        method: Iteration,
+        receiver_value: i32,
+        callback: i32,
+        call: (usize, usize),
+    ) -> Result<(i32, i32)> {
+        let receiver = self.emit_call(
+            Callee::Host(Host::ArrayPredicateReceiver(method)),
+            &[receiver_value],
+            call,
+            false,
+        )?;
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let raw_length = self.get_member((receiver, length_key))?;
+        let raw_length = self.primitive(raw_length, call, Hint::Number)?;
+        let length = self.emit_call(
+            Callee::Host(Host::ArrayIncludesLength),
+            &[raw_length],
+            call,
+            false,
+        )?;
+        self.emit_call(
+            Callee::Host(Host::PredicateCallbackCheck(method)),
+            &[callback],
+            call,
+            false,
+        )?;
+        Ok((receiver, length))
+    }
+
     /// The intrinsic callback algorithm for
     /// `inputs = [receiver, callback, thisArg]`, or `[receiver, argumentList]`
     /// for `apply`.
@@ -236,36 +334,13 @@ impl Compiler<'_> {
             )
         };
 
-        let receiver = inputs.first().copied().unwrap_or(undefined);
-        let receiver = self.emit_call(
-            Callee::Host(Host::ArrayPredicateReceiver(method)),
-            &[receiver],
-            call,
-            false,
-        )?;
-
-        // The pinned builtins read and convert length before checking that
-        // the callback is callable.
-        let length_key = self.constant(RuntimeValue::text("length"))?;
-        let raw_length = self.get_member((receiver, length_key))?;
-        let raw_length = self.primitive(raw_length, call, Hint::Number)?;
-        let length = self.emit_call(
-            Callee::Host(Host::ArrayIncludesLength),
-            &[raw_length],
-            call,
-            false,
-        )?;
-        self.emit_call(
-            Callee::Host(Host::PredicateCallbackCheck(method)),
-            &[callback],
-            call,
-            false,
-        )?;
+        let receiver_value = inputs.first().copied().unwrap_or(undefined);
+        let (receiver, length) = self.prepare_callback(method, receiver_value, callback, call)?;
 
         let result = self.local()?;
         let stop = self.out.new_label();
         let iteration_inputs = [receiver, callback, this_arg];
-        self.indexed_iteration(method, &iteration_inputs, call, length, result, stop)?;
+        self.indexed_iteration(method, &iteration_inputs, call, length, result, stop, None)?;
         Ok(result)
     }
 }
