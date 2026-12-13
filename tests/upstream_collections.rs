@@ -66,10 +66,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "map-set-does-not-clobber-weak-map-get.js",
         Fails("Unsupported constructor"),
     ),
-    (
-        "map-set-clone-large-table.js",
-        Fails("Unsupported call target"),
-    ),
+    ("map-set-clone-large-table.js", Passes),
     // Subclasses.
     ("map-inherit-set.js", Fails("Unsupported class heritage")),
     ("set-inherit-add.js", Fails("Unsupported class heritage")),

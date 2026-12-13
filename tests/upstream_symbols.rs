@@ -118,7 +118,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-object-ordinary-toprimitive.js",
         Fails("Unsupported Symbol.prototype"),
     ),
-    ("symbol-registry.js", Fails("Unsupported call target")),
+    (
+        "symbol-registry.js",
+        Fails("Unsupported { offset: 154, opcode: \"op_call\" }"),
+    ),
     ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
@@ -220,10 +223,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "object-get-own-property-symbols.js",
         Fails("Unsupported call target"),
     ),
-    (
-        "symbol-equality-over-gc.js",
-        Fails("Unsupported call target"),
-    ),
+    ("symbol-equality-over-gc.js", Passes),
     (
         "symbol-error-messages.js",
         Fails("Unsupported Symbol.prototype"),
