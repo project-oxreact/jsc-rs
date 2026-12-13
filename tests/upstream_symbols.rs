@@ -174,10 +174,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     // Missing helpers, intrinsic methods and global bindings.
     // The padded string is past the host string limit.
     ("check-symbol-description-oom.js", Fails("StringLimit")),
-    (
-        "dfg-object-get-own-property-symbols-cross-realm.js",
-        Fails("Invalid or unsupported binding Object at UTF-16 offset 156"),
-    ),
+    ("dfg-object-get-own-property-symbols-cross-realm.js", Passes),
     (
         "has-own-property-name-cache-symbol-keys.js",
         Fails("BudgetExceeded"),

@@ -178,14 +178,22 @@ fn collections_larger_than_the_limit_are_rejected_not_truncated() {
 }
 
 #[test]
+fn collection_constructor_aliases_keep_their_identity() {
+    let source = r#"
+        var M = Map, S = Set;
+        M === Map && S === Set && M !== S &&
+            new M() instanceof Map && new S() instanceof Set &&
+            new Map() instanceof M && new Set() instanceof S
+    "#;
+    assert_eq!(eval(source).unwrap().to_string(), "true");
+}
+
+#[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        // Callbacks need function values. Iterators are in `collection_iterators.rs`.
         "new Map().forEach(1)",
         "new Set(...[[1]])",
         "new WeakMap()",
-        // The `Map` and `Set` globals are not values.
-        "var M = Map",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

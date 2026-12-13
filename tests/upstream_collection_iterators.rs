@@ -110,15 +110,8 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "for-of-map-without-storage-in-generator.js",
         PassesWithBudget("30000000"),
     ),
-    // Destructuring assignment, as opposed to declaration.
-    (
-        "destructuring-map-or-set-without-storage.js",
-        Fails("invalid assignment or update target"),
-    ),
-    (
-        "map-iteration.js",
-        Fails("invalid assignment or update target"),
-    ),
+    ("destructuring-map-or-set-without-storage.js", Passes),
+    ("map-iteration.js", Passes),
     ("map-clone.js", Passes),
 ];
 
