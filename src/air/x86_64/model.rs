@@ -9,8 +9,9 @@
 //! because the callee is outside this procedure.
 
 use super::{
-    Condition, DivideKind, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label, ShiftCount,
-    ShiftKind, VecArithOp, VecLogicalOp, VecOperand, Xmm,
+    CmpsdPredicate, Condition, DivideKind, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label,
+    LaneOp, LaneWidth, ShiftCount, ShiftKind, VecArithOp, VecCompareKind, VecLogicalOp, VecOperand,
+    VecShiftCount, VecShiftKind, Xmm,
 };
 use std::collections::BTreeMap;
 
@@ -102,6 +103,15 @@ fn inst_width(inst: GprInst) -> Option<GprWidth> {
         | GprInst::VecStore { .. }
         | GprInst::VecLogical { .. }
         | GprInst::VecArith { .. }
+        | GprInst::VecMoveIndexed { .. }
+        | GprInst::VecStoreIndexed { .. }
+        | GprInst::UnalignedMove { .. }
+        | GprInst::UnalignedStore { .. }
+        | GprInst::VecLaneArith { .. }
+        | GprInst::VecShift { .. }
+        | GprInst::VecShuffle { .. }
+        | GprInst::VecCompare { .. }
+        | GprInst::Cmpsd { .. }
         | GprInst::FpMove { .. }
         | GprInst::FpStore { .. }
         | GprInst::FpAdd { .. }
@@ -188,6 +198,146 @@ impl Machine {
         self.memory.insert(address, value as u64);
         self.memory.insert(high, (value >> 64) as u64);
         Ok(())
+    }
+
+    fn lane_arith(&self, left: u128, right: u128, width: LaneWidth, op: LaneOp) -> u128 {
+        let (bytes, bits) = match width {
+            LaneWidth::L8 => (1u32, 8u32),
+            LaneWidth::L16 => (2, 16),
+            LaneWidth::L32 => (4, 32),
+            LaneWidth::L64 => (8, 64),
+        };
+        let lane_mask = if bits == 64 {
+            u64::MAX as u128
+        } else {
+            (1u128 << bits) - 1
+        };
+        let mut result = 0u128;
+        for lane in 0..(16 / bytes) {
+            let shift = lane * bits;
+            let a = (left >> shift) & lane_mask;
+            let b = (right >> shift) & lane_mask;
+            let value = match op {
+                LaneOp::Add => a.wrapping_add(b),
+                LaneOp::Sub => a.wrapping_sub(b),
+            } & lane_mask;
+            result |= value << shift;
+        }
+        result
+    }
+
+    fn lane_shift(&self, value: u128, width: LaneWidth, kind: VecShiftKind, count: u32) -> u128 {
+        let (bytes, bits) = match width {
+            LaneWidth::L8 => (1u32, 8u32),
+            LaneWidth::L16 => (2, 16),
+            LaneWidth::L32 => (4, 32),
+            LaneWidth::L64 => (8, 64),
+        };
+        let lane_mask = if bits == 64 {
+            u64::MAX as u128
+        } else {
+            (1u128 << bits) - 1
+        };
+        let count = if bits == 64 {
+            count & 63
+        } else {
+            count & (bits - 1)
+        };
+        let mut result = 0u128;
+        for lane in 0..(16 / bytes) {
+            let shift = lane * bits;
+            let lane_value = (value >> shift) & lane_mask;
+            let value = if count == 0 {
+                lane_value
+            } else {
+                match kind {
+                    VecShiftKind::Left => (lane_value << count) & lane_mask,
+                    VecShiftKind::RightLogical => lane_value >> count,
+                    VecShiftKind::RightArithmetic => {
+                        let signed = if bits == 64 {
+                            (lane_value as u64 as i64) as i128
+                        } else {
+                            let sign = 1u128 << (bits - 1);
+                            if lane_value & sign != 0 {
+                                (lane_value as i128) - (1i128 << bits)
+                            } else {
+                                lane_value as i128
+                            }
+                        };
+                        (signed >> count) as u128 & lane_mask
+                    }
+                }
+            };
+            result |= value << shift;
+        }
+        result
+    }
+
+    fn shuffle_dwords(&self, value: u128, selector: u8) -> u128 {
+        let mut result = 0u128;
+        for lane in 0..4u32 {
+            let source = u32::from((selector >> (2 * lane)) & 3);
+            let dword = (value >> (source * 32)) & 0xffff_ffff;
+            result |= dword << (lane * 32);
+        }
+        result
+    }
+
+    fn lane_compare(
+        &self,
+        left: u128,
+        right: u128,
+        width: LaneWidth,
+        kind: VecCompareKind,
+    ) -> u128 {
+        let (bytes, bits) = match width {
+            LaneWidth::L8 => (1u32, 8u32),
+            LaneWidth::L16 => (2, 16),
+            LaneWidth::L32 => (4, 32),
+            LaneWidth::L64 => (8, 64),
+        };
+        let lane_mask = if bits == 64 {
+            u64::MAX as u128
+        } else {
+            (1u128 << bits) - 1
+        };
+        let mut result = 0u128;
+        for lane in 0..(16 / bytes) {
+            let shift = lane * bits;
+            let a = (left >> shift) & lane_mask;
+            let b = (right >> shift) & lane_mask;
+            let signed = |value: u128| -> i128 {
+                if bits == 64 {
+                    value as u64 as i64 as i128
+                } else if value & (1u128 << (bits - 1)) != 0 {
+                    value as i128 - (1i128 << bits)
+                } else {
+                    value as i128
+                }
+            };
+            let matches = match kind {
+                VecCompareKind::Eq => a == b,
+                VecCompareKind::Gt => signed(a) > signed(b),
+            };
+            if matches {
+                result |= lane_mask << shift;
+            }
+        }
+        result
+    }
+
+    fn cmpsd_mask(&self, left: f64, right: f64, predicate: CmpsdPredicate) -> u64 {
+        let truth = match predicate {
+            CmpsdPredicate::Eq => left == right,
+            CmpsdPredicate::Lt => left < right,
+            CmpsdPredicate::Le => left <= right,
+            CmpsdPredicate::Unordered => left.is_nan() || right.is_nan(),
+            CmpsdPredicate::NotEqual => !(left == right),
+            CmpsdPredicate::NotLess => left.is_nan() || right.is_nan() || left >= right,
+            CmpsdPredicate::NotLessEqual => left.is_nan() || right.is_nan() || left > right,
+            CmpsdPredicate::Ordered => !(left.is_nan() || right.is_nan()),
+        };
+        if truth { u64::MAX } else { 0 }
     }
 
     fn fp_compare_flags(&mut self, left: f64, right: f64) {
@@ -654,6 +804,98 @@ impl Machine {
                     VecLogicalOp::Or => left | right,
                 };
                 self.set_vector(dst, value);
+            }
+            GprInst::VecMoveIndexed {
+                dst,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let address = self.indexed_address(base, index, scale, disp)?;
+                let value = self.load_vector(address)?;
+                self.set_vector(dst, value);
+            }
+            GprInst::VecStoreIndexed {
+                src,
+                base,
+                index,
+                scale,
+                disp,
+            } => {
+                let address = self.indexed_address(base, index, scale, disp)?;
+                let value = self.vregs[src.code() as usize];
+                self.store_vector(address, value)?;
+            }
+            GprInst::UnalignedMove { dst, src } => {
+                let value = match src {
+                    VecOperand::Reg(src) => self.vregs[src.code() as usize],
+                    VecOperand::Memory { base, disp } => {
+                        let address = self.address(base, disp)?;
+                        self.load_vector(address)?
+                    }
+                };
+                self.set_vector(dst, value);
+            }
+            GprInst::UnalignedStore { src, base, disp } => {
+                let address = self.address(base, disp)?;
+                let value = self.vregs[src.code() as usize];
+                self.store_vector(address, value)?;
+            }
+            GprInst::VecLaneArith {
+                op,
+                width,
+                dst,
+                src,
+            } => {
+                let left = self.vregs[dst.code() as usize];
+                let right = self.vregs[src.code() as usize];
+                let value = self.lane_arith(left, right, width, op);
+                self.set_vector(dst, value);
+            }
+            GprInst::VecShift {
+                width,
+                kind,
+                count,
+                dst,
+            } => {
+                let count = match count {
+                    VecShiftCount::Imm(count) => u32::from(count),
+                    VecShiftCount::Xmm(src) => self.vregs[src.code() as usize] as u64 as u32,
+                };
+                let value = self.lane_shift(self.vregs[dst.code() as usize], width, kind, count);
+                self.set_vector(dst, value);
+            }
+            GprInst::VecShuffle { selector, dst, src } => {
+                let value = self.shuffle_dwords(self.vregs[src.code() as usize], selector);
+                self.set_vector(dst, value);
+            }
+            GprInst::VecCompare {
+                width,
+                kind,
+                dst,
+                src,
+            } => {
+                let left = self.vregs[dst.code() as usize];
+                let right = self.vregs[src.code() as usize];
+                let value = self.lane_compare(left, right, width, kind);
+                self.set_vector(dst, value);
+            }
+            GprInst::Cmpsd {
+                predicate,
+                dst,
+                src,
+            } => {
+                let right = match src {
+                    FpOperand::Reg(src) => f64::from_bits(self.xmm(src)),
+                    FpOperand::Memory { base, disp } => {
+                        let address = self.address(base, disp)?;
+                        f64::from_bits(self.load(address, GprWidth::W64))
+                    }
+                };
+                let left = f64::from_bits(self.xmm(dst));
+                let mask = self.cmpsd_mask(left, right, predicate);
+                self.set_xmm(dst, mask);
             }
             GprInst::VecArith { op, dst, src } => {
                 let left = self.vregs[dst.code() as usize];

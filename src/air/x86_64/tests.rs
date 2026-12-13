@@ -244,6 +244,10 @@ fn att_fp_operand(operand: FpOperand) -> String {
     }
 }
 
+fn att_mem_operand(disp: i32, base: Gpr) -> String {
+    format!("{}({})", disp, att_gp(base))
+}
+
 fn att_mem_disp(disp: i32) -> String {
     if disp == 0 {
         String::new()
@@ -362,6 +366,85 @@ fn att_instruction(inst: GprInst) -> Option<String> {
             let mnemonic = if aligned { "movdqa" } else { "movdqu" };
             format!("{mnemonic} {}, {}({})", att_xmm(src), disp, att_gp(base))
         }
+        GprInst::VecMoveIndexed {
+            dst,
+            base,
+            index,
+            scale,
+            disp,
+        } => format!(
+            "movdqu {}({},{},{}), {}",
+            att_mem_disp(disp),
+            att_gp(base),
+            att_gp(index),
+            scale,
+            att_xmm(dst)
+        ),
+        GprInst::VecStoreIndexed {
+            src,
+            base,
+            index,
+            scale,
+            disp,
+        } => format!(
+            "movdqu {}, {}({},{},{})",
+            att_xmm(src),
+            att_mem_disp(disp),
+            att_gp(base),
+            att_gp(index),
+            scale
+        ),
+        GprInst::UnalignedMove { dst, src } => match src {
+            VecOperand::Reg(src) => format!("movups {}, {}", att_xmm(src), att_xmm(dst)),
+            VecOperand::Memory { base, disp } => {
+                format!("movups {}, {}", att_mem_operand(disp, base), att_xmm(dst))
+            }
+        },
+        GprInst::UnalignedStore { src, base, disp } => {
+            format!("movups {}, {}", att_xmm(src), att_mem_operand(disp, base))
+        }
+        GprInst::VecLaneArith {
+            op,
+            width,
+            dst,
+            src,
+        } => {
+            let mnemonic = match (width, op) {
+                (LaneWidth::L8, LaneOp::Add) => "paddb",
+                (LaneWidth::L8, LaneOp::Sub) => "psubb",
+                (LaneWidth::L16, LaneOp::Add) => "paddw",
+                (LaneWidth::L16, LaneOp::Sub) => "psubw",
+                (LaneWidth::L32, LaneOp::Add) => "paddd",
+                (LaneWidth::L32, LaneOp::Sub) => "psubd",
+                (LaneWidth::L64, LaneOp::Add) => "paddq",
+                (LaneWidth::L64, LaneOp::Sub) => "psubq",
+            };
+            format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+        }
+        GprInst::VecShift {
+            width,
+            kind,
+            count,
+            dst,
+        } => {
+            let mnemonic = match (width, kind) {
+                (LaneWidth::L16, VecShiftKind::Left) => "psllw",
+                (LaneWidth::L16, VecShiftKind::RightLogical) => "psrlw",
+                (LaneWidth::L16, VecShiftKind::RightArithmetic) => "psraw",
+                (LaneWidth::L32, VecShiftKind::Left) => "pslld",
+                (LaneWidth::L32, VecShiftKind::RightLogical) => "psrld",
+                (LaneWidth::L32, VecShiftKind::RightArithmetic) => "psrad",
+                (LaneWidth::L64, VecShiftKind::Left) => "psllq",
+                (LaneWidth::L64, VecShiftKind::RightLogical) => "psrlq",
+                (LaneWidth::L64, VecShiftKind::RightArithmetic) => return None,
+                (LaneWidth::L8, _) => return None,
+            };
+            let count = match count {
+                VecShiftCount::Imm(count) => format!("${count}"),
+                VecShiftCount::Xmm(src) => att_xmm(src),
+            };
+            format!("{mnemonic} {count}, {}", att_xmm(dst))
+        }
         GprInst::VecLogical { op, dst, src } => {
             let mnemonic = match op {
                 VecLogicalOp::Xor => "pxor",
@@ -376,6 +459,43 @@ fn att_instruction(inst: GprInst) -> Option<String> {
                 VecArithOp::SubQ => "psubq",
             };
             format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+        }
+        GprInst::VecShuffle { selector, dst, src } => {
+            format!("pshufd ${selector}, {}, {}", att_xmm(src), att_xmm(dst))
+        }
+        GprInst::VecCompare {
+            width,
+            kind,
+            dst,
+            src,
+        } => {
+            let mnemonic = match (width, kind) {
+                (LaneWidth::L8, VecCompareKind::Eq) => "pcmpeqb",
+                (LaneWidth::L16, VecCompareKind::Eq) => "pcmpeqw",
+                (LaneWidth::L32, VecCompareKind::Eq) => "pcmpeqd",
+                (LaneWidth::L8, VecCompareKind::Gt) => "pcmpgtb",
+                (LaneWidth::L16, VecCompareKind::Gt) => "pcmpgtw",
+                (LaneWidth::L32, VecCompareKind::Gt) => "pcmpgtd",
+                (LaneWidth::L64, _) => return None,
+            };
+            format!("{mnemonic} {}, {}", att_xmm(src), att_xmm(dst))
+        }
+        GprInst::Cmpsd {
+            predicate,
+            dst,
+            src,
+        } => {
+            let mnemonic = match predicate {
+                CmpsdPredicate::Eq => "cmpeqsd",
+                CmpsdPredicate::Lt => "cmpltsd",
+                CmpsdPredicate::Le => "cmplesd",
+                CmpsdPredicate::Unordered => "cmpunordsd",
+                CmpsdPredicate::NotEqual => "cmpneqsd",
+                CmpsdPredicate::NotLess => "cmpnltsd",
+                CmpsdPredicate::NotLessEqual => "cmpnlesd",
+                CmpsdPredicate::Ordered => "cmpordsd",
+            };
+            format!("{mnemonic} {}, {}", att_fp_operand(src), att_xmm(dst))
         }
         GprInst::FpMove { dst, src } => {
             format!("movsd {}, {}", att_fp_operand(src), att_xmm(dst))
@@ -1015,6 +1135,120 @@ fn fixture_program() -> Vec<GprInst> {
             dst: Gpr::R13,
             base: Gpr::Rbp,
             disp: -5,
+        },
+        GprInst::VecMoveIndexed {
+            dst: Xmm::Xmm1,
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 8,
+            disp: 16,
+        },
+        GprInst::VecStoreIndexed {
+            src: Xmm::Xmm2,
+            base: Gpr::R13,
+            index: Gpr::R14,
+            scale: 4,
+            disp: -16,
+        },
+        GprInst::UnalignedMove {
+            dst: Xmm::Xmm3,
+            src: VecOperand::Reg(Xmm::Xmm4),
+        },
+        GprInst::UnalignedMove {
+            dst: Xmm::Xmm5,
+            src: VecOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -64,
+            },
+        },
+        GprInst::UnalignedStore {
+            src: Xmm::Xmm6,
+            base: Gpr::Rbp,
+            disp: -80,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L8,
+            dst: Xmm::Xmm7,
+            src: Xmm::Xmm8,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Sub,
+            width: LaneWidth::L16,
+            dst: Xmm::Xmm9,
+            src: Xmm::Xmm10,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L32,
+            dst: Xmm::Xmm11,
+            src: Xmm::Xmm12,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Sub,
+            width: LaneWidth::L64,
+            dst: Xmm::Xmm13,
+            src: Xmm::Xmm14,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L16,
+            kind: VecShiftKind::Left,
+            count: VecShiftCount::Imm(3),
+            dst: Xmm::Xmm0,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L32,
+            kind: VecShiftKind::RightLogical,
+            count: VecShiftCount::Imm(4),
+            dst: Xmm::Xmm1,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L32,
+            kind: VecShiftKind::RightArithmetic,
+            count: VecShiftCount::Xmm(Xmm::Xmm2),
+            dst: Xmm::Xmm3,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L64,
+            kind: VecShiftKind::Left,
+            count: VecShiftCount::Xmm(Xmm::Xmm4),
+            dst: Xmm::Xmm5,
+        },
+        GprInst::VecShuffle {
+            selector: 0x1b,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L8,
+            kind: VecCompareKind::Eq,
+            dst: Xmm::Xmm2,
+            src: Xmm::Xmm3,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L16,
+            kind: VecCompareKind::Gt,
+            dst: Xmm::Xmm4,
+            src: Xmm::Xmm5,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L32,
+            kind: VecCompareKind::Eq,
+            dst: Xmm::Xmm6,
+            src: Xmm::Xmm7,
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Eq,
+            dst: Xmm::Xmm8,
+            src: FpOperand::Reg(Xmm::Xmm9),
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Unordered,
+            dst: Xmm::Xmm10,
+            src: FpOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -96,
+            },
         },
         GprInst::FrameEnter { frame_size: 32 },
         GprInst::FrameLeave,
@@ -3700,4 +3934,297 @@ fn nested_marshaling_is_depth_bounded_and_restores_the_outer_caller() {
         Err(CallError::Depth)
     );
     assert_eq!(machine.regs[Gpr::R12 as usize], 0xabcd);
+}
+
+#[test]
+fn lane_arithmetic_and_shifts_stay_within_each_lane() {
+    let program = [
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L8,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Sub,
+            width: LaneWidth::L16,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm2,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L32,
+            dst: Xmm::Xmm3,
+            src: Xmm::Xmm4,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L16,
+            kind: VecShiftKind::Left,
+            count: VecShiftCount::Imm(4),
+            dst: Xmm::Xmm5,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L32,
+            kind: VecShiftKind::RightLogical,
+            count: VecShiftCount::Imm(1),
+            dst: Xmm::Xmm6,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L32,
+            kind: VecShiftKind::RightArithmetic,
+            count: VecShiftCount::Xmm(Xmm::Xmm7),
+            dst: Xmm::Xmm8,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L64,
+            kind: VecShiftKind::Left,
+            count: VecShiftCount::Xmm(Xmm::Xmm7),
+            dst: Xmm::Xmm9,
+        },
+        GprInst::Ret,
+    ];
+    let mut machine = Machine::default();
+    machine.set_vector(
+        Xmm::Xmm0,
+        u128::from(0xffff_ffff_ffff_ffff_u64) | (u128::from(0xffff_ffff_ffff_ffff_u64) << 64),
+    );
+    machine.set_vector(
+        Xmm::Xmm1,
+        u128::from(0x0101_0101_0101_0101_u64) | (u128::from(0x0101_0101_0101_0101_u64) << 64),
+    );
+    machine.set_vector(
+        Xmm::Xmm2,
+        u128::from(0x0001_0001_0001_0001_u64) | (u128::from(0x0001_0001_0001_0001_u64) << 64),
+    );
+    machine.set_vector(Xmm::Xmm3, u128::from(0xffff_ffff_u64));
+    machine.set_vector(Xmm::Xmm4, u128::from(1_u64));
+    machine.set_vector(Xmm::Xmm5, u128::from(0x8001_8001_8001_8001_u64));
+    machine.set_vector(Xmm::Xmm6, u128::from(0x8000_0000_u64));
+    machine.set_vector(Xmm::Xmm7, u128::from(1_u64));
+    machine.set_vector(Xmm::Xmm8, u128::from(0xffff_fffe_u64));
+    machine.set_vector(Xmm::Xmm9, u128::from(0x8000_0000_0000_0001_u64));
+    machine.execute(&program).unwrap();
+    assert_eq!(
+        machine.vector(Xmm::Xmm0),
+        u128::from(0xffff_ffff_ffff_ffff_u64) | (u128::from(0xffff_ffff_ffff_ffff_u64) << 64)
+    );
+    assert_eq!(machine.vector(Xmm::Xmm3), 0);
+    assert_eq!(
+        machine.vector(Xmm::Xmm5),
+        u128::from(0x0010_0010_0010_0010_u64)
+    );
+    assert_eq!(machine.vector(Xmm::Xmm6), u128::from(0x4000_0000_u64));
+    assert_eq!(machine.vector(Xmm::Xmm8), u128::from(0xffff_ffff_u64));
+    assert_eq!(
+        machine.vector(Xmm::Xmm9),
+        u128::from(0x0000_0000_0000_0002_u64)
+    );
+}
+
+#[test]
+fn decoded_indexed_unaligned_and_lane_forms_match_the_model() {
+    let program = [
+        GprInst::UnalignedStore {
+            src: Xmm::Xmm0,
+            base: Gpr::Rbp,
+            disp: -32,
+        },
+        GprInst::VecMoveIndexed {
+            dst: Xmm::Xmm1,
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 8,
+            disp: 0,
+        },
+        GprInst::VecLaneArith {
+            op: LaneOp::Add,
+            width: LaneWidth::L8,
+            dst: Xmm::Xmm1,
+            src: Xmm::Xmm2,
+        },
+        GprInst::VecShift {
+            width: LaneWidth::L16,
+            kind: VecShiftKind::Left,
+            count: VecShiftCount::Imm(2),
+            dst: Xmm::Xmm1,
+        },
+        GprInst::VecStoreIndexed {
+            src: Xmm::Xmm1,
+            base: Gpr::Rax,
+            index: Gpr::Rcx,
+            scale: 8,
+            disp: 0,
+        },
+        GprInst::UnalignedMove {
+            dst: Xmm::Xmm3,
+            src: VecOperand::Memory {
+                base: Gpr::Rbp,
+                disp: -32,
+            },
+        },
+        GprInst::Ret,
+    ];
+    assert_round_trip(&program, |machine| {
+        machine.vregs[0] = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+        machine.vregs[1] = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+        machine.vregs[2] = 0x0101_0101_0101_0101_0101_0101_0101_0101;
+        machine.set_gp(Gpr::Rax, 0);
+        machine.set_gp(Gpr::Rcx, 1);
+        machine.memory.insert(8, 0xaaaa_bbbb_cccc_dddd);
+        machine.memory.insert(16, 0xeeee_ffff_0000_1111);
+    });
+}
+
+#[test]
+fn shuffle_compare_and_cmpsd_cover_nan_and_signed_zero() {
+    let program = [
+        GprInst::VecShuffle {
+            selector: 0x1b,
+            dst: Xmm::Xmm0,
+            src: Xmm::Xmm1,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L32,
+            kind: VecCompareKind::Eq,
+            dst: Xmm::Xmm2,
+            src: Xmm::Xmm3,
+        },
+        GprInst::VecCompare {
+            width: LaneWidth::L32,
+            kind: VecCompareKind::Gt,
+            dst: Xmm::Xmm4,
+            src: Xmm::Xmm5,
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Eq,
+            dst: Xmm::Xmm6,
+            src: FpOperand::Reg(Xmm::Xmm7),
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Lt,
+            dst: Xmm::Xmm8,
+            src: FpOperand::Reg(Xmm::Xmm9),
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Unordered,
+            dst: Xmm::Xmm10,
+            src: FpOperand::Reg(Xmm::Xmm11),
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::Ordered,
+            dst: Xmm::Xmm12,
+            src: FpOperand::Reg(Xmm::Xmm13),
+        },
+        GprInst::Cmpsd {
+            predicate: CmpsdPredicate::NotEqual,
+            dst: Xmm::Xmm14,
+            src: FpOperand::Reg(Xmm::Xmm15),
+        },
+        GprInst::Ret,
+    ];
+    let seed = |machine: &mut Machine| {
+        machine.vregs[Xmm::Xmm1.code() as usize] = u128::from(0x1111_1111_u64)
+            | (u128::from(0x2222_2222_u64) << 32)
+            | (u128::from(0x3333_3333_u64) << 64)
+            | (u128::from(0x4444_4444_u64) << 96);
+        machine.vregs[Xmm::Xmm2.code() as usize] =
+            u128::from(0x1_u64) | (u128::from(0x2_u64) << 32);
+        machine.vregs[Xmm::Xmm3.code() as usize] =
+            u128::from(0x1_u64) | (u128::from(0x3_u64) << 32);
+        machine.vregs[Xmm::Xmm4.code() as usize] = u128::from(0xffff_ffff_u64);
+        machine.vregs[Xmm::Xmm5.code() as usize] = u128::from(0xffff_fffe_u64);
+        machine.vregs[Xmm::Xmm6.code() as usize] = 0x5555_5555_5555_5555_0000_0000_0000_0000;
+        machine.set_xmm(Xmm::Xmm6, 0.0f64.to_bits());
+        machine.set_xmm(Xmm::Xmm7, (-0.0f64).to_bits());
+        machine.set_xmm(Xmm::Xmm8, (-1.0f64).to_bits());
+        machine.set_xmm(Xmm::Xmm9, 0.0f64.to_bits());
+        machine.set_xmm(Xmm::Xmm10, f64::NAN.to_bits());
+        machine.set_xmm(Xmm::Xmm11, 1.0f64.to_bits());
+        machine.set_xmm(Xmm::Xmm12, f64::NAN.to_bits());
+        machine.set_xmm(Xmm::Xmm13, 1.0f64.to_bits());
+        machine.set_xmm(Xmm::Xmm14, f64::NAN.to_bits());
+        machine.set_xmm(Xmm::Xmm15, f64::NAN.to_bits());
+    };
+    let mut machine = Machine::default();
+    seed(&mut machine);
+    machine.execute(&program).unwrap();
+    assert_eq!(
+        machine.vector(Xmm::Xmm0),
+        u128::from(0x4444_4444_u64)
+            | (u128::from(0x3333_3333_u64) << 32)
+            | (u128::from(0x2222_2222_u64) << 64)
+            | (u128::from(0x1111_1111_u64) << 96)
+    );
+    assert_eq!(
+        machine.vector(Xmm::Xmm2),
+        0xffff_ffff_ffff_ffff_0000_0000_ffff_ffff_u128
+    );
+    assert_eq!(machine.vector(Xmm::Xmm4), u128::from(0xffff_ffff_u64));
+    assert_eq!(machine.xmm(Xmm::Xmm6), u64::MAX);
+    assert_eq!(
+        machine.vector(Xmm::Xmm6) >> 64,
+        u128::from(0x5555_5555_5555_5555_u64)
+    );
+    assert_eq!(machine.xmm(Xmm::Xmm8), u64::MAX);
+    assert_eq!(machine.xmm(Xmm::Xmm10), u64::MAX);
+    assert_eq!(machine.xmm(Xmm::Xmm12), 0);
+    assert_eq!(machine.xmm(Xmm::Xmm14), u64::MAX);
+    assert_round_trip(&program, seed);
+}
+
+#[test]
+fn allocated_lane_shuffle_and_compare_forms_lower() {
+    let lowered = lower_procedure(
+        &[
+            AllocatedInst::VecLaneArith {
+                op: LaneOp::Add,
+                width: LaneWidth::L8,
+                dst: Place::Xmm(Xmm::Xmm0),
+                src: Place::Xmm(Xmm::Xmm1),
+            },
+            AllocatedInst::VecShift {
+                width: LaneWidth::L16,
+                kind: VecShiftKind::Left,
+                count: VecShiftCount::Imm(2),
+                dst: Place::Xmm(Xmm::Xmm0),
+            },
+            AllocatedInst::VecShuffle {
+                selector: 0x1b,
+                dst: Place::Xmm(Xmm::Xmm0),
+                src: Place::Xmm(Xmm::Xmm1),
+            },
+            AllocatedInst::VecCompare {
+                width: LaneWidth::L32,
+                kind: VecCompareKind::Eq,
+                dst: Place::Xmm(Xmm::Xmm0),
+                src: Place::Xmm(Xmm::Xmm1),
+            },
+            AllocatedInst::Cmpsd {
+                predicate: CmpsdPredicate::Eq,
+                dst: Place::Xmm(Xmm::Xmm0),
+                src: Place::Xmm(Xmm::Xmm1),
+            },
+            AllocatedInst::Return,
+        ],
+        None,
+    )
+    .unwrap();
+    assert!(matches!(lowered[0], GprInst::VecLaneArith { .. }));
+    assert!(matches!(lowered[1], GprInst::VecShift { .. }));
+    assert!(matches!(lowered[2], GprInst::VecShuffle { .. }));
+    assert!(matches!(lowered[3], GprInst::VecCompare { .. }));
+    assert!(matches!(lowered[4], GprInst::Cmpsd { .. }));
+    assert!(!encode_gpr(&lowered).unwrap().bytes.is_empty());
+    assert_eq!(
+        lower_procedure(
+            &[AllocatedInst::VecLaneArith {
+                op: LaneOp::Add,
+                width: LaneWidth::L8,
+                dst: Place::Reg(Gpr::Rax),
+                src: Place::Xmm(Xmm::Xmm0),
+            }],
+            None,
+        ),
+        Err(ProcedureError::MemoryOperand)
+    );
 }

@@ -11,8 +11,9 @@
 //! branch can name its target by position.
 
 use super::{
-    CallTarget, Condition, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label, ShiftCount,
-    ShiftKind, VecArithOp, VecLogicalOp, VecOperand, Xmm,
+    CallTarget, CmpsdPredicate, Condition, FpOperand, Gpr, GprInst, GprOperand, GprWidth, Label,
+    LaneOp, LaneWidth, ShiftCount, ShiftKind, VecCompareKind, VecLogicalOp, VecOperand,
+    VecShiftCount, VecShiftKind, Xmm,
 };
 use std::collections::BTreeMap;
 
@@ -652,10 +653,19 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                         let src = match rm {
                             Rm::Reg(rm) => VecOperand::Reg(reader.xmm(rm, false)?),
                             Rm::Mem(memory) => {
-                                if memory.index.is_some() {
-                                    return Err(DecodeError::Unsupported(
-                                        "an indexed vector operand",
-                                    ));
+                                if let Some(index) = memory.index {
+                                    if aligned {
+                                        return Err(DecodeError::Unsupported(
+                                            "an aligned indexed vector move",
+                                        ));
+                                    }
+                                    return Ok(Pending::Inst(GprInst::VecMoveIndexed {
+                                        dst: register,
+                                        base: memory.base,
+                                        index,
+                                        scale: memory.scale,
+                                        disp: memory.disp,
+                                    }));
                                 }
                                 VecOperand::Memory {
                                     base: memory.base,
@@ -672,8 +682,19 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                         let Rm::Mem(memory) = rm else {
                             return Err(DecodeError::Unsupported("a register vector store"));
                         };
-                        if memory.index.is_some() {
-                            return Err(DecodeError::Unsupported("an indexed vector store"));
+                        if let Some(index) = memory.index {
+                            if aligned {
+                                return Err(DecodeError::Unsupported(
+                                    "an aligned indexed vector store",
+                                ));
+                            }
+                            return Ok(Pending::Inst(GprInst::VecStoreIndexed {
+                                src: register,
+                                base: memory.base,
+                                index,
+                                scale: memory.scale,
+                                disp: memory.disp,
+                            }));
                         }
                         Pending::Inst(GprInst::VecStore {
                             src: register,
@@ -683,7 +704,7 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                         })
                     }
                 }
-                0xdb | 0xd4 | 0xeb | 0xef | 0xfb => {
+                0xdb | 0xeb | 0xef => {
                     if !prefix16 || prefix_f2 || prefix_f3 {
                         return Err(DecodeError::Unsupported("a non-vector SSE operation"));
                     }
@@ -691,40 +712,93 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                     let Rm::Reg(rm) = rm else {
                         return Err(DecodeError::Unsupported("a memory vector operand"));
                     };
-                    let dst = reader.xmm(reg, false)?;
-                    let src = reader.xmm(rm, false)?;
                     Pending::Inst(match second {
                         0xdb => GprInst::VecLogical {
                             op: VecLogicalOp::And,
-                            dst,
-                            src,
-                        },
-                        0xd4 => GprInst::VecArith {
-                            op: VecArithOp::AddQ,
-                            dst,
-                            src,
+                            dst: reader.xmm(reg, false)?,
+                            src: reader.xmm(rm, false)?,
                         },
                         0xeb => GprInst::VecLogical {
                             op: VecLogicalOp::Or,
-                            dst,
-                            src,
+                            dst: reader.xmm(reg, false)?,
+                            src: reader.xmm(rm, false)?,
                         },
                         0xef => GprInst::VecLogical {
                             op: VecLogicalOp::Xor,
-                            dst,
-                            src,
-                        },
-                        0xfb => GprInst::VecArith {
-                            op: VecArithOp::SubQ,
-                            dst,
-                            src,
+                            dst: reader.xmm(reg, false)?,
+                            src: reader.xmm(rm, false)?,
                         },
                         _ => unreachable!(),
                     })
                 }
+                0xf8 | 0xf9 | 0xfa | 0xfb | 0xd4 | 0xfc | 0xfd | 0xfe => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector SSE operation"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector operand"));
+                    };
+                    let (op, width) = match second {
+                        0xf8 => (LaneOp::Sub, LaneWidth::L8),
+                        0xf9 => (LaneOp::Sub, LaneWidth::L16),
+                        0xfa => (LaneOp::Sub, LaneWidth::L32),
+                        0xfb => (LaneOp::Sub, LaneWidth::L64),
+                        0xfc => (LaneOp::Add, LaneWidth::L8),
+                        0xfd => (LaneOp::Add, LaneWidth::L16),
+                        0xfe => (LaneOp::Add, LaneWidth::L32),
+                        0xd4 => (LaneOp::Add, LaneWidth::L64),
+                        _ => unreachable!(),
+                    };
+                    Pending::Inst(GprInst::VecLaneArith {
+                        op,
+                        width,
+                        dst: reader.xmm(reg, false)?,
+                        src: reader.xmm(rm, false)?,
+                    })
+                }
                 0x10 | 0x11 => {
+                    if prefix_f3 {
+                        return Err(DecodeError::Unsupported("a scalar-float move"));
+                    }
                     if !prefix_f2 {
-                        return Err(DecodeError::Unsupported("a non-scalar SSE move"));
+                        let (reg, rm) = reader.modrm(rex)?;
+                        let register = reader.xmm(reg, false)?;
+                        if second == 0x10 {
+                            let src = match rm {
+                                Rm::Reg(rm) => VecOperand::Reg(reader.xmm(rm, false)?),
+                                Rm::Mem(memory) => {
+                                    if memory.index.is_some() {
+                                        return Err(DecodeError::Unsupported(
+                                            "an indexed unaligned vector operand",
+                                        ));
+                                    }
+                                    VecOperand::Memory {
+                                        base: memory.base,
+                                        disp: memory.disp,
+                                    }
+                                }
+                            };
+                            return Ok(Pending::Inst(GprInst::UnalignedMove {
+                                dst: register,
+                                src,
+                            }));
+                        }
+                        let Rm::Mem(memory) = rm else {
+                            return Err(DecodeError::Unsupported(
+                                "a register unaligned vector store",
+                            ));
+                        };
+                        if memory.index.is_some() {
+                            return Err(DecodeError::Unsupported(
+                                "an indexed unaligned vector store",
+                            ));
+                        }
+                        return Ok(Pending::Inst(GprInst::UnalignedStore {
+                            src: register,
+                            base: memory.base,
+                            disp: memory.disp,
+                        }));
                     }
                     let (reg, rm) = reader.modrm(rex)?;
                     let register = reader.xmm(reg, false)?;
@@ -775,6 +849,136 @@ fn decode_one(reader: &mut Reader<'_>) -> Result<Pending, DecodeError> {
                         }
                     };
                     Pending::Inst(GprInst::FpCompare { left, right })
+                }
+                0x70 => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector shuffle"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector shuffle"));
+                    };
+                    Pending::Inst(GprInst::VecShuffle {
+                        selector: reader.u8()?,
+                        dst: reader.xmm(reg, false)?,
+                        src: reader.xmm(rm, false)?,
+                    })
+                }
+                0x74 | 0x75 | 0x76 | 0x64 | 0x65 | 0x66 => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector lane compare"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector compare"));
+                    };
+                    let (width, kind) = match second {
+                        0x74 => (LaneWidth::L8, VecCompareKind::Eq),
+                        0x75 => (LaneWidth::L16, VecCompareKind::Eq),
+                        0x76 => (LaneWidth::L32, VecCompareKind::Eq),
+                        0x64 => (LaneWidth::L8, VecCompareKind::Gt),
+                        0x65 => (LaneWidth::L16, VecCompareKind::Gt),
+                        0x66 => (LaneWidth::L32, VecCompareKind::Gt),
+                        _ => unreachable!(),
+                    };
+                    Pending::Inst(GprInst::VecCompare {
+                        width,
+                        kind,
+                        dst: reader.xmm(reg, false)?,
+                        src: reader.xmm(rm, false)?,
+                    })
+                }
+                0xc2 => {
+                    if !prefix_f2 {
+                        return Err(DecodeError::Unsupported("a non-scalar SSE compare write"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let dst = reader.xmm(reg, false)?;
+                    let src = match rm {
+                        Rm::Reg(rm) => FpOperand::Reg(reader.xmm(rm, false)?),
+                        Rm::Mem(memory) => {
+                            if memory.index.is_some() {
+                                return Err(DecodeError::Unsupported(
+                                    "an indexed FP compare operand",
+                                ));
+                            }
+                            FpOperand::Memory {
+                                base: memory.base,
+                                disp: memory.disp,
+                            }
+                        }
+                    };
+                    let predicate = match reader.u8()? & 7 {
+                        0 => CmpsdPredicate::Eq,
+                        1 => CmpsdPredicate::Lt,
+                        2 => CmpsdPredicate::Le,
+                        3 => CmpsdPredicate::Unordered,
+                        4 => CmpsdPredicate::NotEqual,
+                        5 => CmpsdPredicate::NotLess,
+                        6 => CmpsdPredicate::NotLessEqual,
+                        7 => CmpsdPredicate::Ordered,
+                        _ => unreachable!(),
+                    };
+                    Pending::Inst(GprInst::Cmpsd {
+                        predicate,
+                        dst,
+                        src,
+                    })
+                }
+                0x71..=0x73 => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector SSE shift"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector shift"));
+                    };
+                    let width = match second {
+                        0x71 => LaneWidth::L16,
+                        0x72 => LaneWidth::L32,
+                        0x73 => LaneWidth::L64,
+                        _ => unreachable!(),
+                    };
+                    let kind = match reg & 7 {
+                        2 => VecShiftKind::RightLogical,
+                        4 => VecShiftKind::RightArithmetic,
+                        6 => VecShiftKind::Left,
+                        _ => {
+                            return Err(DecodeError::Unsupported("a vector shift group"));
+                        }
+                    };
+                    Pending::Inst(GprInst::VecShift {
+                        width,
+                        kind,
+                        count: VecShiftCount::Imm(reader.u8()?),
+                        dst: reader.xmm(rm, false)?,
+                    })
+                }
+                0xd1 | 0xd2 | 0xd3 | 0xe1 | 0xe2 | 0xf1 | 0xf2 | 0xf3 => {
+                    if !prefix16 || prefix_f2 || prefix_f3 {
+                        return Err(DecodeError::Unsupported("a non-vector SSE shift"));
+                    }
+                    let (reg, rm) = reader.modrm(rex)?;
+                    let Rm::Reg(rm) = rm else {
+                        return Err(DecodeError::Unsupported("a memory vector shift count"));
+                    };
+                    let (width, kind) = match second {
+                        0xd1 => (LaneWidth::L16, VecShiftKind::RightLogical),
+                        0xd2 => (LaneWidth::L32, VecShiftKind::RightLogical),
+                        0xd3 => (LaneWidth::L64, VecShiftKind::RightLogical),
+                        0xe1 => (LaneWidth::L16, VecShiftKind::RightArithmetic),
+                        0xe2 => (LaneWidth::L32, VecShiftKind::RightArithmetic),
+                        0xf1 => (LaneWidth::L16, VecShiftKind::Left),
+                        0xf2 => (LaneWidth::L32, VecShiftKind::Left),
+                        0xf3 => (LaneWidth::L64, VecShiftKind::Left),
+                        _ => unreachable!(),
+                    };
+                    Pending::Inst(GprInst::VecShift {
+                        width,
+                        kind,
+                        count: VecShiftCount::Xmm(reader.xmm(rm, false)?),
+                        dst: reader.xmm(reg, false)?,
+                    })
                 }
                 0x58 | 0x59 | 0x5c | 0x5e => {
                     if !prefix_f2 {

@@ -118,6 +118,33 @@ const OP2_MOVDQU_WSD_VD: u8 = 0x7f;
 const OP2_MOVDQA_VD_WSD: u8 = 0x6f;
 const OP2_MOVDQA_WSD_VD: u8 = 0x7f;
 const OP2_PAND_VPD_WPD: u8 = 0xdb;
+const OP2_MOVUPS_VD_WSD: u8 = 0x10;
+const OP2_MOVUPS_WSD_VD: u8 = 0x11;
+const OP2_PADDB_VPD_WPD: u8 = 0xfc;
+const OP2_PADDW_VPD_WPD: u8 = 0xfd;
+const OP2_PADDD_VPD_WPD: u8 = 0xfe;
+const OP2_PSUBB_VPD_WPD: u8 = 0xf8;
+const OP2_PSUBW_VPD_WPD: u8 = 0xf9;
+const OP2_PSUBD_VPD_WPD: u8 = 0xfa;
+const OP2_PSLLW_VPD_WPD: u8 = 0xf1;
+const OP2_PSLLD_VPD_WPD: u8 = 0xf2;
+const OP2_PSLLQ_VPD_WPD: u8 = 0xf3;
+const OP2_PSRLW_VPD_WPD: u8 = 0xd1;
+const OP2_PSRLD_VPD_WPD: u8 = 0xd2;
+const OP2_PSRLQ_VPD_WPD: u8 = 0xd3;
+const OP2_PSRAW_VPD_WPD: u8 = 0xe1;
+const OP2_PSRAD_VPD_WPD: u8 = 0xe2;
+const OP2_PSHUFD_VPD_WPD: u8 = 0x70;
+const OP2_PCMPEQB_VPD_WPD: u8 = 0x74;
+const OP2_PCMPEQW_VPD_WPD: u8 = 0x75;
+const OP2_PCMPEQD_VPD_WPD: u8 = 0x76;
+const OP2_PCMPGTB_VPD_WPD: u8 = 0x64;
+const OP2_PCMPGTW_VPD_WPD: u8 = 0x65;
+const OP2_PCMPGTD_VPD_WPD: u8 = 0x66;
+const OP2_CMPSD_VSD_WSD: u8 = 0xc2;
+const OP2_GROUP14_EV_IB: u8 = 0x71;
+const OP2_GROUP13_EV_IB: u8 = 0x72;
+const OP2_GROUP12_EV_IB: u8 = 0x73;
 const OP2_PADDQ_VPD_WPD: u8 = 0xd4;
 const OP2_POR_VPD_WPD: u8 = 0xeb;
 const OP2_PXOR_VPD_WPD: u8 = 0xef;
@@ -1680,12 +1707,12 @@ impl X86_64Encoder {
 
     /// Emit `movdqu [base + disp], dst` (`F3 0F 6F /r`).
     pub fn movdqu_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
-        self.sse_two_byte_mr(PRE_SSE_F3, OP2_MOVDQU_VD_WSD, dst.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_F3), OP2_MOVDQU_VD_WSD, dst.code(), base, disp);
     }
 
     /// Emit `movdqu src, [base + disp]` (`F3 0F 7F /r`).
     pub fn movdqu_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
-        self.sse_two_byte_mr(PRE_SSE_F3, OP2_MOVDQU_WSD_VD, src.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_F3), OP2_MOVDQU_WSD_VD, src.code(), base, disp);
     }
 
     /// Emit `movdqu src, dst` (`F3 0F 6F /r`).
@@ -1700,12 +1727,12 @@ impl X86_64Encoder {
 
     /// Emit `movdqa [base + disp], dst` (`66 0F 6F /r`).
     pub fn movdqa_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
-        self.sse_two_byte_mr(PRE_SSE_66, OP2_MOVDQA_VD_WSD, dst.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_66), OP2_MOVDQA_VD_WSD, dst.code(), base, disp);
     }
 
     /// Emit `movdqa src, [base + disp]` (`66 0F 7F /r`).
     pub fn movdqa_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
-        self.sse_two_byte_mr(PRE_SSE_66, OP2_MOVDQA_WSD_VD, src.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_66), OP2_MOVDQA_WSD_VD, src.code(), base, disp);
     }
 
     /// Emit `pxor src, dst` (`66 0F EF /r`).
@@ -1733,6 +1760,275 @@ impl X86_64Encoder {
         self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSUBQ_VPD_WPD, dst.code(), src.code());
     }
 
+    /// Emit `movdqu [base + index * scale + disp], dst`.
+    pub fn movdqu_mr_index(
+        &mut self,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        dst: Xmm,
+    ) -> Result<(), AddressError> {
+        self.sse_index(
+            PRE_SSE_F3,
+            OP2_MOVDQU_VD_WSD,
+            dst.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit `movdqu src, [base + index * scale + disp]`.
+    pub fn movdqu_rm_index(
+        &mut self,
+        src: Xmm,
+        disp: i32,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+    ) -> Result<(), AddressError> {
+        self.sse_index(
+            PRE_SSE_F3,
+            OP2_MOVDQU_WSD_VD,
+            src.code(),
+            base,
+            index,
+            scale,
+            disp,
+        )
+    }
+
+    /// Emit `movups src, dst` (`0F 10 /r`, unaligned 128-bit register move).
+    pub fn movups_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr_optional(None, false, OP2_MOVUPS_VD_WSD, dst.code(), src.code());
+    }
+
+    /// Emit `movups [base + disp], dst` (`0F 10 /r`, unaligned 128-bit load).
+    pub fn movups_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
+        self.sse_two_byte_mr(None, OP2_MOVUPS_VD_WSD, dst.code(), base, disp);
+    }
+
+    /// Emit `movups src, [base + disp]` (`0F 11 /r`, unaligned 128-bit store).
+    pub fn movups_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
+        self.sse_two_byte_mr(None, OP2_MOVUPS_WSD_VD, src.code(), base, disp);
+    }
+
+    /// Emit `movupd [base + disp], dst` (`66 0F 10 /r`, unaligned 128-bit load).
+    pub fn movupd_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
+        self.sse_two_byte_mr(Some(PRE_SSE_66), OP2_MOVUPS_VD_WSD, dst.code(), base, disp);
+    }
+
+    /// Emit `movupd src, [base + disp]` (`66 0F 11 /r`, unaligned 128-bit store).
+    pub fn movupd_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
+        self.sse_two_byte_mr(Some(PRE_SSE_66), OP2_MOVUPS_WSD_VD, src.code(), base, disp);
+    }
+
+    /// Emit `paddb src, dst`.
+    pub fn paddb_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PADDB_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `paddw src, dst`.
+    pub fn paddw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PADDW_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `paddd src, dst`.
+    pub fn paddd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PADDD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psubb src, dst`.
+    pub fn psubb_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSUBB_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psubw src, dst`.
+    pub fn psubw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSUBW_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psubd src, dst`.
+    pub fn psubd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSUBD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psllw imm8, dst`.
+    pub fn psllw_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP14_EV_IB, 6, imm, dst);
+    }
+
+    /// Emit `pslld imm8, dst`.
+    pub fn pslld_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP13_EV_IB, 6, imm, dst);
+    }
+
+    /// Emit `psllq imm8, dst`.
+    pub fn psllq_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP12_EV_IB, 6, imm, dst);
+    }
+
+    /// Emit `psrlw imm8, dst`.
+    pub fn psrlw_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP14_EV_IB, 2, imm, dst);
+    }
+
+    /// Emit `psrld imm8, dst`.
+    pub fn psrld_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP13_EV_IB, 2, imm, dst);
+    }
+
+    /// Emit `psrlq imm8, dst`.
+    pub fn psrlq_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP12_EV_IB, 2, imm, dst);
+    }
+
+    /// Emit `psraw imm8, dst`.
+    pub fn psraw_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP14_EV_IB, 4, imm, dst);
+    }
+
+    /// Emit `psrad imm8, dst`.
+    pub fn psrad_i8r(&mut self, imm: u8, dst: Xmm) {
+        self.sse_group_imm(OP2_GROUP13_EV_IB, 4, imm, dst);
+    }
+
+    /// Emit `psllw src, dst`.
+    pub fn psllw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSLLW_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `pslld src, dst`.
+    pub fn pslld_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSLLD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psllq src, dst`.
+    pub fn psllq_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSLLQ_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psrlw src, dst`.
+    pub fn psrlw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSRLW_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psrld src, dst`.
+    pub fn psrld_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSRLD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psrlq src, dst`.
+    pub fn psrlq_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSRLQ_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psraw src, dst`.
+    pub fn psraw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSRAW_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `psrad src, dst`.
+    pub fn psrad_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(PRE_SSE_66, false, OP2_PSRAD_VPD_WPD, dst.code(), src.code());
+    }
+
+    /// Emit `pshufd imm8, src, dst` (`66 0F 70 /r ib`).
+    pub fn pshufd_i8rr(&mut self, selector: u8, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr_imm(
+            PRE_SSE_66,
+            OP2_PSHUFD_VPD_WPD,
+            dst.code(),
+            src.code(),
+            selector,
+        );
+    }
+
+    /// Emit `pcmpeqb src, dst`.
+    pub fn pcmpeqb_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPEQB_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `pcmpeqw src, dst`.
+    pub fn pcmpeqw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPEQW_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `pcmpeqd src, dst`.
+    pub fn pcmpeqd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPEQD_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `pcmpgtb src, dst` (signed byte lanes).
+    pub fn pcmpgtb_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPGTB_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `pcmpgtw src, dst` (signed word lanes).
+    pub fn pcmpgtw_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPGTW_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `pcmpgtd src, dst` (signed dword lanes).
+    pub fn pcmpgtd_rr(&mut self, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr(
+            PRE_SSE_66,
+            false,
+            OP2_PCMPGTD_VPD_WPD,
+            dst.code(),
+            src.code(),
+        );
+    }
+
+    /// Emit `cmpsd imm8, src, dst` (`F2 0F C2 /r ib`, scalar double compare).
+    pub fn cmpsd_i8rr(&mut self, predicate: u8, src: Xmm, dst: Xmm) {
+        self.sse_two_byte_rr_imm(
+            PRE_SSE_F2,
+            OP2_CMPSD_VSD_WSD,
+            dst.code(),
+            src.code(),
+            predicate & 7,
+        );
+    }
+
+    /// Emit `cmpsd imm8, [base + disp], dst` (`F2 0F C2 /r ib`).
+    pub fn cmpsd_i8mr(&mut self, predicate: u8, disp: i32, base: Gpr, dst: Xmm) {
+        self.sse_two_byte_mr(Some(PRE_SSE_F2), OP2_CMPSD_VSD_WSD, dst.code(), base, disp);
+        self.bytes.push(predicate & 7);
+    }
+
     /// Emit `movsd src, dst` (`F2 0F 10 /r`, scalar double register copy).
     pub fn movsd_rr(&mut self, src: Xmm, dst: Xmm) {
         self.sse_two_byte_rr(PRE_SSE_F2, false, OP2_MOVSD_VD_WSD, dst.code(), src.code());
@@ -1740,17 +2036,23 @@ impl X86_64Encoder {
 
     /// Emit `movsd [base + disp], dst` (`F2 0F 10 /r`).
     pub fn movsd_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
-        self.sse_two_byte_mr(PRE_SSE_F2, OP2_MOVSD_VD_WSD, dst.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_F2), OP2_MOVSD_VD_WSD, dst.code(), base, disp);
     }
 
     /// Emit `movsd src, [base + disp]` (`F2 0F 11 /r`).
     pub fn movsd_rm(&mut self, src: Xmm, disp: i32, base: Gpr) {
-        self.sse_two_byte_mr(PRE_SSE_F2, OP2_MOVSD_WSD_VD, src.code(), base, disp);
+        self.sse_two_byte_mr(Some(PRE_SSE_F2), OP2_MOVSD_WSD_VD, src.code(), base, disp);
     }
 
     /// Emit `ucomisd [base + disp], dst` (`66 0F 2E /r`).
     pub fn ucomisd_mr(&mut self, disp: i32, base: Gpr, dst: Xmm) {
-        self.sse_two_byte_mr(PRE_SSE_66, OP2_UCOMISD_VSD_WSD, dst.code(), base, disp);
+        self.sse_two_byte_mr(
+            Some(PRE_SSE_66),
+            OP2_UCOMISD_VSD_WSD,
+            dst.code(),
+            base,
+            disp,
+        );
     }
 
     /// Emit `cvtsi2sd dst_xmm, src_gpr32` (`F2 0F 2A /r`, `X86Assembler::cvtsi2sd_rr`).
@@ -2085,8 +2387,64 @@ impl X86_64Encoder {
         self.memory_mod_rm(reg_field, base, disp);
     }
 
-    fn sse_two_byte_mr(&mut self, prefix: u8, op2: u8, reg_field: u8, base: Gpr, disp: i32) {
+    #[allow(clippy::too_many_arguments)]
+    fn sse_index(
+        &mut self,
+        prefix: u8,
+        op2: u8,
+        reg_field: u8,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    ) -> Result<(), AddressError> {
+        let scale = match scale {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            8 => 3,
+            _ => return Err(AddressError::Scale { scale }),
+        };
+        if index == Gpr::Rsp {
+            return Err(AddressError::IndexRegister);
+        }
         self.bytes.push(prefix);
+        if reg_field >= 8 || index.code() >= 8 || base.code() >= 8 {
+            let rex = PRE_REX | ((reg_field >> 3) << 2) | (index.rex_bit() << 1) | base.rex_bit();
+            self.bytes.push(rex);
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(op2);
+        self.memory_mod_rm_index(reg_field, base, disp);
+        self.bytes
+            .push((scale << 6) | (index.low3() << 3) | base.low3());
+        self.memory_disp(disp, base);
+        Ok(())
+    }
+
+    fn sse_group_imm(&mut self, op2: u8, group: u8, imm: u8, dst: Xmm) {
+        self.bytes.push(PRE_SSE_66);
+        if dst.code() >= 8 {
+            self.bytes.push(PRE_REX | ((dst.code() >> 3) << 2));
+        }
+        self.bytes.push(OP_2BYTE_ESCAPE);
+        self.bytes.push(op2);
+        self.bytes
+            .push(MOD_RM_REGISTER | ((group & 7) << 3) | dst.low3());
+        self.bytes.push(imm);
+    }
+
+    fn sse_two_byte_mr(
+        &mut self,
+        prefix: Option<u8>,
+        op2: u8,
+        reg_field: u8,
+        base: Gpr,
+        disp: i32,
+    ) {
+        if let Some(prefix) = prefix {
+            self.bytes.push(prefix);
+        }
         if reg_field >= 8 || base.code() >= 8 {
             let rex = PRE_REX | ((reg_field >> 3) << 2) | base.rex_bit();
             self.bytes.push(rex);
@@ -2097,7 +2455,25 @@ impl X86_64Encoder {
     }
 
     fn sse_two_byte_rr(&mut self, prefix: u8, w: bool, op2: u8, reg_field: u8, rm_code: u8) {
-        self.bytes.push(prefix);
+        self.sse_two_byte_rr_optional(Some(prefix), w, op2, reg_field, rm_code);
+    }
+
+    fn sse_two_byte_rr_imm(&mut self, prefix: u8, op2: u8, reg_field: u8, rm_code: u8, imm: u8) {
+        self.sse_two_byte_rr(prefix, false, op2, reg_field, rm_code);
+        self.bytes.push(imm);
+    }
+
+    fn sse_two_byte_rr_optional(
+        &mut self,
+        prefix: Option<u8>,
+        w: bool,
+        op2: u8,
+        reg_field: u8,
+        rm_code: u8,
+    ) {
+        if let Some(prefix) = prefix {
+            self.bytes.push(prefix);
+        }
         if w || reg_field >= 8 || rm_code >= 8 {
             let rex = PRE_REX | (u8::from(w) << 3) | ((reg_field >> 3) << 2) | (rm_code >> 3);
             self.bytes.push(rex);

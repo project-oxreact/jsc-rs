@@ -51,6 +51,9 @@ pub use decode::{DecodeError, MAX_DECODED_BYTES, decode_program};
 pub use model::{MODEL_MAX_STEPS, MODEL_MEMORY_WINDOW, Machine, ModelError, ModelFlags};
 pub use procedure::{AllocatedInst, Place, ProcedureError, lower_procedure, resolve_tmp};
 
+/// The emitted vector forms are SSE2 instructions; x86-64 always has SSE2.
+pub const SSE2_AVAILABLE: bool = cfg!(target_feature = "sse2");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GprWidth {
     W8,
@@ -144,6 +147,53 @@ pub enum VecLogicalOp {
 pub enum VecArithOp {
     AddQ,
     SubQ,
+}
+
+/// Selector for lane-wise vector arithmetic and shifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneWidth {
+    L8,
+    L16,
+    L32,
+    L64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneOp {
+    Add,
+    Sub,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecShiftKind {
+    Left,
+    RightLogical,
+    RightArithmetic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecShiftCount {
+    Imm(u8),
+    Xmm(Xmm),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VecCompareKind {
+    Eq,
+    Gt,
+}
+
+/// `cmpsd` predicate selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpsdPredicate {
+    Eq,
+    Lt,
+    Le,
+    Unordered,
+    NotEqual,
+    NotLess,
+    NotLessEqual,
+    Ordered,
 }
 
 /// An FP source: an XMM register or a frame-pointer memory operand.
@@ -266,6 +316,57 @@ pub enum GprInst {
         op: VecArithOp,
         dst: Xmm,
         src: Xmm,
+    },
+    VecMoveIndexed {
+        dst: Xmm,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    },
+    VecStoreIndexed {
+        src: Xmm,
+        base: Gpr,
+        index: Gpr,
+        scale: u8,
+        disp: i32,
+    },
+    UnalignedMove {
+        dst: Xmm,
+        src: VecOperand,
+    },
+    UnalignedStore {
+        src: Xmm,
+        base: Gpr,
+        disp: i32,
+    },
+    VecLaneArith {
+        op: LaneOp,
+        width: LaneWidth,
+        dst: Xmm,
+        src: Xmm,
+    },
+    VecShift {
+        width: LaneWidth,
+        kind: VecShiftKind,
+        count: VecShiftCount,
+        dst: Xmm,
+    },
+    VecShuffle {
+        selector: u8,
+        dst: Xmm,
+        src: Xmm,
+    },
+    VecCompare {
+        width: LaneWidth,
+        kind: VecCompareKind,
+        dst: Xmm,
+        src: Xmm,
+    },
+    Cmpsd {
+        predicate: CmpsdPredicate,
+        dst: Xmm,
+        src: FpOperand,
     },
     /// `ucomisd`, setting ZF/PF/CF for equal, unordered, and less-than.
     FpCompare {
@@ -466,6 +567,28 @@ pub fn xmm_from_index(index: u32) -> Result<Xmm, GprError> {
 }
 
 pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
+    if !SSE2_AVAILABLE
+        && program.iter().any(|inst| {
+            matches!(
+                inst,
+                GprInst::VecMove { .. }
+                    | GprInst::VecStore { .. }
+                    | GprInst::VecLogical { .. }
+                    | GprInst::VecArith { .. }
+                    | GprInst::VecMoveIndexed { .. }
+                    | GprInst::VecStoreIndexed { .. }
+                    | GprInst::UnalignedMove { .. }
+                    | GprInst::UnalignedStore { .. }
+                    | GprInst::VecLaneArith { .. }
+                    | GprInst::VecShift { .. }
+                    | GprInst::VecShuffle { .. }
+                    | GprInst::VecCompare { .. }
+                    | GprInst::Cmpsd { .. }
+            )
+        })
+    {
+        return Err(GprError::Unsupported("the SSE2 feature"));
+    }
     let mut encoder = X86_64Encoder::new();
     let mut labels = BTreeMap::new();
     let mut fixups = Vec::new();
@@ -776,6 +899,144 @@ pub fn encode_gpr(program: &[GprInst]) -> Result<EncodedGpr, GprError> {
             GprInst::VecArith { op, dst, src } => match op {
                 VecArithOp::AddQ => encoder.paddq_rr(src, dst),
                 VecArithOp::SubQ => encoder.psubq_rr(src, dst),
+            },
+            GprInst::VecMoveIndexed {
+                dst,
+                base,
+                index,
+                scale,
+                disp,
+            } => encoder
+                .movdqu_mr_index(disp, base, index, scale, dst)
+                .map_err(GprError::Address)?,
+            GprInst::VecStoreIndexed {
+                src,
+                base,
+                index,
+                scale,
+                disp,
+            } => encoder
+                .movdqu_rm_index(src, disp, base, index, scale)
+                .map_err(GprError::Address)?,
+            GprInst::UnalignedMove { dst, src } => match src {
+                VecOperand::Reg(src) => encoder.movups_rr(src, dst),
+                VecOperand::Memory { base, disp } => encoder.movups_mr(disp, base, dst),
+            },
+            GprInst::UnalignedStore { src, base, disp } => encoder.movups_rm(src, disp, base),
+            GprInst::VecLaneArith {
+                op,
+                width,
+                dst,
+                src,
+            } => match (width, op) {
+                (LaneWidth::L8, LaneOp::Add) => encoder.paddb_rr(src, dst),
+                (LaneWidth::L8, LaneOp::Sub) => encoder.psubb_rr(src, dst),
+                (LaneWidth::L16, LaneOp::Add) => encoder.paddw_rr(src, dst),
+                (LaneWidth::L16, LaneOp::Sub) => encoder.psubw_rr(src, dst),
+                (LaneWidth::L32, LaneOp::Add) => encoder.paddd_rr(src, dst),
+                (LaneWidth::L32, LaneOp::Sub) => encoder.psubd_rr(src, dst),
+                (LaneWidth::L64, LaneOp::Add) => encoder.paddq_rr(src, dst),
+                (LaneWidth::L64, LaneOp::Sub) => encoder.psubq_rr(src, dst),
+            },
+            GprInst::VecShuffle { selector, dst, src } => encoder.pshufd_i8rr(selector, src, dst),
+            GprInst::VecCompare {
+                width,
+                kind,
+                dst,
+                src,
+            } => match (width, kind) {
+                (LaneWidth::L8, VecCompareKind::Eq) => encoder.pcmpeqb_rr(src, dst),
+                (LaneWidth::L8, VecCompareKind::Gt) => encoder.pcmpgtb_rr(src, dst),
+                (LaneWidth::L16, VecCompareKind::Eq) => encoder.pcmpeqw_rr(src, dst),
+                (LaneWidth::L16, VecCompareKind::Gt) => encoder.pcmpgtw_rr(src, dst),
+                (LaneWidth::L32, VecCompareKind::Eq) => encoder.pcmpeqd_rr(src, dst),
+                (LaneWidth::L32, VecCompareKind::Gt) => encoder.pcmpgtd_rr(src, dst),
+                (LaneWidth::L64, _) => {
+                    return Err(GprError::Unsupported("a 64-bit vector compare"));
+                }
+            },
+            GprInst::Cmpsd {
+                predicate,
+                dst,
+                src,
+            } => {
+                let predicate = match predicate {
+                    CmpsdPredicate::Eq => 0,
+                    CmpsdPredicate::Lt => 1,
+                    CmpsdPredicate::Le => 2,
+                    CmpsdPredicate::Unordered => 3,
+                    CmpsdPredicate::NotEqual => 4,
+                    CmpsdPredicate::NotLess => 5,
+                    CmpsdPredicate::NotLessEqual => 6,
+                    CmpsdPredicate::Ordered => 7,
+                };
+                match src {
+                    FpOperand::Reg(src) => encoder.cmpsd_i8rr(predicate, src, dst),
+                    FpOperand::Memory { base, disp } => {
+                        encoder.cmpsd_i8mr(predicate, disp, base, dst);
+                    }
+                }
+            }
+            GprInst::VecShift {
+                width,
+                kind,
+                count,
+                dst,
+            } => match (width, kind, count) {
+                (LaneWidth::L16, VecShiftKind::Left, VecShiftCount::Imm(count)) => {
+                    encoder.psllw_i8r(count, dst)
+                }
+                (LaneWidth::L16, VecShiftKind::Left, VecShiftCount::Xmm(src)) => {
+                    encoder.psllw_rr(src, dst)
+                }
+                (LaneWidth::L16, VecShiftKind::RightLogical, VecShiftCount::Imm(count)) => {
+                    encoder.psrlw_i8r(count, dst)
+                }
+                (LaneWidth::L16, VecShiftKind::RightLogical, VecShiftCount::Xmm(src)) => {
+                    encoder.psrlw_rr(src, dst)
+                }
+                (LaneWidth::L16, VecShiftKind::RightArithmetic, VecShiftCount::Imm(count)) => {
+                    encoder.psraw_i8r(count, dst)
+                }
+                (LaneWidth::L16, VecShiftKind::RightArithmetic, VecShiftCount::Xmm(src)) => {
+                    encoder.psraw_rr(src, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::Left, VecShiftCount::Imm(count)) => {
+                    encoder.pslld_i8r(count, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::Left, VecShiftCount::Xmm(src)) => {
+                    encoder.pslld_rr(src, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::RightLogical, VecShiftCount::Imm(count)) => {
+                    encoder.psrld_i8r(count, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::RightLogical, VecShiftCount::Xmm(src)) => {
+                    encoder.psrld_rr(src, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::RightArithmetic, VecShiftCount::Imm(count)) => {
+                    encoder.psrad_i8r(count, dst)
+                }
+                (LaneWidth::L32, VecShiftKind::RightArithmetic, VecShiftCount::Xmm(src)) => {
+                    encoder.psrad_rr(src, dst)
+                }
+                (LaneWidth::L64, VecShiftKind::Left, VecShiftCount::Imm(count)) => {
+                    encoder.psllq_i8r(count, dst)
+                }
+                (LaneWidth::L64, VecShiftKind::Left, VecShiftCount::Xmm(src)) => {
+                    encoder.psllq_rr(src, dst)
+                }
+                (LaneWidth::L64, VecShiftKind::RightLogical, VecShiftCount::Imm(count)) => {
+                    encoder.psrlq_i8r(count, dst)
+                }
+                (LaneWidth::L64, VecShiftKind::RightLogical, VecShiftCount::Xmm(src)) => {
+                    encoder.psrlq_rr(src, dst)
+                }
+                (LaneWidth::L64, VecShiftKind::RightArithmetic, _) => {
+                    return Err(GprError::Unsupported("a 64-bit arithmetic vector shift"));
+                }
+                (LaneWidth::L8, _, _) => {
+                    return Err(GprError::Unsupported("an 8-bit vector shift"));
+                }
             },
             GprInst::FpCompare { left, right } => match right {
                 FpOperand::Reg(right) => encoder.ucomisd_rr(right, left),

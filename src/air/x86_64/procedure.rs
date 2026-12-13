@@ -12,9 +12,10 @@
 //! are explicit errors instead of a silent fallback.
 
 use super::{
-    CallTarget, Condition, DivideKind, FpOperand, FramePlan, GprError, GprInst, GprOperand,
-    GprWidth, Label, ShiftCount, ShiftKind, SlowExit, VecArithOp, VecLogicalOp, VecOperand, Xmm,
-    frame_enter, frame_leave, gpr_from_index, xmm_from_index,
+    CallTarget, CmpsdPredicate, Condition, DivideKind, FpOperand, FramePlan, GprError, GprInst,
+    GprOperand, GprWidth, Label, LaneOp, LaneWidth, ShiftCount, ShiftKind, SlowExit, VecArithOp,
+    VecCompareKind, VecLogicalOp, VecOperand, VecShiftCount, VecShiftKind, Xmm, frame_enter,
+    frame_leave, gpr_from_index, xmm_from_index,
 };
 use crate::air::{Allocation, Bank, Tmp};
 use crate::baseline::x86_64::Gpr;
@@ -146,6 +147,34 @@ pub enum AllocatedInst {
     },
     VecArith {
         op: VecArithOp,
+        dst: Place,
+        src: Place,
+    },
+    VecLaneArith {
+        op: LaneOp,
+        width: LaneWidth,
+        dst: Place,
+        src: Place,
+    },
+    VecShift {
+        width: LaneWidth,
+        kind: VecShiftKind,
+        count: VecShiftCount,
+        dst: Place,
+    },
+    VecShuffle {
+        selector: u8,
+        dst: Place,
+        src: Place,
+    },
+    VecCompare {
+        width: LaneWidth,
+        kind: VecCompareKind,
+        dst: Place,
+        src: Place,
+    },
+    Cmpsd {
+        predicate: CmpsdPredicate,
         dst: Place,
         src: Place,
     },
@@ -530,6 +559,72 @@ fn lower_into(
                 dst: xmm(dst)?,
                 src: xmm(src)?,
             }),
+            AllocatedInst::VecLaneArith {
+                op,
+                width,
+                dst,
+                src,
+            } => out.push(GprInst::VecLaneArith {
+                op,
+                width,
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::VecShift {
+                width,
+                kind,
+                count,
+                dst,
+            } => {
+                out.push(GprInst::VecShift {
+                    width,
+                    kind,
+                    count,
+                    dst: xmm(dst)?,
+                });
+            }
+            AllocatedInst::VecShuffle { selector, dst, src } => out.push(GprInst::VecShuffle {
+                selector,
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::VecCompare {
+                width,
+                kind,
+                dst,
+                src,
+            } => out.push(GprInst::VecCompare {
+                width,
+                kind,
+                dst: xmm(dst)?,
+                src: xmm(src)?,
+            }),
+            AllocatedInst::Cmpsd {
+                predicate,
+                dst,
+                src,
+            } => {
+                let src = match src {
+                    Place::Xmm(register) => FpOperand::Reg(register),
+                    Place::Stack { disp, byte_size } => {
+                        check_slot(GprWidth::W64, byte_size)?;
+                        FpOperand::Memory {
+                            base: Gpr::Rbp,
+                            disp,
+                        }
+                    }
+                    _ => {
+                        return Err(ProcedureError::Gpr(GprError::Unsupported(
+                            "this scalar compare source",
+                        )));
+                    }
+                };
+                out.push(GprInst::Cmpsd {
+                    predicate,
+                    dst: xmm(dst)?,
+                    src,
+                });
+            }
             AllocatedInst::Call(target) => out.push(GprInst::Call(target)),
             AllocatedInst::SlowExit(reason) => out.push(GprInst::SlowExit(reason)),
             AllocatedInst::Return => {
