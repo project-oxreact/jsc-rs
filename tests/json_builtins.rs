@@ -380,11 +380,19 @@ fn revivers_are_callable_values() {
 }
 
 #[test]
+fn replacers_and_to_json_run_on_the_vm() {
+    for (source, expected) in [
+        ("JSON.stringify({toJSON(){return 1}})", "1"),
+        ("JSON.stringify([{__proto__:{toJSON(){return 1}}}])", "[1]"),
+        ("JSON.stringify({}, function (k, v) { return v })", "{}"),
+    ] {
+        assert_eq!(eval(source).unwrap().to_string(), expected);
+    }
+}
+
+#[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
-        "JSON.stringify({toJSON(){return 1}})",
-        "JSON.stringify([{__proto__:{toJSON(){return 1}}}])",
-        "JSON.stringify({}, function (k, v) { return v })",
         // Raw JSON values still require additional intrinsic methods.
         "JSON.rawJSON('1')",
         "JSON.isRawJSON({})",
@@ -473,16 +481,8 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         "json-stringify-gap-calculation-should-be-after-replacer-check.js",
         None,
     ),
-    // Its slow path uses a callable replacer.
-    (
-        "json-stringify-space-fast-path.js",
-        Some("opcode: \"op_call\""),
-    ),
-    // Arrow functions as replacers and `toJSON`.
-    (
-        "json-stringify-empty-array-property.js",
-        Some("opcode: \"op_call\""),
-    ),
+    ("json-stringify-space-fast-path.js", None),
+    ("json-stringify-empty-array-property.js", None),
     ("json-stringify-surrogate-pairs.js", None),
     ("json-stringify-out-of-memory.js", None),
     ("json-fast-stringifier-on-cyclic-structure.js", None),

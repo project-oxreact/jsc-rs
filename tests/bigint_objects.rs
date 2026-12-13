@@ -237,16 +237,21 @@ fn bigint_is_called_not_constructed() {
 }
 
 #[test]
+fn stringify_runs_the_bigint_hook_before_refusing_the_value() {
+    assert_eq!(
+        text("BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify(1n)"),
+        r#""J""#
+    );
+    assert_eq!(
+        text(
+            "BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify({a: Object(2n)})"
+        ),
+        r#"{"a":"J"}"#
+    );
+}
+
+#[test]
 fn what_needs_script_inside_a_conversion_is_refused_by_name() {
-    // A `toJSON` that a BigInt reaches would run before JSON refuses it.
-    refused(
-        "BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify(1n)",
-        "toJSON",
-    );
-    refused(
-        "BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify({a: Object(2n)})",
-        "toJSON",
-    );
     // Object.prototype's toString and valueOf are reached only without BigInt's.
     refused(
         "delete BigInt.prototype.toString; (1n).toString()",

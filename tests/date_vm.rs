@@ -206,6 +206,26 @@ fn to_json_and_the_gmt_alias() {
     assert_eq!(out, ["1970-01-01T00:00:00.000Z null null true abc abc"]);
 }
 
+#[test]
+fn stringify_observes_date_overrides() {
+    for (source, expected) in [
+        ("let d=new Date(0);d.toJSON=()=>0;JSON.stringify(d)", "0"),
+        (
+            "let d=new Date(0);d.toISOString=()=>0;JSON.stringify([d])",
+            "[0]",
+        ),
+        (
+            "let d=new Date(0);d.valueOf=()=>NaN;JSON.stringify(d)",
+            "null",
+        ),
+    ] {
+        assert_eq!(
+            script(source).execute_value(10_000).unwrap().to_string(),
+            expected
+        );
+    }
+}
+
 /// Every one of these must fail loudly, never produce a value.
 #[test]
 fn unsupported_paths_fail_explicitly() {
@@ -218,9 +238,6 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).toLocaleTimeString()",
         "new Date(0).toTemporalInstant()",
         "new Date(0).toLocaleString()",
-        "let d=new Date(0);d.toJSON=()=>0;JSON.stringify(d)",
-        "let d=new Date(0);d.toISOString=()=>0;JSON.stringify([d])",
-        "let d=new Date(0);d.valueOf=()=>NaN;JSON.stringify(d)",
         "let d=new Date(0);d.toString=()=>1;print(d)",
         "[[new Date(0)], 2].toString()",
         "'abc'.indexOf(new Date(0))",

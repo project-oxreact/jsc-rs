@@ -193,34 +193,6 @@ impl ObjectRef {
         })
     }
 
-    /// The iterative JSON writer cannot enter script. Only use the slot
-    /// when the observable calls all select the intrinsic implementations.
-    pub(super) fn date_json(&self, hook: Value) -> Result<Option<R>, Error> {
-        if self.0.realm.host_constructors.borrow().get(&hook) != Some(&method("toJSON")) {
-            if matches!(self.0.realm.load(hook)?, R::Object(f) if f.is_callable()?) {
-                return Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "Date toJSON",
-                });
-            }
-            return Ok(None);
-        }
-        let time = self.intrinsic_date_number()?;
-        if !time.is_finite() {
-            return Ok(Some(Word::NULL.into()));
-        }
-        if !self.date_builtin("toISOString".into(), "toISOString")? {
-            return Err(Error::Unsupported {
-                offset: 0,
-                opcode: "Date toISOString",
-            });
-        }
-        let text = crate::date_utc::UtcDate::new(time)
-            .to_iso_string()
-            .map_err(|_| Error::Heap)?;
-        Ok(Some(R::text(&text)))
-    }
-
     /// C snapshots share a data-only prototype within each context. Never
     /// discard changes to the intrinsic properties during that translation.
     pub(crate) fn pristine_date_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {

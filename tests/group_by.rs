@@ -309,7 +309,7 @@ fn group_by_matches_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_group_by_stress_files_document_known_gaps() {
+fn pinned_group_by_stress_files_match_native() {
     let root = PathBuf::from(
         std::env::var_os("WEBKIT_SOURCE")
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
@@ -320,16 +320,7 @@ fn pinned_group_by_stress_files_document_known_gaps() {
         let expected = run_file(&native, Some(&lib), &path);
         let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
         assert_success(&format!("native {name}"), &expected);
-        // The position of the unsupported call changes with bytecode
-        // layout. Require a single diagnostic with a valid instruction
-        // offset and the same opcode, and no partial script output.
-        assert_eq!(actual.status.code(), Some(1), "{name}");
-        assert!(actual.stdout.is_empty(), "{name}");
-        let diagnostic = std::str::from_utf8(&actual.stderr).unwrap().trim_end();
-        let offset = diagnostic
-            .strip_prefix("Execution error: Unsupported { offset: ")
-            .and_then(|tail| tail.strip_suffix(r#", opcode: "op_call" }"#))
-            .and_then(|value| value.parse::<usize>().ok());
-        assert!(offset.is_some(), "{name}: {diagnostic}");
+        assert_success(&format!("rust {name}"), &actual);
+        assert_eq!(actual.stdout, expected.stdout, "{name}");
     }
 }

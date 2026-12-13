@@ -421,13 +421,6 @@ impl Compiler<'_> {
         for &arg in arguments {
             inputs.push(self.expr(p, arg, next)?);
         }
-        if let Callee::Host(Host::Json(interpreter::JsonMethod::Stringify)) = callee
-            && !construct
-            && inputs.len() >= 3
-            && inputs[2] < FIRST_CONSTANT_REGISTER
-        {
-            self.prepare_json_gap(&mut inputs, call)?;
-        }
         if let Callee::Host(Host::Number) = callee
             && let Some(first) = inputs.first_mut()
         {

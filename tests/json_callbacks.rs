@@ -106,3 +106,87 @@ fn revive_budget() {
     exhaust("JSON.parse('['+'1,'.repeat(100)+'0]', (k,v)=>v)");
     exhaust("JSON.parse('1',()=>{let i=1000;while(i-->0){} })");
 }
+
+const STRINGIFY: &[(&str, &str)] = &[
+    (
+        r#"let log=[],a={get b(){log.push('get');delete this.d;this.c=9;this.e=7;return {get toJSON(){log.push('hook');return function(k){log.push('call'+k);gc();return 1}}}},c:2,d:3};
+let s=JSON.stringify(a,function(k,v){log.push((this===a?'a':'r')+k+arguments.length);return k==='d'?5:v});print(s,log.join(','))"#,
+        r#"{"b":1,"c":9,"d":5} r2,get,hook,callb,ab2,ac2,ad2"#,
+    ),
+    (
+        r#"let a=[1,,3];Object.setPrototypeOf(a,{1:4});let s=JSON.stringify(a,function(k,v){if(k==='0'){this.length=2;return undefined}return v});print(s);print(JSON.stringify([Symbol(),undefined,function(){}],(k,v)=>v));print(JSON.stringify({},()=>undefined))"#,
+        "[null,4,null]\n[null,null,null]\nundefined",
+    ),
+    (
+        r#"let a={get first(){print('first');return 1},get x(){print('second');return 2}};print(JSON.stringify(a));let f=function(){};f.toJSON=k=>k;print(JSON.stringify({x:f,y:1}));print(JSON.stringify({toJSON(){return {toJSON(){throw 3},n:4}}}))"#,
+        r#"first
+second
+{"first":1,"x":2}
+{"x":"x","y":1}
+{"n":4}"#,
+    ),
+    (
+        r#"let d=new Date(0),x=new Date(NaN);d.toISOString=()=>5; print(JSON.stringify([x,d,new Date(0)],(k,v)=>v));try{JSON.stringify([1n],(k,v)=>v)}catch(e){print(e.name,e.message)}
+print(JSON.stringify(new BigInt64Array([2n,3n]),(k,v)=>typeof v==='bigint'?String(v):v));BigInt.prototype.toJSON=function(k){'use strict';return k+typeof this};print(JSON.stringify([1n,Object(2n)]))"#,
+        r#"[null,5,"1970-01-01T00:00:00.000Z"]
+TypeError JSON.stringify cannot serialize BigInt.
+{"0":"2","1":"3"}
+["0bigint","1object"]"#,
+    ),
+    (
+        r#"let a=new Uint8Array([1,2]);a.x=8;print(JSON.stringify(a,function(k,v){if(k==='0'){gc();this[1]=4}return v}));let d={};d.d=d;print(JSON.stringify(d,(k,v)=>k?undefined:v));try{JSON.stringify({a:1},function(k,v){return k?this:v})}catch(e){print(e.name,e.message)}"#,
+        r#"{"0":1,"1":4,"x":8}
+{}
+TypeError JSON.stringify cannot serialize cyclic structures."#,
+    ),
+    (
+        r#"let s=JSON.stringify;try{s({get a(){throw 5}})}catch(e){print(e)}try{s({get toJSON(){throw 6}})}catch(e){print(e)}try{s([1],(k,v)=>{if(k)throw 7;return v})}catch(e){print(e)}
+let shared={x:1};print(s([shared,shared],function(k,v){gc();return k==='x'?JSON.parse(s(v,(k,v)=>v))+1:v}))"#,
+        r#"5
+6
+7
+[{"x":2},{"x":2}]"#,
+    ),
+    (
+        r#"let log=[];let p=new Proxy({a:1,b:2},{ownKeys(t){log.push('keys');return ['b','a']},getOwnPropertyDescriptor(t,k){log.push('d'+k);return {enumerable:true,configurable:true}},get(t,k){log.push('g'+k);return t[k]}});print(JSON.stringify(p),log.join('/'));log=[];let a=new Proxy([1,2],{get(t,k){log.push(k);return t[k]}});print(JSON.stringify(a),log.join('/'))"#,
+        r#"{"b":2,"a":1} gtoJSON/keys/db/da/gb/ga
+[1,2] toJSON/length/0/1"#,
+    ),
+    (
+        r#"let p=new Proxy(function(){},{apply(t,r,args){print(args[0],r[args[0]]===args[1]);return args[1]}});print(JSON.stringify({a:1},p));let {proxy,revoke}=Proxy.revocable([],{});revoke();let gap=new Number(2);gap.valueOf=()=>{throw 42};try{JSON.stringify({},proxy,gap)}catch(e){print(e.name,e.message)}"#,
+        " true\na true\n{\"a\":1}\nTypeError Array.isArray cannot be called on a Proxy that has been revoked",
+    ),
+    (
+        r#"let log=[],x=new String('a'),gap=new Number(8);x.toString=function(){log.push('x');return 'b'};let keys=new Proxy([x,'a','b',1n],{get(t,k){log.push(k);return t[k]}});gap.valueOf=()=>{log.push('gap');keys[1]='z';return 0};print(JSON.stringify({a:1,b:2},keys,gap),log.join('/'));let y=new Number(1);y.valueOf=()=>9;print(JSON.stringify([x,y],(k,v)=>v))"#,
+        r#"{"b":2,"a":1} length/0/x/1/2/3/gap
+["b",9]"#,
+    ),
+    (
+        r#"let r=createGlobalObject(),s=r.JSON.stringify;print(s([1],function(k,v){print(k,this instanceof r.Object);return v}));try{s(2n)}catch(e){print(e instanceof r.TypeError)}let old=JSON.stringify;JSON.stringify=()=>4;print(JSON.stringify(3),old.call(null,3,(k,v)=>v))"#,
+        " true\n0 false\n[1]\ntrue\n4 3",
+    ),
+    (
+        r#"let a={};a.a=a;let b={toJSON(k){return k}};print(JSON.stringify({b,a},(k,v)=>k==='a'?b:v));let called=0;let x=Object.create({get toJSON(){called++;return function(k){return this.a+k}}});x.a=2;print(JSON.stringify({z:x}),called)"#,
+        r#"{"b":"b","a":{}}
+{"z":"2z"} 1"#,
+    ),
+];
+#[test]
+fn stringify() {
+    for &(s, expected) in STRINGIFY {
+        assert_eq!(run(s), expected, "{s}")
+    }
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_stringify() {
+    for &(s, _) in STRINGIFY {
+        compare(s)
+    }
+}
+#[test]
+fn stringify_budget() {
+    exhaust("JSON.stringify(new Array(120),(k,v)=>v)");
+    exhaust("JSON.stringify({get x(){let i=1000;while(i-->0){}return 1}})");
+    exhaust("JSON.stringify({toJSON(){let i=1000;while(i-->0){}return 1}})");
+}

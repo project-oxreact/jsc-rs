@@ -947,11 +947,7 @@ impl Compiler<'_> {
                 let length = self.numeric_input(first)?;
                 (Host::ArrayBuffer, vec![length, first + 1])
             }
-            Json(true) => {
-                let mut inputs = vec![first, first + 1, first + 2];
-                self.prepare_json_gap(&mut inputs, call)?;
-                (Host::Json(interpreter::JsonMethod::Stringify), inputs)
-            }
+            Json(true) => return Ok((self.json_stringify_frame(first)?, 3)),
             Json(false) => return Ok((self.json_parse_frame(first)?, 2)),
             DollarGlobalObjectFor => {
                 let args = self.local()?;

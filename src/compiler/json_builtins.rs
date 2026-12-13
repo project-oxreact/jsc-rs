@@ -16,58 +16,6 @@ pub(super) fn call(
 
 use super::{Callee, Compiler, Host, Register, Unsigned, conversion::Hint, opcode};
 
-impl Compiler<'_> {
-    /// Only boxed numbers and strings invoke conversion hooks. The replacer
-    /// list must survive those hooks even if they mutate the original array.
-    pub(super) fn prepare_json_gap(
-        &mut self,
-        inputs: &mut [i32],
-        call: (usize, usize),
-    ) -> super::Result<()> {
-        let gap = inputs[2];
-        let kind = self.emit_call(
-            Callee::Host(Host::Json(JsonMethod::GapType)),
-            &[gap],
-            call,
-            false,
-        )?;
-        let list = self.snapshot(inputs[1])?;
-        let converted = self.snapshot(gap)?;
-        let number = self.out.new_label();
-        let done = self.out.new_label();
-        self.out
-            .branch(opcode("op_jundefined_or_null"), &[Register(kind)], done)?;
-        let keys = self.emit_call(
-            Callee::Host(Host::Json(JsonMethod::PropertyList)),
-            &[list],
-            call,
-            false,
-        )?;
-        self.mov(list, keys)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(kind)], number)?;
-        let primitive = self.primitive(gap, call, Hint::String)?;
-        let text = self.emit_call(
-            Callee::Host(Host::FunctionString),
-            &[primitive],
-            call,
-            false,
-        )?;
-        self.mov(converted, text)?;
-        self.out.branch(opcode("op_jmp"), &[], done)?;
-        self.out.bind(number)?;
-        let primitive = self.primitive(gap, call, Hint::Number)?;
-        self.emit(
-            "op_to_number",
-            &[Register(converted), Register(primitive), Unsigned(0)],
-        )?;
-        self.out.bind(done)?;
-        inputs[1] = list;
-        inputs[2] = converted;
-        Ok(())
-    }
-}
-
 use super::{BinaryOp, Word};
 use crate::interpreter::{ObjectMethod, ReflectMethod};
 
@@ -78,8 +26,8 @@ impl Compiler<'_> {
 
     // Capture the length or enumerable own string keys before visiting any
     // children. Both operations can invoke proxy traps and throw.
-    fn json_keys(&mut self, value: i32) -> super::Result<i32> {
-        let array = self.emit_call(Callee::Host(Host::IsArray), &[value], (0, 0), false)?;
+    fn json_keys(&mut self, value: i32, list: Option<i32>) -> super::Result<i32> {
+        let array = self.json_step(JsonMethod::Array, &[value])?;
         let object = self.out.new_label();
         let done = self.out.new_label();
         self.out
@@ -87,6 +35,11 @@ impl Compiler<'_> {
         let keys = self.array_like_length(value, (0, 0))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(object)?;
+        if let Some(list) = list {
+            self.mov(keys, list)?;
+            self.out
+                .branch(opcode("op_jnundefined_or_null"), &[Register(list)], done)?;
+        }
         let names = self.object_with_proxy(ObjectMethod::Keys, &[value], (0, 0))?;
         self.mov(keys, names)?;
         self.out.bind(done)?;
@@ -115,7 +68,7 @@ impl Compiler<'_> {
         let object = self.conversion_test("op_is_object", value)?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(object)], invoke)?;
-        let keys = self.json_keys(value)?;
+        let keys = self.json_keys(value, None)?;
         self.json_step(Enter, &[state, value, keys])?;
         self.out.branch(opcode("op_jmp"), &[], next)?;
         self.out.bind(leave)?;
@@ -188,5 +141,152 @@ impl Compiler<'_> {
         )?;
         self.out.bind(done)?;
         Ok(())
+    }
+}
+
+impl Compiler<'_> {
+    // The list is captured before space is converted. Only string and number
+    // primitives and wrappers participate. Convert before deduplication.
+    fn json_list(&mut self, replacer: i32, callable: i32) -> super::Result<i32> {
+        use JsonMethod::*;
+        let undef = self.constant(Word::UNDEFINED)?;
+        let result = self.snapshot(undef)?;
+        let step = self.out.new_label();
+        let skip = self.out.new_label();
+        let finish = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], done)?;
+        let array = self.json_step(Array, &[replacer])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(array)], done)?;
+        let length = self.array_like_length(replacer, (0, 0))?;
+        let list = self.json_step(EmptyList, &[])?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let index = self.snapshot(zero)?;
+        let count = self.snapshot(zero)?;
+        self.out.bind(step)?;
+        let more = self.binary(BinaryOp::Lt, index, length, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        let item = self.get_member((replacer, index))?;
+        let allowed = self.json_step(ListItem, &[item])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(allowed)], skip)?;
+        let primitive = self.string_argument(item, (0, 0))?;
+        let name = self.local()?;
+        self.emit("op_to_string", &[Register(name), Register(primitive)])?;
+        self.set_member((list, count), name, true)?;
+        self.emit("op_inc", &[Register(count), Unsigned(0)])?;
+        self.out.bind(skip)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], step)?;
+        self.out.bind(finish)?;
+        let unique = self.json_step(PropertyList, &[list])?;
+        self.mov(result, unique)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    // Space and post-replacer values both perform observable coercion
+    // only for boxed strings and numbers.
+    fn json_unbox(&mut self, value: i32) -> super::Result<i32> {
+        let kind = self.json_step(JsonMethod::GapType, &[value])?;
+        let result = self.snapshot(value)?;
+        let number = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(kind)], done)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(kind)], number)?;
+        let primitive = self.string_argument(value, (0, 0))?;
+        self.emit("op_to_string", &[Register(result), Register(primitive)])?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(number)?;
+        let primitive = self.primitive(value, (0, 0), Hint::Number)?;
+        self.emit(
+            "op_to_number",
+            &[Register(result), Register(primitive), Unsigned(0)],
+        )?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
+    pub(super) fn json_stringify_frame(&mut self, first: i32) -> super::Result<i32> {
+        use JsonMethod::*;
+        let replacer = first + 1;
+        let callable =
+            self.emit_call(Callee::Host(Host::IsCallable), &[replacer], (0, 0), false)?;
+        let list = self.json_list(replacer, callable)?;
+        let gap = self.json_unbox(first + 2)?;
+        let slow = self.out.new_label();
+        let next = self.out.new_label();
+        let close = self.out.new_label();
+        let replace = self.out.new_label();
+        let write = self.out.new_label();
+        let finish = self.out.new_label();
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], slow)?;
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(list)], slow)?;
+        let result = self.json_step(Stringify, &[first, gap])?;
+        let null = self.constant(Word::NULL)?;
+        let retry = self.binary(BinaryOp::StrictEq, result, null, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(retry)], done)?;
+        self.out.bind(slow)?;
+        let state = self.json_step(Begin, &[first, gap])?;
+        self.out.bind(next)?;
+        let key = self.json_step(Next, &[state])?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(key)], close)?;
+        let holder = self.json_step(Holder, &[state])?;
+        let value = self.get_member((holder, key))?;
+        let check = self.json_step(Hook, &[value])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(check)], replace)?;
+        let hook = self.iterator_member(value, "toJSON")?;
+        let valid = self.emit_call(Callee::Host(Host::IsCallable), &[hook], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(valid)], replace)?;
+        let converted = self.emit_call_with_receiver(
+            Callee::Register(hook),
+            &[key],
+            (0, 0),
+            false,
+            Some(value),
+        )?;
+        self.mov(value, converted)?;
+        self.out.bind(replace)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(callable)], write)?;
+        let replaced = self.emit_call_with_receiver(
+            Callee::Register(replacer),
+            &[key, value],
+            (0, 0),
+            false,
+            Some(holder),
+        )?;
+        self.mov(value, replaced)?;
+        self.out.bind(write)?;
+        let value = self.json_unbox(value)?;
+        let descend = self.json_step(Emit, &[state, value])?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(descend)], next)?;
+        let keys = self.json_keys(value, Some(list))?;
+        self.json_step(Enter, &[state, value, keys])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(close)?;
+        let root = self.json_step(AtRoot, &[state])?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(root)], finish)?;
+        self.json_step(Leave, &[state])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(finish)?;
+        let text = self.json_step(Finish, &[state])?;
+        self.mov(result, text)?;
+        self.out.bind(done)?;
+        Ok(result)
     }
 }

@@ -695,7 +695,7 @@ impl Compiler<'_> {
                 "Uint8Array" if key == "fromHex" => return Some(Host::Uint8FromHex),
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
                 "Object" | "Reflect" => return None,
-                "JSON" if key == "stringify" => return Some(Host::Json(JsonMethod::Stringify)),
+                "JSON" => return None,
                 // A shell lets a script replace any property of Number, so the
                 // call reads the property and calls what it finds.
                 "Number" if self.shell => return None,

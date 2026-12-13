@@ -43,7 +43,18 @@ impl Sources {
 
 pub(in crate::interpreter::object) struct Walk {
     stack: Vec<Cursor>,
-    sources: Sources,
+    mode: Mode,
+}
+
+enum Mode {
+    Revive(Sources),
+    Serialize(Output),
+}
+
+struct Output {
+    writer: Writer,
+    active: HashSet<Value>,
+    omitted: bool,
 }
 
 struct Cursor {
@@ -54,6 +65,7 @@ struct Cursor {
     index: u32,
     key: R,
     original: bool,
+    wrote: bool,
 }
 
 impl Walk {
@@ -77,14 +89,16 @@ impl Walk {
     }
 
     fn original(&self, value: &R) -> Result<(bool, Option<Range<usize>>), Error> {
+        let Mode::Revive(sources) = &self.mode else {
+            return Ok((false, None));
+        };
         if self.stack.len() == 1 {
-            return Ok((true, self.sources.root.clone()));
+            return Ok((true, sources.root.clone()));
         }
         let frame = self.current()?;
         if frame.original
             && let R::String(key) = &frame.key
-            && let Some(item) = self
-                .sources
+            && let Some(item) = sources
                 .entries
                 .get(&(frame.holder.0.id, PropertyKey::string(key.as_ref())))
             && (super::super::builtins::same_value(&item.value, value)
@@ -113,7 +127,15 @@ impl Walk {
             }
             _ => return Err(Error::Heap),
         };
+        if let Mode::Serialize(output) = &mut self.mode {
+            if keys.is_none() {
+                output.writer.begin_array()
+            } else {
+                output.writer.begin_object()
+            }
+        }
         self.stack.push(Cursor {
+            wrote: false,
             holder: holder.clone(),
             keys,
             length,
@@ -141,6 +163,21 @@ impl super::super::Runtime<'_> {
     }
 
     pub(super) fn start_reviver(&self, result: R, sources: Sources) -> Result<R, Error> {
+        self.start_walk(result, Mode::Revive(sources))
+    }
+
+    pub(super) fn start_output(&self, result: R, gap: &R) -> Result<R, Error> {
+        self.start_walk(
+            result,
+            Mode::Serialize(Output {
+                writer: Writer::new(&Self::json_gap(gap), MAX_OUTPUT),
+                active: HashSet::new(),
+                omitted: false,
+            }),
+        )
+    }
+
+    fn start_walk(&self, result: R, mode: Mode) -> Result<R, Error> {
         let holder = self.json_record(Some(("", result)))?;
         let root = Cursor {
             holder,
@@ -149,11 +186,12 @@ impl super::super::Runtime<'_> {
             index: 0,
             key: R::text(""),
             original: true,
+            wrote: false,
         };
         let mut token = self.json_record(None)?;
         Rc::get_mut(&mut token.0).ok_or(Error::Heap)?.json = Some(Box::new(RefCell::new(Walk {
             stack: vec![root],
-            sources,
+            mode,
         })));
         Ok(R::Object(token))
     }
@@ -182,16 +220,123 @@ impl super::super::Runtime<'_> {
                 walk.enter(value, keys)?;
                 Ok(UNDEFINED)
             }
-            (JsonMethod::Leave, []) => Ok(R::Object(walk.stack.pop().ok_or(Error::Heap)?.holder)),
+            (JsonMethod::Leave, []) => {
+                let frame = walk.stack.pop().ok_or(Error::Heap)?;
+                if let Mode::Serialize(output) = &mut walk.mode {
+                    output.active.remove(&frame.holder.0.id);
+                    if frame.keys.is_none() {
+                        output.writer.end_array(!frame.wrote)
+                    } else {
+                        output.writer.end_object(!frame.wrote)
+                    }
+                    if output.writer.exceeded() {
+                        return Err(self.throw("RangeError", "Out of memory", site));
+                    }
+                }
+                Ok(R::Object(frame.holder))
+            }
+            (JsonMethod::Emit, [v]) => {
+                let Walk {
+                    mode: Mode::Serialize(output),
+                    stack,
+                } = &mut *walk
+                else {
+                    return Err(Error::Heap);
+                };
+                let root = stack.len() == 1;
+                let holder = stack.last_mut().ok_or(Error::Heap)?;
+                let descend = output.write(v, holder, root, self, site)?;
+                Ok(Word::from_bool(descend).into())
+            }
+            (JsonMethod::Finish, []) => {
+                let Mode::Serialize(output) = &mut walk.mode else {
+                    return Err(Error::Heap);
+                };
+                let writer = std::mem::replace(&mut output.writer, Writer::new(&[], 0));
+                if output.omitted {
+                    Ok(UNDEFINED)
+                } else {
+                    Ok(R::String(writer.finish().into()))
+                }
+            }
             (JsonMethod::Context, [value]) => {
+                let Mode::Revive(sources) = &walk.mode else {
+                    return Err(Error::Heap);
+                };
                 let source = walk
                     .original(value)?
                     .1
-                    .map(|range| ("source", R::String(Arc::from(&walk.sources.text[range]))));
+                    .map(|range| ("source", R::String(Arc::from(&sources.text[range]))));
                 Ok(R::Object(self.json_record(source)?))
             }
             (JsonMethod::AtRoot, []) => Ok(Word::from_bool(walk.stack.len() == 1).into()),
             _ => Err(self.unsupported(site)),
         }
+    }
+}
+
+impl Output {
+    // Return true only when bytecode must collect keys and descend.
+    // Delay the separator until after the replacer can omit the member.
+    fn write(
+        &mut self,
+        input: &R,
+        holder: &mut Cursor,
+        root: bool,
+        runtime: &super::super::Runtime<'_>,
+        site: Site<'_>,
+    ) -> Result<bool, Error> {
+        let value = match input {
+            R::Object(o) if o.is_callable()? => UNDEFINED,
+            R::Object(o) => o.boxed_value().map_or_else(|| input.clone(), |(_, v)| v),
+            _ => input.clone(),
+        };
+        let omit =
+            matches!(value, R::Symbol(_)) || value.as_scalar().is_some_and(Word::is_undefined);
+        if omit && (root || holder.keys.is_some()) {
+            self.omitted |= root;
+            return Ok(false);
+        }
+        let w = &mut self.writer;
+        if !root {
+            w.member(!holder.wrote);
+            holder.wrote = true;
+            if holder.keys.is_some() {
+                w.key(&holder.key.try_string_units(MAX_OUTPUT)?);
+            }
+        }
+        let mut descend = false;
+        match value {
+            R::Symbol(_) => w.null(),
+            R::Scalar(word) => {
+                if let Some(n) = word.as_number() {
+                    w.number(n)
+                } else if let Some(b) = word.as_bool() {
+                    w.boolean(b)
+                } else {
+                    w.null()
+                }
+            }
+            R::String(_) | R::Rope(_) => w.string(&value.try_string_units(MAX_OUTPUT)?),
+            R::BigInt(_) => {
+                return Err(
+                    runtime.throw_type_error("JSON.stringify cannot serialize BigInt.", site)
+                );
+            }
+            R::Object(o) => {
+                if !self.active.insert(o.0.id) {
+                    return Err(runtime.throw_type_error(
+                        "JSON.stringify cannot serialize cyclic structures.",
+                        site,
+                    ));
+                }
+                descend = true;
+            }
+            R::RegExp { .. } => return Err(runtime.unsupported(site)),
+        }
+        if w.exceeded() {
+            return Err(runtime.throw("RangeError", "Out of memory", site));
+        }
+        Ok(descend)
     }
 }

@@ -9,14 +9,9 @@
 //! WebKit text is copied here, so only the repository BSD-3-Clause license
 //! applies; the adapted parser and writer carry the upstream notices.
 //!
-//! # Gaps
-//!
-//! Script replacers are unsupported. A reviver or replacer
-//! that is not a function or a property list is ignored, as
-//! it is natively, and an array `replacer` selects the property names of
-//! objects. Serialization supports the intrinsic Date `toJSON` but cannot
-//! run script hooks or accessors. There is no support for
-//! `JSON.rawJSON` or `JSON.isRawJSON`.
+//! The VM performs observable property reads and callback calls. The plain
+//! writer only inspects data descriptors. It can abandon an attempt at any
+//! point without repeating script or consuming an observable iterator.
 //!
 //! # Bounds
 //!
@@ -65,8 +60,15 @@ pub(crate) enum JsonMethod {
     Context,
     AtRoot,
     Stringify,
+    Array,
     GapType,
     PropertyList,
+    EmptyList,
+    ListItem,
+    Begin,
+    Hook,
+    Emit,
+    Finish,
 }
 
 mod walk;
@@ -88,17 +90,43 @@ impl super::Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
-        if method == JsonMethod::Stringify
-            && matches!(arg(1), R::Object(object) if object.is_callback())
-        {
-            return Err(Error::Unsupported {
-                offset: site.offset,
-                opcode: "op_call",
-            });
-        }
         match method {
-            // These two internal calls let the compiler run a boxed gap's
-            // conversion hooks on the VM stack after collecting the names.
+            JsonMethod::Array => {
+                let mut item = arg(0).clone();
+                while let R::Object(ref proxy) = item
+                    && proxy.is_proxy()
+                {
+                    let slots = self
+                        .realm
+                        .space
+                        .live_proxy(proxy.identity())
+                        .map_err(|error| match error {
+                            ObjError::TypeError(_) => self.throw_type_error(
+                                "Array.isArray cannot be called on a Proxy that has been revoked",
+                                site,
+                            ),
+                            _ => Error::Heap,
+                        })?;
+                    item = self.realm.load(slots.target)?;
+                }
+                Ok(Word::from_bool(item.is_array()).into())
+            }
+            JsonMethod::EmptyList => self.array(Vec::new()),
+            JsonMethod::ListItem => Ok(Word::from_bool(match arg(0) {
+                R::Object(o) => {
+                    o.is_string_wrapper()
+                        || self
+                            .realm
+                            .boxed_scalar(o.identity())
+                            .is_some_and(|w| w.is_number())
+                }
+                other => other.is_string_like() || other.as_scalar().is_some_and(|w| w.is_number()),
+            })
+            .into()),
+            JsonMethod::Hook => {
+                Ok(Word::from_bool(arg(0).is_object_like() || arg(0).is_bigint()).into())
+            }
+            JsonMethod::Begin => self.start_output(arg(0).clone(), arg(1)),
             JsonMethod::GapType => match arg(0) {
                 R::Object(o) if o.wrapped_text().is_some() => Ok(Word::TRUE.into()),
                 R::Object(o)
@@ -112,29 +140,32 @@ impl super::Runtime<'_> {
                 _ => Ok(UNDEFINED),
             },
             JsonMethod::PropertyList => {
-                if matches!(arg(0), R::Object(o) if o.is_callback()) {
-                    return Err(self.unsupported(site));
+                // The VM has already read and converted each candidate once.
+                let R::Object(list) = arg(0) else {
+                    return Err(Error::Heap);
+                };
+                let mut seen = HashSet::new();
+                let mut names = Vec::new();
+                for i in 0..list.array_length()? {
+                    let value = list.array_get(i)?;
+                    if seen.insert(value.try_string_units(MAX_OUTPUT)?.into_owned()) {
+                        names.push(value);
+                    }
                 }
-                match self.json_property_list(arg(0), site)? {
-                    None => Ok(UNDEFINED),
-                    Some(names) => self.array(
-                        names
-                            .iter()
-                            .map(|name| R::String(name.as_slice().into()))
-                            .collect(),
-                    ),
-                }
+                self.array(names)
             }
             JsonMethod::Parse => self.json_parse(arg(0), false, site),
             JsonMethod::Revive => self.json_parse(arg(0), true, site),
-            JsonMethod::Next
+            JsonMethod::Emit
+            | JsonMethod::Finish
+            | JsonMethod::Next
             | JsonMethod::Holder
             | JsonMethod::Key
             | JsonMethod::Enter
             | JsonMethod::Leave
             | JsonMethod::Context
             | JsonMethod::AtRoot => self.json_walk(method, args, site),
-            JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), arg(2), site),
+            JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), site),
         }
     }
 
@@ -291,6 +322,7 @@ impl Sink for Builder<'_> {
 
 /// A value the serializer is about to write.
 enum Node {
+    Observable,
     Undefined,
     Null,
     Bool(bool),
@@ -314,26 +346,15 @@ enum Frame {
     },
 }
 
-/// The members an object writes: its own enumerable string keys, or the names
-/// an array `replacer` listed.
-enum Members {
-    // Indexed elements live in the view's backing buffer. Stream them before
-    // ordinary properties so a large view needs no auxiliary vector of keys.
-    Own {
-        view: Option<TypedArray>,
-        entries: Vec<(PropertyKey, Value)>,
-    },
-    Listed(Rc<[Vec<u16>]>),
+// Typed elements are streamed before ordinary enumerable string keys.
+struct Members {
+    view: Option<TypedArray>,
+    keys: Vec<PropertyKey>,
 }
 
 impl Members {
     fn len(&self) -> usize {
-        match self {
-            Self::Own { view, entries } => {
-                entries.len() + view.as_ref().map_or(0, TypedArray::length)
-            }
-            Self::Listed(names) => names.len(),
-        }
+        self.keys.len() + self.view.as_ref().map_or(0, TypedArray::length)
     }
 }
 
@@ -347,35 +368,18 @@ impl super::Runtime<'_> {
                 _ if word.is_null() => Node::Null,
                 _ => Node::Undefined,
             },
+            cell if realm.symbol_id(cell).is_some() => Node::Undefined,
             cell if realm
                 .space
                 .proxy_slots(cell)
                 .map_err(|_| Error::Heap)?
-                .is_some() =>
-            {
-                return Err(super::proxy::unsupported());
-            }
-            cell if realm.callbacks.borrow().contains_key(&cell)
-                || realm.host_constructors.borrow().contains_key(&cell)
+                .is_some()
+                || realm.bigints.borrow().contains_key(&cell)
                 || realm.is_wasm_function_cell(cell)
-                || realm.symbol_id(cell).is_some() =>
+                || realm.is_boxed(cell) =>
             {
-                Node::Undefined
+                Node::Observable
             }
-            // A BigInt has no JSON form.
-            cell if realm.bigints.borrow().contains_key(&cell) => {
-                return Err(self.json_bigint_error(realm.prototypes()?.bigint)?);
-            }
-            // A Number or Boolean wrapper is written as the value it holds.
-            cell if realm.is_boxed(cell) => match realm.root(cell)?.boxed_primitive()? {
-                Some(R::BigInt(_)) => return Err(self.json_bigint_error(cell)?),
-                Some(R::Scalar(word)) => return self.json_node(Value::Scalar(word)),
-                Some(R::String(text)) => Node::String(text),
-                Some(rope @ R::Rope(_)) => {
-                    Node::String(rope.try_string_units(MAX_OUTPUT)?.into_owned().into())
-                }
-                _ => return Err(Error::Heap),
-            },
             cell => match realm.strings.borrow().get(&cell) {
                 Some(super::StoredString::Flat(text)) => Node::String(text.clone()),
                 Some(super::StoredString::Rope(rope)) => Node::String(
@@ -395,24 +399,6 @@ impl super::Runtime<'_> {
         })
     }
 
-    /// What a BigInt written from `start` stops with. A `toJSON` the BigInt
-    /// can reach would run first, and running it needs a script call.
-    fn json_bigint_error(&self, start: Value) -> Result<Error, Error> {
-        let reaches_hook = self
-            .realm
-            .space
-            .has_property(start, &PropertyKey::from("toJSON"))
-            .map_err(|_| Error::Heap)?;
-        Ok(if reaches_hook {
-            Error::Unsupported {
-                offset: 0,
-                opcode: "toJSON",
-            }
-        } else {
-            Error::BigIntType("JSON.stringify cannot serialize BigInt.")
-        })
-    }
-
     fn json_root(&self, value: &R) -> Result<Node, Error> {
         Ok(match value {
             R::Object(object) => self.json_node(object.0.id)?,
@@ -422,9 +408,9 @@ impl super::Runtime<'_> {
                 Node::String(units.into_owned().into())
             }
             R::Scalar(word) => self.json_node(Value::Scalar(*word))?,
-            R::BigInt(_) => return Err(self.json_bigint_error(self.realm.prototypes()?.bigint)?),
+            R::BigInt(_) => Node::Observable,
             R::Symbol(_) => Node::Undefined,
-            R::RegExp { .. } => return Err(Error::Heap),
+            R::RegExp { .. } => Node::Observable,
         })
     }
 
@@ -445,70 +431,28 @@ impl super::Runtime<'_> {
         }
     }
 
-    /// The property names an array `replacer` lists: its strings and numbers,
-    /// once each and in order. Other elements, and a replacer that is not an
-    /// array, select nothing and leave serialization unfiltered.
-    fn json_property_list(
-        &self,
-        replacer: &R,
-        site: Site<'_>,
-    ) -> Result<Option<Rc<[Vec<u16>]>>, Error> {
-        let R::Object(object) = replacer else {
-            return Ok(None);
-        };
+    // None requests VM lookup. Never run a getter or proxy trap while
+    // deciding whether it is safe to finish on the plain path.
+    fn json_data(&self, mut id: Value, key: &PropertyKey) -> Result<Option<Value>, Error> {
         let space = &self.realm.space;
-        let id = object.0.id;
-        if object.is_proxy() {
-            if matches!(space.live_proxy(id), Err(ObjError::TypeError(_))) {
-                return Err(self.throw_type_error(
-                    "Array.isArray cannot be called on a Proxy that has been revoked",
-                    site,
-                ));
+        for _ in 0..MAX_DEPTH {
+            if space.proxy_slots(id).map_err(|_| Error::Heap)?.is_some() {
+                return Ok(None);
             }
-            // Reading a proxied array must go through its get traps.
-            if object.proxy_is_array()? {
-                return Err(self.unsupported(site));
+            if let Some(property) = space.get_own_property(id, key).map_err(|_| Error::Heap)? {
+                return Ok(property.value().copied());
             }
-            return Ok(None);
-        }
-        let Some(length) = space.array_length(id).map_err(|_| Error::Heap)? else {
-            return Ok(None);
-        };
-        let mut seen = HashSet::new();
-        let mut names = Vec::new();
-        for index in 0..length {
-            if index as usize >= MAX_STEPS || names.len() >= MAX_STEPS {
-                return Err(self.throw(
-                    "RangeError",
-                    "JSON.stringify property list is too long",
-                    site,
-                ));
-            }
-            let cell = space
-                .get(id, &index_key(index), id)
-                .map_err(|_| Error::Heap)?;
-            let name: Vec<u16> = match self.json_node(cell)? {
-                Node::String(text) => text.to_vec(),
-                Node::Number(number) => crate::number_format::to_string(number)
-                    .encode_utf16()
-                    .collect(),
-                _ => continue,
+            let Some(parent) = space.get_prototype_of(id).map_err(|_| Error::Heap)? else {
+                return Ok(Some(Value::Scalar(Word::UNDEFINED)));
             };
-            if seen.insert(name.clone()) {
-                names.push(name);
-            }
+            id = parent;
         }
-        Ok(Some(names.into()))
+        Ok(None)
     }
 
-    fn json_stringify(
-        &self,
-        value: &R,
-        replacer: &R,
-        space: &R,
-        site: Site<'_>,
-    ) -> Result<R, Error> {
-        let list = self.json_property_list(replacer, site)?;
+    // A successful stringify returns only a string or undefined. Null
+    // privately signals the bytecode to restart with observable operations.
+    fn json_stringify(&self, value: &R, space: &R, site: Site<'_>) -> Result<R, Error> {
         let mut writer = Writer::new(&Self::json_gap(space), MAX_OUTPUT);
         let out_of_memory = || self.throw("RangeError", "Out of memory", site);
         let work_limit =
@@ -529,6 +473,7 @@ impl super::Runtime<'_> {
                     return Err(work_limit());
                 }
                 match node {
+                    Node::Observable => return Ok(Word::NULL.into()),
                     Node::Undefined => {
                         // A lone undefined is the result; inside an array it is
                         // `null`, and an object never asks for it.
@@ -542,24 +487,10 @@ impl super::Runtime<'_> {
                     Node::Number(number) => writer.number(number),
                     Node::String(text) => writer.string(&text),
                     Node::Object { id, array } => {
-                        // JSON serialization cannot re-enter script. Reject
-                        // a callable hook instead of serializing past it.
-                        let date = realm.dates.get(id).is_some();
-                        if date || !realm.callbacks.borrow().is_empty() {
-                            let hook = realm
-                                .space
-                                .get(id, &to_json, id)
-                                .map_err(|e| self.fail(e, site))?;
-                            if date && let Some(result) = realm.root(id)?.date_json(hook)? {
-                                pending = Some(self.json_root(&result)?);
-                                continue;
-                            }
-                            if realm.callbacks.borrow().contains_key(&hook) {
-                                return Err(Error::Unsupported {
-                                    offset: site.offset,
-                                    opcode: "op_call",
-                                });
-                            }
+                        if self.json_data(id, &to_json)? != Some(Value::Scalar(Word::UNDEFINED))
+                            || realm.root(id)?.is_callable()?
+                        {
+                            return Ok(Word::NULL.into());
                         }
                         if frames.len() >= MAX_DEPTH {
                             return Err(Error::StackOverflow);
@@ -588,15 +519,12 @@ impl super::Runtime<'_> {
                                 next: 0,
                             });
                         } else {
-                            let members = match &list {
-                                Some(names) => Members::Listed(names.clone()),
-                                None => Members::Own {
-                                    view: realm.typed.view(id),
-                                    entries: realm
-                                        .space
-                                        .enumerable_own_entries(id)
-                                        .map_err(|error| self.fail(error, site))?,
-                                },
+                            let members = Members {
+                                view: realm.typed.view(id),
+                                keys: realm
+                                    .space
+                                    .enumerable_own_keys(id)
+                                    .map_err(|error| self.fail(error, site))?,
                             };
                             steps += members.len();
                             if steps > MAX_STEPS {
@@ -631,10 +559,9 @@ impl super::Runtime<'_> {
                         let index = *next;
                         *next += 1;
                         writer.member(index == 0);
-                        let cell = realm
-                            .space
-                            .get(*id, &index_key(index), *id)
-                            .map_err(|error| self.fail(error, site))?;
+                        let Some(cell) = self.json_data(*id, &index_key(index))? else {
+                            return Ok(Word::NULL.into());
+                        };
                         pending = Some(self.json_node(cell)?);
                     }
                 }
@@ -652,40 +579,21 @@ impl super::Runtime<'_> {
                     } else {
                         let at = *next;
                         *next += 1;
-                        let (name, node) = match members {
-                            Members::Own {
-                                view: Some(view), ..
-                            } if at < view.length() => {
-                                let element = typed::element_value(view, at as u64);
-                                (
-                                    Some(at.to_string().encode_utf16().collect()),
-                                    self.json_root(&element)?,
-                                )
-                            }
-                            Members::Own { view, entries } => {
-                                let start = view.as_ref().map_or(0, TypedArray::length);
-                                let (key, cell) = &entries[at - start];
-                                (key.as_string().map(<[u16]>::to_vec), self.json_node(*cell)?)
-                            }
-                            Members::Listed(names) => {
-                                let name = &names[at];
-                                let node = if let Some(index) = typed::canonical_numeric(name)
-                                    && let Some(view) = realm.typed.view(*id)
-                                {
-                                    let Some(index) = typed::valid_index(index, view.length())
-                                    else {
-                                        continue;
-                                    };
-                                    self.json_root(&typed::element_value(&view, index))?
-                                } else {
-                                    let cell = realm
-                                        .space
-                                        .get(*id, &PropertyKey::string(name.clone()), *id)
-                                        .map_err(|error| self.fail(error, site))?;
-                                    self.json_node(cell)?
-                                };
-                                (Some(name.clone()), node)
-                            }
+                        let (name, node) = if let Some(view) = &members.view
+                            && at < view.length()
+                        {
+                            let element = typed::element_value(view, at as u64);
+                            (
+                                Some(at.to_string().encode_utf16().collect()),
+                                self.json_root(&element)?,
+                            )
+                        } else {
+                            let start = members.view.as_ref().map_or(0, TypedArray::length);
+                            let key = &members.keys[at - start];
+                            let Some(cell) = self.json_data(*id, key)? else {
+                                return Ok(Word::NULL.into());
+                            };
+                            (key.as_string().map(<[u16]>::to_vec), self.json_node(cell)?)
                         };
                         // A member whose value is undefined is left out.
                         if let (Some(name), false) = (name, matches!(node, Node::Undefined)) {
