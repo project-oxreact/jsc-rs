@@ -29,6 +29,7 @@ mod bigint_objects;
 mod primitive_objects;
 mod prototypes;
 pub(super) mod proxy;
+mod realms;
 mod reflect;
 mod regex;
 mod regex_legacy;
@@ -117,6 +118,7 @@ pub(crate) use typed::{HexMethod, TypedMethod, TypedStep};
 #[derive(Default)]
 pub(super) struct Realm {
     space: ObjectSpace,
+    globals: realms::Globals,
     prototypes: Cell<Option<prototypes::Prototypes>>,
     arguments: RefCell<HashMap<Value, arguments::Kind>>,
     snapshot_bytes: std::cell::Cell<usize>,
@@ -218,6 +220,10 @@ impl Realm {
     }
 
     fn collect(&self) -> Result<(), Error> {
+        // A prototype graph is protected as a unit once construction ends.
+        if self.globals.initializing.get() {
+            return Ok(());
+        }
         if self
             .space
             .vm()

@@ -41,7 +41,7 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 #[derive(Clone, Copy)]
 pub(super) struct Prototypes {
     pub(super) object: Value,
-    global: Value,
+    pub(super) global: Value,
     pub(super) array: Value,
     pub(super) array_constructor: Value,
     pub(super) string: Value,
@@ -128,7 +128,7 @@ impl Realm {
         if let Some(roots) = self.prototypes.get() {
             return Ok(roots);
         }
-        let roots = self.init_prototypes().map_err(|_| Error::Heap)?;
+        let roots = self.build_global()?;
         self.prototypes.set(Some(roots));
         Ok(roots)
     }
@@ -185,7 +185,7 @@ impl Realm {
         self.load(self.prototypes()?.global)
     }
 
-    fn dynamic_intrinsic(
+    pub(super) fn dynamic_intrinsic(
         self: &Rc<Self>,
         parent: Value,
         name: &str,
@@ -198,7 +198,10 @@ impl Realm {
         let label = self
             .store(R::text(name))
             .map_err(|_| ObjError::NotAnObject)?;
-        let length = if kind == HostConstructor::FunctionPrototype {
+        let length = if matches!(
+            kind,
+            HostConstructor::FunctionPrototype | HostConstructor::CreateGlobalObject
+        ) {
             0.0
         } else {
             1.0
@@ -214,7 +217,7 @@ impl Realm {
         Ok(function)
     }
 
-    fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
+    pub(super) fn init_prototypes(self: &Rc<Self>) -> Result<Prototypes, ObjError> {
         let space = &self.space;
         self.well_known_cells()?;
         let object = space.new_object(None)?;
@@ -896,6 +899,7 @@ impl Realm {
             symbol,
             symbol_prototype,
         };
+        self.install_shell_globals(&roots)?;
         for id in roots.roots() {
             space.vm().protect(id)?;
         }

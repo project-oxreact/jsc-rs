@@ -969,3 +969,19 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
         assert_eq!(rust, native, "{tz} case {index}");
     }
 }
+
+#[test]
+fn global_creation_is_shell_only() {
+    for script in [
+        "typeof createGlobalObject === 'undefined'",
+        "typeof globalThis.createGlobalObject === 'undefined'",
+        "eval('typeof createGlobalObject') === 'undefined'",
+        "Function('return typeof globalThis.createGlobalObject')() === 'undefined'",
+    ] {
+        assert_eq!(
+            evaluate(&source(script), 10_000),
+            Ok(Completion::Normal(ValueBits::TRUE.into())),
+            "{script}"
+        );
+    }
+}

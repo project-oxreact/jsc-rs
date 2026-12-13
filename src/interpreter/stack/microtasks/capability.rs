@@ -51,6 +51,7 @@ pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
             !matches!(
                 kind,
                 HostConstructor::Eval
+                    | HostConstructor::CreateGlobalObject
                     | HostConstructor::FunctionPrototype
                     | HostConstructor::ProxyRevocable
             )

@@ -145,6 +145,7 @@ pub(crate) struct Block<B> {
     pub calls: HashMap<usize, (i32, Callee<B>)>,
     pub eval_sites: HashMap<usize, EvalCompiler<B>>,
     pub global_eval: Option<EvalCompiler<B>>,
+    pub shell: bool,
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,
@@ -749,6 +750,7 @@ fn execute_script_inner<B: Copy>(
     #[cfg(feature = "baseline-jit")] mut baseline: Option<&mut dyn BaselineHook>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
+    realm.enable_shell(main.shell);
     #[cfg(feature = "baseline-jit")]
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
@@ -1242,6 +1244,20 @@ fn execute_script_inner<B: Copy>(
                     }
                     _ => None,
                 };
+                if matches!(
+                    host_constructor,
+                    Some(
+                        HostConstructor::Eval
+                            | HostConstructor::Function
+                            | HostConstructor::GeneratorFunction
+                    )
+                ) && realm.foreign_intrinsic(&active.frame().0.read(callee)?)
+                {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "foreign eval",
+                    });
+                }
                 let request = match host_constructor {
                     Some(HostConstructor::Eval) if !construct => {
                         let Some(input) = args.first().filter(|v| v.string_len().is_some()) else {
@@ -1349,6 +1365,9 @@ fn execute_script_inner<B: Copy>(
                                 HostConstructor::Function | HostConstructor::GeneratorFunction => {
                                     unreachable!()
                                 }
+                                HostConstructor::CreateGlobalObject if !construct => {
+                                    realm.create_global(&mut budget, offset)
+                                }
                                 HostConstructor::Proxy => Runtime::new(&realm).construct_proxy(
                                     &args,
                                     construct,
@@ -1365,16 +1384,16 @@ fn execute_script_inner<B: Copy>(
                                 HostConstructor::FunctionPrototype if !construct => {
                                     Ok(Word::UNDEFINED.into())
                                 }
-                                HostConstructor::Eval | HostConstructor::FunctionPrototype => {
-                                    Err(Error::Thrown {
-                                        offset,
-                                        value: realm.not_constructor(
-                                            &active.frame().0.read(callee)?,
-                                            text,
-                                            kind == CallKind::SuperConstruct,
-                                        )?,
-                                    })
-                                }
+                                HostConstructor::CreateGlobalObject
+                                | HostConstructor::Eval
+                                | HostConstructor::FunctionPrototype => Err(Error::Thrown {
+                                    offset,
+                                    value: realm.not_constructor(
+                                        &active.frame().0.read(callee)?,
+                                        text,
+                                        kind == CallKind::SuperConstruct,
+                                    )?,
+                                }),
                                 HostConstructor::RegExp => Runtime::new(&realm).construct_regex(
                                     &args,
                                     construct,

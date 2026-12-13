@@ -128,7 +128,7 @@ impl<'a> ClosureTrace<'a> {
             seen: Default::default(),
             pending: Vec::new(),
         };
-        if let Some(roots) = realm.prototypes.get() {
+        for roots in realm.globals.roots.borrow().iter() {
             for root in roots.roots() {
                 trace.mark(root);
             }

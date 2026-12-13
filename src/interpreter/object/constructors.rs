@@ -11,6 +11,7 @@ use crate::property::Descriptor;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HostConstructor {
     Array,
+    CreateGlobalObject,
     Eval,
     Function,
     GeneratorFunction,

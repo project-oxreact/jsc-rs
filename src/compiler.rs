@@ -666,6 +666,7 @@ impl<'a> Compiler<'a> {
             calls: self.calls,
             eval_sites: self.eval_sites,
             global_eval: self.global_eval,
+            shell: self.shell,
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
@@ -994,7 +995,9 @@ impl<'a> Compiler<'a> {
             "testLoopCount" if self.shell => self.constant(Word::from_i32(10_000)),
             "NaN" => self.constant(Word::nan()),
             "Infinity" => self.constant(Word::from_number_purified(f64::INFINITY)),
-            "Proxy" | "Array" => {
+            "Proxy" | "Array" | "createGlobalObject"
+                if name != "createGlobalObject" || self.shell =>
+            {
                 let undefined = self.constant(Word::UNDEFINED)?;
                 let global = self.snapshot(undefined)?;
                 self.convert_receiver(global)?;
@@ -1228,7 +1231,9 @@ impl<'a> Compiler<'a> {
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),
                             "Date" | "Promise" | "AggregateError" => Some("function"),
-                            "drainMicrotasks" if self.shell => Some("function"),
+                            "drainMicrotasks" | "createGlobalObject" if self.shell => {
+                                Some("function")
+                            }
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
                                 if self.shell =>
@@ -1381,6 +1386,7 @@ impl<'a> Compiler<'a> {
                             | "NaN"
                             | "Infinity"
                             | "globalThis"
+                            | "createGlobalObject"
                             | "Promise"
                             | "Array"
                             | "Proxy"

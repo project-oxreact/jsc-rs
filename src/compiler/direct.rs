@@ -298,7 +298,8 @@ impl Compiler<'_> {
                     Callee::Register(self.load(slot)?)
                 }
                 None if matches!(name.as_str(), "Array" | "Promise" | "AggregateError")
-                    || (self.shell && name == "drainMicrotasks") =>
+                    || (self.shell
+                        && matches!(name.as_str(), "drainMicrotasks" | "createGlobalObject")) =>
                 {
                     Callee::Register(self.identifier(name, offset)?)
                 }
