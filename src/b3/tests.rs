@@ -3029,3 +3029,100 @@ fn mul_high_folds_signed_and_unsigned_halves() {
     let id = proc.add_mulhigh(Origin::NONE, arg, c64).unwrap();
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Ctz and Popcount through the SSA representation ----
+
+#[test]
+fn ctz_popcount_validate_arity_int_type_and_origin() {
+    let mut proc = Procedure::new();
+    let a = proc.add_const32(Origin::bytecode(1100), 8);
+    for op in [Opcode::Ctz, Opcode::Popcount] {
+        let id = match op {
+            Opcode::Ctz => proc.add_ctz(Origin::bytecode(1101), a).unwrap(),
+            _ => proc.add_popcount(Origin::bytecode(1101), a).unwrap(),
+        };
+        let v = proc.value(id);
+        assert_eq!(v.opcode(), op);
+        assert_eq!(v.num_children(), 1);
+        assert_eq!(v.ty(), Type::Int32, "bit-count keeps the Int32 result type");
+        assert_eq!(v.origin().bytecode_index(), Some(1101));
+    }
+    // Int64 child gives Int64 result.
+    let a64 = proc.add_const64(Origin::NONE, 1);
+    let id = proc.add_ctz(Origin::NONE, a64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    let id = proc.add_popcount(Origin::NONE, a64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Float/Double children rejected (Int-only, like the pinned Clz case).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    for child in [f, d] {
+        assert!(matches!(
+            proc.add_ctz(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::Ctz,
+                ..
+            })
+        ));
+        assert!(matches!(
+            proc.add_popcount(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::Popcount,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn ctz_popcount_fold_32_and_64_including_zero() {
+    let mut proc = Procedure::new();
+    // (value, ctz, popcount) for Int32, including zero (width) and -1 (0 / 32).
+    let cases32: [(i32, i32, i32); 8] = [
+        (0, 32, 0),
+        (-1, 0, 32),
+        (1, 0, 1),
+        (2, 1, 1),
+        (i32::MIN, 31, 1),
+        (0x0000_ffff, 0, 16),
+        (0x00ff_ffff, 0, 24),
+        (0xaaaa_aaaau32 as i32, 1, 16),
+    ];
+    for (v, ctz, pc) in cases32 {
+        let c = proc.add_const32(Origin::NONE, v);
+        let ic = proc.add_ctz(Origin::NONE, c).unwrap();
+        let ip = proc.add_popcount(Origin::NONE, c).unwrap();
+        assert_eq!(proc.fold_binary(ic), Some(Folded::I32(ctz)), "Ctz32({v})");
+        assert_eq!(
+            proc.fold_binary(ip),
+            Some(Folded::I32(pc)),
+            "Popcount32({v})"
+        );
+    }
+    // Int64 boundaries: zero -> 64 / 0 bits, -1 -> 0 / 64, MIN -> 63 / 1.
+    let cases64: [(i64, i64, i64); 5] = [
+        (0, 64, 0),
+        (-1, 0, 64),
+        (1, 0, 1),
+        (i64::MIN, 63, 1),
+        (0x5555_5555_5555_5555u64 as i64, 0, 32),
+    ];
+    for (v, ctz, pc) in cases64 {
+        let c = proc.add_const64(Origin::NONE, v);
+        let ic = proc.add_ctz(Origin::NONE, c).unwrap();
+        let ip = proc.add_popcount(Origin::NONE, c).unwrap();
+        assert_eq!(proc.fold_binary(ic), Some(Folded::I64(ctz)), "Ctz64({v})");
+        assert_eq!(
+            proc.fold_binary(ip),
+            Some(Folded::I64(pc)),
+            "Popcount64({v})"
+        );
+    }
+    // Non-constant child: no fold.
+    let c5 = proc.add_const32(Origin::NONE, 5);
+    let arg = proc.add_identity(Origin::NONE, c5);
+    let id = proc.add_ctz(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+    let id = proc.add_popcount(Origin::NONE, arg).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+}

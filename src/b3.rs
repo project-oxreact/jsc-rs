@@ -50,7 +50,11 @@ mod float_common;
 pub mod procedure;
 pub mod value;
 
-pub use common::{chill_div, chill_mod, chill_udiv, chill_umod, rotate_left, rotate_right};
+pub use common::{
+    chill_div, chill_mod, chill_udiv, chill_umod, count_leading_zeros_i32, count_leading_zeros_i64,
+    count_trailing_zeros_i32, count_trailing_zeros_i64, popcount_i32, popcount_i64, rotate_left,
+    rotate_right,
+};
 pub use const_double::ConstDouble;
 pub use const_float::ConstFloat;
 pub use const32::Const32;

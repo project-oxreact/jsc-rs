@@ -78,6 +78,38 @@ pub fn rotate_left<T: ChillInt>(value: T, shift: i32) -> T {
     )
 }
 
+/// Count leading zeros of `value`, returning 32/64 for zero (matching
+/// `u32::leading_zeros` / hardware CLZ, which the B3 `Clz` opcode lowers to).
+pub fn count_leading_zeros_i32(value: i32) -> i32 {
+    (value as u32).leading_zeros() as i32
+}
+
+/// Count leading zeros of `value`, returning 64 for zero.
+pub fn count_leading_zeros_i64(value: i64) -> i64 {
+    (value as u64).leading_zeros() as i64
+}
+
+/// Count trailing zeros of `value`, returning 32/64 for zero (matching
+/// `u32::trailing_zeros` / hardware CTZ).
+pub fn count_trailing_zeros_i32(value: i32) -> i32 {
+    (value as u32).trailing_zeros() as i32
+}
+
+/// Count trailing zeros of `value`, returning 64 for zero.
+pub fn count_trailing_zeros_i64(value: i64) -> i64 {
+    (value as u64).trailing_zeros() as i64
+}
+
+/// Count set bits of `value` (`std::popcount`).
+pub fn popcount_i32(value: i32) -> i32 {
+    (value as u32).count_ones() as i32
+}
+
+/// Count set bits of `value` (`std::popcount`).
+pub fn popcount_i64(value: i64) -> i64 {
+    (value as u64).count_ones() as i64
+}
+
 /// The integer types the chilled helpers are instantiated over in B3
 /// (`int32_t` and `int64_t`).
 pub trait ChillInt:

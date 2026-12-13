@@ -24,6 +24,10 @@
 //! constant-folds it through the representation when both children are
 //! constants, mirroring the `*Constant` calls the optimizer performs.
 
+use super::common::{
+    count_leading_zeros_i32, count_leading_zeros_i64, count_trailing_zeros_i32,
+    count_trailing_zeros_i64, popcount_i32, popcount_i64,
+};
 use super::value::{
     Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId, num_children_for_kind,
     type_for,
@@ -446,6 +450,23 @@ impl Procedure {
     /// (pinned typeFor / B3Validate).
     pub fn add_clz(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
         self.add(Kind::new(Opcode::Clz), origin, vec![child], Payload::None)
+    }
+
+    /// Ctz (count trailing zeros): one Int child, result keeps the Int type.
+    /// Same validation shape as the pinned Clz case (Int child, Int result).
+    pub fn add_ctz(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Ctz), origin, vec![child], Payload::None)
+    }
+
+    /// Popcount (population count): one Int child, result keeps the Int type.
+    /// Same validation shape as the pinned Clz case (Int child, Int result).
+    pub fn add_popcount(&mut self, origin: Origin, child: ValueId) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Popcount),
+            origin,
+            vec![child],
+            Payload::None,
+        )
     }
 
     /// Neg: one numeric child, result type equals the child type (pinned
@@ -998,17 +1019,29 @@ impl Procedure {
                     _ => None,
                 }
             }
-            // Clz folds a constant child: count leading zeros of the bit
-            // pattern (32 for Int32, 64 for Int64; zero input gives the
-            // width, matching hardware CountLeadingZeros).
-            Opcode::Clz => {
+            // Clz/Ctz/Popcount fold a constant child over the unsigned bit
+            // pattern (32 for Int32, 64 for Int64; zero input gives the width
+            // for Clz/Ctz, matching hardware CountLeading/TrailingZeros).
+            Opcode::Clz | Opcode::Ctz | Opcode::Popcount => {
                 let child = self.value(value.child(0));
                 match (child.payload(), value.ty()) {
                     (Payload::Const32(a), Type::Int32) => {
-                        Some(Folded::I32((a as u32).leading_zeros() as i32))
+                        let folded = match value.opcode() {
+                            Opcode::Clz => count_leading_zeros_i32(a),
+                            Opcode::Ctz => count_trailing_zeros_i32(a),
+                            Opcode::Popcount => popcount_i32(a),
+                            _ => unreachable!(),
+                        };
+                        Some(Folded::I32(folded))
                     }
                     (Payload::Const64(a), Type::Int64) => {
-                        Some(Folded::I64((a as u64).leading_zeros() as i64))
+                        let folded = match value.opcode() {
+                            Opcode::Clz => count_leading_zeros_i64(a),
+                            Opcode::Ctz => count_trailing_zeros_i64(a),
+                            Opcode::Popcount => popcount_i64(a),
+                            _ => unreachable!(),
+                        };
+                        Some(Folded::I64(folded))
                     }
                     _ => None,
                 }
