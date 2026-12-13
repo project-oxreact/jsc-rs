@@ -256,6 +256,8 @@ fn pinned_eval_stress() {
         "eval-func-decl-block-scoping-reassign.js",
         "regress-88440831.js",
         "hashbang.js",
+        "private-identifier-syntax-error.js",
+        "use-strict-directive-reserved-word-as-parameter-or-function-name.js",
     ] {
         let source = std::fs::read_to_string(stress.join(file)).unwrap();
         compare(&source);
