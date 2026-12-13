@@ -56,7 +56,7 @@ fn repeat_compilation_keeps_handlers_scopes_and_ranges() {
     let call = layout[2]
         .ranges
         .iter()
-        .find(|e| &source[e.source.start as usize..e.source.end as usize] == units("eval('n')"))
+        .find(|e| source[e.source.start as usize..e.source.end as usize] == units("eval('n')"))
         .unwrap();
     assert!(call.bytecode.start < call.bytecode.end);
 }

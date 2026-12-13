@@ -559,21 +559,22 @@ fn module_code_uses_defining_source_ranges() {
     );
 }
 
-#[test]
-#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
-fn pinned_module_resources() {
+fn pinned_resource(name: &str) -> String {
     let root =
         std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE"))
             .join("JSTests/stress/resources");
-    let dep = |name: &str| {
-        let text = std::fs::read_to_string(root.join(name)).unwrap();
-        assert!(text.len() < 2048);
-        text
-    };
-    let barrel = dep("module-namespace-access-transitive-exports.js");
-    let state = dep("module-namespace-access-transitive-exports-2.js");
-    let value = dep("value-of-module.js");
-    let string = dep("to-string-module.js");
+    let text = std::fs::read_to_string(root.join(name)).unwrap();
+    assert!(text.len() < 2048);
+    text
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn pinned_module_resources() {
+    let barrel = pinned_resource("module-namespace-access-transitive-exports.js");
+    let state = pinned_resource("module-namespace-access-transitive-exports-2.js");
+    let value = pinned_resource("value-of-module.js");
+    let string = pinned_resource("to-string-module.js");
     let files = [
         (
             "main",
@@ -616,4 +617,54 @@ fn module_origins_for_top_level_and_nested_evaluations() {
         output(&files),
         "lib 3 module code\nundefined 1 true\nmain 1 module code"
     );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn pinned_reexports_and_missing_self_import() {
+    const A: &str = "module-loader-security-deep-a.js";
+    const B: &str = "module-loader-security-deep-b.js";
+    const C: &str = "module-loader-security-deep-c.js";
+    const BAD: &str = "error-module.js";
+    let records = [A, B, C, BAD].map(|id| (id, pinned_resource(id)));
+    let files = records
+        .each_ref()
+        .map(|(name, text)| (*name, text.as_str()));
+    let sources = HashMap::from(files);
+    let reversed = files.into_iter().rev().collect::<HashMap<_, _>>();
+    let graph = modules::link(A, &sources).unwrap();
+    assert_eq!(graph.evaluation_order().collect::<Vec<_>>(), [C, B, A]);
+    let script = graph.compile().unwrap();
+    let jsc_rs::interpreter::RuntimeValue::Object(ns) = script.execute_value(20_000).unwrap()
+    else {
+        panic!("missing namespace")
+    };
+    for key in ["a", "b", "c"] {
+        assert_eq!(
+            ns.get(&key.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .to_string(),
+            key
+        );
+    }
+    let cold = modules::link(A, &reversed).unwrap().compile().unwrap();
+    assert_eq!(cold.layout(), script.layout());
+
+    // The self import is syntactically valid. Only linking can discover
+    // that no declaration supplies the requested export.
+    assert_eq!(parse(sources[BAD]).requests, ["./error-module.js"]);
+    assert!(
+        matches!(modules::link(BAD,&sources),Err(Error::MissingExport{module,name}) if module==BAD && name=="x")
+    );
+    let mut probe = files.to_vec();
+    probe.push((
+        "main",
+        r#"import {a,b,c} from './module-loader-security-deep-a.js';
+        print(a,b,c); import('./error-module.js').then(()=>print("unexpected"),e=>print(e.name));"#,
+    ));
+    let result = fixture::native(48, &probe);
+    assert!(result.status.success(), "{result:?}");
+    let expected = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(expected.trim_end(), "a b c\nSyntaxError");
+    assert_eq!(output(&probe), expected.trim_end());
 }
