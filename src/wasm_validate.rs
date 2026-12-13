@@ -52,8 +52,9 @@
 //! # What is supported
 //!
 //! * control: `unreachable`, `nop`, `block`, `loop`, `if`, `else`, `end`, `br`,
-//!   `br_if`, `br_table`, `return`, `call`, `return_call` (direct tail calls),
-//!   `call_indirect`, `drop`, `select` and the annotated `select`;
+//!   `br_if`, `br_table`, `return`, `call`, `call_indirect`, the reference
+//!   call `call_ref`, the tail calls `return_call`, `return_call_indirect`
+//!   and `return_call_ref`, `drop`, `select` and the annotated `select`;
 //! * variables: `local.get`/`set`/`tee`, `global.get`/`set`;
 //! * `table.get` and `table.set`, the reference instructions `ref.null`,
 //!   `ref.is_null` and `ref.func`, for `funcref` and `externref` only;
@@ -69,11 +70,10 @@
 //! The engine accepts these, so rejecting them would be wrong, but this port
 //! does not model them. A body that reaches one of them fails with
 //! [`ErrorKind::Unsupported`], which says nothing about whether the body is
-//! valid: `throw_ref`, `delegate`, exception references in `try_table`, indirect and reference
-//! tail calls and typed function references (`return_call_indirect`, `call_ref`,
-//! `return_call_ref`, `br_on_null`, `br_on_non_null`, `ref.as_non_null`,
-//! `ref.eq`), the garbage collection prefix `0xfb`, SIMD (`0xfd` and `v128`
-//! values), threads (`0xfe`), and wide arithmetic (`0xfc 19` to `0xfc 22`).
+//! valid: `throw_ref`, `delegate`, exception references in `try_table`,
+//! `br_on_null`, `br_on_non_null`, `ref.as_non_null`, `ref.eq`, the garbage
+//! collection prefix `0xfb`, SIMD (`0xfd` and `v128` values), threads (`0xfe`),
+//! and wide arithmetic (`0xfc 19` to `0xfc 22`).
 //! Block types and locals that name a type outside the supported value types
 //! are unsupported for the same reason.
 //!

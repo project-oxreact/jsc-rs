@@ -217,6 +217,9 @@ pub(super) fn corpus() -> Vec<Case> {
     cases.extend(variable_cases());
     cases.extend(call_cases());
     cases.extend(return_call_cases());
+    cases.extend(return_call_indirect_cases());
+    cases.extend(return_call_ref_cases());
+    cases.extend(call_ref_cases());
     cases.extend(memory_cases());
     cases.extend(reference_cases());
     cases.extend(bulk_cases());
@@ -863,6 +866,55 @@ fn unreachable_cases() -> Vec<Case> {
             parse_error(3, "can't parse function index"),
         ),
         void(
+            "unreachable return_call_indirect",
+            &[0x00, 0x13, T_VOID, 0],
+            Expect::Ok,
+        ),
+        void(
+            "unreachable bad return_call_indirect",
+            &[0x00, 0x13, 0, 5],
+            parse_error(5, "call_indirect's table index 5 invalid, limit is 2"),
+        ),
+        void(
+            "unreachable return_call_indirect through an externref table",
+            &[0x00, 0x13, 0, 1],
+            parse_error(
+                5,
+                "call_indirect is only valid when a table has type funcref",
+            ),
+        ),
+        open(
+            "unreachable truncated return_call_indirect",
+            &[0x00, 0x13],
+            parse_error(3, "can't get call_indirect's signature index"),
+        ),
+        void(
+            "unreachable return_call_ref",
+            &[0x00, 0x15, T_I32_I32],
+            Expect::Ok,
+        ),
+        void(
+            "unreachable return_call_ref ignores the index",
+            &[0x00, 0x15, 99],
+            Expect::Ok,
+        ),
+        open(
+            "unreachable truncated return_call_ref",
+            &[0x00, 0x15],
+            parse_error(3, "can't call_ref's signature index in unreachable context"),
+        ),
+        void("unreachable call_ref", &[0x00, 0x14, T_I32_I32], Expect::Ok),
+        void(
+            "unreachable call_ref ignores the index",
+            &[0x00, 0x14, 99],
+            Expect::Ok,
+        ),
+        open(
+            "unreachable truncated call_ref",
+            &[0x00, 0x14],
+            parse_error(3, "can't call_ref's signature index in unreachable context"),
+        ),
+        void(
             "unreachable constants",
             &[
                 0x00, 0x41, 0x80, 0x01, 0x42, 0x01, 0x43, 0, 0, 0, 0, 0x44, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1284,6 +1336,13 @@ fn return_call_cases() -> Vec<Case> {
             &[0x20, 0, 0x20, 1, 0x12, 5],
             Expect::Ok,
         ),
+        case(
+            "return_call with two results",
+            T_PAIR,
+            &[0],
+            &[0x12, 4],
+            Expect::Ok,
+        ),
         void(
             "return_call only sees its block",
             &[0x41, 0, 0x02, 0x40, 0x12, 0, 0x1a, 0x0b, 0x1a],
@@ -1331,6 +1390,325 @@ fn return_call_cases() -> Vec<Case> {
             invalid(
                 "tail call function index 0 return type mismatch: expected (ref null func), got I32",
             ),
+        ),
+    ]
+}
+
+// `return_call_indirect`: the callee is a table index, so every case leaves an
+// `i32` on top of the arguments. The table and signature immediates are
+// checked exactly as for `call_indirect`.
+fn return_call_indirect_cases() -> Vec<Case> {
+    vec![
+        void(
+            "return_call_indirect",
+            &[0x41, 0, 0x13, T_VOID, 0],
+            Expect::Ok,
+        ),
+        case(
+            "return_call_indirect with an argument and result",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0x41, 0, 0x13, T_I32_I32, 0, 0x6a, 0x1a],
+            Expect::Ok,
+        ),
+        case(
+            "return_call_indirect with two results",
+            T_PAIR,
+            &[0],
+            &[0x41, 0, 0x13, T_PAIR, 0],
+            Expect::Ok,
+        ),
+        whole(
+            "return_call_indirect inside a matching block",
+            T_I32_I32,
+            &[0],
+            &[0x02, I32, 0x20, 0, 0x41, 0, 0x13, T_I32_I32, 0, 0x0b, 0x0b],
+            Expect::Ok,
+        ),
+        void(
+            "return_call_indirect through an externref table",
+            &[0x41, 0, 0x13, T_VOID, 1],
+            parse_error(
+                6,
+                "call_indirect is only valid when a table has type funcref",
+            ),
+        ),
+        void(
+            "return_call_indirect bad table",
+            &[0x41, 0, 0x13, T_VOID, 5],
+            parse_error(6, "call_indirect's table index 5 invalid, limit is 2"),
+        ),
+        void(
+            "return_call_indirect bad type",
+            &[0x41, 0, 0x13, 99, 0],
+            parse_error(
+                6,
+                "call_indirect's signature index 99 exceeds known signatures 7",
+            ),
+        ),
+        void(
+            "return_call_indirect missing callee",
+            &[0x13, T_VOID, 0],
+            parse_error(
+                4,
+                "call_indirect expects 1 arguments, but the expression stack currently holds 0 values",
+            ),
+        ),
+        void(
+            "return_call_indirect callee not i32",
+            &[0x42, 0, 0x13, T_VOID, 0],
+            invalid("call_indirect index to type I64 expected I32"),
+        ),
+        void(
+            "return_call_indirect argument mismatch",
+            &[0x42, 0, 0x41, 0, 0x13, T_I32_I32, 0],
+            invalid("argument type mismatch in call_indirect, got I64, expected I32"),
+        ),
+        void(
+            "return_call_indirect return count mismatch",
+            &[0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0],
+            parse_error(
+                8,
+                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+            ),
+        ),
+        case(
+            "return_call_indirect return type mismatch",
+            T_I64_I64,
+            &[0],
+            &[0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0],
+            invalid("tail call indirect return type mismatch: expected I64, got I32"),
+        ),
+        whole(
+            "return_call_indirect uses the function signature",
+            T_VOID,
+            &[0],
+            &[0x02, I32, 0x41, 0, 0x41, 0, 0x13, T_I32_I32, 0, 0x0b, 0x0b],
+            parse_error(
+                10,
+                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+            ),
+        ),
+        open(
+            "return_call_indirect truncated signature",
+            &[0x13],
+            parse_error(2, "can't get call_indirect's signature index"),
+        ),
+        open(
+            "return_call_indirect truncated table",
+            &[0x13, 0],
+            parse_error(3, "can't get call_indirect's table index"),
+        ),
+    ]
+}
+
+// `return_call_ref`: the callee is a non-null function reference of the
+// signature index, which `ref.func` of a declared function produces. Function
+// 1 is exported and has type 1, `(i32) -> (i32)`; function 3 is in an element
+// segment and has type 2, `(i32, i64) -> ()`.
+fn return_call_ref_cases() -> Vec<Case> {
+    vec![
+        case(
+            "return_call_ref",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0xd2, 1, 0x15, T_I32_I32],
+            Expect::Ok,
+        ),
+        case(
+            "return_call_ref with no results",
+            T_I32_I64,
+            &[0],
+            &[0x20, 0, 0x20, 1, 0xd2, 3, 0x15, T_I32_I64],
+            Expect::Ok,
+        ),
+        case(
+            "return_call_ref makes the following code unreachable",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0xd2, 1, 0x15, T_I32_I32, 0x6a, 0x1a],
+            Expect::Ok,
+        ),
+        whole(
+            "return_call_ref inside a matching block",
+            T_I32_I32,
+            &[0],
+            &[0x02, I32, 0x20, 0, 0xd2, 1, 0x15, T_I32_I32, 0x0b, 0x0b],
+            Expect::Ok,
+        ),
+        void(
+            "return_call_ref out of bounds",
+            &[0xd2, 1, 0x15, 99],
+            invalid("call_ref index 99 is out of bounds"),
+        ),
+        void(
+            "return_call_ref bounds are checked before the stack",
+            &[0x15, 99],
+            invalid("call_ref index 99 is out of bounds"),
+        ),
+        void(
+            "return_call_ref empty stack",
+            &[0x15, 0],
+            parse_error(3, "can't call_ref on empty expression stack"),
+        ),
+        open(
+            "return_call_ref truncated",
+            &[0x15],
+            parse_error(2, "can't get call_ref's signature index"),
+        ),
+        void(
+            "return_call_ref of a null funcref",
+            &[0xd0, FUNCREF, 0x15, 0],
+            invalid(
+                "invalid type for call_ref value, expected (ref null <func:0>) got (ref null func)",
+            ),
+        ),
+        void(
+            "return_call_ref of a number",
+            &[0x41, 0, 0x15, 0],
+            invalid("invalid type for call_ref value, expected (ref null <func:0>) got I32"),
+        ),
+        void(
+            "return_call_ref of the wrong signature",
+            &[0xd2, 1, 0x15, 0],
+            invalid(
+                "invalid type for call_ref value, expected (ref null <func:0>) got (ref <func:1>)",
+            ),
+        ),
+        void(
+            "return_call_ref missing arguments",
+            &[0xd2, 1, 0x15, T_I32_I32],
+            parse_error(
+                5,
+                "call_ref expects 2 arguments, but the expression stack currently holds 1 values",
+            ),
+        ),
+        case(
+            "return_call_ref argument mismatch",
+            T_I32_I32,
+            &[0],
+            &[0x42, 0, 0xd2, 1, 0x15, T_I32_I32],
+            invalid("argument type mismatch in call_ref, got I64, expected I32"),
+        ),
+        void(
+            "return_call_ref return count mismatch",
+            &[0x41, 0, 0xd2, 1, 0x15, T_I32_I32],
+            parse_error(
+                7,
+                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+            ),
+        ),
+        case(
+            "return_call_ref return type mismatch",
+            T_I64_I64,
+            &[0],
+            &[0x41, 0, 0xd2, 1, 0x15, T_I32_I32],
+            invalid("tail call ref return type mismatch: expected I64, got I32"),
+        ),
+        whole(
+            "return_call_ref uses the function signature",
+            T_VOID,
+            &[0],
+            &[0x02, I32, 0x41, 0, 0xd2, 1, 0x15, T_I32_I32, 0x0b, 0x0b],
+            parse_error(
+                9,
+                "tail call indirect function with return count 1, but the caller's signature has 0 return values",
+            ),
+        ),
+    ]
+}
+
+// `call_ref` is the non-tail reference call: it shares the callee and argument
+// checks with `return_call_ref`, pushes the results and leaves the flow
+// reachable.
+fn call_ref_cases() -> Vec<Case> {
+    vec![
+        case(
+            "call_ref",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0xd2, 1, 0x14, T_I32_I32],
+            Expect::Ok,
+        ),
+        case(
+            "call_ref with no results",
+            T_I32_I64,
+            &[0],
+            &[0x20, 0, 0x20, 1, 0xd2, 3, 0x14, T_I32_I64],
+            Expect::Ok,
+        ),
+        case(
+            "call_ref result stays on the stack",
+            T_I32_I32,
+            &[0],
+            &[0x20, 0, 0xd2, 1, 0x14, T_I32_I32, 0x41, 1, 0x6a],
+            Expect::Ok,
+        ),
+        void(
+            "call_ref result can be dropped",
+            &[0x41, 0, 0xd2, 1, 0x14, T_I32_I32, 0x1a],
+            Expect::Ok,
+        ),
+        void(
+            "call_ref out of bounds",
+            &[0xd2, 1, 0x14, 99],
+            invalid("call_ref index 99 is out of bounds"),
+        ),
+        void(
+            "call_ref bounds are checked before the stack",
+            &[0x14, 99],
+            invalid("call_ref index 99 is out of bounds"),
+        ),
+        void(
+            "call_ref empty stack",
+            &[0x14, 0],
+            parse_error(3, "can't call_ref on empty expression stack"),
+        ),
+        open(
+            "call_ref truncated",
+            &[0x14],
+            parse_error(2, "can't get call_ref's signature index"),
+        ),
+        void(
+            "call_ref of a null funcref",
+            &[0xd0, FUNCREF, 0x14, 0],
+            invalid(
+                "invalid type for call_ref value, expected (ref null <func:0>) got (ref null func)",
+            ),
+        ),
+        void(
+            "call_ref of a number",
+            &[0x41, 0, 0x14, 0],
+            invalid("invalid type for call_ref value, expected (ref null <func:0>) got I32"),
+        ),
+        void(
+            "call_ref of the wrong signature",
+            &[0xd2, 1, 0x14, 0],
+            invalid(
+                "invalid type for call_ref value, expected (ref null <func:0>) got (ref <func:1>)",
+            ),
+        ),
+        void(
+            "call_ref missing arguments",
+            &[0xd2, 1, 0x14, T_I32_I32],
+            parse_error(
+                5,
+                "call_ref expects 2 arguments, but the expression stack currently holds 1 values",
+            ),
+        ),
+        case(
+            "call_ref argument mismatch",
+            T_I32_I32,
+            &[0],
+            &[0x42, 0, 0xd2, 1, 0x14, T_I32_I32],
+            invalid("argument type mismatch in call_ref, got I64, expected I32"),
+        ),
+        whole(
+            "call_ref inside a block",
+            T_I32_I32,
+            &[0],
+            &[0x02, I32, 0x20, 0, 0xd2, 1, 0x14, T_I32_I32, 0x0b, 0x0b],
+            Expect::Ok,
         ),
     ]
 }
@@ -1806,13 +2184,6 @@ fn unsupported_cases() -> Vec<Case> {
             &[0x08, 0],
             invalid("exception index 0 is invalid, limit is 0"),
         ),
-        void(
-            "return_call_indirect",
-            &[0x13, T_VOID, 0],
-            Expect::Unsupported,
-        ),
-        void("call_ref", &[0x14, 0], Expect::Unsupported),
-        void("return_call_ref", &[0x15, 0], Expect::Unsupported),
         void("ref.eq", &[0xd3], Expect::Unsupported),
         void("br_on_null", &[0xd5, 0], Expect::Unsupported),
         void("gc prefix", &[0xfb, 0], Expect::Unsupported),
@@ -2001,6 +2372,44 @@ fn corpus_names_are_unique() {
     let before = names.len();
     names.dedup();
     assert_eq!(before, names.len(), "two cases share a name");
+}
+
+/// A tiny module with type 0 `() -> ()`, one function of that type, and the
+/// given exports and body. Table sections are left out, which the shared
+/// fixture cannot express because it always has two tables.
+fn one_function_module(exported: bool, code: &[u8]) -> Vec<u8> {
+    let mut out = vec![0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
+    out.extend(section(1, &vector(&[func_type(&[], &[])])));
+    out.extend(section(3, &vector(&[vec![0]])));
+    if exported {
+        out.extend(section(7, &vector(&[vec![1, b'f', 0, 0]])));
+    }
+    out.extend(section(10, &vector(&[body(&[0], code)])));
+    out
+}
+
+#[test]
+fn return_call_ref_does_not_require_a_table() {
+    // Function 0 is exported, which declares it for `ref.func`; the tail call
+    // goes through the reference, not a table.
+    let bytes = one_function_module(true, &[0xd2, 0, 0x15, 0, 0x0b]);
+    let module = parse(&bytes).unwrap();
+    assert_eq!(validate_function(&module, &bytes, 0), Ok(()));
+}
+
+#[test]
+fn return_call_indirect_requires_a_table() {
+    // The engine rejects the instruction before reading its operands, so the
+    // offset is just past the opcode.
+    let bytes = one_function_module(false, &[0x13, 0, 0, 0x0b]);
+    let module = parse(&bytes).unwrap();
+    let error = validate_function(&module, &bytes, 0).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Parse);
+    assert_eq!(error.offset, 2);
+    assert_eq!(
+        error.message,
+        "call_indirect is only valid when a table is defined or imported"
+    );
 }
 
 #[test]

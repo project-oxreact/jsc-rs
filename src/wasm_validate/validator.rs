@@ -862,6 +862,9 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x10 => self.call()?,
             0x11 => self.call_indirect()?,
             0x12 => return self.return_call(),
+            0x13 => return self.return_call_indirect(),
+            0x14 => self.call_ref()?,
+            0x15 => return self.return_call_ref(),
             0x1a => {
                 self.pop("can't drop on empty stack")?;
             }
@@ -1295,26 +1298,28 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
         Ok(Flow::Unreachable)
     }
 
-    fn call_indirect(&mut self) -> Res<()> {
-        let (signature, _table) = self.call_indirect_immediates()?;
-        let sig = Sig::Type(signature as usize);
-        let arguments = self.param_count(sig) + 1;
+    /// Pops the table index and the arguments of an indirect call, checking
+    /// them against `callee`. Both `call_indirect` and `return_call_indirect`
+    /// go through WebKit's `parseCallIndirectBody`, so both report these
+    /// failures as `call_indirect`.
+    fn check_indirect_arguments(&mut self, callee: Sig) -> Res<()> {
+        let arguments = self.param_count(callee) + 1;
         let available = self.stack.len() - self.begin;
         if arguments > available {
             return Err(self.malformed(format!(
                 "call_indirect expects {arguments} arguments, but the expression stack currently holds {available} values"
             )));
         }
-        let callee = self.stack[self.stack.len() - 1];
-        if callee != Ty::I32 {
+        let index = self.stack[self.stack.len() - 1];
+        if index != Ty::I32 {
             return Err(self.invalid(format!(
                 "call_indirect index to type {} expected I32",
-                callee.kind()
+                index.kind()
             )));
         }
         for i in 1..arguments {
             let actual = self.stack[self.stack.len() - 1 - i];
-            let expected = self.param(sig, arguments - i - 1);
+            let expected = self.param(callee, arguments - i - 1);
             if !actual.is_subtype_of(expected) {
                 return Err(self.invalid(format!(
                     "argument type mismatch in call_indirect, got {}, expected {}",
@@ -1324,8 +1329,137 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             }
         }
         self.stack.truncate(self.stack.len() - arguments);
+        Ok(())
+    }
+
+    fn call_indirect(&mut self) -> Res<()> {
+        let (signature, _table) = self.call_indirect_immediates()?;
+        let sig = Sig::Type(signature as usize);
+        self.check_indirect_arguments(sig)?;
         for i in 0..self.result_count(sig) {
             self.push(self.result(sig, i));
+        }
+        Ok(())
+    }
+
+    /// The indirect tail call, opcode `0x13`: WebKit's
+    /// `parseCallIndirectBody<true>`. The table and signature immediates and
+    /// the operands are checked as for `call_indirect`; then the callee's
+    /// results must match the enclosing function's, no values are pushed and
+    /// the following code is unreachable.
+    fn return_call_indirect(&mut self) -> Res<Flow> {
+        let (signature, _table) = self.call_indirect_immediates()?;
+        let callee = Sig::Type(signature as usize);
+        self.check_indirect_arguments(callee)?;
+        self.check_tail_results(callee, "indirect")?;
+        Ok(Flow::Unreachable)
+    }
+
+    /// Checks the callee operand and the arguments of `call_ref` and
+    /// `return_call_ref`, both of which WebKit parses with
+    /// `parseCallRefBody`. `signature` has already been bounds-checked; the
+    /// callee must be a non-null function reference of exactly that type. The
+    /// callee and arguments are popped and the callee's signature returned.
+    ///
+    /// The port has no typed reference value type of its own: `ref.func`
+    /// records the callee's type index in [`Ty::NonNullFuncRef`], so the callee
+    /// check is that index equalling the signature index. Every type in a
+    /// module this parser accepts is a function type, so the engine's
+    /// `RTTKind::Function` check cannot fail here.
+    fn check_ref_arguments(&mut self, signature: u32) -> Res<Sig> {
+        if self.stack.len() == self.begin {
+            return Err(self.malformed("can't call_ref on empty expression stack"));
+        }
+        let callee = Sig::Type(signature as usize);
+        let value = self.stack[self.stack.len() - 1];
+        if !matches!(value, Ty::NonNullFuncRef(index) if index == signature) {
+            // The engine's `typeToStringModuleRelative` prints the expected
+            // `(ref null <func:type>)`, naming the type section index.
+            return Err(self.invalid(format!(
+                "invalid type for call_ref value, expected (ref null <func:{signature}>) got {}",
+                value.describe()
+            )));
+        }
+        let arguments = self.param_count(callee) + 1;
+        let available = self.stack.len() - self.begin;
+        if arguments > available {
+            return Err(self.malformed(format!(
+                "call_ref expects {arguments} arguments, but the expression stack currently holds {available} values"
+            )));
+        }
+        for i in 1..arguments {
+            let actual = self.stack[self.stack.len() - 1 - i];
+            let expected = self.param(callee, arguments - i - 1);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "argument type mismatch in call_ref, got {}, expected {}",
+                    actual.describe(),
+                    expected.describe()
+                )));
+            }
+        }
+        self.stack.truncate(self.stack.len() - arguments);
+        Ok(callee)
+    }
+
+    /// The reference call, opcode `0x14`: WebKit's `parseCallRefBody<false>`.
+    /// The signature index must be in range and the callee operand a non-null
+    /// function reference of that type; the arguments are checked and the
+    /// callee's results are pushed.
+    fn call_ref(&mut self) -> Res<()> {
+        let signature = self.ref_signature_index()?;
+        let callee = self.check_ref_arguments(signature)?;
+        for i in 0..self.result_count(callee) {
+            self.push(self.result(callee, i));
+        }
+        Ok(())
+    }
+
+    /// The reference tail call, opcode `0x15`: WebKit's
+    /// `parseCallRefBody<true>`. It shares the immediate, callee and argument
+    /// checks with `call_ref`; then the callee's results must match the
+    /// enclosing function's. No values are pushed and the following code is
+    /// unreachable.
+    fn return_call_ref(&mut self) -> Res<Flow> {
+        let signature = self.ref_signature_index()?;
+        let callee = self.check_ref_arguments(signature)?;
+        self.check_tail_results(callee, "ref")?;
+        Ok(Flow::Unreachable)
+    }
+
+    /// Reads and bounds-checks the signature index of `call_ref` and
+    /// `return_call_ref`.
+    fn ref_signature_index(&mut self) -> Res<u32> {
+        let signature = self.var_u32("can't get call_ref's signature index")?;
+        let types = self.module.types.len();
+        if signature as usize >= types {
+            return Err(self.invalid(format!("call_ref index {signature} is out of bounds")));
+        }
+        Ok(signature)
+    }
+
+    /// Checks a tail callee's results against the enclosing function's
+    /// signature. `what` is `indirect` or `ref` for the type mismatch message;
+    /// WebKit's return count message says `indirect` for both.
+    fn check_tail_results(&self, callee: Sig, what: &str) -> Res<()> {
+        let caller = self.controls[0].sig;
+        let callee_returns = self.result_count(callee);
+        let caller_returns = self.result_count(caller);
+        if callee_returns != caller_returns {
+            return Err(self.malformed(format!(
+                "tail call indirect function with return count {callee_returns}, but the caller's signature has {caller_returns} return values"
+            )));
+        }
+        for i in 0..callee_returns {
+            let expected = self.result(caller, i);
+            let actual = self.result(callee, i);
+            if !actual.is_subtype_of(expected) {
+                return Err(self.invalid(format!(
+                    "tail call {what} return type mismatch: expected {}, got {}",
+                    expected.describe(),
+                    actual.describe()
+                )));
+            }
         }
         Ok(())
     }
@@ -1820,8 +1954,11 @@ impl<'c, 'm, 'a> Validator<'c, 'm, 'a> {
             0x10 | 0x12 => {
                 self.function_index()?;
             }
-            0x11 => {
+            0x11 | 0x13 => {
                 self.call_indirect_immediates()?;
+            }
+            0x14 | 0x15 => {
+                self.var_u32("can't call_ref's signature index in unreachable context")?;
             }
             0x1c => {
                 self.annotated_select_type()?;
@@ -2013,16 +2150,13 @@ fn is_other_valid_kind(kind: i8) -> bool {
 
 /// Opcodes the engine decodes that this validator does not model.
 fn is_unsupported_opcode(op: u8) -> bool {
-    matches!(
-        op,
-        0x0a | 0x13..=0x15 | 0x18 | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe
-    )
+    matches!(op, 0x0a | 0x18 | 0xd3..=0xd6 | 0xfb | 0xfd | 0xfe)
 }
 
 fn unsupported_message(op: u8) -> &'static str {
     match op {
         0x0a | 0x18 => "exception handling is not supported",
-        0x13..=0x15 | 0xd3..=0xd6 => "tail calls and typed function references are not supported",
+        0xd3..=0xd6 => "typed function references are not supported",
         0xfb => "garbage collection instructions are not supported",
         0xfd => "SIMD instructions are not supported",
         _ => "atomic instructions are not supported",
