@@ -92,6 +92,8 @@
 //! storage; see `interpreter::object::typed` for what they support.
 
 mod arguments;
+mod layout;
+pub use layout::{BlockLayout, ExpressionRange, HandlerLayout, SourceRegion};
 mod array_at;
 mod array_concat;
 mod array_copy_within;
@@ -584,6 +586,7 @@ struct Compiler<'a> {
     in_static_block: bool,
     async_generator: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
+    ranges: Vec<ExpressionRange>,
     expression_spans: HashMap<usize, (usize, usize)>,
     locations: Vec<(usize, usize)>,
     // Non-overlapping bytecode regions implementing native calls inline.
@@ -897,6 +900,7 @@ impl<'a> Compiler<'a> {
             eval_context: parser::Context::Script,
             in_static_block: false,
             async_generator: false,
+            ranges: Vec::new(),
             expression_spans: HashMap::new(),
             locations: Vec::new(),
             native_frames: Vec::new(),
@@ -942,6 +946,7 @@ impl<'a> Compiler<'a> {
             level: self.level,
             module_plan: None,
             module_sources: Vec::new(),
+            strict: self.strict,
             warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
             code,
             constants: self.constants,
@@ -964,6 +969,7 @@ impl<'a> Compiler<'a> {
             global_eval: self.global_eval,
             shell_eval: (self.shell && self.base == 0).then(eval::shell_compiler),
             handlers: self.handlers,
+            ranges: self.ranges,
             expression_spans: self.expression_spans,
             locations: self.locations,
             native_frames: self.native_frames,
@@ -1473,10 +1479,22 @@ impl<'a> Compiler<'a> {
         depth: u16,
         inferred_name: InferredName<'_>,
     ) -> Result<i32> {
-        let previous = self.mark_location(p.expr(id).divot);
-        let result = self.expression_body(p, id, depth, inferred_name);
+        let start = self.out.position();
+        let divot = p.expr(id).divot;
+        let previous = self.mark_location(divot);
+        let result = self.expression_body(p, id, depth, inferred_name)?;
         self.mark_location(previous);
-        result
+        let end = self.out.position();
+        if start < end {
+            let (left, right) = p.operation_span(id);
+            let unit = |n: usize| u32::try_from(n).map_err(|_| Error::Limit);
+            self.ranges.push(ExpressionRange {
+                bytecode: unit(start)?..unit(end)?,
+                source: unit(left)?..unit(right)?,
+                divot: unit(divot)?,
+            });
+        }
+        Ok(result)
     }
 
     fn expression_body(

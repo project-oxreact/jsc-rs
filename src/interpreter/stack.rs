@@ -429,6 +429,7 @@ impl<B> Block<B> {
 
 /// Immutable after emission. Each block owns its call sites and constants.
 pub(crate) struct Block<B> {
+    pub strict: bool,
     pub module_sources: Vec<(usize, Rc<ModuleSource>)>,
     pub module_plan: Option<Box<crate::modules::ModulePlan<B>>>,
     pub code: Bytecode,
@@ -452,6 +453,7 @@ pub(crate) struct Block<B> {
     pub eval_sites: HashMap<usize, EvalCompiler<B>>,
     pub global_eval: Option<EvalCompiler<B>>,
     pub shell_eval: Option<EvalCompiler<B>>,
+    pub ranges: Vec<crate::compiler::ExpressionRange>,
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,

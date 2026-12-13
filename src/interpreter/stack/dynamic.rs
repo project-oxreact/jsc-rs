@@ -30,6 +30,13 @@ pub(super) struct Dynamic<B> {
     remaining_code: usize,
 }
 
+fn range_bytes<B>(main: &Block<B>, functions: &[Block<B>]) -> usize {
+    std::iter::once(main)
+        .chain(functions)
+        .map(|block| std::mem::size_of_val(block.ranges.as_slice()))
+        .sum()
+}
+
 pub(super) const MAX_SOURCE: usize = 16 * 1024;
 
 impl<B> Dynamic<B> {
@@ -90,6 +97,9 @@ impl<B> Dynamic<B> {
                 .iter()
                 .all(|block| block.templates.is_empty());
         let len = input.text.len();
+        // Range metadata stays alive alongside escaping function code.
+        // Charge retained space separately from the instruction budget.
+        let retained = unit.cost + len + range_bytes(&unit.main, &unit.functions);
         let source: Rc<[u16]> = input.text.into();
         if !unit.functions.is_empty() {
             let limit = Error::Unsupported {
@@ -100,10 +110,7 @@ impl<B> Dynamic<B> {
                 .remaining_functions
                 .checked_sub(unit.functions.len())
                 .ok_or_else(|| limit.clone())?;
-            self.remaining_code = self
-                .remaining_code
-                .checked_sub(unit.cost + len)
-                .ok_or(limit)?;
+            self.remaining_code = self.remaining_code.checked_sub(retained).ok_or(limit)?;
             functions.extend(
                 unit.functions
                     .into_iter()
@@ -113,7 +120,7 @@ impl<B> Dynamic<B> {
         origin.entry = origin.label;
         origin.script = matches!(input.goal, DynamicGoal::Script);
         let block = Rc::new((unit.main, source, origin));
-        if cacheable && unit.cost + len <= 64 * 1024 {
+        if cacheable && retained <= 64 * 1024 {
             if self.recent.len() == 8 {
                 self.recent.pop_front();
             }
@@ -355,7 +362,10 @@ impl<B> Dynamic<B> {
             .remaining_functions
             .checked_sub(unit.functions.len())
             .ok_or_else(|| limit.clone())?;
-        self.remaining_code = self.remaining_code.checked_sub(cost).ok_or(limit)?;
+        self.remaining_code = self
+            .remaining_code
+            .checked_sub(cost + range_bytes(&unit.main, &unit.functions))
+            .ok_or(limit)?;
         let source = unit.source;
         functions.extend(
             unit.functions

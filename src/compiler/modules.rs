@@ -519,6 +519,13 @@ impl Compiler<'_> {
 // The script owns one diagnostic source buffer. AST offsets stay local to
 // each module until emission is complete, including nested function bodies.
 fn relocate(block: &mut Block<Builtin>, base: impl Fn(usize) -> usize) {
+    for range in &mut block.ranges {
+        // Graph source (including separators) is bounded well below u32.
+        let start = base(range.bytecode.start as usize) as u32;
+        range.source.start += start;
+        range.source.end += start;
+        range.divot += start;
+    }
     for (pc, pos) in &mut block.locations {
         *pos += base(*pc);
     }
