@@ -96,10 +96,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-define-property.js", Passes),
     ("symbol-description.js", Passes),
     ("symbol-get-own-property.js", Passes),
-    (
-        "symbol-hasinstance-error.js",
-        Fails("Can't find variable: Atomics"),
-    ),
+    ("symbol-hasinstance-error.js", Passes),
     (
         "symbol-object-ordinary-toprimitive.js",
         Fails("opcode: \"Symbol.toPrimitive\""),

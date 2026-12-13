@@ -126,6 +126,10 @@ const CONSTRUCT: &[(&str, &str)] = &[
         "false false\nproto\nproto\ntrue false\ntrue false\ntrue false",
     ),
     (
+        "function f(){}let b=f.bind(null);Object.defineProperty(f,Symbol.hasInstance,{value:{}});try{Function.prototype[Symbol.hasInstance].call(b,1)}catch(e){print(String(e))}",
+        "TypeError: function [Symbol.hasInstance] is not a function, undefined, or null",
+    ),
+    (
         "function f(){}let g=f.bind(null);let h=g.bind(null);Object.defineProperty(g,Symbol.hasInstance,{get(){print('lookup')}});print({} instanceof h);let B=Array.bind(null,1);print(new B(2).join());let M=Map.bind(null,[[1,2]]);print(new M().get(1))",
         "lookup\nfalse\n1,2\n2",
     ),

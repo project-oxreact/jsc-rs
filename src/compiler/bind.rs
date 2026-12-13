@@ -102,6 +102,16 @@ impl Compiler<'_> {
             &[Register(method)],
             default_test,
         )?;
+        // GetMethod rejects a non-callable hook before attempting a call.
+        let callable = self.conversion_test("op_is_callable", method)?;
+        let invoke = self.out.new_label();
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(callable)], invoke)?;
+        self.throw_error(
+            "TypeError",
+            "function [Symbol.hasInstance] is not a function, undefined, or null",
+        )?;
+        self.out.bind(invoke)?;
         let builtin = self.emit_call(
             Callee::Host(Host::IsOrdinaryInstance),
             &[method],
