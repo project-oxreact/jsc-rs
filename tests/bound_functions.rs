@@ -106,6 +106,10 @@ fn live_calls() {
 }
 const CONSTRUCT: &[(&str, &str)] = &[
     (
+        "let A=Uint8Array.bind(null,2);let a=new A();print(a.length,a instanceof A);let B=ArrayBuffer.bind(null,4);print(new B().byteLength);let C=Number.bind(null,8);function F(){}let x=Reflect.construct(C,[],F);print(x instanceof F,Number.prototype.valueOf.call(x))",
+        "2 true\n4\ntrue 8",
+    ),
+    (
         "function F(){}let b=F.bind(null);let p=new Proxy(b,{get(t,k){print(k===Symbol.hasInstance?'hook':k);return t[k]}});try{print(new F() instanceof p)}catch(e){print(e instanceof TypeError)}b.prototype=F.prototype;print(new F() instanceof p);print(new F() instanceof b);",
         "hook\nprototype\ntrue\nhook\nprototype\ntrue\ntrue",
     ),
@@ -136,6 +140,10 @@ fn live_construction() {
     check(CONSTRUCT, true)
 }
 const INDIRECT: &[(&str, &str)] = &[
+    (
+        "function f(x){return x}let b=f.bind(null,4);Object.setPrototypeOf(b,null);print(b(),b.caller,b.arguments,typeof b.call);try{b.call()}catch(e){print(e instanceof TypeError)}let c=Function.prototype.bind.call(b,null);print(c(),Object.getPrototypeOf(c)===null,c.name)",
+        "4 undefined undefined undefined\ntrue\n4 true bound bound f",
+    ),
     (
         "function foo(a,b){}let p=new Proxy(foo,{});let x=p.bind(null,1);print(x.name,x.length);delete foo.length;Reflect.deleteProperty(foo,'name');let y=foo.bind(null);print(y.name==='bound ',y.length,x.name,x.length);",
         "bound foo 1\ntrue 0 bound foo 1",
@@ -236,6 +244,14 @@ fn live_native_targets() {
 
 #[test]
 fn shares_limits() {
+    assert!(matches!(
+        script("function F(){}Reflect.construct(ArrayBuffer.bind(null,4),[],F)")
+            .execute_value(2000),
+        Err(jsc_rs::interpreter::Error::Unsupported {
+            opcode: "Reflect.construct native constructor",
+            ..
+        })
+    ));
     assert!(matches!(
         script("Object.keys.bind(null,new Uint8Array(128))()").execute_value(200),
         Err(jsc_rs::interpreter::Error::BudgetExceeded(_))

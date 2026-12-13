@@ -132,6 +132,24 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
+    pub(super) fn inherits_function_prototype(&self) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let mut current = self.identity();
+        while let Some(parent) = realm
+            .space
+            .get_prototype_of(current)
+            .map_err(|_| Error::Heap)?
+        {
+            if realm.host_constructors.borrow().get(&parent)
+                == Some(&HostConstructor::FunctionPrototype)
+            {
+                return Ok(true);
+            }
+            current = parent;
+        }
+        Ok(false)
+    }
+
     fn can_construct_bound(&self) -> bool {
         self.bound_constructor()
             || self.callback_info().is_some_and(|c| c.constructible)
@@ -225,6 +243,28 @@ impl Realm {
                 *receiver = self.load(bound.target)?;
             }
             *function = self.load(bound.target)?;
+        }
+        // These native constructors currently allocate in their own
+        // realm without consulting new.target. Binding must not silently
+        // drop a distinct constructor supplied through Reflect.construct.
+        if construct
+            && let R::Object(target) = function
+            && receiver.object()?.identity() != target.identity()
+            && matches!(
+                target.host_constructor(),
+                Some(
+                    HostConstructor::ArrayBuffer
+                        | HostConstructor::DataView
+                        | HostConstructor::RegExp
+                        | HostConstructor::Function
+                        | HostConstructor::GeneratorFunction
+                )
+            )
+        {
+            return Err(Error::Unsupported {
+                offset,
+                opcode: "Reflect.construct native constructor",
+            });
         }
         if !prefixes.is_empty() {
             let mut joined = Vec::with_capacity(total);

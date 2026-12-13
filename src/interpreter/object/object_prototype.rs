@@ -238,6 +238,13 @@ impl Runtime<'_> {
         let start = self.method_start(receiver, site)?;
         let space = &self.realm.space;
         let key = key.key()?;
+        // A bound function inherits real call/apply methods. When that
+        // prototype is replaced a missing method must stay missing.
+        if matches!(receiver,R::Object(o) if o.is_bound())
+            && (key == PropertyKey::from("call") || key == PropertyKey::from("apply"))
+        {
+            return Ok(true);
+        }
         let root = match home {
             Some(PrototypeKind::Object) => self.realm.prototypes()?.object,
             Some(PrototypeKind::Array) if receiver.is_array() => self.realm.prototypes()?.array,

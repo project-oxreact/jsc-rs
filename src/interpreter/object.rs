@@ -541,6 +541,7 @@ impl ObjectRef {
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
             && !self.has(PropertyKey::string(key))?
+            && self.inherits_function_prototype()?
         {
             self.0.realm.refuse(
                 "TypeError",
@@ -548,7 +549,7 @@ impl ObjectRef {
             );
             return Err(Error::Property);
         }
-        if self.is_callback()
+        if self.is_callback() && !self.is_bound()
             && (["arguments", "caller"]
                 .iter()
                 .any(|name| key.iter().copied().eq(name.encode_utf16()))
