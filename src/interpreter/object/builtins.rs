@@ -17,12 +17,13 @@
 //!
 //! # Limits
 //!
-//! Object.assign boxes Number, Boolean, String and Symbol primitive targets
-//! into the existing wrapper objects, but cannot box other primitive targets.
-//! Typed array targets take their strict integer-indexed writes, and both
-//! typed array sources and targets contribute or accept their virtual indices
-//! plus any ordinary own properties the script added. String subjects expose
-//! indexed properties and length. Prototype objects lack general methods.
+//! Object.assign boxes Number, Boolean, String, Symbol and BigInt primitive
+//! targets into the existing wrapper objects, but cannot box other primitive
+//! targets. Typed array targets take their strict integer-indexed writes, and
+//! both typed array sources and targets contribute or accept their virtual
+//! indices plus any ordinary own properties the script added. String subjects
+//! expose indexed properties and length. Prototype objects lack general
+//! methods.
 
 use super::{ObjectRef, Realm};
 use crate::interpreter::{Error, PrototypeKind, RuntimeValue as R, Word};

@@ -9,8 +9,8 @@
 //! The behaviour follows `objectConstructorAssign` in the pinned
 //! `Source/JavaScriptCore/runtime/ObjectConstructor.cpp`, but no WebKit text is
 //! copied, so only the repository BSD-3-Clause license applies. Number,
-//! Boolean, String and Symbol primitive targets use the existing wrapper
-//! objects; BigInt and other primitive targets remain unsupported. A typed
+//! Boolean, String, Symbol and BigInt primitive targets use the existing
+//! wrapper objects; other primitive targets remain unsupported. A typed
 //! array target takes the strict integer-indexed path for canonical numeric
 //! keys, which converts the value even for an out-of-bounds index and leaves
 //! invalid indices as no own property. Named and symbol keys use the ordinary
@@ -20,8 +20,8 @@ use super::*;
 
 impl Runtime<'_> {
     /// Validate the target before any source is processed and return it as the
-    /// write receiver. Nullish targets throw, Number, Boolean, String and
-    /// Symbol primitives are boxed with the existing wrapper objects, typed
+    /// write receiver. Nullish targets throw, Number, Boolean, String, Symbol
+    /// and BigInt primitives are boxed with the existing wrapper objects, typed
     /// array targets write their virtual elements, and other primitive or
     /// typed targets remain unsupported.
     pub(crate) fn object_assign_prepare(&self, target: &R, site: Site<'_>) -> Result<R, Error> {
@@ -38,6 +38,7 @@ impl Runtime<'_> {
                 }
                 R::String(_) | R::Rope(_) => return self.box_string(target, site.offset),
                 R::Symbol(symbol) => return symbol.to_wrapper(),
+                R::BigInt(value) => return self.box_bigint(value),
                 _ => return Err(self.unsupported(site)),
             }
         };

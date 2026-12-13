@@ -345,13 +345,8 @@ fn shadowed_object_is_not_the_builtin() {
 
 #[test]
 fn unknown_object_functions_and_unsupported_wrappers_are_rejected_not_faked() {
-    for source in [
-        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')",
-        // A BigInt target still needs a wrapper this path does not provide.
-        "Object.assign(1n, {})",
-    ] {
-        assert!(eval(source).is_err(), "{source}");
-    }
+    let source = "Object.getOwnPropertyDescriptor(Object.getPrototypeOf({}), '__proto__')";
+    assert!(eval(source).is_err(), "{source}");
 }
 
 #[test]

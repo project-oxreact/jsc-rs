@@ -346,6 +346,124 @@ t('assign-symbol-target-hidden', function () {
     let r = Object.assign(s, {a: 1});
     return [Reflect.ownKeys(r).length, Object.getOwnPropertySymbols(r).length, JSON.stringify(r)].join('|');
 });
+t('assign-bigint-target', function () {
+    let b = 10n;
+    let r = Object.assign(b, {x: 1});
+    return [typeof r, r instanceof BigInt, Object.getPrototypeOf(r) === BigInt.prototype,
+        r.valueOf() === b, r.x, keys(r), desc(r, 'x')].join('|');
+});
+t('assign-bigint-empty', function () {
+    let b = -5n;
+    let r = Object.assign(b);
+    return [r.valueOf() === b, Object.keys(r).join(','), Object.getOwnPropertySymbols(r).length,
+        Reflect.ownKeys(r).length].join('|');
+});
+t('assign-bigint-symbol', function () {
+    let b = 8n, k = Symbol('k'), src = {a: 1};
+    src[k] = 2;
+    let r = Object.assign(b, src);
+    let syms = Object.getOwnPropertySymbols(r);
+    return [r.a, r[k], syms.length, syms[0] === k, desc(r, k), keys(r)].join('|');
+});
+t('assign-bigint-identity', function () {
+    let b = 7n;
+    let r = Object.assign(b, {});
+    return [r !== b, r == b, r === r, Object.assign(b, {}) === r].join('|');
+});
+t('assign-bigint-inherited-setter', function () {
+    let log = [];
+    Object.defineProperty(BigInt.prototype, 'up', {set: function (v) { log.push('up' + v); this.y = v; }, configurable: true});
+    try {
+        let r = Object.assign(4n, {up: 5});
+        return [r.y, r.up, log.join('+'), keys(r)].join('|');
+    } finally { delete BigInt.prototype.up; }
+});
+t('assign-bigint-inherited-symbol-setter', function () {
+    let k = Symbol('k'), log = [];
+    Object.defineProperty(BigInt.prototype, k, {set: function (v) { log.push('k' + v); this.y = v; }, configurable: true});
+    try {
+        let r = Object.assign(6n, {get a(){ log.push('a'); return 1 }, b: 2});
+        let src = {}; src[k] = 3;
+        Object.assign(r, src);
+        return [r.a, r.b, r.y, log.join('+'), keys(r)].join('|');
+    } finally { delete BigInt.prototype[k]; }
+});
+t('assign-bigint-throwing-setter', function () {
+    let log = [];
+    Object.defineProperty(BigInt.prototype, 'bad', {set: function (v) { log.push('bad' + v); throw new RangeError('set'); }, configurable: true});
+    try {
+        Object.assign(9n, {a: 1, bad: 2, c: 3});
+        return 'no';
+    } catch (e) {
+        return [e.name, e.message, log.join('+')].join('|');
+    } finally { delete BigInt.prototype.bad; }
+});
+t('assign-bigint-throwing-symbol-setter', function () {
+    let k = Symbol('k'), log = [];
+    Object.defineProperty(BigInt.prototype, k, {set: function (v) { log.push('k'); throw new Error('sym'); }, configurable: true});
+    try {
+        let r = Object.assign(3n, {a: 1});
+        let src = {}; src[k] = 2;
+        Object.assign(r, src);
+        return 'no';
+    } catch (e) {
+        return [e.name, e.message, log.join('+')].join('|');
+    } finally { delete BigInt.prototype[k]; }
+});
+t('assign-bigint-source-getter-throw', function () {
+    Object.assign(2n, {a: 1, get b(){ throw new TypeError('get') }, c: 3});
+    return 'no';
+});
+t('assign-bigint-shadow-valueOf', function () {
+    let r = Object.assign(11n, {valueOf: 'own', toString: 'text'});
+    return [r.valueOf, r.toString, typeof BigInt.prototype.valueOf].join('|');
+});
+t('assign-bigint-hidden', function () {
+    let r = Object.assign(12n, {a: 1});
+    return [Reflect.ownKeys(r).length, Object.getOwnPropertySymbols(r).length, String(r)].join('|');
+});
+t('assign-bigint-inherited-data', function () {
+    BigInt.prototype.inherited = 1;
+    try {
+        let r = Object.assign(2n, {inherited: 3});
+        return [r.inherited, Object.getOwnPropertyDescriptor(r, 'inherited').value, BigInt.prototype.inherited].join('|');
+    } finally { delete BigInt.prototype.inherited; }
+});
+t('assign-bigint-inherited-readonly', function () {
+    Object.defineProperty(BigInt.prototype, 'ro', {value: 1, writable: false, configurable: true});
+    try { Object.assign(2n, {ro: 3}); return 'no'; }
+    catch (e) { return [e.name, e.message].join('|'); }
+    finally { delete BigInt.prototype.ro; }
+});
+t('assign-bigint-inherited-getter-only', function () {
+    Object.defineProperty(BigInt.prototype, 'getter', {get: function () { return 1; }, configurable: true});
+    try { Object.assign(2n, {getter: 3}); return 'no'; }
+    catch (e) { return [e.name, e.message].join('|'); }
+    finally { delete BigInt.prototype.getter; }
+});
+t('assign-bigint-inherited-symbol-data', function () {
+    let k = Symbol('k');
+    BigInt.prototype[k] = 1;
+    try {
+        let s = {}; s[k] = 3;
+        let r = Object.assign(2n, s);
+        return [r[k], Object.getOwnPropertyDescriptor(r, k).value, BigInt.prototype[k]].join('|');
+    } finally { delete BigInt.prototype[k]; }
+});
+t('assign-bigint-inherited-symbol-readonly', function () {
+    let k = Symbol('k');
+    Object.defineProperty(BigInt.prototype, k, {value: 1, writable: false, configurable: true});
+    try {
+        let s = {}; s[k] = 3;
+        Object.assign(2n, s);
+        return 'no';
+    } catch (e) { return [e.name, e.message].join('|'); }
+    finally { delete BigInt.prototype[k]; }
+});
+t('assign-bigint-typed-source', function () {
+    let r = Object.assign(13n, new Uint8Array([7, 8]));
+    return [r.valueOf() === 13n, r[0], r[1], keys(r)].join('|');
+});
 t('assign-string-target', function () {
     let r = Object.assign('ab', {x: 1});
     return [typeof r, r instanceof String, Object.getPrototypeOf(r) === String.prototype, r.valueOf(), r.x,
@@ -460,6 +578,23 @@ const EXPECTED: &[&str] = &[
     "assign-symbol-target-getter-throw:ok:RangeError:x",
     "assign-symbol-target-readonly:ok:TypeError|Attempted to assign to readonly property.",
     "assign-symbol-target-hidden:ok:1|0|{\"a\":1}",
+    "assign-bigint-target:ok:object|true|true|true|1|x|1,true,true,true",
+    "assign-bigint-empty:ok:true||0|0",
+    "assign-bigint-symbol:ok:1|2|1|true|2,true,true,true|a,sym:k",
+    "assign-bigint-identity:ok:true|true|true|false",
+    "assign-bigint-inherited-setter:ok:5||up5|y",
+    "assign-bigint-inherited-symbol-setter:ok:1|2|3|a+k3|a,b,y",
+    "assign-bigint-throwing-setter:ok:RangeError|set|bad2",
+    "assign-bigint-throwing-symbol-setter:ok:Error|sym|k",
+    "assign-bigint-source-getter-throw:TypeError|get",
+    "assign-bigint-shadow-valueOf:ok:own|text|function",
+    "assign-bigint-hidden:ok:1|0|12",
+    "assign-bigint-inherited-data:ok:3|3|1",
+    "assign-bigint-inherited-readonly:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-bigint-inherited-getter-only:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-bigint-inherited-symbol-data:ok:3|3|1",
+    "assign-bigint-inherited-symbol-readonly:ok:TypeError|Attempted to assign to readonly property.",
+    "assign-bigint-typed-source:ok:true|7|8|0,1",
     "assign-string-target:ok:object|true|true|ab|1|0,1,length,x|0,1,x|a,false,true,false|2,false,false,false",
     "assign-string-empty:ok:|0|length|true",
     "assign-string-index-readonly:ok:TypeError|Attempted to assign to readonly property.",
