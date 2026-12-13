@@ -9,6 +9,8 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
     let mut owners = Vec::new();
     let mut results = Vec::new();
     let mut sites = Vec::new();
+    let mut maps = HashMap::new();
+    let mut locals = vec![None; source.locals];
     for (i, node) in source.nodes.iter().enumerate() {
         let o = Origin::bytecode(node.origin.offset as u32);
         let mut record = |value, reason| {
@@ -135,6 +137,12 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
             p.append_to_block(block, ValueId::new(index as u32))?;
             owners.push(i);
         }
+        if sites.last().is_some_and(|site| site.node == i) {
+            maps.insert(i, locals.clone());
+        }
+        if let Some(Vr::Local(slot)) = node.def {
+            locals[slot as usize] = Some(value);
+        }
         results.push(value);
     }
     procedure.validate_block(block)?;
@@ -143,6 +151,7 @@ pub(super) fn emit(source: Source) -> Result<Lowered, Error> {
         procedure,
         owners,
         sites,
+        maps,
         results,
     })
 }

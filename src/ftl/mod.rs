@@ -12,7 +12,9 @@ use crate::{
     interpreter::RuntimeValue,
 };
 use std::collections::HashMap;
+mod eval;
 mod lower;
+pub use eval::{Fault, Frame, Outcome};
 
 const MAX_NODES: usize = 4096;
 const MAX_LOCALS: usize = 256;
@@ -80,6 +82,7 @@ pub struct Lowered {
     results: Vec<ValueId>,
     owners: Vec<usize>,
     sites: Vec<Site>,
+    maps: HashMap<usize, Vec<Option<ValueId>>>,
 }
 impl Lowered {
     pub fn frame_size(&self) -> (usize, usize) {

@@ -62,3 +62,86 @@ fn malformed_and_effectful_are_refused() {
     g.num_locals = usize::MAX;
     assert!(matches!(ftl::lower(&g, b.constants()), Err(Error::Limit)));
 }
+
+use ftl::{Fault, Outcome, Scalar};
+
+fn function(body: &str) -> ftl::Lowered {
+    let script = graph(&format!("function f(a,b){{{body}}}"));
+    let b = script.function_block(0).unwrap();
+    ftl::lower(&dfg::build_graph(&b).unwrap(), b.constants()).unwrap()
+}
+fn check(code: &ftl::Lowered, args: &[i32]) -> Outcome {
+    let result = code.eval_dfg(args, 512).unwrap();
+    assert_eq!(code.eval_b3(args, 1024).unwrap(), result, "{args:?}");
+    result
+}
+#[test]
+fn compare_integer_operations() {
+    for op in [
+        "+", "-", "*", "/", "%", "<<", ">>", ">>>", "|", "&", "^", "<", "<=", ">", ">=", "===",
+        "!==", "==", "!=",
+    ] {
+        let code = function(&format!("return a{op}b"));
+        for pair in [
+            [17, 3],
+            [0, -3],
+            [-7, 0],
+            [i32::MIN, -1],
+            [i32::MAX, 1],
+            [0, 0],
+            [-5, 33],
+        ] {
+            check(&code, &pair);
+        }
+    }
+    for op in ["-", "!", "~"] {
+        let code = function(&format!("return {op}a"));
+        for x in [0, 1, -2, i32::MIN] {
+            check(&code, &[x, 0]);
+        }
+    }
+}
+#[test]
+fn checked_exit_preserves_prior_values() {
+    for (body, args, reason) in [
+        (
+            "let c=a<b;let d=a+1;return d*b",
+            [1, i32::MAX],
+            Reason::Overflow,
+        ),
+        ("return a/b", [1, 0], Reason::DivisionByZero),
+        ("return a/b", [1, 2], Reason::Inexact),
+        ("return a/b", [i32::MIN, -1], Reason::Overflow),
+        ("return a%b", [i32::MIN, -1], Reason::NegativeZero),
+        ("return a*b", [-1, 0], Reason::NegativeZero),
+        ("return a>>>b", [-1, 0], Reason::Overflow),
+    ] {
+        let code = function(body);
+        let Outcome::Exit {
+            node,
+            origin,
+            frame,
+            reason: actual,
+        } = check(&code, &args)
+        else {
+            panic!("{body}")
+        };
+        assert_eq!(actual, reason);
+        assert_eq!(frame.arguments, args);
+        assert!(
+            code.exits()
+                .iter()
+                .any(|s| s.node == node && s.origin == origin && s.reason == reason)
+        );
+        assert_eq!(code.stack_map(node).unwrap().len(), frame.locals.len());
+        if body.starts_with("let") {
+            assert!(frame.locals.contains(&Some(Scalar::Boolean(true))));
+            assert!(frame.locals.contains(&Some(Scalar::Int32(2))));
+        }
+    }
+    let code = function("return a*b");
+    assert_eq!(check(&code, &[2, -3]), Outcome::Return(Scalar::Int32(-6)));
+    assert_eq!(code.eval_b3(&[1, 2], 1), Err(Fault::Budget));
+    assert_eq!(code.eval_dfg(&[1, 2], 1), Err(Fault::Budget));
+    assert_eq!(code.eval_b3(&[1], 100), Err(Fault::Arguments));
+}
