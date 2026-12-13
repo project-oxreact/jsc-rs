@@ -203,8 +203,6 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    /// ToString with the string-hint method order this engine can represent.
-    /// A present `toString` method is called before the intrinsic fallback.
     fn string_value(&mut self, value: i32, call: (usize, usize)) -> Result<i32> {
         self.emit_call(
             Callee::Host(Host::ToStringSymbolCheck),
@@ -212,40 +210,70 @@ impl Compiler<'_> {
             call,
             false,
         )?;
-        let key = self.constant(RuntimeValue::text("toString"))?;
-        let present = self.emit_call(
-            Callee::Host(Host::HasMethod {
-                home: Some(crate::interpreter::PrototypeKind::Object),
-                optional: false,
-            }),
-            &[key, value],
+        let primitive = self.snapshot(value)?;
+        let scalar = self.out.new_label();
+        let object = self.conversion_test("op_is_object", value)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], scalar)?;
+        let converted = self.emit_call_with_receiver(
+            Callee::Array(interpreter::ArrayBuiltin::JoinElement),
+            &[],
             call,
             false,
+            Some(value),
         )?;
-        let result = self.local()?;
+        self.mov(primitive, converted)?;
+        self.out.bind(scalar)?;
+        self.emit_call(Callee::Host(Host::ToStringValue), &[primitive], call, false)
+    }
+
+    /// Array.prototype.toString uses the live join method, falling back to
+    /// Object.prototype.toString if a replacement is not callable.
+    pub(super) fn array_to_string(&mut self, receiver: i32) -> Result<i32> {
+        let key = self.constant(RuntimeValue::text("join"))?;
+        let present = self.emit_call(
+            Callee::Host(Host::HasMethod {
+                home: Some(interpreter::PrototypeKind::Array),
+                optional: false,
+            }),
+            &[key, receiver],
+            (0, 0),
+            false,
+        )?;
         let custom = self.out.new_label();
-        let fallback = self.out.new_label();
+        let tag = self.out.new_label();
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(present)], custom)?;
-
-        let text = self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)?;
-        self.mov(result, text)?;
+        let result = self.array_join(&[receiver], (0, 0))?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
-
         self.out.bind(custom)?;
-        let method = self.get_member((value, key))?;
-        let callable = self.emit_call(Callee::Host(Host::IsCallable), &[method], call, false)?;
+        let method = self.get_member((receiver, key))?;
+        let callable = self.conversion_test("op_is_callable", method)?;
         self.out
-            .branch(opcode("op_jfalse"), &[Register(callable)], fallback)?;
-        let raw =
-            self.emit_call_with_receiver(Callee::Register(method), &[], call, false, Some(value))?;
-        let text = self.emit_call(Callee::Host(Host::ToStringValue), &[raw], call, false)?;
-        self.mov(result, text)?;
+            .branch(opcode("op_jfalse"), &[Register(callable)], tag)?;
+        let raw = self.emit_call_with_receiver(
+            Callee::Register(method),
+            &[],
+            (0, 0),
+            false,
+            Some(receiver),
+        )?;
+        self.mov(result, raw)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
-
-        self.out.bind(fallback)?;
-        let text = self.emit_call(Callee::Host(Host::ToStringValue), &[value], call, false)?;
+        self.out.bind(tag)?;
+        let symbol = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::ToStringTag)),
+            &[],
+            (0, 0),
+            false,
+        )?;
+        let name = self.get_member((receiver, symbol))?;
+        let tag = self.slice_step(array_slice::Step::ArrayTag, &[name], (0, 0))?;
+        let prefix = self.constant(RuntimeValue::text("[object "))?;
+        let suffix = self.constant(RuntimeValue::text("]"))?;
+        let text = self.binary(BinaryOp::Add, prefix, tag, 0)?;
+        let text = self.binary(BinaryOp::Add, text, suffix, 0)?;
         self.mov(result, text)?;
         self.out.bind(done)?;
         Ok(result)

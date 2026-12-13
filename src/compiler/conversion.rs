@@ -16,6 +16,7 @@ pub(super) enum Hint {
     /// that a property key needs.
     PropertyKey,
     Specifier,
+    Join,
 }
 
 impl Compiler<'_> {
@@ -100,7 +101,7 @@ impl Compiler<'_> {
         self.out.bind(invoke)?;
         let (label, methods) = match hint {
             Hint::Number => ("number", ["valueOf", "toString"]),
-            Hint::String | Hint::PropertyKey | Hint::Specifier => {
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 ("string", ["toString", "valueOf"])
             }
         };
@@ -121,10 +122,37 @@ impl Compiler<'_> {
         self.out.bind(ordinary)?;
         for name in methods {
             let key = self.constant(RuntimeValue::text(name))?;
-            if matches!(hint, Hint::String | Hint::PropertyKey | Hint::Specifier)
-                && name == "toString"
+            let next = self.out.new_label();
+            if name == "toString" && matches!(hint, Hint::Number | Hint::Join) {
+                let ordinary = self.out.new_label();
+                let virtual_array =
+                    self.slice_step(array_slice::Step::ArrayString, &[input], call)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(virtual_array)], ordinary)?;
+                // The virtual array method may call a custom join or iterate
+                // nested elements. A VM call keeps recursion off the Rust stack.
+                let value = self.emit_call_with_receiver(
+                    Callee::Array(interpreter::ArrayBuiltin::ToString),
+                    &[],
+                    call,
+                    false,
+                    Some(input),
+                )?;
+                self.mov(result, value)?;
+                let object = self.conversion_test("op_is_object", result)?;
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+                self.out.branch(opcode("op_jmp"), &[], next)?;
+                self.out.bind(ordinary)?;
+            }
+            if matches!(
+                hint,
+                Hint::String | Hint::Join | Hint::PropertyKey | Hint::Specifier
+            ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
+                // Joins can format ordinary values while dynamic source
+                // conversion retains its stricter host boundary.
                 let concrete = self.emit_call(
                     Callee::Host(Host::HasMethod {
                         home: Some(PrototypeKind::Object),
@@ -138,7 +166,7 @@ impl Compiler<'_> {
                 self.out
                     .branch(opcode("op_jtrue"), &[Register(concrete)], read)?;
                 match hint {
-                    Hint::Specifier => {
+                    Hint::Specifier | Hint::Join => {
                         let text = self.emit_call(
                             Callee::Host(Host::ToStringValue),
                             &[input],
@@ -166,7 +194,6 @@ impl Compiler<'_> {
                 self.out.bind(read)?;
             }
             let method = self.get_member((input, key))?;
-            let next = self.out.new_label();
             let callable = self.conversion_test("op_is_callable", method)?;
             self.out
                 .branch(opcode("op_jfalse"), &[Register(callable)], next)?;
@@ -193,7 +220,7 @@ impl Compiler<'_> {
                 )?;
                 self.mov(result, value)?;
             }
-            Hint::String | Hint::PropertyKey | Hint::Specifier => {
+            Hint::String | Hint::PropertyKey | Hint::Specifier | Hint::Join => {
                 self.throw_error("TypeError", "No default value")?
             }
         }

@@ -15,6 +15,8 @@ use crate::interpreter::{Error as VmError, PrototypeKind, Runtime, Site, WellKno
 pub(super) enum Step {
     Receiver,
     DefaultNumber,
+    ArrayString,
+    ArrayTag,
     Length,
     Start,
     End,
@@ -64,6 +66,28 @@ impl Step {
             Self::DeleteCount => builtins::to_integer_or_infinity(first.try_to_number()?)
                 .max(0.0)
                 .min(args[1].try_to_number()?),
+            Self::ArrayString => {
+                // A concrete override (even undefined) shadows the virtual
+                // Array.prototype.toString. Never fetch an accessor here.
+                return Ok(Word::from_bool(
+                    first.is_array()
+                        && !runtime.has_method(
+                            first,
+                            &RuntimeValue::text("toString"),
+                            Some(PrototypeKind::Array),
+                            site,
+                        )?,
+                )
+                .into());
+            }
+            Self::ArrayTag => {
+                let tag = if first.is_string_like() {
+                    first.clone()
+                } else {
+                    RuntimeValue::text("Array")
+                };
+                return Ok(tag);
+            }
             Self::DefaultNumber => {
                 // A missing virtual Object.prototype.toString gives NaN.
                 // An explicit, unusable override has exhausted both methods.
@@ -75,13 +99,9 @@ impl Step {
                 )? {
                     return Err(runtime.throw_type_error("No default value", site));
                 }
-                // Array stringification can recursively join nested arrays
-                // and execute getters. Do not perform it inside a host call.
+                // An array reaching this point exhausted both methods.
                 if first.is_array() {
-                    return Err(VmError::Unsupported {
-                        offset: site.offset,
-                        opcode: "array slice conversion",
-                    });
+                    return Err(runtime.throw_type_error("No default value", site));
                 }
                 first.try_to_number()?
             }
@@ -161,7 +181,13 @@ impl Compiler<'_> {
             Host::StringMethod(builtins::StringMethod::Concat) => {
                 self.borrowed_concat(inputs, call)?
             }
-            _ => self.borrowed_slice(inputs, call)?,
+            _ => self.emit_call_with_receiver(
+                Callee::Array(interpreter::ArrayBuiltin::Slice),
+                &inputs[1..inputs.len().min(3)],
+                call,
+                false,
+                Some(inputs[0]),
+            )?,
         };
         self.mov(result, copy)?;
         self.out.bind(done)?;

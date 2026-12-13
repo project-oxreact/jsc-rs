@@ -53,6 +53,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<B> {
     Import { rejected: bool },
+    Array(ArrayBuiltin),
     Host(B),
     Function(usize),
     Register(i32),
@@ -1264,7 +1265,9 @@ fn execute_script_inner<B: ScriptHost>(
                 let host_constructor = object.and_then(|o| o.host_constructor());
                 // Only a proxy newTarget can intercept the non-configurable
                 // prototype property of a constructible script function.
-                let array_builtin = if construct {
+                let array_builtin = if let Callee::Array(method) = target {
+                    Some(method)
+                } else if construct {
                     (host_constructor == Some(HostConstructor::Array)
                         && receiver.object().is_ok_and(|o| o.is_proxy()))
                     .then_some(ArrayBuiltin::Construct)
@@ -1711,7 +1714,9 @@ fn execute_script_inner<B: ScriptHost>(
                                 };
                                 (info.index, info.parent, Some(value))
                             }
-                            Callee::Import { .. } | Callee::Host(_) => unreachable!(),
+                            Callee::Array(_) | Callee::Import { .. } | Callee::Host(_) => {
+                                unreachable!()
+                            }
                         };
                         let callee = functions.get(index).ok_or(unsupported)?;
                         realm.enter_global(stack.frame(parent.frame).global);
@@ -1767,7 +1772,9 @@ fn execute_script_inner<B: ScriptHost>(
                         child.registers[callee.locals + FIRST_ARGUMENT - 1] = receiver;
                         stack.push(child);
                     }
-                    (None, Callee::Import { .. } | Callee::Host(_)) => return Err(unsupported),
+                    (None, Callee::Array(_) | Callee::Import { .. } | Callee::Host(_)) => {
+                        return Err(unsupported);
+                    }
                 }
             }
             #[cfg(feature = "baseline-jit")]

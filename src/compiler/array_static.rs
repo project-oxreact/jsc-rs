@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! VM frames for Array.from, Array.of and observable new.target lookup.
-//! Detached static methods may receive a custom constructor as this.
+//! Shared VM frames for array builtins. A separate frame keeps the
+//! conversion and copy loops out of each caller's register window.
 
 use super::*;
 use crate::interpreter::{ArrayBuiltin, Error as VmError, ScriptHost};
@@ -25,6 +25,15 @@ fn compile_builtin(method: ArrayBuiltin) -> Result<Block<Builtin>> {
     compiler.emit("op_enter", &[])?;
     let first = FIRST_ARGUMENT as i32;
     let (value, parameters) = match method {
+        ArrayBuiltin::Slice => (
+            compiler.borrowed_slice(&[first - 1, first, first + 1], (0, 0))?,
+            2,
+        ),
+        ArrayBuiltin::JoinElement => (
+            compiler.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
+            0,
+        ),
+        ArrayBuiltin::ToString => (compiler.array_to_string(first - 1)?, 0),
         ArrayBuiltin::Construct => {
             let prototype = compiler.iterator_member(first - 1, "prototype")?;
             let items = compiler.local()?;

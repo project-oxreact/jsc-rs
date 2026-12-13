@@ -4,6 +4,29 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let v=[0];let c=v.slice(v);print(c!==v,c.length,c[0],v.indexOf(c,0));
+         let a=[0,1,2,3];for(let k of [1,'1',[1],[[1]],[[[2]]],[-2],[],[1,2],[null],[undefined]])
+         print(a.slice(k).join(),Array.prototype.slice.call(a,k).join());
+         print(a.slice([1],[[3]]).join(),Array.prototype.slice.call({length:[2],0:4,1:5},[[1]])[0])",
+        "true 1 0 -1\n1,2,3 1,2,3\n1,2,3 1,2,3\n1,2,3 1,2,3\n1,2,3 1,2,3\n2,3 2,3\n2,3 2,3\n0,1,2,3 0,1,2,3\n0,1,2,3 0,1,2,3\n0,1,2,3 0,1,2,3\n0,1,2,3 0,1,2,3\n1,2 5",
+    ),
+    (
+        "let a=[0,1,2];let k=[5];k.valueOf=function(){print('valueOf');return this};
+         Object.defineProperty(k,'join',{get(){print('getter');return function(){gc();print(this===k,arguments.length);return '1'}}});
+         print(a.slice(k).join());k.toString=function(){print('toString');return 2};
+         print(Array.prototype.slice.call(a,k).join());k[Symbol.toPrimitive]=function(h){print(h);return 1};
+         print(a.slice(k).join());let b=[1];b.join=4;print(a.slice(b).join())",
+        "valueOf\ngetter\ntrue 0\n1,2\nvalueOf\ntoString\n2\nnumber\n1,2\n0,1,2",
+    ),
+    (
+        "let a=[1,2,3];let key=[[]];Object.defineProperty(key,0,{get(){print('index');a.push(4);return [{[Symbol.toPrimitive](h){print(h);gc();return 1}}]}});
+         a.constructor={get [Symbol.species](){print('species');return null}};
+         print(a.slice(key).join());let k=[];k.join=()=>{throw 'join'};try{Array.prototype.slice.call(a,k)}catch(e){print(e)}
+         k.join=()=>({});try{a.slice(k)}catch(e){print(e.name)}
+         let x=[];x[0]=x;try{a.slice(x)}catch(e){print(e.name)}",
+        "index\nstring\nspecies\n2,3\njoin\nTypeError\nRangeError",
+    ),
+    (
         "let proto={};let n=new Proxy(function(){},{get(t,k){print('get',k);gc();return proto}});
          let a=Reflect.construct(Array,{length:1,get 0(){print('arg');return 3}},n);
          print(Object.getPrototypeOf(a)===proto,Array.isArray(a),a.length,0 in a);
@@ -239,6 +262,24 @@ fn species_calls_share_frame_and_instruction_limits() {
         sparse.execute_value(250),
         Err(Error::BudgetExceeded(_))
     ));
+}
+
+#[test]
+fn array_bound_conversion_shares_limits() {
+    use jsc_rs::interpreter::Error;
+    // Neither direct slicing nor nested joins may walk a sparse array
+    // outside the instruction budget.
+    for source in [
+        "[1].slice(new Array(1000))",
+        "Array.prototype.slice.call([1], [new Array(1000)])",
+    ] {
+        assert!(matches!(
+            script(source).execute_value(400),
+            Err(Error::BudgetExceeded(_))
+        ));
+    }
+    let repeated = script("let a=[1];a.slice(a);a.slice(a);a.slice(a);a.slice(a)");
+    assert!(repeated.locals() < 256, "{}", repeated.locals());
 }
 
 #[test]

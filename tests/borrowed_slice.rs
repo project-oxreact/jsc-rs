@@ -153,14 +153,6 @@ fn borrowed_slice_limits() {
         recur.execute_value(500_000).unwrap().to_string(),
         "RangeError"
     );
-    let conversion = script("Array.prototype.slice.call([1],[0])");
-    assert!(matches!(
-        conversion.execute_value(1000),
-        Err(Error::Unsupported {
-            opcode: "array slice conversion",
-            ..
-        })
-    ));
 }
 
 #[test]
