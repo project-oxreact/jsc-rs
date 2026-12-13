@@ -165,17 +165,7 @@ impl Tasks {
                     value
                 };
                 let intrinsic = capability::intrinsic(&constructor);
-                if !intrinsic && !capability::script_constructor(&constructor) {
-                    if constructor.object().is_ok_and(|o| {
-                        o.proxy_callable(true)
-                            || o.host_constructor().is_some()
-                            || o.error_constructor_kind().is_some()
-                    }) {
-                        return Err(Error::Unsupported {
-                            offset: 0,
-                            opcode: "native or proxy promise species",
-                        });
-                    }
+                if !intrinsic && !capability::script_constructor(&constructor)? {
                     return self.fail(
                         realm,
                         "|this|.constructor[Symbol.species] is not a constructor",

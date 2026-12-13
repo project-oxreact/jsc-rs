@@ -7,6 +7,34 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let p=Promise.resolve(3);
+         for(let c of [Function.prototype,Promise.resolve,Proxy.revocable]){
+         try{Promise.withResolvers.call(c)}catch(e){print(e.name,e.message)}
+         p.constructor={[Symbol.species]:c};try{p.then()}catch(e){print(e.name,e.message)}}",
+        "TypeError argument is not a constructor\nTypeError |this|.constructor[Symbol.species] is not a constructor\nTypeError argument is not a constructor\nTypeError |this|.constructor[Symbol.species] is not a constructor\nTypeError argument is not a constructor\nTypeError |this|.constructor[Symbol.species] is not a constructor",
+    ),
+    (
+        "function save(exec){let obj={x:17};exec(v=>print(obj.x+v),v=>print('bad',v))}
+         function retire(v){return ()=>v}function C(exec){save(exec);let a=new Array(1200);
+         for(let i=0;i<56;i++)retire.apply(null,a);fullGC()}
+         Promise.resolve.call(C,25)",
+        "42",
+    ),
+    (
+        "let p=Promise.resolve(3);let q=new Promise(r=>r(p));
+         function C(exec){print('construct');exec(v=>print('resolved',v),e=>print('rejected',e))}
+         p.constructor={get [Symbol.species](){print('species');return C}};
+         q.then(print);print('sync');fullGC()",
+        "sync\nspecies\nconstruct\nresolved undefined\n3",
+    ),
+    (
+        "let g=Promise.withResolvers();let log=[];
+         class C extends Promise{static get [Symbol.species](){log.push('species');return Promise}}
+         let q=C.reject('first').finally(()=>g.promise);
+         q.catch(x=>{log.push(x);print(log.join(','))});drainMicrotasks();gc();g.reject('last')",
+        "species,species,last",
+    ),
+    (
         "class P extends Promise{}class Q extends P{}
          let p=new Q(r=>r(4)),q=p.then(x=>x+1);
          print(Object.getPrototypeOf(P)===Promise,Object.getPrototypeOf(Q.prototype)===P.prototype);

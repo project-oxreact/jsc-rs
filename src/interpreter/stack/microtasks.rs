@@ -485,7 +485,12 @@ impl Tasks {
     ) -> Result<(), Error> {
         let called = Rc::new(Cell::new(false));
         let pair = realm.resolvers(&target, &called)?;
-        self.call(function, receiver, pair, After::Executor { target, called });
+        self.call(
+            function,
+            receiver,
+            pair.into(),
+            After::Executor { target, called },
+        );
         Ok(())
     }
 

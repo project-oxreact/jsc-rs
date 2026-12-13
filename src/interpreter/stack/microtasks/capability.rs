@@ -38,10 +38,32 @@ pub(super) fn intrinsic(value: &R) -> bool {
     )
 }
 
-pub(super) fn script_constructor(value: &R) -> bool {
-    value
-        .object()
-        .is_ok_and(|o| o.callback_info().is_some_and(|info| info.constructible))
+// Do not conflate a non-constructible callable (a catchable TypeError)
+// with a real constructor whose host or proxy call path is unavailable.
+pub(super) fn script_constructor(value: &R) -> Result<bool, Error> {
+    let Ok(object) = value.object() else {
+        return Ok(false);
+    };
+    if object.proxy_callable(true)
+        || object.error_constructor_kind().is_some()
+        || matches!(object.promise_function(), Some(Function::AggregateError))
+        || object.host_constructor().is_some_and(|kind| {
+            !matches!(
+                kind,
+                HostConstructor::Eval
+                    | HostConstructor::FunctionPrototype
+                    | HostConstructor::ProxyRevocable
+            )
+        })
+    {
+        return Err(Error::Unsupported {
+            offset: 0,
+            opcode: "native or proxy promise capability constructor",
+        });
+    }
+    Ok(object
+        .callback_info()
+        .is_some_and(|info| info.constructible))
 }
 
 impl Tasks {
@@ -71,17 +93,7 @@ impl Tasks {
             let pair = realm.resolvers(&target, &Rc::new(Cell::new(false)))?;
             return self.use_capability(realm, purpose, target, pair);
         }
-        if !script_constructor(&constructor) {
-            if constructor.object().is_ok_and(|o| {
-                o.proxy_callable(true)
-                    || o.host_constructor().is_some()
-                    || o.error_constructor_kind().is_some()
-            }) {
-                return Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "native or proxy promise capability constructor",
-                });
-            }
+        if !script_constructor(&constructor)? {
             return self.fail(realm, "argument is not a constructor");
         }
         let executor = realm.promise_callback(Function::CapabilityExecutor(Rc::new(Cell::new(
@@ -125,7 +137,7 @@ impl Tasks {
         if !callable(&reject) {
             return self.fail(realm, "executor did not take a reject function");
         }
-        self.use_capability(realm, purpose, target, vec![resolve, reject])
+        self.use_capability(realm, purpose, target, [resolve, reject])
     }
 
     fn use_capability(
@@ -133,7 +145,7 @@ impl Tasks {
         realm: &Rc<Realm>,
         purpose: Purpose,
         target: R,
-        pair: Vec<R>,
+        pair: [R; 2],
     ) -> Result<(), Error> {
         match purpose {
             Purpose::Combine(kind, constructor, source) => {

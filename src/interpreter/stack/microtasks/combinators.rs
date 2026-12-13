@@ -12,11 +12,11 @@ pub(super) struct Combination {
     pub constructor: R,
     pub resolve: R,
     pub group: Rc<Group>,
-    pair: Vec<R>,
+    pair: [R; 2],
 }
 
 impl Combination {
-    pub fn new(kind: Combinator, constructor: R, pair: Vec<R>, list: &R) -> Result<Self, Error> {
+    pub fn new(kind: Combinator, constructor: R, pair: [R; 2], list: &R) -> Result<Self, Error> {
         // An extra count belongs to the iterator. A synchronous then callback
         // cannot complete the list until we have seen the done result.
         let group = Rc::new(Group {
@@ -46,7 +46,7 @@ impl Combination {
     pub fn handlers(&self, realm: &Rc<Realm>, index: u32) -> Result<Vec<R>, Error> {
         let group = &self.group;
         if group.kind == Combinator::Race {
-            return Ok(self.pair.clone());
+            return Ok(self.pair.to_vec());
         }
         group
             .remaining

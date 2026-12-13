@@ -259,19 +259,16 @@ impl Realm {
         self: &Rc<Self>,
         promise: &R,
         called: &Rc<Cell<bool>>,
-    ) -> Result<Vec<R>, Error> {
+    ) -> Result<[R; 2], Error> {
         let promise = promise.object()?.identity();
-        [false, true]
-            .into_iter()
-            .map(|reject| {
-                let f = Function::Resolver {
-                    promise,
-                    called: called.clone(),
-                    reject,
-                };
-                self.promise_callback(f)
+        let make = |reject| {
+            self.promise_callback(Function::Resolver {
+                promise,
+                called: called.clone(),
+                reject,
             })
-            .collect()
+        };
+        Ok([make(false)?, make(true)?])
     }
 
     pub(in crate::interpreter) fn promise_value(self: &Rc<Self>, value: Value) -> Result<R, Error> {

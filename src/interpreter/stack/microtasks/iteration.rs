@@ -97,7 +97,7 @@ impl Iteration {
         constructor: R,
         source: R,
         target: R,
-        pair: Vec<R>,
+        pair: [R; 2],
     ) -> Result<(), Error> {
         tasks.after.push(After::Return(target.clone()));
         let mut walk = Self::new(source, target, realm.create(Some(0))?);
