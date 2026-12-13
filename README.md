@@ -52,14 +52,16 @@ script](tests/shell_load.rs) with `load("./helper.js", "caller relative")`.
 The shell resolves the name from the calling script and accepts regular
 files within the entry script's directory tree. It rejects symlinks in
 resource paths. Loaded scripts share the execution budget. Inline source,
-standard input and modules have no such file access. Library callers can
+standard input, modules and scripts with a module map have no such file
+access. Library callers can
 supply their own [script loader](src/compiler.rs).
 
 Use `-m` or `--module-file=FILE` to run an ECMAScript module. Supply each
 dependency with `--module-source ID=FILE`. The entry ID is the filename
 without its directory, or `main.js` for inline source and standard input.
 Both static and dynamic imports resolve against this in-memory map.
-The shell never opens a file in response to an import.
+Ordinary scripts can also use [dynamic import](tests/script_import.rs)
+with the same map. The shell never opens a file in response to an import.
 
 ```sh
 target/release/jsc -m -e 'print(await Promise.resolve(42))'
@@ -67,6 +69,11 @@ target/release/jsc --module-source answer.js=tests/shell_modules/answer.js \
   --module-file=tests/shell_modules/entry.js
 # dependency
 # 42 42 entry.js
+
+target/release/jsc --module-source answer.js=tests/shell_modules/answer.js \
+  -e 'import("./answer.js").then(ns => print(ns.value))'
+# dependency
+# 42
 ```
 
 The shell exits after the runnable jobs finish. A rejected entry module
@@ -76,7 +83,8 @@ completion value.
 The shell schedules [`setTimeout` callbacks](tests/shell_timers.rs) on a
 virtual clock. It drains microtasks before running the next timer and
 uses insertion order for timers with the same deadline. Delays do not
-cause the process to sleep.
+cause the process to sleep. Calling [`quit()`](tests/shell_quit.rs) stops
+the script, flushes its output and skips remaining jobs and timers.
 
 The shell compiles the entire script before execution. Its default budget is
 10 million instructions per script. Change it with `--max-instructions N`.
@@ -140,7 +148,9 @@ boxing support.
 Ordinary functions can act as constructors. `new` creates an object using
 the function's current `prototype` and exposes the constructor through
 `new.target`. Returning an object replaces the new instance. Returning a
-primitive keeps it. `instanceof` checks the prototype chain.
+primitive keeps it. `instanceof` honors a custom
+[`Symbol.hasInstance` hook](tests/instanceof_hook.rs) and otherwise checks
+the prototype chain.
 [`Function.prototype.bind`](tests/bound_functions.rs) saves a receiver and
 leading arguments. Construction through a bound function uses the new
 instance as the receiver. Some native constructors still reject a
@@ -231,7 +241,9 @@ relative to the requesting module. A pair of concurrent imports receives
 separate promises for the same live namespace. The loader uses only the
 provided source map. It never reads a file or fetches a URL.
 `import.meta.url` and `import.meta.filename` start with the normalized
-virtual module ID. A script without a loader gets a rejected promise.
+virtual module ID. For ordinary scripts, pass the virtual entry ID and
+source map to [`embedding::compile_with_modules`](src/embedding.rs).
+A script without a module loader gets a rejected promise from `import()`.
 
 [Async functions and arrows](tests/async_execution.rs) can suspend at
 `await`. The interpreter keeps the local bindings alive until a promise
@@ -292,18 +304,24 @@ The Set methods [`union`](tests/set_union_setlike.rs),
 objects with `size`, `has` and `keys`. Scripts can borrow
 [Array sorting methods](tests/array_sort_builtin.rs) for array-like
 objects. `sort` writes back to the receiver and `toSorted` returns a copy.
-[`forEach`, `find`, `findIndex`, `findLast` and `findLastIndex`](tests/array_iteration_builtin.rs)
+[`forEach`, `find`, `findIndex`, `findLast` and `findLastIndex`](tests/array_iteration_builtin.rs),
+[`map` and `filter`](tests/array_transform_builtin.rs)
 and [`some`, `every`, `reduce` and `reduceRight`](tests/array_reduction_builtin.rs)
 can also be passed around as functions or borrowed by other objects.
 
 [`JSON.parse`](tests/json_callbacks.rs) supports reviver callbacks. For an
 unchanged primitive, the callback can inspect its original source text
 through `context.source`. [`JSON.stringify`](tests/json_builtins.rs)
-serializes typed array indices before named properties.
+calls getters, `toJSON` methods and replacer functions in traversal order.
+[`JSON.rawJSON` and `JSON.isRawJSON`](tests/json_callbacks.rs) let a script
+preserve validated primitive JSON text, including integers that cannot
+round-trip through a JavaScript `Number`.
 
 Scripts can access `ArrayBuffer` storage through typed arrays and
 [`DataView` subclasses](tests/dataview_subclass.rs). A buffer transfer detaches the
-original buffer and its views. [`SharedArrayBuffer`](tests/shared_buffers.rs)
+original buffer and its views. Scripts can pass
+[`DataView` methods](tests/dataview_vm.rs) as functions and use `call`
+with a compatible receiver. [`SharedArrayBuffer`](tests/shared_buffers.rs)
 supports fixed and growable storage in one VM. Length-tracking views see
 growth through the same backing storage. Integer views support nonblocking
 `Atomics` operations, including loads, stores, arithmetic and compare-exchange.
