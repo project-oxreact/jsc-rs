@@ -237,12 +237,93 @@ pub struct UnitData {
     pub position: UnitPosition,
 }
 
+/// Compact display selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactDisplay {
+    Short,
+    Long,
+}
+
+/// One explicitly supplied compact-notation record.
+///
+/// `exponent` must be a non-negative multiple of three. `short` and `long` are
+/// appended verbatim after the coefficient; this core does not synthesize a
+/// locale pattern or a compact name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactRecord {
+    pub exponent: i32,
+    pub short: String,
+    pub long: String,
+}
+
+/// Explicitly supplied compact-notation records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompactData {
+    pub records: Vec<CompactRecord>,
+}
+
+/// Largest number of compact records accepted.
+pub const MAX_COMPACT_RECORDS: usize = 64;
+
+impl CompactData {
+    /// Validates record count, exponents and suffixes.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        if self.records.len() > MAX_COMPACT_RECORDS {
+            return Err(NumberFormatError::InvalidInput(
+                "too many compact notation records",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for record in &self.records {
+            if record.exponent < 0 || record.exponent > MAX_ABS_EXPONENT || record.exponent % 3 != 0
+            {
+                return Err(NumberFormatError::InvalidInput(
+                    "compact exponent must be a non-negative multiple of three",
+                ));
+            }
+            if !seen.insert(record.exponent) {
+                return Err(NumberFormatError::InvalidInput(
+                    "duplicate compact exponent",
+                ));
+            }
+            for text in [&record.short, &record.long] {
+                if text.is_empty() || text.len() > MAX_DATA_STRING_LEN {
+                    return Err(NumberFormatError::InvalidInput(
+                        "compact suffix is empty or too long",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn suffix(&self, exponent: i32, display: CompactDisplay) -> Option<&str> {
+        self.records
+            .iter()
+            .find(|record| record.exponent == exponent)
+            .map(|record| match display {
+                CompactDisplay::Short => record.short.as_str(),
+                CompactDisplay::Long => record.long.as_str(),
+            })
+    }
+
+    fn exponent_for_magnitude(&self, magnitude: i32) -> i32 {
+        self.records
+            .iter()
+            .map(|record| record.exponent)
+            .filter(|exponent| *exponent <= magnitude)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// Explicitly supplied locale data. Every record is caller-owned; nothing is
 /// inferred from a locale tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NumberFormatData {
     pub currency: Option<CurrencyData>,
     pub unit: Option<UnitData>,
+    pub compact: Option<CompactData>,
 }
 
 /// Longest symbol or data string accepted from explicit records.
@@ -320,6 +401,9 @@ impl NumberFormatData {
         }
         if let Some(unit) = &self.unit {
             unit.validate()?;
+        }
+        if let Some(compact) = &self.compact {
+            compact.validate()?;
         }
         Ok(())
     }
@@ -416,6 +500,7 @@ pub struct NumberFormatOptions {
     pub currency_display: Option<CurrencyDisplay>,
     pub currency_sign: Option<CurrencySign>,
     pub unit_display: Option<UnitDisplay>,
+    pub compact_display: Option<CompactDisplay>,
 }
 
 /// The validated and defaulted digit, notation and display options.
@@ -438,6 +523,7 @@ pub struct ResolvedNumberFormat {
     pub currency_display: CurrencyDisplay,
     pub currency_sign: CurrencySign,
     pub unit_display: UnitDisplay,
+    pub compact_display: CompactDisplay,
 }
 
 const ROUNDING_INCREMENTS: [u32; 15] = [
@@ -679,9 +765,10 @@ pub fn resolve_options_with_data(
             "unit style requires explicit unit data",
         ));
     }
-    if notation == Notation::Compact {
+    let compact = data.and_then(|data| data.compact.as_ref());
+    if notation == Notation::Compact && compact.is_none() {
         return Err(NumberFormatError::Unsupported(
-            "compact notation requires locale data",
+            "compact notation requires explicit compact data",
         ));
     }
 
@@ -706,7 +793,13 @@ pub fn resolve_options_with_data(
         .trailing_zero_display
         .unwrap_or(TrailingZeroDisplay::Auto);
     let sign_display = options.sign_display.unwrap_or(SignDisplay::Auto);
-    let use_grouping = options.use_grouping.unwrap_or(UseGrouping::Auto);
+    let use_grouping = options
+        .use_grouping
+        .unwrap_or(if notation == Notation::Compact {
+            UseGrouping::Min2
+        } else {
+            UseGrouping::Auto
+        });
 
     let (minimum_fraction_digits_default, mut maximum_fraction_digits_default) =
         if style == Style::Currency && notation == Notation::Standard {
@@ -857,6 +950,7 @@ pub fn resolve_options_with_data(
         currency_display: options.currency_display.unwrap_or(CurrencyDisplay::Symbol),
         currency_sign: options.currency_sign.unwrap_or(CurrencySign::Standard),
         unit_display: options.unit_display.unwrap_or(UnitDisplay::Short),
+        compact_display: options.compact_display.unwrap_or(CompactDisplay::Short),
     })
 }
 
@@ -877,6 +971,7 @@ pub enum PartType {
     Literal,
     Currency,
     Unit,
+    Compact,
     Nan,
     Infinity,
 }
@@ -901,6 +996,182 @@ pub enum RangeSource {
 pub struct RangePart {
     pub part: Part,
     pub source: RangeSource,
+}
+
+/// Plural rule type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PluralType {
+    Cardinal,
+    Ordinal,
+}
+
+/// Plural categories from ECMA-402.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluralCategory {
+    Zero,
+    One,
+    Two,
+    Few,
+    Many,
+    Other,
+}
+
+impl PluralCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::One => "one",
+            Self::Two => "two",
+            Self::Few => "few",
+            Self::Many => "many",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Decimal plural operands.
+///
+/// `n` is the absolute value of the formatted decimal coefficient, `i` the
+/// integer digits, `v`/`w` the visible fraction digit counts with and without
+/// trailing zeros, `f`/`t` the fraction digits as integers with and without
+/// trailing zeros, and `c` the compact exponent. No locale rule data is
+/// embedded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralOperands {
+    pub n: String,
+    pub i: String,
+    pub v: u32,
+    pub w: u32,
+    pub f: String,
+    pub t: String,
+    pub c: i32,
+}
+
+impl PluralOperands {
+    /// Derives operands from a plain formatted decimal string and a compact
+    /// exponent. Scientific notation is not a PluralRules notation, but callers
+    /// may still pass the coefficient with `c` set as needed.
+    pub fn from_decimal_string(
+        text: &str,
+        compact_exponent: i32,
+    ) -> Result<Self, NumberFormatError> {
+        if text.len() > MAX_INPUT_DIGITS + 1 {
+            return Err(NumberFormatError::InvalidInput("plural input is too long"));
+        }
+        if compact_exponent.unsigned_abs() > MAX_ABS_EXPONENT as u32 {
+            return Err(NumberFormatError::InvalidInput(
+                "plural exponent is too large",
+            ));
+        }
+        let text = text
+            .strip_prefix('-')
+            .or_else(|| text.strip_prefix('+'))
+            .unwrap_or(text);
+        let mut parts = text.split('.');
+        let integer_part = parts.next().unwrap_or("");
+        let fraction_part = parts.next().unwrap_or("");
+        if parts.next().is_some()
+            || (integer_part.is_empty() && fraction_part.is_empty())
+            || !integer_part.bytes().all(|byte| byte.is_ascii_digit())
+            || !fraction_part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(NumberFormatError::InvalidInput(
+                "plural input is not a decimal string",
+            ));
+        }
+        let integer = normalize_digits(integer_part);
+        let visible_fraction = fraction_part;
+        let trimmed_fraction = visible_fraction.trim_end_matches('0');
+        let fraction = normalize_digits(visible_fraction);
+        let trimmed = normalize_digits(trimmed_fraction);
+        let n = if trimmed_fraction.is_empty() {
+            integer.clone()
+        } else {
+            format!("{}.{}", integer, trimmed_fraction)
+        };
+        Ok(Self {
+            n,
+            i: integer,
+            v: visible_fraction.len() as u32,
+            w: trimmed_fraction.len() as u32,
+            f: fraction,
+            t: trimmed,
+            c: compact_exponent,
+        })
+    }
+}
+
+/// One explicitly supplied plural-category record. This is test/consumer data,
+/// not CLDR plural rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralRuleRecord {
+    pub plural_type: PluralType,
+    pub n: String,
+    pub c: i32,
+    pub category: PluralCategory,
+}
+
+/// Largest number of explicit plural records accepted.
+pub const MAX_PLURAL_RECORDS: usize = 256;
+
+/// An explicitly supplied plural-category fixture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralFixture {
+    pub records: Vec<PluralRuleRecord>,
+    pub default: PluralCategory,
+}
+
+impl PluralFixture {
+    /// Validates record count, operand strings and duplicate keys.
+    pub fn validate(&self) -> Result<(), NumberFormatError> {
+        if self.records.len() > MAX_PLURAL_RECORDS {
+            return Err(NumberFormatError::InvalidInput("too many plural records"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for record in &self.records {
+            if record.n.is_empty()
+                || record.n.len() > MAX_INPUT_DIGITS + 1
+                || !record
+                    .n
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            {
+                return Err(NumberFormatError::InvalidInput(
+                    "plural record operand is invalid",
+                ));
+            }
+            if record.c.unsigned_abs() > MAX_ABS_EXPONENT as u32 {
+                return Err(NumberFormatError::InvalidInput(
+                    "plural record exponent is too large",
+                ));
+            }
+            if !seen.insert((record.plural_type, record.n.clone(), record.c)) {
+                return Err(NumberFormatError::InvalidInput("duplicate plural record"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Selects the explicit category for the operands, or the fixture default.
+    pub fn select(&self, plural_type: PluralType, operands: &PluralOperands) -> PluralCategory {
+        self.records
+            .iter()
+            .find(|record| {
+                record.plural_type == plural_type
+                    && record.n == operands.n
+                    && record.c == operands.c
+            })
+            .map(|record| record.category)
+            .unwrap_or(self.default)
+    }
+}
+
+/// The result of resolving a plural category for one value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluralResult {
+    pub category: PluralCategory,
+    pub formatted: String,
+    pub operands: Option<PluralOperands>,
 }
 
 /// The unsigned rounding modes from ECMA-402 Table 31.
@@ -1285,6 +1556,13 @@ struct FormattedNumeric {
     scientific_exponent: Option<i32>,
 }
 
+/// A formatted finite number plus the notation exponent that scales it.
+struct NumericLayout {
+    string: String,
+    exponent: i32,
+    category: SignCategory,
+}
+
 fn is_integer_text(text: &str) -> bool {
     match text.split_once('.') {
         Some((_, fraction)) => all_zero(fraction),
@@ -1371,22 +1649,30 @@ fn format_numeric_to_string(
 }
 
 /// ECMA-402 `ComputeExponentForMagnitude` for the supported notations.
-fn exponent_for_magnitude(magnitude: i32, notation: Notation) -> i32 {
+fn exponent_for_magnitude(magnitude: i32, notation: Notation, data: &NumberFormatData) -> i32 {
     match notation {
         Notation::Standard => 0,
         Notation::Scientific => magnitude,
         Notation::Engineering => magnitude.div_euclid(3) * 3,
-        Notation::Compact => 0,
+        Notation::Compact => data
+            .compact
+            .as_ref()
+            .map(|compact| compact.exponent_for_magnitude(magnitude))
+            .unwrap_or(0),
     }
 }
 
 /// ECMA-402 `ComputeExponent`, including the carry to the next magnitude.
-fn compute_exponent(quantity: &DecimalQuantity, resolved: &ResolvedNumberFormat) -> i32 {
+fn compute_exponent(
+    quantity: &DecimalQuantity,
+    resolved: &ResolvedNumberFormat,
+    data: &NumberFormatData,
+) -> i32 {
     if quantity.is_zero() {
         return 0;
     }
     let magnitude = quantity.scientific_exponent();
-    let exponent = exponent_for_magnitude(magnitude, resolved.notation);
+    let exponent = exponent_for_magnitude(magnitude, resolved.notation, data);
     let mut scaled = quantity.clone();
     // ComputeExponent operates on the absolute value.
     scaled.negative = false;
@@ -1395,7 +1681,7 @@ fn compute_exponent(quantity: &DecimalQuantity, resolved: &ResolvedNumberFormat)
     match rounded.scientific_exponent {
         None => exponent,
         Some(rounded_magnitude) if rounded_magnitude == magnitude - exponent => exponent,
-        Some(_) => exponent_for_magnitude(magnitude + 1, resolved.notation),
+        Some(_) => exponent_for_magnitude(magnitude + 1, resolved.notation, data),
     }
 }
 
@@ -1516,6 +1802,48 @@ fn number_parts(
 }
 
 impl NumberFormat {
+    /// Scales and rounds a finite quantity, returning the coefficient text and
+    /// the notation exponent used by scientific, engineering or compact form.
+    fn numeric_layout(
+        &self,
+        quantity: &DecimalQuantity,
+    ) -> Result<NumericLayout, NumberFormatError> {
+        let mut scaled = quantity.clone();
+        if self.resolved.style == Style::Percent {
+            scaled.exponent = scaled
+                .exponent
+                .checked_add(2)
+                .ok_or(NumberFormatError::InvalidInput("exponent overflow"))?;
+        }
+        let exponent = if matches!(
+            self.resolved.notation,
+            Notation::Scientific | Notation::Engineering | Notation::Compact
+        ) {
+            let exponent = compute_exponent(&scaled, &self.resolved, &self.data);
+            scaled.exponent -= exponent;
+            exponent
+        } else {
+            0
+        };
+        let formatted = format_numeric_to_string(&scaled, &self.resolved);
+        let category = if formatted.zero {
+            if formatted.negative {
+                SignCategory::NegativeZero
+            } else {
+                SignCategory::PositiveZero
+            }
+        } else if formatted.negative {
+            SignCategory::NegativeNonZero
+        } else {
+            SignCategory::PositiveNonZero
+        };
+        Ok(NumericLayout {
+            string: formatted.string,
+            exponent,
+            category,
+        })
+    }
+
     /// Formats a value with `PartitionNumberPattern`.
     pub fn format_to_parts(&self, input: NumberInput<'_>) -> Result<Vec<Part>, NumberFormatError> {
         let quantity = DecimalQuantity::from_input(input)?;
@@ -1547,35 +1875,11 @@ impl NumberFormat {
             ),
             InputCategory::Finite => {
                 finite = true;
-                let mut scaled = quantity;
-                if self.resolved.style == Style::Percent {
-                    scaled.exponent = scaled
-                        .exponent
-                        .checked_add(2)
-                        .ok_or(NumberFormatError::InvalidInput("exponent overflow"))?;
-                }
-                if matches!(
-                    self.resolved.notation,
-                    Notation::Scientific | Notation::Engineering
-                ) {
-                    exponent = compute_exponent(&scaled, &self.resolved);
-                    scaled.exponent -= exponent;
-                }
-                let formatted = format_numeric_to_string(&scaled, &self.resolved);
-                let category = if formatted.zero {
-                    if formatted.negative {
-                        SignCategory::NegativeZero
-                    } else {
-                        SignCategory::PositiveZero
-                    }
-                } else if formatted.negative {
-                    SignCategory::NegativeNonZero
-                } else {
-                    SignCategory::PositiveNonZero
-                };
+                let layout = self.numeric_layout(&quantity)?;
+                exponent = layout.exponent;
                 (
-                    number_parts(&formatted.string, &self.resolved, &self.symbols),
-                    category,
+                    number_parts(&layout.string, &self.resolved, &self.symbols),
+                    layout.category,
                 )
             }
         };
@@ -1604,6 +1908,16 @@ impl NumberFormat {
                 kind: PartType::ExponentInteger,
                 value: localize_digits(&magnitude.to_string(), &self.symbols),
             });
+        }
+        if finite && self.resolved.notation == Notation::Compact && exponent != 0 {
+            if let Some(compact) = &self.data.compact {
+                if let Some(suffix) = compact.suffix(exponent, self.resolved.compact_display) {
+                    numeric.push(Part {
+                        kind: PartType::Compact,
+                        value: suffix.to_owned(),
+                    });
+                }
+            }
         }
         if self.resolved.style == Style::Percent {
             numeric.push(Part {
@@ -1823,6 +2137,51 @@ impl NumberFormat {
             source: RangeSource::EndRange,
         }));
         Ok(parts)
+    }
+
+    /// Resolves decimal plural operands and a category from an explicit
+    /// fixture. No locale plural rules are embedded in this core.
+    pub fn resolve_plural(
+        &self,
+        input: NumberInput<'_>,
+        plural_type: PluralType,
+        fixture: &PluralFixture,
+    ) -> Result<PluralResult, NumberFormatError> {
+        fixture.validate()?;
+        let quantity = DecimalQuantity::from_input(input)?;
+        match quantity.category {
+            InputCategory::Nan => Ok(PluralResult {
+                category: PluralCategory::Other,
+                formatted: self.symbols.nan.clone(),
+                operands: None,
+            }),
+            InputCategory::PositiveInfinity => Ok(PluralResult {
+                category: PluralCategory::Other,
+                formatted: self.symbols.infinity.clone(),
+                operands: None,
+            }),
+            InputCategory::NegativeInfinity => Ok(PluralResult {
+                category: PluralCategory::Other,
+                formatted: format!("{}{}", self.symbols.minus_sign, self.symbols.infinity),
+                operands: None,
+            }),
+            InputCategory::Finite => {
+                let layout = self.numeric_layout(&quantity)?;
+                let compact_exponent = if self.resolved.notation == Notation::Compact {
+                    layout.exponent
+                } else {
+                    0
+                };
+                let operands =
+                    PluralOperands::from_decimal_string(&layout.string, compact_exponent)?;
+                let category = fixture.select(plural_type, &operands);
+                Ok(PluralResult {
+                    category,
+                    formatted: layout.string,
+                    operands: Some(operands),
+                })
+            }
+        }
     }
 }
 
@@ -2358,6 +2717,7 @@ mod tests {
             NumberFormatData {
                 currency: Some(currency),
                 unit: None,
+                compact: None,
             },
         )
         .unwrap()
@@ -2486,6 +2846,7 @@ mod tests {
             NumberFormatData {
                 currency: None,
                 unit: Some(meter_per_second()),
+                compact: None,
             },
         )
         .unwrap();
@@ -2503,6 +2864,7 @@ mod tests {
             NumberFormatData {
                 currency: None,
                 unit: Some(meter_per_second()),
+                compact: None,
             },
         )
         .unwrap();
@@ -2524,6 +2886,7 @@ mod tests {
             NumberFormatData {
                 currency: None,
                 unit: Some(prefix),
+                compact: None,
             },
         )
         .unwrap();
@@ -2567,8 +2930,271 @@ mod tests {
                 NumberFormatData {
                     currency: Some(bad_digits),
                     unit: None,
+                    compact: None,
                 },
             ),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+    }
+
+    fn compact_data() -> CompactData {
+        CompactData {
+            records: vec![
+                CompactRecord {
+                    exponent: 3,
+                    short: String::from("K"),
+                    long: String::from(" thousand"),
+                },
+                CompactRecord {
+                    exponent: 6,
+                    short: String::from("M"),
+                    long: String::from(" million"),
+                },
+            ],
+        }
+    }
+
+    fn compact_format(options: NumberFormatOptions) -> NumberFormat {
+        NumberFormat::with_data(
+            options,
+            NumberSymbols::en_us(),
+            NumberFormatData {
+                currency: None,
+                unit: None,
+                compact: Some(compact_data()),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn compact_notation_uses_explicit_records() {
+        let format = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+        }));
+        assert_eq!(format.format(NumberInput::Number(999.0)).unwrap(), "999");
+        assert_eq!(format.format(NumberInput::Number(1000.0)).unwrap(), "1K");
+        assert_eq!(format.format(NumberInput::Number(1234.0)).unwrap(), "1.2K");
+        assert_eq!(
+            format.format(NumberInput::Number(1_234_567.0)).unwrap(),
+            "1.2M"
+        );
+        assert_eq!(format.format(NumberInput::Number(999_999.0)).unwrap(), "1M");
+
+        let long = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+            options.compact_display = Some(CompactDisplay::Long);
+        }));
+        assert_eq!(
+            long.format(NumberInput::Number(1234.0)).unwrap(),
+            "1.2 thousand"
+        );
+
+        let fractions = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        }));
+        assert_eq!(
+            fractions.format(NumberInput::Number(1234.0)).unwrap(),
+            "1.23K"
+        );
+    }
+
+    #[test]
+    fn compact_parts_and_validation() {
+        let format = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+        }));
+        let parts = format.format_to_parts(NumberInput::Number(1234.0)).unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|part| { part.kind == PartType::Compact && part.value == "K" })
+        );
+
+        let mut duplicate = compact_data();
+        duplicate.records[1].exponent = 3;
+        assert!(matches!(
+            duplicate.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let mut misaligned = compact_data();
+        misaligned.records[0].exponent = 4;
+        assert!(matches!(
+            misaligned.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let too_many = CompactData {
+            records: (0..=MAX_COMPACT_RECORDS as i32)
+                .map(|index| CompactRecord {
+                    exponent: index * 3,
+                    short: String::from("x"),
+                    long: String::from("x"),
+                })
+                .collect(),
+        };
+        assert!(matches!(
+            too_many.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        assert!(matches!(
+            NumberFormat::new(options_with(|options| {
+                options.notation = Some(Notation::Compact);
+            })),
+            Err(NumberFormatError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn plural_operands_are_derived_from_the_formatted_decimal() {
+        let one = PluralOperands::from_decimal_string("1", 0).unwrap();
+        assert_eq!(
+            one,
+            PluralOperands {
+                n: String::from("1"),
+                i: String::from("1"),
+                v: 0,
+                w: 0,
+                f: String::from("0"),
+                t: String::from("0"),
+                c: 0,
+            }
+        );
+
+        let fifty = PluralOperands::from_decimal_string("1.50", 0).unwrap();
+        assert_eq!(fifty.n, "1.5");
+        assert_eq!(fifty.i, "1");
+        assert_eq!(fifty.v, 2);
+        assert_eq!(fifty.w, 1);
+        assert_eq!(fifty.f, "50");
+        assert_eq!(fifty.t, "5");
+
+        let tiny = PluralOperands::from_decimal_string("0.05", 0).unwrap();
+        assert_eq!(tiny.n, "0.05");
+        assert_eq!(tiny.i, "0");
+        assert_eq!(tiny.v, 2);
+        assert_eq!(tiny.w, 2);
+        assert_eq!(tiny.f, "5");
+        assert_eq!(tiny.t, "5");
+
+        let compact = PluralOperands::from_decimal_string("1.2", 3).unwrap();
+        assert_eq!(compact.c, 3);
+        assert_eq!(compact.n, "1.2");
+
+        for bad in ["", ".", "1.2.3", "abc", "1e3"] {
+            assert!(matches!(
+                PluralOperands::from_decimal_string(bad, 0),
+                Err(NumberFormatError::InvalidInput(_))
+            ));
+        }
+    }
+
+    fn plural_fixture() -> PluralFixture {
+        PluralFixture {
+            records: vec![
+                PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: String::from("1"),
+                    c: 0,
+                    category: PluralCategory::One,
+                },
+                PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: String::from("2"),
+                    c: 0,
+                    category: PluralCategory::Other,
+                },
+                PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: String::from("1"),
+                    c: 3,
+                    category: PluralCategory::Many,
+                },
+            ],
+            default: PluralCategory::Other,
+        }
+    }
+
+    #[test]
+    fn plural_fixture_selects_from_rounded_operands() {
+        let fixture = plural_fixture();
+        fixture.validate().unwrap();
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+
+        let one = format
+            .resolve_plural(NumberInput::Number(1.0), PluralType::Cardinal, &fixture)
+            .unwrap();
+        assert_eq!(one.category, PluralCategory::One);
+        assert_eq!(one.formatted, "1");
+        assert_eq!(one.operands.unwrap().n, "1");
+
+        let negative = format
+            .resolve_plural(NumberInput::Number(-1.0), PluralType::Cardinal, &fixture)
+            .unwrap();
+        assert_eq!(negative.category, PluralCategory::One);
+
+        let rounded = NumberFormat::new(options_with(|options| {
+            options.maximum_fraction_digits = Some(0);
+        }))
+        .unwrap();
+        let rounded = rounded
+            .resolve_plural(NumberInput::Number(1.4), PluralType::Cardinal, &fixture)
+            .unwrap();
+        assert_eq!(rounded.category, PluralCategory::One);
+
+        let nan = format
+            .resolve_plural(
+                NumberInput::Number(f64::NAN),
+                PluralType::Cardinal,
+                &fixture,
+            )
+            .unwrap();
+        assert_eq!(nan.category, PluralCategory::Other);
+        assert!(nan.operands.is_none());
+    }
+
+    #[test]
+    fn compact_plural_operands_use_the_compact_exponent() {
+        let fixture = plural_fixture();
+        let format = compact_format(options_with(|options| {
+            options.notation = Some(Notation::Compact);
+        }));
+        let result = format
+            .resolve_plural(NumberInput::Number(1000.0), PluralType::Cardinal, &fixture)
+            .unwrap();
+        assert_eq!(result.formatted, "1");
+        let operands = result.operands.unwrap();
+        assert_eq!(operands.n, "1");
+        assert_eq!(operands.c, 3);
+        assert_eq!(result.category, PluralCategory::Many);
+    }
+
+    #[test]
+    fn plural_fixture_validation_rejects_bad_records() {
+        let mut duplicate = plural_fixture();
+        duplicate.records[1] = duplicate.records[0].clone();
+        assert!(matches!(
+            duplicate.validate(),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let too_many = PluralFixture {
+            records: (0..=MAX_PLURAL_RECORDS)
+                .map(|index| PluralRuleRecord {
+                    plural_type: PluralType::Cardinal,
+                    n: index.to_string(),
+                    c: 0,
+                    category: PluralCategory::Other,
+                })
+                .collect(),
+            default: PluralCategory::Other,
+        };
+        assert!(matches!(
+            too_many.validate(),
             Err(NumberFormatError::InvalidInput(_))
         ));
     }
@@ -3004,6 +3630,16 @@ mod tests {
                 negative: false,
                 digits: "123",
                 exponent: i32::MAX,
+            }),
+            Err(NumberFormatError::InvalidInput(_))
+        ));
+
+        let long_digits = "1".repeat(MAX_INPUT_DIGITS + 1);
+        assert!(matches!(
+            DecimalQuantity::from_input(NumberInput::ExactDecimal {
+                negative: false,
+                digits: &long_digits,
+                exponent: 0,
             }),
             Err(NumberFormatError::InvalidInput(_))
         ));
