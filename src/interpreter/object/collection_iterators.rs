@@ -409,6 +409,10 @@ impl Runtime<'_> {
             CollectionFunction::Symbol(method) => {
                 return self.symbol_method(method, args, Site { offset, text: &[] });
             }
+            CollectionFunction::RegExpEscape => {
+                let value = args.first().unwrap_or(&R::Scalar(Word::UNDEFINED));
+                return self.regexp_escape(value, Site { offset, text: &[] });
+            }
             CollectionFunction::StringIterator => {
                 return Err(Error::Unsupported {
                     offset,
@@ -470,6 +474,7 @@ impl Runtime<'_> {
             | CollectionFunction::Identity
             | CollectionFunction::ArrayNext
             | CollectionFunction::Symbol(_)
+            | CollectionFunction::RegExpEscape
             | CollectionFunction::StringIterator => unreachable!(),
             CollectionFunction::Iterator(op) => {
                 self.iterator_method(op, std::slice::from_ref(receiver))

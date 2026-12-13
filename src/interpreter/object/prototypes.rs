@@ -503,6 +503,37 @@ impl Realm {
                 &Descriptor::accessor(Some(getter), setter, Some(false), Some(true)),
             )?;
         }
+        // `RegExp.escape` is a real static function value, not only a compiler
+        // intrinsic, so it can be read, called through `.call` or `.apply`, and
+        // inspected through property descriptors.
+        let escape_name = self
+            .store(R::text("escape"))
+            .map_err(|_| ObjError::NotAnObject)?;
+        let regexp_escape = space.new_object(Some(object))?;
+        self.collection_functions.borrow_mut().insert(
+            regexp_escape,
+            (CollectionKind::Map, CollectionFunction::RegExpEscape),
+        );
+        space.define_own_property(
+            regexp_escape,
+            &"length".into(),
+            &Descriptor::data(
+                Some(Value::number(1.0)),
+                Some(false),
+                Some(false),
+                Some(true),
+            ),
+        )?;
+        space.define_own_property(
+            regexp_escape,
+            &"name".into(),
+            &Descriptor::data(Some(escape_name), Some(false), Some(false), Some(true)),
+        )?;
+        space.define_own_property(
+            regexp_constructor,
+            &"escape".into(),
+            &Descriptor::data(Some(regexp_escape), Some(true), Some(false), Some(true)),
+        )?;
         space.define_own_property(
             array,
             &self.well_known_key(WellKnown::Iterator)?,

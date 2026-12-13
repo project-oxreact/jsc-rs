@@ -224,9 +224,13 @@ impl Compiler<'_> {
                 &p.expr(*callee).kind,
                 ExprKind::Identifier(name) if name == "Date" && self.binding(name).is_none()
             ),
+            // An unshadowed `RegExp` is a real constructor object with real
+            // static properties, so a call such as `RegExp.escape(...)` can
+            // resolve and run through that property instead of a compiler
+            // intrinsic.
             ExprKind::Identifier(name) if self.binding(name).is_none() => !matches!(
                 name.as_str(),
-                "undefined" | "globalThis" | "NaN" | "Infinity"
+                "undefined" | "globalThis" | "NaN" | "Infinity" | "RegExp"
             ),
             ExprKind::Identifier(name) => matches!(self.binding(name), Some(Binding::Function(_))),
             ExprKind::Function(_) | ExprKind::Arrow { .. } => true,

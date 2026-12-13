@@ -19,6 +19,7 @@ mod reflect;
 mod regex;
 mod regex_legacy;
 mod regex_replace;
+mod regexp_escape;
 mod set_algebra;
 mod string_split;
 mod symbols;
@@ -62,6 +63,9 @@ pub(in crate::interpreter) enum CollectionFunction {
     ArrayNext,
     /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.
     Symbol(SymbolMethod),
+    /// `RegExp.escape` as a function value. The receiver and construction
+    /// state are checked by the caller; the algorithm only reads the argument.
+    RegExpEscape,
     /// `String.prototype[Symbol.iterator]`. Iterating a string is intrinsic,
     /// but there are no string iterator objects, so calling it is unsupported.
     StringIterator,

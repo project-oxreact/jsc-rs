@@ -638,7 +638,10 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
 }
 
 fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
-    if matches!(receiver, RuntimeValue::Object(o) if o.is_callback() || o.is_typed() ||
+    // A function object's missing methods are ordinary undefined properties.
+    // Unlike typed arrays, collections, dates and RegExp objects, it has no
+    // virtual members that need a script function value as a stand-in.
+    if matches!(receiver, RuntimeValue::Object(o) if o.is_typed() ||
         o.collection_kind().is_some() || o.date_value().is_some() || o.is_regexp())
     {
         return true;
