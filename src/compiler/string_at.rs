@@ -332,7 +332,7 @@ impl Compiler<'_> {
     /// converts `this` with observable ToString, runs `IsRegExp` (including
     /// observable `Symbol.match` lookup) on `searchString`, converts
     /// `searchString` with observable ToString, then converts `position`.
-    pub(super) fn string_pattern_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
+    pub(super) fn string_predicate_frame(&mut self, method: StringMethod) -> Result<(i32, usize)> {
         let call = (0, 0);
         let first = FIRST_ARGUMENT as i32;
         let start_of_region = self.out.position();
@@ -349,7 +349,7 @@ impl Compiler<'_> {
             StringMethod::StartsWith => "startsWith",
             StringMethod::EndsWith => "endsWith",
             StringMethod::Includes => "includes",
-            _ => unreachable!("only startsWith, endsWith and includes use string_pattern_frame"),
+            _ => unreachable!("only startsWith, endsWith and includes use string_predicate_frame"),
         };
         self.native_frames
             .push((start_of_region..self.out.position(), name));
