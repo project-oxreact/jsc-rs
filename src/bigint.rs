@@ -282,6 +282,67 @@ impl BigInt {
         }
     }
 
+    /// Converts this BigInt to an IEEE-754 binary64 value using
+    /// round-to-nearest, ties-to-even directly from its limbs (`JSBigInt::toNumber`),
+    /// avoiding decimal string formatting for out-of-range magnitudes.
+    pub fn to_f64(&self) -> f64 {
+        if self.is_zero() {
+            return 0.0;
+        }
+        let bits = self.bit_length();
+        if bits > 1024 {
+            return if self.negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        if bits <= 53 {
+            let value = self.digits[0] as f64;
+            return if self.negative { -value } else { value };
+        }
+
+        let top_idx = self.digits.len() - 1;
+        let top_bits = DIGIT_BITS - self.digits[top_idx].leading_zeros() as usize;
+        let (top53, round_bit, sticky) = if self.digits.len() == 1 {
+            let shift = bits - 53;
+            let d0 = self.digits[0];
+            let top53 = d0 >> shift;
+            let round_bit = (d0 >> (shift - 1)) & 1 != 0;
+            let sticky = (d0 & ((1_u64 << (shift - 1)) - 1)) != 0;
+            (top53, round_bit, sticky)
+        } else {
+            let combined =
+                (u128::from(self.digits[top_idx]) << 64) | u128::from(self.digits[top_idx - 1]);
+            let combined_shift = (top_bits + DIGIT_BITS) - 53;
+            let top53 = (combined >> combined_shift) as u64;
+            let round_bit = ((combined >> (combined_shift - 1)) & 1) != 0;
+            let low_mask = (1_u128 << (combined_shift - 1)) - 1;
+            let sticky =
+                (combined & low_mask) != 0 || self.digits[..top_idx - 1].iter().any(|&d| d != 0);
+            (top53, round_bit, sticky)
+        };
+
+        let round_up = round_bit && (sticky || (top53 & 1) != 0);
+        let mut mantissa = top53 + u64::from(round_up);
+        let mut exponent = (bits - 1) as i32;
+        if mantissa == (1_u64 << 53) {
+            mantissa >>= 1;
+            exponent += 1;
+        }
+        if exponent > 1023 {
+            return if self.negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        let sign_bit = if self.negative { 1_u64 << 63 } else { 0 };
+        let biased_exp = ((exponent + 1023) as u64) << 52;
+        let fraction = mantissa & ((1_u64 << 52) - 1);
+        f64::from_bits(sign_bit | biased_exp | fraction)
+    }
+
     /// Signed addition.
     pub fn add(&self, other: &Self) -> Result<Self, BigIntError> {
         if self.negative == other.negative {
@@ -309,6 +370,10 @@ impl BigInt {
     pub fn mul(&self, other: &Self) -> Result<Self, BigIntError> {
         if self.is_zero() || other.is_zero() {
             return Ok(Self::zero());
+        }
+        // Lower bound on product bit length: |a * b| >= 2^(la + lb - 2).
+        if self.bit_length() + other.bit_length() - 1 > MAX_BIT_LENGTH {
+            return Err(BigIntError::TooLarge);
         }
         let digits = multiply_magnitude(&self.digits, &other.digits);
         Self::from_magnitude(digits, self.negative ^ other.negative)
@@ -342,6 +407,31 @@ impl BigInt {
     /// exponents with a `RangeError`; this method takes the non-negative
     /// magnitude after that check.
     pub fn pow(&self, mut exponent: u64) -> Result<Self, BigIntError> {
+        if exponent == 0 {
+            return Ok(Self::from_u64(1));
+        }
+        if self.is_zero() {
+            return Ok(Self::zero());
+        }
+        if self.digits.as_slice() == [1] {
+            return Ok(Self::from_i64(if self.negative && exponent & 1 == 1 {
+                -1
+            } else {
+                1
+            }));
+        }
+        let min_step_bits = (self.bit_length() - 1) as u64;
+        if exponent > (MAX_BIT_LENGTH - 1) as u64 / min_step_bits {
+            return Err(BigIntError::TooLarge);
+        }
+        if self.digits.as_slice() == [2] {
+            let unit = Self::from_i64(if self.negative && exponent & 1 == 1 {
+                -1
+            } else {
+                1
+            });
+            return unit.shl(exponent);
+        }
         let mut result = Self::from_u64(1);
         let mut base = self.clone();
         while exponent > 0 {
@@ -384,7 +474,7 @@ impl BigInt {
         if self.is_zero() || bits == 0 {
             return Ok(self.clone());
         }
-        if bits > MAX_BIT_LENGTH as u64 {
+        if bits > (MAX_BIT_LENGTH - self.bit_length()) as u64 {
             return Err(BigIntError::TooLarge);
         }
         let bits = usize::try_from(bits).map_err(|_| BigIntError::TooLarge)?;
@@ -568,34 +658,18 @@ impl BigInt {
     /// zero. A prefix cannot be preceded by a sign.
     pub fn parse(text: &str) -> Result<Self, BigIntError> {
         let text = text.trim_matches(is_js_whitespace);
-        if text.is_empty() {
-            return Ok(Self::zero());
-        }
+        parse_trimmed_ascii(text.as_bytes())
+    }
 
-        let bytes = text.as_bytes();
-        if bytes.len() >= 2 && bytes[0] == b'0' {
-            let radix = match bytes[1] {
-                b'b' | b'B' => Some(2),
-                b'o' | b'O' => Some(8),
-                b'x' | b'X' => Some(16),
-                _ => None,
-            };
-            if let Some(radix) = radix {
-                return parse_digits(&text[2..], radix, false);
-            }
-        }
+    /// Parses Latin-1 (`u8`) code units with the `StringToBigInt` rules.
+    pub fn parse_latin1(units: &[u8]) -> Result<Self, BigIntError> {
+        parse_units(units)
+    }
 
-        let (negative, digits) = if let Some(rest) = text.strip_prefix('-') {
-            (true, rest)
-        } else if let Some(rest) = text.strip_prefix('+') {
-            (false, rest)
-        } else {
-            (false, text)
-        };
-        if digits.is_empty() {
-            return Err(BigIntError::Syntax);
-        }
-        parse_digits(digits, 10, negative)
+    /// Parses UTF-16 (`u16`) code units with the `StringToBigInt` rules.
+    /// Any lone surrogate or non-ASCII non-whitespace code unit fails with `Syntax`.
+    pub fn parse_utf16(units: &[u16]) -> Result<Self, BigIntError> {
+        parse_units(units)
     }
 
     /// Parses digits in `radix`, accepting an optional leading `+` or `-` and
@@ -1089,23 +1163,95 @@ fn mul_add_small(digits: &mut Vec<u64>, factor: u64, addend: u64) -> Result<(), 
     Ok(())
 }
 
+fn parse_trimmed_ascii(bytes: &[u8]) -> Result<BigInt, BigIntError> {
+    if bytes.is_empty() {
+        return Ok(BigInt::zero());
+    }
+    if bytes.len() >= 2 && bytes[0] == b'0' {
+        let radix = match bytes[1] {
+            b'b' | b'B' => Some(2),
+            b'o' | b'O' => Some(8),
+            b'x' | b'X' => Some(16),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            return parse_digit_units(&bytes[2..], radix, false);
+        }
+    }
+    let (negative, digits) = match bytes {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() {
+        return Err(BigIntError::Syntax);
+    }
+    parse_digit_units(digits, 10, negative)
+}
+
+fn parse_units<T: Copy + Into<u16>>(units: &[T]) -> Result<BigInt, BigIntError> {
+    let mut start = 0;
+    let mut end = units.len();
+    while start < end && is_js_whitespace_unit(units[start].into()) {
+        start += 1;
+    }
+    while end > start && is_js_whitespace_unit(units[end - 1].into()) {
+        end -= 1;
+    }
+    let slice = &units[start..end];
+    if slice.is_empty() {
+        return Ok(BigInt::zero());
+    }
+    if slice.len() >= 2 && slice[0].into() == u16::from(b'0') {
+        let radix = match slice[1].into() {
+            0x62 | 0x42 => Some(2),
+            0x6f | 0x4f => Some(8),
+            0x78 | 0x58 => Some(16),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            return parse_digit_units(&slice[2..], radix, false);
+        }
+    }
+    let (negative, digits) = match slice[0].into() {
+        0x2d => (true, &slice[1..]),
+        0x2b => (false, &slice[1..]),
+        _ => (false, slice),
+    };
+    if digits.is_empty() {
+        return Err(BigIntError::Syntax);
+    }
+    parse_digit_units(digits, 10, negative)
+}
+
 fn parse_digits(text: &str, radix: u32, negative: bool) -> Result<BigInt, BigIntError> {
-    if text.is_empty() {
+    parse_digit_units(text.as_bytes(), radix, negative)
+}
+
+fn parse_digit_units<T: Copy + Into<u16>>(
+    units: &[T],
+    radix: u32,
+    negative: bool,
+) -> Result<BigInt, BigIntError> {
+    if units.is_empty() {
         return Err(BigIntError::Syntax);
     }
 
     let radix_u64 = u64::from(radix);
     let (chunk_base, chunk_chars) = largest_power(radix);
     let chunk_chars = chunk_chars as usize;
-    let bytes = text.as_bytes();
     let mut digits = Vec::new();
     let mut start = 0;
+    while start < units.len() && units[start].into() == u16::from(b'0') {
+        start += 1;
+    }
 
-    while start < bytes.len() {
-        let end = (start + chunk_chars).min(bytes.len());
+    while start < units.len() {
+        let end = (start + chunk_chars).min(units.len());
         let mut value = 0_u64;
         let mut base = 1_u64;
-        for &byte in &bytes[start..end] {
+        for &unit in &units[start..end] {
+            let byte = u8::try_from(unit.into()).map_err(|_| BigIntError::Syntax)?;
             let digit = digit_value(byte).ok_or(BigIntError::Syntax)?;
             if digit >= radix {
                 return Err(BigIntError::Syntax);
@@ -1131,23 +1277,24 @@ fn digit_value(byte: u8) -> Option<u32> {
 }
 
 fn is_js_whitespace(character: char) -> bool {
+    u16::try_from(u32::from(character)).is_ok_and(is_js_whitespace_unit)
+}
+
+fn is_js_whitespace_unit(unit: u16) -> bool {
     matches!(
-        character,
-        '\u{0009}'
-            | '\u{000a}'
-            | '\u{000b}'
-            | '\u{000c}'
-            | '\u{000d}'
-            | '\u{0020}'
-            | '\u{00a0}'
-            | '\u{1680}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    ) || ('\u{2000}'..='\u{200a}').contains(&character)
+        unit,
+        0x0009..=0x000d
+            | 0x0020
+            | 0x00a0
+            | 0x1680
+            | 0x2000..=0x200a
+            | 0x2028
+            | 0x2029
+            | 0x202f
+            | 0x205f
+            | 0x3000
+            | 0xfeff
+    )
 }
 
 #[cfg(test)]
@@ -1728,5 +1875,172 @@ mod tests {
             BigIntError::TooLarge.to_string(),
             "BigInt generated from this operation is too big"
         );
+    }
+
+    #[test]
+    fn to_f64_rounds_ties_to_even_and_bounds_huge_values() {
+        let one = BigInt::from_u64(1);
+        assert_eq!(BigInt::zero().to_f64().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(BigInt::from_i64(-42).to_f64(), -42.0);
+        // 2^53 + 1 ties to even (2^53); 2^53 + 3 ties to even (2^53 + 4).
+        let p53 = one.shl(53).unwrap();
+        assert_eq!(
+            p53.add(&one).unwrap().to_f64().to_bits(),
+            ((1_u64 << 53) as f64).to_bits()
+        );
+        assert_eq!(
+            p53.add(&BigInt::from_u64(3)).unwrap().to_f64().to_bits(),
+            (((1_u64 << 53) + 4) as f64).to_bits()
+        );
+        assert_eq!(
+            p53.add(&one).unwrap().neg().to_f64().to_bits(),
+            (-((1_u64 << 53) as f64)).to_bits()
+        );
+        // Multi-limb sticky bit: 2^184 + 2^131 ties down to 2^184, while +1 rounds up.
+        let t0 = one.shl(184).unwrap().add(&one.shl(131).unwrap()).unwrap();
+        let t1 = t0.add(&one).unwrap();
+        assert_eq!(t0.to_f64().to_bits(), 0x4b70_0000_0000_0000);
+        assert_eq!(t1.to_f64().to_bits(), 0x4b70_0000_0000_0001);
+        assert_eq!(t1.neg().to_f64().to_bits(), 0xcb70_0000_0000_0001);
+        // Overflow threshold: 2^1024 - 2^970 - 1 is f64::MAX; +1 ties to Infinity.
+        let max_f64_int = one
+            .shl(1024)
+            .unwrap()
+            .sub(&one.shl(970).unwrap())
+            .unwrap()
+            .sub(&one)
+            .unwrap();
+        let tie_inf = max_f64_int.add(&one).unwrap();
+        assert_eq!(max_f64_int.to_f64().to_bits(), f64::MAX.to_bits());
+        assert_eq!(max_f64_int.neg().to_f64().to_bits(), (-f64::MAX).to_bits());
+        assert_eq!(tie_inf.to_f64().to_bits(), f64::INFINITY.to_bits());
+        assert_eq!(
+            tie_inf.neg().to_f64().to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        // Huge BigInt overflows to Infinity in O(1) without formatting digits.
+        let huge = one.shl((MAX_BIT_LENGTH - 1) as u64).unwrap();
+        assert_eq!(huge.to_f64(), f64::INFINITY);
+        assert_eq!(huge.neg().to_f64(), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn mul_pow_shl_enforce_exact_bit_limit_without_oversized_work() {
+        let one = BigInt::from_u64(1);
+        let two = BigInt::from_u64(2);
+        let three = BigInt::from_u64(3);
+        // Exact MAX_BIT_LENGTH boundaries.
+        assert_eq!(
+            one.shl((MAX_BIT_LENGTH - 1) as u64).unwrap().bit_length(),
+            MAX_BIT_LENGTH
+        );
+        assert_eq!(one.shl(MAX_BIT_LENGTH as u64), Err(BigIntError::TooLarge));
+        assert_eq!(
+            three.shl((MAX_BIT_LENGTH - 2) as u64).unwrap().bit_length(),
+            MAX_BIT_LENGTH
+        );
+        assert_eq!(
+            three.shl((MAX_BIT_LENGTH - 1) as u64),
+            Err(BigIntError::TooLarge)
+        );
+        assert_eq!(
+            two.pow((MAX_BIT_LENGTH - 1) as u64).unwrap(),
+            one.shl((MAX_BIT_LENGTH - 1) as u64).unwrap()
+        );
+        assert_eq!(two.pow(MAX_BIT_LENGTH as u64), Err(BigIntError::TooLarge));
+        assert_eq!(two.pow(1_000_000_000), Err(BigIntError::TooLarge));
+        assert_eq!(
+            BigInt::from_i64(-2)
+                .pow((MAX_BIT_LENGTH - 1) as u64)
+                .unwrap()
+                .is_negative(),
+            true
+        );
+        // O(1) pre-check rejects products whose lower bound exceeds MAX_BIT_LENGTH.
+        let big = one.shl(600_000).unwrap();
+        assert_eq!(big.mul(&big), Err(BigIntError::TooLarge));
+    }
+
+    #[test]
+    fn knuth_division_addback_and_negative_limb_shifts() {
+        // Trigger Knuth Algorithm D step D6 (add-back when top normalized limbs match).
+        let u = limbs(&[0, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000], false);
+        let v = limbs(&[u64::MAX, 0x8000_0000_0000_0000], false);
+        for neg_u in [false, true] {
+            for neg_v in [false, true] {
+                let a = if neg_u { u.neg() } else { u.clone() };
+                let b = if neg_v { v.neg() } else { v.clone() };
+                let (q, r) = a.div_rem(&b).unwrap();
+                assert_eq!(q.mul(&b).unwrap().add(&r).unwrap(), a);
+                assert!(r.abs() < b.abs());
+                assert!(r.is_zero() || r.is_negative() == neg_u);
+            }
+        }
+        // Negative arithmetic right shifts at exact limb boundaries.
+        let one = BigInt::from_u64(1);
+        let p64 = one.shl(64).unwrap();
+        let p128 = one.shl(128).unwrap();
+        assert_eq!(p64.neg().shr(64).unwrap(), BigInt::from_i64(-1));
+        assert_eq!(
+            p64.add(&one).unwrap().neg().shr(64).unwrap(),
+            BigInt::from_i64(-2)
+        );
+        assert_eq!(
+            p64.sub(&one).unwrap().neg().shr(64).unwrap(),
+            BigInt::from_i64(-1)
+        );
+        assert_eq!(
+            p128.add(&one).unwrap().neg().shr(128).unwrap(),
+            BigInt::from_i64(-2)
+        );
+    }
+
+    #[test]
+    fn parse_latin1_and_utf16_agree_and_reject_invalid_units() {
+        for (latin1, expected) in [
+            (&b""[..], Ok(BigInt::zero())),
+            (&b" \t\n\r\x0b\x0c\xa0"[..], Ok(BigInt::zero())),
+            (&b"\xa0-0000000042\xa0"[..], Ok(BigInt::from_i64(-42))),
+            (&b" 0xDeadBeef "[..], Ok(BigInt::from_u64(0xdead_beef))),
+            (&b" 0b101010 "[..], Ok(BigInt::from_u64(42))),
+            (&b" 0o777 "[..], Ok(BigInt::from_u64(0o777))),
+            (&b"+0"[..], Ok(BigInt::zero())),
+            (&b"-0"[..], Ok(BigInt::zero())),
+            (&b"\x8542"[..], Err(BigIntError::Syntax)),
+            (&b"-0x1"[..], Err(BigIntError::Syntax)),
+            (&b"+0b1"[..], Err(BigIntError::Syntax)),
+            (&b"0x"[..], Err(BigIntError::Syntax)),
+            (&b"1_0"[..], Err(BigIntError::Syntax)),
+            (&b"1.0"[..], Err(BigIntError::Syntax)),
+        ] {
+            let utf16: Vec<u16> = latin1.iter().map(|&b| u16::from(b)).collect();
+            assert_eq!(BigInt::parse_latin1(latin1), expected, "{latin1:?}");
+            assert_eq!(BigInt::parse_utf16(&utf16), expected, "{latin1:?}");
+        }
+        // UTF-16 Unicode whitespace succeeds; lone surrogates and ZWSP fail.
+        let wide_ok: Vec<u16> = [
+            0x1680,
+            0x2000,
+            0x2028,
+            0x2029,
+            0x3000,
+            0xfeff,
+            b'9' as u16,
+            0xfeff,
+        ]
+        .to_vec();
+        assert_eq!(BigInt::parse_utf16(&wide_ok), Ok(BigInt::from_u64(9)));
+        assert_eq!(
+            BigInt::parse_utf16(&[b'1' as u16, 0xd800]),
+            Err(BigIntError::Syntax)
+        );
+        assert_eq!(
+            BigInt::parse_utf16(&[0x200b, b'1' as u16]),
+            Err(BigIntError::Syntax)
+        );
+        // Many leading zeros still parse without hitting MAX_DIGITS.
+        let mut zeros = vec![b'0'; 40_000];
+        zeros.extend_from_slice(b"123");
+        assert_eq!(BigInt::parse_latin1(&zeros), Ok(BigInt::from_u64(123)));
     }
 }

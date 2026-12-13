@@ -232,6 +232,10 @@ fn bigint_values_can_be_stored_and_used_as_property_keys() {
     assert_eq!(shown("Number(1n)"), utf16("1"));
     assert_eq!(shown("Number(2n ** 100n)"), utf16("1.2676506002282294e+30"));
     assert_eq!(shown("Number(10n ** 400n)"), utf16("Infinity"));
+    assert_eq!(shown("Number(1n << 100000n)"), utf16("Infinity"));
+    assert_eq!(shown("Number(-(1n << 100000n))"), utf16("-Infinity"));
+    assert_eq!(shown("0n << (1n << 100n)"), utf16("0"));
+    assert_eq!(shown("0n >> -(1n << 100n)"), utf16("0"));
     assert_eq!(
         shown("(function(){ var o = {}; o[1n] = 2n; return 1n in o; })()"),
         utf16("true")

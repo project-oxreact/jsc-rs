@@ -13,14 +13,10 @@ use std::sync::Arc;
 /// Conversion from `BigInt` to `Number` is explicit and never implicit.
 pub(crate) const TO_NUMBER_MESSAGE: &str = "Conversion from 'BigInt' to 'number' is not allowed.";
 
-/// Explicit `Number(bigint)` conversion. Parsing the canonical decimal form
-/// gives the correctly rounded `f64`; overflow becomes an infinity.
+/// Explicit `Number(bigint)` conversion using O(1) IEEE-754 ties-to-even
+/// rounding directly from the BigInt's limbs.
 pub(crate) fn to_f64(value: &BigInt) -> f64 {
-    value.to_string().parse().unwrap_or(if value.is_negative() {
-        f64::NEG_INFINITY
-    } else {
-        f64::INFINITY
-    })
+    value.to_f64()
 }
 
 pub(crate) fn make(value: BigInt) -> R {
@@ -66,8 +62,7 @@ fn operation_error(error: BigIntError) -> Error {
 
 fn string_to_bigint(value: &R) -> Option<BigInt> {
     let units = value.try_string_units(HOST_STRING_LIMIT).ok()?;
-    let text = String::from_utf16(&units).ok()?;
-    BigInt::parse(&text).ok()
+    BigInt::parse_utf16(&units).ok()
 }
 
 /// `StringToBigInt` only for a BigInt/String comparison: an unparseable
@@ -204,6 +199,9 @@ pub(super) fn binary(op: &str, left: &BigInt, right: &BigInt) -> Result<R, Error
 }
 
 fn shift(left: &BigInt, right: &BigInt, leftward: bool) -> Result<BigInt, BigIntError> {
+    if left.is_zero() {
+        return Ok(BigInt::zero());
+    }
     let direction = leftward != right.is_negative();
     let amount = right.abs().to_u64();
     match amount {
@@ -308,8 +306,7 @@ fn string_to_bigint_result(value: &R) -> Result<BigInt, Error> {
         Err(Error::StringLimit) => return Err(Error::BigIntRange(TOO_BIG_MESSAGE)),
         Err(error) => return Err(error),
     };
-    let text = String::from_utf16(&units).map_err(|_| Error::BigIntSyntax(FAILED_MESSAGE))?;
-    BigInt::parse(&text).map_err(|error| match error {
+    BigInt::parse_utf16(&units).map_err(|error| match error {
         BigIntError::TooLarge => Error::BigIntRange(TOO_BIG_MESSAGE),
         _ => Error::BigIntSyntax(FAILED_MESSAGE),
     })
