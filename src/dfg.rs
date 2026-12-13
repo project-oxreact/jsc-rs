@@ -55,6 +55,7 @@ mod dominators;
 mod frontiers;
 mod graph;
 mod incdec;
+mod ir;
 mod lognot;
 mod loops;
 mod mul;
@@ -71,6 +72,7 @@ mod sub;
 mod tests;
 mod tonumber;
 mod tonumeric;
+mod validate;
 
 pub use arith_mode::{
     ArithMode, does_overflow as arith_mode_does_overflow, should_check_negative_zero,
@@ -105,6 +107,12 @@ pub use incdec::{
     IncDec, OP_DEC, OP_INC, inc_dec_backward_flags, lower_block_incdecs, lower_function_incdecs,
     lower_incdec_instruction, lower_script_incdecs, lower_stream_incdecs,
     lower_stream_incdecs_with_budget, predict_inc_dec, unary_should_speculate_int32,
+};
+pub use ir::{
+    BlockId, ByteOffset, Edge, GraphBudget, IrBlock, IrBuildError, IrNode, IrOp, NodeEffects,
+    NodeId, NodeOrigin, SkipReason, SkippedSite, SsaBuildOutcome, SsaGraph, UseKind, VReg,
+    build_function_ssa_graph, build_script_ssa_graph, build_ssa_graph, build_ssa_graph_or_skip,
+    build_ssa_graph_with_budget, default_effects, initial_prediction,
 };
 pub use lognot::predict_logical_not;
 pub use loops::{NO_LOOP, NaturalLoop, NaturalLoops};
@@ -150,3 +158,4 @@ pub use sub::{
 };
 pub use tonumber::predict_to_number;
 pub use tonumeric::predict_to_numeric;
+pub use validate::{ValidationError, validate_ssa_graph};
