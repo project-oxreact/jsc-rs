@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -79,6 +79,7 @@ pub const OP_TO_PRIMITIVE: u8 = 109;
 pub const OP_TO_PROPERTY_KEY: u8 = 110;
 pub const OP_IS_EMPTY: u8 = 173;
 pub const OP_IS_CALLABLE: u8 = 181;
+pub const OP_TO_PROPERTY_KEY_OR_NUMBER: u8 = 111;
 pub const OP_RET: u8 = 107;
 
 /// Whether the node is `op_eq` (CompareEq) or `op_neq` (LogicalNot of it).
@@ -233,6 +234,10 @@ pub enum NodeKind {
     /// `NodeResultBoolean` — pure predicates on the operand, so the
     /// prediction is always `SpecBoolean`.
     Pred(IsPred),
+    /// `ToPropertyKeyOrNumber` from op_to_property_key_or_number;
+    /// `NodeResultJS | NodeMustGenerate` — effectful (valueOf/toString can
+    /// run user code; Symbol throws). Result: SpecFullNumber|SpecString|SpecSymbol.
+    ToPropKeyOrNumber,
     /// Terminal `Return` (`DFGNodeType.h` `Return`).
     Return,
 }
@@ -276,6 +281,7 @@ pub enum Prediction {
     ToString(AddResultPrediction),
     ToPrimitive(AddResultPrediction),
     Pred(AddResultPrediction),
+    ToPropKeyOrNumber(AddResultPrediction),
 }
 
 /// The built graph: nodes in creation order plus the definition map
@@ -1443,6 +1449,51 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     kind: NodeKind::Pred(pred),
                     origin: CodeOrigin::new(offset),
                     children: vec![operand_node],
+                    def: Some(dst_reg),
+                    prediction: Some(prediction),
+                });
+            }
+            OP_TO_PROPERTY_KEY_OR_NUMBER => {
+                // dst, src — no profile operands. ToPropertyKeyOrNumber is
+                // NodeResultJS | NodeMustGenerate; result prediction per the
+                // pinned resultOfToPropertyKeyOrNumber: full number | string |
+                // symbol.
+                let mut operands = inst.operands();
+                let mismatch = || GraphError::SchemaMismatch {
+                    offset,
+                    opcode: inst.opcode(),
+                };
+                let Value::Register(dst) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                let Value::Register(src) = operands.next().ok_or_else(mismatch)?.value else {
+                    return Err(mismatch());
+                };
+                if operands.next().is_some() {
+                    return Err(mismatch());
+                }
+                let src_reg =
+                    VirtualRegister::from_offset(src).ok_or(GraphError::UndefinedRegister {
+                        offset,
+                        register: VirtualRegister::Local(u32::MAX),
+                    })?;
+                let src_node = builder.get(offset, src_reg)?;
+                let prediction = Prediction::ToPropKeyOrNumber(AddResultPrediction {
+                    kind: ResultKind::Value,
+                    arith_mode: ArithMode::NotSet,
+                    result: SpeculatedType::from_bits(
+                        SpeculatedType::FULL_NUMBER
+                            | SpeculatedType::STRING
+                            | SpeculatedType::SYMBOL,
+                    ),
+                    flags: super::NodeFlags::empty(),
+                    operand_speculation: AddOperandSpeculation::DontSpeculateInt32,
+                });
+                let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
+                builder.push(Node {
+                    kind: NodeKind::ToPropKeyOrNumber,
+                    origin: CodeOrigin::new(offset),
+                    children: vec![src_node],
                     def: Some(dst_reg),
                     prediction: Some(prediction),
                 });

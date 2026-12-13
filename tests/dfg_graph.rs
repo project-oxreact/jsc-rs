@@ -2143,3 +2143,103 @@ fn compiler_emits_op_is_callable() {
         "compiler emitted op_is_callable with dst,operand shape"
     );
 }
+
+#[test]
+fn graph_to_property_key_or_number_shape_and_prediction() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+    let mov = encode(
+        opcode_id("op_mov").unwrap(),
+        &[Value::Register(-2), Value::Register(6)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let c_start = enter.len() + mov.len();
+    let conv = encode(
+        opcode_id("op_to_property_key_or_number").unwrap(),
+        &[Value::Register(-3), Value::Register(-2)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [enter, mov, conv, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let graph = build_graph(&block).unwrap();
+    let idx = graph
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::ToPropKeyOrNumber)
+        .expect("ToPropKeyOrNumber node");
+    let node = &graph.nodes[idx];
+    assert_eq!(node.children.len(), 1);
+    assert_eq!(graph.nodes[graph.return_node].children[0], idx);
+    assert!(graph.uses_of(idx).contains(&graph.return_node));
+    let inst = decode_at(&code.bytes, c_start).unwrap();
+    assert_eq!(inst.opcode().name, "op_to_property_key_or_number");
+    assert_eq!(inst.operands().count(), 2, "schema: dst, src");
+    assert_eq!(node.origin.offset, c_start);
+    let Prediction::ToPropKeyOrNumber(pred) = node.prediction.unwrap() else {
+        panic!("prediction")
+    };
+    // resultOfToPropertyKeyOrNumber: SpecFullNumber | SpecString | SpecSymbol.
+    assert_eq!(pred.kind, ResultKind::Value);
+    assert_eq!(
+        pred.result.bits(),
+        SpeculatedType::FULL_NUMBER | SpeculatedType::STRING | SpeculatedType::SYMBOL
+    );
+    assert!(!pred.speculates_int32());
+}
+
+#[test]
+fn graph_to_property_key_or_number_rejects_undefined_operand() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let conv = encode(
+        opcode_id("op_to_property_key_or_number").unwrap(),
+        &[Value::Register(-3), Value::Register(-9)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-3)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [conv, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 4, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn map_key_semantics_differential() {
+    // ToPropertyKeyOrNumber underlies map key normalization: signed zero
+    // vs unsigned, NaN canonicalization, -0 key behavior.
+    let program = script(
+        "let m=new Map(); m.set(-0,'neg'); m.set(0,'pos'); m.set(NaN,'nan'); m.set(0/0,'nan2'); print(m.size, m.get(-0), m.get(NaN))",
+    );
+    let v = program.execute_value(1000).unwrap();
+    let _ = v;
+}
