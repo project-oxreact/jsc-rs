@@ -3,7 +3,7 @@
 //! one-shot evaluation. Eval and import blocks already own their sources.
 
 use super::*;
-use crate::modules::{Evaluation, HostValue, Turn, TurnError};
+use crate::modules::{Evaluation, HostValue, Turn, TurnError, Waiting};
 use std::sync::Arc;
 
 pub(crate) struct Session<B: 'static> {
@@ -155,6 +155,22 @@ impl<B: ScriptHost + 'static> Session<B> {
         let evaluation = promise.object()?.module_evaluation()?;
         let remaining_instructions = machine.stack.budget;
         let pending_host = machine.stack.tasks.gates.len();
+        let waiting = if idle && matches!(evaluation, Evaluation::Pending) {
+            let graph = machine.stack.tasks.modules.as_ref().ok_or(Error::Heap)?;
+            let cycle = graph.entry_wait_cycle(&self.realm, |frame| {
+                let activation = machine.stack.frames.get(frame)?.as_ref()?;
+                Some(activation.async_promise.as_ref()?.object().ok()?.identity())
+            })?;
+            Some(if cycle {
+                Waiting::DependencyCycle
+            } else if pending_host != 0 {
+                Waiting::Host
+            } else {
+                Waiting::Quiescent
+            })
+        } else {
+            None
+        };
         if idle && pending_host == 0 && !matches!(evaluation, Evaluation::Pending) {
             self.finished = true;
             self.realm.agent.guard().finish()?;
@@ -165,6 +181,7 @@ impl<B: ScriptHost + 'static> Session<B> {
             evaluation,
             runnable: !idle,
             pending_host,
+            waiting,
             jobs,
             remaining_jobs: self.jobs,
             remaining_instructions,

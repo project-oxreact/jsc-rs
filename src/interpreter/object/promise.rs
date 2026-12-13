@@ -297,6 +297,24 @@ impl Realm {
             .map_err(|_| Error::Heap)?
     }
 
+    /// Inspect direct pending awaiters without invoking any JS. In
+    /// particular, a then handler attached later cannot hide an awaiter.
+    pub(in crate::interpreter) fn direct_awaiters(
+        &self,
+        promise: &R,
+        mut visit: impl FnMut(usize),
+    ) -> Result<(), Error> {
+        self.with_promise(promise, |state| {
+            if state.status == PromiseStatus::Pending {
+                for reaction in &state.reactions {
+                    if let Reaction::Await(frame) = reaction {
+                        visit(*frame);
+                    }
+                }
+            }
+        })
+    }
+
     /// The most recent pending await already roots its suspended frame.
     /// Reading this edge must not dequeue a reaction or invoke a thenable.
     pub(in crate::interpreter) fn awaiting_frame(

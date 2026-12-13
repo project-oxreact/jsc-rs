@@ -21,12 +21,27 @@ pub enum Evaluation {
 /// A compiled graph with a promise-based evaluation checkpoint.
 pub struct AsyncGraph(pub(crate) Script);
 
+/// Why an unsettled entry has no runnable work. This is diagnostic only:
+/// neither a module cycle nor an idle queue implicitly rejects a promise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// A direct top-level import wait leads back to an unfinished module
+    /// through awaited imports and/or blocked static dependencies.
+    DependencyCycle,
+    /// The host still owns at least one settlement capability.
+    Host,
+    /// No visible wake source. Arbitrary thenables and indirect waits
+    /// through user promises are opaque to the module scheduler.
+    Quiescent,
+}
+
 /// A checkpoint between complete jobs. A settled graph may still have
 /// runnable work, including reactions queued by the entry module.
 #[derive(Debug)]
 pub struct Turn {
     pub evaluation: Evaluation,
     pub runnable: bool,
+    pub waiting: Option<Waiting>,
     /// Unsettled capabilities keep the session open even if the entry has
     /// completed. For example a dynamic import may still be awaiting one.
     pub pending_host: usize,

@@ -97,7 +97,9 @@
 
 mod evaluation;
 mod schedule;
-pub use evaluation::{AsyncGraph, Evaluation, HostValue, PendingEvaluation, Turn, TurnError};
+pub use evaluation::{
+    AsyncGraph, Evaluation, HostValue, PendingEvaluation, Turn, TurnError, Waiting,
+};
 pub(crate) use evaluation::{
     Instance, LoadError, LoadedCode, Loader, ModuleBody, ModulePlan, Registry,
 };

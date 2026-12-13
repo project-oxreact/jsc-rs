@@ -231,3 +231,111 @@ fn detached_work_survives_entry_fulfillment_and_retains_the_job_limit() {
     assert_eq!(out, ["done"]);
     assert_eq!(turn.remaining_jobs, 0);
 }
+
+#[test]
+fn classify_only_proven_module_wait_cycles() {
+    use modules::Waiting;
+    for (files, expected) in [
+        (
+            vec![("main", "await import('./main')")],
+            Waiting::DependencyCycle,
+        ),
+        (
+            vec![("main", "import './b'"), ("b", "await import('./main')")],
+            Waiting::DependencyCycle,
+        ),
+        (
+            vec![
+                ("main", "await import('./b')"),
+                ("b", "await import('./main')"),
+            ],
+            Waiting::DependencyCycle,
+        ),
+        (
+            vec![("main", "await new Promise(()=>{})")],
+            Waiting::Quiescent,
+        ),
+        (
+            vec![
+                ("main", "import './b'; await 1"),
+                ("b", "import './main'; await new Promise(()=>{})"),
+            ],
+            Waiting::Quiescent,
+        ),
+    ] {
+        let vm = session(&files, 100_000, 32);
+        let first = vm.resume(32).unwrap();
+        assert_eq!(first.waiting, Some(expected), "{files:?}");
+        vm.collect_garbage().unwrap();
+        assert_eq!(vm.resume(0).unwrap().waiting, Some(expected));
+        assert!(vm.cancel().unwrap());
+    }
+    let vm = session(
+        &[
+            ("main", "import './b'; export const value=42"),
+            ("b", "import './main'; await globalThis.go"),
+        ],
+        100_000,
+        32,
+    );
+    vm.install_promise("go").unwrap();
+    assert_eq!(vm.resume(32).unwrap().waiting, Some(Waiting::Host));
+    vm.resolve("go", HostValue::Undefined).unwrap();
+    assert_eq!(
+        export(vm.resume(32).unwrap().evaluation, "value").to_string(),
+        "42"
+    );
+}
+
+#[test]
+fn concurrent_imports_keep_the_same_module_and_failure_across_turns() {
+    let vm = session(
+        &[
+            (
+                "main",
+                r#"
+        const a=import("./dep"), b=import("./dep");
+        const x=await a, y=await b;
+        if (a===b || x!==y || x!==await import("./dep")) throw 1;
+        const fail=()=>import("./bad").catch(e=>e);
+        const p=fail(), q=fail();
+        const e=await p;
+        if (e!==await q || e!==await fail() || e!==x.token) throw 2;
+        export const value=x.f()
+    "#,
+            ),
+            (
+                "dep",
+                "print('dep');let n=await globalThis.start;export const token={}; export function f(){return ++n}",
+            ),
+            (
+                "bad",
+                "import {token} from './dep';print('bad');await globalThis.finish;throw token",
+            ),
+        ],
+        300_000,
+        128,
+    );
+    for name in ["start", "finish"] {
+        vm.install_promise(name).unwrap();
+    }
+    let mut out = Vec::new();
+    let mut drain = || {
+        for _ in 0..64 {
+            let t = vm
+                .resume_with_output(1, |a| out.push(a[0].to_string()))
+                .unwrap();
+            if !t.runnable {
+                return t.evaluation;
+            }
+            vm.collect_garbage().unwrap();
+        }
+        panic!("did not reach checkpoint")
+    };
+    assert!(matches!(drain(), Evaluation::Pending));
+    vm.resolve("start", HostValue::Number(41.)).unwrap();
+    assert!(matches!(drain(), Evaluation::Pending));
+    vm.resolve("finish", HostValue::Null).unwrap();
+    assert_eq!(export(drain(), "value").to_string(), "42");
+    assert_eq!(out, ["dep", "bad"]);
+}

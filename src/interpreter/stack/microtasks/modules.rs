@@ -153,6 +153,57 @@ impl Modules {
         }
     }
 
+    // Reconstruct the wait graph only at quiescence. A static DFS back
+    // edge is not a dependency wait. Conversely an import observer may
+    // have several awaiters, only some of which are module bodies.
+    pub(in crate::interpreter::stack) fn entry_wait_cycle(
+        &self,
+        realm: &Realm,
+        mut outer: impl FnMut(usize) -> Option<Value>,
+    ) -> Result<bool, Error> {
+        let entry = self.entry.as_ref().ok_or(Error::Heap)?.body;
+        let mut waiters = vec![Vec::new(); self.bodies.len()];
+        let mut outstanding = vec![0usize; self.bodies.len()];
+        let mut owners = std::collections::HashMap::new();
+        for (id, body) in self.bodies.iter().enumerate() {
+            if matches!(body.state, State::Pending) {
+                if let Some(promise) = &body.promise {
+                    owners.insert(promise.object()?.identity(), id);
+                }
+                for &parent in &body.parents {
+                    if matches!(self.bodies[parent].state, State::Pending) {
+                        waiters[id].push(parent);
+                        outstanding[parent] += 1;
+                    }
+                }
+            }
+        }
+        for (id, body) in self.bodies.iter().enumerate() {
+            for (promise, _) in &body.observers {
+                realm.direct_awaiters(promise, |frame| {
+                    if let Some(parent) = outer(frame).and_then(|key| owners.get(&key).copied()) {
+                        waiters[id].push(parent);
+                        outstanding[parent] += 1;
+                    }
+                })?;
+            }
+        }
+        // Peel sinks iteratively. What remains is a cycle and the bodies
+        // that transitively depend on it, excluding unrelated imports.
+        let mut ready: Vec<_> = (0..outstanding.len())
+            .filter(|&i| outstanding[i] == 0)
+            .collect();
+        while let Some(id) = ready.pop() {
+            for &parent in &waiters[id] {
+                outstanding[parent] -= 1;
+                if outstanding[parent] == 0 {
+                    ready.push(parent);
+                }
+            }
+        }
+        Ok(outstanding[entry] != 0)
+    }
+
     fn observe(&mut self, id: usize, target: R, namespace: R, queue: &mut VecDeque<Job>) {
         let root = self.bodies[id].cycle_root;
         let body = &mut self.bodies[root];
