@@ -44,6 +44,7 @@ pub(crate) enum FunctionKind {
     Callable,
     Accessor {
         length: u32,
+        class_member: bool,
     },
     Ordinary,
     ClassConstructor(Option<String>),
@@ -57,6 +58,18 @@ fn class_suffix(name: Option<&str>) -> String {
 }
 
 impl FunctionKind {
+    pub(crate) fn is_class_member(&self) -> bool {
+        matches!(
+            self,
+            Self::ClassConstructor(_)
+                | Self::ClassMethod
+                | Self::Accessor {
+                    class_member: true,
+                    ..
+                }
+        )
+    }
+
     pub(super) fn constructible(&self) -> bool {
         matches!(self, Self::Ordinary | Self::ClassConstructor(_))
     }

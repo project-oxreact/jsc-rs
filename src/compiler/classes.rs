@@ -35,6 +35,8 @@ impl InferredName<'_> {
     }
 }
 
+// Keep the start of the prototype lookup separate from the actual this
+// value across calls, compound assignments and accessor frames.
 #[derive(Clone, Copy)]
 pub(super) struct SuperReference {
     base: i32,
@@ -171,18 +173,17 @@ impl Compiler<'_> {
                 offset: element.span.start.offset,
                 feature,
             };
-            let (key, id) = match &element.kind {
+            let (key, id, kind) = match &element.kind {
                 ClassElementKind::Constructor(_) => continue,
                 ClassElementKind::Method {
                     key: ClassKey::Public(key),
-                    kind: MethodKind::Ordinary,
+                    kind,
                     function,
-                } => (key, *function),
+                } => (key, *function, *kind),
                 ClassElementKind::Method {
                     key: ClassKey::Private(_),
                     ..
                 } => return Err(unsupported("private class method")),
-                ClassElementKind::Method { .. } => return Err(unsupported("class accessor")),
                 ClassElementKind::Field {
                     key: ClassKey::Public(key),
                     initializer,
@@ -219,13 +220,24 @@ impl Compiler<'_> {
             };
             let key = self.literal_key(p, key, depth)?;
             let index = self.direct_function(p, id, None, depth)?;
-            let method = self.class_function(p, Some(id), index, key)?;
             let owner = if element.is_static {
                 function
             } else {
                 prototype
             };
-            self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
+            if kind == MethodKind::Ordinary {
+                let method = self.class_function(p, Some(id), index, key)?;
+                self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
+            } else {
+                let accessor = self.function_value(index, false)?;
+                self.put_accessor(
+                    owner,
+                    key,
+                    accessor,
+                    kind,
+                    interpreter::CLASS_ACCESSOR_ATTRIBUTES,
+                )?;
+            }
         }
         if let Some(name) = name {
             self.initialize_name(DeclKind::Const, name, offset, function)?;
@@ -409,8 +421,6 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    // Resolve a data property on the current parent of the defining object.
-    // A call uses the actual this value, even when invoked through an alias.
     pub(super) fn super_member(
         &mut self,
         p: &Program,
@@ -483,7 +493,7 @@ impl Compiler<'_> {
                 Register(reference.receiver),
                 Register(reference.key),
                 Register(value),
-                Unsigned(0),
+                Unsigned(u32::from(!self.strict)),
             ],
         )
     }

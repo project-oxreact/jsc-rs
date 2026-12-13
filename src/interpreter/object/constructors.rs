@@ -149,32 +149,6 @@ impl Realm {
         self.load(value)
     }
 
-    pub(in crate::interpreter) fn set_super_property(
-        self: &Rc<Self>,
-        base: &R,
-        receiver: &R,
-        key: &R,
-        value: R,
-    ) -> Result<(), Error> {
-        let owner = base.object()?.identity();
-        let receiver = receiver.object()?.identity();
-        let key = key.key()?;
-        let value = self.store(value)?;
-        self.space
-            .set_or_throw(owner, &key, value, receiver)
-            .map_err(|error| match error {
-                ObjError::TypeError(message) => {
-                    self.refuse("TypeError", message);
-                    Error::Property
-                }
-                ObjError::NotCallable => Error::Unsupported {
-                    offset: 0,
-                    opcode: "op_put_by_val_with_this",
-                },
-                _ => Error::Heap,
-            })
-    }
-
     pub(in crate::interpreter) fn define_data(
         self: &Rc<Self>,
         base: &R,

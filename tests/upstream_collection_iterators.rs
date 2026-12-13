@@ -75,10 +75,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     // A custom set-like object with a user-defined membership test.
     ("set-iteration-reference.js", Fails("opcode: \"op_call\"")),
-    // Class accessors.
+    // Array.from.call with a custom constructor.
     (
         "array-from-set-length.js",
-        Fails("Unsupported class accessor"),
+        Fails("Invalid or unsupported binding Array at UTF-16 offset 776"),
     ),
     // Generator functions.
     (

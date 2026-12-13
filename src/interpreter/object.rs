@@ -520,10 +520,34 @@ impl ObjectRef {
                 _ => Err(Error::Property),
             };
         }
+        self.set(key, cell, *id, strict)
+    }
+
+    pub(super) fn put_with_receiver(
+        &self,
+        key: PropertyKey,
+        value: R,
+        receiver: R,
+        strict: bool,
+    ) -> Result<(), Error> {
+        let realm = &self.0.realm;
+        let cell = realm.store(value)?;
+        let receiver = realm.store_with(receiver, false)?;
+        self.set(key, cell, receiver, strict)
+    }
+
+    fn set(
+        &self,
+        key: PropertyKey,
+        cell: Value,
+        receiver: Value,
+        strict: bool,
+    ) -> Result<(), Error> {
+        let Root { realm, id, .. } = &*self.0;
         let result = if strict {
-            realm.space.set_or_throw(*id, &key, cell, *id)
+            realm.space.set_or_throw(*id, &key, cell, receiver)
         } else {
-            realm.space.set(*id, &key, cell, *id).map(|_| ())
+            realm.space.set(*id, &key, cell, receiver).map(|_| ())
         };
         match result {
             Ok(()) => Ok(()),

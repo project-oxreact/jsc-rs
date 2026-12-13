@@ -68,6 +68,7 @@ impl Realm {
         key: R,
         function: R,
         setter: bool,
+        enumerable: bool,
         offset: usize,
     ) -> Result<(), Error> {
         let owner = base.object()?.identity();
@@ -96,11 +97,11 @@ impl Realm {
             offset,
         )?;
         // An absent half preserves an existing accessor but defaults to
-        // undefined when replacing data. Both flags are explicit on literals.
+        // undefined when replacing data. Only literal accessors enumerate.
         let descriptor = Descriptor::accessor(
             (!setter).then_some(accessor),
             setter.then_some(accessor),
-            Some(true),
+            Some(enumerable),
             Some(true),
         );
         self.space

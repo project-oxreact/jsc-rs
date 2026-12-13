@@ -63,8 +63,9 @@ pub(crate) const FUNCTION_INFO_ATTRIBUTES: u32 = HAS_VALUE | NO_ENUMERABLE | 1;
 pub(crate) const METHOD_ATTRIBUTES: u32 = FUNCTION_INFO_ATTRIBUTES | (1 << 4);
 pub(crate) const FIELD_ATTRIBUTES: u32 = HAS_VALUE | (1 << 4) | (1 << 2) | 1;
 
-// PropertyAttribute::Accessor in runtime/PropertySlot.h.
+// PropertyAttribute::Accessor and DontEnum in runtime/PropertySlot.h.
 pub(crate) const ACCESSOR_ATTRIBUTE: u32 = 1 << 4;
+pub(crate) const CLASS_ACCESSOR_ATTRIBUTES: u32 = ACCESSOR_ATTRIBUTE | (1 << 2);
 
 pub(crate) const UNINITIALIZED_THIS: &str = "'super()' must be called in derived constructor before accessing |this| or returning non-object.";
 
@@ -764,14 +765,17 @@ where
                     self.write(reg(0)?, realm.create_regex(&source, flags, inst.offset())?)?;
                 }
                 "put_getter_by_val" | "put_setter_by_val" => {
-                    if inst.operands().nth(2).unwrap().raw != ACCESSOR_ATTRIBUTE {
-                        return Err(unsupported);
-                    }
+                    let enumerable = match inst.operands().nth(2).unwrap().raw {
+                        ACCESSOR_ATTRIBUTE => true,
+                        CLASS_ACCESSOR_ATTRIBUTES => false,
+                        _ => return Err(unsupported),
+                    };
                     realm.define_accessor(
                         read(0)?,
                         read(1)?,
                         read(3)?,
                         op == "put_setter_by_val",
+                        enumerable,
                         inst.offset(),
                     )?;
                 }
@@ -861,20 +865,17 @@ where
                             "get_by_val_with_this" => realm
                                 .super_property(&read(1)?, read(2)?, &read(3)?)
                                 .map(Some),
+                            "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_with_this" => {
-                                // Static blocks and their arrows are strict.
-                                if !inst.operands().nth(4).is_some_and(|x| x.raw == 0) {
-                                    return Err(unsupported.clone());
-                                }
-                                realm.set_super_property(
-                                    &read(0)?,
-                                    &read(1)?,
-                                    &read(2)?,
+                                let strict = inst.operands().nth(4).unwrap().raw == 0;
+                                read(0)?.object()?.put_with_receiver(
+                                    read(2)?.key()?,
                                     read(3)?,
+                                    read(1)?,
+                                    strict,
                                 )?;
                                 Ok(None)
                             }
-                            "get_by_val" => realm.read_property(&read(1)?, &read(2)?).map(Some),
                             "put_by_val_direct" | "put_by_val" => {
                                 let base = read(0)?;
                                 let key = read(1)?.key()?;

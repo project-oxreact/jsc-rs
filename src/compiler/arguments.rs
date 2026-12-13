@@ -23,6 +23,31 @@ pub(super) struct References {
     pub(super) block_arguments: HashSet<usize>,
 }
 
+fn method_kind(
+    p: &Program,
+    id: parser::FunctionId,
+    kind: parser::MethodKind,
+    class_member: bool,
+) -> FunctionKind {
+    if kind == parser::MethodKind::Ordinary {
+        return if class_member {
+            FunctionKind::ClassMethod
+        } else {
+            FunctionKind::Callable
+        };
+    }
+    let default = p
+        .parameter_patterns
+        .get(&id)
+        .and_then(|params| params.first())
+        .is_some_and(|param| param.init.is_some());
+    let length = u32::from(kind == parser::MethodKind::Setter && !default);
+    FunctionKind::Accessor {
+        length,
+        class_member,
+    }
+}
+
 // Associate each use with the innermost ordinary function. Arrows do
 // not introduce arguments. A block shadow can still cause an extra copy,
 // but nested ordinary functions never force one on their callers.
@@ -60,15 +85,7 @@ pub(super) fn references(p: &Program) -> References {
                         kind,
                     } = property
                     {
-                        if *kind != parser::MethodKind::Ordinary {
-                            let default = p
-                                .parameter_patterns
-                                .get(function)
-                                .and_then(|params| params.first())
-                                .is_some_and(|param| param.init.is_some());
-                            let length = u32::from(*kind == parser::MethodKind::Setter && !default);
-                            needed[function.0].kind = FunctionKind::Accessor { length };
-                        }
+                        needed[function.0].kind = method_kind(p, *function, *kind, false);
                         // The key still belongs to the enclosing function.
                         // Parameter defaults and the body belong to the method.
                         let start = match key {
@@ -101,12 +118,16 @@ pub(super) fn references(p: &Program) -> References {
                     FunctionKind::ClassConstructor(class.name.clone()),
                     p.function(*id).span.start.offset,
                 ),
-                ClassElementKind::Method { function, key, .. } => {
+                ClassElementKind::Method {
+                    function,
+                    key,
+                    kind,
+                } => {
                     let start = match key {
                         ClassKey::Public(ObjectKey::Computed(id)) => p.expr(*id).span.end.offset,
                         _ => p.function(*function).span.start.offset,
                     };
-                    (*function, FunctionKind::ClassMethod, start)
+                    (*function, method_kind(p, *function, *kind, true), start)
                 }
                 ClassElementKind::Field {
                     initializer: Some(id),
@@ -247,10 +268,7 @@ impl Compiler<'_> {
             self.initialize_instance_fields(FIRST_ARGUMENT as i32 - 1)?;
         }
         if refs.uses_super {
-            if !matches!(
-                refs.kind,
-                FunctionKind::ClassConstructor(_) | FunctionKind::ClassMethod
-            ) {
+            if !refs.kind.is_class_member() {
                 return Err(Error::Unsupported {
                     offset: p.function(id).span.start.offset,
                     feature: "super outside class methods",

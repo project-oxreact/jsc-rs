@@ -134,6 +134,32 @@ impl Compiler<'_> {
         }
     }
 
+    // Define each half in source order. Even a computed key can update a
+    // pair or replace an earlier data property.
+    pub(super) fn put_accessor(
+        &mut self,
+        owner: i32,
+        key: i32,
+        function: i32,
+        kind: MethodKind,
+        attributes: u32,
+    ) -> Result<()> {
+        let op = match kind {
+            MethodKind::Getter => "op_put_getter_by_val",
+            MethodKind::Setter => "op_put_setter_by_val",
+            MethodKind::Ordinary => unreachable!(),
+        };
+        self.emit(
+            op,
+            &[
+                Register(owner),
+                Register(key),
+                Unsigned(attributes),
+                Register(function),
+            ],
+        )
+    }
+
     pub(super) fn literal(&mut self, p: &Program, e: &parser::Expr, depth: u16) -> Result<i32> {
         let offset = e.span.start.offset;
         if let ExprKind::Array(items) = &e.kind {
@@ -186,26 +212,17 @@ impl Compiler<'_> {
                             let key = self.literal_key(p, key, depth)?;
                             let index = self.direct_function(p, *function, None, depth)?;
                             let value = self.function_value(index, false)?;
-                            let op = match kind {
-                                MethodKind::Ordinary => {
-                                    self.set_member((dst, key), value, true)?;
-                                    continue;
-                                }
-                                MethodKind::Getter => "op_put_getter_by_val",
-                                MethodKind::Setter => "op_put_setter_by_val",
-                            };
-                            // Define each half in source order. Even a computed
-                            // key can update a pair or replace a data property.
-                            self.emit(
-                                op,
-                                &[
-                                    Register(dst),
-                                    Register(key),
-                                    Unsigned(interpreter::ACCESSOR_ATTRIBUTE),
-                                    Register(value),
-                                ],
-                            )?;
-                            continue;
+                            if *kind != MethodKind::Ordinary {
+                                self.put_accessor(
+                                    dst,
+                                    key,
+                                    value,
+                                    *kind,
+                                    interpreter::ACCESSOR_ATTRIBUTE,
+                                )?;
+                                continue;
+                            }
+                            (key, value)
                         }
                         ObjectProperty::Prototype(id) => {
                             let value = self.expr(p, *id, depth)?;

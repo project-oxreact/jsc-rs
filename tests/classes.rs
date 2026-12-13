@@ -716,6 +716,162 @@ fn static_block_syntax() {
     }
 }
 
+const ACCESSORS: &[(&str, &str)] = &[
+    (
+        "class A {
+           get x(){return this.n} set x(v){this.n=v;return 100}
+           static get x(){return this.n} static set x(v){this.n=v}
+         }
+         class B extends A {}
+         let b=new B;
+         print(b.x=2,b.x++,b.x+=4,b.n,A.prototype.n);
+         print(B.x=8,B.x,A.x,Object.hasOwn(B,'x'),Object.hasOwn(b,'x'));
+         let other={n:9};
+         print(Reflect.get(A.prototype,'x',other),Reflect.set(A,'x',12,other),other.n)",
+        "2 2 7 7 undefined\n8 8 undefined false false\n9 true 12",
+    ),
+    (
+        "let log='',s=Symbol('tag');
+         function key(k,c){log+=c;return k}
+         let C=class Inner {
+           static first=log;
+           get [key(s,'a')](){return this.n}
+           set [key(s,'b')](v){this.n=v}
+           static get [key(2,'c')](){return this===Inner}
+           static set [key('2','d')](v){this.n=v}
+           get ['constructor'](){return 42}
+         };
+         let c=new C;c[s]=7;C[2]=11;
+         print(log,C.first,c[s],C[2],C.n,c.constructor);
+         let d=Object.getOwnPropertyDescriptor(C.prototype,s);
+         print(d.get.name,d.set.name,d.get.length,d.set.length,d.enumerable,d.configurable);
+         let a=Object.getOwnPropertyDescriptor(C,2);
+         print(a.get.name,a.set.name,a.enumerable,a.configurable)",
+        "abcd abcd 7 true 11 42\nget [tag] set [tag] 0 1 false true\nget 2 set 2 false true",
+    ),
+    (
+        "class C { get x(){return this} set x(v=5){this.n=v} static get y(){return 1} }
+         let p=C.prototype,d=Object.getOwnPropertyDescriptor(p,'x'),g=d.get;
+         print(Object.keys(p).length,Object.keys(C).length,d.enumerable,d.configurable,'value' in d,'writable' in d);
+         print(g.name,g.length,d.set.name,d.set.length,g.prototype,g()===undefined);
+         let c=new C;c.x=undefined;print(c.n,c.x===c,delete p.x,c.x);
+         try{new g}catch(e){print(e.name)}",
+        "0 0 false true false false\nget x 0 set x 0 undefined true\n5 true true undefined\nTypeError",
+    ),
+    (
+        "class C {
+           get x(){return 1} set x(v){this.n=0} get ['x'](){return this.n} set x(v){this.n=v+1}
+           get y(){return 2} set y(v){throw v} y(){return 3} set ['y'](v){this.m=v}
+           static set z(v){throw v} static z(){return 4} static get z(){return 5}
+         }
+         let c=new C;c.x=6;c.y=8;
+         print(c.x,c.y,c.m,C.z,Object.getOwnPropertyDescriptor(C,'z').set);
+         Object.defineProperty(C.prototype,'x',{value:11});
+         print(c.x,Object.getOwnPropertyDescriptor(C.prototype,'x').get)",
+        "7 undefined 8 5 undefined\n11 undefined",
+    ),
+    (
+        "class A {set x(v){throw v} static set y(v){throw v}}
+         class B extends A {x=4; static y=5; static get y(){return 0}}
+         let b=new B;print(b.x,B.y,Object.keys(b).join(),Object.keys(B).join())",
+        "4 5 x y",
+    ),
+    (
+        "class A {get x(){return 1} set x(v){this.y=v}}
+         class B extends A {get x(){return 8}}
+         let b=new B;
+         print(b.x,Reflect.set(b,'x',9),b.y);
+         delete B.prototype.x;
+         print(b.x,Reflect.set(b,'x',9),b.y)",
+        "8 false undefined\n1 true 9",
+    ),
+    (
+        "let hits=0;function key(){hits++;return 'x'}
+         class A {
+           get x(){return this.n} set x(v){this.n=v}
+           static get x(){return this.n} static set x(v){this.n=v}
+         }
+         class B extends A {
+           get y(){return super.x+1} set y(v){super[key()]+=v}
+           static get y(){return super['x']} static set y(v){super.x=v}
+         }
+         class C extends B {}
+         let c=new C;c.n=2;c.y=4;C.y=9;
+         print(c.y,c.n,hits,C.y,C.n,B.n,A.n);
+         let d=Object.getOwnPropertyDescriptor(B.prototype,'y'),o={n:20};
+         d.set.call(o,3);print(d.get.call(o),o.n,hits)",
+        "7 6 1 9 9 undefined undefined\n24 23 2",
+    ),
+    (
+        "class A {get x(){return 1}}
+         class B extends A {
+           get y(){this.x=2}
+           set y(v){super.x=v}
+           set z(v){delete this.fixed}
+         }
+         let b=new B;Object.defineProperty(b,'fixed',{value:1});
+         print(b.x=7,b.x,Reflect.set(b,'x',3));
+         try{b.y}catch(e){print(e.name)}
+         try{b.y=4}catch(e){print(e.name)}
+         try{b.z=1}catch(e){print(e.name)}",
+        "7 1 false\nTypeError\nTypeError\nTypeError",
+    ),
+    (
+        "let log='';function rhs(){log+='r';return 4}
+         class A {get x(){log+='g';throw 1} set x(v){log+='s';throw v}}
+         class B extends A {
+           get y(){try{return super.x}finally{log+='f'}}
+           set y(v){try{super.x=v}finally{log+='F'}}
+         }
+         let b=new B;
+         try{b.y+=rhs()}catch(e){log+=e}
+         try{b.y=rhs()}catch(e){log+=e}
+         print(log);print(42)",
+        "gf1rsF4\n42",
+    ),
+    (
+        "let log='';function fail(){log+='k';throw 9}
+         try{class A {static a=(log+='a');static get [fail()](){} set [log+='s'](v){}}}catch(e){print(log,e)}
+         try{class B {get [B](){}}}catch(e){print(e.name)}
+         try{class C {static set ['prototype'](v){}}}catch(e){print(e.name)}",
+        "k 9\nReferenceError\nTypeError",
+    ),
+    (
+        "function make(n){return class {
+           get value(){return n+arguments.length}
+           set value({x}){n=x+arguments.length}
+         }}
+         let A=make(1),B=make(2),a=new A;a.value={x:7};
+         print(a.value,new B().value,Object.getOwnPropertyDescriptor(A.prototype,'value').set.length)",
+        "8 2 1",
+    ),
+];
+
+#[test]
+fn class_accessors() {
+    for &(source, expected) in ACCESSORS {
+        assert_eq!(output(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn class_accessor_frames_obey_vm_limits() {
+    for source in [
+        "class C {static get x(){return this.x}} try{C.x}catch(e){e.name}",
+        "class C {set x(v){this.x=v}} let c=new C;try{c.x=1}catch(e){e.name}",
+    ] {
+        let code = script(source);
+        assert!(matches!(
+            code.execute_value(100),
+            Err(Error::BudgetExceeded(_))
+        ));
+        assert_eq!(
+            code.execute_value(50_000).unwrap().to_string(),
+            "RangeError"
+        );
+    }
+}
+
 fn script(source: &str) -> compiler::Script {
     compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
@@ -756,14 +912,18 @@ fn declarations_emit_definitions_and_preserve_completion() {
 
 #[test]
 fn unsupported_class_features() {
-    let object_key = script("let k={toString(){return 'field'}}; class C { [k]=1 }");
-    assert!(matches!(
-        object_key.execute_value(1_000),
-        Err(Error::Unsupported {
-            opcode: "op_to_property_key",
-            ..
-        })
-    ));
+    for source in [
+        "let k={toString(){return 'field'}}; class C { [k]=1 }",
+        "let k={toString(){return 'key'}}; class C { static get [k](){} }",
+    ] {
+        assert!(matches!(
+            script(source).execute_value(1_000),
+            Err(Error::Unsupported {
+                opcode: "op_to_property_key",
+                ..
+            })
+        ));
+    }
     for (source, expected) in [
         (
             "class C extends Array {}",
@@ -782,7 +942,6 @@ fn unsupported_class_features() {
             "class heritage from a native constructor",
         ),
         ("let C=class { #x }", "private class field"),
-        ("let C=class {get x(){}}", "class accessor"),
         (
             "let C=class extends Array{}",
             "class heritage from a native constructor",
@@ -790,9 +949,8 @@ fn unsupported_class_features() {
         ("class C { #x }", "private class field"),
         ("class C { static #x=1 }", "private class field"),
         ("class C { #f(){} }", "private class method"),
-        ("class C { get x(){} }", "class accessor"),
-        ("class C { set x(v){} }", "class accessor"),
-        ("class C { m(){super.x=2} }", "super"),
+        ("class C { get #x(){} }", "private class method"),
+        ("class C { static set #x(v){} }", "private class method"),
     ] {
         assert!(
             matches!(
@@ -813,6 +971,12 @@ fn unsupported_class_features() {
         "class C{*g(){}}",
         "class C{async f(){}}",
         "class C{static prototype=1}",
+        "class C{get constructor(){}}",
+        "class C{static set prototype(v){}}",
+        "class C{get x(a){}}",
+        "class C{set x(){}}",
+        "class C{set x(a,b){}}",
+        "class C{set x(...args){}}",
         "class C{constructor=1}",
         "class C{x=()=>arguments}",
         "class C{constructor(){super()}}",
@@ -864,6 +1028,7 @@ fn native_classes() {
         .chain(FIELDS)
         .chain(EXPRESSIONS)
         .chain(STATIC_BLOCKS)
+        .chain(ACCESSORS)
     {
         compare(source);
     }
@@ -876,8 +1041,23 @@ fn native_classes() {
         "class-fields-function-name.js",
         "class-static-block-function-variable-declaration.js",
         "class-syntax-block-scoping.js",
+        "class-static-get-weird.js",
+        "class-static-accessor-name-clash-with-field.js",
         "super-dot-call-and-apply.js",
     ] {
         compare(&std::fs::read_to_string(root.join("JSTests/stress").join(file)).unwrap());
+    }
+    // Supply the stress harness globals and bound both engines to three iterations.
+    for file in [
+        "dfg-put-accessors-by-id-class.js",
+        "dfg-put-getter-by-id-class.js",
+        "dfg-put-getter-by-val-class.js",
+        "dfg-put-setter-by-id-class.js",
+        "dfg-put-setter-by-val-class.js",
+    ] {
+        let source = std::fs::read_to_string(root.join("JSTests/stress").join(file)).unwrap();
+        compare(&format!(
+            "const testLoopCount=3;function noInline(f){{}}\n{source}"
+        ));
     }
 }

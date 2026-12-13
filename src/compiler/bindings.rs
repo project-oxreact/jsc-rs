@@ -575,9 +575,9 @@ impl Compiler<'_> {
             ExprKind::Identifier(name) => Ok(Target::Name(name, offset)),
             ExprKind::Member {
                 object, property, ..
-            } if self.in_static_block && matches!(p.expr(*object).kind, ExprKind::Super) => Ok(
-                Target::Super(self.super_reference(p, property, offset, depth)?),
-            ),
+            } if matches!(p.expr(*object).kind, ExprKind::Super) => Ok(Target::Super(
+                self.super_reference(p, property, offset, depth)?,
+            )),
             ExprKind::Member { .. } => Ok(Target::Member(self.member(p, id, depth)?)),
             _ => Err(Error::Unsupported {
                 offset,

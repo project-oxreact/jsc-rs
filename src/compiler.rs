@@ -30,13 +30,11 @@
 //! Script construction snapshots the callee before arguments, then uses
 //! the current prototype for the receiver. Ordinary functions can construct.
 //! Arrows and concise methods remain callable even without that capability.
-//! Class declarations and expressions use strict constructors and public
-//! methods. Derived constructors forward new.target and initialize this on
-//! a successful super call. Field keys are evaluated during class definition.
-//! Static fields and strict initialization blocks run in source order.
-//! Super reads and calls use the defining home object. Super writes are
-//! supported in static blocks and their arrows. Native subclassing,
-//! private elements and class accessors are unsupported.
+//! Class declarations and expressions support strict constructors, methods
+//! and accessors. Derived constructors forward new.target and initialize this
+//! on a successful super call. Field keys are evaluated during definition.
+//! Static fields and blocks run in source order. Super operations use the
+//! defining home object. Native subclassing and private elements are unsupported.
 //! Only ordinary instanceof is supported, without custom Symbol.hasInstance.
 //! Blocks target the Rust interpreter, without native VM metadata.
 //!

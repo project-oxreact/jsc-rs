@@ -19,7 +19,7 @@ impl Realm {
         parent: Link,
         kind: &FunctionKind,
     ) -> Result<R, Error> {
-        let value = if let FunctionKind::Accessor { length } = kind {
+        let value = if let FunctionKind::Accessor { length, .. } = kind {
             self.accessor_function(*length)?
         } else {
             self.create(None)?
@@ -29,16 +29,12 @@ impl Realm {
         if matches!(kind, FunctionKind::Ordinary) {
             self.install_prototype(id)?;
         }
-        let class_member = matches!(
-            kind,
-            FunctionKind::ClassConstructor(_) | FunctionKind::ClassMethod
-        );
         self.callbacks.borrow_mut().insert(
             id,
             Callback {
                 index,
                 parent,
-                class_member,
+                class_member: kind.is_class_member(),
                 constructible: kind.constructible(),
             },
         );
