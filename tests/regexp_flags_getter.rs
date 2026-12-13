@@ -17,6 +17,11 @@ function show(label, fn) {
 }
 const flagsGet = Object.getOwnPropertyDescriptor(RegExp.prototype, "flags").get;
 show("regex", () => /a/gimsy.flags);
+show("indirect", () => {
+    let reads = 0;
+    let o = { get global() { ++reads; return true; } };
+    return [flagsGet.bind(o)(), Reflect.apply(flagsGet, o, []), reads];
+});
 show("orderCall", () => {
     let log = [];
     let o = {};
@@ -112,6 +117,7 @@ show("ownFlagsGetterShadow", () => {
 
 const EXPECTED: &[&str] = &[
     r#"regex:"gimsy""#,
+    r#"indirect:["g","g",2]"#,
     r#"orderCall:["gy","hasIndices,global,ignoreCase,multiline,dotAll,unicode,unicodeSets,sticky"]"#,
     r#"partialThrowCall:"hasIndices,global""#,
     r#"primitive:TypeError:"The RegExp.prototype.flags getter can only be called on an object""#,

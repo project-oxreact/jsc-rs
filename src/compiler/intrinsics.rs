@@ -218,6 +218,9 @@ impl Compiler<'_> {
                 // have identical behavior on these inputs.
                 (Host::RegExpConstructor, vec![source, flags])
             }
+            RegExpFlagsGetter => {
+                return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
+            }
             RegExpExec => {
                 let receiver = first - 1;
                 self.emit_call(

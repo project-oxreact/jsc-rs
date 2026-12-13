@@ -74,6 +74,7 @@ pub(crate) enum BuiltinFrame {
     FromCharCode,
     FromCodePoint,
     RegExpExec,
+    RegExpFlagsGetter,
     RegExp {
         pattern: bool,
         flags: bool,
@@ -209,6 +210,7 @@ impl BuiltinFrame {
         }
         match object.collection_function()?.1 {
             CollectionFunction::BuiltinFrame(method) => Some(method),
+            CollectionFunction::RegExpProtoFlags if !construct => Some(Self::RegExpFlagsGetter),
             CollectionFunction::Symbol(SymbolMethod::Create) => Some(Self::SymbolCreate),
             CollectionFunction::Symbol(SymbolMethod::For) => Some(Self::SymbolFor),
             CollectionFunction::PrimitivePrototype(PrimitiveMethod::BigIntToString)
