@@ -217,12 +217,12 @@ fn a_hook_may_collect_garbage_while_the_receiver_is_held() {
 }
 
 #[test]
-fn a_fractional_radix_stays_unsupported() {
-    // The radix formatter has no exact form for fractional values; the call
+fn a_fractional_non_power_of_two_radix_stays_unsupported() {
+    // Radices that are not powers of two can need repeating digits; the call
     // stops with the explicit error rather than a wrong text, hooks or not.
     for source in [
-        "(2.5).toString(2)",
-        "(2.5).toString({ valueOf() { return 2; } })",
+        "(2.5).toString(3)",
+        "(2.5).toString({ valueOf() { return 3; } })",
         "Number.prototype.toString.call(0.1, 3)",
     ] {
         let error = eval(source).expect_err(source);
@@ -231,6 +231,17 @@ fn a_fractional_radix_stays_unsupported() {
             "{source}\n{error}"
         );
     }
+}
+
+#[test]
+fn a_fractional_power_of_two_radix_formats_exactly() {
+    assert_eq!(text("(0.5).toString(2)"), "0.1");
+    assert_eq!(text("(0.1).toString(16)"), "0.1999999999999a");
+    assert_eq!(text("(-255.5).toString(4)"), "-3333.2");
+    assert_eq!(
+        text("(Number.MIN_VALUE).toString(32)"),
+        format!("0.{}2", "0".repeat(214))
+    );
 }
 
 #[test]

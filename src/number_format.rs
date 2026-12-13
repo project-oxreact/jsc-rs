@@ -5,10 +5,12 @@
 //! `toString`, `toFixed`, `toExponential`, and `toPrecision`. Radix 10 uses the
 //! full shortest/fixed/precision paths. `toString` also supports exact
 //! conversion for integral values of any magnitude, up to the largest finite
-//! binary64, in radices 2 through 36; fractional non-decimal values report
-//! [`NumberFormatError::Unsupported`]. The formatting rules come from ECMA-262
-//! (Number::toString and the three prototype methods), and the results are
-//! checked against the WebKit shell built from the reference revision below.
+//! binary64, in radices 2 through 36, and exact fractional conversion in the
+//! power-of-two radices 2, 4, 8, 16 and 32. Other fractional non-decimal
+//! values report [`NumberFormatError::Unsupported`]. The formatting rules come
+//! from ECMA-262 (Number::toString and the three prototype methods), and the
+//! results are checked against the WebKit shell built from the reference
+//! revision below.
 //!
 //! The conversion is exact: a finite binary64 value is expanded into its
 //! complete decimal representation with a small internal big integer, then
@@ -182,10 +184,11 @@ pub fn to_string(value: f64) -> String {
 ///
 /// Radix 10 always uses [`to_string`]. For radices 2 through 36 this port
 /// supports every finite integral binary64 exactly, including values at and
-/// above 2^128 up to the largest finite value; only fractional non-decimal
-/// values return [`NumberFormatError::Unsupported`]. Non-finite values use
-/// [`to_string`], as JavaScriptCore does, and signed zero formats as `0`.
-/// A radix outside `2..=36` returns [`NumberFormatError::Range`].
+/// above 2^128 up to the largest finite value. Fractional values are supported
+/// exactly in the power-of-two radices 2, 4, 8, 16 and 32; other fractional
+/// non-decimal values return [`NumberFormatError::Unsupported`]. Non-finite
+/// values use [`to_string`], as JavaScriptCore does, and signed zero formats
+/// as `0`. A radix outside `2..=36` returns [`NumberFormatError::Range`].
 pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatError> {
     if !(2..=36).contains(&radix) {
         return Err(NumberFormatError::Range);
@@ -199,7 +202,18 @@ pub fn to_string_radix(value: f64, radix: i32) -> Result<String, NumberFormatErr
 
     let magnitude = value.abs();
     if magnitude.fract() != 0.0 {
-        return Err(NumberFormatError::Unsupported);
+        // Every binary64 fraction is a dyadic rational, so a power-of-two radix
+        // terminates exactly. Other radices may need infinitely repeating
+        // digits and are not handled yet.
+        if !(radix as u32).is_power_of_two() {
+            return Err(NumberFormatError::Unsupported);
+        }
+        let mut result = String::new();
+        if value < 0.0 {
+            result.push('-');
+        }
+        result.push_str(&format_power_of_two_fraction(magnitude, radix as u32));
+        return Ok(result);
     }
 
     // Small integers use the native u128 path. At and above 2^128 the cast
@@ -247,6 +261,87 @@ fn integer_to_biguint(value: f64) -> BigUint {
     let mut integer = BigUint::from_u64(fraction | (1_u64 << 52));
     integer.shl(exponent as u32);
     integer
+}
+
+/// Formats a finite, positive binary64 with a fractional part in a
+/// power-of-two radix, without a sign.
+///
+/// A binary64 value is `significand * 2^exponent`. For a power-of-two radix
+/// `2^k` the fractional expansion is a finite run of `k`-bit groups taken
+/// directly from the significand, so the digits are exact and need no
+/// rounding. Digits after the point are trimmed of trailing zeros, matching the
+/// reference formatter. The fraction uses at most 1074 bits (a subnormal), so
+/// the work and output stay bounded.
+fn format_power_of_two_fraction(value: f64, radix: u32) -> String {
+    debug_assert!(value > 0.0 && value.is_finite() && value.fract() != 0.0);
+    debug_assert!(radix.is_power_of_two() && (2..=32).contains(&radix));
+
+    let bits_per_digit = radix.trailing_zeros();
+    let digit_mask = (1_u64 << bits_per_digit) - 1;
+
+    let bits = value.to_bits();
+    let biased_exponent = ((bits >> 52) & 0x7ff) as i32;
+    let fraction_bits = bits & ((1_u64 << 52) - 1);
+    let (significand, exponent) = if biased_exponent == 0 {
+        (fraction_bits, -1074_i32)
+    } else {
+        (fraction_bits | (1_u64 << 52), biased_exponent - 1075)
+    };
+    debug_assert!(exponent < 0);
+    let shift = (-exponent) as u32;
+
+    // Split `significand / 2^shift` into an integer quotient and the remaining
+    // `shift` fractional bits. `significand` has at most 53 bits, so the
+    // quotient is zero whenever `shift` reaches that width.
+    let integer_part = if shift >= 64 { 0 } else { significand >> shift };
+    let fraction_part = if shift >= 64 {
+        significand
+    } else {
+        significand & ((1_u64 << shift) - 1)
+    };
+    debug_assert!(fraction_part != 0);
+
+    let mut result = String::new();
+    let mut integer = u128::from(integer_part);
+    let radix = u128::from(radix);
+    let mut integer_digits = Vec::with_capacity(64);
+    loop {
+        integer_digits.push(RADIX_DIGITS[(integer % radix) as usize]);
+        integer /= radix;
+        if integer == 0 {
+            break;
+        }
+    }
+    integer_digits.reverse();
+    result.push_str(std::str::from_utf8(&integer_digits).expect("radix digits are ASCII"));
+
+    if fraction_part != 0 {
+        result.push('.');
+        let digit_count = shift.div_ceil(bits_per_digit);
+        let mut fraction_digits = Vec::with_capacity(digit_count as usize);
+        for index in 0..digit_count {
+            // Digit `index` covers fractional bits ending at `position`,
+            // counted from the least significant bit of the 53-bit fraction.
+            // The final group is padded with zero bits on the right.
+            let position = shift as i32 - (index as i32 + 1) * bits_per_digit as i32;
+            let digit = if position >= 64 {
+                // The significand has at most 53 bits, so any group above it
+                // is a leading zero.
+                0
+            } else if position >= 0 {
+                (fraction_part >> position) & digit_mask
+            } else {
+                (fraction_part << -position) & digit_mask
+            };
+            fraction_digits.push(RADIX_DIGITS[digit as usize]);
+        }
+        while fraction_digits.last() == Some(&b'0') {
+            fraction_digits.pop();
+        }
+        result.push_str(std::str::from_utf8(&fraction_digits).expect("radix digits are ASCII"));
+    }
+
+    result
 }
 
 /// Formats `value` like `Number.prototype.toFixed(fraction_digits)`.
@@ -961,7 +1056,179 @@ mod tests {
         assert_eq!(to_string_radix(f64::INFINITY, 36).unwrap(), "Infinity");
         assert_eq!(to_string_radix(1.0, 1), Err(NumberFormatError::Range));
         assert_eq!(to_string_radix(1.0, 37), Err(NumberFormatError::Range));
-        assert_eq!(to_string_radix(1.5, 2), Err(NumberFormatError::Unsupported));
+        assert_eq!(to_string_radix(1.5, 3), Err(NumberFormatError::Unsupported));
+    }
+
+    #[test]
+    fn fractional_power_of_two_radix_formatting() {
+        // Small dyadic fractions terminate exactly in every power-of-two radix.
+        assert_eq!(to_string_radix(0.5, 2).unwrap(), "0.1");
+        assert_eq!(to_string_radix(0.5, 4).unwrap(), "0.2");
+        assert_eq!(to_string_radix(0.5, 8).unwrap(), "0.4");
+        assert_eq!(to_string_radix(0.5, 16).unwrap(), "0.8");
+        assert_eq!(to_string_radix(0.5, 32).unwrap(), "0.g");
+
+        assert_eq!(to_string_radix(0.25, 2).unwrap(), "0.01");
+        assert_eq!(to_string_radix(0.25, 4).unwrap(), "0.1");
+        assert_eq!(to_string_radix(0.25, 8).unwrap(), "0.2");
+        assert_eq!(to_string_radix(0.25, 16).unwrap(), "0.4");
+        assert_eq!(to_string_radix(0.25, 32).unwrap(), "0.8");
+
+        assert_eq!(to_string_radix(0.75, 2).unwrap(), "0.11");
+        assert_eq!(to_string_radix(0.75, 4).unwrap(), "0.3");
+        assert_eq!(to_string_radix(0.75, 8).unwrap(), "0.6");
+        assert_eq!(to_string_radix(0.75, 16).unwrap(), "0.c");
+        assert_eq!(to_string_radix(0.75, 32).unwrap(), "0.o");
+
+        assert_eq!(to_string_radix(1.5, 2).unwrap(), "1.1");
+        assert_eq!(to_string_radix(1.5, 4).unwrap(), "1.2");
+        assert_eq!(to_string_radix(1.5, 8).unwrap(), "1.4");
+        assert_eq!(to_string_radix(1.5, 16).unwrap(), "1.8");
+        assert_eq!(to_string_radix(1.5, 32).unwrap(), "1.g");
+
+        assert_eq!(to_string_radix(255.5, 2).unwrap(), "11111111.1");
+        assert_eq!(to_string_radix(255.5, 4).unwrap(), "3333.2");
+        assert_eq!(to_string_radix(255.5, 8).unwrap(), "377.4");
+        assert_eq!(to_string_radix(255.5, 16).unwrap(), "ff.8");
+        assert_eq!(to_string_radix(255.5, 32).unwrap(), "7v.g");
+
+        // Negative zero and negative fractions keep the reference sign rules.
+        assert_eq!(to_string_radix(-0.0, 2).unwrap(), "0");
+        assert_eq!(to_string_radix(-0.5, 2).unwrap(), "-0.1");
+        assert_eq!(to_string_radix(-255.5, 16).unwrap(), "-ff.8");
+    }
+
+    #[test]
+    fn fractional_power_of_two_radix_long_exact_expansions() {
+        // A value with a full-width significand terminates with its exact bits,
+        // so these pin the per-digit grouping, not a rounded shortest form.
+        assert_eq!(
+            to_string_radix(0.1, 2).unwrap(),
+            "0.0001100110011001100110011001100110011001100110011001101"
+        );
+        assert_eq!(
+            to_string_radix(0.1, 4).unwrap(),
+            "0.0121212121212121212121212122"
+        );
+        assert_eq!(to_string_radix(0.1, 8).unwrap(), "0.0631463146314631464");
+        assert_eq!(to_string_radix(0.1, 16).unwrap(), "0.1999999999999a");
+        assert_eq!(to_string_radix(0.1, 32).unwrap(), "0.36cpj6cpj6d");
+
+        assert_eq!(to_string_radix(0.1 + 0.2, 16).unwrap(), "0.4cccccccccccd");
+        assert_eq!(
+            to_string_radix(0.1 + 0.2, 2).unwrap(),
+            "0.0100110011001100110011001100110011001100110011001101"
+        );
+
+        assert_eq!(
+            to_string_radix(1.0 / 3.0, 2).unwrap(),
+            "0.010101010101010101010101010101010101010101010101010101"
+        );
+        assert_eq!(
+            to_string_radix(1.0 / 3.0, 8).unwrap(),
+            "0.252525252525252525"
+        );
+        assert_eq!(to_string_radix(1.0 / 3.0, 16).unwrap(), "0.55555555555554");
+        assert_eq!(to_string_radix(1.0 / 3.0, 32).unwrap(), "0.alalalalala");
+
+        // Values just below one and just above a large integer exercise a
+        // long run of ones and a full 52-bit integer part.
+        assert_eq!(
+            to_string_radix(0.9999999999999999, 2).unwrap(),
+            format!("0.{}", "1".repeat(53))
+        );
+        assert_eq!(
+            to_string_radix(0.9999999999999999, 16).unwrap(),
+            "0.fffffffffffff8"
+        );
+        assert_eq!(
+            to_string_radix(2f64.powi(52) - 0.5, 2).unwrap(),
+            format!("{}.1", "1".repeat(52))
+        );
+        assert_eq!(
+            to_string_radix(2f64.powi(52) - 0.5, 16).unwrap(),
+            format!("{}.8", "f".repeat(13))
+        );
+        assert_eq!(
+            to_string_radix(2f64.powi(51) + 0.5, 32).unwrap(),
+            "20000000000.g"
+        );
+    }
+
+    #[test]
+    fn fractional_power_of_two_radix_extreme_exponents() {
+        // The smallest subnormal is a single bit at position 1074, so the
+        // expansion has 1073 leading zero bits; each radix groups them.
+        let min_subnormal = f64::from_bits(1);
+        assert_eq!(
+            to_string_radix(min_subnormal, 2).unwrap(),
+            format!("0.{}1", "0".repeat(1073))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 4).unwrap(),
+            format!("0.{}1", "0".repeat(536))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 8).unwrap(),
+            format!("0.{}1", "0".repeat(357))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 16).unwrap(),
+            format!("0.{}4", "0".repeat(268))
+        );
+        assert_eq!(
+            to_string_radix(min_subnormal, 32).unwrap(),
+            format!("0.{}2", "0".repeat(214))
+        );
+
+        // The smallest normal sets the implicit bit, leaving 1021 zero bits.
+        let min_normal = f64::from_bits(1_u64 << 52);
+        assert_eq!(
+            to_string_radix(min_normal, 2).unwrap(),
+            format!("0.{}1", "0".repeat(1021))
+        );
+        assert_eq!(
+            to_string_radix(min_normal, 16).unwrap(),
+            format!("0.{}4", "0".repeat(255))
+        );
+        assert_eq!(
+            to_string_radix(min_normal, 32).unwrap(),
+            format!("0.{}8", "0".repeat(204))
+        );
+
+        // The largest subnormal fills all 52 low significand bits.
+        let max_subnormal = f64::from_bits((1_u64 << 52) - 1);
+        assert_eq!(
+            to_string_radix(max_subnormal, 2).unwrap(),
+            format!("0.{}{}", "0".repeat(1022), "1".repeat(52))
+        );
+        // The final hex digit is padded with two zero bits, so it ends in `c`.
+        assert_eq!(
+            to_string_radix(max_subnormal, 16).unwrap(),
+            format!("0.{}3{}c", "0".repeat(255), "f".repeat(12))
+        );
+    }
+
+    #[test]
+    fn fractional_non_power_of_two_radices_stay_unsupported() {
+        // Radices that are not powers of two can need repeating digits; they
+        // remain explicitly unsupported rather than returning a truncation.
+        for radix in [3, 5, 6, 7, 9, 11, 36] {
+            assert_eq!(
+                to_string_radix(0.5, radix),
+                Err(NumberFormatError::Unsupported),
+                "radix {radix}"
+            );
+            assert_eq!(
+                to_string_radix(-1.5, radix),
+                Err(NumberFormatError::Unsupported),
+                "radix {radix}"
+            );
+        }
+        assert_eq!(to_string_radix(0.5, 1), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(0.5, 37), Err(NumberFormatError::Range));
+        assert_eq!(to_string_radix(f64::NAN, 2).unwrap(), "NaN");
+        assert_eq!(to_string_radix(f64::NEG_INFINITY, 32).unwrap(), "-Infinity");
     }
 
     #[test]
