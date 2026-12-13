@@ -75,6 +75,8 @@ pub struct NumberSymbols {
     pub infinity: String,
     pub exponent_separator: String,
     pub exponent_minus_sign: String,
+    pub approximately_sign: String,
+    pub range_separator: String,
     pub digits: [String; 10],
 }
 
@@ -91,6 +93,8 @@ impl NumberSymbols {
             infinity: String::from("\u{221e}"),
             exponent_separator: String::from("E"),
             exponent_minus_sign: String::from("-"),
+            approximately_sign: String::from("~"),
+            range_separator: String::from("\u{2013}"),
             digits: std::array::from_fn(|digit| digit.to_string()),
         }
     }
@@ -630,6 +634,8 @@ pub enum PartType {
     ExponentSeparator,
     ExponentMinusSign,
     ExponentInteger,
+    ApproximatelySign,
+    Literal,
     Nan,
     Infinity,
 }
@@ -639,6 +645,21 @@ pub enum PartType {
 pub struct Part {
     pub kind: PartType,
     pub value: String,
+}
+
+/// Which endpoint a range part belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeSource {
+    Shared,
+    StartRange,
+    EndRange,
+}
+
+/// One entry of `formatRangeToParts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangePart {
+    pub part: Part,
+    pub source: RangeSource,
 }
 
 /// The unsigned rounding modes from ECMA-402 Table 31.
@@ -1361,6 +1382,89 @@ impl NumberFormat {
             .into_iter()
             .map(|part| part.value)
             .collect())
+    }
+
+    /// Formats a range and joins the parts.
+    pub fn format_range(
+        &self,
+        start: NumberInput<'_>,
+        end: NumberInput<'_>,
+    ) -> Result<String, NumberFormatError> {
+        Ok(self
+            .format_range_to_parts(start, end)?
+            .into_iter()
+            .map(|part| part.part.value)
+            .collect())
+    }
+
+    /// Formats a range with per-part source attribution.
+    ///
+    /// This follows `PartitionNumberRangePattern`: NaN endpoints are rejected,
+    /// equal formatted endpoints produce the approximately-signed shared
+    /// result, and otherwise the start parts, a shared range separator and the
+    /// end parts are returned. `CollapseNumberRange` is the identity here; the
+    /// specification guarantees that returning the list unmodified is correct,
+    /// so no locale-specific prefix collapsing is invented.
+    pub fn format_range_to_parts(
+        &self,
+        start: NumberInput<'_>,
+        end: NumberInput<'_>,
+    ) -> Result<Vec<RangePart>, NumberFormatError> {
+        let start_quantity = DecimalQuantity::from_input(start)?;
+        let end_quantity = DecimalQuantity::from_input(end)?;
+        if start_quantity.category == InputCategory::Nan
+            || end_quantity.category == InputCategory::Nan
+        {
+            return Err(NumberFormatError::Range("Passed numbers are out of range"));
+        }
+
+        let start_parts = self.format_to_parts(start)?;
+        let end_parts = self.format_to_parts(end)?;
+        let start_text: String = start_parts.iter().map(|part| part.value.as_str()).collect();
+        let end_text: String = end_parts.iter().map(|part| part.value.as_str()).collect();
+
+        if start_text == end_text {
+            let mut parts: Vec<RangePart> = start_parts
+                .into_iter()
+                .map(|part| RangePart {
+                    part,
+                    source: RangeSource::Shared,
+                })
+                .collect();
+            if !self.symbols.approximately_sign.is_empty() {
+                parts.insert(
+                    0,
+                    RangePart {
+                        part: Part {
+                            kind: PartType::ApproximatelySign,
+                            value: self.symbols.approximately_sign.clone(),
+                        },
+                        source: RangeSource::Shared,
+                    },
+                );
+            }
+            return Ok(parts);
+        }
+
+        let mut parts: Vec<RangePart> = start_parts
+            .into_iter()
+            .map(|part| RangePart {
+                part,
+                source: RangeSource::StartRange,
+            })
+            .collect();
+        parts.push(RangePart {
+            part: Part {
+                kind: PartType::Literal,
+                value: self.symbols.range_separator.clone(),
+            },
+            source: RangeSource::Shared,
+        });
+        parts.extend(end_parts.into_iter().map(|part| RangePart {
+            part,
+            source: RangeSource::EndRange,
+        }));
+        Ok(parts)
     }
 }
 
@@ -2176,6 +2280,121 @@ mod tests {
         assert_eq!(
             checked,
             values.len() * notations.len() * styles.len() * signs.len()
+        );
+    }
+
+    #[test]
+    fn range_formatting_and_source_attribution() {
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        assert_eq!(
+            format
+                .format_range(NumberInput::Number(1.0), NumberInput::Number(3.0))
+                .unwrap(),
+            "1\u{2013}3"
+        );
+        let parts = format
+            .format_range_to_parts(NumberInput::Number(1000.0), NumberInput::Number(2000.0))
+            .unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.source == RangeSource::StartRange)
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.source == RangeSource::EndRange)
+        );
+        assert!(parts.iter().any(|part| {
+            part.source == RangeSource::Shared && part.part.kind == PartType::Literal
+        }));
+        assert!(parts.iter().any(|part| part.part.kind == PartType::Group));
+        let joined: String = parts.iter().map(|part| part.part.value.as_str()).collect();
+        assert_eq!(joined, "1,000\u{2013}2,000");
+    }
+
+    #[test]
+    fn equal_ranges_after_rounding_are_approximate_and_shared() {
+        let format = NumberFormat::new(options_with(|options| {
+            options.minimum_fraction_digits = Some(2);
+            options.maximum_fraction_digits = Some(2);
+        }))
+        .unwrap();
+        let parts = format
+            .format_range_to_parts(NumberInput::Number(1.001), NumberInput::Number(1.002))
+            .unwrap();
+        assert_eq!(
+            parts.first().unwrap().part.kind,
+            PartType::ApproximatelySign
+        );
+        assert!(parts.iter().all(|part| part.source == RangeSource::Shared));
+        let joined: String = parts.iter().map(|part| part.part.value.as_str()).collect();
+        assert_eq!(joined, "~1.00");
+    }
+
+    #[test]
+    fn range_negative_zero_nan_and_infinity() {
+        let format = NumberFormat::new(NumberFormatOptions::default()).unwrap();
+        assert_eq!(
+            format
+                .format_range(NumberInput::Number(-0.0), NumberInput::Number(0.0))
+                .unwrap(),
+            "-0\u{2013}0"
+        );
+
+        let no_sign = NumberFormat::new(options_with(|options| {
+            options.sign_display = Some(SignDisplay::Never);
+        }))
+        .unwrap();
+        assert_eq!(
+            no_sign
+                .format_range(NumberInput::Number(-0.0), NumberInput::Number(0.0))
+                .unwrap(),
+            "~0"
+        );
+
+        assert!(matches!(
+            format.format_range(NumberInput::Number(f64::NAN), NumberInput::Number(1.0)),
+            Err(NumberFormatError::Range(_))
+        ));
+        assert_eq!(
+            format
+                .format_range(
+                    NumberInput::Number(f64::INFINITY),
+                    NumberInput::Number(f64::INFINITY)
+                )
+                .unwrap(),
+            "~\u{221e}"
+        );
+        assert_eq!(
+            format
+                .format_range(NumberInput::Number(1.0), NumberInput::Number(f64::INFINITY))
+                .unwrap(),
+            "1\u{2013}\u{221e}"
+        );
+    }
+
+    #[test]
+    fn range_keeps_percent_and_sign_parts() {
+        let format = NumberFormat::new(options_with(|options| {
+            options.style = Some(Style::Percent);
+            options.sign_display = Some(SignDisplay::ExceptZero);
+        }))
+        .unwrap();
+        let parts = format
+            .format_range_to_parts(NumberInput::Number(0.1), NumberInput::Number(0.2))
+            .unwrap();
+        let joined: String = parts.iter().map(|part| part.part.value.as_str()).collect();
+        assert_eq!(joined, "+10%\u{2013}+20%");
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.part.kind == PartType::PlusSign)
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.part.kind == PartType::PercentSign)
         );
     }
 
