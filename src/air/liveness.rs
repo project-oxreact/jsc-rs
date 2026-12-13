@@ -26,7 +26,7 @@ const WORD_BITS: u32 = 64;
 const REVISIT: u32 = 1 << 31;
 
 /// Which matrix the fixed point uses. `Auto` picks sparse when
-/// `blocks * indices` exceeds [`DENSE_MATRIX_BIT_BUDGET`].
+/// `blocks * indices` exceeds the dense storage limit of 67,108,864 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Storage {
     #[default]
