@@ -508,25 +508,36 @@ fn native_slow_exit_covers_increment_overflow_strings_and_non_int32_conditions()
         "op_inc"
     );
 
-    // Null and undefined are handled natively as falsy in `if (c)` (`op_jfalse`), while
-    // doubles (`-0.0`, `1.5`) and strings (`"ok"`) take `NonInt32OrBooleanCondition` slow exits.
+    // Null, undefined, -0.0, and NaN are handled natively as falsy in `if (c)` (`op_jfalse`),
+    // non-zero doubles (`1.5`, `±Infinity`) are natively truthy, while strings (`"ok"`, `""`)
+    // take `NonInt32OrBooleanCondition` slow exits.
     for falsy in [
         RuntimeValue::Scalar(ValueBits::NULL),
         RuntimeValue::Scalar(ValueBits::UNDEFINED),
+        neg_zero,
+        RuntimeValue::Scalar(ValueBits::nan()),
     ] {
         let NativeExecution::Return { value, .. } =
             cond_test.execute_entry(&[falsy], 10_000).unwrap()
         else {
-            panic!("expected native falsy return for null/undefined in op_jfalse");
+            panic!("expected native falsy return in op_jfalse");
         };
         assert_eq!(value, i32_val(2));
     }
-
-    for val in [
-        neg_zero,
-        str_val("ok"),
+    for truthy in [
         RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+        RuntimeValue::Scalar(ValueBits::from_number_purified(f64::INFINITY)),
+        RuntimeValue::Scalar(ValueBits::from_number_purified(f64::NEG_INFINITY)),
     ] {
+        let NativeExecution::Return { value, .. } =
+            cond_test.execute_entry(&[truthy], 10_000).unwrap()
+        else {
+            panic!("expected native truthy return in op_jfalse");
+        };
+        assert_eq!(value, i32_val(1));
+    }
+
+    for val in [str_val("ok"), str_val("")] {
         let NativeExecution::SlowExit { pc, reason, .. } =
             cond_test.execute_entry(&[val], 10_000).unwrap()
         else {
@@ -1323,6 +1334,444 @@ fn native_mixed_numbers_return_canonical_values_without_exits() {
                     "{a}, {b}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mixed_number_comparisons_and_branches_cover_full_edge_matrix() {
+    use jsc_rs::bytecode::decode_at;
+
+    let script = compile_js(
+        "
+        function vLt(a, b) { return a < b; }
+        function vLe(a, b) { return a <= b; }
+        function vGt(a, b) { return a > b; }
+        function vGe(a, b) { return a >= b; }
+        function vEq(a, b) { return a == b; }
+        function vNe(a, b) { return a != b; }
+        function vSeq(a, b) { return a === b; }
+        function vSne(a, b) { return a !== b; }
+
+        function bLt(a, b) { if (a < b) return 1; return 0; }
+        function bLe(a, b) { if (a <= b) return 1; return 0; }
+        function bGt(a, b) { if (a > b) return 1; return 0; }
+        function bGe(a, b) { if (a >= b) return 1; return 0; }
+        function bEq(a, b) { if (a == b) return 1; return 0; }
+        function bNe(a, b) { if (a != b) return 1; return 0; }
+        function bSeq(a, b) { if (a === b) return 1; return 0; }
+        function bSne(a, b) { if (a !== b) return 1; return 0; }
+
+        function nLt(a, b) { if (!(a < b)) return 1; return 0; }
+        function nLe(a, b) { if (!(a <= b)) return 1; return 0; }
+        function nGt(a, b) { if (!(a > b)) return 1; return 0; }
+        function nGe(a, b) { if (!(a >= b)) return 1; return 0; }
+
+        function constCmp(a) {
+            let r = 0;
+            if (a < 0) r = r + 1;
+            if (0 < a) r = r + 2;
+            if (a <= 1.5) r = r + 4;
+            if (1.5 <= a) r = r + 8;
+            if (a === 0) r = r + 16;
+            if (a === 1.5) r = r + 32;
+            if (a == 0) r = r + 64;
+            if (a != 1.5) r = r + 128;
+            if (a !== 0) r = r + 256;
+            return r;
+        }
+
+        function truthiness(a) {
+            let r = 0;
+            if (a) r = r + 1;
+            if (!a) r = r + 2;
+            if (!!a) r = r + 4;
+            if (a || 0) r = r + 8;
+            return r;
+        }
+
+        function switchNum(a) {
+            switch (a) {
+                case 0: return 10;
+                case 1.5: return 20;
+                case -1: return 30;
+                default: return 40;
+            }
+        }
+        ",
+    );
+
+    // Confirm real compiler-emitted comparison, branch, switch, and truthiness opcodes.
+    let mut emitted_ops = std::collections::BTreeSet::new();
+    for idx in 0..23 {
+        let bytes = &script.function_block(idx).unwrap().bytecode().bytes;
+        let mut pc = 0;
+        while pc < bytes.len() {
+            let inst = decode_at(bytes, pc).unwrap();
+            emitted_ops.insert(inst.opcode().name);
+            pc += inst.size();
+        }
+    }
+    for required in [
+        "op_less",
+        "op_lesseq",
+        "op_greater",
+        "op_greatereq",
+        "op_eq",
+        "op_neq",
+        "op_stricteq",
+        "op_nstricteq",
+        "op_jstricteq",
+        "op_jtrue",
+        "op_jfalse",
+        "op_not",
+    ] {
+        assert!(
+            emitted_ops.contains(required),
+            "expected bytecode fixture to exercise {required}, emitted: {emitted_ops:?}"
+        );
+    }
+
+    let compiled: Vec<_> = (0..23)
+        .map(|i| compile_script_function(&script, i).unwrap())
+        .collect();
+    let values = [
+        f64::NEG_INFINITY,
+        -2_147_483_649.0,
+        f64::from(i32::MIN),
+        -1.5,
+        -1.0,
+        -0.0,
+        0.0,
+        1.0,
+        1.5,
+        f64::from(i32::MAX),
+        2_147_483_648.0,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    let scalar = |v| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+
+    for a in values {
+        for b in values {
+            let args = [scalar(a), scalar(b)];
+            let expected_values = [a < b, a <= b, a > b, a >= b, a == b, a != b, a == b, a != b];
+            for (idx, expect) in expected_values.into_iter().enumerate() {
+                let NativeExecution::Return { value, .. } =
+                    compiled[idx].execute_entry(&args, 10_000).unwrap()
+                else {
+                    panic!("unexpected exit in value cmp fn {idx} for ({a}, {b})");
+                };
+                assert_eq!(
+                    value,
+                    RuntimeValue::Scalar(ValueBits::from_bool(expect)),
+                    "value cmp fn {idx} failed for ({a}, {b})"
+                );
+            }
+
+            let expected_branches = [
+                a < b,
+                a <= b,
+                a > b,
+                a >= b,
+                a == b,
+                a != b,
+                a == b,
+                a != b,
+                a >= b || a.is_nan() || b.is_nan(),
+                a > b || a.is_nan() || b.is_nan(),
+                a <= b || a.is_nan() || b.is_nan(),
+                a < b || a.is_nan() || b.is_nan(),
+            ];
+            for (offset, expect) in expected_branches.into_iter().enumerate() {
+                let idx = 8 + offset;
+                let NativeExecution::Return { value, .. } =
+                    compiled[idx].execute_entry(&args, 10_000).unwrap()
+                else {
+                    panic!("unexpected exit in branch cmp fn {idx} for ({a}, {b})");
+                };
+                assert_eq!(
+                    value,
+                    i32_val(i32::from(expect)),
+                    "branch cmp fn {idx} failed for ({a}, {b})"
+                );
+            }
+        }
+
+        // Constant-operand mixed comparisons.
+        let mut expect_const = 0;
+        if a < 0.0 {
+            expect_const += 1;
+        }
+        if 0.0 < a {
+            expect_const += 2;
+        }
+        if a <= 1.5 {
+            expect_const += 4;
+        }
+        if 1.5 <= a {
+            expect_const += 8;
+        }
+        if a == 0.0 {
+            expect_const += 16;
+        }
+        if a == 1.5 {
+            expect_const += 32;
+        }
+        if a == 0.0 {
+            expect_const += 64;
+        }
+        if a != 1.5 {
+            expect_const += 128;
+        }
+        if a != 0.0 {
+            expect_const += 256;
+        }
+        let NativeExecution::Return { value, .. } =
+            compiled[20].execute_entry(&[scalar(a)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in constCmp for {a}");
+        };
+        assert_eq!(value, i32_val(expect_const), "constCmp failed for {a}");
+
+        // Double truthiness in `if (a)`, `if (!a)`, `if (!!a)`, `if (a || 0)` (`op_jtrue`).
+        let is_truthy = a != 0.0 && !a.is_nan();
+        let expect_truth = if is_truthy { 1 + 4 + 8 } else { 2 };
+        let NativeExecution::Return { value, .. } =
+            compiled[21].execute_entry(&[scalar(a)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in truthiness for {a}");
+        };
+        assert_eq!(value, i32_val(expect_truth), "truthiness failed for {a}");
+
+        // Switch dispatch (`op_jstricteq`) across Int32 and Double cases (`-0.0 === 0` -> 10!).
+        let expect_switch = if a == 0.0 {
+            10
+        } else if a == 1.5 {
+            20
+        } else if a == -1.0 {
+            30
+        } else {
+            40
+        };
+        let NativeExecution::Return { value, .. } =
+            compiled[22].execute_entry(&[scalar(a)], 10_000).unwrap()
+        else {
+            panic!("unexpected exit in switchNum for {a}");
+        };
+        assert_eq!(value, i32_val(expect_switch), "switchNum failed for {a}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_mixed_comparisons_preserve_non_number_slow_exits_and_budget_parity() {
+    use jsc_rs::bytecode::decode_at;
+
+    let script = compile_js(
+        "
+        function ltVal(a, b) { let r = 77; r = a < b; return r; }
+        function eqBranch(a, b) { if (a == b) return 1; return 0; }
+        function strictConstDouble(a) { if (a === 1.5) return 1; return 0; }
+        function strictPair(a, b) { return a === b; }
+        function strictConstInt(a) { return a === 0; }
+        ",
+    );
+    let lt_val = compile_script_function(&script, 0).unwrap();
+    let eq_branch = compile_script_function(&script, 1).unwrap();
+    let strict_const_double = compile_script_function(&script, 2).unwrap();
+    let strict_pair = compile_script_function(&script, 3).unwrap();
+    let strict_const_int = compile_script_function(&script, 4).unwrap();
+
+    // Non-number operand on `<` slow-exits BEFORE modifying `r` (77) and with exact PC & reason.
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); lt_val.locals()];
+    let NativeExecution::SlowExit {
+        pc,
+        reason,
+        remaining_budget,
+    } = lt_val
+        .execute_entry_with_locals(
+            &mut locals,
+            &[
+                RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+                str_val("2.5"),
+            ],
+            100,
+        )
+        .unwrap()
+    else {
+        panic!("expected RhsNotInt32 slow exit on double < string");
+    };
+    assert_eq!(reason, SlowExitReason::RhsNotInt32);
+    assert_eq!(
+        decode_at(&script.function_block(0).unwrap().bytecode().bytes, pc)
+            .unwrap()
+            .opcode()
+            .name,
+        "op_less"
+    );
+    assert!(
+        locals.contains(&i32_val(77)),
+        "destination local must stay untouched on slow exit"
+    );
+    // Remaining budget must equal `100 - instructions_before_pc` (straight-line prefix).
+    let lt_bytes = &script.function_block(0).unwrap().bytecode().bytes;
+    let mut prefix_ops = 0usize;
+    let mut cursor = 0usize;
+    while cursor < pc {
+        prefix_ops += 1;
+        cursor += decode_at(lt_bytes, cursor).unwrap().size();
+    }
+    assert_eq!(cursor, pc);
+    assert_eq!(remaining_budget, 100 - prefix_ops);
+
+    // Loose `1.0 == true` and `1.5 == "1.5"` must slow-exit at `op_eq` with untouched budget.
+    let eq_bytes = &script.function_block(1).unwrap().bytecode().bytes;
+    for (lhs, rhs, expected_reason) in [
+        (
+            RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+            RuntimeValue::Scalar(ValueBits::from_bool(true)),
+            SlowExitReason::RhsNotInt32,
+        ),
+        (
+            str_val("1.5"),
+            RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+            SlowExitReason::LhsNotInt32,
+        ),
+        (
+            RuntimeValue::Scalar(ValueBits::from_bool(false)),
+            RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+            SlowExitReason::LhsNotInt32,
+        ),
+    ] {
+        let NativeExecution::SlowExit {
+            pc,
+            reason,
+            remaining_budget,
+        } = eq_branch.execute_entry(&[lhs, rhs], 50).unwrap()
+        else {
+            panic!("expected slow exit on non-number loose equality");
+        };
+        assert_eq!(reason, expected_reason);
+        let op = decode_at(eq_bytes, pc).unwrap().opcode().name;
+        assert!(
+            matches!(op, "op_eq" | "op_jeq" | "op_jneq"),
+            "unexpected exit op {op}"
+        );
+        let mut eq_prefix_ops = 0usize;
+        let mut eq_cursor = 0usize;
+        while eq_cursor < pc {
+            eq_prefix_ops += 1;
+            eq_cursor += decode_at(eq_bytes, eq_cursor).unwrap().size();
+        }
+        assert_eq!(eq_cursor, pc);
+        assert_eq!(remaining_budget, 50 - eq_prefix_ops);
+    }
+
+    // Strict equality with misc immediates vs doubles executes natively with zero slow exits.
+    for val in [
+        RuntimeValue::Scalar(ValueBits::NULL),
+        RuntimeValue::Scalar(ValueBits::UNDEFINED),
+        RuntimeValue::Scalar(ValueBits::from_bool(true)),
+        RuntimeValue::Scalar(ValueBits::from_bool(false)),
+        RuntimeValue::Scalar(ValueBits::nan()),
+        RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+    ] {
+        let NativeExecution::Return { value, .. } =
+            strict_const_double.execute_entry(&[val], 100).unwrap()
+        else {
+            panic!("expected native return for strictConstDouble");
+        };
+        assert_eq!(value, i32_val(0));
+    }
+    let NativeExecution::Return { value, .. } = strict_const_double
+        .execute_entry(
+            &[RuntimeValue::Scalar(ValueBits::from_number_purified(1.5))],
+            100,
+        )
+        .unwrap()
+    else {
+        panic!("expected native return for 1.5 === 1.5");
+    };
+    assert_eq!(value, i32_val(1));
+
+    // Variable `a === b` handles mixed Int32/Double, NaN, -0.0, and misc immediates natively,
+    // while `"1.5" === 1.5` safely slow-exits.
+    let NativeExecution::Return { value, .. } = strict_pair
+        .execute_entry(
+            &[
+                i32_val(0),
+                RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+            ],
+            100,
+        )
+        .unwrap()
+    else {
+        panic!("expected native return for 0 === -0.0");
+    };
+    assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_bool(true)));
+
+    let NativeExecution::Return { value, .. } = strict_const_int
+        .execute_entry(
+            &[RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0))],
+            100,
+        )
+        .unwrap()
+    else {
+        panic!("expected native return for -0.0 === 0");
+    };
+    assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_bool(true)));
+
+    assert!(matches!(
+        strict_pair
+            .execute_entry(
+                &[
+                    RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+                    str_val("1.5"),
+                ],
+                100,
+            )
+            .unwrap(),
+        NativeExecution::SlowExit {
+            reason: SlowExitReason::RhsNotInt32,
+            ..
+        }
+    ));
+
+    // Exact budget parity against interpreter across a mixed double comparison & branch script.
+    let loop_script = compile_js(
+        "
+        let x = 0.5;
+        let acc = 0;
+        while (x < 10.5) {
+            if (x === 3.5 || x >= 8.5) {
+                acc = acc + x;
+            }
+            x = x + 1.0;
+        }
+        acc;
+        ",
+    );
+    let compiled_loop = compile_script_entry(&loop_script).unwrap();
+    for budget in 0..=60 {
+        let interp = loop_script.execute_value(budget);
+        let native = compiled_loop.execute_entry(&[], budget).unwrap();
+        match interp {
+            Err(interpreter::Error::BudgetExceeded(expected_pc)) => {
+                assert_eq!(
+                    native,
+                    NativeExecution::BudgetExceeded { pc: expected_pc },
+                    "budget exit mismatch at budget={budget}"
+                );
+            }
+            Ok(expected_val) => {
+                let NativeExecution::Return { value, .. } = native else {
+                    panic!("expected native return at budget={budget}, got {native:?}");
+                };
+                assert_eq!(value, expected_val, "value mismatch at budget={budget}");
+            }
+            Err(other) => panic!("unexpected interpreter error at budget={budget}: {other:?}"),
         }
     }
 }

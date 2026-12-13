@@ -1729,7 +1729,7 @@ fn compile_validated_block(
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
                 emit_load_vreg(&mut enc, src, Gpr::Rsi)?;
 
-                // Fast paths for booleans, null/undefined (falsy -> true), and Int32.
+                // Fast paths for booleans, null/undefined (falsy -> true), Int32, and boxed Double.
                 enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
                 let is_true_1 = enc.je_rel32();
                 enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
@@ -1738,20 +1738,37 @@ fn compile_validated_block(
                 enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
                 enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
                 let is_nullish = enc.je_rel32();
-                let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                let not_num = enc.branch_if_not_number(Gpr::Rsi, Gpr::R14);
                 pending_slows.push(PendingSlow {
-                    site: not_int,
+                    site: not_num,
                     pc,
                     reason: SlowExitReason::NonInt32OrBooleanCondition,
                 });
+                let is_double = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
                 enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
                 let is_true_2 = enc.jne_rel32();
+                let is_false_2 = enc.jmp_rel32();
 
-                // Falsy operand -> result is VALUE_TRUE.
+                // Boxed IEEE-754 double truthiness: +0.0, -0.0, and NaN are falsy; all other
+                // finite and infinite doubles are truthy.
+                let double_path = enc.len();
+                enc.patch_rel32(is_double, double_path)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.unbox_double(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14);
+                enc.xorpd_rr(Xmm::Xmm1, Xmm::Xmm1);
+                enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+                let is_nan = enc.jp_rel32();
+                let is_true_3 = enc.jne_rel32();
+
+                // Falsy operand -> result is VALUE_TRUE (fallthrough from double == ±0.0).
                 let falsy_label = enc.len();
                 enc.patch_rel32(is_false_1, falsy_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_false_2, falsy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_nullish, falsy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_nan, falsy_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.movl_i32r(VALUE_TRUE as i32, Gpr::Rax);
                 let done = enc.jmp_rel32();
@@ -1761,6 +1778,8 @@ fn compile_validated_block(
                 enc.patch_rel32(is_true_1, truthy_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_true_2, truthy_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_true_3, truthy_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
 
@@ -1835,12 +1854,17 @@ fn compile_validated_block(
                 let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let rhs = expect_source(inst, 2, locals, arg_limit, block.constants().len())?;
                 let cond = comparison_condition(opcode.name);
+                let double_cond = comparison_double_condition(opcode.name);
                 let is_strict = matches!(opcode.name, "op_stricteq" | "op_nstricteq");
                 let is_loose_eq = matches!(opcode.name, "op_eq" | "op_neq");
                 let lhs_misc = const_misc_immediate(lhs, block.constants());
                 let rhs_misc = const_misc_immediate(rhs, block.constants());
+                let lhs_num = const_number(lhs, block.constants());
+                let rhs_num = const_number(rhs, block.constants());
                 let lhs_int = const_int32(lhs, block.constants());
                 let rhs_int = const_int32(rhs, block.constants());
+                let has_const_double = const_double_only(lhs, block.constants())
+                    || const_double_only(rhs, block.constants());
 
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
 
@@ -1866,59 +1890,55 @@ fn compile_validated_block(
                     enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
                     enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
                     enc.setcc_r(cond, Gpr::Rax);
-                } else if !is_strict && (lhs_int.is_some() || rhs_int.is_some()) {
-                    match (lhs_int, rhs_int) {
-                        (Some(lc), Some(rc)) => {
-                            let res = eval_int32_cond(cond, lc, rc);
-                            enc.movl_i32r(if res { 1 } else { 0 }, Gpr::Rax);
-                        }
-                        (None, Some(rc)) => {
-                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
-                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                            pending_slows.push(PendingSlow {
-                                site: lhs_bad,
-                                pc,
-                                reason: SlowExitReason::LhsNotInt32,
-                            });
-                            enc.cmpl_ir(rc, Gpr::Rsi);
-                            enc.setcc_r(cond, Gpr::Rax);
-                        }
-                        (Some(lc), None) => {
-                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                            let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                            pending_slows.push(PendingSlow {
-                                site: rhs_bad,
-                                pc,
-                                reason: SlowExitReason::RhsNotInt32,
-                            });
-                            enc.cmpl_ir(lc, Gpr::Rdx);
-                            enc.setcc_r(swap_condition(cond), Gpr::Rax);
-                        }
-                        (None, None) => unreachable!(),
-                    }
+                } else if let (Some(lc), Some(rc)) = (lhs_num, rhs_num) {
+                    let res = eval_double_cond(double_cond, lc, rc);
+                    enc.movl_i32r(if res { 1 } else { 0 }, Gpr::Rax);
                 } else if is_strict {
-                    // Variable strict equality: fast path for both Int32 OR either operand a misc
-                    // immediate (`null`, `undefined`, `true`, `false` -> `word <= VALUE_UNDEFINED`).
+                    // Variable strict equality: fast path for either operand a misc immediate
+                    // (`null`, `undefined`, `true`, `false` -> `word <= VALUE_UNDEFINED`), both
+                    // Int32, or mixed Int32/Double via SSE2 `ucomisd`. Non-number cells slow-exit.
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                     emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rsi);
                     let lhs_is_misc = enc.jbe_rel32();
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
                     let rhs_is_misc = enc.jbe_rel32();
-                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: lhs_bad,
-                        pc,
-                        reason: SlowExitReason::LhsNotInt32,
-                    });
-                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: rhs_bad,
-                        pc,
-                        reason: SlowExitReason::RhsNotInt32,
-                    });
-                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                    let done_int = enc.jmp_rel32();
+
+                    let done_fast = if has_const_double {
+                        emit_double_compare_value(
+                            &mut enc,
+                            double_cond,
+                            lhs,
+                            rhs,
+                            pc,
+                            block.constants(),
+                            &mut pending_slows,
+                        )?;
+                        vec![enc.jmp_rel32()]
+                    } else {
+                        let lhs_not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        let rhs_not_int = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                        enc.setcc_r(cond, Gpr::Rax);
+                        let done_int = enc.jmp_rel32();
+
+                        let double_path = enc.len();
+                        enc.patch_rel32(lhs_not_int, double_path)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        enc.patch_rel32(rhs_not_int, double_path)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        emit_double_compare_value(
+                            &mut enc,
+                            double_cond,
+                            lhs,
+                            rhs,
+                            pc,
+                            block.constants(),
+                            &mut pending_slows,
+                        )?;
+                        let done_double = enc.jmp_rel32();
+                        vec![done_int, done_double]
+                    };
 
                     let misc_cmp = enc.len();
                     enc.patch_rel32(lhs_is_misc, misc_cmp)
@@ -1926,28 +1946,86 @@ fn compile_validated_block(
                     enc.patch_rel32(rhs_is_misc, misc_cmp)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                     enc.cmpq_rr(Gpr::Rdx, Gpr::Rsi);
+                    enc.setcc_r(cond, Gpr::Rax);
+
+                    let done_cmp = enc.len();
+                    for site in done_fast {
+                        enc.patch_rel32(site, done_cmp)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                } else if has_const_double {
+                    emit_double_compare_value(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                    )?;
+                } else if lhs_int.is_some() || rhs_int.is_some() {
+                    let not_int = match (lhs_int, rhs_int) {
+                        (None, Some(rc)) => {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let site = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            enc.cmpl_ir(rc, Gpr::Rsi);
+                            enc.setcc_r(cond, Gpr::Rax);
+                            site
+                        }
+                        (Some(lc), None) => {
+                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                            let site = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                            enc.cmpl_ir(lc, Gpr::Rdx);
+                            enc.setcc_r(swap_condition(cond), Gpr::Rax);
+                            site
+                        }
+                        (Some(_), Some(_)) | (None, None) => unreachable!(),
+                    };
+                    let done_int = enc.jmp_rel32();
+
+                    let double_path = enc.len();
+                    enc.patch_rel32(not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    emit_double_compare_value(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                    )?;
 
                     let done_cmp = enc.len();
                     enc.patch_rel32(done_int, done_cmp)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-                    enc.setcc_r(cond, Gpr::Rax);
                 } else {
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                     emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: lhs_bad,
-                        pc,
-                        reason: SlowExitReason::LhsNotInt32,
-                    });
-                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: rhs_bad,
-                        pc,
-                        reason: SlowExitReason::RhsNotInt32,
-                    });
+                    let lhs_not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    let rhs_not_int = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
                     enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
                     enc.setcc_r(cond, Gpr::Rax);
+                    let done_int = enc.jmp_rel32();
+
+                    let double_path = enc.len();
+                    enc.patch_rel32(lhs_not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(rhs_not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    emit_double_compare_value(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                    )?;
+
+                    let done_cmp = enc.len();
+                    enc.patch_rel32(done_int, done_cmp)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
                 enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
                 enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
@@ -1994,7 +2072,7 @@ fn compile_validated_block(
                 emit_load_vreg(&mut enc, cond_reg, Gpr::Rsi)?;
 
                 // Fast path for booleans (VALUE_TRUE=7, VALUE_FALSE=6), null/undefined (falsy),
-                // and boxed Int32.
+                // boxed Int32, and boxed IEEE-754 Double.
                 enc.cmpq_ir(VALUE_TRUE as i32, Gpr::Rsi);
                 let is_true_1 = enc.je_rel32();
                 enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rsi);
@@ -2003,42 +2081,53 @@ fn compile_validated_block(
                 enc.andq_ir(!(UNDEFINED_TAG as i32), Gpr::Rax);
                 enc.cmpq_ir(VALUE_NULL as i32, Gpr::Rax);
                 let is_nullish = enc.je_rel32();
-                let not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                let not_num = enc.branch_if_not_number(Gpr::Rsi, Gpr::R14);
                 pending_slows.push(PendingSlow {
-                    site: not_int,
+                    site: not_num,
                     pc,
                     reason: SlowExitReason::NonInt32OrBooleanCondition,
                 });
+                let is_double = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
                 enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
                 let is_true_2 = enc.jne_rel32();
+                let is_false_2 = enc.jmp_rel32();
+
+                let double_path = enc.len();
+                enc.patch_rel32(is_double, double_path)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.unbox_double(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14);
+                enc.xorpd_rr(Xmm::Xmm1, Xmm::Xmm1);
+                enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+                let is_nan = enc.jp_rel32();
+                let is_true_3 = enc.jne_rel32();
 
                 let false_label = enc.len();
                 enc.patch_rel32(is_false_1, false_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_false_2, false_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_nullish, false_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_nan, false_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.decq_r(Gpr::R13);
                 let skip_true = if jump_on_true {
-                    enc.jmp_rel32()
+                    Some(enc.jmp_rel32())
                 } else {
                     let taken = enc.jmp_rel32();
                     pending_jumps.push(PendingJump {
                         site: taken,
                         target_bc,
                     });
-                    // Unreachable fallthrough marker; we'll still jump past true_label cleanly.
-                    BranchSite {
-                        branch: taken.branch,
-                        branch_offset: taken.branch_offset,
-                        disp32_offset: taken.disp32_offset,
-                        next_ip_offset: taken.next_ip_offset,
-                    }
+                    None
                 };
 
                 let true_label = enc.len();
                 enc.patch_rel32(is_true_1, true_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.patch_rel32(is_true_2, true_label)
+                    .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                enc.patch_rel32(is_true_3, true_label)
                     .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 enc.decq_r(Gpr::R13);
                 if jump_on_true {
@@ -2047,9 +2136,11 @@ fn compile_validated_block(
                         site: taken,
                         target_bc,
                     });
-                    let after = enc.len();
-                    enc.patch_rel32(skip_true, after)
-                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    if let Some(skip) = skip_true {
+                        let after = enc.len();
+                        enc.patch_rel32(skip, after)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
                 }
             }
             "op_jbelow" | "op_jbeloweq" => {
@@ -2101,12 +2192,17 @@ fn compile_validated_block(
                 let rhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
                 let target_bc = resolve_target(inst, lookup)?;
                 let cond = fused_jump_condition(opcode.name);
+                let double_cond = fused_jump_double_condition(opcode.name);
                 let is_strict = matches!(opcode.name, "op_jstricteq" | "op_jnstricteq");
                 let is_loose_eq = matches!(opcode.name, "op_jeq" | "op_jneq");
                 let lhs_misc = const_misc_immediate(lhs, block.constants());
                 let rhs_misc = const_misc_immediate(rhs, block.constants());
+                let lhs_num = const_number(lhs, block.constants());
+                let rhs_num = const_number(rhs, block.constants());
                 let lhs_int = const_int32(lhs, block.constants());
                 let rhs_int = const_int32(rhs, block.constants());
+                let has_const_double = const_double_only(lhs, block.constants())
+                    || const_double_only(rhs, block.constants());
 
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
 
@@ -2142,51 +2238,14 @@ fn compile_validated_block(
                         site: taken,
                         target_bc,
                     });
-                } else if !is_strict && (lhs_int.is_some() || rhs_int.is_some()) {
-                    match (lhs_int, rhs_int) {
-                        (Some(lc), Some(rc)) => {
-                            enc.decq_r(Gpr::R13);
-                            if eval_int32_cond(cond, lc, rc) {
-                                let taken = enc.jmp_rel32();
-                                pending_jumps.push(PendingJump {
-                                    site: taken,
-                                    target_bc,
-                                });
-                            }
-                        }
-                        (None, Some(rc)) => {
-                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
-                            let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                            pending_slows.push(PendingSlow {
-                                site: lhs_bad,
-                                pc,
-                                reason: SlowExitReason::LhsNotInt32,
-                            });
-                            enc.decq_r(Gpr::R13);
-                            enc.cmpl_ir(rc, Gpr::Rsi);
-                            let taken = enc.jcc_rel32_cond(cond);
-                            pending_jumps.push(PendingJump {
-                                site: taken,
-                                target_bc,
-                            });
-                        }
-                        (Some(lc), None) => {
-                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                            let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                            pending_slows.push(PendingSlow {
-                                site: rhs_bad,
-                                pc,
-                                reason: SlowExitReason::RhsNotInt32,
-                            });
-                            enc.decq_r(Gpr::R13);
-                            enc.cmpl_ir(lc, Gpr::Rdx);
-                            let taken = enc.jcc_rel32_cond(swap_condition(cond));
-                            pending_jumps.push(PendingJump {
-                                site: taken,
-                                target_bc,
-                            });
-                        }
-                        (None, None) => unreachable!(),
+                } else if let (Some(lc), Some(rc)) = (lhs_num, rhs_num) {
+                    enc.decq_r(Gpr::R13);
+                    if eval_double_cond(double_cond, lc, rc) {
+                        let taken = enc.jmp_rel32();
+                        pending_jumps.push(PendingJump {
+                            site: taken,
+                            target_bc,
+                        });
                     }
                 } else if is_strict {
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
@@ -2195,26 +2254,51 @@ fn compile_validated_block(
                     let lhs_is_misc = enc.jbe_rel32();
                     enc.cmpq_ir(VALUE_UNDEFINED as i32, Gpr::Rdx);
                     let rhs_is_misc = enc.jbe_rel32();
-                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: lhs_bad,
-                        pc,
-                        reason: SlowExitReason::LhsNotInt32,
-                    });
-                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: rhs_bad,
-                        pc,
-                        reason: SlowExitReason::RhsNotInt32,
-                    });
-                    enc.decq_r(Gpr::R13);
-                    enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                    let taken_int = enc.jcc_rel32_cond(cond);
-                    pending_jumps.push(PendingJump {
-                        site: taken_int,
-                        target_bc,
-                    });
-                    let fallthrough = enc.jmp_rel32();
+
+                    let fallthroughs = if has_const_double {
+                        emit_double_compare_branch(
+                            &mut enc,
+                            double_cond,
+                            lhs,
+                            rhs,
+                            target_bc,
+                            pc,
+                            block.constants(),
+                            &mut pending_slows,
+                            &mut pending_jumps,
+                        )?;
+                        vec![enc.jmp_rel32()]
+                    } else {
+                        let lhs_not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        let rhs_not_int = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        enc.decq_r(Gpr::R13);
+                        enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                        let taken_int = enc.jcc_rel32_cond(cond);
+                        pending_jumps.push(PendingJump {
+                            site: taken_int,
+                            target_bc,
+                        });
+                        let fallthrough_int = enc.jmp_rel32();
+
+                        let double_path = enc.len();
+                        enc.patch_rel32(lhs_not_int, double_path)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        enc.patch_rel32(rhs_not_int, double_path)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                        emit_double_compare_branch(
+                            &mut enc,
+                            double_cond,
+                            lhs,
+                            rhs,
+                            target_bc,
+                            pc,
+                            block.constants(),
+                            &mut pending_slows,
+                            &mut pending_jumps,
+                        )?;
+                        let fallthrough_double = enc.jmp_rel32();
+                        vec![fallthrough_int, fallthrough_double]
+                    };
 
                     let misc_cmp = enc.len();
                     enc.patch_rel32(lhs_is_misc, misc_cmp)
@@ -2230,23 +2314,75 @@ fn compile_validated_block(
                     });
 
                     let after = enc.len();
+                    for site in fallthroughs {
+                        enc.patch_rel32(site, after)
+                            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    }
+                } else if has_const_double {
+                    emit_double_compare_branch(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        target_bc,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                        &mut pending_jumps,
+                    )?;
+                } else if lhs_int.is_some() || rhs_int.is_some() {
+                    let not_int = match (lhs_int, rhs_int) {
+                        (None, Some(rc)) => {
+                            emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                            let site = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                            enc.decq_r(Gpr::R13);
+                            enc.cmpl_ir(rc, Gpr::Rsi);
+                            let taken = enc.jcc_rel32_cond(cond);
+                            pending_jumps.push(PendingJump {
+                                site: taken,
+                                target_bc,
+                            });
+                            site
+                        }
+                        (Some(lc), None) => {
+                            emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                            let site = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                            enc.decq_r(Gpr::R13);
+                            enc.cmpl_ir(lc, Gpr::Rdx);
+                            let taken = enc.jcc_rel32_cond(swap_condition(cond));
+                            pending_jumps.push(PendingJump {
+                                site: taken,
+                                target_bc,
+                            });
+                            site
+                        }
+                        (Some(_), Some(_)) | (None, None) => unreachable!(),
+                    };
+                    let fallthrough = enc.jmp_rel32();
+
+                    let double_path = enc.len();
+                    enc.patch_rel32(not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    emit_double_compare_branch(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        target_bc,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                        &mut pending_jumps,
+                    )?;
+
+                    let after = enc.len();
                     enc.patch_rel32(fallthrough, after)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 } else {
                     emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
                     emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                    let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: lhs_bad,
-                        pc,
-                        reason: SlowExitReason::LhsNotInt32,
-                    });
-                    let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                    pending_slows.push(PendingSlow {
-                        site: rhs_bad,
-                        pc,
-                        reason: SlowExitReason::RhsNotInt32,
-                    });
+                    let lhs_not_int = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                    let rhs_not_int = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
                     enc.decq_r(Gpr::R13);
                     enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
                     let taken = enc.jcc_rel32_cond(cond);
@@ -2254,6 +2390,28 @@ fn compile_validated_block(
                         site: taken,
                         target_bc,
                     });
+                    let fallthrough = enc.jmp_rel32();
+
+                    let double_path = enc.len();
+                    enc.patch_rel32(lhs_not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    enc.patch_rel32(rhs_not_int, double_path)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+                    emit_double_compare_branch(
+                        &mut enc,
+                        double_cond,
+                        lhs,
+                        rhs,
+                        target_bc,
+                        pc,
+                        block.constants(),
+                        &mut pending_slows,
+                        &mut pending_jumps,
+                    )?;
+
+                    let after = enc.len();
+                    enc.patch_rel32(fallthrough, after)
+                        .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
             }
             "op_ret" => {
@@ -2588,6 +2746,48 @@ enum DoubleBinaryOp {
     Div,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DoubleCompareCondition {
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    NotLess,
+    NotLessOrEqual,
+    NotGreater,
+    NotGreaterOrEqual,
+    Equal,
+    NotEqual,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_load_number_to_xmm(
+    enc: &mut X86_64Encoder,
+    vreg: VirtualRegister,
+    gpr: Gpr,
+    xmm: Xmm,
+    pc: usize,
+    reason: SlowExitReason,
+    constants: &[RuntimeValue],
+    pending_slows: &mut Vec<PendingSlow>,
+) -> Result<(), CompileError> {
+    if let Some(c) = const_number(vreg, constants) {
+        enc.movq_i64r(c.to_bits(), Gpr::Rcx);
+        enc.movq_gpr_xmm(Gpr::Rcx, xmm);
+    } else {
+        emit_load_vreg(enc, vreg, gpr)?;
+        let not_num = enc
+            .extract_number_to_xmm(gpr, Gpr::Rcx, xmm, Gpr::R14)
+            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        pending_slows.push(PendingSlow {
+            site: not_num,
+            pc,
+            reason,
+        });
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_double_binary_op(
     enc: &mut X86_64Encoder,
@@ -2599,35 +2799,26 @@ fn emit_double_binary_op(
     constants: &[RuntimeValue],
     pending_slows: &mut Vec<PendingSlow>,
 ) -> Result<(), CompileError> {
-    if let Some(lc) = const_number(lhs, constants) {
-        enc.movq_i64r(lc.to_bits(), Gpr::Rcx);
-        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm0);
-    } else {
-        emit_load_vreg(enc, lhs, Gpr::Rsi)?;
-        let lhs_not_num = enc
-            .extract_number_to_xmm(Gpr::Rsi, Gpr::Rcx, Xmm::Xmm0, Gpr::R14)
-            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-        pending_slows.push(PendingSlow {
-            site: lhs_not_num,
-            pc,
-            reason: SlowExitReason::LhsNotInt32,
-        });
-    }
-
-    if let Some(rc) = const_number(rhs, constants) {
-        enc.movq_i64r(rc.to_bits(), Gpr::Rcx);
-        enc.movq_gpr_xmm(Gpr::Rcx, Xmm::Xmm1);
-    } else {
-        emit_load_vreg(enc, rhs, Gpr::Rdx)?;
-        let rhs_not_num = enc
-            .extract_number_to_xmm(Gpr::Rdx, Gpr::Rcx, Xmm::Xmm1, Gpr::R14)
-            .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
-        pending_slows.push(PendingSlow {
-            site: rhs_not_num,
-            pc,
-            reason: SlowExitReason::RhsNotInt32,
-        });
-    }
+    emit_load_number_to_xmm(
+        enc,
+        lhs,
+        Gpr::Rsi,
+        Xmm::Xmm0,
+        pc,
+        SlowExitReason::LhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+    emit_load_number_to_xmm(
+        enc,
+        rhs,
+        Gpr::Rdx,
+        Xmm::Xmm1,
+        pc,
+        SlowExitReason::RhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
 
     match op {
         DoubleBinaryOp::Add => enc.addsd_rr(Xmm::Xmm1, Xmm::Xmm0),
@@ -2640,6 +2831,220 @@ fn emit_double_binary_op(
         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
     enc.decq_r(Gpr::R13);
     emit_store_local(enc, Gpr::Rax, dst)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_double_compare_value(
+    enc: &mut X86_64Encoder,
+    cond: DoubleCompareCondition,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    pc: usize,
+    constants: &[RuntimeValue],
+    pending_slows: &mut Vec<PendingSlow>,
+) -> Result<(), CompileError> {
+    emit_load_number_to_xmm(
+        enc,
+        lhs,
+        Gpr::Rsi,
+        Xmm::Xmm0,
+        pc,
+        SlowExitReason::LhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+    emit_load_number_to_xmm(
+        enc,
+        rhs,
+        Gpr::Rdx,
+        Xmm::Xmm1,
+        pc,
+        SlowExitReason::RhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+
+    match cond {
+        DoubleCompareCondition::Less => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.setcc_r(Condition::Above, Gpr::Rax);
+        }
+        DoubleCompareCondition::LessOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.setcc_r(Condition::AboveOrEqual, Gpr::Rax);
+        }
+        DoubleCompareCondition::Greater => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::Above, Gpr::Rax);
+        }
+        DoubleCompareCondition::GreaterOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::AboveOrEqual, Gpr::Rax);
+        }
+        DoubleCompareCondition::NotLess => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.setcc_r(Condition::BelowOrEqual, Gpr::Rax);
+        }
+        DoubleCompareCondition::NotLessOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            enc.setcc_r(Condition::Below, Gpr::Rax);
+        }
+        DoubleCompareCondition::NotGreater => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::BelowOrEqual, Gpr::Rax);
+        }
+        DoubleCompareCondition::NotGreaterOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::Below, Gpr::Rax);
+        }
+        DoubleCompareCondition::Equal => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::Equal, Gpr::Rax);
+            enc.setcc_r(Condition::NotParity, Gpr::Rcx);
+            enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+            enc.movzbl_rr(Gpr::Rcx, Gpr::Rcx);
+            enc.andl_rr(Gpr::Rcx, Gpr::Rax);
+        }
+        DoubleCompareCondition::NotEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            enc.setcc_r(Condition::NotEqual, Gpr::Rax);
+            enc.setcc_r(Condition::Parity, Gpr::Rcx);
+            enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+            enc.movzbl_rr(Gpr::Rcx, Gpr::Rcx);
+            enc.orl_rr(Gpr::Rcx, Gpr::Rax);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_double_compare_branch(
+    enc: &mut X86_64Encoder,
+    cond: DoubleCompareCondition,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    target_bc: usize,
+    pc: usize,
+    constants: &[RuntimeValue],
+    pending_slows: &mut Vec<PendingSlow>,
+    pending_jumps: &mut Vec<PendingJump>,
+) -> Result<(), CompileError> {
+    emit_load_number_to_xmm(
+        enc,
+        lhs,
+        Gpr::Rsi,
+        Xmm::Xmm0,
+        pc,
+        SlowExitReason::LhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+    emit_load_number_to_xmm(
+        enc,
+        rhs,
+        Gpr::Rdx,
+        Xmm::Xmm1,
+        pc,
+        SlowExitReason::RhsNotInt32,
+        constants,
+        pending_slows,
+    )?;
+
+    // Both operands are verified Numbers; charge instruction budget before setting flags.
+    enc.decq_r(Gpr::R13);
+
+    match cond {
+        DoubleCompareCondition::Less => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            let taken = enc.ja_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::LessOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            let taken = enc.jae_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::Greater => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let taken = enc.ja_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::GreaterOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let taken = enc.jae_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::NotLess => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            let taken = enc.jbe_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::NotLessOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm0, Xmm::Xmm1);
+            let taken = enc.jb_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::NotGreater => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let taken = enc.jbe_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::NotGreaterOrEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let taken = enc.jb_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+        }
+        DoubleCompareCondition::Equal => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let unordered = enc.jp_rel32();
+            let taken = enc.je_rel32();
+            pending_jumps.push(PendingJump {
+                site: taken,
+                target_bc,
+            });
+            let not_taken = enc.len();
+            enc.patch_rel32(unordered, not_taken)
+                .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
+        }
+        DoubleCompareCondition::NotEqual => {
+            enc.ucomisd_rr(Xmm::Xmm1, Xmm::Xmm0);
+            let unordered = enc.jp_rel32();
+            let neq = enc.jne_rel32();
+            pending_jumps.push(PendingJump {
+                site: unordered,
+                target_bc,
+            });
+            pending_jumps.push(PendingJump {
+                site: neq,
+                target_bc,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -2692,15 +3097,18 @@ fn swap_condition(cond: Condition) -> Condition {
     }
 }
 
-fn eval_int32_cond(cond: Condition, lhs: i32, rhs: i32) -> bool {
+fn eval_double_cond(cond: DoubleCompareCondition, lhs: f64, rhs: f64) -> bool {
     match cond {
-        Condition::Less => lhs < rhs,
-        Condition::LessOrEqual => lhs <= rhs,
-        Condition::Greater => lhs > rhs,
-        Condition::GreaterOrEqual => lhs >= rhs,
-        Condition::Equal => lhs == rhs,
-        Condition::NotEqual => lhs != rhs,
-        _ => unreachable!(),
+        DoubleCompareCondition::Less => lhs < rhs,
+        DoubleCompareCondition::LessOrEqual => lhs <= rhs,
+        DoubleCompareCondition::Greater => lhs > rhs,
+        DoubleCompareCondition::GreaterOrEqual => lhs >= rhs,
+        DoubleCompareCondition::NotLess => lhs >= rhs || lhs.is_nan() || rhs.is_nan(),
+        DoubleCompareCondition::NotLessOrEqual => lhs > rhs || lhs.is_nan() || rhs.is_nan(),
+        DoubleCompareCondition::NotGreater => lhs <= rhs || lhs.is_nan() || rhs.is_nan(),
+        DoubleCompareCondition::NotGreaterOrEqual => lhs < rhs || lhs.is_nan() || rhs.is_nan(),
+        DoubleCompareCondition::Equal => lhs == rhs,
+        DoubleCompareCondition::NotEqual => lhs != rhs,
     }
 }
 
@@ -2743,6 +3151,18 @@ fn comparison_condition(name: &str) -> Condition {
     }
 }
 
+fn comparison_double_condition(name: &str) -> DoubleCompareCondition {
+    match name {
+        "op_less" => DoubleCompareCondition::Less,
+        "op_lesseq" => DoubleCompareCondition::LessOrEqual,
+        "op_greater" => DoubleCompareCondition::Greater,
+        "op_greatereq" => DoubleCompareCondition::GreaterOrEqual,
+        "op_eq" | "op_stricteq" => DoubleCompareCondition::Equal,
+        "op_neq" | "op_nstricteq" => DoubleCompareCondition::NotEqual,
+        _ => unreachable!(),
+    }
+}
+
 fn fused_jump_condition(name: &str) -> Condition {
     match name {
         "op_jless" | "op_jngreatereq" => Condition::Less,
@@ -2752,5 +3172,259 @@ fn fused_jump_condition(name: &str) -> Condition {
         "op_jeq" | "op_jstricteq" => Condition::Equal,
         "op_jneq" | "op_jnstricteq" => Condition::NotEqual,
         _ => unreachable!(),
+    }
+}
+
+fn fused_jump_double_condition(name: &str) -> DoubleCompareCondition {
+    match name {
+        "op_jless" => DoubleCompareCondition::Less,
+        "op_jlesseq" => DoubleCompareCondition::LessOrEqual,
+        "op_jgreater" => DoubleCompareCondition::Greater,
+        "op_jgreatereq" => DoubleCompareCondition::GreaterOrEqual,
+        "op_jnless" => DoubleCompareCondition::NotLess,
+        "op_jnlesseq" => DoubleCompareCondition::NotLessOrEqual,
+        "op_jngreater" => DoubleCompareCondition::NotGreater,
+        "op_jngreatereq" => DoubleCompareCondition::NotGreaterOrEqual,
+        "op_jeq" | "op_jstricteq" => DoubleCompareCondition::Equal,
+        "op_jneq" | "op_jnstricteq" => DoubleCompareCondition::NotEqual,
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::bytecode::FIRST_CONSTANT_REGISTER;
+    use crate::emitter::{Emitter, opcode_id};
+
+    fn compile_fused_branch_block(
+        op_name: &str,
+        lhs_reg: i32,
+        rhs_reg: i32,
+        constants: &[RuntimeValue],
+        parameters: usize,
+    ) -> (CompiledBaselineBlock, usize) {
+        let mut emitter = Emitter::new();
+        let taken = emitter.new_label();
+        emitter.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+        let branch_pc = emitter.position();
+        emitter
+            .branch(
+                opcode_id(op_name).unwrap(),
+                &[Value::Register(lhs_reg), Value::Register(rhs_reg)],
+                taken,
+            )
+            .unwrap();
+        // Constant index 0 = 0 (not taken), constant index 1 = 1 (taken).
+        emitter
+            .emit(
+                opcode_id("op_ret").unwrap(),
+                &[Value::Register(FIRST_CONSTANT_REGISTER)],
+            )
+            .unwrap();
+        emitter.bind(taken).unwrap();
+        emitter
+            .emit(
+                opcode_id("op_ret").unwrap(),
+                &[Value::Register(FIRST_CONSTANT_REGISTER + 1)],
+            )
+            .unwrap();
+        let code = emitter.finish().unwrap();
+        let view = BlockView::new(&code, constants, 1, parameters, &[]);
+        let compiled = compile_validated_block(Some(0), view, None).unwrap();
+        (compiled, branch_pc)
+    }
+
+    #[test]
+    fn fused_numeric_branches_match_ieee754_across_all_twelve_opcodes_and_operands() {
+        let num = |v: f64| RuntimeValue::Scalar(ValueBits::from_number_purified(v));
+        let values = [
+            f64::NEG_INFINITY,
+            -2_147_483_649.0,
+            f64::from(i32::MIN),
+            -1.5,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            1.5,
+            f64::from(i32::MAX),
+            2_147_483_648.0,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        // Constants: [0, 1, Int32(0), Double(1.5), Double(-0.0), Double(NaN), Undefined]
+        let constants = [
+            num(0.0),
+            num(1.0),
+            RuntimeValue::Scalar(ValueBits::from_i32(0)),
+            num(1.5),
+            num(-0.0),
+            RuntimeValue::Scalar(ValueBits::nan()),
+            RuntimeValue::Scalar(ValueBits::UNDEFINED),
+        ];
+        let arg0 = FIRST_ARGUMENT_REGISTER;
+        let arg1 = FIRST_ARGUMENT_REGISTER + 1;
+        let c_int0 = FIRST_CONSTANT_REGISTER + 2;
+        let c_dbl15 = FIRST_CONSTANT_REGISTER + 3;
+        let c_neg0 = FIRST_CONSTANT_REGISTER + 4;
+        let c_nan = FIRST_CONSTANT_REGISTER + 5;
+        let c_undef = FIRST_CONSTANT_REGISTER + 6;
+
+        let opcodes = [
+            "op_jless",
+            "op_jlesseq",
+            "op_jgreater",
+            "op_jgreatereq",
+            "op_jnless",
+            "op_jnlesseq",
+            "op_jngreater",
+            "op_jngreatereq",
+            "op_jeq",
+            "op_jneq",
+            "op_jstricteq",
+            "op_jnstricteq",
+        ];
+
+        for op in opcodes {
+            let cond = fused_jump_double_condition(op);
+
+            // 1. Variable-variable full 13x13 matrix + exact budget check.
+            let (vv, branch_pc) = compile_fused_branch_block(op, arg0, arg1, &constants, 2);
+            for a in values {
+                for b in values {
+                    let expected = i32::from(eval_double_cond(cond, a, b));
+                    let NativeExecution::Return {
+                        value,
+                        remaining_budget,
+                    } = vv.execute_entry(&[num(a), num(b)], 10).unwrap()
+                    else {
+                        panic!("unexpected exit for {op} ({a}, {b})");
+                    };
+                    assert_eq!(
+                        value,
+                        RuntimeValue::Scalar(ValueBits::from_i32(expected)),
+                        "{op} var-var failed for ({a}, {b})"
+                    );
+                    // op_enter + branch + op_ret = 3 instructions.
+                    assert_eq!(remaining_budget, 7, "{op} budget mismatch for ({a}, {b})");
+                }
+            }
+
+            // Budget exhaustion right before the fused branch (budget = 1 -> op_enter runs,
+            // branch hits BudgetExceeded at exact branch_pc).
+            assert_eq!(
+                vv.execute_entry(&[num(1.5), num(f64::NAN)], 1).unwrap(),
+                NativeExecution::BudgetExceeded { pc: branch_pc }
+            );
+
+            // Non-number slow exit must preserve exact branch_pc and untouched budget (9).
+            let str_cell = RuntimeValue::String(std::sync::Arc::from(
+                "1.5".encode_utf16().collect::<Vec<u16>>(),
+            ));
+            let NativeExecution::SlowExit {
+                pc,
+                reason,
+                remaining_budget,
+            } = vv.execute_entry(&[num(1.5), str_cell], 10).unwrap()
+            else {
+                panic!("expected slow exit for {op} with string rhs");
+            };
+            assert_eq!(pc, branch_pc);
+            assert_eq!(reason, SlowExitReason::RhsNotInt32);
+            assert_eq!(remaining_budget, 9);
+
+            // 2. Variable vs constant Int32(0) and constant Int32(0) vs variable.
+            let (v_ci, _) = compile_fused_branch_block(op, arg0, c_int0, &constants, 1);
+            let (ci_v, _) = compile_fused_branch_block(op, c_int0, arg0, &constants, 1);
+            // 3. Variable vs constant Double(1.5) and constant Double(1.5) vs variable.
+            let (v_cd, _) = compile_fused_branch_block(op, arg0, c_dbl15, &constants, 1);
+            let (cd_v, _) = compile_fused_branch_block(op, c_dbl15, arg0, &constants, 1);
+            // 4. Variable vs constant NaN.
+            let (v_nan, _) = compile_fused_branch_block(op, arg0, c_nan, &constants, 1);
+
+            for a in values {
+                for (compiled, lhs, rhs, label) in [
+                    (&v_ci, a, 0.0, "var-cint"),
+                    (&ci_v, 0.0, a, "cint-var"),
+                    (&v_cd, a, 1.5, "var-cdbl"),
+                    (&cd_v, 1.5, a, "cdbl-var"),
+                    (&v_nan, a, f64::NAN, "var-cnan"),
+                ] {
+                    let expected = i32::from(eval_double_cond(cond, lhs, rhs));
+                    let NativeExecution::Return {
+                        value,
+                        remaining_budget,
+                    } = compiled.execute_entry(&[num(a)], 10).unwrap()
+                    else {
+                        panic!("unexpected exit for {op} {label} with {a}");
+                    };
+                    assert_eq!(
+                        value,
+                        RuntimeValue::Scalar(ValueBits::from_i32(expected)),
+                        "{op} {label} failed for ({lhs}, {rhs})"
+                    );
+                    assert_eq!(remaining_budget, 7);
+                }
+            }
+
+            // 5. Constant-folded numeric pairs: (-0.0, 0) and (NaN, NaN).
+            let (cf_zero, _) = compile_fused_branch_block(op, c_neg0, c_int0, &constants, 0);
+            let NativeExecution::Return {
+                value,
+                remaining_budget,
+            } = cf_zero.execute_entry(&[], 10).unwrap()
+            else {
+                panic!("unexpected exit for {op} const-fold -0.0 vs 0");
+            };
+            assert_eq!(
+                value,
+                RuntimeValue::Scalar(ValueBits::from_i32(i32::from(eval_double_cond(
+                    cond, -0.0, 0.0
+                ))))
+            );
+            assert_eq!(remaining_budget, 7);
+
+            let (cf_nan, _) = compile_fused_branch_block(op, c_nan, c_nan, &constants, 0);
+            let NativeExecution::Return { value, .. } = cf_nan.execute_entry(&[], 10).unwrap()
+            else {
+                panic!("unexpected exit for {op} const-fold NaN vs NaN");
+            };
+            assert_eq!(
+                value,
+                RuntimeValue::Scalar(ValueBits::from_i32(i32::from(eval_double_cond(
+                    cond,
+                    f64::NAN,
+                    f64::NAN
+                ))))
+            );
+
+            // 6. Strict equality with misc immediates vs doubles runs natively with zero slow exits.
+            if matches!(op, "op_jstricteq" | "op_jnstricteq") {
+                let expected_neq = i32::from(op == "op_jnstricteq");
+                let (cd_u, _) = compile_fused_branch_block(op, arg0, c_dbl15, &constants, 1);
+                let NativeExecution::Return { value, .. } = cd_u
+                    .execute_entry(&[RuntimeValue::Scalar(ValueBits::UNDEFINED)], 10)
+                    .unwrap()
+                else {
+                    panic!("expected native return for {op} undefined vs 1.5");
+                };
+                assert_eq!(
+                    value,
+                    RuntimeValue::Scalar(ValueBits::from_i32(expected_neq))
+                );
+
+                let (u_var, _) = compile_fused_branch_block(op, c_undef, arg0, &constants, 1);
+                let NativeExecution::Return { value, .. } =
+                    u_var.execute_entry(&[num(f64::NAN)], 10).unwrap()
+                else {
+                    panic!("expected native return for {op} undefined vs NaN");
+                };
+                assert_eq!(
+                    value,
+                    RuntimeValue::Scalar(ValueBits::from_i32(expected_neq))
+                );
+            }
+        }
     }
 }
