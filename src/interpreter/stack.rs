@@ -1738,8 +1738,8 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 /// A pinned-shell source origin is a file URL, or null when no URL is
-/// recorded. Paths this shell recorded without a scheme are rendered relative
-/// to the supplied path; the CLI passes an absolute path for file inputs.
+/// recorded. A recorded path without a scheme gets a `file:` prefix; shell
+/// fixtures pass absolute paths, so their URLs keep the path's own slash.
 fn source_origin_value(url: &str) -> RuntimeValue {
     if url.is_empty() {
         return RuntimeValue::Scalar(Word::NULL);
