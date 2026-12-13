@@ -7,6 +7,28 @@ use super::object::{CallArguments, ClosureTrace, HostConstructor, Realm};
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+pub(crate) type EvalCompiler<B> =
+    Box<dyn Fn(&[u16], Runtime<'_>, usize, &mut usize) -> Result<Block<B>, Error>>;
+
+// A suspended eval frame owns its bytecode and source. Cloning the handle
+// keeps both stable while calls push, pop or reclaim frames.
+#[derive(Clone)]
+enum Code<'a, B> {
+    Script(&'a Block<B>),
+    Eval(Rc<(Block<B>, Vec<u16>)>),
+}
+
+impl<B> std::ops::Deref for Code<'_, B> {
+    type Target = Block<B>;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Script(block) => block,
+            Self::Eval(unit) => &unit.0,
+        }
+    }
+}
 
 // In JSVALUE64 five header registers precede 'this'. Keep the layout for
 // argument addressing, but store control state separately from scalar words.
@@ -89,6 +111,7 @@ pub(crate) struct Block<B> {
     pub handlers: Vec<Handler>,
     pub environments: Vec<Vec<i32>>,
     pub calls: HashMap<usize, (i32, Callee<B>)>,
+    pub eval_sites: HashMap<usize, EvalCompiler<B>>,
     /// Source span of each throwing expression, keyed by its instruction offset.
     /// Exceptions from the operator quote the expression like JavaScriptCore.
     pub expression_spans: HashMap<usize, (usize, usize)>,
@@ -113,7 +136,7 @@ enum Destination {
 }
 
 struct Activation<'a, B> {
-    block: &'a Block<B>,
+    block: Code<'a, B>,
     // Stack index of the lexical parent, which can differ from the caller.
     parent: Option<Link>,
     last_capture: Option<usize>,
@@ -133,7 +156,7 @@ struct Activation<'a, B> {
 
 impl<'a, B> Activation<'a, B> {
     fn new(
-        block: &'a Block<B>,
+        block: Code<'a, B>,
         args: &[RuntimeValue],
         available: usize,
         parent: Option<Link>,
@@ -150,7 +173,6 @@ impl<'a, B> Activation<'a, B> {
         // the observable argument count. Both consume the stack budget.
         formals[..args.len()].clone_from_slice(args);
         Ok(Self {
-            block,
             parent,
             last_capture: None,
             version: 0,
@@ -158,6 +180,7 @@ impl<'a, B> Activation<'a, B> {
             declarations: Vec::new(),
             registers,
             arguments: CallArguments::new(args.len(), block.parameters),
+            block,
             pc: 0,
             call_site: 0,
             field_site: None,
@@ -244,12 +267,12 @@ struct Stack<'a, B> {
     retired_words: usize,
 }
 
-impl<'a, B> Stack<'a, B> {
+impl<'a, B: Copy> Stack<'a, B> {
     // Ordinary calls and property accessors share the same depth limit,
     // register budget, reclamation and catchable stack overflow.
     fn activate(
         &mut self,
-        callee: &'a Block<B>,
+        callee: Code<'a, B>,
         args: &[RuntimeValue],
         parent: Link,
         realm: &std::rc::Rc<Realm>,
@@ -258,7 +281,7 @@ impl<'a, B> Stack<'a, B> {
         let child = if self.live.len() > MAX_CALLS {
             Err(Error::StackOverflow)
         } else {
-            match Activation::new(callee, args, *available, Some(parent)) {
+            match Activation::new(callee.clone(), args, *available, Some(parent)) {
                 Err(Error::StackOverflow) if self.retired_words != 0 => {
                     self.reclaim(realm, available)?;
                     Activation::new(callee, args, *available, Some(parent))
@@ -309,7 +332,7 @@ impl<'a, B> Stack<'a, B> {
         }
         let args = call.proxy.as_ref().map(|trap| trap.arguments());
         if let Some(mut child) = self.activate(
-            callee,
+            Code::Script(callee),
             args.as_deref().unwrap_or(call.argument.as_slice()),
             info.parent,
             realm,
@@ -431,11 +454,11 @@ pub(crate) fn execute_script<B: Copy>(
     main: &Block<B>,
     functions: &[Block<B>],
     mut budget: usize,
-    source: &[u16],
-    mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>) -> Result<RuntimeValue, Error>,
+    script_source: &[u16],
+    mut host: impl FnMut(B, &[RuntimeValue], Runtime<'_>, &[u16]) -> Result<RuntimeValue, Error>,
 ) -> Result<RuntimeValue, Error> {
     let realm = std::rc::Rc::<Realm>::default();
-    let entry = Activation::new(main, &[], MAX_STACK_WORDS, None)?;
+    let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
         frames: vec![Some(entry)],
@@ -448,7 +471,11 @@ pub(crate) fn execute_script<B: Copy>(
             stack.reclaim(&realm, &mut available)?;
         }
         let active = stack.last_mut().expect("script frame");
-        let block = active.block;
+        let block = active.block.clone();
+        let source = match &block {
+            Code::Script(_) => script_source,
+            Code::Eval(unit) => unit.1.as_slice(),
+        };
         let pc = active.pc;
         let field_site = active.field_site;
         let (mut frame, arguments) = active.frame();
@@ -474,6 +501,47 @@ pub(crate) fn execute_script<B: Copy>(
             continue;
         }
         match result? {
+            Exit::Eval {
+                offset,
+                resume,
+                dst,
+                input,
+            } => {
+                active.pc = resume;
+                let Some(len) = input.string_len() else {
+                    active.frame().0.write(dst, input)?;
+                    continue;
+                };
+                // Charge before flattening ropes or entering the parser.
+                const MAX_EVAL_UNITS: usize = 16 * 1024;
+                if len > MAX_EVAL_UNITS {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "eval source limit",
+                    });
+                }
+                budget = budget
+                    .checked_sub(len)
+                    .ok_or(Error::BudgetExceeded(offset))?;
+                let units = input.try_string_units(MAX_EVAL_UNITS)?;
+                let compile = block.eval_sites.get(&offset).ok_or(Error::Heap)?;
+                let code = match compile(&units, Runtime::new(&realm), offset, &mut budget) {
+                    Ok(code) => Code::Eval(Rc::new((code, units.into_owned()))),
+                    Err(Error::Thrown { value, .. }) => {
+                        if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
+                            return Err(Error::Thrown { offset, value });
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                active.call_site = offset;
+                active.dst = Destination::Register(dst);
+                let parent = stack.ancestor(0).ok_or(Error::Heap)?;
+                if let Some(child) = stack.activate(code, &[], parent, &realm, &mut available)? {
+                    stack.push(child);
+                }
+            }
             Exit::Accessor {
                 offset,
                 resume,
@@ -690,7 +758,7 @@ pub(crate) fn execute_script<B: Copy>(
                         ))
                     }
                     (None, Callee::Host(builtin)) => {
-                        Some(host(builtin, &args, Runtime::new(&realm)))
+                        Some(host(builtin, &args, Runtime::new(&realm), source))
                     }
                     (None, Callee::Register(_)) if host_constructor.is_some() => {
                         let text = block
@@ -912,8 +980,13 @@ pub(crate) fn execute_script<B: Copy>(
                             }
                             continue;
                         }
-                        let Some(mut child) =
-                            stack.activate(callee, &args, parent, &realm, &mut available)?
+                        let Some(mut child) = stack.activate(
+                            Code::Script(callee),
+                            &args,
+                            parent,
+                            &realm,
+                            &mut available,
+                        )?
                         else {
                             continue;
                         };
@@ -954,7 +1027,7 @@ pub(crate) fn execute_script<B: Copy>(
 
 // Returning Some means no handler claimed this exception. Always search the
 // call instruction itself, since its return address may be outside the range.
-fn unwind<B>(
+fn unwind<B: Copy>(
     stack: &mut Stack<'_, B>,
     available: &mut usize,
     mut site: usize,
@@ -975,7 +1048,8 @@ fn unwind<B>(
             if frame.last_capture.is_none() {
                 frame.registers[handler.temporaries.clone()].fill(Word::UNDEFINED.into());
             }
-            frame.frame().0.write(handler.binding, value)?;
+            let binding = handler.binding;
+            frame.frame().0.write(binding, value)?;
             return Ok(None);
         }
         stack.pop(available);

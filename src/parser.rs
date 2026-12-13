@@ -63,8 +63,13 @@ impl std::error::Error for ParseError {}
 /// assert!(matches!(program.stmt(program.body[0]).kind, StmtKind::Declaration(_)));
 /// ```
 pub fn parse(source: &[u16]) -> Result<Program, ParseError> {
+    parse_script(source, false)
+}
+
+/// Direct eval inherits strictness before the first token is lexed.
+pub(crate) fn parse_script(source: &[u16], inherited_strict: bool) -> Result<Program, ParseError> {
     let mut lexer = Lexer::utf16(source);
-    let strict = strict_prologue(lexer.clone());
+    let strict = inherited_strict || strict_prologue(lexer.clone());
     if strict {
         lexer.mode = Mode::StrictScript;
     }

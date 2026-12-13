@@ -420,6 +420,20 @@ impl Compiler<'_> {
             .is_some_and(|scope| self.scopes[scope][name].private_function)
     }
 
+    // Dynamic source may refer to any enclosing slot. Preserve its version
+    // on loop re-entry just as for a statically captured identifier.
+    pub(super) fn eval_scopes(&mut self) -> Vec<Scope> {
+        for scope in &mut self.scopes[..self.base] {
+            for entry in scope.values_mut() {
+                entry.captured = true;
+                if let Some(flag) = entry.ready {
+                    entry.captured_ready = Some(flag.reg);
+                }
+            }
+        }
+        self.scopes.clone()
+    }
+
     fn reference(&mut self, name: &str) -> Option<(usize, Entry)> {
         let scope = self.scope_index(name)?;
         let entry = self.scopes[scope].get_mut(name)?;

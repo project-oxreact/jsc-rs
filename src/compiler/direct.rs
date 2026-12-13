@@ -195,6 +195,14 @@ impl Compiler<'_> {
             return self.super_call(p, arguments, call, next);
         }
         let spread = spread::contains(p, arguments);
+        if !construct
+            && !optional
+            && !spread
+            && matches!(&p.expr(callee).kind, ExprKind::Identifier(name) if name == "eval")
+            && self.binding("eval").is_none()
+        {
+            return self.direct_eval(p, arguments, call, next);
+        }
         if spread && construct {
             return Err(Error::Unsupported {
                 offset,
@@ -547,14 +555,7 @@ impl Compiler<'_> {
         self.emit_call_kind(callee, inputs, call, kind, receiver)
     }
 
-    pub(super) fn emit_call_kind(
-        &mut self,
-        callee: Callee<Host>,
-        inputs: &[i32],
-        call: (usize, usize),
-        kind: CallKind,
-        receiver: Option<i32>,
-    ) -> Result<i32> {
+    pub(super) fn argument_window(&mut self, inputs: &[i32], receiver: Option<i32>) -> Result<i32> {
         // The interpreter copies arguments out of the caller before the
         // call. A last argument already at the end of the register file can
         // serve as the start of the reversed argument window directly.
@@ -570,6 +571,18 @@ impl Compiler<'_> {
         if let Some(source) = receiver {
             self.mov(this, source)?;
         }
+        Ok(this)
+    }
+
+    pub(super) fn emit_call_kind(
+        &mut self,
+        callee: Callee<Host>,
+        inputs: &[i32],
+        call: (usize, usize),
+        kind: CallKind,
+        receiver: Option<i32>,
+    ) -> Result<i32> {
+        let this = self.argument_window(inputs, receiver)?;
         let dst = self.local()?;
         // Reserve a symbolic callee in the side table. No VM pointer is embedded.
         let target = match callee {

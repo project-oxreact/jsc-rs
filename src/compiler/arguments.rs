@@ -71,6 +71,16 @@ pub(super) fn references(p: &Program) -> References {
     let mut events = Vec::new();
     for expr in &p.expressions {
         match &expr.kind {
+            // A dynamic source can reference either implicit binding,
+            // including through an arrow with no static uses of its own.
+            ExprKind::Call {
+                callee,
+                optional: false,
+                ..
+            } if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name) if name == "eval") => {
+                events.push((expr.span.start.offset, Event::Arguments));
+                events.push((expr.span.start.offset, Event::Receiver));
+            }
             ExprKind::Identifier(name) if name == "arguments" => {
                 events.push((expr.span.start.offset, Event::Arguments))
             }

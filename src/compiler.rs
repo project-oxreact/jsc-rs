@@ -68,6 +68,7 @@ mod date;
 mod destructuring;
 mod direct;
 mod enumeration;
+mod eval;
 mod finally;
 mod from_entries;
 mod group_by;
@@ -336,8 +337,8 @@ impl Script {
             &self.functions,
             budget,
             &self.source,
-            |builtin, args, runtime| {
-                builtin.call(args, &mut print, runtime, &self.source, &mut zone)
+            |builtin, args, runtime, source| {
+                builtin.call(args, &mut print, runtime, source, &mut zone)
             },
         )
     }
@@ -365,6 +366,8 @@ struct Compiler<'a> {
     constants: Vec<RuntimeValue>,
     locals: i32,
     calls: HashMap<usize, (i32, Callee<Builtin>)>,
+    eval_sites: HashMap<usize, interpreter::EvalCompiler<Builtin>>,
+    eval: bool,
     scopes: &'a mut Vec<Scope>,
     environments: Vec<Vec<i32>>,
     pending_environments: Vec<(usize, usize)>,
@@ -451,7 +454,7 @@ pub(crate) fn compile_parsed(
 
 impl<'a> Compiler<'a> {
     fn is_script(&self) -> bool {
-        self.base == 0
+        self.base == 0 || self.eval
     }
 
     fn new(
@@ -477,6 +480,8 @@ impl<'a> Compiler<'a> {
             constants: vec![],
             locals: 1,
             calls: HashMap::new(),
+            eval_sites: HashMap::new(),
+            eval: false,
             environments: vec![],
             pending_environments: vec![],
             annex: HashMap::new(),
@@ -509,6 +514,7 @@ impl<'a> Compiler<'a> {
             kind,
             derived_this: self.derived_this,
             calls: self.calls,
+            eval_sites: self.eval_sites,
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,

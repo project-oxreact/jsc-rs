@@ -43,7 +43,8 @@ pub(crate) use object::{
 use std::rc::Rc;
 mod stack;
 pub(crate) use stack::{
-    Block, CALLEE, Callee, FIRST_ARGUMENT, FunctionKind, Handler, NEW_TARGET, execute_script,
+    Block, CALLEE, Callee, EvalCompiler, FIRST_ARGUMENT, FunctionKind, Handler, NEW_TARGET,
+    execute_script,
 };
 mod value;
 pub use value::{HOST_STRING_LIMIT, MAX_FLAT_STRING_LENGTH, RuntimeValue};
@@ -181,6 +182,12 @@ impl CallKind {
 }
 
 enum Exit {
+    Eval {
+        offset: usize,
+        resume: usize,
+        dst: i32,
+        input: RuntimeValue,
+    },
     Accessor {
         offset: usize,
         resume: usize,
@@ -421,6 +428,10 @@ impl Frame<'_> {
                 arithmetic_profiles: &[],
             },
         )? {
+            Exit::Eval { offset, .. } => Err(Error::Unsupported {
+                offset,
+                opcode: "op_call_direct_eval",
+            }),
             Exit::Return(value) => value.try_into(),
             Exit::Scope { offset, store, .. } => Err(Error::Unsupported {
                 offset,
@@ -641,7 +652,7 @@ where
                         args,
                     });
                 }
-                "call" | "construct" | "super_construct" => {
+                "call" | "construct" | "super_construct" | "call_direct_eval" => {
                     let dst = reg(0)?;
                     let callee = reg(1)?;
                     let count = inst.operands().nth(2).unwrap().raw as usize;
@@ -653,6 +664,19 @@ where
                         .ok_or_else(|| unsupported.clone())?;
                     if count == 0 || end >= self.locals.len() || count - 1 > end {
                         return Err(unsupported);
+                    }
+                    if op == "call_direct_eval" {
+                        let input = if count > 1 {
+                            self.read(!((end - 1) as i32))?
+                        } else {
+                            Word::UNDEFINED.into()
+                        };
+                        return Ok(Exit::Eval {
+                            offset: inst.offset(),
+                            resume: pc,
+                            dst,
+                            input,
+                        });
                     }
                     let mut args = Vec::with_capacity(count - 1);
                     for slot in (end - (count - 1)..end).rev() {
