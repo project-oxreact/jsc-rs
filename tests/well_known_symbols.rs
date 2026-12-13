@@ -306,14 +306,6 @@ fn protocols_that_need_a_script_call_name_themselves() {
             "function C() {} C[Symbol.hasInstance] = function () { return true; }; 1 instanceof C",
             "Symbol.hasInstance",
         ),
-        (
-            "[1].concat({[Symbol.isConcatSpreadable]: true, length: 1, 0: 2})",
-            "Symbol.isConcatSpreadable",
-        ),
-        (
-            "var a = [3]; a[Symbol.isConcatSpreadable] = false; [1].concat(a)",
-            "Symbol.isConcatSpreadable",
-        ),
         ("'abc'.startsWith({[Symbol.match]: false})", "Symbol.match"),
     ] {
         let error = eval(source).unwrap_err();

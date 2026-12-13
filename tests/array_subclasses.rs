@@ -4,6 +4,36 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "class A extends Array{}function copy(a){return a.splice(2,2).slice(0,5).concat([1,2,3])}
+         for(let i=0;i<2;i++){let p=copy([1,2,3,4,5]);let d=copy(new A(1,2,3,4,5));
+         print(p instanceof A,d instanceof A,d.join());delete Array.prototype.sort;gc()}",
+        "false true 3,4,1,2,3\nfalse true 3,4,1,2,3",
+    ),
+    (
+        "let b=[4];b[Symbol.isConcatSpreadable]=false;
+         let a=[1].concat({[Symbol.isConcatSpreadable]:true,length:2,0:2},b);
+         print(a.length,a[1],2 in a,a[3]===b);
+         let p={0:6,length:1,[Symbol.isConcatSpreadable]:true};print(Array.prototype.concat.call(p,7).join())",
+        "4 2 false true\n6,7",
+    ),
+    (
+        "class C{constructor(n){print('new',n)}set length(n){print('length',n)}}
+         class A extends Array{static get [Symbol.species](){print('species');gc();return C}
+         get [Symbol.isConcatSpreadable](){print('spread');return undefined}}
+         let a=new A(1,2);let b={get [Symbol.isConcatSpreadable](){print('b');return true},
+         get length(){print('len');return 2},get 0(){gc();print('index');return 8}};
+         let c=a.concat(b,3);print(c instanceof C,c[0],c[2],3 in c,c[4])",
+        "species\nnew 0\nspread\nb\nlen\nindex\nlength 5\ntrue 1 8 false 3",
+    ),
+    (
+        "let a=[1];a.constructor={get [Symbol.species](){throw 'species'}};
+         let b={get [Symbol.isConcatSpreadable](){throw 'spread'}};
+         try{a.concat(b)}catch(e){print(e)}try{[].concat(b)}catch(e){print(e)}
+         try{[1].concat({[Symbol.isConcatSpreadable]:true,length:9007199254740991})}catch(e){print(e.name,e.message)}
+         Object.defineProperty(Array,Symbol.species,{get(){print('changed');return null}});print([2].concat([3]).join())",
+        "species\nspread\nTypeError Length exceeded the maximum array length\nchanged\n2,3",
+    ),
+    (
         "class A extends Array{}let a=new A(1,2,3,4,5);delete a[2];
          let b=a.splice(1,2,7,8,9);print(b instanceof A,b.join(),1 in b,a.join());
          let c=a.splice(-4,3);print(c instanceof A,c.join(),a.join());

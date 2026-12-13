@@ -74,6 +74,7 @@
 
 mod arguments;
 mod array_at;
+mod array_concat;
 mod array_from;
 mod array_includes;
 mod array_index_of;

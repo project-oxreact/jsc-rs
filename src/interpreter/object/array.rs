@@ -765,20 +765,8 @@ impl R {
         const DENSE_CONCAT_LIMIT: u32 = 1 << 20;
         let array = self.object()?;
 
-        // `Symbol.isConcatSpreadable` decides per item whether it is spread.
-        // Reading it needs a property get that can run script, so an item
-        // that has one is unsupported rather than spread or kept wrongly.
-        for item in std::iter::once(self).chain(args.iter()) {
-            if let R::Object(object) = item
-                && object.has_well_known(WellKnown::IsConcatSpreadable)?
-            {
-                return Err(Error::Unsupported {
-                    offset: 0,
-                    opcode: "Symbol.isConcatSpreadable",
-                });
-            }
-        }
-
+        // The compiler guards this storage path against species,
+        // spreadability overrides and observable indexed reads.
         // Compute the result length before allocating so the result can use a
         // dense prefix and charge it to the heap budget immediately.
         let mut total = 0u32;

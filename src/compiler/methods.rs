@@ -14,6 +14,7 @@ use parser::Property;
 enum Borrowed {
     Slice,
     Splice,
+    Concat,
     Transform(array_iteration::Iteration),
     At,
     Includes,
@@ -136,6 +137,10 @@ impl Compiler<'_> {
                 self.array_method_shadow(p, *object, depth, call, "splice")?
             {
                 Some((Borrowed::Splice, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.array_method_shadow(p, *object, depth, call, "concat")?
+            {
+                Some((Borrowed::Concat, shadow, args))
             } else if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
                 Some((Borrowed::At, shadow, args))
             } else if let Some((shadow, args)) = self.includes_shadow(p, *object, depth, call)? {
@@ -353,8 +358,9 @@ impl Compiler<'_> {
             Host::StringMethod(StringMethod::ToString) => {
                 self.regexp_to_string_call(&inputs, call)?
             }
-            Host::StringMethod(StringMethod::Slice) | Host::ArrayMethod(ArrayMethod::Splice) => {
-                self.direct_range(host, &inputs, call)?
+            Host::StringMethod(StringMethod::Slice | StringMethod::Concat)
+            | Host::ArrayMethod(ArrayMethod::Splice) => {
+                self.direct_array_copy(host, &inputs, call)?
             }
             Host::StringMethod(StringMethod::At) => {
                 // Arrays use the generic algorithm so a length getter or an
@@ -433,6 +439,7 @@ impl Compiler<'_> {
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
+                Some((Borrowed::Concat, _, _)) => self.borrowed_concat(&inputs[1..], call)?,
                 Some((Borrowed::Splice, _, _)) => self.borrowed_splice(&inputs[1..], call)?,
                 Some((Borrowed::Slice, _, _)) => self.borrowed_slice(&inputs[1..], call)?,
                 Some((Borrowed::At, _, _)) => {

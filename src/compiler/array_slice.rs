@@ -20,6 +20,7 @@ pub(super) enum Step {
     End,
     Species,
     GenericRange,
+    GenericConcat,
     BoxReceiver,
     DeleteCount,
     Count,
@@ -87,6 +88,11 @@ impl Step {
             Self::Species => {
                 return Ok(Word::from_bool(runtime.array_species_is_default(first, site)?).into());
             }
+            Self::GenericConcat => {
+                return Ok(
+                    Word::from_bool(super::array_concat::needs_script(args, runtime)?).into(),
+                );
+            }
             Self::GenericRange => {
                 let generic = if let RuntimeValue::Object(object) = first
                     && object.is_array()?
@@ -130,13 +136,17 @@ impl Step {
 }
 
 impl Compiler<'_> {
-    pub(super) fn direct_range(
+    pub(super) fn direct_array_copy(
         &mut self,
         host: Host,
         inputs: &[i32],
         call: (usize, usize),
     ) -> Result<i32> {
-        let generic = self.slice_step(Step::GenericRange, inputs, call)?;
+        let guard = match host {
+            Host::StringMethod(builtins::StringMethod::Concat) => Step::GenericConcat,
+            _ => Step::GenericRange,
+        };
+        let generic = self.slice_step(guard, inputs, call)?;
         let slow = self.out.new_label();
         let done = self.out.new_label();
         self.out
@@ -147,6 +157,9 @@ impl Compiler<'_> {
         let copy = match host {
             Host::ArrayMethod(builtins::ArrayMethod::Splice) => {
                 self.borrowed_splice(inputs, call)?
+            }
+            Host::StringMethod(builtins::StringMethod::Concat) => {
+                self.borrowed_concat(inputs, call)?
             }
             _ => self.borrowed_slice(inputs, call)?,
         };
