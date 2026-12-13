@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! End-to-end CLI tests for opt-in `--baseline-jit` and `--baseline-jit-stats`
+//! in the standalone Rust `jsc` shell.
+
+use std::process::{Command, Output, Stdio};
+
+const CLI: &str = env!("CARGO_BIN_EXE_jsc");
+
+fn run_cli(args: &[&str]) -> Output {
+    Command::new(CLI)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("launch jsc binary")
+}
+
+#[test]
+fn option_validation_rejects_unsupported_and_misused_flags() {
+    let help = run_cli(&["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(help_text.contains("--baseline-jit"));
+    assert!(help_text.contains("--baseline-jit-stats"));
+    assert!(help.stderr.is_empty());
+
+    // Default interpreter path remains unchanged and silent on stderr.
+    let interp = run_cli(&[
+        "-e",
+        "let s = 0; for (let i = 0; i < 40; i++) s += i; print(s);",
+    ]);
+    assert!(interp.status.success(), "{interp:?}");
+    assert_eq!(interp.stdout, b"780\n");
+    assert!(interp.stderr.is_empty());
+
+    // --baseline-jit-stats without --baseline-jit always fails loudly.
+    let stats_only = run_cli(&["--baseline-jit-stats", "-e", "print(1)"]);
+    assert!(!stats_only.status.success(), "{stats_only:?}");
+    assert!(stats_only.stdout.is_empty());
+    let err = String::from_utf8(stats_only.stderr).unwrap();
+    assert!(
+        err.contains("--baseline-jit-stats requires --baseline-jit"),
+        "unexpected stderr: {err:?}"
+    );
+
+    #[cfg(not(feature = "baseline-jit"))]
+    {
+        for args in [
+            &["--baseline-jit", "-e", "print(1)"][..],
+            &["--baseline-jit", "--baseline-jit-stats", "-e", "print(1)"][..],
+            &["--baseline-jit", "-"][..],
+        ] {
+            let out = run_cli(args);
+            assert!(!out.status.success(), "args={args:?} out={out:?}");
+            assert!(out.stdout.is_empty(), "args={args:?} out={out:?}");
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                stderr.contains("--features baseline-jit"),
+                "expected explicit feature error for {args:?}, got: {stderr:?}"
+            );
+        }
+    }
+
+    #[cfg(all(
+        feature = "baseline-jit",
+        not(all(target_os = "linux", target_arch = "x86_64"))
+    ))]
+    {
+        let out = run_cli(&["--baseline-jit", "-e", "print(1)"]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.contains("Linux x86-64"),
+            "expected explicit platform error, got: {stderr:?}"
+        );
+    }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+mod linux_x86_64 {
+    use super::*;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "jsc-shell-baseline-{}-{tag}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, rel: &str, contents: &str) -> PathBuf {
+            let full = self.0.join(rel);
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&full, contents).unwrap();
+            full
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn parse_baseline_stats(stderr: &[u8]) -> HashMap<String, usize> {
+        let text = String::from_utf8(stderr.to_vec()).expect("utf-8 stderr");
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("baseline-jit: "))
+            .unwrap_or_else(|| panic!("missing baseline-jit stats line in stderr: {text:?}"));
+        let mut map = HashMap::new();
+        for token in line["baseline-jit: ".len()..].split_whitespace() {
+            let (k, v) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed stats token {token:?}"));
+            let parsed: usize = v
+                .parse()
+                .unwrap_or_else(|e| panic!("non-integer stat {token:?}: {e}"));
+            map.insert(k.to_owned(), parsed);
+        }
+        map
+    }
+
+    fn stat(stats: &HashMap<String, usize>, key: &str) -> usize {
+        *stats
+            .get(key)
+            .unwrap_or_else(|| panic!("missing stat key {key:?} in {stats:?}"))
+    }
+
+    #[test]
+    fn cli_baseline_jit_silent_by_default_and_stats_opt_in() {
+        let script = "
+            function step(a, b) {
+                return a * 3 + b;
+            }
+            function hotLoop(obj, n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    var v = obj.val;
+                    obj.val = v + 1;
+                    acc = acc + step(v, obj.bias);
+                }
+                return acc;
+            }
+            var box = { val: 0, bias: 2 };
+            var sum = hotLoop(box, 620);
+            print('sum', sum, box.val);
+            sum;
+        ";
+
+        let interp = run_cli(&["--print-result", "-e", script]);
+        assert!(interp.status.success(), "{interp:?}");
+        assert!(interp.stderr.is_empty(), "{interp:?}");
+
+        let jit = run_cli(&["--baseline-jit", "--print-result", "-e", script]);
+        assert!(jit.status.success(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+        assert!(
+            jit.stderr.is_empty(),
+            "no stderr noise by default under --baseline-jit: {:?}",
+            String::from_utf8_lossy(&jit.stderr)
+        );
+
+        let jit_stats = run_cli(&[
+            "--baseline-jit",
+            "--baseline-jit-stats",
+            "--print-result",
+            "-e",
+            script,
+        ]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "compiled") >= 2, "{stats:?}");
+        assert!(stat(&stats, "entries") >= 20, "{stats:?}");
+        assert!(stat(&stats, "osr") >= 1, "{stats:?}");
+        assert!(stat(&stats, "returns") >= 20, "{stats:?}");
+        assert!(stat(&stats, "call_handoffs") >= 20, "{stats:?}");
+        assert!(stat(&stats, "call_resumes") >= 20, "{stats:?}");
+        assert!(stat(&stats, "property_handoffs") >= 100, "{stats:?}");
+        assert!(stat(&stats, "property_resumes") >= 100, "{stats:?}");
+        assert!(stat(&stats, "ic_hits") >= 100, "{stats:?}");
+        assert_eq!(stat(&stats, "budget_exits"), 0, "{stats:?}");
+
+        // Stdin (`-`) execution parity.
+        let mut child = Command::new(CLI)
+            .args(["--baseline-jit", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let stdin_out = child.wait_with_output().unwrap();
+        assert!(stdin_out.status.success(), "{stdin_out:?}");
+        assert!(stdin_out.stderr.is_empty());
+        let expected_no_result = run_cli(&["-e", script]);
+        assert_eq!(stdin_out.stdout, expected_no_result.stdout);
+
+        // Module execution (`-m` + `--module-source`) parity and native promotion.
+        let dir = TempDir::new("module");
+        let math_path = dir.write(
+            "math.js",
+            "export function sumLoop(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i; return s; }\n",
+        );
+        let entry_path = dir.write(
+            "entry.js",
+            "import { sumLoop } from './math.js'; print('mod', sumLoop(620));\n",
+        );
+        let mod_source = format!("math.js={}", math_path.display());
+        let mod_file = format!("--module-file={}", entry_path.display());
+        let mod_interp = run_cli(&["--module-source", &mod_source, &mod_file]);
+        assert!(mod_interp.status.success(), "{mod_interp:?}");
+        assert!(mod_interp.stderr.is_empty());
+
+        let mod_jit = run_cli(&["--baseline-jit", "--module-source", &mod_source, &mod_file]);
+        assert!(mod_jit.status.success(), "{mod_jit:?}");
+        assert_eq!(mod_jit.stdout, mod_interp.stdout);
+        assert!(mod_jit.stderr.is_empty());
+
+        let mod_jit_stats = run_cli(&[
+            "--baseline-jit",
+            "--baseline-jit-stats",
+            "--module-source",
+            &mod_source,
+            &mod_file,
+        ]);
+        assert!(mod_jit_stats.status.success(), "{mod_jit_stats:?}");
+        assert_eq!(mod_jit_stats.stdout, mod_interp.stdout);
+        let mstats = parse_baseline_stats(&mod_jit_stats.stderr);
+        assert!(stat(&mstats, "compiled") >= 1, "{mstats:?}");
+        assert!(stat(&mstats, "osr") >= 1, "{mstats:?}");
+    }
+
+    #[test]
+    fn cli_loaded_scripts_callbacks_handoffs_and_resumption() {
+        let dir = TempDir::new("load_callbacks");
+        dir.write(
+            "helper.js",
+            "var loadedSum = 0;
+            for (var k = 0; k < 30; k++) {
+                loadedSum = loadedSum + hotAdd(k, 4);
+            }
+            loadedSum;
+            ",
+        );
+        dir.write("sub/step.js", "17;");
+        let main_path = dir.write(
+            "main.js",
+            "function hotAdd(a, b) {
+                return a + b;
+            }
+            function hotLoadDriver(loadFn, rel) {
+                var prefix = 100;
+                var loaded = loadFn(rel, 'caller relative');
+                return prefix + loaded;
+            }
+            function hotPropBump(o, delta) {
+                o.v = o.v + delta;
+                return o.v;
+            }
+            function hotMapCb(x) {
+                return x * 3 + 1;
+            }
+            function hotSortCmp(a, b) {
+                return b - a;
+            }
+            function hotReviver(k, v) {
+                if (k === '') return v;
+                return v + 10;
+            }
+            function hotPromiseJob(v) {
+                var acc = v;
+                for (var i = 0; i < 610; i++) acc = acc + 1;
+                return acc;
+            }
+            function hotTimerJob() {
+                var acc = 0;
+                for (var i = 0; i < 610; i++) acc = acc + i;
+                return acc;
+            }
+
+            var box = { v: 0 };
+            for (var i = 0; i < 55; i++) {
+                hotAdd(i, 1);
+                hotLoadDriver(function(s) { return s.length; }, 'sub/step.js');
+                hotPropBump(box, 2);
+                hotMapCb(i);
+                hotSortCmp(i, i + 1);
+                hotReviver('x', i);
+            }
+
+            // Loaded scripts in both directions + GC.
+            var fromHelper = load('helper.js', 'caller relative');
+            fullGC();
+            var fromDriver = hotLoadDriver(load, 'sub/step.js');
+            print('loaded', fromHelper, fromDriver, box.v);
+
+            // Builtin callbacks: map, sort, JSON.parse reviver, getter/setter, Proxy.
+            var mapped = [1, 2, 3, 4].map(hotMapCb);
+            var sorted = [3, 1, 4, 2].sort(hotSortCmp);
+            var parsed = JSON.parse('{\"a\":5,\"b\":7}', hotReviver);
+            var backing = 9;
+            var acc = {
+                get v() { return backing; },
+                set v(x) { backing = x * 2; }
+            };
+            var accRes = hotPropBump(acc, 3);
+            var px = new Proxy({ v: 10 }, {
+                get(t, k) { return t[k] + 1; },
+                set(t, k, val) { t[k] = val + 2; return true; }
+            });
+            var pxRes = hotPropBump(px, 4);
+            print('callbacks', mapped.join(','), sorted.join(','), parsed.a + parsed.b, accRes, pxRes);
+
+            // Synchronous job callbacks via Promise.then and setTimeout.
+            Promise.resolve(50).then(hotPromiseJob).then(function(r) {
+                print('promise', r);
+            });
+            setTimeout(hotTimerJob, 0);
+            setTimeout(function() {
+                print('timer', hotTimerJob());
+            }, 1);
+            ",
+        );
+
+        let main_arg = main_path.to_str().unwrap();
+        let run_in_dir = |args: &[&str]| {
+            Command::new(CLI)
+                .args(args)
+                .current_dir(dir.path())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+
+        let interp = run_in_dir(&[main_arg]);
+        assert!(interp.status.success(), "{interp:?}");
+        assert!(interp.stderr.is_empty());
+
+        let jit = run_in_dir(&["--baseline-jit", main_arg]);
+        assert!(jit.status.success(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+        assert!(jit.stderr.is_empty());
+
+        let jit_stats = run_in_dir(&["--baseline-jit", "--baseline-jit-stats", main_arg]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "compiled") >= 7, "{stats:?}");
+        assert!(stat(&stats, "entries") >= 40, "{stats:?}");
+        assert!(stat(&stats, "osr") >= 2, "{stats:?}");
+        assert!(stat(&stats, "call_handoffs") >= 10, "{stats:?}");
+        assert!(stat(&stats, "call_resumes") >= 10, "{stats:?}");
+        assert!(stat(&stats, "property_handoffs") >= 20, "{stats:?}");
+        assert!(stat(&stats, "property_resumes") >= 20, "{stats:?}");
+        assert!(stat(&stats, "ic_hits") >= 20, "{stats:?}");
+        assert!(stat(&stats, "ic_misses") >= 4, "{stats:?}");
+    }
+
+    #[test]
+    fn cli_exact_max_instructions_budget_parity_and_budget_exit_stats() {
+        let script = "
+            function bump(o, n) {
+                var acc = 0;
+                for (var i = 0; i < n; i++) {
+                    o.v = o.v + 1;
+                    acc = acc + o.v;
+                }
+                return acc;
+            }
+            var box = { v: 0 };
+            print(bump(box, 900));
+        ";
+
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&["--baseline-jit", "--max-instructions", &b, "-e", script])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", script])
+            }
+        };
+
+        let mut low = 1usize;
+        let mut high = 200_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        assert!(min_budget > 500 && min_budget < 200_000);
+
+        let mut checkpoints = vec![1, 5, 20, 100, min_budget / 4, min_budget / 2];
+        checkpoints.extend((min_budget * 3 / 4).saturating_sub(3)..=(min_budget * 3 / 4) + 3);
+        checkpoints.extend(min_budget.saturating_sub(6)..=min_budget + 2);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = run_budget(false, budget);
+            let jit = run_budget(true, budget);
+            assert_eq!(
+                jit.status.success(),
+                interp.status.success(),
+                "exit status mismatch at budget={budget} (min={min_budget})"
+            );
+            assert_eq!(
+                jit.stdout, interp.stdout,
+                "stdout mismatch at budget={budget} (min={min_budget})"
+            );
+            assert_eq!(
+                jit.stderr, interp.stderr,
+                "stderr mismatch (BudgetExceeded pc) at budget={budget} (min={min_budget})"
+            );
+        }
+
+        // Verify --baseline-jit-stats reports budget_exits >= 1 when native OSR exhausts budget.
+        let mid_budget = (min_budget * 3) / 4;
+        let mid_arg = mid_budget.to_string();
+        let exhausted = run_cli(&[
+            "--baseline-jit",
+            "--baseline-jit-stats",
+            "--max-instructions",
+            &mid_arg,
+            "-e",
+            script,
+        ]);
+        assert!(!exhausted.status.success(), "{exhausted:?}");
+        assert!(exhausted.stdout.is_empty());
+        let stderr_text = String::from_utf8_lossy(&exhausted.stderr);
+        assert!(
+            stderr_text.contains("BudgetExceeded"),
+            "expected BudgetExceeded error: {stderr_text:?}"
+        );
+        let stats = parse_baseline_stats(&exhausted.stderr);
+        assert!(stat(&stats, "osr") >= 1, "{stats:?}");
+        assert!(stat(&stats, "budget_exits") >= 1, "{stats:?}");
+    }
+
+    #[test]
+    #[ignore = "requires NATIVE_JSC pointing at a JavaScriptCore shell"]
+    fn cli_baseline_jit_matches_interpreter_and_pinned_native_jsc() {
+        let native_jsc = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+
+        let cases: &[(&str, &str)] = &[
+            (
+                "hot_arith_double_osr_and_calls",
+                "
+                function leaf(a, b) { return a * 3 + b - 0.5; }
+                function sumLoop(n) {
+                    var acc = 0;
+                    for (var i = 0; i < n; i++) {
+                        acc = acc + leaf(i, i + 1);
+                    }
+                    return acc;
+                }
+                function fib(n) {
+                    if (n <= 1) return n;
+                    return fib(n - 1) + fib(n - 2);
+                }
+                print('loop', sumLoop(610));
+                print('fib', fib(12));
+                ",
+            ),
+            (
+                "property_ic_transitions_getters_setters_and_proxies",
+                "
+                function bump(o, d) { 'use strict'; o.v = o.v + d; return o.v; }
+                function readChain(o) { return o.a + o.b; }
+                var proto = { b: 40 };
+                var obj = Object.create(proto);
+                obj.a = 7;
+                obj.v = 0;
+                for (var i = 0; i < 65; i++) {
+                    bump(obj, 2);
+                    readChain(obj);
+                }
+                var log = '';
+                var backing = 10;
+                var acc = {
+                    get v() { log = log + 'G' + backing + ','; return backing; },
+                    set v(x) {
+                        log = log + 'S' + x + ',';
+                        if (x > 30) throw new RangeError('high');
+                        backing = x;
+                    }
+                };
+                var a1 = bump(acc, 5);
+                var err = 'none';
+                try { bump(acc, 20); } catch (e) { err = e.name + ':' + e.message; }
+                var px = new Proxy({ v: 3 }, {
+                    get(t, k) { return t[k] + 1; },
+                    set(t, k, val) { t[k] = val + 2; return true; }
+                });
+                var p1 = bump(px, 4);
+                var ro = { v: 1 };
+                Object.freeze(ro);
+                var roErr = 'none';
+                try { bump(ro, 1); } catch (e) { roErr = e.name; }
+                print('props', obj.v, readChain(obj), a1, err, log, p1, roErr);
+                ",
+            ),
+            (
+                "callbacks_timers_promises_and_reviver",
+                "
+                function dbl(x) { return x * 2 + 1; }
+                function rev(k, v) { if (k === '') return v; return v + 3; }
+                function job(x) {
+                    var s = x;
+                    for (var i = 0; i < 610; i++) s = s + 1;
+                    return s;
+                }
+                for (var i = 0; i < 55; i++) {
+                    dbl(i);
+                    rev('k', i);
+                }
+                var mapped = [1, 2, 3, 4].map(dbl);
+                var obj = JSON.parse('{\"x\":4,\"y\":9}', rev);
+                print('sync', mapped.join(','), obj.x + obj.y);
+                Promise.resolve(10).then(job).then(function(r) { print('micro', r); });
+                setTimeout(function() { print('timer', job(20)); }, 0);
+                ",
+            ),
+        ];
+
+        for (name, source) in cases {
+            let native = Command::new(&native_jsc)
+                .args(["-e", source])
+                .stdin(Stdio::null())
+                .output()
+                .expect("launch native JSC");
+            assert!(
+                native.status.success() && native.stderr.is_empty(),
+                "native JSC failed on {name}: {native:?}"
+            );
+
+            let interp = run_cli(&["-e", source]);
+            assert!(
+                interp.status.success() && interp.stderr.is_empty(),
+                "{name}: {interp:?}"
+            );
+
+            let jit = run_cli(&["--baseline-jit", "-e", source]);
+            assert!(
+                jit.status.success() && jit.stderr.is_empty(),
+                "{name}: {jit:?}"
+            );
+
+            let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", source]);
+            assert!(jit_stats.status.success(), "{name}: {jit_stats:?}");
+
+            assert_eq!(
+                interp.stdout, native.stdout,
+                "interpreter vs native on {name}"
+            );
+            assert_eq!(
+                jit.stdout, native.stdout,
+                "baseline-jit vs native on {name}"
+            );
+            assert_eq!(
+                jit_stats.stdout, native.stdout,
+                "baseline-jit-stats vs native on {name}"
+            );
+
+            let stats = parse_baseline_stats(&jit_stats.stderr);
+            assert!(stat(&stats, "compiled") >= 1, "{name}: {stats:?}");
+            assert!(
+                stat(&stats, "entries") >= 1 || stat(&stats, "osr") >= 1,
+                "{name}: {stats:?}"
+            );
+        }
+
+        // Multi-file `load(..., 'caller relative')` live differential against native JSC.
+        let dir = TempDir::new("native_load");
+        dir.write(
+            "lib.js",
+            "var libOut = 0; for (var j = 0; j < 20; j++) libOut = libOut + addPair(j, 3); libOut;\n",
+        );
+        let main_path = dir.write(
+            "main.js",
+            "function addPair(a, b) { return a + b; }
+            function callLoad(fn, p) { var base = 5; return base + fn(p, 'caller relative'); }
+            for (var i = 0; i < 55; i++) {
+                addPair(i, 1);
+                callLoad(function(s) { return s.length; }, 'lib.js');
+            }
+            print('load', callLoad(load, 'lib.js'));
+            ",
+        );
+        let main_arg = main_path.to_str().unwrap();
+
+        let native = Command::new(&native_jsc)
+            .arg(main_arg)
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("launch native JSC on loaded script");
+        assert!(
+            native.status.success() && native.stderr.is_empty(),
+            "{native:?}"
+        );
+
+        let interp = Command::new(CLI)
+            .arg(main_arg)
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let jit = Command::new(CLI)
+            .args(["--baseline-jit", main_arg])
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let jit_stats = Command::new(CLI)
+            .args(["--baseline-jit", "--baseline-jit-stats", main_arg])
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        assert!(interp.status.success() && interp.stderr.is_empty());
+        assert!(jit.status.success() && jit.stderr.is_empty());
+        assert!(jit_stats.status.success());
+        assert_eq!(interp.stdout, native.stdout);
+        assert_eq!(jit.stdout, native.stdout);
+        assert_eq!(jit_stats.stdout, native.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "compiled") >= 2, "{stats:?}");
+        assert!(stat(&stats, "call_handoffs") >= 10, "{stats:?}");
+        assert!(stat(&stats, "call_resumes") >= 10, "{stats:?}");
+    }
+}
