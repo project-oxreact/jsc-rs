@@ -614,7 +614,7 @@ impl Parser<'_> {
             self.bump();
             if self.at("(") {
                 if self.context != Context::DerivedConstructor || self.in_field_initializer {
-                    return Err(self.error("super call requires a derived constructor"));
+                    return Err(self.error("super is not valid in this context."));
                 }
             } else if matches!(self.token.kind, TokenKind::Template { .. }) {
                 return Err(self.error("Cannot use super as tag for tagged templates."));

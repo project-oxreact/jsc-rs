@@ -27,6 +27,30 @@ const CASES: &[(&str, &str)] = &[
         "class C{#x;run(){try{eval(\"this.#y\")}catch(e){print(e.message)}try{eval(\"delete this.#x\")}catch(e){print(e.message)}}}new C().run()",
         "Cannot reference undeclared private names: \"#y\"\nCannot delete private field #x.",
     ),
+    (
+        "class A{constructor(n){this.n=n;this.t=new.target}}class B extends A{constructor(n){try{eval('this')}catch(e){print(e.name)}let go=eval(\"()=>eval('super(n)')\");print(go()===this,eval('this.#f()'),this.t===B);try{eval(\"super(9)\")}catch(e){print(e.name)}print(this.n)}#x=this.n+1;#f(){return this.#x}}new B(7)",
+        "ReferenceError\ntrue 8 true\nReferenceError\n7",
+    ),
+    (
+        "let o={};class A{constructor(){print(B.has(o));return o}}class B extends A{static has(v){return eval('#m in v')}#m(){return 5}x=eval('this.#m()');constructor(){(()=>eval(\"super()\"))();print(B.has(o))}}print(new B===o,o.x)",
+        "false\ntrue\ntrue 5",
+    ),
+    (
+        "class A{get v(){return this.n}set v(k){this.n=k}m(){return this}static get s(){return this.name}}class B extends A{get f(){return eval(\"()=>{super.v+=2;return [super.v,super['m']()===this].join()}\")}static g(){return ()=>eval(\"super.s\")}}let b=new B;b.n=4;let f=b.f,g=B.g();gc();print(f(),g(),b.n)",
+        "6,true B 6",
+    ),
+    (
+        "class A {#x=1; m(){function f(){return eval(\"super.x\")}for(let fn of [f,()=>eval(\"super()\"),()=>eval(\"()=>super()\"),()=>eval(\"function f(){super.x}\")])try{fn()}catch(e){print(e.name)}}}new A().m()",
+        "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
+    ),
+    (
+        "class A{}let B=eval(\"(class extends A {#x=9;constructor(){eval('super()')} f(){return eval('this.#x')}})\");gc();print(new B().f())",
+        "9",
+    ),
+    (
+        "class A{constructor(v){if(v)throw 6}}class B extends A{constructor(){try{eval(\"super(1)\")}catch(e){print(e)}eval(\"super(0)\");print(this.y)}y=8}new B",
+        "6\n8",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -98,6 +122,15 @@ fn stress(name: &str) -> String {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
 fn native_class_eval_stress() {
     compare(&stress("private-names-available-on-direct-eval"), "");
+    compare(
+        &stress("private-brand-installed-after-super-call-from-eval"),
+        "",
+    );
+    let source = stress("class-syntax-super-in-eval")
+        .replace("1e4", "3")
+        .replace("1000", "3");
+    assert_eq!(source.matches("i < 3").count(), 4);
+    compare(&source, "");
 }
 
 #[test]

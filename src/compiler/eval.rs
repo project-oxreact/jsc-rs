@@ -16,6 +16,8 @@ struct Context {
     level: u32,
     strict: bool,
     shell: bool,
+    // Absolute function index shared with the enclosing constructor.
+    instance_fields: Option<usize>,
     cost: usize,
 }
 
@@ -28,6 +30,7 @@ pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
         level: 1,
         strict: false,
         shell: true,
+        instance_fields: None,
         cost: 1,
     };
     std::rc::Rc::new(move |source, runtime, offset, budget, base| {
@@ -112,6 +115,7 @@ impl Compiler<'_> {
             level: self.level + 1,
             strict,
             shell: self.shell,
+            instance_fields: self.instance_fields,
             cost,
         };
         Ok(std::rc::Rc::new(
@@ -134,7 +138,6 @@ impl Context {
         *budget = budget
             .checked_sub(self.cost)
             .ok_or(VmError::BudgetExceeded(offset))?;
-        let new_target = self.scopes.iter().any(|s| s.contains_key("new.target"));
         let source = &input.text;
         let (tree, goal) = match &input.goal {
             DynamicGoal::Function(end) => parser::parse_dynamic_function(source, *end)
@@ -146,21 +149,22 @@ impl Context {
                 // Arrows inherit the nearest ordinary function's super
                 // binding. An ordinary nested function hides that of its
                 // enclosing method, even in its direct eval.
-                let super_property = self
+                let context = self
                     .scopes
                     .iter()
                     .rev()
-                    .find(|scope| {
-                        scope.contains_key("super.home") || scope.contains_key("new.target")
+                    .find_map(|scope| {
+                        if scope.contains_key("super.callee") {
+                            Some(parser::Context::DerivedConstructor)
+                        } else if scope.contains_key("super.home") {
+                            Some(parser::Context::Method)
+                        } else if scope.contains_key("new.target") {
+                            Some(parser::Context::Function)
+                        } else {
+                            None
+                        }
                     })
-                    .is_some_and(|scope| scope.contains_key("super.home"));
-                let context = if super_property {
-                    parser::Context::Method
-                } else if new_target {
-                    parser::Context::Function
-                } else {
-                    parser::Context::Script
-                };
+                    .unwrap_or(parser::Context::Script);
                 // Only expose spellings to the parser. Lowering resolves each
                 // use to the nearest captured field, method or accessor slot.
                 let private_names = self
@@ -175,13 +179,7 @@ impl Context {
             }
         }
         .map_err(|err| {
-            let class_scope = self
-                .scopes
-                .iter()
-                .any(|scope| scope.contains_key("class.prototype"));
-            if parser::unsupported_dynamic_syntax(source, &err)
-                || (class_scope && err.message.starts_with("super "))
-            {
+            if parser::unsupported_dynamic_syntax(source, &err) {
                 return VmError::Unsupported {
                     offset,
                     opcode: "eval syntax",
@@ -276,6 +274,9 @@ impl Context {
         let mut eval = Compiler::new(&mut scopes, &mut functions, self.shell, &references, &names);
         eval.level = self.level;
         eval.strict = tree.strict;
+        // A direct super call binds the captured receiver and runs the
+        // same initializer as a call compiled in the constructor body.
+        eval.instance_fields = self.instance_fields;
         eval.eval = true;
         eval.loaded = matches!(goal, Goal::Load);
         eval.emit("op_enter", &[])?;
