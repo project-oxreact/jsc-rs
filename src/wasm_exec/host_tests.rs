@@ -1174,3 +1174,63 @@ fn suspended_stack_and_fuel_are_shared_and_cancellation_drops_only_one_call() {
     assert_eq!(values, args);
     assert_eq!(first.fuel_left(), 0);
 }
+
+#[test]
+fn direct_tail_import_retires_only_its_own_frame() {
+    let mut m = Module::new();
+    let unary = m.ty(&[I32], &[I32]);
+    m.import_func("env", "f", unary);
+    let inner = m.export_func(
+        "inner",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().i32(9).get(0).raw(&[18, 0]),
+    );
+    let outer = m.export_func(
+        "outer",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().i32(7).get(0).call(inner).op(op::I32_ADD),
+    );
+    let bytes = m.build();
+    let mut imports = Imports::new();
+    imports.function(
+        "env",
+        "f",
+        HostFunction::suspending(&[ValueType::I32], &[ValueType::I32], 42),
+    );
+    let instance = Instance::with_imports(&bytes, imports).unwrap();
+    for (index, usage, expected) in [(inner, (0, 0), 5), (outer, (1, 2), 12)] {
+        let fuel = 2 + usage.0 as u64;
+        let suspend = || {
+            let Turn::Import(saved) = instance.begin(index, &[Value::I32(3)], fuel).unwrap() else {
+                panic!()
+            };
+            assert_eq!(saved.usage(), usage);
+            assert_eq!(saved.request.args, [Value::I32(3)]);
+            assert_eq!(instance.fuel_left(), 0);
+            saved
+        };
+        drop(suspend());
+        let Turn::Returned(values) = instance.resume(*suspend(), &[Value::I32(5)], 0).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(values, [Value::I32(expected)]);
+    }
+    let events = log();
+    let mut imports = Imports::new();
+    imports.function(
+        "env",
+        "f",
+        recording(&events, "f", &[I32], vec![Value::I32(5)]),
+    );
+    let mut sync = Instance::with_imports(&bytes, imports).unwrap();
+    assert_eq!(
+        call(&mut sync, "outer", &[Value::I32(3)]),
+        ok(&[Value::I32(12)])
+    );
+    assert_eq!(entries(&events), ["f[I32(3)]"]);
+}

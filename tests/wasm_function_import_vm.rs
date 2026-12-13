@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([32,0,18,0,0])]));var n=0,z=c(b,function(v){n++;gc();return {valueOf:function(){n++;return v+3}}});print(z.x(4),n,c(b,p().neg).x(3));var q=p().neg;for(var i=0;i<36;i++)q=c(b,q).x;print(q(6))",
+        &["7 2 -3", "-6"],
+    ),
+    (
+        "var o={},b=mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0,0]),exports([exp('x',0,1),exp('y',0,2)]),code([body([6,64,18,0,25,11]),body([6,64,16,1,25,15,11,0])]));var n=0,z=c(b,function(){n++;throw o});try{z.x()}catch(e){print(e===o)}print(z.y(),n)",
+        &["true", "undefined 2"],
+    ),
+    (
+        "var n=0,b=mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),sec(8,[1]),code([body([18,0])]));inst(b,{env:{f:function(){n++}}});print(n)",
+        &["1"],
+    ),
+    (
         "var ty=typesec([[[I32,111],[]],[[],[I32]]]);var tag=new WebAssembly.Tag({parameters:['i32','externref']});var b=mod(ty,sec(2,vec([imp('e','tag',[4,0,0]),imp('e','obj',[3,111,0])])),funcs([1]),exports([exp('x',0,0)]),code([body([65,33,35,0,8,0])]));var obj={};var f=inst(b,{e:{tag:tag,obj:obj}}).exports.x;var d=mod(ty,sec(2,vec([imp('e','f',[0,1]),imp('e','tag',[4,0,0])])),funcs([1]),exports([exp('x',0,1)]),code([body([6,I32,16,0,7,0,26,11])]));var x=inst(d,{e:{tag:tag,f:f}}).exports.x;print(x());try{f()}catch(e){gc();print(e.is(tag),e.getArg(tag,1)===obj)}",
         &["33", "true true"],
     ),

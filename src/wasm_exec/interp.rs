@@ -306,9 +306,14 @@ impl State {
     /// Moves the top `keep` values down to operand height `height` and drops
     /// what was between.
     fn unwind(&mut self, sp0: usize, branch: Branch) -> Result<(), Trap> {
+        self.slide(
+            sp0.saturating_add(branch.height as usize),
+            branch.keep as usize,
+        )
+    }
+
+    fn slide(&mut self, to: usize, keep: usize) -> Result<(), Trap> {
         let len = self.stack.len();
-        let keep = branch.keep as usize;
-        let to = sp0.saturating_add(branch.height as usize);
         let from = len.checked_sub(keep).ok_or(Trap::Inconsistent)?;
         if from < to {
             return Err(Trap::Inconsistent);
@@ -744,35 +749,58 @@ pub(super) fn drive(
     };
     let imported = linked.slots.len();
     let mut func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
-    macro_rules! host {
-        ($call:expr) => {
-            if let Some(request) = $call? {
-                // pc already points past the call, even for call_indirect.
-                state.frames.push(Frame {
-                    func: func_index,
-                    pc,
-                    base,
-                    sp0,
-                });
-                return Ok(Some(request));
-            }
-        };
-    }
-
-    // Opens a call to `$callee`, saving the current frame.
-    macro_rules! call {
-        ($callee:expr) => {{
-            let callee: usize = $callee;
-            let next = funcs.get(callee).ok_or(Trap::Inconsistent)?;
-            if state.frames.len() + 1 >= state.max_depth {
-                return Err(Trap::StackOverflow.into());
-            }
+    macro_rules! save_frame {
+        () => {
             state.frames.push(Frame {
                 func: func_index,
                 pc,
                 base,
                 sp0,
-            });
+            })
+        };
+    }
+
+    macro_rules! restore {
+        () => {{
+            let Some(frame) = state.frames.pop() else {
+                return Ok(None);
+            };
+            func_index = frame.func;
+            func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
+            pc = frame.pc;
+            base = frame.base;
+            sp0 = frame.sp0;
+        }};
+    }
+
+    macro_rules! host {
+        ($call:expr) => {
+            host!($call, false)
+        };
+        ($call:expr,$tail:expr) => {{
+            if let Some(request) = $call? {
+                // A tail transfer leaves no return PC or catch site behind.
+                if !$tail {
+                    save_frame!();
+                }
+                return Ok(Some(request));
+            }
+            if $tail {
+                restore!();
+            }
+        }};
+    }
+
+    macro_rules! call {
+        ($callee:expr,$tail:expr) => {{
+            let callee: usize = $callee;
+            let next = funcs.get(callee).ok_or(Trap::Inconsistent)?;
+            if !$tail {
+                if state.frames.len() + 1 >= state.max_depth {
+                    return Err(Trap::StackOverflow.into());
+                }
+                save_frame!();
+            }
             (base, sp0) = state.enter(next)?;
             func = next;
             func_index = callee;
@@ -838,27 +866,24 @@ pub(super) fn drive(
                 branch!(target);
             }
             Op::Return => {
-                let results = func.results as usize;
-                let len = state.stack.len();
-                let from = len.checked_sub(results).ok_or(Trap::Inconsistent)?;
-                if from < base {
-                    return Err(Trap::Inconsistent.into());
+                state.slide(base, func.results as usize)?;
+                restore!();
+            }
+            Op::Call {
+                function,
+                tail,
+                params,
+            } => {
+                let index = function as usize;
+                if tail {
+                    state.slide(base, params as usize)?;
                 }
-                state.stack.copy_within(from..len, base);
-                state.stack.truncate(base + results);
-                match state.frames.pop() {
-                    None => return Ok(None),
-                    Some(frame) => {
-                        func_index = frame.func;
-                        func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
-                        pc = frame.pc;
-                        base = frame.base;
-                        sp0 = frame.sp0;
-                    }
+                if index < imported {
+                    host!(state.call_host(linked, index), tail);
+                } else {
+                    call!(index - imported, tail);
                 }
             }
-            Op::Call(callee) => call!(callee as usize),
-            Op::CallHost(import) => host!(state.call_host(linked, import as usize)),
             Op::CallIndirect { ty, table } if linked.vm_table(table) => {
                 let index = state.pop()? as u32;
                 state.tick()?;
@@ -887,7 +912,7 @@ pub(super) fn drive(
                     if funcs.get(callee - imported).map(|f| f.type_id) != Some(ty) {
                         return Err(Trap::BadSignature.into());
                     }
-                    call!(callee - imported);
+                    call!(callee - imported, false);
                 } else {
                     // A function of another instance that a table holds. The
                     // list is not borrowed while it runs.

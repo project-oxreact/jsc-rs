@@ -1029,12 +1029,10 @@ fn what_the_validator_does_not_model_is_refused() {
     let mut m = Module::new();
     m.export_func("f", &[0x7b], &[], &[], Code::new());
     assert!(!refused(m.build()).is_empty());
-    // Atomics and SIMD are unmodeled; direct return_call is validated but the
-    // executor does not run it.
+    // Atomics and SIMD are unmodeled.
     for body in [
         Code::new().raw(&[0xfe, 0x03, 0x00]),
         Code::new().raw(&[0xfd, 0x0c]),
-        Code::new().raw(&[0x12, 0x00]),
     ] {
         let mut m = Module::new();
         m.export_func("f", &[], &[], &[], body);
@@ -1222,4 +1220,38 @@ fn a_frame_larger_than_the_operand_stack_overflows_instead_of_allocating() {
     };
     let mut instance = Instance::with_limits(&m.build(), limits).unwrap();
     assert_eq!(call(&mut instance, "f", &[]), Ok(vec![]));
+}
+
+#[test]
+fn direct_tail_transfer_reuses_slots_and_charges_each_entry() {
+    let mut m = Module::new();
+    // Each iteration poisons its local and leaves junk below the next argument.
+    m.export_func(
+        "count",
+        &[I32],
+        &[I32],
+        &[(1, I32)],
+        Code::new().raw(&[
+            32, 0, 69, 4, 64, 32, 1, 15, 11, 65, 9, 33, 1, 65, 42, 32, 0, 65, 1, 107, 18, 0,
+        ]),
+    );
+    let mut instance = Instance::with_limits(
+        &m.build(),
+        Limits {
+            max_call_depth: 1,
+            max_stack_slots: 5,
+            fuel: 8,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut instance, "count", &[Value::I32(8)]),
+        Err(Trap::OutOfFuel)
+    );
+    assert_eq!(
+        call(&mut instance, "count", &[Value::I32(7)]),
+        Ok(vec![Value::I32(0)])
+    );
+    assert_eq!(instance.fuel_left(), 0);
 }

@@ -168,8 +168,8 @@
 //! and a module that both imports and defines a memory. Everything
 //! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, indirect
 //! tail calls, GC, typed function references) fails [`Instance::new`] with
-//! [`InstantiateError::Unsupported`]. Direct `return_call` is validated, but
-//! executing it is outside this executor, so it is refused the same way.
+//! [`InstantiateError::Unsupported`]. Direct `return_call` replaces its frame
+//! and charges the target entry against the same fuel budget.
 //! Nothing ever runs partially.
 //!
 //! # Host functions

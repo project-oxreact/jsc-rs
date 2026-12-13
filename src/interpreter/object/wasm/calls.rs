@@ -566,12 +566,22 @@ impl Invocation {
                     let function = cell.wasm_function().ok_or(Error::Heap)?;
                     if !function.wrapper {
                         let depth = &realm.wasm.active;
-                        if depth.get() >= wasm_exec::MAX_HOST_DEPTH {
+                        // A root tail transfer has no language frame to
+                        // resume. Reuse the current VM activation as well.
+                        let replace = call.depth() == 0;
+                        if !replace && depth.get() >= wasm_exec::MAX_HOST_DEPTH {
                             return Err(runtime.wasm_trap(Trap::StackOverflow, site));
                         }
                         let instance = realm.held(cell.0.id)?.object()?.clone();
                         args = std::mem::take(&mut call.request.args);
                         self.transfer(&mut args, &function.instance, &instance, site)?;
+                        if replace {
+                            self.caught
+                                .retain(|&(owner, _, _), _| owner < self.callers.len());
+                            self.instance = instance;
+                            self.function = function;
+                            continue;
+                        }
                         self.callers.push(Caller {
                             call,
                             instance: std::mem::replace(&mut self.instance, instance),

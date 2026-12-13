@@ -50,10 +50,12 @@ pub(super) enum Op {
     },
     /// The end of the function: moves its results to the frame base.
     Return,
-    /// A function of the module, by index among the module's own functions.
-    Call(u32),
-    /// An imported function, by import index.
-    CallHost(u32),
+    /// A direct call, indexed in the module's function space.
+    Call {
+        function: u32,
+        tail: bool,
+        params: u32,
+    },
     ThrowRef,
     Throw {
         tag: u32,
@@ -621,16 +623,23 @@ impl Compiler<'_> {
                     self.become_dead();
                 }
             }
-            0x10 => {
+            0x10 | 0x12 => {
                 let function = self.var_u32()?;
                 if self.live {
                     let (params, results) = self.function_arity(function)?;
-                    let imported = self.env.module.imported_function_count;
-                    let op = match (function as usize).checked_sub(imported) {
-                        Some(own) => Op::Call(own as u32),
-                        None => Op::CallHost(function),
-                    };
-                    self.emit(op, params, results)?;
+                    let tail = op == 0x12;
+                    self.emit(
+                        Op::Call {
+                            function,
+                            tail,
+                            params,
+                        },
+                        params,
+                        if tail { 0 } else { results },
+                    )?;
+                    if tail {
+                        self.become_dead();
+                    }
                 }
             }
             0x11 => {
