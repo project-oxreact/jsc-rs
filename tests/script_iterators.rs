@@ -52,6 +52,11 @@ fn check(cases: &[(&str, &str)], live: bool) {
 
 const PROTOCOL: &[(&str, &str)] = &[
     (
+        "for(let next of [undefined,null,1,false,{toString(){throw 'unexpected'}},Symbol(),3n]){
+            try{Array.from({[Symbol.iterator](){return {next}}})}catch(e){print(e.message)}}",
+        "undefined is not a function\nnull is not a function\n1 is not a function\nfalse is not a function\nObject is not a function\nSymbol() is not a function\n3 is not a function",
+    ),
+    (
         "for(let v of [{},true,false,42,3n,Symbol(),{[Symbol.iterator]:0}]){
          try{for(let x of v){}}catch(e){print(e.message)}}",
         "{} is not iterable\ntrue is not iterable\nfalse is not iterable\nnumber is not iterable\nvalue is not iterable\nvalue is not iterable\n{} is not iterable",

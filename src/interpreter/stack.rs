@@ -1627,21 +1627,21 @@ fn execute_script_inner<B: Copy>(
                                     .and_then(|obj| obj.callback_info())
                                     .filter(|info| !construct || info.constructible)
                                 else {
+                                    let text = block
+                                        .expression_spans
+                                        .get(&offset)
+                                        .and_then(|&(start, end)| source.get(start..end))
+                                        .unwrap_or_default();
                                     let value = if construct {
-                                        let text = block
-                                            .expression_spans
-                                            .get(&offset)
-                                            .and_then(|&(start, end)| source.get(start..end))
-                                            .unwrap_or_default();
                                         realm.not_constructor(
                                             &value,
                                             text,
                                             kind == CallKind::SuperConstruct,
                                         )?
                                     } else {
-                                        realm.exception(
-                                            "TypeError",
-                                            RuntimeValue::text("Value is not a function"),
+                                        realm.call_error(
+                                            &value,
+                                            super::object::Site { offset, text },
                                         )?
                                     };
                                     stack.raise(&mut available, offset, value)?;

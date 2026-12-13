@@ -107,10 +107,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-object-ordinary-toprimitive.js",
         Fails("opcode: \"Symbol.toPrimitive\""),
     ),
-    (
-        "symbol-registry.js",
-        Fails("Unsupported { offset: 361, opcode: \"op_call\" }"),
-    ),
+    ("symbol-registry.js", Passes),
     ("symbol-seal-and-freeze.js", Passes),
     (
         "symbol-species.js",
@@ -122,12 +119,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     ("to-this-symbol.js", Passes),
     // Subclasses and private elements.
-    (
-        // Derived arrays construct successfully. The splice, slice and concat
-        // chain still drops the subclass, tripping the script assertion.
-        "array-symbol-species-lazy-watchpoints.js",
-        Fails("Exception: Error"),
-    ),
+    ("array-symbol-species-lazy-watchpoints.js", Passes),
     (
         "get-private-name-with-different-symbol.js",
         Fails("Unsupported call target at UTF-16 offset 1161"),
@@ -190,7 +182,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("check-symbol-description-oom.js", Fails("StringLimit")),
     (
         "dfg-object-get-own-property-symbols-cross-realm.js",
-        Fails("Unsupported call target"),
+        Fails("Invalid or unsupported binding Object at UTF-16 offset 156"),
     ),
     (
         "has-own-property-name-cache-symbol-keys.js",
@@ -220,7 +212,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "spread-set-cross-realm-symbol-iterator-side-effects.js",
-        Fails("Unsupported call target"),
+        Fails("opcode: \"eval binding\""),
     ),
     (
         "symbol-enumeration-order.js",
@@ -258,11 +250,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "symbol-is-destructed-before-refing-underlying-symbol-impl.js",
         Fails("BudgetExceeded"),
     ),
-    // Calling a symbol: the message does not name the value.
-    (
-        "error-description-on-symbols-should-not-crash.js",
-        Fails("Value is not a function"),
-    ),
+    ("error-description-on-symbols-should-not-crash.js", Passes),
 ];
 
 struct Run {

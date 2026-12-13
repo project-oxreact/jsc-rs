@@ -264,16 +264,39 @@ impl Runtime<'_> {
     }
 
     pub(crate) fn not_callable(&self, site: Site<'_>, value: &R) -> Error {
-        let callee = callee_text(site);
-        let call = String::from_utf16_lossy(site.text);
-        self.throw_type_error(
-            &format!(
-                "{callee} is not a function. (In '{call}', '{callee}' is {})",
-                value_text(value)
-            ),
-            site,
-        )
+        self.throw_type_error(&call_error_message(site, value), site)
     }
+}
+
+impl Realm {
+    pub(in crate::interpreter) fn call_error(
+        self: &Rc<Self>,
+        value: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        self.exception("TypeError", R::text(&call_error_message(site, value)))
+    }
+}
+
+// Calls synthesized by builtins (such as the cached next method of an
+// iterator) have no callee expression. Formatting must never invoke user code.
+fn call_error_message(site: Site<'_>, value: &R) -> String {
+    if site.text.is_empty() {
+        let description = match value {
+            R::Object(o) if o.is_array().unwrap_or(false) => "Array".to_owned(),
+            R::Object(_) | R::RegExp { .. } => "Object".to_owned(),
+            _ => value_text(value),
+        };
+        return format!("{description} is not a function");
+    }
+    let callee = callee_text(site);
+    let call = String::from_utf16_lossy(site.text);
+    let description = match value {
+        R::Symbol(_) => "a Symbol".to_owned(),
+        R::Object(o) if o.is_array().unwrap_or(false) => "an instance of Array".to_owned(),
+        _ => value_text(value),
+    };
+    format!("{callee} is not a function. (In '{call}', '{callee}' is {description})")
 }
 
 fn is_nullish(value: &R) -> bool {
