@@ -2,8 +2,11 @@
 // Original Rust code is BSD-3-Clause (see LICENSE).
 // Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //   Source/JavaScriptCore/b3/B3Procedure.h         (Copyright (C) 2015-2023 Apple Inc.)
-//   Source/JavaScriptCore/b3/B3ProcedureInlines.h   (Copyright (C) 2015 Apple Inc.)
-//   Source/JavaScriptCore/b3/B3SparseCollection.h   (Copyright (C) 2016-2021 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Procedure.cpp       (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3ProcedureInlines.h  (Copyright (C) 2015 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3SparseCollection.h  (Copyright (C) 2016-2021 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3BasicBlock.{h,cpp}  (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Validate.cpp        (Copyright (C) 2015-2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Value.h             (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Const32Value.h      (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Const64Value.h      (Copyright (C) 2015-2016 Apple Inc.)
@@ -15,9 +18,12 @@
 //! A minimal straight-line B3 procedure: the value arena that owns every
 //! [`Value`] and hands out stable [`ValueId`]s, mirroring the pinned
 //! `B3::Procedure::m_values` (`SparseCollection<Value>`) and
-//! `Procedure::add`/`addValueImpl`. No blocks and no control flow: values
-//! are appended to one implicit straight-line list, and `Return` is just a
-//! value like any other.
+//! `Procedure::add`/`addValueImpl`. Blocks are straight-line only: a
+//! procedure owns a list of blocks (`Procedure::addBlock` / `m_blocks`) that
+//! each hold an append-ordered value list (`BasicBlock::append` sets
+//! `value->owner`), with stable [`BlockId`]s, and `validate_block` checks
+//! the B3Validate terminal placement rules. No branch lowering, no
+//! successors/predecessors and no SSA verification yet.
 //!
 //! Construction validates each value like the pinned `Value` constructors
 //! do (`numChildrenForKind`, `typeFor`, payload/opcode match) and then
@@ -29,8 +35,8 @@ use super::common::{
     count_trailing_zeros_i64, popcount_i32, popcount_i64,
 };
 use super::value::{
-    Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId, num_children_for_kind,
-    type_for,
+    BlockId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError, ValueId,
+    num_children_for_kind, type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
@@ -39,11 +45,19 @@ use super::{Const32, Const64, ConstDouble, ConstFloat};
 #[derive(Debug, Default)]
 pub struct Procedure {
     values: Vec<Value>,
+    blocks: Vec<Vec<ValueId>>,
+    /// Owning block of each value (`BasicBlock::append` sets
+    /// `value->owner`); `None` while the value is only in the arena.
+    owner: Vec<Option<BlockId>>,
 }
 
 impl Procedure {
     pub fn new() -> Procedure {
-        Procedure { values: Vec::new() }
+        Procedure {
+            values: Vec::new(),
+            blocks: Vec::new(),
+            owner: Vec::new(),
+        }
     }
 
     /// Number of values in the arena.
@@ -81,7 +95,91 @@ impl Procedure {
         let id = ValueId::new(self.values.len() as u32);
         self.values
             .push(Value::new(id.index(), kind, ty, origin, children, payload));
+        self.owner.push(None);
         Ok(id)
+    }
+
+    /// `Procedure::addBlock`: a new empty block at the next index, like
+    /// the pinned `m_blocks` growth (`BasicBlock(m_blocks.size(), ...)`).
+    /// Returns its stable id.
+    pub fn append_block(&mut self) -> BlockId {
+        let id = BlockId::new(self.blocks.len() as u32);
+        self.blocks.push(Vec::new());
+        id
+    }
+
+    /// Number of blocks, like `Procedure::size()`.
+    pub fn block_len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// All block ids in stable insertion order, like iterating `Procedure`.
+    pub fn blocks(&self) -> impl Iterator<Item = BlockId> + '_ {
+        (0..self.blocks.len() as u32).map(BlockId::new)
+    }
+
+    /// The values of a block in append order, like `BasicBlock::values()`.
+    pub fn block_values(&self, block: BlockId) -> &[ValueId] {
+        &self.blocks[block.index() as usize]
+    }
+
+    /// The owning block of a value, like `Value::owner()`.
+    pub fn owner_of(&self, value: ValueId) -> Option<BlockId> {
+        self.owner[value.index() as usize]
+    }
+
+    /// Explicit membership check: is `value` appended to `block`?
+    pub fn contains(&self, block: BlockId, value: ValueId) -> bool {
+        self.owner_of(value) == Some(block)
+    }
+
+    /// `BasicBlock::append`: append a value to a block and take ownership
+    /// (`value->owner = this`). Rejects duplicate ownership.
+    pub fn append_to_block(&mut self, block: BlockId, value: ValueId) -> Result<(), ValueError> {
+        if (block.index() as usize) >= self.blocks.len() {
+            return Err(ValueError::NotInBlock { value, block });
+        }
+        match self.owner[value.index() as usize] {
+            Some(owner) if owner != block => {
+                return Err(ValueError::DuplicateOwner { value });
+            }
+            Some(_) => return Ok(()), // already in this block: idempotent
+            None => {}
+        }
+        self.blocks[block.index() as usize].push(value);
+        self.owner[value.index() as usize] = Some(block);
+        Ok(())
+    }
+
+    /// B3Validate block rules for straight-line blocks: a block must be
+    /// non-empty, only its last value may have the terminal effect
+    /// (`Return`/`Oops` in this port), and no earlier value may. Returns
+    /// the first violation found.
+    pub fn validate_block(&self, block: BlockId) -> Result<(), ValueError> {
+        let values = &self.blocks[block.index() as usize];
+        if values.is_empty() {
+            return Err(ValueError::BadTerminalPlacement {
+                block,
+                detail: "block must be non-empty",
+            });
+        }
+        for (i, &v) in values.iter().enumerate() {
+            let terminal = self.value(v).is_terminal();
+            if i + 1 == values.len() {
+                if !terminal {
+                    return Err(ValueError::BadTerminalPlacement {
+                        block,
+                        detail: "last value must be terminal (Return/Oops)",
+                    });
+                }
+            } else if terminal {
+                return Err(ValueError::BadTerminalPlacement {
+                    block,
+                    detail: "non-last value must not be terminal",
+                });
+            }
+        }
+        Ok(())
     }
 
     /// `proc.add<Const32Value>(origin, value)`.

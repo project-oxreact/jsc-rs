@@ -7,6 +7,7 @@
 //   Source/JavaScriptCore/b3/B3Type.h         (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Origin.h        (Copyright (C) 2015 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3BasicBlock.h   (Copyright (C) 2015-2023 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h            (Copyright (C) 2014-2019 Apple Inc.)
 // See src/b3/WEBKIT-LICENSES for the complete original notices.
 
@@ -17,9 +18,10 @@
 //!
 //! Scope is deliberately minimal and straight-line: scalar constants,
 //! argument-register values, binary integer arithmetic, `Identity` and
-//! `Return`. No blocks, no control flow, no machine code. Values live in a
-//! [`Procedure`](super::procedure::Procedure) arena and carry a stable
-//! [`ValueId`] (the pinned `Value::m_index`) for their whole lifetime.
+//! `Return`. Values live in a [`Procedure`](super::procedure::Procedure)
+//! arena and carry a stable [`ValueId`] (the pinned `Value::m_index`) plus
+//! a [`BlockId`] handle to their owning basic block (the pinned
+//! `BasicBlock::m_index`). No control flow, no machine code.
 
 /// B3 scalar type, from `b3/B3Type.h` (`TypeKind` without tuples/V128).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -482,6 +484,27 @@ impl ValueId {
     }
 }
 
+/// A stable handle to a basic block in a [`Procedure`](super::procedure::Procedure),
+/// the pinned `BasicBlock::m_index` surfaced as a pointer in C++.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId {
+    index: u32,
+}
+
+impl BlockId {
+    /// Low-level construction from a raw index, like holding the C++
+    /// `BasicBlock*`. Prefer [`Procedure::append_block`](super::procedure::Procedure::append_block);
+    /// an out-of-range id is rejected when used as a block target.
+    pub const fn new(index: u32) -> BlockId {
+        BlockId { index }
+    }
+
+    /// The block's position in the procedure's block list.
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+}
+
 /// Validation failure when constructing a value, the pinned
 /// `Value::badKind` / constructor `RELEASE_ASSERT`s made explicit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -497,6 +520,18 @@ pub enum ValueError {
     /// Payload does not match the opcode (e.g. `Const32` value carrying a
     /// Const64 payload).
     BadPayload { opcode: Opcode },
+    /// A value was appended to a block it does not belong to, or to two
+    /// blocks (`BasicBlock::append` sets `value->owner`; duplicate
+    /// ownership is rejected).
+    DuplicateOwner { value: ValueId },
+    /// Membership check failed: the value is not in the requested block.
+    NotInBlock { value: ValueId, block: BlockId },
+    /// Terminal placement rule from B3Validate: a block's last value must
+    /// have the terminal effect, and no earlier value may.
+    BadTerminalPlacement {
+        block: BlockId,
+        detail: &'static str,
+    },
 }
 
 impl core::fmt::Display for ValueError {
@@ -510,6 +545,15 @@ impl core::fmt::Display for ValueError {
             }
             ValueError::BadPayload { opcode } => {
                 write!(f, "payload does not match opcode {opcode:?}")
+            }
+            ValueError::DuplicateOwner { value } => {
+                write!(f, "value {value:?} already owned by another block")
+            }
+            ValueError::NotInBlock { value, block } => {
+                write!(f, "value {value:?} is not a member of block {block:?}")
+            }
+            ValueError::BadTerminalPlacement { block, detail } => {
+                write!(f, "bad terminal placement in block {block:?}: {detail}")
             }
         }
     }
