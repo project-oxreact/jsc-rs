@@ -4021,6 +4021,7 @@ fn unwind<B: Copy>(
             stack.tasks.reject_request(iterator, value);
             return Ok(None);
         }
+        let request = frame.request;
         if let Some(id) = frame.deferred_body.take() {
             stack
                 .tasks
@@ -4038,7 +4039,6 @@ fn unwind<B: Copy>(
             stack.tasks.finish_callback(promise, Err(value));
             return Ok(None);
         }
-        let request = frame.request;
         stack.pop(available);
         #[cfg(feature = "baseline-jit")]
         if let Some(block_id) = baseline_block {
