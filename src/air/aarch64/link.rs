@@ -666,6 +666,45 @@ fn condition_from_bits(bits: u8) -> Option<Condition> {
     })
 }
 
+/// Re-encode one existing branch instruction against a new target word.
+pub(crate) fn reencode_branch(
+    instruction: u32,
+    from_word: usize,
+    target_word: usize,
+) -> Result<u32, LinkError> {
+    let distance = i64::try_from(target_word)
+        .ok()
+        .and_then(|target| {
+            i64::try_from(from_word)
+                .ok()
+                .and_then(|from| target.checked_sub(from))
+        })
+        .and_then(|words| words.checked_mul(4))
+        .ok_or(LinkError::BranchTooFar {
+            word: from_word,
+            distance: i64::MAX,
+        })?;
+    let word = match decode_word(instruction) {
+        Ok(Decoded::Branch { .. }) => b(distance),
+        Ok(Decoded::BranchCond { condition, .. }) => {
+            let condition =
+                condition_from_bits(condition).ok_or(LinkError::Unsupported(from_word))?;
+            b_cond(condition, distance)
+        }
+        Ok(Decoded::Cbz {
+            register,
+            width,
+            non_zero,
+            ..
+        }) => cbz(register, distance, width, non_zero),
+        _ => return Err(LinkError::NotBranch(from_word)),
+    };
+    word.map_err(|_| LinkError::BranchTooFar {
+        word: from_word,
+        distance,
+    })
+}
+
 fn encode_site(site: Site, word: usize, target_word: usize) -> Result<u32, LinkError> {
     let distance = (target_word as i64 - word as i64) * 4;
     match site.kind {
@@ -841,9 +880,18 @@ fn require_block_target(blocks: &[u32], word: usize, offset: i64) -> Result<(), 
 pub fn verify_branch_forms(linked: &Linked) -> Result<(), LinkError> {
     validate_linked(linked)?;
     let stream = words(&linked.bytes);
+    let call_words: BTreeSet<usize> = linked
+        .veneers
+        .iter()
+        .chain(&linked.tail_veneers)
+        .map(|veneer| veneer.call_word)
+        .collect();
     for record in &linked.branches {
         if record.word >= stream.len() {
             return Err(LinkError::Metadata(record.word));
+        }
+        if call_words.contains(&record.word) {
+            continue;
         }
         let word = record.word;
         match record.form {
@@ -927,39 +975,42 @@ pub fn verify_branch_forms(linked: &Linked) -> Result<(), LinkError> {
 pub fn verify_veneers(linked: &Linked) -> Result<(), LinkError> {
     validate_linked(linked)?;
     let stream = words(&linked.bytes);
-    for veneer in linked.veneers.iter().chain(&linked.tail_veneers) {
-        let direct = linked.veneers.contains(veneer);
-        let target = match decode_word(stream[veneer.call_word]) {
-            Ok(Decoded::Bl { offset }) if direct => branch_target(veneer.call_word, offset)?,
-            Ok(Decoded::Branch { offset }) if !direct => branch_target(veneer.call_word, offset)?,
-            _ => return Err(LinkError::BranchMismatch(veneer.call_word)),
-        };
-        if target != veneer.veneer_word {
-            return Err(LinkError::BranchMismatch(veneer.call_word));
-        }
-        if veneer.veneer_word + 2 >= stream.len() {
-            return Err(LinkError::BranchMismatch(veneer.veneer_word));
-        }
-        let literal_word = match decode_word(stream[veneer.veneer_word]) {
-            Ok(Decoded::LoadLiteral { offset, .. }) => {
-                let target = veneer.veneer_word as i64 * 4 + offset;
-                usize::try_from(target / 4)
-                    .map_err(|_| LinkError::BranchMismatch(veneer.veneer_word))?
+    for (veneers, direct) in [(&linked.veneers, true), (&linked.tail_veneers, false)] {
+        for veneer in veneers {
+            let target = match decode_word(stream[veneer.call_word]) {
+                Ok(Decoded::Bl { offset }) if direct => branch_target(veneer.call_word, offset)?,
+                Ok(Decoded::Branch { offset }) if !direct => {
+                    branch_target(veneer.call_word, offset)?
+                }
+                _ => return Err(LinkError::BranchMismatch(veneer.call_word)),
+            };
+            if target != veneer.veneer_word {
+                return Err(LinkError::BranchMismatch(veneer.call_word));
             }
-            _ => return Err(LinkError::BranchMismatch(veneer.veneer_word)),
-        };
-        if !matches!(
-            decode_word(stream[veneer.veneer_word + 1]),
-            Ok(Decoded::Br { .. })
-        ) {
-            return Err(LinkError::BranchMismatch(veneer.veneer_word + 1));
-        }
-        if !linked
-            .literals
-            .iter()
-            .any(|literal| literal.word == literal_word && literal.symbol == veneer.symbol)
-        {
-            return Err(LinkError::BranchMismatch(literal_word));
+            if veneer.veneer_word + 1 >= stream.len() {
+                return Err(LinkError::BranchMismatch(veneer.veneer_word));
+            }
+            let literal_word = match decode_word(stream[veneer.veneer_word]) {
+                Ok(Decoded::LoadLiteral { offset, .. }) => {
+                    let target = veneer.veneer_word as i64 * 4 + offset;
+                    usize::try_from(target / 4)
+                        .map_err(|_| LinkError::BranchMismatch(veneer.veneer_word))?
+                }
+                _ => return Err(LinkError::BranchMismatch(veneer.veneer_word)),
+            };
+            if !matches!(
+                decode_word(stream[veneer.veneer_word + 1]),
+                Ok(Decoded::Br { .. })
+            ) {
+                return Err(LinkError::BranchMismatch(veneer.veneer_word + 1));
+            }
+            if !linked
+                .literals
+                .iter()
+                .any(|literal| literal.word == literal_word && literal.symbol == veneer.symbol)
+            {
+                return Err(LinkError::BranchMismatch(literal_word));
+            }
         }
     }
     Ok(())

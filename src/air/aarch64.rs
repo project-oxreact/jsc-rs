@@ -26,6 +26,8 @@ mod frame;
 mod link;
 mod lower;
 mod registers;
+mod relocate;
+mod schedule;
 mod select;
 mod ssa;
 mod unwind;
@@ -58,11 +60,18 @@ pub use registers::{
     DEFAULT_GP_PALETTE, FP, LR, PLATFORM, SCRATCH0, SCRATCH1, SP, is_allocatable_fp,
     is_allocatable_gpr, is_callee_saved_fp, is_callee_saved_gpr,
 };
+pub use relocate::{
+    RelocationError, ResolvedPatch, SymbolBinding, apply_symbol_bindings, plan_symbol_bindings,
+};
+pub use schedule::{
+    PlacedLiteral, PlacedTrampoline, PlacedVeneer, ScheduleError, ScheduleOptions, ScheduleWindow,
+    Scheduled, VeneerKind, schedule_blocks, schedule_lowering, validate_adr_ranges,
+};
 pub use select::{SelectError, Selected, select_b3};
 pub use ssa::{SsaBlock, SsaError, SsaFunction, SsaPhi, SsaTerm, select_ssa};
 pub use unwind::{
-    FrameStackMap, UnwindError, UnwindInterval, UnwindPlan, derive_unwind, interval_at,
-    interval_saves, intervals_are_bounded,
+    ExceptionInterval, FrameStackMap, UnwindError, UnwindInterval, UnwindPlan, derive_unwind,
+    interval_at, interval_saves, intervals_are_bounded, remap_unwind,
 };
 
 pub use encoding::{

@@ -5537,3 +5537,567 @@ fn verifiers_reject_a_changed_branch_or_veneer_word() {
     bad.bytes[veneer * 4..veneer * 4 + 4].copy_from_slice(&RET.to_le_bytes());
     assert_eq!(verify_veneers(&bad), Err(LinkError::BranchMismatch(veneer)));
 }
+
+fn read_u64(bytes: &[u8], word: usize) -> u64 {
+    let start = word * 4;
+    u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
+}
+
+#[test]
+fn symbol_bindings_patch_direct_calls_and_absolute_literals() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 0,
+        symbol: 7,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    assert_eq!(linked.literals.len(), 1);
+    assert_eq!(read_u64(&linked.bytes, linked.literals[0].word), 0);
+    let plan = plan_symbol_bindings(&linked, &[SymbolBinding::new(7, 0x2000)]).unwrap();
+    assert_eq!(plan.len(), linked.relocations.len());
+    assert!(
+        plan.iter()
+            .any(|patch| patch.kind == RelocationKind::Absolute64 && patch.value == 0x2000)
+    );
+    let patched = apply_symbol_bindings(&linked, &[SymbolBinding::new(7, 0x2000)]).unwrap();
+    assert_eq!(
+        decode_word(words(&patched.bytes)[0]),
+        Ok(Decoded::Bl { offset: 0x2000 })
+    );
+    assert_eq!(read_u64(&patched.bytes, linked.literals[0].word), 0x2000);
+    let literal19 = linked
+        .relocations
+        .iter()
+        .find(|relocation| relocation.kind == RelocationKind::Literal19)
+        .unwrap();
+    let Decoded::LoadLiteral { offset, .. } =
+        decode_word(words(&patched.bytes)[literal19.word]).unwrap()
+    else {
+        panic!("expected literal load");
+    };
+    assert_eq!(
+        (literal19.word as i64 * 4 + offset) / 4,
+        linked.literals[0].word as i64
+    );
+}
+
+#[test]
+fn symbolic_relocation_rejects_bad_sites_without_changing_input() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 0,
+        symbol: 7,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    let original = linked.clone();
+    let bindings = [SymbolBinding::new(7, 0x2000)];
+
+    assert_eq!(
+        apply_symbol_bindings(&linked, &[bindings[0], bindings[0]]),
+        Err(RelocationError::DuplicateBinding(7))
+    );
+    assert_eq!(
+        apply_symbol_bindings(&linked, &[SymbolBinding::new(7, 0x2001)]),
+        Err(RelocationError::MisalignedAddress(7))
+    );
+    assert_eq!(
+        apply_symbol_bindings(&linked, &[]),
+        Err(RelocationError::MissingBinding(7))
+    );
+    assert_eq!(
+        apply_symbol_bindings(&linked, &[SymbolBinding::new(7, 0x8000_0000_0000)]),
+        Err(RelocationError::OutOfRange {
+            word: 0,
+            distance: 0x8000_0000_0000
+        })
+    );
+
+    let mut duplicate = linked.clone();
+    duplicate.relocations.push(Relocation {
+        word: 0,
+        symbol: 7,
+        kind: RelocationKind::Call26,
+    });
+    assert_eq!(
+        apply_symbol_bindings(&duplicate, &bindings),
+        Err(RelocationError::DuplicateSite(0))
+    );
+
+    let mut wrong = linked.clone();
+    wrong.relocations.push(Relocation {
+        word: 1,
+        symbol: 7,
+        kind: RelocationKind::Call26,
+    });
+    assert_eq!(
+        apply_symbol_bindings(&wrong, &bindings),
+        Err(RelocationError::WrongKind {
+            word: 1,
+            kind: RelocationKind::Call26
+        })
+    );
+
+    let mut misaligned = linked.clone();
+    misaligned.relocations.push(Relocation {
+        word: 3,
+        symbol: 7,
+        kind: RelocationKind::Absolute64,
+    });
+    assert_eq!(
+        apply_symbol_bindings(&misaligned, &bindings),
+        Err(RelocationError::MisalignedSite(3))
+    );
+
+    let mut cut = linked.clone();
+    cut.bytes.truncate(3);
+    assert_eq!(
+        apply_symbol_bindings(&cut, &bindings),
+        Err(RelocationError::Length(3))
+    );
+
+    assert_eq!(linked, original);
+}
+
+fn two_word_call_fixture() -> LinkInput {
+    let mut bytes = Vec::new();
+    for _ in 0..4 {
+        bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+        bytes.extend_from_slice(&RET.to_le_bytes());
+    }
+    let mut input = LinkInput::new(bytes, vec![0, 8, 16, 24]);
+    for word in [0, 2, 4, 6] {
+        input.calls.push(DirectCall {
+            word,
+            symbol: 7,
+            external: true,
+        });
+    }
+    input
+}
+
+#[test]
+fn physical_windows_place_reused_direct_veneers_and_aligned_literals() {
+    let linked = link(two_word_call_fixture()).unwrap();
+    assert_eq!(linked.veneers.len(), 4);
+    assert_eq!(linked.literals.len(), 1);
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 2,
+            veneer_window_words: 0,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.linked.veneers.len(), 4);
+    assert_eq!(scheduled.linked.literals.len(), 4);
+    assert_eq!(scheduled.windows.len(), 4);
+    for window in &scheduled.windows {
+        assert!(window.pool_start <= window.pool_end);
+        assert_eq!(window.veneers.len(), 1);
+        assert_eq!(window.literals.len(), 1);
+    }
+    for literal in &scheduled.linked.literals {
+        assert_eq!(literal.word % 2, 0);
+    }
+    let stream = words(&scheduled.linked.bytes);
+    let call_words: Vec<usize> = [0, 2, 4, 6]
+        .into_iter()
+        .map(|old| scheduled.source_map[old])
+        .collect();
+    for (index, &call) in call_words.iter().enumerate() {
+        let Ok(Decoded::Bl { offset }) = decode_word(stream[call]) else {
+            panic!("expected bl at {call}: {:08x}", stream[call]);
+        };
+        assert_eq!(
+            (call as i64 * 4 + offset) / 4,
+            scheduled.veneers[index].veneer_word as i64
+        );
+    }
+    verify_veneers(&scheduled.linked).unwrap();
+    let patched =
+        apply_symbol_bindings(&scheduled.linked, &[SymbolBinding::new(7, 0x2000)]).unwrap();
+    let patched_words = words(&patched.bytes);
+    for &call in &call_words {
+        assert_eq!(
+            decode_word(patched_words[call]),
+            Ok(Decoded::Bl {
+                offset: 0x2000 - call as i64 * 4
+            })
+        );
+    }
+    for literal in &scheduled.linked.literals {
+        assert_eq!(read_u64(&patched.bytes, literal.word), 0x2000);
+    }
+
+    let reused = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 2,
+            veneer_window_words: 64,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert!(reused.veneers.len() < scheduled.veneers.len());
+    assert_eq!(reused.veneers.len(), 1);
+    let reused_words = words(&reused.linked.bytes);
+    let first_veneer = reused.veneers[0].veneer_word as i64;
+    for &call in reused.veneers[0].calls.iter() {
+        let Ok(Decoded::Bl { offset }) = decode_word(reused_words[call]) else {
+            panic!("expected reused bl");
+        };
+        assert_eq!((call as i64 * 4 + offset) / 4, first_veneer);
+    }
+}
+
+#[test]
+fn physical_scheduling_pads_to_an_aligned_literal_pool() {
+    let value = Tmp::gp(1);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0xd280_0020u32.to_le_bytes());
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 1,
+        symbol: 5,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 8,
+            veneer_window_words: 0,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.windows[0].pool_start, 3);
+    assert_eq!(scheduled.linked.literals[0].word, 4);
+    assert_eq!(words(&scheduled.linked.bytes)[3], 0);
+    assert_eq!(scheduled.linked.literals[0].word % 2, 0);
+    let _ = value;
+}
+
+#[test]
+fn physical_scheduling_places_tail_veneers_and_conditional_blocks() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&b(16).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&b(8).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0, 4, 8, 12, 16]);
+    for word in [0, 2] {
+        input.tail_calls.push(DirectCall {
+            word,
+            symbol: 9,
+            external: true,
+        });
+    }
+    let linked = link(input).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 2,
+            veneer_window_words: 0,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.veneers.len(), 2);
+    assert_eq!(scheduled.linked.tail_veneers.len(), 2);
+    assert_eq!(scheduled.linked.literals.len(), 2);
+    verify_veneers(&scheduled.linked).unwrap();
+    verify_branch_forms(&scheduled.linked).unwrap();
+    let patched =
+        apply_symbol_bindings(&scheduled.linked, &[SymbolBinding::new(9, 0x3000)]).unwrap();
+    for call in [0, scheduled.source_map[2]] {
+        assert_eq!(
+            decode_word(words(&patched.bytes)[call]),
+            Ok(Decoded::Branch {
+                offset: 0x3000 - call as i64 * 4
+            })
+        );
+    }
+    let reused = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 2,
+            veneer_window_words: 64,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(reused.veneers.len(), 1);
+    assert_eq!(reused.veneers[0].calls.len(), 2);
+
+    let (lowering, _, _) = linked_inversion_example(1);
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 4,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    verify_branch_forms(&scheduled.linked).unwrap();
+    let machine = run_to_ret(&scheduled.linked.bytes);
+    assert_eq!(machine.gp[2], 10);
+
+    let expanded = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            conditional_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        expanded
+            .branches
+            .iter()
+            .any(|branch| branch.form == BranchForm::Expanded)
+    );
+    let scheduled = schedule_blocks(
+        &expanded,
+        ScheduleOptions {
+            max_island_words: 8,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    verify_branch_forms(&scheduled.linked).unwrap();
+    let machine = run_to_ret(&scheduled.linked.bytes);
+    assert_eq!(machine.gp[2], 10);
+}
+
+#[test]
+fn physical_scheduling_keeps_cold_trampolines_in_the_source_window() {
+    let value = Tmp::gp(1);
+    let procedure = Procedure::new([
+        AirBlock::new(
+            [
+                Op::MoveImm {
+                    dst: value,
+                    value: 1,
+                    width: 8,
+                },
+                Op::Branch { target: 2 },
+            ],
+            [2],
+        ),
+        AirBlock::new([Op::Ret], []),
+        AirBlock::new([Op::Ret], []),
+    ]);
+    let mut options = procedure.allocate_options();
+    options.gp.precolored.insert(value, 0);
+    let allocated = allocate_with(&procedure, options);
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = link_with_options(
+        LinkInput::from_lowering(&lowering),
+        LinkOptions {
+            branch_range_words: 0,
+            ..LinkOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(linked.local_veneers.len(), 1);
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 8,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.linked.local_veneers.len(), 1);
+    assert!(
+        scheduled
+            .windows
+            .iter()
+            .any(|window| !window.trampolines.is_empty())
+    );
+    verify_branch_forms(&scheduled.linked).unwrap();
+    let _ = run_to_ret(&scheduled.linked.bytes);
+}
+
+#[test]
+fn physical_scheduling_refuses_table_data() {
+    let function = switch_function(vec![(-2, 1), (0, 2), (2, 3)], 4, true);
+    let selected = select_ssa(&function).unwrap();
+    let allocated = selected.allocate().unwrap();
+    let lowering = lower(&selected.procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    assert!(!linked.tables.is_empty());
+    assert_eq!(
+        schedule_blocks(&linked, ScheduleOptions::default()),
+        Err(ScheduleError::UnsupportedData)
+    );
+}
+
+#[test]
+fn physical_scheduling_remaps_metadata_and_unwind_boundaries() {
+    let mut input = two_word_call_fixture();
+    input.origins.push(LinkOrigin {
+        word: 0,
+        bytecode_index: 3,
+    });
+    input.stack_maps.push(StackMap {
+        word: 2,
+        live: vec![19],
+    });
+    input.register_locations.push(RegisterLocation {
+        word: 4,
+        register: 19,
+        slot: -8,
+    });
+    let linked = link(input).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 2,
+            veneer_window_words: 0,
+            literal_align_words: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.linked.origins[0].word, scheduled.source_map[0]);
+    assert_eq!(scheduled.linked.stack_maps[0].word, scheduled.source_map[2]);
+    assert_eq!(
+        scheduled.linked.register_locations[0].word,
+        scheduled.source_map[4]
+    );
+
+    let value = Tmp::gp(1);
+    let procedure = Procedure::new([AirBlock::new(
+        [
+            Op::MoveImm {
+                dst: value,
+                value: 1,
+                width: 8,
+            },
+            Op::Ret,
+        ],
+        [],
+    )]);
+    let allocated = allocate_with(&procedure, procedure.allocate_options());
+    let lowering = lower(&procedure, &allocated).unwrap();
+    let linked = link(LinkInput::from_lowering(&lowering)).unwrap();
+    let mut plan = derive_unwind(&lowering, &linked).unwrap();
+    let block = (linked.blocks[0] as usize) / 4;
+    plan.exceptions.push(ExceptionInterval {
+        start_word: block,
+        end_word: block + 1,
+        handler_word: block,
+    });
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 8,
+            ..ScheduleOptions::default()
+        },
+    )
+    .unwrap();
+    let remapped = scheduled.remap_unwind(&plan).unwrap();
+    assert_eq!(
+        remapped.exceptions[0].start_word,
+        (scheduled.linked.blocks[0] as usize) / 4
+    );
+    assert!(
+        remapped
+            .intervals
+            .iter()
+            .all(|interval| interval.start_word <= interval.end_word)
+    );
+    assert!(intervals_are_bounded(&remapped, scheduled.linked.words()));
+    let mut dropped = scheduled.source_map.clone();
+    dropped[block] = usize::MAX;
+    assert_eq!(
+        remap_unwind(&plan, &dropped),
+        Err(UnwindError::Offset(block))
+    );
+}
+
+#[test]
+fn scheduled_pool_words_match_the_assembler_oracle() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&bl(0).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let mut input = LinkInput::new(bytes, vec![0]);
+    input.calls.push(DirectCall {
+        word: 0,
+        symbol: 5,
+        external: true,
+    });
+    let linked = link(input).unwrap();
+    let scheduled = schedule_blocks(&linked, ScheduleOptions::default()).unwrap();
+    // clang -target arm64-apple-macos11
+    assert_eq!(
+        words(&scheduled.linked.bytes),
+        [0x9400_0004, RET, 0, 0, 0x58ff_ffd0, 0xd61f_0200]
+    );
+    let patched =
+        apply_symbol_bindings(&scheduled.linked, &[SymbolBinding::new(5, 0x2000)]).unwrap();
+    assert_eq!(words(&patched.bytes)[0], 0x9400_0800);
+    assert_eq!(read_u64(&patched.bytes, 2), 0x2000);
+}
+
+#[test]
+fn physical_scheduling_rejects_adr_records_without_partial_output() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&RET.to_le_bytes());
+    let linked = link(LinkInput::new(bytes, vec![0])).unwrap();
+    let mut with_adr = linked.clone();
+    with_adr.adrs.push(AdrRecord { word: 0, table: 0 });
+    assert_eq!(
+        schedule_blocks(&with_adr, ScheduleOptions::default()),
+        Err(ScheduleError::AdrOutOfRange(0))
+    );
+
+    let mut far_adr = linked.clone();
+    far_adr.tables.push(LinkedJumpTable {
+        base_word: 1 << 21,
+        entries: Vec::new(),
+    });
+    far_adr.adrs.push(AdrRecord { word: 0, table: 0 });
+    assert_eq!(
+        validate_adr_ranges(&far_adr),
+        Err(ScheduleError::AdrOutOfRange(0))
+    );
+    assert_eq!(linked.adrs.len(), 0);
+}
+
+#[test]
+fn physical_literal_pool_alignment_keeps_each_slot_eight_byte_aligned() {
+    let mut input = two_word_call_fixture();
+    for call in &mut input.calls {
+        call.symbol = 7 + (call.word / 2) as u32;
+    }
+    let linked = link(input).unwrap();
+    let scheduled = schedule_blocks(
+        &linked,
+        ScheduleOptions {
+            max_island_words: 4,
+            veneer_window_words: 0,
+            literal_align_words: 4,
+        },
+    )
+    .unwrap();
+    assert_eq!(scheduled.windows[0].pool_start % 4, 0);
+    assert_eq!(scheduled.windows[0].literals.len(), 2);
+    for &literal in &scheduled.windows[0].literals {
+        assert_eq!(scheduled.literals[literal].word % 2, 0);
+    }
+}

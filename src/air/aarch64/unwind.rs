@@ -40,11 +40,20 @@ pub struct FrameStackMap {
     pub registers: Vec<RegisterLocation>,
 }
 
+/// One modeled exception range and its final handler word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExceptionInterval {
+    pub start_word: usize,
+    pub end_word: usize,
+    pub handler_word: usize,
+}
+
 /// Unwind intervals plus the frame map they describe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnwindPlan {
     pub intervals: Vec<UnwindInterval>,
     pub stack_map: FrameStackMap,
+    pub exceptions: Vec<ExceptionInterval>,
 }
 
 /// Why unwind metadata could not be derived.
@@ -333,6 +342,7 @@ pub fn derive_unwind(lowering: &Lowering, linked: &Linked) -> Result<UnwindPlan,
         .collect();
     Ok(UnwindPlan {
         intervals,
+        exceptions: Vec::new(),
         stack_map: FrameStackMap {
             frame_size: frame.frame_size,
             call_area: frame.call_area,
@@ -340,6 +350,86 @@ pub fn derive_unwind(lowering: &Lowering, linked: &Linked) -> Result<UnwindPlan,
             save_area: frame.save_area,
             spill_area: frame.spill_area,
             saves: frame.saves.clone(),
+            safepoints,
+            registers,
+        },
+    })
+}
+
+/// Remap a plan from pre-layout words to final words.
+pub fn remap_unwind(plan: &UnwindPlan, map: &[usize]) -> Result<UnwindPlan, UnwindError> {
+    let remap = |word: usize| -> Result<usize, UnwindError> {
+        map.get(word)
+            .copied()
+            .filter(|word| *word != usize::MAX)
+            .ok_or(UnwindError::Offset(word))
+    };
+    let remap_boundary = |word: usize| -> Result<usize, UnwindError> {
+        if let Some(mapped) = map.get(word).copied().filter(|word| *word != usize::MAX) {
+            return Ok(mapped);
+        }
+        if word > 0
+            && let Some(mapped) = map
+                .get(word - 1)
+                .copied()
+                .filter(|word| *word != usize::MAX)
+        {
+            return mapped.checked_add(1).ok_or(UnwindError::Offset(word));
+        }
+        Err(UnwindError::Offset(word))
+    };
+    let intervals = plan
+        .intervals
+        .iter()
+        .map(|interval| {
+            Ok(UnwindInterval {
+                start_word: remap(interval.start_word)?,
+                end_word: remap_boundary(interval.end_word)?,
+                sp_offset: interval.sp_offset,
+                frame_size: interval.frame_size,
+                saves: interval.saves.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, UnwindError>>()?;
+    let exceptions = plan
+        .exceptions
+        .iter()
+        .map(|exception| {
+            Ok(ExceptionInterval {
+                start_word: remap(exception.start_word)?,
+                end_word: remap_boundary(exception.end_word)?,
+                handler_word: remap(exception.handler_word)?,
+            })
+        })
+        .collect::<Result<Vec<_>, UnwindError>>()?;
+    let safepoints = plan
+        .stack_map
+        .safepoints
+        .iter()
+        .map(|word| remap(*word))
+        .collect::<Result<Vec<_>, UnwindError>>()?;
+    let registers = plan
+        .stack_map
+        .registers
+        .iter()
+        .map(|location| {
+            Ok(RegisterLocation {
+                word: remap(location.word)?,
+                register: location.register,
+                slot: location.slot,
+            })
+        })
+        .collect::<Result<Vec<_>, UnwindError>>()?;
+    Ok(UnwindPlan {
+        intervals,
+        exceptions,
+        stack_map: FrameStackMap {
+            frame_size: plan.stack_map.frame_size,
+            call_area: plan.stack_map.call_area,
+            scratch_area: plan.stack_map.scratch_area,
+            save_area: plan.stack_map.save_area,
+            spill_area: plan.stack_map.spill_area,
+            saves: plan.stack_map.saves.clone(),
             safepoints,
             registers,
         },
