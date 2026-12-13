@@ -4,7 +4,7 @@
 
 use super::mutation::{Cost, LENGTH, data, edit, link};
 use super::{
-    Entry, Failure, MAX_OBJECTS, Object, ObjectRef, OpaqueJSContext, Properties, PropertyKey,
+    Entry, Failure, Key, MAX_OBJECTS, Object, ObjectRef, OpaqueJSContext, Properties, PropertyKey,
     RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, fresh_id, register_immediate,
 };
 use std::sync::Arc;
@@ -61,7 +61,7 @@ impl Prototypes {
                     value: Value::Object(Arc::new(Object::Data {
                         id,
                         array,
-                        properties,
+                        properties: Box::new(properties),
                     })),
                     protections: 0,
                 },
@@ -175,12 +175,16 @@ impl<'a> Chain<'a> {
     }
 
     pub(super) fn lookup(self, key: &[u16]) -> Result<Option<Field>, Failure> {
+        self.lookup_key(Key::Name(key))
+    }
+
+    pub(super) fn lookup_key(self, key: Key<'_>) -> Result<Option<Field>, Failure> {
         for level in self {
             let (_, _, props) = level?;
-            if let Some(slot) = props.lookup.get(key) {
-                return Ok(Some(Field::Data(*slot)));
+            if let Some(slot) = key.slot(props) {
+                return Ok(Some(Field::Data(slot)));
             }
-            if props.legacy_proto && legacy_name(key) {
+            if props.legacy_proto && key.name().is_some_and(legacy_name) {
                 return Ok(Some(Field::LegacyPrototype));
             }
         }

@@ -188,7 +188,7 @@ impl Snapshot {
         let object = Object::Data {
             id,
             array: false,
-            properties,
+            properties: Box::new(properties),
         };
         self.entries.insert(id, Value::Object(Arc::new(object)));
         Ok(id)
@@ -364,6 +364,12 @@ pub(super) fn primitive(values: &Values, id: usize) -> Result<Option<Value>, Fai
     match typed {
         Typed::Buffer(_) => text.push_str("[object ArrayBuffer]"),
         Typed::View(v) => {
+            // The built-in toString dispatches through the receiver's join.
+            // A shadowing property invalidates the element-joining fast path.
+            let join: Vec<_> = "join".encode_utf16().collect();
+            if super::Chain::new(values, Some(id)).lookup(&join)?.is_some() {
+                return Err(Failure::Unsupported);
+            }
             if v.length > 1 << 16 {
                 return Err(Failure::Execution);
             }

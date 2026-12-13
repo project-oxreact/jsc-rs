@@ -326,7 +326,7 @@ impl OpaqueJSContext {
         let object = Object::Data {
             id,
             array: false,
-            properties,
+            properties: Box::new(properties),
         };
         graph.entries.insert(id, Value::Object(Arc::new(object)));
         self.publish(graph, id)

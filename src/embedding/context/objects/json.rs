@@ -56,7 +56,7 @@ impl OpaqueJSContext {
                 Value::Object(Arc::new(Object::Data {
                     id,
                     array,
-                    properties,
+                    properties: Box::new(properties),
                 })),
             );
         }

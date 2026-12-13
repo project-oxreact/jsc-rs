@@ -39,9 +39,34 @@ pub(in crate::embedding) struct Properties {
     legacy_proto: bool,
     ordered: Vec<Arc<[u16]>>,
     lookup: HashMap<Arc<[u16]>, Slot>,
+    // Symbols are never included in string enumeration or JSON.
+    symbols: HashMap<usize, Slot>,
     units: usize,
     // Count links in both directions to budget a whole connected graph.
     links: HashMap<usize, usize>,
+}
+
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    Name(&'a [u16]),
+    Symbol(usize),
+}
+
+impl<'a> Key<'a> {
+    fn name(self) -> Option<&'a [u16]> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Symbol(_) => None,
+        }
+    }
+
+    fn slot(self, props: &Properties) -> Option<Slot> {
+        match self {
+            Self::Name(name) => props.lookup.get(name),
+            Self::Symbol(id) => props.symbols.get(&id),
+        }
+        .copied()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -49,7 +74,7 @@ pub(in crate::embedding) enum Object {
     Data {
         id: usize,
         array: bool,
-        properties: Properties,
+        properties: Box<Properties>,
     },
     Boxed(Value),
 }
@@ -266,7 +291,7 @@ impl Snapshot {
             let data = Object::Data {
                 id,
                 array,
-                properties,
+                properties: Box::new(properties),
             };
             self.entries.insert(id, Value::Object(Arc::new(data)));
         }
@@ -396,42 +421,82 @@ impl OpaqueJSContext {
         }
     }
 
+    // Resolve ToPropertyKey and access the receiver under the same group lock.
+    // The built-in string hint conversions never call back into client code.
+    fn with_key<T>(
+        &self,
+        id: usize,
+        action: impl FnOnce(&mut Values, Key<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        let input = date::string_input(&values, id)?;
+        let primitive = match &input {
+            Value::Object(object) => object.unbox()?,
+            other => other,
+        };
+        if let Value::Symbol(identity) = primitive {
+            // Boxed and direct symbols share the same allocation. Every issued
+            // symbol stays live until its group's entire property store retires.
+            return action(&mut values, Key::Symbol(Arc::as_ptr(identity).addr()));
+        }
+        action(&mut values, Key::Name(&primitive.text()?))
+    }
+
+    pub(in crate::embedding) fn has_for_key(&self, id: usize, key: usize) -> Result<bool, Failure> {
+        self.with_key(key, |values, key| {
+            Ok(Self::property(values, id, key)?.is_some())
+        })
+    }
+
+    pub(in crate::embedding) fn get_for_key(
+        &self,
+        id: usize,
+        key: usize,
+    ) -> Result<usize, Failure> {
+        let property = self.with_key(key, |values, key| Self::property(values, id, key))?;
+        self.property_value(property)
+    }
+
     // A presence check must distinguish holes from stored undefined and
     // must not allocate a value for each character of a boxed string.
-    fn property(&self, id: usize, key: &[u16]) -> Result<Option<Property>, Failure> {
-        let values = self.values.lock().map_err(|_| Failure::Execution)?;
+    fn property(values: &Values, id: usize, key: Key<'_>) -> Result<Option<Property>, Failure> {
         let object = match &values.get(&id).ok_or(Failure::Unsupported)?.value {
             Value::Object(object) => object,
             Value::Exception(_) => return Ok(None),
             _ => return Err(Failure::Unsupported),
         };
         if let Object::Data { properties, .. } = object.as_ref()
-            && let Some(field) = properties.typed.as_ref().and_then(|t| t.key(key))
+            && let Key::Name(name) = key
+            && let Some(field) = properties.typed.as_ref().and_then(|t| t.key(name))
         {
             return Ok(match field {
                 typed::Key::Metadata(p) => Some(p),
-                typed::Key::Index(v, Some(i)) => Some(Property::Element(v.read(&values, i)?)),
+                typed::Key::Index(v, Some(i)) => Some(Property::Element(v.read(values, i)?)),
                 typed::Key::Index(_, None) => None,
             });
         }
         Ok(match object.as_ref() {
-            Object::Data { properties, .. } => match Chain::new(&values, Some(id)).lookup(key)? {
-                Some(Field::Data(slot)) if slot.is_regexp_getter() => {
-                    Some(regexp::read(&values, id, properties, key, slot.id)?)
+            Object::Data { properties, .. } => {
+                match Chain::new(values, Some(id)).lookup_key(key)? {
+                    Some(Field::Data(slot)) if slot.is_regexp_getter() => {
+                        let name = key.name().ok_or(Failure::Execution)?;
+                        Some(regexp::read(values, id, properties, name, slot.id)?)
+                    }
+                    Some(Field::Data(slot)) => Some(Property::Handle(slot.id)),
+                    Some(Field::LegacyPrototype) => Some(
+                        properties
+                            .prototype
+                            .map_or(Property::Null, Property::Handle),
+                    ),
+                    None => None,
                 }
-                Some(Field::Data(slot)) => Some(Property::Handle(slot.id)),
-                Some(Field::LegacyPrototype) => Some(
-                    properties
-                        .prototype
-                        .map_or(Property::Null, Property::Handle),
-                ),
-                None => None,
-            },
+            }
             Object::Boxed(Value::String(text)) => {
-                if key.iter().copied().eq("length".encode_utf16()) {
+                if key.name() == Some(mutation::LENGTH) {
                     Some(Property::Length(text.len()))
                 } else {
-                    crate::property::parse_array_index(key)
+                    key.name()
+                        .and_then(crate::property::parse_array_index)
                         .and_then(|i| text.get(i as usize))
                         .copied()
                         .map(Property::Unit)
@@ -442,7 +507,9 @@ impl OpaqueJSContext {
     }
 
     pub(in crate::embedding) fn has_property(&self, id: usize, key: &[u16]) -> bool {
-        matches!(self.property(id, key), Ok(Some(_)))
+        self.values
+            .lock()
+            .is_ok_and(|values| matches!(Self::property(&values, id, Key::Name(key)), Ok(Some(_))))
     }
 
     pub(in crate::embedding) fn get_property(
@@ -450,7 +517,15 @@ impl OpaqueJSContext {
         id: usize,
         key: &[u16],
     ) -> Result<usize, Failure> {
-        match self.property(id, key)? {
+        let property = {
+            let values = self.values.lock().map_err(|_| Failure::Execution)?;
+            Self::property(&values, id, Key::Name(key))?
+        };
+        self.property_value(property)
+    }
+
+    fn property_value(&self, property: Option<Property>) -> Result<usize, Failure> {
+        match property {
             Some(Property::UnsupportedGetter) => return Err(Failure::Unsupported),
             Some(Property::Element(v)) => self.element_handle(v),
             Some(Property::Boolean(b)) => self.immediate(ValueBits::from_bool(b)),
@@ -847,6 +922,57 @@ mod tests {
     }
 
     #[test]
+    fn symbol_slots_count_toward_graph_limits_and_release_their_edges() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let key = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+        let boxed = ctx.to_object(key).unwrap();
+        let root = ctx.make_object(None).unwrap();
+        let child = ctx.make_object(None).unwrap();
+        let full = ctx
+            .allocate(Value::String(vec![0; MAX_UNITS].into()))
+            .unwrap();
+        ctx.set_for_key(root, key, child, 0).unwrap();
+        ctx.set_for_key(child, key, full, 0).unwrap();
+        assert_eq!(ctx.get_for_key(root, boxed), Ok(child));
+        assert_eq!(
+            ctx.set_property(root, &units("a"), 0, 0),
+            Err(Failure::Execution)
+        );
+        assert_eq!(ctx.delete_for_key(root, boxed), Ok(true));
+        ctx.set_property(root, &units("a"), 0, 0).unwrap();
+        assert_eq!(
+            ctx.set_for_key(root, key, child, 0),
+            Err(Failure::Execution)
+        );
+        assert_eq!(ctx.has_for_key(root, key), Ok(false));
+        ctx.set_for_key(child, key, root, 0).unwrap();
+        assert_eq!(ctx.get_for_key(child, key), Ok(root));
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
+    fn symbol_identity_does_not_trigger_array_or_prototype_special_cases() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let array = ctx.make_object(Some(&[])).unwrap();
+        let parent = ctx.prototype(array).unwrap();
+        let length = ctx.get_property(array, mutation::LENGTH).unwrap();
+        for name in ["length", "0", "__proto__"] {
+            let key = ctx
+                .allocate(Value::Symbol(Arc::new(Some(units(name).into()))))
+                .unwrap();
+            ctx.set_for_key(array, key, array, 0).unwrap();
+            assert_eq!(ctx.get_for_key(array, key), Ok(array));
+        }
+        assert_eq!(ctx.prototype(array), Some(parent));
+        assert_eq!(ctx.get_property(array, mutation::LENGTH), Ok(length));
+        assert_eq!(ctx.property_names(array).unwrap().len(), 0);
+        assert_eq!(ctx.stringify_json(array, 0).unwrap().unwrap(), "[]");
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
     fn sparse_growth_respects_property_capacity_and_deletion_frees_it() {
         let id = OpaqueJSContext::create().unwrap();
         let ctx = OpaqueJSContext::lookup(id).unwrap();
@@ -866,6 +992,13 @@ mod tests {
         assert!(!ctx.has_property(array, &key));
         assert_eq!(length(), (MAX_PROPERTIES - 1) as f64);
         assert!(ctx.delete_property(array, &units("0")).unwrap());
+        let symbol = ctx.allocate(Value::Symbol(Arc::new(None))).unwrap();
+        ctx.set_for_key(array, symbol, one, 0).unwrap();
+        assert_eq!(
+            ctx.set_property(array, &key, one, 0),
+            Err(Failure::Execution)
+        );
+        assert_eq!(ctx.delete_for_key(array, symbol), Ok(true));
         ctx.set_property(array, &key, one, 0).unwrap();
         assert_eq!(length(), f64::from(u32::MAX));
         ctx.set_property(array, &units("length"), 0, 0).unwrap();

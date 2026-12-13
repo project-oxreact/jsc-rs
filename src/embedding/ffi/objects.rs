@@ -323,3 +323,93 @@ pub unsafe extern "C" fn JSObjectDeleteProperty(
     // SAFETY: The caller guarantees exclusive slot access or null.
     unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
 }
+
+/// Test presence after property key conversion, including inherited properties.
+/// Conversion failure returns false and reports an exception when requested.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable for
+/// one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectHasPropertyForKey(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    key: JSValueRef,
+    exception: *mut JSValueRef,
+) -> bool {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return false;
+    };
+    let result = ctx.has_for_key(object.addr(), key.addr());
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
+}
+
+/// Read by string or symbol key. Absence yields JavaScript undefined.
+/// An unsupported conversion or read returns a null pointer.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable for
+/// one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectGetPropertyForKey(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    key: JSValueRef,
+    exception: *mut JSValueRef,
+) -> JSValueRef {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return ptr::null();
+    };
+    let result = ctx.get_for_key(object.addr(), key.addr());
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    value_ref(unsafe { finish(&ctx, exception, result) })
+}
+
+/// Assign by string or symbol key. Attributes apply only to new properties
+/// absent from the entire prototype chain. A failed conversion prevents the write.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable for
+/// one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectSetPropertyForKey(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    key: JSValueRef,
+    value: JSValueRef,
+    attributes: c_uint,
+    exception: *mut JSValueRef,
+) {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return;
+    };
+    let result = ctx.set_for_key(object.addr(), key.addr(), value.addr(), attributes);
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) };
+}
+
+/// Delete a configurable own property by string or symbol key. Non-configurable
+/// properties return false without setting an exception.
+///
+/// # Safety
+/// A non-null exception slot must be aligned and exclusively writable for
+/// one JSValueRef, disjoint from the inputs.
+// SAFETY: This is the unique JSObjectRef.h export with this name and signature.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSObjectDeletePropertyForKey(
+    ctx: JSContextRef,
+    object: JSObjectRef,
+    key: JSValueRef,
+    exception: *mut JSValueRef,
+) -> bool {
+    let Some(ctx) = OpaqueJSContext::lookup(ctx.addr()) else {
+        return false;
+    };
+    let result = ctx.delete_for_key(object.addr(), key.addr());
+    // SAFETY: The caller guarantees exclusive slot access or null.
+    unsafe { finish(&ctx, exception, result) }.unwrap_or(false)
+}

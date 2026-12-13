@@ -4,7 +4,7 @@
 
 use super::prototypes::{Field, Setter, legacy_name};
 use super::{
-    Chain, Entry, Failure, MAX_OBJECTS, MAX_PROPERTIES, MAX_UNITS, Object, OpaqueJSContext,
+    Chain, Entry, Failure, Key, MAX_OBJECTS, MAX_PROPERTIES, MAX_UNITS, Object, OpaqueJSContext,
     Properties, Value, ValueBits, Values, fresh_id, register_immediate,
 };
 use crate::property::parse_array_index;
@@ -153,7 +153,7 @@ impl Cost {
                 continue;
             }
             self.objects += 1;
-            self.properties += props.lookup.len();
+            self.properties += props.lookup.len() + props.symbols.len();
             self.units += props.units;
             if let Some((owner, target)) = removed
                 && owner == id
@@ -232,7 +232,7 @@ fn resize(values: &mut Values, owner: usize, n: f64) -> Result<(), Failure> {
             removed.push((key.clone(), slot.id));
         }
         for (key, id) in removed {
-            remove_slot(values, owner, &key, id)?;
+            remove_slot(values, owner, Key::Name(&key), id)?;
         }
         let props = edit(values, owner).ok_or(Failure::Unsupported)?;
         props.ordered.retain(|key| props.lookup.contains_key(key));
@@ -243,13 +243,21 @@ fn resize(values: &mut Values, owner: usize, n: f64) -> Result<(), Failure> {
 fn remove_slot(
     values: &mut Values,
     owner: usize,
-    key: &[u16],
+    key: Key<'_>,
     target: usize,
 ) -> Result<(), Failure> {
     let units = payload_units(values.get(&target).map(|e| &e.value));
     let props = edit(values, owner).ok_or(Failure::Unsupported)?;
-    props.lookup.remove(key);
-    props.units -= key.len() + units;
+    match key {
+        Key::Name(name) => {
+            props.lookup.remove(name);
+            props.units -= name.len();
+        }
+        Key::Symbol(id) => {
+            props.symbols.remove(&id);
+        }
+    }
+    props.units -= units;
     link(values, owner, target, false);
     Ok(())
 }
@@ -294,7 +302,7 @@ impl OpaqueJSContext {
         let object = Object::Data {
             id,
             array: args.is_some(),
-            properties,
+            properties: Box::new(properties),
         };
         values.insert(
             id,
@@ -316,26 +324,52 @@ impl OpaqueJSContext {
         input: usize,
         flags: u32,
     ) -> Result<(), Failure> {
-        if flags & !(READ_ONLY | DONT_ENUM | DONT_DELETE) != 0 || key.len() > MAX_UNITS {
+        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        self.assign(&mut values, owner, Key::Name(key), input, flags)
+    }
+
+    pub(in crate::embedding) fn set_for_key(
+        &self,
+        owner: usize,
+        key: usize,
+        input: usize,
+        flags: u32,
+    ) -> Result<(), Failure> {
+        self.with_key(key, |values, key| {
+            self.assign(values, owner, key, input, flags)
+        })
+    }
+
+    fn assign(
+        &self,
+        values: &mut Values,
+        owner: usize,
+        key: Key<'_>,
+        input: usize,
+        flags: u32,
+    ) -> Result<(), Failure> {
+        let key_units = key.name().map_or(0, <[u16]>::len);
+        if flags & !(READ_ONLY | DONT_ENUM | DONT_DELETE) != 0 || key_units > MAX_UNITS {
             return Err(Failure::Unsupported);
         }
-        let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
         let null_input = input == 0;
-        let value = validated(&values, input)?;
+        let value = validated(values, input)?;
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
-        if let Some(field) = props.typed.as_ref().and_then(|t| t.key(key)) {
+        if let Key::Name(name) = key
+            && let Some(field) = props.typed.as_ref().and_then(|t| t.key(name))
+        {
             return match field {
                 super::typed::Key::Metadata(_) => Ok(()),
-                super::typed::Key::Index(view, index) => view.write(&values, index, input),
+                super::typed::Key::Index(view, index) => view.write(values, index, input),
             };
         }
-        let old = props.lookup.get(key).copied();
+        let old = key.slot(props);
         let flags = if old.is_none() {
             // Assignment to an inherited writable property creates a plain
             // own slot. Attributes only apply if HasProperty was false.
-            match Chain::new(&values, Some(owner)).lookup(key)? {
+            match Chain::new(values, Some(owner)).lookup_key(key)? {
                 Some(Field::LegacyPrototype) => {
-                    return self.change_prototype(&mut values, owner, input, Setter::Legacy);
+                    return self.change_prototype(values, owner, input, Setter::Legacy);
                 }
                 Some(Field::Data(slot)) if slot.flags & READ_ONLY != 0 => return Ok(()),
                 Some(Field::Data(_)) => 0,
@@ -347,13 +381,13 @@ impl OpaqueJSContext {
         if props.frozen {
             return Ok(());
         }
-        if array && key == LENGTH {
+        if array && key.name() == Some(LENGTH) {
             let n = if null_input {
                 0.0
             } else {
-                super::date::number(&values, value)?
+                super::date::number(values, value)?
             };
-            return resize(&mut values, owner, n);
+            return resize(values, owner, n);
         }
         if old.is_some_and(|s| s.flags & READ_ONLY != 0 || s.id == value) {
             return Ok(());
@@ -361,35 +395,41 @@ impl OpaqueJSContext {
         let old_units = payload_units(old.and_then(|s| values.get(&s.id)).map(|e| &e.value));
         let units = payload_units(values.get(&value).map(|e| &e.value));
         let growth = if array {
-            let len = length(&values, props)?;
-            parse_array_index(key).filter(|&i| i >= len)
+            let len = length(values, props)?;
+            key.name().and_then(parse_array_index).filter(|&i| i >= len)
         } else {
             None
         };
         let extra = Cost {
             properties: usize::from(old.is_none()),
-            units: units + if old.is_none() { key.len() } else { 0 },
+            units: units + if old.is_none() { key_units } else { 0 },
             ..Cost::default()
         };
-        extra.check(&values, vec![value, owner], old.map(|s| (owner, s.id)))?;
+        extra.check(values, vec![value, owner], old.map(|s| (owner, s.id)))?;
 
         if null_input {
-            register_immediate(&mut values, ValueBits::NULL)?;
+            register_immediate(values, ValueBits::NULL)?;
         }
-        let props = edit(&mut values, owner).ok_or(Failure::Unsupported)?;
+        let props = edit(values, owner).ok_or(Failure::Unsupported)?;
         props.units = props.units - old_units + units;
-        if let Some(slot) = props.lookup.get_mut(key) {
-            // JSObjectSetProperty uses non-strict assignment for existing properties.
-            slot.id = value;
-        } else {
-            props.add(key, Slot { id: value, flags });
+        // Assignment preserves the descriptor of an existing own property.
+        let slot = Slot {
+            id: value,
+            flags: old.map_or(flags, |s| s.flags),
+        };
+        match key {
+            Key::Name(name) if old.is_none() => props.add(name, slot),
+            Key::Name(name) => *props.lookup.get_mut(name).ok_or(Failure::Execution)? = slot,
+            Key::Symbol(id) => {
+                props.symbols.insert(id, slot);
+            }
         }
         if let Some(old) = old {
-            link(&mut values, owner, old.id, false);
+            link(values, owner, old.id, false);
         }
-        link(&mut values, owner, value, true);
+        link(values, owner, value, true);
         if let Some(index) = growth {
-            update_length(&mut values, owner, index + 1)?;
+            update_length(values, owner, index + 1)?;
         }
         Ok(())
     }
@@ -400,26 +440,42 @@ impl OpaqueJSContext {
         key: &[u16],
     ) -> Result<bool, Failure> {
         let mut values = self.values.lock().map_err(|_| Failure::Execution)?;
+        Self::delete(&mut values, owner, Key::Name(key))
+    }
+
+    pub(in crate::embedding) fn delete_for_key(
+        &self,
+        owner: usize,
+        key: usize,
+    ) -> Result<bool, Failure> {
+        self.with_key(key, |values, key| Self::delete(values, owner, key))
+    }
+
+    fn delete(values: &mut Values, owner: usize, key: Key<'_>) -> Result<bool, Failure> {
         let (array, props) = data(values.get(&owner)).ok_or(Failure::Unsupported)?;
-        if let Some(field) = props.typed.as_ref().and_then(|t| t.key(key)) {
+        if let Key::Name(name) = key
+            && let Some(field) = props.typed.as_ref().and_then(|t| t.key(name))
+        {
             return Ok(!matches!(field, super::typed::Key::Index(_, Some(_))));
         }
-        let Some(slot) = props.lookup.get(key).copied() else {
-            if props.legacy_proto && legacy_name(key) {
-                edit(&mut values, owner)
+        let Some(slot) = key.slot(props) else {
+            if props.legacy_proto && key.name().is_some_and(legacy_name) {
+                edit(values, owner)
                     .ok_or(Failure::Unsupported)?
                     .legacy_proto = false;
             }
             return Ok(true);
         };
-        if (array && key == LENGTH) || slot.flags & DONT_DELETE != 0 {
+        if (array && key.name() == Some(LENGTH)) || slot.flags & DONT_DELETE != 0 {
             return Ok(false);
         }
-        remove_slot(&mut values, owner, key, slot.id)?;
-        edit(&mut values, owner)
-            .ok_or(Failure::Unsupported)?
-            .ordered
-            .retain(|k| k.as_ref() != key);
+        remove_slot(values, owner, key, slot.id)?;
+        if let Key::Name(name) = key {
+            edit(values, owner)
+                .ok_or(Failure::Unsupported)?
+                .ordered
+                .retain(|k| k.as_ref() != name);
+        }
         Ok(true)
     }
 }

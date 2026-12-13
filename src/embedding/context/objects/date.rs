@@ -215,7 +215,7 @@ impl OpaqueJSContext {
         let object = Object::Data {
             id,
             array: false,
-            properties,
+            properties: Box::new(properties),
         };
         values.insert(
             id,

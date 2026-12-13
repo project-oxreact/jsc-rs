@@ -31,6 +31,20 @@
 //! interpreter prototypes. Context edits are visible to subsequent C calls,
 //! while each script runs in an independent realm.
 //!
+//! The four JSObject property operations ending in ForKey accept primitive
+//! keys and their C-created wrappers. Strings keep their exact UTF-16 units.
+//! Symbols created by JSValueMakeSymbol keep their identity even when boxed.
+//! Symbol slots share the graph limits and prototype rules of string slots
+//! and are omitted from property name lists and JSON. Script snapshots still
+//! reject symbols and symbol keys.
+//!
+//! Key conversion uses the string hint and the built-in Date, RegExp and
+//! typed storage conversions described below. General object and array keys,
+//! custom coercion and opaque exception markers as keys are unsupported.
+//! Conversion failure reports an opaque exception through the optional slot
+//! before accessing the property. Has and Delete return false on failure,
+//! Get returns C null and Set leaves the receiver unchanged.
+//!
 //! BigInts are immutable group-owned values with the runtime's 1,048,576-bit
 //! magnitude limit. String construction accepts up to 8 Mi UTF-16 units.
 //! Integer conversions use the low bits directly, while JSValueToNumber
