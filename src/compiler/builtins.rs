@@ -898,12 +898,18 @@ impl Builtin {
                 {
                     // The typed array methods of this name have a loop of their own.
                     return match method {
-                        Iteration::Map | Iteration::Filter | Iteration::ForEach => runtime
-                            .typed_callback_prepare(view, method.name(), argument(args, 1), site),
-                        _ => Err(Error::Unsupported {
-                            offset: self.offset,
-                            opcode: "op_call",
-                        }),
+                        Iteration::FlatMap | Iteration::Reduce | Iteration::ReduceRight => {
+                            Err(Error::Unsupported {
+                                offset: self.offset,
+                                opcode: "op_call",
+                            })
+                        }
+                        _ => runtime.typed_callback_prepare(
+                            view,
+                            method.name(),
+                            argument(args, 1),
+                            site,
+                        ),
                     };
                 }
                 if matches!(first,RuntimeValue::Object(o) if o.collection_kind().is_some()) {

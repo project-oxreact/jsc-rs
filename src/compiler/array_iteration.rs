@@ -75,7 +75,7 @@ impl Compiler<'_> {
         let mut output_index = None;
         let result = self.local()?;
         let stop = self.out.new_label();
-        if matches!(method, Map | Filter | ForEach) {
+        if !matches!(method, FlatMap | Reduce | ReduceRight) {
             // The prepare call returns `true` for a typed array, whose loop differs from
             // the array's: it never skips an index, so it has a body of its own.
             let truth = self.constant(Word::TRUE)?;
@@ -242,8 +242,9 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    /// `forEach`, `map` or `filter` of a typed array: the length is read once, each
-    /// index below it is visited, and an element that has gone reads as `undefined`.
+    /// `forEach`, `map`, `filter` or a predicate search of a typed array: the length is read
+    /// once, each index below it is visited, and an element that has gone reads as
+    /// `undefined`. The searches stop at the first callback that decides the answer.
     fn typed_iteration(
         &mut self,
         method: Iteration,
@@ -266,22 +267,42 @@ impl Compiler<'_> {
             }
             _ => None,
         };
+        let reverse = matches!(method, Iteration::FindLast | Iteration::FindLastIndex);
         match (method, output) {
             (Iteration::Map, Some(output)) => self.mov(result, output)?,
+            // What a search answers when no callback decides it.
+            (Iteration::Every, _) => {
+                let all = self.constant(Word::TRUE)?;
+                self.mov(result, all)?;
+            }
+            (Iteration::Any, _) => {
+                let none = self.constant(Word::FALSE)?;
+                self.mov(result, none)?;
+            }
+            (Iteration::FindIndex | Iteration::FindLastIndex, _) => {
+                let missing = self.constant(Word::from_i32(-1))?;
+                self.mov(result, missing)?;
+            }
             _ => self.mov(result, undefined)?,
         }
         let kept = match method {
             Iteration::Filter => Some(self.snapshot(zero)?),
             _ => None,
         };
-        let index = self.snapshot(zero)?;
+        let index = self.snapshot(if reverse { length } else { zero })?;
         let start = self.out.new_label();
         let advance = self.out.new_label();
         let finish = self.out.new_label();
         self.out.bind(start)?;
-        let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
-        self.out
-            .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        if reverse {
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(index)], finish)?;
+            self.emit("op_dec", &[Register(index), Unsigned(0)])?;
+        } else {
+            let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        }
         let element = match (output, kept) {
             (Some(scratch), Some(kept)) => self.emit_call(
                 step(TypedStep::Capture),
@@ -307,10 +328,31 @@ impl Compiler<'_> {
                     .branch(opcode("op_jfalse"), &[Register(value)], advance)?;
                 self.emit("op_inc", &[Register(kept), Unsigned(0)])?;
             }
-            _ => {}
+            (Iteration::ForEach, _) => {}
+            _ => {
+                // A search ends at the first callback that decides it: `every` at a
+                // falsy result, the others at a truthy one.
+                let skip = if method == Iteration::Every {
+                    "op_jtrue"
+                } else {
+                    "op_jfalse"
+                };
+                self.out.branch(opcode(skip), &[Register(value)], advance)?;
+                let found = match method {
+                    Iteration::Every | Iteration::Any => {
+                        self.constant(Word::from_bool(method == Iteration::Any))?
+                    }
+                    Iteration::FindIndex | Iteration::FindLastIndex => index,
+                    _ => element,
+                };
+                self.mov(result, found)?;
+                self.out.branch(opcode("op_jmp"), &[], finish)?;
+            }
         }
         self.out.bind(advance)?;
-        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        if !reverse {
+            self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        }
         self.out.branch(opcode("op_jmp"), &[], start)?;
         self.out.bind(finish)?;
         if let (Some(scratch), Some(kept)) = (output, kept) {

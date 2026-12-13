@@ -4,13 +4,20 @@
 // LICENSE.
 //
 // This file adapts the order of operations of the TypedArray prototype
-// methods forEach, map and filter from WebKit:
+// methods forEach, map, filter, every, some, find, findIndex, findLast and
+// findLastIndex from WebKit:
 //
 //   Source/JavaScriptCore/runtime/JSGenericTypedArrayViewPrototypeFunctions.h
 //     typedArrayViewForEachImpl
 //     genericTypedArrayViewProtoFuncForEach
 //     genericTypedArrayViewProtoFuncMap
 //     genericTypedArrayViewProtoFuncFilter
+//     genericTypedArrayViewProtoFuncEvery
+//     genericTypedArrayViewProtoFuncSome
+//     genericTypedArrayViewProtoFuncFind
+//     genericTypedArrayViewProtoFuncFindIndex
+//     genericTypedArrayViewProtoFuncFindLast
+//     genericTypedArrayViewProtoFuncFindLastIndex
 //
 // at WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b.
 //
@@ -42,7 +49,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 
-//! The host steps behind `forEach`, `map` and `filter` on a numeric typed array.
+//! The host steps behind `forEach`, `map`, `filter` and the predicate searches (`every`, `some`,
+//! `find`, `findIndex`, `findLast`, `findLastIndex`) on a numeric typed array.
 //!
 //! The callbacks are called by ordinary bytecode that `crate::compiler` emits, as for the
 //! array methods, so they share the VM's call stack, exception handlers and instruction
@@ -77,7 +85,7 @@ pub(crate) enum TypedStep {
 }
 
 impl Runtime<'_> {
-    /// The checks that precede the first callback of `forEach`, `map` or `filter`
+    /// The checks that precede the first callback of an iteration method
     /// (`name`) on the typed array `receiver`. Returns `true`, which tells the loop to take
     /// its typed path.
     pub(crate) fn typed_callback_prepare(
@@ -98,8 +106,9 @@ impl Runtime<'_> {
             ));
         }
         // `map` and `filter` create their result through the species constructor, which an
-        // own `constructor` property would replace. That needs a call to user code.
-        if name != "forEach"
+        // own `constructor` property would replace. That needs a call to user code. The
+        // other methods make no result and never read it.
+        if matches!(name, "map" | "filter")
             && receiver.is_own(&"constructor".encode_utf16().collect::<Vec<_>>())?
         {
             return Err(self.unsupported(site));
