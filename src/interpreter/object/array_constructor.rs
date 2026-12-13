@@ -6,7 +6,8 @@ use super::*;
 use crate::property::Descriptor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ArrayStatic {
+pub(crate) enum ArrayBuiltin {
+    Construct,
     From,
     Of,
 }
@@ -33,10 +34,10 @@ impl Realm {
             (
                 "from",
                 1,
-                CollectionFunction::ArrayStatic(ArrayStatic::From),
+                CollectionFunction::ArrayBuiltin(ArrayBuiltin::From),
             ),
             ("isArray", 1, CollectionFunction::IsArray),
-            ("of", 0, CollectionFunction::ArrayStatic(ArrayStatic::Of)),
+            ("of", 0, CollectionFunction::ArrayBuiltin(ArrayBuiltin::Of)),
         ] {
             let value = self.function_value(function, name, length, method)?;
             define(constructor, name, value, true, true)?;
@@ -88,6 +89,32 @@ impl Runtime<'_> {
         // the single numeric length will fail.
         let derived = self.realm.derived_prototype(new_target)?;
         let result = self.construct_array(args, false, offset)?;
+        self.apply_array_prototype(result, derived.as_ref())
+    }
+
+    /// A rest array already has the desired elements for all signatures
+    /// except the single numeric length overload.
+    pub(crate) fn array_from_rest(
+        &self,
+        prototype: &R,
+        items: &R,
+        offset: usize,
+    ) -> Result<R, Error> {
+        let array = items.object()?;
+        let result = if array.array_length()? == 1 {
+            let value = array.array_get(0)?;
+            if value.as_scalar().is_some_and(Word::is_number) {
+                self.construct_array(&[value], false, offset)?
+            } else {
+                items.clone()
+            }
+        } else {
+            items.clone()
+        };
+        self.apply_array_prototype(result, prototype.object().ok())
+    }
+
+    fn apply_array_prototype(&self, result: R, derived: Option<&ObjectRef>) -> Result<R, Error> {
         if let Some(prototype) = derived {
             if prototype.is_proxy() {
                 return Err(super::proxy::unsupported());
@@ -168,9 +195,7 @@ impl Runtime<'_> {
             {
                 return Ok(true);
             }
-            if o.proxy_callable(true) {
-                return Err(super::proxy::unsupported());
-            }
+            return Ok(o.proxy_callable(true));
         }
         Ok(false)
     }

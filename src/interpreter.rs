@@ -35,7 +35,7 @@ mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
-    AGGREGATE_ERROR, ArrayStatic, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind,
+    AGGREGATE_ERROR, ArrayBuiltin, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind,
     HexMethod, IteratorMethod, JsonMethod, ObjectMethod, ObjectPrototypeMethod, PrimitiveMethod,
     Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod, TypedStep, WellKnown,
     error_kinds, reflect_call, symbol_number_error, symbol_string_error,

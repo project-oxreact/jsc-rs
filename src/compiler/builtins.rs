@@ -89,6 +89,7 @@ pub(super) enum Host {
     Array,
     ArrayOf,
     CustomArrayConstructor,
+    ArrayFromRest,
     IntrinsicDelegate,
     NeedsIteratorCursor,
     IteratorCursorMode,
@@ -1624,6 +1625,9 @@ impl Builtin {
                     offset: self.offset,
                     opcode: "array spread materialization limit",
                 });
+            }
+            Host::ArrayFromRest => {
+                return runtime.array_from_rest(first, argument(args, 1), self.offset);
             }
             Host::CustomArrayConstructor => {
                 Word::from_bool(runtime.custom_array_constructor(first)?)

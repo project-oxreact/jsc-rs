@@ -64,7 +64,7 @@ mod builtins;
 mod from_entries;
 mod group_by;
 mod json;
-pub(crate) use array_constructor::ArrayStatic;
+pub(crate) use array_constructor::ArrayBuiltin;
 pub(crate) use builtins::{ObjectMethod, Runtime, Site};
 pub(crate) use collection_iterators::{IteratorMethod, Receiver};
 pub(crate) use collections::CollectionMethod;
@@ -84,7 +84,7 @@ pub(in crate::interpreter) enum CollectionFunction {
     ArrayNext,
     IsArray,
     TypedValues,
-    ArrayStatic(ArrayStatic),
+    ArrayBuiltin(ArrayBuiltin),
     /// `%RegExpStringIteratorPrototype%.next`.
     RegExpStringNext,
     /// `Symbol`, `Symbol.for` and `Symbol.keyFor` as function values.

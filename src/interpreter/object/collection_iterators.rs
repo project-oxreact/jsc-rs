@@ -473,7 +473,7 @@ impl Runtime<'_> {
             CollectionFunction::PrimitivePrototype(method) => {
                 return self.primitive_method(method, receiver, args, Site { offset, text: &[] });
             }
-            CollectionFunction::ArrayStatic(_) => {
+            CollectionFunction::ArrayBuiltin(_) => {
                 return Err(Error::Unsupported {
                     offset,
                     opcode: "array static method outside bytecode",
@@ -582,7 +582,7 @@ impl Runtime<'_> {
         match method {
             CollectionFunction::Array(_)
             | CollectionFunction::Identity
-            | CollectionFunction::ArrayStatic(_)
+            | CollectionFunction::ArrayBuiltin(_)
             | CollectionFunction::IsArray
             | CollectionFunction::TypedValues
             | CollectionFunction::ArrayNext

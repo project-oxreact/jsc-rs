@@ -366,7 +366,7 @@ impl Realm {
                 object.collection_function(),
                 Some((
                     _,
-                    CollectionFunction::ArrayStatic(_)
+                    CollectionFunction::ArrayBuiltin(_)
                         | CollectionFunction::IsArray
                         | CollectionFunction::Identity
                 ))

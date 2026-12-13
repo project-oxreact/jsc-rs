@@ -8,7 +8,7 @@ mod microtasks;
 use super::object::GeneratorState;
 
 use super::object::{
-    ArrayStatic, CallArguments, ClosureTrace, CollectionFunction, HostConstructor, Realm,
+    ArrayBuiltin, CallArguments, ClosureTrace, CollectionFunction, HostConstructor, Realm,
 };
 use super::{CallKind, Error, Exit, FieldSite, Frame, Runtime, RuntimeValue, Site, Word};
 use crate::emitter::Bytecode;
@@ -708,7 +708,7 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 pub(crate) trait ScriptHost: Copy {
-    fn array_static(method: ArrayStatic) -> Result<Block<Self>, Error>;
+    fn compile_array_builtin(method: ArrayBuiltin) -> Result<Block<Self>, Error>;
 }
 
 // JavaScript recursion never recurses through Rust. Bound both the number
@@ -767,7 +767,7 @@ fn execute_script_inner<B: ScriptHost>(
     let script_function_count = functions.len();
     let mut functions: Vec<_> = functions.iter().map(Code::Script).collect();
     let mut dynamic = dynamic::Dynamic::new();
-    let mut array_statics = HashMap::new();
+    let mut array_builtins = HashMap::new();
     #[cfg(feature = "baseline-jit")]
     let entry = {
         let mut entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
@@ -1252,18 +1252,43 @@ fn execute_script_inner<B: ScriptHost>(
                         continue;
                     }
                 }
-                // An exported function of a WebAssembly instance is a value that
-                // runs here, like a builtin, and not a script function.
-                let host_constructor = match target {
-                    Callee::Register(reg) => {
-                        let value = active.frame().0.read(reg)?;
-                        value
-                            .object()
-                            .ok()
-                            .and_then(|object| object.host_constructor())
-                    }
+                let function = match target {
+                    Callee::Register(reg) => Some(active.frame().0.read(reg)?),
                     _ => None,
                 };
+                let object = function.as_ref().and_then(|value| value.object().ok());
+                let host_constructor = object.and_then(|o| o.host_constructor());
+                // Only a proxy newTarget can intercept the non-configurable
+                // prototype property of a constructible script function.
+                let array_builtin = if construct {
+                    (host_constructor == Some(HostConstructor::Array)
+                        && receiver.object().is_ok_and(|o| o.is_proxy()))
+                    .then_some(ArrayBuiltin::Construct)
+                } else if let Some((_, CollectionFunction::ArrayBuiltin(method))) =
+                    object.and_then(|o| o.collection_function())
+                {
+                    Some(method)
+                } else {
+                    None
+                };
+                if let Some(method) = array_builtin {
+                    let code = match array_builtins.entry(method) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                            Code::Eval(Rc::new((B::compile_array_builtin(method)?, Rc::from([])))),
+                        ),
+                    };
+                    active.call_site = offset;
+                    active.dst = Destination::Register(dst);
+                    let parent = stack.ancestor(0).ok_or(Error::Heap)?;
+                    if let Some(mut child) =
+                        stack.activate(code.clone(), &args, parent, None, &realm, &mut available)?
+                    {
+                        child.registers[child.block.locals + FIRST_ARGUMENT - 1] = receiver;
+                        stack.push(child);
+                    }
+                    continue;
+                }
                 let request = match host_constructor {
                     Some(HostConstructor::Eval) if !construct => {
                         let Some(input) = args.first().filter(|v| v.string_len().is_some()) else {
@@ -1342,6 +1367,7 @@ fn execute_script_inner<B: ScriptHost>(
                     }
                     continue;
                 }
+                // Exported WebAssembly functions run here like builtins.
                 let wasm = match target {
                     Callee::Register(reg) if !construct => {
                         let value = active.frame().0.read(reg)?;
@@ -1604,33 +1630,6 @@ fn execute_script_inner<B: ScriptHost>(
                                         .ok()
                                         .and_then(|obj| obj.collection_function())
                                 {
-                                    if let CollectionFunction::ArrayStatic(method) = method.1 {
-                                        let code = match array_statics.entry(method) {
-                                            std::collections::hash_map::Entry::Occupied(e) => {
-                                                e.into_mut()
-                                            }
-                                            std::collections::hash_map::Entry::Vacant(e) => e
-                                                .insert(Code::Eval(Rc::new((
-                                                    B::array_static(method)?,
-                                                    Rc::from([]),
-                                                )))),
-                                        };
-                                        let parent = stack.ancestor(0).ok_or(Error::Heap)?;
-                                        if let Some(mut child) = stack.activate(
-                                            code.clone(),
-                                            &args,
-                                            parent,
-                                            None,
-                                            &realm,
-                                            &mut available,
-                                        )? {
-                                            child.registers
-                                                [child.block.locals + FIRST_ARGUMENT - 1] =
-                                                receiver;
-                                            stack.push(child);
-                                        }
-                                        continue;
-                                    }
                                     let text = block
                                         .expression_spans
                                         .get(&offset)

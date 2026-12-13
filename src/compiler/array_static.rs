@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! First-class Array.from and Array.of run in ordinary VM frames. Their
-//! receiver can supply a constructor even when detached from Array.
+//! VM frames for Array.from, Array.of and observable new.target lookup.
+//! Detached static methods may receive a custom constructor as this.
 
 use super::*;
-use crate::interpreter::{ArrayStatic, Error as VmError, ScriptHost};
+use crate::interpreter::{ArrayBuiltin, Error as VmError, ScriptHost};
 
 impl ScriptHost for Builtin {
-    fn array_static(method: ArrayStatic) -> std::result::Result<Block<Self>, VmError> {
-        compile_static(method).map_err(|_| VmError::Unsupported {
+    fn compile_array_builtin(method: ArrayBuiltin) -> std::result::Result<Block<Self>, VmError> {
+        compile_builtin(method).map_err(|_| VmError::Unsupported {
             offset: 0,
-            opcode: "array static bytecode limit",
+            opcode: "array builtin bytecode limit",
         })
     }
 }
 
-fn compile_static(method: ArrayStatic) -> Result<Block<Builtin>> {
+fn compile_builtin(method: ArrayBuiltin) -> Result<Block<Builtin>> {
     let mut scopes = Vec::new();
     let mut functions = FunctionTable::default();
     let program = Program::default();
@@ -25,11 +25,23 @@ fn compile_static(method: ArrayStatic) -> Result<Block<Builtin>> {
     compiler.emit("op_enter", &[])?;
     let first = FIRST_ARGUMENT as i32;
     let (value, parameters) = match method {
-        ArrayStatic::From => (
+        ArrayBuiltin::Construct => {
+            let prototype = compiler.iterator_member(first - 1, "prototype")?;
+            let items = compiler.local()?;
+            compiler.emit("op_create_rest", &[Register(items), Unsigned(0)])?;
+            let value = compiler.emit_call(
+                Callee::Host(Host::ArrayFromRest),
+                &[prototype, items],
+                (0, 0),
+                false,
+            )?;
+            (value, 0)
+        }
+        ArrayBuiltin::From => (
             compiler.array_from(&[first, first + 1, first + 2], (0, 0))?,
             3,
         ),
-        ArrayStatic::Of => (compiler.array_of()?, 0),
+        ArrayBuiltin::Of => (compiler.array_of()?, 0),
     };
     compiler.emit("op_ret", &[Register(value)])?;
     compiler.finish(parameters, FunctionKind::Callable)

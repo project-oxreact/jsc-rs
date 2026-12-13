@@ -4,6 +4,21 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let proto={};let n=new Proxy(function(){},{get(t,k){print('get',k);gc();return proto}});
+         let a=Reflect.construct(Array,{length:1,get 0(){print('arg');return 3}},n);
+         print(Object.getPrototypeOf(a)===proto,Array.isArray(a),a.length,0 in a);
+         try{Reflect.construct(Array,[-1],n)}catch(e){print(e.name)}
+         class D extends Array{}let b=Reflect.construct(D,[4,5],n);print(b[0],b[1],Object.getPrototypeOf(b)===proto)",
+        "arg\nget prototype\ntrue true 3 false\nget prototype\nRangeError\nget prototype\n4 5 true",
+    ),
+    (
+        "let fail=new Proxy(function(){},{get(){throw 'newTarget'}});
+         try{Reflect.construct(Array,[-1],fail)}catch(e){print(e)}
+         let a=[1,2];a.constructor={[Symbol.species]:new Proxy(function(){},{construct(t,args,n){print('construct',args[0]);return {}}})};
+         let r=a.slice();print(r[1],r.length)",
+        "newTarget\nconstruct 2\n2 2",
+    ),
+    (
         "class A extends Array{}let a=A.of(4),b=A.from([1,2],function(x,i){gc();return x+this.n+i},{n:2});
          print(a instanceof A,a.length,a[0],b instanceof A,b.join(),A.of===Array.of,A.from===Array.from);
          let of=A.of,from=A.from;print(of(3).length,from('abc').join(),of(4) instanceof A,from([1]) instanceof Array);
