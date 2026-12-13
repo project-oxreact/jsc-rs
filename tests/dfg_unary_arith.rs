@@ -291,6 +291,12 @@ fn negate_rejects_malformed_result_type_and_constant_dst() {
         (Width::Narrow, 0x00u32),
         (Width::Narrow, 0x01u32),
         (Width::Narrow, 0x80u32),
+        (Width::Wide16, 0x00u32),
+        (Width::Wide16, 0x01u32),
+        (Width::Wide16, 0x80u32),
+        (Width::Wide32, 0x00u32),
+        (Width::Wide32, 0x01u32),
+        (Width::Wide32, 0x80u32),
         (Width::Wide16, 0x017eu32),
         (Width::Wide32, 0x0001_007eu32),
     ] {

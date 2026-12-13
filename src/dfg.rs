@@ -52,6 +52,7 @@ mod bitwise;
 mod cfg;
 mod div;
 mod dominators;
+mod eval;
 mod frontiers;
 mod graph;
 mod incdec;
@@ -61,6 +62,7 @@ mod loops;
 mod mul;
 mod negate;
 mod node_flags;
+mod osr;
 mod phis;
 mod plan;
 mod pow;
@@ -97,6 +99,10 @@ pub use div::{div_should_speculate_int32, predict_div};
 pub use dominators::{
     DominatorError, Dominators, MAX_NODES_FOR_SEMI_NCA, NONE, naive_dominator_sets,
 };
+pub use eval::{
+    DEFAULT_EVAL_STEP_BUDGET, EvalOutcome, EvalTrace, EvalValue, OsrExitEvent,
+    evaluate_compiled_plan, evaluate_ssa_graph,
+};
 pub use frontiers::DominanceFrontiers;
 pub use graph::{
     CodeOrigin, ConstantValue, ConvKind, DfgGraph, GraphError, IsPred, LooseEqKind, Node, NodeKind,
@@ -125,6 +131,11 @@ pub use negate::{
     negate_backward_flags, predict_negate, unary_should_speculate_int52,
 };
 pub use node_flags::{NodeFlags, RareCaseProfilingSource};
+pub use osr::{
+    CompilationState, CompileOutcome, CompiledDfgPlan, InvalidationReason, OsrExitDescriptor,
+    OsrExitTable, OsrValidationError, PlanCompileError, SpeculationGuardKind, ValueRecovery,
+    build_osr_exit_descriptors, validate_osr_table,
+};
 pub use phis::{
     DefSource, PhiInput, PhiPlacement, PhiPlan, PhiWithInputs, PlanPhisError, local_def_blocks,
     phi_inputs, plan_block_phi_inputs, plan_block_phis, plan_phis, plan_phis_live_in,
