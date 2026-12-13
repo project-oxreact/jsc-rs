@@ -137,6 +137,12 @@ pub(super) enum Host {
     ArrayLocaleDefault,
     CheckLocaleStringMethod,
     ArrayLocaleString,
+    /// Steps used by the bytecode lowering of `Array.prototype.join`.
+    ArrayJoinLength,
+    ToStringValue,
+    ToStringSymbolCheck,
+    IsUndefined,
+    ApplyFirstArgument,
     RegExpMethod(RegExpMethod),
     IsProxy,
     ProxyIntegrity(ObjectMethod),
@@ -1166,6 +1172,15 @@ impl Builtin {
                     | Host::SumPreciseCompute
                     | Host::Json(_)
                     | Host::ArrayMethod(ArrayMethod::Join)
+                    | Host::ArrayLocaleLength
+                    | Host::ArrayLocaleDefault
+                    | Host::CheckLocaleStringMethod
+                    | Host::ArrayLocaleString
+                    | Host::ArrayJoinLength
+                    | Host::ToStringValue
+                    | Host::ToStringSymbolCheck
+                    | Host::IsUndefined
+                    | Host::ApplyFirstArgument
                     | Host::BigInt
                     | Host::BigIntAsIntN
                     | Host::BigIntAsUintN
@@ -1536,6 +1551,63 @@ impl Builtin {
                 let text = runtime.regexp_string(first, site)?;
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return Ok(RuntimeValue::String(units.into_owned().into()));
+            }
+            Host::ArrayJoinLength => {
+                let length = to_length(first.try_to_number()?);
+                if length > f64::from(MAX_JOIN_ELEMENTS) {
+                    return Err(Error::StringLimit);
+                }
+                Word::from_u32(length as u32)
+            }
+            Host::ToStringSymbolCheck => {
+                if matches!(first, RuntimeValue::Symbol(_)) {
+                    return Err(crate::interpreter::symbol_string_error());
+                }
+                if let RuntimeValue::Object(object) = first
+                    && object.is_symbol_wrapper()
+                    && object.wrapper_primitive()?.is_some()
+                {
+                    return Err(crate::interpreter::symbol_string_error());
+                }
+                Word::UNDEFINED
+            }
+            Host::ToStringValue => {
+                if first.is_string_like() {
+                    return Ok(first.clone());
+                }
+                if let RuntimeValue::Object(object) = first
+                    && object.date_value().is_some()
+                {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                let text = runtime.regexp_string(first, site)?;
+                let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+                return Ok(RuntimeValue::String(units.into_owned().into()));
+            }
+            Host::IsUndefined => Word::from_bool(first.as_scalar().is_some_and(Word::is_undefined)),
+            Host::ApplyFirstArgument => {
+                let RuntimeValue::Object(object) = first else {
+                    if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                        return Ok(Word::UNDEFINED.into());
+                    }
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                };
+                if !object.has_array_storage() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                if object.array_length()? == 0 {
+                    return Ok(Word::UNDEFINED.into());
+                }
+                return object.array_get(0);
             }
             Host::NumberMethod(method) => {
                 let Some(value) = first.as_scalar().and_then(Word::as_number) else {
@@ -2396,6 +2468,9 @@ const MAX_UNITS: usize = 1 << 24;
 
 /// Match the array-join bound for `toLocaleString` element visits.
 const MAX_LOCALE_ELEMENTS: u32 = 1 << 20;
+
+/// Element visits for the generic `Array.prototype.join` lowering.
+const MAX_JOIN_ELEMENTS: u32 = 1 << 20;
 
 pub(super) fn to_integer_or_infinity(value: f64) -> f64 {
     if value.is_nan() {

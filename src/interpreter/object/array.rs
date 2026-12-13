@@ -221,7 +221,7 @@ fn same_value_zero(left: &R, right: &R) -> bool {
 }
 
 impl ObjectRef {
-    pub(super) fn has_array_storage(&self) -> bool {
+    pub(crate) fn has_array_storage(&self) -> bool {
         self.0
             .realm
             .space
@@ -246,7 +246,7 @@ impl ObjectRef {
         self.array_length()
     }
 
-    pub(super) fn array_get(&self, index: u32) -> Result<R, Error> {
+    pub(crate) fn array_get(&self, index: u32) -> Result<R, Error> {
         let value = self
             .0
             .realm

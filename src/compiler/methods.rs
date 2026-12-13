@@ -231,6 +231,7 @@ impl Compiler<'_> {
             Host::ArrayIteration(method) => self.array_iteration(method, &inputs, call)?,
             Host::MapGetOrInsertComputed => self.map_get_or_insert_computed(&inputs, call)?,
             Host::RegExpMethod(RegExpMethod::Test) => self.regexp_test(&inputs, call)?,
+            Host::ArrayMethod(ArrayMethod::Join) => self.array_join(&inputs, call)?,
             Host::ArrayMethod(ArrayMethod::ToLocaleString) => {
                 self.array_to_locale_string(&inputs, call)?
             }

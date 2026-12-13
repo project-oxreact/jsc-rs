@@ -221,6 +221,9 @@ impl Compiler<'_> {
         };
         let offset = expr.span.start.offset;
         let call = (offset, expr.span.end.offset);
+        if let Some(value) = self.array_join_call(p, id, next)? {
+            return Ok(value);
+        }
         let unsupported = || Error::Unsupported {
             offset,
             feature: "call target",
