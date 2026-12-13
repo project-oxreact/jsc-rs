@@ -1231,7 +1231,12 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 }
                 if let Some(kind) = object.promise_function() {
                     if !construct && matches!(kind, Function::Print) {
-                        self.tasks.finish(Ok(print(&args)?));
+                        // A conversion can throw while formatting a shell argument.
+                        // Pass that exception to the caller or promise reaction.
+                        self.tasks.finish(match print(&args) {
+                            Ok(value) => Ok(value),
+                            Err(error) => Err(realm.builtin_exception(error)?),
+                        });
                         return Ok(());
                     }
                     return self

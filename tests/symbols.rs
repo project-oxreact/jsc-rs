@@ -23,6 +23,13 @@ use std::time::{Duration, Instant};
 /// Each script with the output the native shell gave for it.
 const SCRIPTS: &[(&str, &str, &str)] = &[
     (
+        "print as a function",
+        r#"let log = print;
+           try { log(Symbol()) } catch (e) { log(e.name, e.message) }
+           Promise.resolve(Symbol()).then(log).catch(e => log("rejected", e.name));"#,
+        "TypeError Cannot convert a symbol to a string\nrejected TypeError\n",
+    ),
+    (
         "basics",
         include_str!("symbols/basics.js"),
         include_str!("symbols/basics.txt"),
