@@ -172,7 +172,7 @@ impl Runtime<'_> {
     }
 
     /// `validateTypedArray`: a view over a buffer that no longer holds it is refused.
-    fn validate_view(&self, view: &TypedArray, site: Site<'_>) -> Result<(), Error> {
+    pub(super) fn validate_view(&self, view: &TypedArray, site: Site<'_>) -> Result<(), Error> {
         if view.is_out_of_bounds() {
             let error = buffers::TypeError::Detached;
             return Err(self.throw_type_error(&error.to_string(), site));

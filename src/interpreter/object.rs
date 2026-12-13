@@ -58,7 +58,7 @@ pub(crate) use reflect::{ReflectMethod, call as reflect_call};
 pub(crate) use symbols::{
     SymbolMethod, to_number_error as symbol_number_error, to_string_error as symbol_string_error,
 };
-pub(crate) use typed::TypedMethod;
+pub(crate) use typed::{TypedMethod, TypedStep};
 
 #[derive(Default)]
 pub(super) struct Realm {

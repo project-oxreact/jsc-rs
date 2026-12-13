@@ -4,6 +4,7 @@
 //! instruction budget. The source length is fixed but each element is looked
 //! up immediately before its call.
 use super::*;
+use crate::interpreter::TypedStep;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Iteration {
@@ -74,6 +75,20 @@ impl Compiler<'_> {
         let mut output_index = None;
         let result = self.local()?;
         let stop = self.out.new_label();
+        if matches!(method, Map | Filter | ForEach) {
+            // The prepare call returns `true` for a typed array, whose loop differs from
+            // the array's: it never skips an index, so it has a body of its own.
+            let truth = self.constant(Word::TRUE)?;
+            let is_typed = self.binary(BinaryOp::StrictEq, length, truth, call.0)?;
+            let array_or_collection = self.out.new_label();
+            self.out.branch(
+                opcode("op_jfalse"),
+                &[Register(is_typed)],
+                array_or_collection,
+            )?;
+            self.typed_iteration(method, inputs, call, result, stop)?;
+            self.out.bind(array_or_collection)?;
+        }
         if method == ForEach {
             self.mov(result, undefined)?;
             // The prepare call returns a Number length for arrays and the
@@ -225,6 +240,85 @@ impl Compiler<'_> {
             self.out.bind(ready)?;
         }
         Ok(result)
+    }
+
+    /// `forEach`, `map` or `filter` of a typed array: the length is read once, each
+    /// index below it is visited, and an element that has gone reads as `undefined`.
+    fn typed_iteration(
+        &mut self,
+        method: Iteration,
+        inputs: &[i32],
+        call: (usize, usize),
+        result: i32,
+        stop: Label,
+    ) -> Result<()> {
+        let receiver = inputs[0];
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let callback = inputs.get(1).copied().unwrap_or(undefined);
+        let step = |step| Callee::Host(Host::TypedIteration(step));
+        let length = self.emit_call(step(TypedStep::Length), &[receiver], call, false)?;
+        // `map` writes its mapped values into the result, and `filter` captures the kept
+        // elements into a scratch array that `Finish` trims.
+        let output = match method {
+            Iteration::Map | Iteration::Filter => {
+                Some(self.emit_call(step(TypedStep::NewLike), &[receiver, length], call, false)?)
+            }
+            _ => None,
+        };
+        match (method, output) {
+            (Iteration::Map, Some(output)) => self.mov(result, output)?,
+            _ => self.mov(result, undefined)?,
+        }
+        let kept = match method {
+            Iteration::Filter => Some(self.snapshot(zero)?),
+            _ => None,
+        };
+        let index = self.snapshot(zero)?;
+        let start = self.out.new_label();
+        let advance = self.out.new_label();
+        let finish = self.out.new_label();
+        self.out.bind(start)?;
+        let more = self.binary(BinaryOp::Lt, index, length, call.0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], finish)?;
+        let element = match (output, kept) {
+            (Some(scratch), Some(kept)) => self.emit_call(
+                step(TypedStep::Capture),
+                &[receiver, index, scratch, kept],
+                call,
+                false,
+            )?,
+            _ => self.get_member((receiver, index))?,
+        };
+        let value = self.emit_call_with_receiver(
+            Callee::Register(callback),
+            &[element, index, receiver],
+            call,
+            false,
+            inputs.get(2).copied(),
+        )?;
+        match (method, kept) {
+            // An ordinary `Set`, which converts the value to the element type, not the
+            // `CreateDataProperty` of the array path.
+            (Iteration::Map, _) => self.set_member((result, index), value, false)?,
+            (_, Some(kept)) => {
+                self.out
+                    .branch(opcode("op_jfalse"), &[Register(value)], advance)?;
+                self.emit("op_inc", &[Register(kept), Unsigned(0)])?;
+            }
+            _ => {}
+        }
+        self.out.bind(advance)?;
+        self.emit("op_inc", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], start)?;
+        self.out.bind(finish)?;
+        if let (Some(scratch), Some(kept)) = (output, kept) {
+            let trimmed = self.emit_call(step(TypedStep::Finish), &[scratch, kept], call, false)?;
+            self.mov(result, trimmed)?;
+        }
+        self.out.branch(opcode("op_jmp"), &[], stop)?;
+        Ok(())
     }
 
     /// A live `Map.prototype.forEach` or `Set.prototype.forEach` loop over a

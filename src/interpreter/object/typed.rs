@@ -98,8 +98,10 @@
 use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType, TypedArray};
 
+mod callbacks;
 mod methods;
 use crate::property::{Descriptor, SymbolId};
+pub(crate) use callbacks::TypedStep;
 pub(crate) use methods::TypedMethod;
 use std::{
     cell::{Cell, RefCell},

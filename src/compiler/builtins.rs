@@ -29,7 +29,7 @@ use crate::{
     interpreter::{
         CollectionMethod, Error, GroupByKind, IteratorMethod, JsonMethod, ObjectMethod,
         ObjectPrototypeMethod, PrototypeKind, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
-        TypedMethod, reflect_call,
+        TypedMethod, TypedStep, reflect_call,
     },
     number, number_format, numeric, string_replace, strings,
 };
@@ -121,6 +121,8 @@ pub(super) enum Host {
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
+    /// A step of the loop `forEach`, `map` and `filter` run on a typed array.
+    TypedIteration(TypedStep),
     DataView,
     DataViewAccess {
         element: ElementType,
@@ -813,13 +815,26 @@ impl Builtin {
                         crate::objects::CollectionKind::Map => Word::NULL.into(),
                     });
                 }
-                if matches!(first,RuntimeValue::Object(o) if o.is_typed() || o.collection_kind().is_some())
+                if let RuntimeValue::Object(view) = first
+                    && view.is_typed_array()
                 {
+                    // The typed array methods of this name have a loop of their own.
+                    return match method {
+                        Iteration::Map | Iteration::Filter | Iteration::ForEach => runtime
+                            .typed_callback_prepare(view, method.name(), argument(args, 1), site),
+                        _ => Err(Error::Unsupported {
+                            offset: self.offset,
+                            opcode: "op_call",
+                        }),
+                    };
+                }
+                if matches!(first,RuntimeValue::Object(o) if o.collection_kind().is_some()) {
                     return Err(Error::Unsupported {
                         offset: self.offset,
                         opcode: "op_call",
                     });
                 }
+                // An `ArrayBuffer` or `DataView` has none of these methods.
                 return Err(number_receiver_error(first, &runtime, site));
             }
             if !matches!(argument(args,1),RuntimeValue::Object(o) if o.is_callback()) {
@@ -1080,6 +1095,9 @@ impl Builtin {
             Host::FlatMapAppend => {
                 first.array_flat_map_append(argument(args, 1))?;
                 Word::UNDEFINED
+            }
+            Host::TypedIteration(step) => {
+                return runtime.typed_callback_step(step, args, site);
             }
             Host::IsArray => Word::from_bool(first.is_array()),
             Host::ArrayMethod(method) => {
