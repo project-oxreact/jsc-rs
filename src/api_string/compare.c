@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Compile once per library. Never pass handles between implementations.
-#include <JavaScriptCore/JSStringRef.h>
+#include <JavaScriptCore/JavaScript.h>
+#include <JavaScriptCore/JSScriptRefPrivate.h>
+#include <JavaScriptCore/JSStringRefPrivate.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(JSChar) == 2 && sizeof(size_t) == 8, "Linux x86-64 ABI");
@@ -49,7 +52,151 @@ static void inspect(JSStringRef s)
             printf("=%d", JSStringIsEqualToUTF8CString(held, buffer));
     }
     putchar('\n');
+    assert(JSStringGetCharactersPtr(held) == p);
     JSStringRelease(held);
+}
+
+// The caller keeps the entire range immutable and alive through inspect's
+// final release. No read relies on a terminator or extends past the range.
+static void inspect_borrowed(const JSChar *data, size_t length)
+{
+    JSStringRef view = JSStringCreateWithCharactersNoCopy(data, length);
+    assert(view && JSStringGetLength(view) == length);
+    const JSChar *p = JSStringGetCharactersPtr(view);
+    assert(p && (!length || p == data));
+    JSStringRef held = JSStringRetain(view);
+    assert(held == view);
+    JSStringRelease(view);
+    assert(JSStringGetCharactersPtr(held) == p);
+
+    JSStringRef copy = JSStringCreateWithCharacters(p, length);
+    assert(copy && JSStringIsEqual(copy, held) && JSStringIsEqual(held, copy));
+    if (length)
+        assert(JSStringGetCharactersPtr(copy) != data);
+    else
+        assert(JSStringIsEqualToUTF8CString(held, ""));
+    JSStringRelease(copy);
+    inspect(held);
+}
+
+struct reader {
+    JSStringRef string;
+    const JSChar *data;
+};
+
+static void *read_borrowed(void *argument)
+{
+    const struct reader *reader = argument;
+    JSStringRef held = JSStringRetain(reader->string);
+    assert(held == reader->string);
+    JSStringRelease(reader->string);
+    assert(JSStringGetCharactersPtr(held) == reader->data);
+    assert(JSStringIsEqualToUTF8CString(held, "a\xce\xbb"));
+    char bytes[4];
+    assert(JSStringGetUTF8CString(held, bytes, sizeof bytes) == sizeof bytes);
+    assert(!memcmp(bytes, "a\xce\xbb", sizeof bytes));
+    JSStringRelease(held);
+    return NULL;
+}
+
+static void check_readers(void)
+{
+    const JSChar data[] = { 'a', 0x03bb };
+    JSStringRef string = JSStringCreateWithCharactersNoCopy(data, 2);
+    assert(string);
+    // Each worker owns one retain. The shared descriptor and input remain
+    // in this stack frame until both workers have finished their releases.
+    struct reader reader = { string, data };
+    pthread_t threads[2];
+    for (size_t i = 0; i < 2; ++i) {
+        assert(JSStringRetain(string) == string);
+        assert(!pthread_create(&threads[i], NULL, read_borrowed, &reader));
+    }
+    JSStringRelease(string);
+    for (size_t i = 0; i < 2; ++i)
+        assert(!pthread_join(threads[i], NULL));
+}
+
+static void check_snapshot(JSStringRef snapshot, const JSChar *input, size_t length)
+{
+    assert(snapshot && JSStringGetLength(snapshot) == length);
+    const JSChar *p = JSStringGetCharactersPtr(snapshot);
+    assert(p && !memcmp(p, input, length * sizeof *input));
+#ifdef RUST_SUBSET
+    // Native isolatedCopy can share external storage. Rust snapshots own
+    // their code units independently of the caller and the no-copy handle.
+    assert(p != input);
+#endif
+}
+
+static void check_snapshots(void)
+{
+    // Native derived strings can still reference input after JSStringRelease.
+    // Keep it immutable for the entire process, including context teardown.
+    static const JSChar input[] = { 39, 0x03bb, 39 };
+    JSGlobalContextRef ctx = JSGlobalContextCreate(NULL);
+    assert(ctx);
+    JSStringRef view = JSStringCreateWithCharactersNoCopy(input, 3);
+    assert(view && JSStringGetCharactersPtr(view) == input);
+    JSValueRef value = JSValueMakeString(ctx, view);
+    assert(value && JSValueIsString(ctx, value));
+    JSValueProtect(ctx, value);
+    JSGlobalContextSetName(ctx, view);
+    JSObjectRef object = JSObjectMake(ctx, NULL, NULL);
+    assert(object);
+    JSValueProtect(ctx, object);
+    JSValueRef ex = NULL;
+    JSObjectSetProperty(ctx, object, view, value, kJSPropertyAttributeNone, &ex);
+    assert(!ex);
+    JSScriptRef script = JSScriptCreateFromString(JSContextGetGroup(ctx), NULL, 1, view, NULL, NULL);
+    assert(script && JSStringGetCharactersPtr(view) == input);
+    JSStringRelease(view);
+
+    JSStringRef copy = JSValueToStringCopy(ctx, value, &ex);
+    assert(!ex);
+    JSStringRef name = JSGlobalContextCopyName(ctx);
+    JSPropertyNameArrayRef keys = JSObjectCopyPropertyNames(ctx, object);
+    assert(keys && JSPropertyNameArrayGetCount(keys) == 1);
+    JSValueRef result = JSScriptEvaluate(ctx, script, NULL, &ex);
+    assert(result && !ex);
+    JSStringRef text = JSValueToStringCopy(ctx, result, &ex);
+    assert(text && !ex && JSStringIsEqualToUTF8CString(text, "\xce\xbb"));
+    JSStringRelease(text);
+    JSScriptRelease(script);
+    // JSPropertyNameArrayRelease locks a borrowed VM in native JSC.
+    // Release the array before releasing its context.
+    check_snapshot(JSPropertyNameArrayGetNameAtIndex(keys, 0), input, 3);
+    JSPropertyNameArrayRelease(keys);
+    JSValueUnprotect(ctx, object);
+    JSValueUnprotect(ctx, value);
+    JSGlobalContextRelease(ctx);
+
+    check_snapshot(copy, input, 3);
+    check_snapshot(name, input, 3);
+    JSStringRelease(name);
+    JSStringRelease(copy);
+}
+
+static void check_no_copy(void)
+{
+    const JSChar ascii[] = { 'a', 'b', 'c' };
+    const JSChar wide[] = { 0xffff, 'a', 0, 0x03bb, 0xd83d, 0xde00, 0x20ac, 'z' };
+    const JSChar lone[] = { 'a', 0xd800, 'b', 0xdfff };
+    inspect_borrowed(NULL, 0);
+    inspect_borrowed(ascii, 0);
+    inspect_borrowed(ascii, 3);
+    inspect_borrowed(wide + 1, 6);
+    inspect_borrowed(lone, 4);
+    inspect_borrowed(lone + 3, 1);
+
+    JSChar *heap = malloc(sizeof wide);
+    assert(heap);
+    memcpy(heap, wide, sizeof wide);
+    inspect_borrowed(heap, sizeof wide / sizeof *heap);
+    assert(!memcmp(heap, wide, sizeof wide));
+    free(heap);
+    check_readers();
+    check_snapshots();
 }
 
 static void *worker(void *argument)
@@ -90,8 +237,12 @@ static void check_ownership(void)
         assert(!pthread_join(threads[i], NULL));
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    check_no_copy();
+    if (argc == 2 && !strcmp(argv[1], "--no-copy"))
+        return ferror(stdout) ? 1 : 0;
+    assert(argc == 1);
     check_ownership();
     assert(!JSStringGetLength(NULL) && !JSStringGetCharactersPtr(NULL));
     assert(JSStringIsEqual(NULL, NULL));

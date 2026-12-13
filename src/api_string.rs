@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust contributions: BSD-3-Clause.
 // Adapted from WebKit Source/JavaScriptCore/API/OpaqueJSString.h.
 /*
  * Copyright (C) 2008 Apple Inc. All rights reserved.
@@ -77,12 +79,20 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-//! The public JSStringRef C API for Linux x86-64.
+//! The public JSStringRef C API and private no-copy constructor for Linux x86-64.
 //!
 //! Handles belong to this implementation. Never exchange them with another
 //! JavaScriptCore library. Each create or retain owns one reference. Keep a
 //! reference alive during every read, including reads through a borrowed
 //! character pointer. Independent references may be used on different threads.
+//!
+//! A no-copy handle borrows its nonempty input. Its owner must keep the
+//! allocation fixed, immutable and readable on all participating threads
+//! until the last reference and outstanding read are gone. Retaining the
+//! handle does not acquire the allocation. Rust consumers that keep text
+//! (including JS values, context names, property keys and scripts) copy
+//! code units during the call. Native JSC may share the input with derived
+//! strings, so portable C callers should keep it live for those uses too.
 
 use std::mem::MaybeUninit;
 
@@ -97,20 +107,34 @@ pub type JSChar = u16;
 pub type JSStringRef = *mut OpaqueJSString;
 
 /// Immutable backing storage shared by all retains of a handle.
-#[derive(PartialEq, Eq)]
 pub struct OpaqueJSString {
-    // A null WTF string (e.g. rejected UTF-8) differs from both an empty
-    // string and a null JSStringRef. Always store actual strings as UTF-16
-    // so the character pointer is stable without a lazy conversion cache.
-    units: Option<Box<[JSChar]>>,
+    storage: Storage,
 }
+
+enum Storage {
+    // A null WTF string (e.g. rejected UTF-8) differs from both an empty
+    // string and a null JSStringRef.
+    Null,
+    Owned(Box<[JSChar]>),
+    Borrowed(ffi::Borrowed),
+}
+
+impl PartialEq for OpaqueJSString {
+    fn eq(&self, other: &Self) -> bool {
+        self.nullable_units() == other.nullable_units()
+    }
+}
+
+impl Eq for OpaqueJSString {}
 
 impl OpaqueJSString {
     fn from_utf8(bytes: Option<&[u8]>) -> Self {
-        let units = bytes
+        let storage = bytes
             .and_then(|bytes| str::from_utf8(bytes).ok())
-            .map(|text| text.encode_utf16().collect());
-        Self { units }
+            .map_or(Storage::Null, |text| {
+                Storage::Owned(text.encode_utf16().collect())
+            });
+        Self { storage }
     }
 
     pub(crate) fn units(&self) -> &[JSChar] {
@@ -118,7 +142,11 @@ impl OpaqueJSString {
     }
 
     pub(crate) fn nullable_units(&self) -> Option<&[JSChar]> {
-        self.units.as_deref()
+        match &self.storage {
+            Storage::Null => None,
+            Storage::Owned(units) => Some(units),
+            Storage::Borrowed(units) => Some(units.as_slice()),
+        }
     }
 
     fn len(&self) -> usize {

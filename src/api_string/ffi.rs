@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust contributions: BSD-3-Clause.
 // Adapted from WebKit Source/JavaScriptCore/API/JSStringRef.h.
 /*
  * Copyright (C) 2006 Apple Inc. All rights reserved.
@@ -50,10 +52,59 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-use super::{JSChar, JSStringRef, OpaqueJSString};
+// Adapted from WebKit Source/JavaScriptCore/API/JSStringRefPrivate.h.
+/*
+ * Copyright (C) 2013 Apple Inc. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+use super::{JSChar, JSStringRef, OpaqueJSString, Storage};
 use std::ffi::{CStr, c_char};
 use std::mem::MaybeUninit;
 use std::sync::Arc;
+
+// Only the unsafe no-copy constructor can supply this field. The allocation
+// belongs to the caller, who guarantees shared read access for the entire
+// life of the handle. No Drop, Clone, or conversion to an owning container.
+// Keep pointer provenance and length together without inventing a 'static
+// lifetime. The Arc owns only the descriptor in this case.
+pub(super) struct Borrowed(*const [JSChar]);
+
+// SAFETY: Moving the descriptor never moves or frees the caller's allocation.
+// The constructor requires the buffer to remain readable across threads.
+unsafe impl Send for Borrowed {}
+// SAFETY: Every reference sees the same initialized, immutable code units.
+// Readers hold live handles and the caller excludes all writes and teardown.
+unsafe impl Sync for Borrowed {}
+
+impl Borrowed {
+    pub(super) fn as_slice(&self) -> &[JSChar] {
+        // SAFETY: The sole constructor establishes alignment, extent, and
+        // immutability for the life of the handle. The slice borrows self,
+        // so a consumer keeping text beyond this borrow must copy it.
+        unsafe { &*self.0 }
+    }
+}
 
 fn into_handle(value: OpaqueJSString) -> JSStringRef {
     Arc::into_raw(Arc::new(value)).cast_mut()
@@ -85,16 +136,50 @@ pub unsafe extern "C" fn JSStringCreateWithCharacters(
     chars: *const JSChar,
     num_chars: usize,
 ) -> JSStringRef {
-    let units = if chars.is_null() {
-        None
+    let storage = if chars.is_null() {
+        Storage::Null
     } else if num_chars == 0 {
-        Some(Box::default())
+        Storage::Owned(Box::default())
     } else {
         // SAFETY: The caller guarantees aligned, initialized units in one
         // allocation. We copy them before the input borrow ends.
-        Some(unsafe { std::slice::from_raw_parts(chars, num_chars) }.into())
+        Storage::Owned(unsafe { std::slice::from_raw_parts(chars, num_chars) }.into())
     };
-    into_handle(OpaqueJSString { units })
+    into_handle(OpaqueJSString { storage })
+}
+
+/// Borrow exactly `num_chars` native-endian UTF-16 units. For nonempty
+/// input JSStringGetCharactersPtr returns `chars` itself. An empty input,
+/// including (NULL, 0), creates an empty string without retaining a pointer.
+/// Release each create or retain with JSStringRelease. The caller always
+/// owns the buffer. A null nonempty input or length above StringImpl's
+/// i32::MAX code unit limit is rejected with a null handle.
+///
+/// # Safety
+/// For a nonempty accepted input, `chars` must be aligned and point to
+/// `num_chars` initialized JSChars within one live allocation. The byte
+/// extent must fit in `isize` without wrapping the address space.
+/// No terminator is required. Keep that range at the same
+/// address, immutable and readable by all threads using the handle through
+/// the final release. This excludes mutable aliases, reallocation, and
+/// overlapping output buffers. Synchronize release with readers, including
+/// reads via JSStringGetCharactersPtr. Every retain prolongs this obligation.
+// SAFETY: The exported name and C signature match JSStringRefPrivate.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn JSStringCreateWithCharactersNoCopy(
+    chars: *const JSChar,
+    num_chars: usize,
+) -> JSStringRef {
+    let storage = if num_chars == 0 {
+        Storage::Owned(Box::default())
+    } else if chars.is_null() || num_chars > i32::MAX as usize {
+        return std::ptr::null_mut();
+    } else {
+        // The length bound also keeps the byte extent below isize::MAX
+        // on Linux x86-64. The caller guarantees the remaining invariants.
+        Storage::Borrowed(Borrowed(std::ptr::slice_from_raw_parts(chars, num_chars)))
+    };
+    into_handle(OpaqueJSString { storage })
 }
 
 /// Copy a NUL-terminated UTF-8 string. Null or malformed input creates a
@@ -124,7 +209,8 @@ pub unsafe extern "C" fn JSStringRetain(string: JSStringRef) -> JSStringRef {
     string
 }
 
-/// Consume one owned reference, freeing the backing store on final release.
+/// Consume one reference. The final release frees owned storage and leaves
+/// any no-copy buffer entirely under the caller's control.
 ///
 /// # Safety
 /// The caller must own a reference created or retained by this library.
@@ -159,7 +245,7 @@ pub unsafe extern "C" fn JSStringGetLength(string: JSStringRef) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn JSStringGetCharactersPtr(string: JSStringRef) -> *const JSChar {
     // SAFETY: The caller keeps the immutable allocation alive for the borrow.
-    let units = unsafe { string.as_ref() }.and_then(|s| s.units.as_deref());
+    let units = unsafe { string.as_ref() }.and_then(OpaqueJSString::nullable_units);
     match units {
         None => std::ptr::null(),
         // Provide a real address even for a zero-length C buffer.
@@ -234,4 +320,48 @@ pub unsafe extern "C" fn JSStringIsEqual(a: JSStringRef, b: JSStringRef) -> bool
 pub unsafe extern "C" fn JSStringIsEqualToUTF8CString(a: JSStringRef, b: *const c_char) -> bool {
     // SAFETY: The caller keeps the handle alive and supplies a valid C string or null.
     unsafe { a.as_ref() == Some(&from_c_string(b)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_views_borrow_exact_ranges_and_compare_by_content() {
+        let input = [0x03bb, 0, 0xd800, 0x03bb, 0, 0xd800, 0x03bb, 0, 0xd801];
+        // SAFETY: Each range is within the aligned, initialized array above.
+        // It is immutable until all reads finish and every create and retain
+        // has been released. No pointer escapes the test.
+        unsafe {
+            let first = JSStringCreateWithCharactersNoCopy(input.as_ptr(), 3);
+            let same = JSStringCreateWithCharactersNoCopy(input[3..].as_ptr(), 3);
+            let other = JSStringCreateWithCharactersNoCopy(input[6..].as_ptr(), 3);
+            assert!(!first.is_null() && !same.is_null() && !other.is_null());
+            let held = JSStringRetain(first);
+            JSStringRelease(first);
+            assert_eq!((*held).units().as_ptr(), input.as_ptr());
+            assert_eq!(JSStringGetCharactersPtr(same), input[3..].as_ptr());
+            assert!(JSStringIsEqual(held, same));
+            assert!(!JSStringIsEqual(held, other));
+            JSStringRelease(other);
+            JSStringRelease(same);
+            JSStringRelease(held);
+        }
+    }
+
+    #[test]
+    fn empty_views_do_not_borrow_or_become_null_strings() {
+        // SAFETY: Neither constructor reads an input pointer at length zero.
+        // Only live handles are inspected and each is released once.
+        unsafe {
+            let empty = JSStringCreateWithCharactersNoCopy(std::ptr::null(), 0);
+            let null_string = JSStringCreateWithCharacters(std::ptr::null(), 0);
+            assert!(!empty.is_null() && !null_string.is_null());
+            assert_eq!((*empty).nullable_units(), Some(&[][..]));
+            assert!(!JSStringGetCharactersPtr(empty).is_null());
+            assert!(!JSStringIsEqual(empty, null_string));
+            JSStringRelease(null_string);
+            JSStringRelease(empty);
+        }
+    }
 }
