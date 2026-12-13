@@ -44,7 +44,7 @@ impl Compiler<'_> {
             None,
         )?;
         let key = if kind == GroupByKind::Object {
-            self.group_iterator_property_key(key, call)?
+            self.iterator_property_key(key, call)?
         } else {
             key
         };

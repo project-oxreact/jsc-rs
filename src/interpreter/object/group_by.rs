@@ -160,6 +160,14 @@ impl GroupByKind {
 }
 
 impl Runtime<'_> {
+    /// Whether `ToPropertyKey` needs the bytecode conversion instead of the
+    /// host's intrinsic string form.
+    ///
+    /// A proxy or a script conversion hook is observable. Arrays need the VM
+    /// for a custom `join`, arguments objects have no intrinsic text, and a
+    /// `Symbol.toStringTag` member may be an accessor that only the VM can
+    /// read. A null or undefined data `Symbol.toPrimitive` is absent to
+    /// `ToPrimitive`, so the ordinary host conversion still applies.
     pub(crate) fn iterator_key_hooks(&self, key: &R) -> Result<bool, Error> {
         let R::Object(object) = key else {
             return Ok(false);
@@ -167,10 +175,6 @@ impl Runtime<'_> {
         if object.is_proxy() {
             return Ok(true);
         }
-        // A null or undefined data `Symbol.toPrimitive` is absent to
-        // ToPrimitive: the ordinary conversion still applies, and the host
-        // can produce the object tag without running script. Accessors,
-        // callable hooks and non-callable values need the script path.
         if !matches!(
             object.primitive_hook()?,
             super::symbol_objects::PrimitiveHook::Absent
@@ -179,7 +183,9 @@ impl Runtime<'_> {
         }
         Ok(object.has("toString".into())?
             || (!self.inherits_object_prototype(object)? && object.has("valueOf".into())?)
-            || object.is_arguments())
+            || object.is_array()?
+            || object.is_arguments()
+            || object.has_well_known(WellKnown::ToStringTag)?)
     }
 
     pub(crate) fn group_by_iterator_error(&self, kind: GroupByKind, site: Site<'_>) -> Error {
