@@ -221,6 +221,103 @@ impl Compiler<'_> {
         )
     }
 
+    /// `String.prototype.padStart` called explicitly. `inputs` is `[receiver,
+    /// maxLength, fill]` for `.call` or `[receiver, argumentList]` for
+    /// `.apply`. The receiver converts with the observable ToString, then
+    /// maxLength with the number hint, then the fill string — an absent or
+    /// explicit undefined fill defaults to a single space.
+    pub(super) fn borrowed_string_pad(
+        &mut self,
+        method: StringMethod,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        // padStart/padEnd have their own nullish message, unlike the generic
+        // "Type error" the shared receiver helper produces.
+        let receiver = inputs
+            .first()
+            .copied()
+            .unwrap_or(self.constant(Word::UNDEFINED)?);
+        let pad_start = matches!(method, StringMethod::PadStart);
+        let receiver = self.emit_call(
+            Callee::Host(Host::PadReceiver(pad_start)),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let receiver = self.primitive(receiver, call, Hint::String)?;
+        self.emit_call(
+            Callee::Host(Host::ToStringSymbolCheck),
+            &[receiver],
+            call,
+            false,
+        )?;
+        let receiver =
+            self.emit_call(Callee::Host(Host::ToStringValue), &[receiver], call, false)?;
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let raw_fill = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let one = self.constant(Word::from_i32(1))?;
+            self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?
+        } else {
+            inputs.get(2).copied().unwrap_or(undefined)
+        };
+        let fill_is_undefined = self.binary(BinaryOp::StrictEq, raw_fill, undefined, call.0)?;
+        let (max_length, fill) = if apply {
+            let list = inputs.get(1).copied().unwrap_or(undefined);
+            let zero = self.constant(Word::from_i32(0))?;
+            let one = self.constant(Word::from_i32(1))?;
+            (
+                self.emit_call(
+                    Callee::Host(Host::ApplyArgument),
+                    &[list, zero],
+                    call,
+                    false,
+                )?,
+                self.emit_call(Callee::Host(Host::ApplyArgument), &[list, one], call, false)?,
+            )
+        } else {
+            (
+                inputs.get(1).copied().unwrap_or(undefined),
+                inputs.get(2).copied().unwrap_or(undefined),
+            )
+        };
+        let max_length = self.primitive(max_length, call, Hint::Number)?;
+        // The reference reads ToLength(maxLength) before the fill and only
+        // converts the fill when padding will actually happen: a maxLength at
+        // or below the string length returns the string without touching the
+        // fill, so a symbol fill does not throw there.
+        let length_key = self.constant(RuntimeValue::text("length"))?;
+        let string_length = self.get_member((receiver, length_key))?;
+        let already_long = self.binary(BinaryOp::Le, max_length, string_length, call.0)?;
+        // Only an absent or explicit undefined fill keeps the space default.
+        let space = self.constant(RuntimeValue::text(" "))?;
+        let converted = self.local()?;
+        let defaulted = self.out.new_label();
+        let fill_done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(fill_is_undefined)],
+            defaulted,
+        )?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(already_long)], fill_done)?;
+        let converted_fill = self.string_search_value(fill, call)?;
+        self.mov(converted, converted_fill)?;
+        self.out.branch(opcode("op_jmp"), &[], fill_done)?;
+        self.out.bind(defaulted)?;
+        self.mov(converted, space)?;
+        self.out.bind(fill_done)?;
+        let fill = converted;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(method)),
+            &[receiver, max_length, fill],
+            call,
+            false,
+        )
+    }
+
     /// `indexOf` and `lastIndexOf` read a search value and a position. The
     /// search value is converted before the position, both after the receiver.
     pub(super) fn borrowed_string_search(

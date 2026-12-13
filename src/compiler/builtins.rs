@@ -161,6 +161,8 @@ pub(super) enum Host {
     /// Coerce a borrowed string method receiver: reject nullish, unbox a
     /// string wrapper, and leave other values for ToString.
     StringMethodReceiver,
+    /// Like StringMethodReceiver but with the pad methods' nullish message.
+    PadReceiver(bool),
     /// `repeat` has its own nullish-receiver message.
     StringRepeatReceiver,
     /// ToNumber for an already-primitive search position.
@@ -1342,6 +1344,24 @@ impl Builtin {
             }
             return Ok(first.clone());
         }
+        if let Host::PadReceiver(pad_start) = self.host {
+            if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                let name = if pad_start { "padStart" } else { "padEnd" };
+                return Err(runtime.throw_type_error(
+                    &format!(
+                        "String.prototype.{name} requires that |this| not be null or undefined"
+                    ),
+                    site,
+                ));
+            }
+            if let RuntimeValue::Object(object) = first
+                && object.is_string_wrapper()
+                && let Some(text) = object.boxed_primitive()?
+            {
+                return Ok(text);
+            }
+            return Ok(first.clone());
+        }
         if let Host::StringMethodReceiver = self.host {
             if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                 return Err(runtime.throw_type_error("Type error", site));
@@ -1477,6 +1497,7 @@ impl Builtin {
                     | Host::PredicateCallbackCheck(_)
                     | Host::DynamicStringMethodCheck
                     | Host::StringMethodReceiver
+                    | Host::PadReceiver(_)
                     | Host::StringRepeatReceiver
                     | Host::ToNumber
                     | Host::ErrorString
@@ -1851,6 +1872,7 @@ impl Builtin {
             | Host::CheckVirtualMethod
             | Host::DynamicStringMethodCheck
             | Host::StringMethodReceiver
+            | Host::PadReceiver(_)
             | Host::StringRepeatReceiver
             | Host::ToNumber
             | Host::CheckConstructorMember
@@ -3420,9 +3442,10 @@ impl StringMethod {
                 })?)
             }
             Self::PadStart | Self::PadEnd => {
-                let max_length = to_length(first.try_to_number()?);
-                let fill = args
-                    .get(1)
+                let max_arg = first;
+                let fill_arg = args.get(1);
+                let max_length = to_length(max_arg.try_to_number()?);
+                let fill = fill_arg
                     .filter(|value| value.as_scalar() != Some(Word::UNDEFINED))
                     .map(text);
                 if max_length <= s.len() as f64
@@ -3431,7 +3454,8 @@ impl StringMethod {
                     return Ok(string(s.to_vec()));
                 }
                 if max_length > MAX_UNITS as f64 {
-                    return Err(Error::StringLimit);
+                    // Native throws RangeError "Out of memory" here.
+                    return Err(runtime.throw_range_error("Out of memory", site));
                 }
                 let padded = if matches!(self, Self::PadStart) {
                     strings::pad_start(s, max_length, fill.as_deref())
