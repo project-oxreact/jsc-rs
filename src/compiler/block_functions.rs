@@ -122,6 +122,7 @@ impl Compiler<'_> {
                         | "releaseWeakRefs"
                         | "$"
                         | "$262"
+                        | "waiterListSize"
                         | "drainMicrotasks"
                         | "createGlobalObject"
                         | "setTimeout"

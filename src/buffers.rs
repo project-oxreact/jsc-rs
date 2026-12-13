@@ -734,6 +734,7 @@ impl Value {
 #[derive(Clone, Debug)]
 pub(crate) struct SharedBacking {
     bytes: Arc<Mutex<Vec<u8>>>,
+    waiters: Arc<WaitList>,
     maximum: Option<usize>,
 }
 
@@ -980,6 +981,7 @@ impl ArrayBuffer {
         bytes.resize(length, 0);
         Some(Self::from_shared(SharedBacking {
             bytes: Arc::new(Mutex::new(bytes)),
+            waiters: Arc::default(),
             maximum: max,
         }))
     }
@@ -1553,7 +1555,9 @@ impl TypedArray {
 }
 
 mod atomics;
+mod waiters;
 pub(crate) use atomics::AtomicAction;
+pub(crate) use waiters::{Registration, WaitList, WaitTicket};
 mod base64;
 mod hex;
 

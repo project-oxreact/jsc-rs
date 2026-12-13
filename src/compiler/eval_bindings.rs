@@ -436,6 +436,7 @@ impl Compiler<'_> {
                         | "Atomics"
                         | "$"
                         | "$262"
+                        | "waiterListSize"
                         | "finalizationRegistryLiveCount"
                         | "finalizationRegistryDeadCount"
                         | "releaseWeakRefs"

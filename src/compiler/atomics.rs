@@ -15,27 +15,34 @@ impl Compiler<'_> {
         let mut inputs = vec![first];
         let parameters = method.length().max(1) as usize;
         match method {
-            Wait | WaitAsync | Pause => {}
+            WaitAsync | Pause => {}
             IsLockFree => inputs[0] = self.primitive(first, (0, 0), Hint::Number)?,
             _ => {
-                let len = self.typed_step(
-                    TypedOp::Atomic(AtomicOp::Validate {
-                        notify: method == Notify,
-                    }),
-                    &[first],
-                )?;
+                let len = self.typed_step(TypedOp::Atomic(AtomicOp::Validate(method)), &[first])?;
                 let index = self.primitive(first + 1, (0, 0), Hint::Number)?;
                 inputs.push(self.typed_step(TypedOp::Atomic(AtomicOp::Index), &[len, index])?);
                 for offset in 2..parameters as i32 {
-                    let hint = if method == Notify {
-                        Hint::Number
-                    } else {
-                        Hint::Element
-                    };
-                    let arg = self.primitive(first + offset, (0, 0), hint)?;
+                    let input = first + offset;
                     let value = if method == Notify {
-                        arg
+                        // Undefined defaults to all waiters. A conversion
+                        // hook returning undefined instead produces NaN.
+                        let all = self.constant(Word::from_number_purified(f64::INFINITY))?;
+                        let count = self.snapshot(all)?;
+                        let undefined = self.constant(Word::UNDEFINED)?;
+                        let done = self.out.new_label();
+                        self.out.branch(
+                            opcode("op_jstricteq"),
+                            &[Register(input), Register(undefined)],
+                            done,
+                        )?;
+                        let numeric = self.numeric_input(input)?;
+                        self.mov(count, numeric)?;
+                        self.out.bind(done)?;
+                        count
+                    } else if method == Wait && offset == 3 {
+                        self.numeric_input(input)?
                     } else {
+                        let arg = self.primitive(input, (0, 0), Hint::Element)?;
                         self.typed_step(TypedOp::Atomic(AtomicOp::Operand), &[first, arg])?
                     };
                     inputs.push(value);

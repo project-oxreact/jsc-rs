@@ -368,6 +368,12 @@ impl Agent {
         })
     }
 
+    // Also establish an aggregate deadline for otherwise standalone waits.
+    pub(super) fn check_wait(&self, offset: usize) -> Result<(), Error> {
+        let group = self.group();
+        group.check(&group.lock(), offset)
+    }
+
     // Check straight-line bytecode and tight loops as well as job turns.
     #[inline]
     pub(in crate::interpreter) fn poll(&self, offset: usize) -> Result<(), Error> {

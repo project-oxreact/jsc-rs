@@ -44,6 +44,7 @@ pub(crate) enum AtomicMethod {
     Xor,
     Pause,
     WaitAsync,
+    WaiterListSize,
 }
 
 impl AtomicMethod {
@@ -64,6 +65,7 @@ impl AtomicMethod {
             Xor => "xor",
             Pause => "pause",
             WaitAsync => "waitAsync",
+            WaiterListSize => "waiterListSize",
         }
     }
     pub(crate) fn length(self) -> u32 {
@@ -71,7 +73,7 @@ impl AtomicMethod {
         match self {
             Pause => 0,
             IsLockFree => 1,
-            Load => 2,
+            Load | WaiterListSize => 2,
             CompareExchange | Wait | WaitAsync => 4,
             _ => 3,
         }
@@ -116,6 +118,12 @@ impl Realm {
             )?;
             define(holder, name, function)?;
         }
+        let size = self.dynamic_intrinsic(
+            roots.function_prototype,
+            WaiterListSize.name(),
+            HostConstructor::Builtin(BuiltinFrame::Atomic(WaiterListSize)),
+        )?;
+        define(roots.global, WaiterListSize.name(), size)?;
         self.define_tag(holder, "Atomics")?;
         define(roots.global, "Atomics", holder)?;
         Ok(())
@@ -124,13 +132,51 @@ impl Realm {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AtomicOp {
-    Validate { notify: bool },
+    Validate(AtomicMethod),
     Index,
     Operand,
     Apply(AtomicMethod),
 }
 
 impl Runtime<'_> {
+    fn blocking_wait(
+        &self,
+        ticket: buffers::WaitTicket,
+        ms: f64,
+        offset: usize,
+    ) -> Result<&'static str, Error> {
+        use std::time::{Duration, Instant};
+        // An omitted or NaN timeout is infinite in JS. Never turn a host
+        // limit into a successful JS timeout, or overflow an Instant.
+        let limited = ms.is_nan() || ms > 1000.0;
+        let timeout = if limited {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs_f64(ms / 1000.0)
+        };
+        let start = Instant::now();
+        loop {
+            self.realm.agent.check_wait(offset)?;
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                if !ticket.cancel() {
+                    return Ok("ok");
+                }
+                if limited {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "Atomics wait limit",
+                    });
+                }
+                return Ok("timed-out");
+            }
+            // Bound cancellation latency even if no notifier survives.
+            if ticket.wait_for(remaining.min(Duration::from_millis(5))) {
+                return Ok("ok");
+            }
+        }
+    }
+
     pub(super) fn atomic_op(&self, op: AtomicOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
         use AtomicMethod::*;
         use buffers::AtomicAction as Action;
@@ -142,15 +188,25 @@ impl Runtime<'_> {
                 .ok_or_else(|| self.throw_type_error("Argument needs to be a typed array.", site))
         };
         let method = match op {
-            AtomicOp::Validate { notify } => {
+            AtomicOp::Validate(method) => {
                 let a = view()?;
                 self.validate_view(&a, site)?;
                 let kind = a.element_type();
-                if notify && !matches!(kind, ElementType::Int32 | ElementType::BigInt64) {
+                if matches!(method, Wait | WaitAsync | Notify | WaiterListSize)
+                    && !matches!(kind, ElementType::Int32 | ElementType::BigInt64)
+                {
                     return Err(self.throw_type_error(
                         "Typed array argument must be an Int32Array or BigInt64Array.",
                         site,
                     ));
+                }
+                if matches!(method, Wait | WaitAsync | WaiterListSize) && !a.buffer().is_shared() {
+                    let message = if method == WaiterListSize {
+                        "Typed array for waiterListSize must wrap a SharedArrayBuffer."
+                    } else {
+                        "Typed array for wait/waitAsync/notify must wrap a SharedArrayBuffer."
+                    };
+                    return Err(self.throw_type_error(message, site));
                 }
                 if kind.is_float() || kind == ElementType::Uint8Clamped {
                     return Err(self.throw_type_error("Typed array argument must be an Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, or BigUint64Array.",site));
@@ -182,7 +238,7 @@ impl Runtime<'_> {
             AtomicOp::Apply(method) => method,
         };
         match method {
-            Wait | WaitAsync => {
+            WaitAsync => {
                 return Err(Error::Unsupported {
                     offset: site.offset,
                     opcode: "Atomics waiting",
@@ -207,11 +263,16 @@ impl Runtime<'_> {
                 let size = args[0].try_to_number()?.trunc();
                 return Ok(Word::from_bool(matches!(size, 1.0 | 2.0 | 4.0 | 8.0)).into());
             }
-            Notify => {
-                // Finish ToIntegerOrInfinity even on non-shared storage.
-                // This VM admits no waiters, so none can be notified.
-                args[2].try_to_number()?;
-                return Ok(number(0));
+            Notify | WaiterListSize => {
+                let index = args[1].try_to_number()? as usize;
+                let Some((list, address)) = view()?.wait_location(index) else {
+                    return Ok(number(0));
+                };
+                return Ok(number(if method == Notify {
+                    list.notify(address, args[2].try_to_number()? as u32 as usize)
+                } else {
+                    list.size(address)
+                }));
             }
             _ => {}
         }
@@ -229,6 +290,27 @@ impl Runtime<'_> {
                 Ok(u64::from(buffers::to_uint32(args[i].try_to_number()?)))
             }
         };
+        if method == Wait {
+            let expected = bits(2)?;
+            let ms = args[3].try_to_number()?;
+            let registration = a
+                .register_wait(index, expected, ms <= 0.0)
+                .ok_or(Error::Heap)?;
+            let result = match registration {
+                buffers::Registration::NotEqual => "not-equal",
+                buffers::Registration::TimedOut => "timed-out",
+                buffers::Registration::Full => {
+                    return Err(Error::Unsupported {
+                        offset: site.offset,
+                        opcode: "Atomics waiter limit",
+                    });
+                }
+                buffers::Registration::Queued(ticket) => {
+                    self.blocking_wait(ticket, ms, site.offset)?
+                }
+            };
+            return Ok(R::text(result));
+        }
         let action = match method {
             Load => Action::Load,
             Store | Exchange => Action::Exchange(bits(2)?),

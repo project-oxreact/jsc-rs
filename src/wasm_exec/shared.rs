@@ -89,7 +89,9 @@ impl MemoryData {
 /// A linear memory.
 #[derive(Clone, Debug)]
 pub struct Memory {
-    shared: bool,
+    // All wrappers of a shared memory observe the same waiter addresses,
+    // even across growth. The memory itself stays VM-local.
+    pub(crate) waiters: Option<std::sync::Arc<crate::buffers::WaitList>>,
     cell: Rc<RefCell<MemoryData>>,
 }
 
@@ -98,13 +100,13 @@ impl Memory {
     /// import type and buffer lifetime. Copies of the handle retain its mode.
     pub fn new_shared(initial: u32, maximum: u32) -> Result<Self, MemoryError> {
         let mut memory = Self::new(initial, Some(maximum))?;
-        memory.shared = true;
+        memory.waiters = Some(Default::default());
         Ok(memory)
     }
 
     #[must_use]
     pub fn is_shared(&self) -> bool {
-        self.shared
+        self.waiters.is_some()
     }
 
     /// A zeroed memory of `initial` pages (of 64 KiB) that can grow to
@@ -131,7 +133,7 @@ impl Memory {
 
     pub(super) fn from_data(data: MemoryData) -> Memory {
         Memory {
-            shared: false,
+            waiters: None,
             cell: Rc::new(RefCell::new(data)),
         }
     }

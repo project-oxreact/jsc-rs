@@ -246,17 +246,16 @@ fn live_atomic_operations() {
 }
 
 #[test]
-fn waiting_is_explicitly_unsupported() {
-    for source in ["Atomics.wait()", "Atomics.waitAsync()"] {
-        let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-        assert!(matches!(
-            code.execute_value(10000),
-            Err(Error::Unsupported {
-                opcode: "Atomics waiting",
-                ..
-            })
-        ));
-    }
+fn waiting_async_is_explicitly_unsupported() {
+    let source = "Atomics.waitAsync()";
+    let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert!(matches!(
+        code.execute_value(10000),
+        Err(Error::Unsupported {
+            opcode: "Atomics waiting",
+            ..
+        })
+    ));
 }
 
 fn stress(name: &str) {
