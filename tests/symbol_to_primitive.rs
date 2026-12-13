@@ -5,7 +5,7 @@
 //! and ordinary conversion of symbol wrappers when the hook is missing or
 //! null/undefined. The supported half of the pinned
 //! `symbol-object-ordinary-toprimitive.js` stress runs unmodified apart from a
-//! bounded loop; its script-hook tail is asserted to be refused, not ignored.
+//! bounded loop; numeric conversion also runs replacement hooks.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -223,18 +223,14 @@ fn pinned_ordinary_to_primitive_supported_half_matches_native() {
 }
 
 #[test]
-fn script_primitive_hooks_are_refused_not_ignored() {
+fn numeric_conversion_uses_value_of_after_deleting_the_symbol_hook() {
     let output = run_script(
         rust_shell(),
         None,
         r#"delete Symbol.prototype[Symbol.toPrimitive];
            Object.defineProperty(Symbol.prototype, "valueOf", { value: function () { return 7; } });
-           +Object(Symbol())"#,
+           print(+Object(Symbol()))"#,
     );
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Unsupported") && stderr.contains("Symbol.toPrimitive"),
-        "{stderr}"
-    );
+    assert_success("symbol valueOf fallback", &output);
+    assert_eq!(output.stdout, b"7\n");
 }

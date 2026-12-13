@@ -218,10 +218,8 @@ fn strict_code_cannot_store_on_a_symbol_and_sloppy_code_is_ignored() {
 #[test]
 fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
     for source in [
-        "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); +Object(Symbol())",
         "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); String(Object(Symbol()))",
         "var w = Object(Symbol()); Object.defineProperty(w, Symbol.toPrimitive, {value: function () { return 1; }}); w + 1",
-        "Object.defineProperty(Symbol.prototype, 'valueOf', {value: function () { return 7; }}); delete Symbol.prototype[Symbol.toPrimitive]; +Object(Symbol())",
     ] {
         let error = eval(source).unwrap_err();
         assert!(
@@ -229,6 +227,18 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
             "{source}\n{error}"
         );
     }
+}
+
+#[test]
+fn a_replaced_primitive_hook_runs_for_number_conversions() {
+    // Number() and unary plus call the hook, which the native shell does too.
+    assert_eq!(
+        text(
+            "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); \
+             [+Object(Symbol()), Number(Object(Symbol()))].join()"
+        ),
+        "7,7"
+    );
 }
 
 #[test]

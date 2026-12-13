@@ -71,14 +71,14 @@ fn the_corpus_prints_what_the_native_shell_printed() {
 #[test]
 fn an_exported_function_is_a_function_object() {
     let out = lines(&program(
-        "var f = E().inc; print(f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
+        "var f = E().inc; print(f instanceof Object, f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
 print(f.name, f.length, f.hasOwnProperty('name'), f.hasOwnProperty('length'), f.hasOwnProperty('prototype'), 'prototype' in f);
 print(JSON.stringify(Object.getOwnPropertyNames(f)), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'name')), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'length')));",
     ));
     assert_eq!(
         out,
         [
-            "true function true true",
+            "true true function true true",
             "1 1 true true false false",
             r#"["length","name"] {"value":"1","writable":false,"enumerable":false,"configurable":true} {"value":1,"writable":false,"enumerable":false,"configurable":true}"#,
         ]
@@ -177,7 +177,7 @@ fn an_embedder_reads_an_exported_function_like_any_function() {
 fn native_agrees_with_the_spelled_out_programs() {
     compare_with_native(&program(CYCLES));
     for body in [
-        "var f = E().inc; print(f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
+        "var f = E().inc; print(f instanceof Object, f instanceof Function, typeof f, f.__proto__ === Function.prototype, f.constructor === Function);
 print(f.name, f.length, f.hasOwnProperty('name'), f.hasOwnProperty('length'), f.hasOwnProperty('prototype'), 'prototype' in f);
 print(JSON.stringify(Object.getOwnPropertyNames(f)), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'name')), JSON.stringify(Object.getOwnPropertyDescriptor(f, 'length')));",
         "var e = E(), f = e.tab.get(2), g = e.tab.get(0);
@@ -194,7 +194,6 @@ var h = FT(1, g).get(0); print(h === g, h instanceof Function, h.name);",
 /// `Object`: the refusal is explicit, never a wrong answer.
 const REFUSED: &[&str] = &[
     "print(Object.getPrototypeOf(E().seven)===Function.prototype)",
-    "print(E().seven instanceof Object)",
     "print(E().seven.toString())",
     "var f=E().seven; print(f.caller)",
     "var f=E().seven; print(f.arguments)",
