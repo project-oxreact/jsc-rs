@@ -393,27 +393,18 @@ fn upstream_outcomes() -> Vec<(String, String, String)> {
     let mut rows = Vec::new();
     for (name, _) in UPSTREAM {
         let path = root.join(name);
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let script = format!("var testLoopCount = 8;\n{source}");
-        let temporary = std::env::temp_dir().join(format!(
-            "jsc-rs-json-{}-{}",
-            std::process::id(),
-            name.replace('/', "_")
-        ));
-        std::fs::write(&temporary, script).expect("write stress script");
+        assert!(path.is_file(), "missing {}", path.display());
         let mut theirs = native_command(&native);
-        theirs.arg(&temporary);
+        theirs.arg(&path);
         let mut ours = Command::new(env!("CARGO_BIN_EXE_jsc"));
         // The surrogate-pair corpus runs a second quoting algorithm in
         // JavaScript for each of several thousand strings.
         if *name == "json-stringify-surrogate-pairs.js" {
             ours.args(["--max-instructions", "150000000"]);
         }
-        ours.arg(&temporary);
+        ours.arg(&path);
         let theirs = run_with_timeout(theirs, 120);
         let ours = run_with_timeout(ours, 120);
-        let _ = std::fs::remove_file(&temporary);
         let summarize = |out: &Output| {
             if out.status.success() {
                 "pass".to_string()
@@ -467,10 +458,10 @@ const UPSTREAM: &[(&str, Option<&str>)] = &[
         Some("Invalid or unsupported binding json1"),
     ),
     ("json-fast-stringifier-on-cyclic-structure.js", None),
-    // The script uses direct eval with a declaration that shadows a host global.
+    // The script uses the Reflect object itself as a prototype.
     (
         "json-range-error.js",
-        Some("Unsupported eval replacing a host global"),
+        Some("Invalid or unsupported binding Reflect"),
     ),
 ];
 
