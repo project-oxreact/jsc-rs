@@ -80,7 +80,7 @@ impl Realm {
         object: Value,
         global: Value,
         (prototype, constructor): (Value, Value),
-    ) -> Result<(), ObjError> {
+    ) -> Result<Value, ObjError> {
         let space = &self.space;
         let member = |owner: Value, name: &str, function: Value| {
             space.define_own_property(
@@ -113,6 +113,7 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(writable), Some(false), Some(configurable)),
             )?;
         }
+        let mut to_string = Value::UNDEFINED;
         for (name, method) in [
             ("toString", PrimitiveMethod::BigIntToString),
             ("toLocaleString", PrimitiveMethod::BigIntToLocaleString),
@@ -124,10 +125,14 @@ impl Realm {
                 0,
                 CollectionFunction::PrimitivePrototype(method),
             )?;
+            if method == PrimitiveMethod::BigIntToString {
+                to_string = function;
+            }
             member(prototype, name, function)?;
         }
         member(prototype, "constructor", constructor)?;
-        member(global, "BigInt", constructor)
+        member(global, "BigInt", constructor)?;
+        Ok(to_string)
     }
 }
 
@@ -205,6 +210,23 @@ impl Runtime<'_> {
             }
             _ => unreachable!("not a BigInt member"),
         }
+    }
+
+    /// Validate `BigInt.prototype.toString`'s receiver before its radix is
+    /// converted.
+    pub(crate) fn check_bigint_receiver(&self, receiver: &R, site: Site<'_>) -> Result<R, Error> {
+        if receiver.this_bigint().is_some() {
+            return Ok(R::Scalar(crate::interpreter::Word::UNDEFINED));
+        }
+        Err(self.throw_type_error(THIS_ERROR, site))
+    }
+
+    /// Whether `value` is the realm's primordial `BigInt.prototype.toString`.
+    pub(crate) fn is_primordial_bigint_to_string(&self, value: &R) -> Result<bool, Error> {
+        let R::Object(object) = value else {
+            return Ok(false);
+        };
+        Ok(object.identity() == self.realm().prototypes()?.bigint_to_string)
     }
 
     /// `BigInt.asIntN` and `BigInt.asUintN` as function values.

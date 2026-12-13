@@ -100,6 +100,7 @@ mod array_predicate;
 mod array_slice;
 mod array_splice;
 mod array_static;
+mod bigint_to_string;
 mod bindings;
 mod block_functions;
 mod builtins;

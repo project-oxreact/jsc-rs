@@ -628,11 +628,12 @@ impl Compiler<'_> {
         )?;
         let receiver = inputs.first().copied();
         if !apply {
-            // A stored primordial `RegExp.prototype.flags` getter still needs
-            // its property reads to stay observable.
+            // Stored primordial getters and methods still need their argument
+            // conversion to run in a VM frame.
             let undefined = self.constant(Word::UNDEFINED)?;
             let this_arg = receiver.unwrap_or(undefined);
             let result = self.local()?;
+            let check_bigint = self.out.new_label();
             let normal = self.out.new_label();
             let done = self.out.new_label();
             let flags = self.emit_call(
@@ -642,8 +643,20 @@ impl Compiler<'_> {
                 false,
             )?;
             self.out
-                .branch(opcode("op_jfalse"), &[Register(flags)], normal)?;
+                .branch(opcode("op_jfalse"), &[Register(flags)], check_bigint)?;
             let value = self.regexp_flags_getter(&[this_arg], call)?;
+            self.mov(result, value)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(check_bigint)?;
+            let bigint = self.emit_call(
+                Callee::Host(Host::IsPrimordialBigIntToString),
+                &[target],
+                call,
+                false,
+            )?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(bigint)], normal)?;
+            let value = self.bigint_to_string_call(inputs, call)?;
             self.mov(result, value)?;
             self.out.branch(opcode("op_jmp"), &[], done)?;
             self.out.bind(normal)?;

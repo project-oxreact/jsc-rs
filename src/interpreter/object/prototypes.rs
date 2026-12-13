@@ -53,6 +53,7 @@ pub(super) struct Prototypes {
     bigint_constructor: Value,
     pub(super) bigint: Value,
     collection_constructors: [Value; 2],
+    pub(super) bigint_to_string: Value,
     pub(super) map: Value,
     pub(super) set: Value,
     pub(super) promise: Value,
@@ -100,6 +101,7 @@ impl Prototypes {
             self.string_constructor,
             self.bigint_constructor,
             self.bigint,
+            self.bigint_to_string,
             self.map,
             self.set,
             self.promise,
@@ -272,7 +274,8 @@ impl Realm {
         let bigint = space.new_object(Some(object))?;
         let bigint_constructor =
             space.new_function(Rc::new(|_, _| Err(ObjError::NotCallable)), vec![])?;
-        self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
+        let bigint_to_string =
+            self.init_bigint_objects(object, global, (bigint, bigint_constructor))?;
         let mut errors = [Value::NULL; super::ERROR_KIND_COUNT];
         let mut error_constructors = [Value::NULL; super::ERROR_KIND_COUNT];
         for (kind, name) in super::error_kinds().enumerate() {
@@ -947,6 +950,7 @@ impl Realm {
             string_constructor,
             bigint_constructor,
             bigint,
+            bigint_to_string,
             map,
             set,
             regexp,

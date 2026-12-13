@@ -207,6 +207,10 @@ pub(super) enum Host {
     InheritsRegExpPrototype,
     RegExpToStringReceiver,
     RegExpToStringJoin,
+    /// Steps used by the bytecode lowering of `BigInt.prototype.toString`.
+    IsPrimordialBigIntToString,
+    BigIntToStringReceiver,
+    BigIntToString,
     /// Steps used by the bytecode lowering of the `RegExp.prototype.flags` getter.
     HasPrimordialFlagsGetter,
     IsPrimordialFlagsGetter,
@@ -2219,6 +2223,23 @@ impl Builtin {
                 let flags = runtime.regexp_string(argument(args, 2), site)?;
                 let flags = flags.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return object.regex_compile_new(&source, &flags, self.offset);
+            }
+            Host::IsPrimordialBigIntToString => {
+                let is = runtime.is_primordial_bigint_to_string(first)?;
+                return Ok(Word::from_bool(is).into());
+            }
+            Host::BigIntToStringReceiver => {
+                return runtime.check_bigint_receiver(first, site);
+            }
+            Host::BigIntToString => {
+                let receiver = argument(args, 0);
+                let radix = argument(args, 1);
+                return runtime.bigint_method(
+                    PrimitiveMethod::BigIntToString,
+                    receiver,
+                    std::slice::from_ref(radix),
+                    site,
+                );
             }
             Host::HasPrimordialFlagsGetter => {
                 let has = match first {

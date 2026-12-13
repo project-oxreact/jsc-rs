@@ -540,7 +540,11 @@ impl Compiler<'_> {
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(script)?;
-        let value = self.script_method(function, &inputs, None, call)?;
+        let value = if matches!(host, Host::StringMethod(StringMethod::ToString)) {
+            self.bigint_to_string_script(function, &inputs, call)?
+        } else {
+            self.script_method(function, &inputs, None, call)?
+        };
         self.mov(result, value)?;
         if let Some(intrinsic) = intrinsic {
             self.out.branch(opcode("op_jmp"), &[], done)?;
@@ -1682,7 +1686,7 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    fn script_method(
+    pub(super) fn script_method(
         &mut self,
         function: i32,
         inputs: &[i32],

@@ -21,10 +21,9 @@
 //! What the fixtures leave out stops with an explicit unsupported error, and
 //! the tests below pin each of those: a conversion that would have to call
 //! script because `valueOf`, `toString` or `Symbol.toPrimitive` of a wrapper
-//! was replaced, a `toJSON` that a BigInt can reach, an ordinary object as the
-//! radix, a wrapper as the element of a typed array, a class that extends
-//! `BigInt`, and the Object.prototype members that a BigInt reaches only after
-//! its own were deleted.
+//! was replaced, a `toJSON` that a BigInt can reach, a wrapper as the element
+//! of a typed array, a class that extends `BigInt`, and the Object.prototype
+//! members that a BigInt reaches only after its own were deleted.
 
 use jsc_rs::compiler::{RuntimeValue, compile};
 use std::path::PathBuf;
@@ -267,11 +266,6 @@ fn what_needs_script_inside_a_conversion_is_refused_by_name() {
     refused(
         "BigInt.prototype.toJSON = function () { return 'J'; }; JSON.stringify({a: Object(2n)})",
         "toJSON",
-    );
-    // An ordinary object as the radix would need its script `valueOf`.
-    refused(
-        "(255n).toString({valueOf: function () { return 16; }})",
-        "op_call",
     );
     // The elements of a typed array are converted by the typed array.
     refused("new BigInt64Array([Object(5n)])[0]", "op_get_by_val");
