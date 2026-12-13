@@ -110,6 +110,7 @@ mod tests {
             "gc",
             "fullGC",
             "edenGC",
+            "describe",
             "transferArrayBuffer",
             "$",
             "numberOfDFGCompiles",

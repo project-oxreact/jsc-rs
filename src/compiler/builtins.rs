@@ -60,6 +60,8 @@ pub(super) enum Host {
     },
     Print,
     CollectGarbage(crate::heap::CollectionScope),
+    /// The shell-only `describe` diagnostic.
+    Describe,
     /// The shell-only `transferArrayBuffer` test hook.
     TransferArrayBuffer,
     /// The shell-only `$.globalObjectFor` method.
@@ -596,6 +598,7 @@ impl Compiler<'_> {
                 Host::Shell(op)
             }
             "print" if self.shell => Host::Print,
+            "describe" if self.shell => Host::Describe,
             "transferArrayBuffer" if self.shell => Host::TransferArrayBuffer,
             "gc" | "fullGC" if self.shell => {
                 Host::CollectGarbage(crate::heap::CollectionScope::Full)
@@ -1463,6 +1466,7 @@ impl Builtin {
             && !matches!(
                 self.host,
                 Host::Print
+                    | Host::Describe
                     | Host::CollectGarbage(_)
                     | Host::MathRandom
                     | Host::SumPrecise
@@ -1677,6 +1681,18 @@ impl Builtin {
                     ));
                 }
                 return Ok(first.clone());
+            }
+            Host::Describe => {
+                if self.construct {
+                    return Err(runtime.throw_type_error(
+                        &format!(
+                            "function is not a constructor (evaluating '{}')",
+                            call_text(site)
+                        ),
+                        site,
+                    ));
+                }
+                return runtime.describe(args, site);
             }
             Host::Print => {
                 print(&date::printable(self.offset, args, zone)?)?;

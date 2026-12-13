@@ -179,6 +179,7 @@ impl Realm {
                 "gc",
                 "fullGC",
                 "edenGC",
+                "describe",
                 "transferArrayBuffer",
                 "noInline",
                 "neverInlineFunction",

@@ -50,6 +50,7 @@ pub(crate) use regex_protocol::RegexStep;
 mod regexp_escape;
 mod script_lexicals;
 mod set_algebra;
+mod shell;
 mod string_objects;
 mod string_split;
 mod sum_precise;
