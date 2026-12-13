@@ -336,6 +336,39 @@ impl Runtime<'_> {
         Err(self.throw_type_error("Properties can only be defined on Objects.", site))
     }
 
+    /// Validate `Object.create`'s prototype and make the fresh object before
+    /// the property list is converted, matching the observable order.
+    pub(crate) fn object_create_target(
+        &self,
+        proto: &R,
+        properties: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        let proxy = |value: &R| matches!(value, R::Object(object) if object.is_proxy());
+        if proxy(proto) || proxy(properties) {
+            return Err(super::proxy::unsupported());
+        }
+        if [proto, properties]
+            .iter()
+            .any(|value| matches!(value, R::Object(object) if object.is_typed()))
+        {
+            return Err(self.unsupported(site));
+        }
+        let proto = match proto {
+            R::Object(object) => Some(object.0.id),
+            R::Scalar(word) if word.is_null() => None,
+            _ => {
+                return Err(
+                    self.throw_type_error("Object prototype may only be an Object or null.", site)
+                );
+            }
+        };
+        let realm = self.realm();
+        realm.collect()?;
+        let id = realm.space.new_object(proto).map_err(|_| Error::Heap)?;
+        realm.load(id)
+    }
+
     /// Build the key-list plan for `Object.defineProperties`. An ordinary data
     /// property list uses the fast shape: the enumerable own string and symbol
     /// keys are fixed at snapshot time. Objects with indexed storage, own

@@ -91,23 +91,17 @@ impl Compiler<'_> {
         )
     }
 
-    pub(super) fn object_define_properties(
+    /// Emit the shared `Object.defineProperties` conversion and commit steps
+    /// for an already-validated target and property-list argument.
+    fn define_properties_from(
         &mut self,
-        inputs: &[i32],
+        target: i32,
+        properties: i32,
         call: (usize, usize),
-    ) -> Result<i32> {
-        let undefined = self.constant(Word::UNDEFINED)?;
-        let target_input = inputs.first().copied().unwrap_or(undefined);
-        let properties_input = inputs.get(1).copied().unwrap_or(undefined);
-        let target = self.emit_call(
-            Callee::Host(Host::DefinePropertiesTarget),
-            &[target_input, properties_input],
-            call,
-            false,
-        )?;
+    ) -> Result<()> {
         let plan = self.emit_call(
             Callee::Host(Host::DefinePropertiesPlan),
-            &[properties_input],
+            &[properties],
             call,
             false,
         )?;
@@ -132,13 +126,13 @@ impl Compiler<'_> {
         let key = self.get_member((keys, index))?;
         let allowed = self.emit_call(
             Callee::Host(Host::DefinePropertiesKeyAllowed),
-            &[properties_input, key, recheck],
+            &[properties, key, recheck],
             call,
             false,
         )?;
         self.out
             .branch(opcode("op_jfalse"), &[Register(allowed)], next)?;
-        let descriptor = self.get_member((properties_input, key))?;
+        let descriptor = self.get_member((properties, key))?;
         let descriptor = self.emit_call(
             Callee::Host(Host::DescriptorPrepare),
             &[descriptor],
@@ -158,6 +152,43 @@ impl Compiler<'_> {
             call,
             false,
         )?;
+        Ok(())
+    }
+
+    pub(super) fn object_define_properties(
+        &mut self,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let target_input = inputs.first().copied().unwrap_or(undefined);
+        let properties = inputs.get(1).copied().unwrap_or(undefined);
+        let target = self.emit_call(
+            Callee::Host(Host::DefinePropertiesTarget),
+            &[target_input, properties],
+            call,
+            false,
+        )?;
+        self.define_properties_from(target, properties, call)?;
+        Ok(target)
+    }
+
+    pub(super) fn object_create(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let proto = inputs.first().copied().unwrap_or(undefined);
+        let properties = inputs.get(1).copied().unwrap_or(undefined);
+        let target = self.emit_call(
+            Callee::Host(Host::ObjectCreateTarget),
+            &[proto, properties],
+            call,
+            false,
+        )?;
+        let done = self.out.new_label();
+        let absent = self.binary(BinaryOp::StrictEq, properties, undefined, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(absent)], done)?;
+        self.define_properties_from(target, properties, call)?;
+        self.out.bind(done)?;
         Ok(target)
     }
 }

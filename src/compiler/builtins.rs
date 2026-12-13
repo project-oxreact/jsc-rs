@@ -212,6 +212,9 @@ pub(super) enum Host {
     DefinePropertiesKeyAllowed,
     DescriptorRecord,
     DefinePropertiesCommit,
+    /// `Object.create` prototype validation and object creation, followed by
+    /// the shared `defineProperties` conversion when a property list is given.
+    ObjectCreateTarget,
     /// `subarray`, which only the typed arrays have. The other typed array methods
     /// share the names of `Map.set`, `Array.fill`, `Array.copyWithin` and `slice`.
     TypedSubarray,
@@ -1950,6 +1953,9 @@ impl Builtin {
                         site,
                     )
                     .map(|()| Word::UNDEFINED.into());
+            }
+            Host::ObjectCreateTarget => {
+                return runtime.object_create_target(argument(args, 0), argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // `get` and `set` of a `WebAssembly.Table`.

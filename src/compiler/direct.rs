@@ -453,6 +453,9 @@ impl Compiler<'_> {
             if method == ObjectMethod::DefineProperties {
                 return self.object_define_properties(&inputs, call);
             }
+            if method == ObjectMethod::Create {
+                return self.object_create(&inputs, call);
+            }
             if matches!(method, ObjectMethod::Values | ObjectMethod::Entries) {
                 return self.object_enumerable(method, &inputs, call);
             }

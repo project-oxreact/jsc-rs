@@ -607,20 +607,16 @@ fn get_own_property_names_and_descriptors_keep_order() {
 }
 
 #[test]
-fn new_descriptor_builtins_reject_accessors_explicitly() {
-    for source in [
-        "Object.create(null, {x: {set: undefined}})",
-        "Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))",
-    ] {
-        assert!(
-            matches!(
-                script(source).execute_value(10_000),
-                Err(Error::Unsupported {
-                    opcode: "op_call",
-                    ..
-                })
-            ),
-            "{source}"
-        );
-    }
+fn intrinsic_descriptor_reads_remain_unsupported_explicitly() {
+    let source = "Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))";
+    assert!(
+        matches!(
+            script(source).execute_value(10_000),
+            Err(Error::Unsupported {
+                opcode: "op_call",
+                ..
+            })
+        ),
+        "{source}"
+    );
 }
