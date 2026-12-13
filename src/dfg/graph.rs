@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), strict equality (`op_stricteq`/`op_nstricteq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -60,6 +60,7 @@ pub const OP_UNSIGNED: u8 = 194;
 pub const OP_BITNOT: u8 = 193;
 pub const OP_NOT: u8 = 186;
 pub const OP_STRICTEQ: u8 = 150;
+pub const OP_NSTRICTEQ: u8 = 151;
 pub const OP_EQ: u8 = 148;
 pub const OP_NEQ: u8 = 149;
 pub const OP_LESS: u8 = 152;
@@ -91,6 +92,16 @@ pub enum LooseEqKind {
     Eq,
     /// `op_neq` -> `LogicalNot(CompareEq)`.
     Neq,
+}
+
+/// Whether the node is `op_stricteq` (CompareStrictEq) or `op_nstricteq`
+/// (LogicalNot of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StrictEqKind {
+    /// `op_stricteq` -> `CompareStrictEq`.
+    StrictEq,
+    /// `op_nstricteq` -> `LogicalNot(CompareStrictEq)`.
+    NStrictEq,
 }
 
 /// Which relational comparison bytecode produced the node.
@@ -199,7 +210,8 @@ pub enum NodeKind {
     /// `LogicalNot` (op_not); result is always boolean.
     LogicalNot,
     /// `CompareStrictEq` (op_stricteq); result is always boolean.
-    StrictEq,
+    /// `op_nstricteq` lowers `LogicalNot(CompareStrictEq)` — also boolean.
+    StrictEq(StrictEqKind),
     /// Null/undefined check condition nodes (`CompareEq` vs null constant for
     /// op_jeq_null/op_jneq_null, `IsUndefinedOrNull` for op_jundefined_or_null);
     /// all produce `NodeResultBoolean`.
@@ -534,7 +546,12 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: None,
                 });
             }
-            OP_STRICTEQ => {
+            OP_STRICTEQ | OP_NSTRICTEQ => {
+                let strict_kind = if id == OP_STRICTEQ {
+                    StrictEqKind::StrictEq
+                } else {
+                    StrictEqKind::NStrictEq
+                };
                 // op_stricteq schema: dst, lhs, rhs — no profile operands.
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
@@ -575,7 +592,7 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                 });
                 let dst_reg = VirtualRegister::from_offset(dst).ok_or_else(mismatch)?;
                 builder.push(Node {
-                    kind: NodeKind::StrictEq,
+                    kind: NodeKind::StrictEq(strict_kind),
                     origin: CodeOrigin::new(offset),
                     children: vec![lhs_node, rhs_node],
                     def: Some(dst_reg),

@@ -888,7 +888,7 @@ fn graph_stricteq_is_boolean_with_two_children() {
         let node = graph
             .nodes
             .iter()
-            .find(|n| n.kind == NodeKind::StrictEq)
+            .find(|n| matches!(n.kind, NodeKind::StrictEq(_)))
             .expect("StrictEq node");
         assert_eq!(node.children.len(), 2, "{expression}");
         assert!(node.def.is_some(), "{expression}");
@@ -908,7 +908,7 @@ fn graph_stricteq_def_use_chain_and_origin() {
     let idx = graph
         .nodes
         .iter()
-        .position(|n| n.kind == NodeKind::StrictEq)
+        .position(|n| matches!(n.kind, NodeKind::StrictEq(_)))
         .expect("StrictEq present");
     let node = &graph.nodes[idx];
     // return reads the stricteq definition
@@ -2322,6 +2322,125 @@ fn graph_greater_rejects_undefined_operands() {
     use jsc_rs::emitter::{Bytecode, encode, opcode_id};
     let cmp = encode(
         opcode_id("op_greatereq").unwrap(),
+        &[Value::Register(-4), Value::Register(-9), Value::Register(7)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let ret = encode(
+        opcode_id("op_ret").unwrap(),
+        &[Value::Register(-4)],
+        Width::Narrow,
+    )
+    .unwrap();
+    let code = Bytecode {
+        bytes: [cmp, ret].concat(),
+        out_of_line: Default::default(),
+        metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+    };
+    let block = BlockView::new(&code, &[], 5, 0, &[]);
+    let err = build_graph(&block).unwrap_err();
+    assert!(
+        matches!(err, GraphError::UndefinedRegister { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn graph_nstricteq_is_inverted_boolean_stricteq() {
+    use jsc_rs::bytecode::{Value, Width, decode_at};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::{StrictEqKind, build_graph};
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    for (name, kind) in [
+        ("op_stricteq", StrictEqKind::StrictEq),
+        ("op_nstricteq", StrictEqKind::NStrictEq),
+    ] {
+        let enter = encode(opcode_id("op_enter").unwrap(), &[], Width::Narrow).unwrap();
+        let mov1 = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-2), Value::Register(6)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let mov2 = encode(
+            opcode_id("op_mov").unwrap(),
+            &[Value::Register(-3), Value::Register(7)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let cmp_start = enter.len() + mov1.len() + mov2.len();
+        let cmp = encode(
+            opcode_id(name).unwrap(),
+            &[
+                Value::Register(-4),
+                Value::Register(-2),
+                Value::Register(-3),
+            ],
+            Width::Narrow,
+        )
+        .unwrap();
+        let ret = encode(
+            opcode_id("op_ret").unwrap(),
+            &[Value::Register(-4)],
+            Width::Narrow,
+        )
+        .unwrap();
+        let code = Bytecode {
+            bytes: [enter, mov1, mov2, cmp, ret].concat(),
+            out_of_line: Default::default(),
+            metadata_counts: [0; jsc_rs::bytecode::METADATA_COUNT],
+        };
+        let block = BlockView::new(&code, &[], 5, 0, &[]);
+        let graph = build_graph(&block).unwrap();
+        let idx = graph
+            .nodes
+            .iter()
+            .position(|n| matches!(n.kind, NodeKind::StrictEq(k) if k == kind))
+            .expect("stricteq node");
+        let node = &graph.nodes[idx];
+        // Operand order lhs,rhs preserved; two children; def/use through ret;
+        // exact origin and use count.
+        assert_eq!(node.children.len(), 2, "{name}");
+        assert_eq!(graph.nodes[graph.return_node].children[0], idx, "{name}");
+        assert_eq!(graph.uses_of(idx), vec![graph.return_node], "{name}");
+        let inst = decode_at(&code.bytes, cmp_start).unwrap();
+        assert_eq!(inst.opcode().name, name);
+        assert_eq!(inst.operands().count(), 3, "schema: dst, lhs, rhs");
+        assert_eq!(node.origin.offset, cmp_start);
+        let Prediction::StrictEq(pred) = node.prediction.unwrap() else {
+            panic!("stricteq prediction")
+        };
+        // CompareStrictEq / LogicalNot(CompareStrictEq) are NodeResultBoolean.
+        assert_eq!(pred.kind, ResultKind::Boolean, "{name}");
+        assert_eq!(pred.result.bits(), SpeculatedType::BOOLEAN, "{name}");
+        assert!(!pred.speculates_int32(), "{name}");
+    }
+}
+
+#[test]
+fn graph_real_bytecode_nstricteq() {
+    use jsc_rs::bytecode::instructions;
+    // a !== b compiles to op_nstricteq in the entry stream.
+    let program = script("let a=1, b=2; a !== b");
+    let found = instructions(&program.bytecode().bytes).any(|item| {
+        let inst = item.unwrap();
+        if inst.opcode().name == "op_nstricteq" {
+            assert_eq!(inst.operands().count(), 3);
+            return true;
+        }
+        false
+    });
+    assert!(found, "compiler emitted op_nstricteq for !==");
+}
+
+#[test]
+fn graph_nstricteq_rejects_undefined_operands() {
+    use jsc_rs::bytecode::{Value, Width};
+    use jsc_rs::compiler::BlockView;
+    use jsc_rs::dfg::build_graph;
+    use jsc_rs::emitter::{Bytecode, encode, opcode_id};
+    let cmp = encode(
+        opcode_id("op_nstricteq").unwrap(),
         &[Value::Register(-4), Value::Register(-9), Value::Register(7)],
         Width::Narrow,
     )
