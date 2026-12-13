@@ -70,6 +70,7 @@ pub mod integer;
 pub mod linked;
 pub mod lower;
 pub mod metadata;
+pub mod script;
 
 use std::fmt;
 
