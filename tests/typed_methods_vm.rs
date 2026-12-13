@@ -332,8 +332,7 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 6] = [
-    "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
+const REFUSED: [&str; 5] = [
     "print(new Uint8Array(4).fill({valueOf: function () { return 7 }}) + '')",
     "print(new Uint8Array(4).fill(1, {valueOf: function () { return 1 }}) + '')",
     "new Uint8Array(4).set([{valueOf: function () { return 7 }}]); print('set')",

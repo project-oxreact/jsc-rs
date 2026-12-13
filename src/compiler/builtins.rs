@@ -191,6 +191,9 @@ pub(super) enum Host {
     TypedIncludesNeedsScript,
     /// The same decision for a direct typed-array `indexOf`.
     TypedIndexOfNeedsScript,
+    /// Whether a direct typed-array method call resolves to the shared
+    /// default method and needs the generic loop for an object offset.
+    TypedMethodNeedsScript(TypedMethod),
     ArrayIndexOfReceiver,
     ArrayLastIndexFrom,
     SameValueZero,
@@ -1459,6 +1462,7 @@ impl Builtin {
                     | Host::ArrayIncludesFromIndex
                     | Host::TypedIncludesNeedsScript
                     | Host::TypedIndexOfNeedsScript
+                    | Host::TypedMethodNeedsScript(_)
                     | Host::ArrayIndexOfReceiver
                     | Host::ArrayLastIndexFrom
                     | Host::SameValueZero
@@ -2009,6 +2013,17 @@ impl Builtin {
                     first,
                     RuntimeValue::Object(object)
                         if object.is_typed_array() && object.typed_array_is_valid()
+                ) && matches!(argument(args, 2), RuntimeValue::Object(_));
+                Word::from_bool(needs)
+            }
+            Host::TypedMethodNeedsScript(method) => {
+                let needs = matches!(
+                    first,
+                    RuntimeValue::Object(object)
+                        if object.is_typed_array() && object.typed_array_is_valid()
+                ) && matches!(
+                    argument(args, 1),
+                    RuntimeValue::Object(function) if function.is_default_typed_method(method)
                 ) && matches!(argument(args, 2), RuntimeValue::Object(_));
                 Word::from_bool(needs)
             }

@@ -15,8 +15,7 @@
 //!     cargo test --test typed_numeric_search -- --include-ignored
 //! ```
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::{Script, compile};
 use std::process::Command;
 
 /// The programs both shells run, one independent statement per line, and what the pinned native
@@ -239,18 +238,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 /// Every element type, a grid of search values and of `fromIndex`, `at`, `reverse`, offset
 /// views and resizable buffers, as the native shell answered them.
 #[test]
@@ -305,10 +292,18 @@ fn the_largest_arrays_are_searched_and_reversed_within_budget() {
     assert_eq!(lines(LARGE), LARGE_OUT);
 }
 
-const INHERITED: [(&str, &str); 4] = [
+const INHERITED: [(&str, &str); 6] = [
     (
         "print(new Uint8Array([1, 2]).indexOf(2, { toString() { return '1' } }))",
         "1",
+    ),
+    (
+        "print(new Uint8Array([1, 2]).at({ valueOf() { return 1 } }))",
+        "2",
+    ),
+    (
+        "print(new Int16Array([1, 2]).lastIndexOf(1, { valueOf() { return 1 } }))",
+        "0",
     ),
     ("var f = new Uint8Array(2).at; print(typeof f)", "function"),
     (
@@ -328,16 +323,52 @@ fn inherited_typed_methods() {
     }
 }
 
-const REFUSED: [&str; 2] = [
-    "print(new Uint8Array([1, 2]).at({ valueOf() { return 1 } }))",
-    "print(new Int16Array([1, 2]).lastIndexOf(1, { valueOf() { return 1 } }))",
+const OBJECT_OFFSETS: &str = r#"function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('at-valueof', function () { var a = new Uint8Array([10, 20, 30]); return a.at({ valueOf: function () { return 1; } }); });
+show('at-tostring', function () { var a = new Uint8Array([10, 20, 30]); return a.at({ toString: function () { return '-1'; } }); });
+show('at-symbol', function () { var a = new Uint8Array([10, 20, 30]); return a.at({ [Symbol.toPrimitive]: function (h) { return h === 'number' ? 2 : 0; } }); });
+show('at-shrink', function () { var b = new ArrayBuffer(4, {maxByteLength: 8}); var a = new Uint8Array(b); a[0] = 1; a[1] = 2; var f = { valueOf: function () { b.resize(0); return 1; } }; return [a.at(f), a.length].join(','); });
+show('at-detach', function () { var b = new ArrayBuffer(4); var a = new Uint8Array(b); a[0] = 1; var f = { valueOf: function () { b.transfer(); return 1; } }; return a.at(f); });
+show('at-throw', function () { var a = new Uint8Array([1, 2]); return a.at({ valueOf: function () { throw new RangeError('a'); } }); });
+show('last-valueof', function () { var a = new Uint16Array([1, 2, 1]); return a.lastIndexOf(1, { valueOf: function () { return 1; } }); });
+show('last-tostring', function () { var a = new Uint16Array([1, 2, 1]); return a.lastIndexOf(1, { toString: function () { return '2'; } }); });
+show('last-symbol', function () { var a = new Uint16Array([1, 2, 1]); return a.lastIndexOf(1, { [Symbol.toPrimitive]: function (h) { return h === 'number' ? 0 : 2; } }); });
+show('last-shrink-zero', function () { var b = new ArrayBuffer(6, {maxByteLength: 12}); var a = new Uint16Array(b); a[0] = 1; a[1] = 2; a[2] = 3; var f = { valueOf: function () { b.resize(0); return 2; } }; return [a.lastIndexOf(3, f), a.length].join(','); });
+show('last-shrink-value', function () { var b = new ArrayBuffer(6, {maxByteLength: 12}); var a = new Uint16Array(b); a[0] = 1; a[1] = 2; a[2] = 3; var f = { valueOf: function () { b.resize(4); return 2; } }; return [a.lastIndexOf(2, f), a.lastIndexOf(3, f)].join(','); });
+show('last-detach', function () { var b = new ArrayBuffer(6); var a = new Uint16Array(b); a[0] = 1; a[1] = 2; var f = { valueOf: function () { b.transfer(); return 1; } }; return a.lastIndexOf(2, f); });
+show('last-throw', function () { var a = new Uint16Array([1, 2]); return a.lastIndexOf(1, { valueOf: function () { throw new RangeError('l'); } }); });
+show('last-empty', function () { var log = []; var a = new Uint16Array(0); var r = a.lastIndexOf(1, { valueOf: function () { log.push('v'); return 1; } }); return [r, log.join(',')].join('|'); });
+show('at-empty', function () { var log = []; var a = new Uint16Array(0); var r = a.at({ valueOf: function () { log.push('v'); return 1; } }); return [r, log.join(',')].join('|'); });
+show('detached-before-at', function () { var b = new ArrayBuffer(4); var a = new Uint8Array(b); b.transfer(); return a.at({ valueOf: function () { return 0; } }); });
+show('detached-before-last', function () { var b = new ArrayBuffer(4); var a = new Uint8Array(b); b.transfer(); return a.lastIndexOf(1, { valueOf: function () { return 0; } }); });
+show('indexof-object', function () { var a = new Uint8Array([1, 2, 3]); return a.indexOf(2, { valueOf: function () { return 1; } }); });
+show('includes-object', function () { var a = new Uint8Array([1, 2, 3]); return a.includes(3, { valueOf: function () { return 2; } }); });"#;
+
+const OBJECT_OFFSETS_OUT: [&str; 19] = [
+    "at-valueof:20",
+    "at-tostring:30",
+    "at-symbol:30",
+    "at-shrink:,0",
+    "at-detach:undefined",
+    "at-throw:RangeError|a",
+    "last-valueof:0",
+    "last-tostring:2",
+    "last-symbol:0",
+    "last-shrink-zero:-1,0",
+    "last-shrink-value:1,-1",
+    "last-detach:-1",
+    "last-throw:RangeError|l",
+    "last-empty:-1|",
+    "at-empty:|v",
+    "detached-before-at:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "detached-before-last:TypeError|Underlying ArrayBuffer has been detached from the view or out-of-bounds",
+    "indexof-object:1",
+    "includes-object:true",
 ];
 
 #[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
-    }
+fn object_offsets_convert_and_observe_detachment() {
+    assert_eq!(lines(OBJECT_OFFSETS), OBJECT_OFFSETS_OUT);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -429,21 +460,9 @@ fn native_programs() {
         (REVERSE, &REVERSE_OUT[..]),
         (RANGE, &RANGE_OUT[..]),
         (LARGE, &LARGE_OUT[..]),
+        (OBJECT_OFFSETS, &OBJECT_OFFSETS_OUT[..]),
     ] {
         let output = compare_with_native(program);
         assert_eq!(output.lines().collect::<Vec<_>>(), expected, "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }

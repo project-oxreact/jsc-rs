@@ -166,6 +166,15 @@ impl ObjectRef {
             .copied()
     }
 
+    /// Whether this function is the realm's shared default for `method`, not a
+    /// script override installed on the typed array prototype.
+    pub(crate) fn is_default_typed_method(&self, method: TypedMethod) -> bool {
+        matches!(
+            self.collection_function(),
+            Some((_, CollectionFunction::TypedMethod(found))) if found == method
+        )
+    }
+
     pub(in crate::interpreter) fn callback_info(&self) -> Option<Callback> {
         self.0.realm.callbacks.borrow().get(&self.0.id).copied()
     }

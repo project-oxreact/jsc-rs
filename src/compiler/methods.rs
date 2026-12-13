@@ -8,7 +8,7 @@ use super::builtins::{ArrayMethod, DYNAMIC_STRING_METHOD_COUNT, RegExpMethod, St
 use super::conversion::Hint;
 use super::*;
 use crate::interpreter::{
-    ObjectPrototypeMethod, PrototypeKind, ReflectMethod, SymbolMethod, WellKnown,
+    ObjectPrototypeMethod, PrototypeKind, ReflectMethod, SymbolMethod, TypedMethod, WellKnown,
 };
 use parser::Property;
 
@@ -666,7 +666,15 @@ impl Compiler<'_> {
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(script)?;
-        let value = if matches!(host, Host::StringMethod(StringMethod::ToString)) {
+        let value = if let Host::StringMethod(
+            method @ (StringMethod::At
+            | StringMethod::Includes
+            | StringMethod::IndexOf
+            | StringMethod::LastIndexOf),
+        ) = host
+        {
+            self.typed_offset_script_fallback(method, function, &inputs, call)?
+        } else if matches!(host, Host::StringMethod(StringMethod::ToString)) {
             self.bigint_to_string_script(function, &inputs, call)?
         } else {
             self.script_method(function, &inputs, None, call)?
@@ -1988,6 +1996,60 @@ impl Compiler<'_> {
         self.mov(result, value)?;
         self.out.bind(done)?;
         Ok(result)
+    }
+
+    /// A direct typed-array method call normally reaches the shared method
+    /// function. When that function is the realm default and the view is
+    /// still valid, an object offset goes through the generic loop so its
+    /// `valueOf`, `toString` or `Symbol.toPrimitive` can run and resize or
+    /// detach the buffer. Any other call keeps the function path.
+    fn typed_offset_script_fallback(
+        &mut self,
+        method: StringMethod,
+        function: i32,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let typed = match method {
+            StringMethod::At => TypedMethod::At,
+            StringMethod::Includes => TypedMethod::Includes,
+            StringMethod::IndexOf => TypedMethod::IndexOf,
+            StringMethod::LastIndexOf => TypedMethod::LastIndexOf,
+            _ => unreachable!(),
+        };
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = inputs.first().copied().unwrap_or(undefined);
+        let offset_slot = if matches!(method, StringMethod::At) {
+            1
+        } else {
+            2
+        };
+        let offset = inputs.get(offset_slot).copied().unwrap_or(undefined);
+        let needs = self.emit_call(
+            Callee::Host(Host::TypedMethodNeedsScript(typed)),
+            &[receiver, function, offset],
+            call,
+            false,
+        )?;
+        let script = self.out.new_label();
+        let done = self.out.new_label();
+        let value = self.local()?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(needs)], script)?;
+        let lowered = match method {
+            StringMethod::At => self.borrowed_at(inputs, false, call)?,
+            StringMethod::Includes => self.borrowed_includes(inputs, false, call)?,
+            StringMethod::IndexOf => self.borrowed_index_of(inputs, false, call)?,
+            StringMethod::LastIndexOf => self.borrowed_last_index_of(inputs, false, call)?,
+            _ => unreachable!(),
+        };
+        self.mov(value, lowered)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(script)?;
+        let scripted = self.script_method(function, inputs, None, call)?;
+        self.mov(value, scripted)?;
+        self.out.bind(done)?;
+        Ok(value)
     }
 
     pub(super) fn script_method(
