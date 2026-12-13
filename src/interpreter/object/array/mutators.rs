@@ -133,6 +133,15 @@ impl R {
     /// omitted `deleteCount` after a start removes nothing. The shift direction
     /// follows the specification for overlapping moves. The work limit is
     /// checked before any mutation.
+    /// `array_splice` with the arguments of the call in the array `rest`.
+    pub(crate) fn array_splice_rest(&self, rest: &R) -> Result<R, Error> {
+        let rest = rest.object()?;
+        let values = (0..rest.array_length()?)
+            .map(|index| rest.array_get(index))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.array_splice(&values)
+    }
+
     pub(crate) fn array_splice(&self, args: &[R]) -> Result<R, Error> {
         let array = self.object()?;
         let length = array.array_length()?;

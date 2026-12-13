@@ -10,6 +10,7 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         Ok(match method {
             ArrayBuiltin::Slice => (self.slice_frame()?, 2),
+            ArrayBuiltin::Splice => (self.splice_frame()?, 2),
             ArrayBuiltin::JoinElement => (
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,

@@ -115,6 +115,9 @@ pub(super) enum Host {
     ArrayOf,
     CustomArrayConstructor,
     ArrayFromRest,
+    /// `[receiver, rest]`: the host splice of a plain array, with the arguments of the call in
+    /// the rest array.
+    SpliceRest,
     BoundTarget,
     IsOrdinaryInstance,
     InstanceofNotCallable,
@@ -921,6 +924,7 @@ fn virtual_method(receiver: &RuntimeValue, key: &RuntimeValue) -> Option<Host> {
                         | ArrayMethod::ToReversed
                         | ArrayMethod::Fill
                         | ArrayMethod::CopyWithin
+                        | ArrayMethod::Splice
                 ))
                 || (typed
                     && matches!(
@@ -1820,6 +1824,7 @@ impl Builtin {
             Host::ArrayFromRest => {
                 return runtime.array_from_rest(first, argument(args, 1), self.offset);
             }
+            Host::SpliceRest => return first.array_splice_rest(argument(args, 1)),
             Host::CustomArrayConstructor => {
                 Word::from_bool(runtime.array_factory_constructor(first)?)
             }

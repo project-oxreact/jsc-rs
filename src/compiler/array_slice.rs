@@ -23,10 +23,12 @@ pub(super) enum Step {
     End,
     Species,
     ForeignArray,
-    GenericRange,
     PlainRange,
+    PlainSplice,
     GenericConcat,
     BoxReceiver,
+    SpliceReceiver,
+    WritableLength,
     CopyWithinReceiver,
     FillReceiver,
     DeleteCount,
@@ -67,6 +69,30 @@ impl Step {
                     return Err(runtime.throw_type_error("Array method requires an object", site));
                 }
                 return runtime.construct_object(Some(first), site.offset);
+            }
+            Self::SpliceReceiver => {
+                if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                    let text = String::from_utf16_lossy(site.text);
+                    return Err(runtime.throw_type_error(
+                        &format!("{first} is not an object (evaluating '{text}')"),
+                        site,
+                    ));
+                }
+                return runtime.construct_object(Some(first), site.offset);
+            }
+            // A builtin that writes `length` reports a refusal with the read-only message, where
+            // an assignment in a script says that the array length is not writable.
+            Self::WritableLength => {
+                if let RuntimeValue::Object(object) = first
+                    && !object.is_proxy()
+                    && let Ok(length) = object.own_data_property(&"length".into())
+                    && !length.writable
+                {
+                    return Err(
+                        runtime.throw_type_error("Attempted to assign to readonly property.", site)
+                    );
+                }
+                return Ok(Word::UNDEFINED.into());
             }
             Self::CopyWithinReceiver => {
                 if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
@@ -186,19 +212,6 @@ impl Step {
                     Word::from_bool(super::array_concat::needs_script(args, runtime)?).into(),
                 );
             }
-            Self::GenericRange => {
-                let generic = if let RuntimeValue::Object(object) = first
-                    && object.is_array()?
-                {
-                    !args.iter().skip(1).take(2).all(|v| {
-                        v.as_scalar()
-                            .is_some_and(|w| w.is_number() || w.is_undefined())
-                    }) || !runtime.plain_array_copy(object)?
-                } else {
-                    false
-                };
-                return Ok(Word::from_bool(generic).into());
-            }
             // The receiver is an array that the host method copies as the pinned engine does:
             // nothing observable can run while it reads the range.
             Self::PlainRange => {
@@ -209,6 +222,26 @@ impl Step {
                         v.as_scalar()
                             .is_some_and(|w| w.is_number() || w.is_undefined())
                     }) && runtime.plain_array_copy(object)?
+                } else {
+                    false
+                };
+                return Ok(Word::from_bool(plain).into());
+            }
+            // The same for `splice`, whose arguments are in a rest array: the host method
+            // converts a start and a count that are numbers, and takes any item.
+            Self::PlainSplice => {
+                let plain = if let RuntimeValue::Object(object) = first
+                    && object.is_array()?
+                    && let RuntimeValue::Object(rest) = &args[1]
+                {
+                    let simple = |index| -> std::result::Result<bool, VmError> {
+                        Ok(index >= rest.array_length()?
+                            || rest
+                                .array_get(index)?
+                                .as_scalar()
+                                .is_some_and(|w| w.is_number() || w.is_undefined()))
+                    };
+                    simple(0)? && simple(1)? && runtime.plain_array_copy(object)?
                 } else {
                     false
                 };
@@ -271,17 +304,13 @@ impl Compiler<'_> {
         Ok(result)
     }
 
-    pub(super) fn direct_array_copy(
+    pub(super) fn direct_concat(
         &mut self,
         host: Host,
         inputs: &[i32],
         call: (usize, usize),
     ) -> Result<i32> {
-        let guard = match host {
-            Host::StringMethod(builtins::StringMethod::Concat) => Step::GenericConcat,
-            _ => Step::GenericRange,
-        };
-        let generic = self.slice_step(guard, inputs, call)?;
+        let generic = self.slice_step(Step::GenericConcat, inputs, call)?;
         let slow = self.out.new_label();
         let done = self.out.new_label();
         self.out
@@ -308,12 +337,7 @@ impl Compiler<'_> {
         };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(slow)?;
-        let copy = match host {
-            Host::ArrayMethod(builtins::ArrayMethod::Splice) => {
-                self.borrowed_splice(inputs, call)?
-            }
-            _ => self.borrowed_concat(inputs, call)?,
-        };
+        let copy = self.borrowed_concat(inputs, call)?;
         self.mov(result, copy)?;
         self.out.bind(done)?;
         Ok(result)
@@ -423,8 +447,19 @@ impl Compiler<'_> {
         self.emit("op_inc", &[Register(out), Unsigned(0)])?;
         self.out.branch(opcode("op_jmp"), &[], step)?;
         self.out.bind(done)?;
-        self.set_array_result_length(result, count)?;
+        self.set_builtin_length(result, count, call)?;
         Ok(result)
+    }
+
+    /// `Set(object, "length", count, true)` as a builtin makes it.
+    pub(super) fn set_builtin_length(
+        &mut self,
+        object: i32,
+        count: i32,
+        call: (usize, usize),
+    ) -> Result<()> {
+        self.slice_step(Step::WritableLength, &[object], call)?;
+        self.set_array_result_length(object, count)
     }
 
     pub(super) fn set_array_result_length(&mut self, result: i32, count: i32) -> Result<()> {

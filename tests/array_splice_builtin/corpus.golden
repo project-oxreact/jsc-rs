@@ -1,0 +1,365 @@
+function,2,splice
+{"writable":true,"enumerable":false,"configurable":true}function
+true,true,true
+function splice() {
+    [native code]
+}
+[object Function]
+length,name
+false
+TypeError: function is not a constructor (evaluating 'new FSP()')
+TypeError: Reflect.construct requires the first argument be a constructor
+{"value":2,"writable":false,"enumerable":false,"configurable":true}{"value":"splice","writable":false,"enumerable":false,"configurable":true}
+bound splice,2,0
+-1,true,false
+undefined
+false
+false
+true
+1
+true,false,true
+length,name,2
+true,2,splice
+true,false,2,3|2/1,4|2
+false,true,2,3|2/1,4|2
+true,false,2,3|2/1,4|2
+false,true
+true,false
+true,a|1
+true,a|1
+true,false,null is not an object (evaluating 'Gr.Array.prototype.splice.call(null)')
+true,false,Cannot convert a symbol to a number
+false,true
+true,false,Species construction did not get a valid constructor
+true,false,Length exceeded the maximum array length
+false
+1,gr,1|1
+true,2,3|2/1,4|2
+true
+1,2|2/3,5|2
+|0/|0
+TypeError: null is not an object (evaluating 'FSP.call(null)')
+TypeError: undefined is not an object (evaluating 'FSP.call(undefined, 1)')
+TypeError: undefined is not an object (evaluating 'FSP.call()')
+TypeError: undefined is not an object (evaluating 'FSP([1, 2])')
+TypeError: null is not an object (evaluating 'a.splice')
+undefined
+1,2|2
+1,2|2
+1,2|2
+1,2|2
+|0
+|0
+|0
+|0
+TypeError: Unable to delete property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Unable to delete property.
+a,-,-,d|4/|0
+|0/|0
+b,c|2/a|1
+b,c|2/a|1len,
+b,c|2/a|1len,
+|0/|0
+|0/|0
+a,b|2/|0
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Attempted to assign to readonly property.
+RangeErrorlen
+RangeErrorv
+len,start,
+|0
+TypeError: Attempted to assign to readonly property.
+1,2|2
+3,1|22|1
+TypeError: Unable to delete property.
+TypeError: Unable to delete property.
+true,2,3|2/1,4|2
+true,2,3|2/1,4|2
+true,2,3|2/-,4|2
+true,true,true
+true,true
+x,3,9|3/1,4|2,1,4
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+|0
+0,1,2,3,4|5
+|0/0,1,2,3,4|5
+|0/0,1,2,3,4|5
+3,4|2/0,1,2|3
+|0/0,1,2,3,4|5
+0,1,2,3,4|5/|0
+3|1/0,1,2,4|4
+|0/0,1,2,3,4|5
+0,1,2,3,4|5/|0
+|0/0,1,2,3,4|5
+1,2,3|3/0,4|2
+1,2,3|3/0,4|2
+1,2,3|3/0,4|2
+|0/0,1,2,3,4|5
+|0/0,1,2,3,4|5
+0,1,2,3,4|5/|0
+1,2,3|3/0,4|2start,end,
+1,2,3|3/0,4|2start,end,
+|0/0,1,2,3,4|5start,
+sstart,
+eend,0,1,2,3,4|5
+TypeError: Cannot convert a symbol to a number
+TypeError: Cannot convert a symbol to a number
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: Cannot convert a symbol to a number
+|0/9,9,9,0,1,2|6
+-,-,-|3/0|1
+0,1,2|3/3|1
+-,-,-,-|4/|0
+0,-,2,3|4/|0
+3,2|2/1,0|2
+TypeError
+1,2,3|3/0|1
+1,2,3|3/0|1
+1,-,3,-,5|5/|0
+-,-,-,-|4/-|1
+-,-,-,x|4/-,-|2
+-,far|2/1048575
+0,inh,2,3|4/|0
+a,-,obj,-|4/|0
+0,got,2,3|4/|0g1,
+0,got,two,3|4/|0g1,g2,
+0,one,-,3|4/|0g1,
+0,one,-,-|4/|0g1,
+0,one,2,3|4/|0g1,
+zero,inh,2,3|4/|0g0,
+g1
+TypeError: Unable to delete property.
+|0,false,false
+|0,
+|0,
+3,-,-,-|4/1,2|2
+TypeError: Attempted to assign to readonly property.
+-,last|2
+a,-,c|3/|0,false
+-,last|2
+true,2,3|2/1,4|2
+new:2,true,2,3|2/1,4|2
+species,falsetrue
+false,Array
+false,Array
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+species|conv,
+TypeError: Species construction did not get a valid constructor
+1,2|2/|0
+TypeError: Species construction did not get a valid constructor
+TypeError: Species construction did not get a valid constructor
+start,ctor,
+ctor|conv,
+1:2|true|0,1,made,length|2
+TypeError: Attempting to define property on object that is not extensible.
+0,1,length|true|false|2
+TypeError: Attempting to change configurable attribute of unconfigurable property.
+C2,2
+2,false,2
+get species,true
+true
+length=2,
+define:0,define:1,set:length,define:length,1,2|2
+1,2|2
+object
+false,true
+true,2,3|2/1,4|2
+true,2,3|2/1,4|2
+true,1,2
+sp,2,3|2/1,4|2
+true|get:splice,get:length,get:constructor,has:1,get:1,has:2,get:2,has:3,get:3,set:1=4,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:3,deleteProperty:2,set:length=2,getOwnPropertyDescriptor:length,defineProperty:length,
+2,3|2|get:length,get:constructor,has:1,get:1,has:2,get:2,has:3,get:3,set:1=4,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:3,deleteProperty:2,set:length=2,getOwnPropertyDescriptor:length,defineProperty:length,
+1,-,3|3|get:length,get:constructor,has:0,get:0,has:1,has:2,get:2,deleteProperty:2,deleteProperty:1,deleteProperty:0,set:length=0,getOwnPropertyDescriptor:length,defineProperty:length,
+a,b|2|get:length,has:0,get:0,has:1,get:1,has:2,get:2,set:0=c,getOwnPropertyDescriptor:0,defineProperty:0,deleteProperty:2,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+1,2|2|get:length,get:constructor,has:0,get:0,has:1,get:1,has:2,get:2,set:0=3,getOwnPropertyDescriptor:0,defineProperty:0,deleteProperty:2,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+1,2|2|get:length,get:constructor,sp2,has:0,get:0,has:1,get:1,deleteProperty:1,deleteProperty:0,set:length=0,getOwnPropertyDescriptor:length,defineProperty:length,
+1,-,3|3|get:length,get:constructor,has:0,H,get:0,has:1,H,has:2,H,get:2,deleteProperty:2,deleteProperty:1,deleteProperty:0,set:length=0,getOwnPropertyDescriptor:length,defineProperty:length,
+1,2|2
+plen
+TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+TypeError
+object
+construct:2,true
+true,1,2|2
+true,a,b|2
+ReferenceError: Can't find variable: a
+z|1|get:length,has,get:0,
+1,2,3|3|gopd:length,
+1,2,3|3|
+1,-,-,-|4/|0
+1,2,3,4|4/|0
+TypeError: Unable to delete property.
+4,3|2/2,1|2
+true,2|1C,
+object,object,object|3/object|1object
+2,1
+20,2
+g1,3
+true,2
+50,10,150
+20,19
+RangeError: stop
+lengthGetter@:214:119 splice@native @:214:148 T@:7:32 global code@:214:10
+lengthOf@:215:103 splice@native @:215:49 T@:7:32 global code@:215:10
+reader@:216:110 splice@native @:216:159 T@:7:32 global code@:216:10
+speciesGetter@:217:142 splice@native @:217:190 T@:7:32 global code@:217:10
+maker@:218:110 splice@native @:218:138 T@:7:32 global code@:218:10
+splice@native @:219:49 T@:7:32 global code@:219:10
+splice@native @:220:33 T@:7:32 global code@:220:10
+splice@native @:221:68 T@:7:32 global code@:221:10
+no throw
+RangeError: Maximum call stack size exceeded.,true
+1,2,3|3v,
+3,-|2/2|1
+2,3,4|3
+|0
+2,3,4|3
+2,3,4|3
+2,3,4|3|0|0
+2,3|2
+2,3|2
+2,3|2,true
+b,c|2
+ReferenceError: Can't find variable: a
+own,2,3|2
+replaced,2|1
+TypeError: [1].splice is not a function. (In '[1].splice(0)', '[1].splice' is undefined)
+undefined,false,2|1
+3,2,1|3
+2,3|2
+2,3|2get,
+2,3|2|get:splice,get:length,get:constructor,get:1,get:2,
+gotown get,
+TypeError: a.splice is not a function. (In 'a.splice(0)', 'a.splice' is 5)
+2,3|2
+1,2,3|3
+function
+2,3|2
+TypeError: undefined is not an object (evaluating 'f(1)')
+TypeError: undefined is not an object (evaluating 'f(1)')
+|0/1,2,3,4,5|5
+1,2,3,4,5|5/|0
+3,4,5|3/1,2|2
+|0/1,2,3,4,5|5
+4,5|2/1,2,3|3
+2,3|2/1,x,4,5|4
+2,3|2/1,x,y,z,4,5|6
+|0/1,x,y,2,3,4,5|7
+|0/1,2,3,4,5,x|6
+|0/1,2,3,4,5,x|6
+1,2|2/3,4,5|3
+|0/1,2,3,4,5|5
+2,3,4,5|4/1|1
+|0/1,2,3,4,5|5
+2,3|2/1,4,5|3
+2,3|2/1,4,5|3
+1,2,3|3/|0
+|0/1,2,3|3
+2|1/1,undefined,undefined,3|4
+-,3,-|3/1,5|2
+1|1/x,y,z,-,3,-,5|7
+-,3,-|3/1,x,5,6|4
+-,-|2/-,-,-|3
+1,inh|2/0,3|2
+0|1/1,2,inh,-|4
+2,9|2/1,3,4|3
+1|1/47,8,2,3
+b,c|2/{"0":"a","1":"x","2":"d","3":"e","length":4}
+a|1/{"0":"x","1":"y","2":"z","4":"c","length":5}
+b|1/{"0":"a","1":"c","length":2}
+|0/{"0":"a","1":"b","length":0}
+|0/{"0":"a","1":"b","length":2}
+|0/{"0":"a","1":"b","2":"c","length":3}
+|0/{"0":"c","length":1}
+|0/number
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+|0
+TypeError: Splice cannot produce an array of length larger than (2 ** 53) - 1
+TypeError: Splice cannot produce an array of length larger than (2 ** 53) - 1
+TypeError: Splice cannot produce an array of length larger than (2 ** 53) - 1,9007199254740991
+undefined
+undefined
+z|1/w
+RangeError: Length exceeded the maximum array length
+last|1/9007199254740990,false
+2,3|2/1,object,4,5|4start,count,
+sstart,1,2,3,4,5|5
+ccount,1,2,3,4,5|5
+TypeError: Cannot convert a symbol to a number1,2,3,4,5|5
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.1,2,3,4,5|5
+2,-,-|3/1,x,-|3
+2,3|2/1,4,5|3
+-|1/x,-,-,-,-|5
+TypeError: Attempted to assign to readonly property.1,2,3,4,5|5
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.1,2,3,4,5|5
+TypeError: Unable to delete property.2,3,4,5,5|5
+2|1/1,x,3,4,5|5
+TypeError: Attempted to assign to readonly property.1,2,3,4,5|5
+2|1/1,3,4,5|4
+TypeError: Attempted to assign to readonly property.1,2,3|3
+TypeError: Attempted to assign to readonly property.1,3,-|3
+TypeError: Attempted to assign to readonly property.fixed,fixed,3|3
+2|1/1,3|2
+TypeError: Unable to delete property.2,3,4,4|4
+2|1/1,x,acc,4|4
+one,3|2/1,acc|2g1,s1=4,
+1|1/2,3,three|3g3,
+|0/acc,zero,2,3,4|5g0,s0=x,
+1,one,-|3/-|1g1,
+1|1/2,two,-|3g2,
+g11,acc,3,4|4
+g32,3,3,acc|4
+1|1/2,3,three|3
+|0/x,1,2,3,-|5inherited set 4,
+2,3|2|get:splice,get:length,get:constructor,has:1,get:1,has:2,get:2,has:3,get:3,set:2=4,getOwnPropertyDescriptor:2,defineProperty:2,has:4,get:4,set:3=5,getOwnPropertyDescriptor:3,defineProperty:3,deleteProperty:4,set:1=x,getOwnPropertyDescriptor:1,defineProperty:1,set:length=4,getOwnPropertyDescriptor:length,defineProperty:length,
+2|1|get:length,get:constructor,has:1,get:1,has:4,get:4,set:5=5,getOwnPropertyDescriptor:5,defineProperty:5,has:3,get:3,set:4=4,getOwnPropertyDescriptor:4,defineProperty:4,has:2,get:2,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,set:1=x,getOwnPropertyDescriptor:1,defineProperty:1,set:2=y,getOwnPropertyDescriptor:2,defineProperty:2,set:length=6,getOwnPropertyDescriptor:length,defineProperty:length,
+2,3|2|get:length,get:constructor,has:1,get:1,has:2,get:2,has:3,get:3,set:1=4,getOwnPropertyDescriptor:1,defineProperty:1,has:4,get:4,set:2=5,getOwnPropertyDescriptor:2,defineProperty:2,deleteProperty:4,deleteProperty:3,set:length=3,getOwnPropertyDescriptor:length,defineProperty:length,
+1|1|get:length,get:constructor,has:0,get:0,has:3,get:3,set:4=4,getOwnPropertyDescriptor:4,defineProperty:4,has:2,get:2,set:3=3,getOwnPropertyDescriptor:3,defineProperty:3,has:1,deleteProperty:2,set:0=x,getOwnPropertyDescriptor:0,defineProperty:0,set:1=y,getOwnPropertyDescriptor:1,defineProperty:1,set:length=5,getOwnPropertyDescriptor:length,defineProperty:length,
+b|1|get:length,has:1,get:1,has:2,get:2,set:1=c,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,set:length=2,getOwnPropertyDescriptor:length,defineProperty:length,
+TypeError: Proxy object's 'set' trap returned falsy value for property '0'|get:length,get:constructor,has:0,get:0,set:0=x,S,
+TypeError: Unable to delete property.|get:length,get:constructor,has:0,get:0,has:1,get:1,set:0=2,getOwnPropertyDescriptor:0,defineProperty:0,has:2,get:2,set:1=3,getOwnPropertyDescriptor:1,defineProperty:1,deleteProperty:2,D,
+-,-|2|get:length,get:constructor,has:0,H,has:1,H,has:2,H,deleteProperty:0,deleteProperty:2,deleteProperty:1,set:length=1,getOwnPropertyDescriptor:length,defineProperty:length,
+plen
+TypeError
+2,3|2/1,4|2C2,
+1,x,4|3,0,1,length,2C2,
+1,-,-|3/-|1
+1,2|2/x,3,4|3
+TypeError: Attempted to assign to readonly property.1,2,3,4|4
+1,x,4|3length=2,
+true,true,2,3|2/1,4|2
+new:2,true,2,3|2/1,x,4|3
+TypeError: Attempted to assign to readonly property.
+TypeError: Unable to delete property.2,3,3|3
+TypeError: Attempted to assign to readonly property.
+TypeError: u.splice is not a function. (In 'u.splice(0, 1)', 'u.splice' is undefined)
+undefined,false
+2,3|2/1,object,4|3
+2,3,2
+2,3,true
+10,9
+10,5,30,15
+2,1
+4,5|2/3,6|2
+14,true
+own,1|1
+replaced,4|1
+2|1
+2|1/1,x,3|3
+3,2|21|1
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
+TypeError: Attempted to assign to readonly property.
