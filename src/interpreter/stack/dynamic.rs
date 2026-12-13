@@ -63,6 +63,13 @@ impl<B> Dynamic<B> {
             return Ok(Code::Eval(hit.block.clone()));
         }
         let unit = compile(&input, runtime, offset, budget, functions.len())?;
+        // A new evaluation owns fresh sites even in nested closures.
+        // Reusing the executable would leak their identities into it.
+        let cacheable = unit.main.templates.is_empty()
+            && unit
+                .functions
+                .iter()
+                .all(|block| block.templates.is_empty());
         let len = input.text.len();
         let source: Rc<[u16]> = input.text.into();
         if !unit.functions.is_empty() {
@@ -85,7 +92,7 @@ impl<B> Dynamic<B> {
             );
         }
         let block = Rc::new((unit.main, source));
-        if unit.cost + len <= 64 * 1024 {
+        if cacheable && unit.cost + len <= 64 * 1024 {
             if self.recent.len() == 8 {
                 self.recent.pop_front();
             }

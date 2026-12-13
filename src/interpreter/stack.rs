@@ -63,6 +63,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<B> {
+    Template(usize),
     Import { rejected: bool },
     CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
@@ -159,6 +160,7 @@ pub(crate) struct Block<B> {
     pub code: Bytecode,
     pub level: u32,
     pub constants: Vec<RuntimeValue>,
+    pub templates: Vec<super::TemplateSite>,
     pub locals: usize,
     pub parameters: usize,
     pub kind: FunctionKind,
@@ -1040,6 +1042,7 @@ fn execute_script_inner<B: ScriptHost>(
     };
     #[cfg(not(feature = "baseline-jit"))]
     let entry = Activation::new(Code::Script(main), &[], MAX_STACK_WORDS, None)?;
+    let mut templates = super::object::templates::Cache::default();
     let mut available = MAX_STACK_WORDS - entry.registers.len();
     let mut stack = Stack {
         traces: error_trace::Sources::new(
@@ -1578,6 +1581,12 @@ fn execute_script_inner<B: ScriptHost>(
                     return Err(unsupported);
                 }
                 active.pc = resume;
+                if let Callee::Template(index) = target {
+                    let site = block.templates.get(index).ok_or(Error::Heap)?;
+                    let value = templates.get(&realm, site, &mut stack.budget, offset)?;
+                    active.frame().0.write(dst, value)?;
+                    continue;
+                }
                 if let Callee::CaptureStack { explicit } = target {
                     let kind = if explicit {
                         error_trace::Capture::Explicit
@@ -2063,6 +2072,7 @@ fn execute_script_inner<B: ScriptHost>(
                             }
                             Callee::Array(_)
                             | Callee::CaptureStack { .. }
+                            | Callee::Template(_)
                             | Callee::Import { .. }
                             | Callee::Host(_) => {
                                 unreachable!()
@@ -2126,6 +2136,7 @@ fn execute_script_inner<B: ScriptHost>(
                         None,
                         Callee::Array(_)
                         | Callee::CaptureStack { .. }
+                        | Callee::Template(_)
                         | Callee::Import { .. }
                         | Callee::Host(_),
                     ) => {

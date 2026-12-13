@@ -151,6 +151,7 @@ mod spread;
 mod string_at;
 mod sum_precise;
 mod switch;
+mod templates;
 mod uri;
 mod wasm_builtins;
 use bindings::{Binding, Entry, Scope};
@@ -542,6 +543,7 @@ struct Compiler<'a> {
     locations: Vec<(usize, usize)>,
     // Non-overlapping bytecode regions implementing native calls inline.
     native_frames: Vec<(std::ops::Range<usize>, &'static str)>,
+    templates: Vec<interpreter::TemplateSite>,
     spread_sites: Vec<usize>,
     arithmetic_profiles: Vec<interpreter::BinaryArithProfile>,
 }
@@ -688,6 +690,7 @@ impl<'a> Compiler<'a> {
             expression_spans: HashMap::new(),
             locations: Vec::new(),
             native_frames: Vec::new(),
+            templates: Vec::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),
         }
@@ -745,6 +748,7 @@ impl<'a> Compiler<'a> {
             expression_spans: self.expression_spans,
             locations: self.locations,
             native_frames: self.native_frames,
+            templates: self.templates,
             spread_sites: self.spread_sites,
             arithmetic_profiles: self.arithmetic_profiles,
             environments: self.environments,
@@ -1233,10 +1237,9 @@ impl<'a> Compiler<'a> {
                 chunks,
                 substitutions,
             } => self.template(p, chunks, substitutions, next, offset),
-            ExprKind::TaggedTemplate { .. } => Err(Error::Unsupported {
-                offset,
-                feature: "tagged template",
-            }),
+            ExprKind::TaggedTemplate { tag, template } => {
+                self.tagged_template(p, *tag, *template, next, p.operation_span(id))
+            }
             ExprKind::Object(_) | ExprKind::ObjectLiteral(_) | ExprKind::Array(_) => {
                 self.literal(p, e, next)
             }
@@ -2015,21 +2018,11 @@ mod tests {
     }
 
     #[test]
-    fn templates_convert_objects_and_arrays_and_reject_tags() {
-        assert!(matches!(
-            compile_str("tag`x`"),
-            Err(Error::Unsupported {
-                feature: "tagged template",
-                ..
-            })
-        ));
-        assert!(matches!(
-            compile_str("function tag(x){return x} tag`x`"),
-            Err(Error::Unsupported {
-                feature: "tagged template",
-                ..
-            })
-        ));
+    fn templates_convert_objects_and_arrays_and_pass_tag_arguments() {
+        assert_eq!(
+            template_units("function tag(x){return x[0]} tag`x`"),
+            utf16("x")
+        );
         for (source, expected) in [
             ("`${{}}`", "[object Object]"),
             ("`${[]}`", ""),

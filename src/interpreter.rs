@@ -34,6 +34,7 @@ pub(crate) mod bigint;
 mod date;
 mod object;
 pub use object::ObjectRef;
+pub(crate) use object::templates::TemplateSite;
 pub(crate) use object::{
     AGGREGATE_ERROR, ArrayBuiltin, BuiltinFrame, CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES,
     GroupByKind, HexMethod, IteratorBuiltin, IteratorMethod, IteratorOp, JsonMethod, ObjectMethod,

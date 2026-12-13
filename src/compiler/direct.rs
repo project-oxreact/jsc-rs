@@ -364,6 +364,7 @@ impl Compiler<'_> {
                 _ => return Err(unsupported()),
             },
             ExprKind::Class(_)
+            | ExprKind::TaggedTemplate { .. }
             | ExprKind::Construct { .. }
             | ExprKind::Call { .. }
             | ExprKind::Conditional { .. }
@@ -384,6 +385,7 @@ impl Compiler<'_> {
                 Callee::Register(reg) => Callee::Register(reg),
                 Callee::Array(_)
                 | Callee::CaptureStack { .. }
+                | Callee::Template(_)
                 | Callee::Import { .. }
                 | Callee::Host(_) => {
                     return Err(Error::Unsupported {
@@ -806,6 +808,7 @@ impl Compiler<'_> {
         let callee = match callee {
             Callee::Array(method) => Callee::Array(method),
             Callee::CaptureStack { explicit } => Callee::CaptureStack { explicit },
+            Callee::Template(index) => Callee::Template(index),
             Callee::Import { rejected } => Callee::Import { rejected },
             Callee::Host(host) => Callee::Host(Builtin {
                 host,

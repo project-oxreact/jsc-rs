@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use jsc_rs::{compiler::compile, interpreter::Error};
+use std::{env, process::Command};
+
+type Case = (&'static str, &'static str);
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn output(source: &str) -> String {
+    let script = compile(&units(source)).unwrap_or_else(|e| panic!("{e:?}: {source}"));
+    let mut lines = Vec::new();
+    script
+        .execute_value_with_output(500_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        })
+        .unwrap_or_else(|e| panic!("{e:?}: {source}"));
+    lines.join("\n")
+}
+
+fn native(source: &str) -> String {
+    let result = Command::new(env::var_os("NATIVE_JSC").expect("set bounded NATIVE_JSC"))
+        .args(["-e", source])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{source}: {result:?}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    text.strip_suffix('\n').unwrap_or(&text).to_owned()
+}
+
+fn check(cases: &[Case], live: bool) {
+    for &(source, expected) in cases {
+        let actual = output(source);
+        assert_eq!(actual, expected, "{source}");
+        if live {
+            assert_eq!(native(source), actual, "{source}");
+        }
+    }
+}
+
+const BASIC: &[Case] = &[
+    (
+        r#"function tag(a,...v){print(JSON.stringify(a),JSON.stringify(a.raw),v.length,v[0]===o,v[1]===s)}let o={toString(){throw 42}},s=Symbol();tag`\x61${o}\n${s}`"#,
+        r#"["a","\n",""] ["\\x61","\\n",""] 2 true true"#,
+    ),
+    (
+        r#"function t(s){print(s.length,JSON.stringify(s),JSON.stringify(s.raw),0 in s,s[0]===undefined)}t`\x${0}\u{110000}${1}\8${2}x${3}\u0`"#,
+        r#"5 [null,null,null,"x",null] ["\\x","\\u{110000}","\\8","x","\\u0"] true true"#,
+    ),
+    (
+        r#"function tag(a){let r=a.raw;print(Array.isArray(a),Array.isArray(r),Object.isFrozen(a),Object.isFrozen(r),Object.getPrototypeOf(a)===Array.prototype,Object.getOwnPropertyNames(a).join(),Object.keys(r).join());for(let o of [a,r])for(let k of ['0','length']){let d=Object.getOwnPropertyDescriptor(o,k);print(k,d.writable,d.enumerable,d.configurable)}let d=Object.getOwnPropertyDescriptor(a,'raw');print(d.value===r,d.writable,d.enumerable,d.configurable)}tag`a${1}b`"#,
+        "true true true true true 0,1,length,raw 0,1\n0 false true false\nlength false false false\n0 false true false\nlength false false false\ntrue false false false",
+    ),
+    (
+        r#"let n=0;let o={get t(){n=n*10+1;return function(a,x){n=n*10+3;print(this===o,x,n)}}};let k={toString(){n=4;return 't'}};o[k]`x${n=n*10+2}`;let f=function(a,x){print(x)};f`${f=7}`"#,
+        "true 412 4123\n7",
+    ),
+    (
+        r#"function t(a,x){'use strict';return this}let o={t};print(t``===undefined,(o.t)``===o,(0,o.t)``===undefined,(o?.t)``===o);let log='';try{(null?.[log+='k'])`${log+='a'}`}catch(e){print(e.name,log)}"#,
+        "true true true true\nTypeError a",
+    ),
+    (
+        r#"let a='';let o={get t(){throw 4}};try{o.t`${a+='s'}`}catch(e){print(e,a.length)}try{(1)`${a+='x'}`}catch(e){print(e.name,a)}function bad(){throw 9}try{(()=>{a+='c'})`${bad()}${a+='z'}`}catch(e){print(e,a)}"#,
+        "4 0\nTypeError x\n9 x",
+    ),
+    (
+        r#"function t(a,x){return a[0]+x+a[1]}print(t`a${t`b${3}c`}d`);function outer(a){return b=>a[0]+b[0]}print(outer`x``y`);print((a=>()=>a[0])`q`())"#,
+        "ab3cd\nxy\nq",
+    ),
+    (
+        r#"function tag(s){return s}function f(n){let a=tag`x`;return n?a===f(n-1)&&a:a}let a=f(3);gc();print(a===f(0),a!==tag`x`,a.raw===f(1).raw);function make(){return ()=>tag`x`}print(make()()===make()())"#,
+        "true true true\ntrue",
+    ),
+];
+
+#[test]
+fn tagged_calls() {
+    check(BASIC, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_tagged_calls() {
+    check(BASIC, true)
+}
+
+#[test]
+fn code_units_and_line_terminators() {
+    let mut text = units("function t(a){return a[0]+'|'+a.raw[0]} t`");
+    text.extend([0xd800, 0, 0xdfff]);
+    text.extend(units("\r\nA\rB\\\r\nC\u{2028}D\u{2029}`"));
+    let value = compile(&text).unwrap().execute_value(2000).unwrap();
+    let mut expected = vec![0xd800, 0, 0xdfff];
+    expected.extend(units("\nA\nBC\u{2028}D\u{2029}|"));
+    expected.extend([0xd800, 0, 0xdfff]);
+    expected.extend(units("\nA\nB\\\nC\u{2028}D\u{2029}"));
+    assert_eq!(value.as_utf16().unwrap(), expected);
+}
+
+#[test]
+fn charges_materialization_before_publishing_any_array() {
+    let program = compile(&units(&format!("(a=>a)`{}`", "x".repeat(256)))).unwrap();
+    assert!(matches!(
+        program.execute_value(200),
+        Err(Error::BudgetExceeded(_))
+    ));
+    let first = program.execute_value(2000).unwrap();
+    let second = program.execute_value(2000).unwrap();
+    assert_ne!(first, second);
+}

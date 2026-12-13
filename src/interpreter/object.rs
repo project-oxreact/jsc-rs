@@ -49,6 +49,7 @@ mod string_split;
 mod sum_precise;
 mod symbol_objects;
 mod symbols;
+pub(super) mod templates;
 mod typed;
 mod wasm;
 pub(super) use wasm::DeferredWasm;

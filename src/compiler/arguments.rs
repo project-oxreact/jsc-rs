@@ -19,6 +19,7 @@ pub(super) struct FunctionReferences {
 }
 
 pub(super) struct References {
+    pub(super) templates: HashMap<ExprId, interpreter::TemplateSite>,
     pub(super) direct_eval: bool,
     pub(super) dynamic: bool,
     pub(super) functions: Vec<FunctionReferences>,
@@ -200,6 +201,7 @@ pub(super) fn references(p: &Program) -> References {
         }
     }
     References {
+        templates: super::templates::sites(p),
         functions: needed,
         direct_eval,
         dynamic: p

@@ -203,11 +203,8 @@ fn the_other_operators_still_convert_natively() {
 }
 
 #[test]
-fn a_tagged_template_is_still_unsupported() {
-    refused(
-        "function tag(s, v) { return v; } tag`a${1}b`",
-        "tagged template",
-    );
+fn a_tagged_template_preserves_the_substitution() {
+    assert_eq!(text("function tag(s, v) { return v; } tag`a${1}b`"), "1");
 }
 
 #[cfg(not(feature = "system-icu"))]
