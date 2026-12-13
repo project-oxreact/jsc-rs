@@ -315,7 +315,11 @@ impl Parser<'_> {
         } else if min <= ASSIGN
             && let Some(op) = assignment(&self.token)
         {
-            self.check_target(left)?;
+            if op == AssignOp::Assign {
+                self.check_assignment_target(left)?;
+            } else {
+                self.check_target(left)?;
+            }
             self.bump();
             let value = self.expression(ASSIGN, allow_in)?;
             left = self.add_expr(
@@ -532,6 +536,11 @@ impl Parser<'_> {
         let kind = if self.eat("(") {
             let id = self.expression(COMMA, true)?;
             self.expect(")")?;
+            if self.program.expr(id).kind.is_pattern()
+                || matches!(self.program.expr(id).kind, ExprKind::Assignment { .. })
+            {
+                self.cover.grouped.insert(id);
+            }
             self.program.expressions[id.0].span = self.span_since(start);
             return Ok(id);
         } else if self.word("function") || self.async_function() {
@@ -556,7 +565,7 @@ impl Parser<'_> {
         } else if self.eat("[") {
             self.array()?
         } else if self.eat("{") {
-            self.object()?
+            self.object(start)?
         } else if possible_identifier(&self.token) {
             if (self.in_field_initializer || self.context == Context::StaticBlock)
                 && matches!(&self.token.kind, TokenKind::Identifier(name) if name == "arguments")
@@ -665,7 +674,13 @@ impl Parser<'_> {
                 elements.push(None);
                 continue;
             }
-            elements.push(Some(self.element()?));
+            let id = self.element()?;
+            elements.push(Some(id));
+            if self.at(",")
+                && let ExprKind::Spread(target) = self.program.expr(id).kind
+            {
+                self.cover.comma_after_rest.insert(target);
+            }
             if !self.eat(",") {
                 break;
             }
@@ -696,7 +711,7 @@ impl Parser<'_> {
         }
     }
 
-    fn object_property(&mut self) -> Parsed<ObjectProperty> {
+    fn object_property(&mut self, object: Position) -> Parsed<ObjectProperty> {
         let start = self.token.span.start;
         if self.eat("...") {
             return Ok(ObjectProperty::Spread(self.expression(ASSIGN, true)?));
@@ -710,6 +725,26 @@ impl Parser<'_> {
             self.token.escaped && matches!(self.token.kind, TokenKind::Keyword(_));
         if possible_identifier(&self.token) || escaped_keyword {
             match self.lexer.clone().next_token().kind {
+                TokenKind::Punctuator("=") if !escaped_keyword => {
+                    // CoverInitializedName is valid only if this exact
+                    // object becomes a pattern, never in a default RHS.
+                    let name = self.identifier()?;
+                    self.cover
+                        .literal_error(object, self.error("invalid shorthand initializer"));
+                    let key = ObjectKey::Named(name.encode_utf16().collect());
+                    let target = self.add_expr(start, ExprKind::Identifier(name));
+                    self.expect("=")?;
+                    let value = self.expression(ASSIGN, true)?;
+                    let value = self.add_expr(
+                        start,
+                        ExprKind::Assignment {
+                            op: AssignOp::Assign,
+                            target,
+                            value,
+                        },
+                    );
+                    return Ok(ObjectProperty::Data { key, value });
+                }
                 TokenKind::Punctuator("," | "}") => {
                     // Shorthand checks the name after consuming it. Static
                     // block arrow lookahead distinguishes this from an
@@ -764,19 +799,27 @@ impl Parser<'_> {
         Ok(ObjectProperty::Data { key, value })
     }
 
-    fn object(&mut self) -> Parsed<ExprKind> {
+    fn object(&mut self, start: Position) -> Parsed<ExprKind> {
         let mut plain = Vec::new();
         let mut properties = Vec::new();
         let mut seen_proto = false;
         while !self.at("}") {
             let span = self.token.span;
-            let property = self.object_property()?;
+            let property = self.object_property(start)?;
+            if self.at(",")
+                && let ObjectProperty::Spread(target) = property
+            {
+                self.cover.comma_after_rest.insert(target);
+            }
             if matches!(property, ObjectProperty::Prototype(_)) {
                 if seen_proto {
-                    return Err(ParseError {
-                        span,
-                        message: "duplicate prototype setter".into(),
-                    });
+                    self.cover.literal_error(
+                        start,
+                        ParseError {
+                            span,
+                            message: "duplicate prototype setter".into(),
+                        },
+                    );
                 }
                 seen_proto = true;
             }

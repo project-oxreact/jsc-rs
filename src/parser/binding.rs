@@ -78,6 +78,7 @@ impl<'a> Parser<'a> {
             function_scope: 0,
             loops: 0,
             depth: self.depth,
+            cover: Box::default(),
             arrow_heads: std::mem::take(&mut self.arrow_heads),
         }
     }
@@ -114,6 +115,9 @@ impl<'a> Parser<'a> {
             if let Err(error) = group.expression(expression::COMMA, true)
                 && group.word("await")
                 && error.span == group.token.span
+                // A shorthand initializer already failed the literal
+                // grammar before the probe reached await.
+                && group.cover.finish().is_ok()
             {
                 result = false;
             }

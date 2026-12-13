@@ -6,7 +6,7 @@
 //! A parse error discards the entire program.
 //!
 //! Supports ordinary and async functions, arrows, generators and methods, await expressions
-//! in async bodies and module code, nested array and object bindings,
+//! in async bodies and module code, nested array and object bindings and assignments,
 //! defaults and rest in parameters and binding patterns,
 //! classic for, for-in, for-of, for-await-of, while and do-while loops, lexical
 //! and var declarations, if/else, switch, unlabeled jumps, returns, throw, try, new,
@@ -20,8 +20,8 @@
 //!
 //! Block functions are lexical, with Annex B aliases in sloppy code.
 //! Excludes dynamic import options, import attributes, decorators,
-//! destructuring assignments, catch patterns and labels.
-//! Assignment and update targets must be identifiers or members, even in
+//! catch patterns and labels.
+//! Simple assignment and update targets must be identifiers or members, even in
 //! sloppy scripts where JSC defers certain call-target errors to runtime.
 //! Names and control flow are checked within a script, without a host global
 //! environment. The parser bounds recursive descent at 64 active expression
@@ -29,6 +29,7 @@
 //! and member chains can form deeper trees. Consumers should traverse those
 //! iteratively or limit depth.
 
+mod assignment;
 pub mod ast;
 mod binding;
 mod class;
@@ -80,6 +81,7 @@ pub(crate) fn parse_script(
     if parser.token.kind != TokenKind::Eof {
         return Err(parser.error("unexpected closing brace"));
     }
+    parser.cover.finish()?;
     parser.finish_hoists(None, &[]);
     Ok(parser.program)
 }
@@ -121,6 +123,7 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
         function_scope: 0,
         loops: 0,
         depth: 0,
+        cover: Box::default(),
         arrow_heads: HashMap::new(),
     }
 }
@@ -142,6 +145,7 @@ pub(crate) fn parse_dynamic_function(
     if parser.token.kind != TokenKind::Eof || parser.end.offset != source.len() {
         return Err(parser.error("unexpected input after function body"));
     }
+    parser.cover.finish()?;
     parser.program.expressions.push(Expr {
         kind: ExprKind::Function(id),
         span: parser.span_since(start),
@@ -232,6 +236,7 @@ struct Parser<'a> {
     token: Token,
     end: Position,
     program: Program,
+    cover: Box<assignment::Cover>,
     scopes: Vec<Scope>,
     private_scopes: Vec<class::PrivateScope>,
     context: Context,

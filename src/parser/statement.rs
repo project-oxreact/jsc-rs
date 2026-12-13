@@ -406,7 +406,7 @@ impl Parser<'_> {
                     }
                     // JSC defers the reference error for sloppy call targets.
                     if self.strict() || !matches!(target, ExprKind::Call { .. }) {
-                        self.check_target(*id)?;
+                        self.check_assignment_target(*id)?;
                     }
                 }
             }

@@ -96,6 +96,7 @@ pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
             p.program.body.push(id);
         }
     }
+    p.cover.finish()?;
     let scope = &p.scopes[0];
     for export in &record.exports {
         if let ExportSource::Local(local) = &export.source

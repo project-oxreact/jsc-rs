@@ -114,8 +114,6 @@ const INVALID: &[&str] = &[
     "({a} = b) /*\n*/ => a",
 ];
 
-// Assignment patterns are still outside the parser subset. Only compare
-// binding productions and ordinary parenthesized expressions with JSC.
 pub(super) fn native_cases() -> Vec<String> {
     let mut cases: Vec<_> = VALID.iter().chain(INVALID).map(|s| s.to_string()).collect();
     for prefix in ["", "'use strict';"] {

@@ -339,6 +339,10 @@ fn switch_clause_spans_and_tests() {
 }
 
 const VALID: &[&str] = &[
+    "({a}=b)",
+    "([a] = x)",
+    "for ([a] of xs) {}",
+    "for ({x} in obj) {}",
     "({async m(){}})",
     "class C{async f(){}}",
     "async function f(){}",
@@ -930,10 +934,6 @@ const INVALID: &[&str] = &[
 
 const UNSUPPORTED: &[&str] = &[
     "@dec class C{}",
-    "({a}=b)",
-    "([a] = x)",
-    "for ([a] of xs) {}",
-    "for ({x} in obj) {}",
     "label: while (true) break label;",
     "with(x){}",
     "import x from 'm'",
