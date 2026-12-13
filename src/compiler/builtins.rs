@@ -292,6 +292,7 @@ pub(super) enum Host {
     SetSubsetReal,
     SetUnionReal,
     SetIntersectionReal,
+    SetDifferenceReal,
     SetDisjointReal,
     SetLikeObject,
     SetLikeSize,
@@ -299,6 +300,7 @@ pub(super) enum Host {
     SetCloneReceiver,
     SetNewResult,
     SetAddValue,
+    SetRemoveValue,
     AllocateError(usize),
     SuppressError,
     IsError,
@@ -2798,6 +2800,9 @@ impl Builtin {
             Host::SetIntersectionReal => {
                 return runtime.set_intersection_real(first, argument(args, 1), site);
             }
+            Host::SetDifferenceReal => {
+                return runtime.set_difference_real(first, argument(args, 1), site);
+            }
             Host::SetLikeObject => return runtime.set_like_object(first, site),
             Host::SetLikeSize => return runtime.set_like_size(first, site),
             Host::SetHasValue => {
@@ -2807,6 +2812,9 @@ impl Builtin {
             Host::SetNewResult => return runtime.set_new_result(),
             Host::SetAddValue => {
                 return runtime.set_add_value(first, argument(args, 1), site);
+            }
+            Host::SetRemoveValue => {
+                return runtime.set_remove_value(first, argument(args, 1), site);
             }
             Host::CollectionMethod(method) => {
                 // A method of the other collection, or of anything else, is

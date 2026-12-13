@@ -195,6 +195,11 @@ impl Realm {
                     1,
                     F::BuiltinFrame(BuiltinFrame::SetIntersection),
                 )?),
+                "difference" if !map => data(method(
+                    name,
+                    1,
+                    F::BuiltinFrame(BuiltinFrame::SetDifference),
+                )?),
                 "isSubsetOf" if !map => data(method(
                     name,
                     1,

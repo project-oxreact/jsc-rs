@@ -162,7 +162,7 @@ fn set_algebra_distinguishes_bigints_from_other_primitive_keys() {
 
 #[test]
 fn set_algebra_guards_unsupported_set_like_protocols() {
-    let source = "new Set([1]).difference([1])";
+    let source = "new Set([1]).symmetricDifference({})";
     let result = compile(&source.encode_utf16().collect::<Vec<_>>())
         .unwrap()
         .execute_value(100_000);

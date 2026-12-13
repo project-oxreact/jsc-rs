@@ -173,6 +173,43 @@ impl Runtime<'_> {
         )
     }
 
+    /// The real-Set/Map fast path for `difference`, or `undefined` when the
+    /// argument needs the generic set-like protocol.
+    pub(crate) fn set_difference_real(
+        &self,
+        receiver: &R,
+        other: &R,
+        site: Site<'_>,
+    ) -> Result<R, Error> {
+        if receiver.collection_kind() != Some(CollectionKind::Set) {
+            return Err(self.throw_type_error("Set operation called on non-Set object", site));
+        }
+        if !matches!(
+            other.collection_kind(),
+            Some(CollectionKind::Set | CollectionKind::Map)
+        ) || !self.set_superset_storage_safe(other)?
+        {
+            return Ok(UNDEFINED);
+        }
+        self.set_algebra(
+            CollectionMethod::Difference,
+            &[receiver.clone(), other.clone()],
+            site,
+        )
+    }
+
+    pub(crate) fn set_remove_value(&self, target: &R, key: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(result) = target else {
+            return Err(Error::Property);
+        };
+        let key = self.realm().collection_key(key, site)?;
+        self.realm()
+            .space
+            .collection_delete(result.0.id, &key)
+            .map_err(|_| Error::Heap)?;
+        Ok(UNDEFINED)
+    }
+
     /// The real-Set/Map fast path for `intersection`, or `undefined` when the
     /// argument needs the generic set-like protocol.
     pub(crate) fn set_intersection_real(
