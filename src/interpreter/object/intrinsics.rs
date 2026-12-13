@@ -131,6 +131,7 @@ pub(crate) enum BuiltinFrame {
         construct: bool,
     },
     StringAt,
+    StringRaw,
     ObjectDefineGetter,
     ObjectDefineSetter,
     ObjectLookupGetter,
@@ -513,6 +514,7 @@ impl HostConstructor {
             Self::Function => "Function",
             Self::GeneratorFunction => "GeneratorFunction",
             Self::BigInt => "BigInt",
+            Self::Builtin(BuiltinFrame::StringRaw) => "raw",
             Self::Builtin(BuiltinFrame::SymbolCreate) => "Symbol",
             Self::Builtin(BuiltinFrame::Object(method)) => method.name(),
             Self::Builtin(BuiltinFrame::ObjectGroupBy) => "groupBy",
@@ -532,6 +534,7 @@ impl HostConstructor {
                 | Self::Builtin(
                     IsError
                         | CaptureStackTrace
+                        | StringRaw
                         | FunctionToString
                         | ErrorToString
                         | Object(_)

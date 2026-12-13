@@ -166,14 +166,6 @@ impl<'a> Runtime<'a> {
     pub(super) const fn realm(&self) -> &'a Rc<Realm> {
         self.realm
     }
-
-    /// Reads the string-keyed property `name` of any value through the
-    /// ordinary `get_by_val` path, as `ToObject` plus a `get` would: an object
-    /// reads it directly, a primitive through its prototype.
-    pub(crate) fn read_named_property(&self, value: &R, name: &str) -> Result<R, Error> {
-        let key = R::text(name);
-        self.realm.read_property(value, &key)
-    }
 }
 
 /// The receiver of an operation after `ToObject`.

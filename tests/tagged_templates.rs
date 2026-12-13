@@ -284,3 +284,71 @@ fn live_pinned_site_identity() {
         stress(name)
     }
 }
+
+const RAW: &[Case] = &[
+    (
+        r#"let raw=String.raw,d=Object.getOwnPropertyDescriptor(String,'raw');print(raw.name,raw.length,d.value===raw,d.writable,d.enumerable,d.configurable);print(raw`\x61${3}\n${4}\u{z}`);let t={raw:'xy'};print(raw.call(null,t,1),raw.apply({},[t,2]),raw.bind({},t)(3),Reflect.apply(raw,null,[t,4]));String.raw=()=>7;print(String.raw(t),raw(t));try{new raw(t)}catch(e){print(e.name)}"#,
+        "raw 1 true true false true\n\\x613\\n4\\u{z}\nx1y x2y x3y x4y\n7 xy\nTypeError",
+    ),
+    (
+        r#"let log='';let raw={get length(){log+='l';return {valueOf(){log+='n';return 3.7}}},get 0(){log+='a';return {toString(){log+='b';return 'A'}}},1:'old',get 2(){log+='c';return 'C'}};let t={get length(){throw 1},get raw(){log+='r';return raw}};let x={[Symbol.toPrimitive](hint){log+=hint;raw[1]='B';gc();return ':'}};print(String.raw(t,x,undefined,Symbol()),log)"#,
+        "A:BundefinedC rlnabstringc",
+    ),
+    (
+        r#"let log='';let raw=new Proxy(['a','b','c'],{get(t,k,r){log+=k;return Reflect.get(t,k,r)}});let t=new Proxy({raw},{get(t,k){log+=k;return t[k]}});let x={toString(){log+='!';throw 7}};try{String.raw(t,2,x)}catch(e){print(e,log)}print(String.raw({raw:['a','b']},undefined),String.raw({raw:['a','b']}))"#,
+        "7 rawlength01!\naundefinedb ab",
+    ),
+    (
+        r#"let log='';let t={get raw(){log+='r';return {get length(){throw 4},get 0(){throw 5}}}};try{String.raw(t)}catch(e){print(e,log)}for(let raw of [{length:Symbol()},{length:1n},[Symbol()],['a','b']]){try{String.raw({raw},Symbol())}catch(e){print(e.name)}}print(String.raw({raw:{length:-1}},Symbol()).length)"#,
+        "4 r\nTypeError\nTypeError\nTypeError\nTypeError\n0",
+    ),
+    (
+        r#"let r=String.raw;let raw={__proto__:{get 1(){return this.x}},x:'Y',length:3,get 0(){fullGC();return r`x${1}`}};let z=r({raw},'!',{toString(){return 'Z'}});print(z);let u=r({raw:['\ud800','\udfff']},'\0');print(u.length,u.charCodeAt(0),u.charCodeAt(1),u.charCodeAt(2))"#,
+        "x1!YZundefined\n3 55296 0 57343",
+    ),
+    (
+        r#"let g=createGlobalObject();let raw=g.String.raw;print(raw!==String.raw,raw`a${2}b`);try{raw(null)}catch(e){print(e instanceof g.TypeError,e instanceof TypeError)}"#,
+        "true a2b\ntrue false",
+    ),
+];
+
+#[test]
+fn raw_aliases_and_observable_conversion() {
+    check(RAW, false);
+}
+
+#[test]
+fn raw_charges_each_read_to_the_caller() {
+    let program = compile(&units("String.raw({raw:{length:64}}).length")).unwrap();
+    assert!(matches!(
+        program.execute_value(300),
+        Err(Error::BudgetExceeded(_))
+    ));
+    assert_eq!(program.execute_value(100_000).unwrap().to_string(), "576");
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn live_string_raw() {
+    check(RAW, true);
+    stress("string-raw");
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_tagged_templates_and_raw() {
+    for &(source, expected) in BASIC.iter().chain(RECEIVERS).chain(STATES).chain(RAW) {
+        let mut out = Vec::new();
+        let script = compile(&units(source)).unwrap();
+        jsc_rs::baseline::execute_script_with_baseline_and_output(&script, 500_000, |args| {
+            out.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| panic!("{e:?}: {source}"));
+        assert_eq!(out.join("\n"), expected, "{source}");
+    }
+}

@@ -453,6 +453,7 @@ impl Compiler<'_> {
                 };
                 return Ok((self.forward_intrinsic(first - 1, &[value], construct)?, 1));
             }
+            StringRaw => return self.string_raw(first),
             StringAt => {
                 // `this` is the string receiver and the first argument is the
                 // index. The borrowed lowering converts the receiver before

@@ -916,6 +916,16 @@ impl Realm {
             &"__lookupSetter__".into(),
             &Descriptor::data(Some(lookup_setter), Some(true), Some(false), Some(true)),
         )?;
+        let string_raw = self.dynamic_intrinsic(
+            function_prototype,
+            "raw",
+            HostConstructor::Builtin(BuiltinFrame::StringRaw),
+        )?;
+        space.define_own_property(
+            string_constructor,
+            &"raw".into(),
+            &Descriptor::data(Some(string_raw), Some(true), Some(false), Some(true)),
+        )?;
         // `String.prototype.at` is a host function in StringPrototype.cpp, so
         // expose the same first-class value for its length and borrowed calls.
         let string_at = self.dynamic_intrinsic(

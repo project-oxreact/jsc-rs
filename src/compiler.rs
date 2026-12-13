@@ -150,6 +150,7 @@ mod resources;
 mod shell;
 mod spread;
 mod string_at;
+mod string_raw;
 mod sum_precise;
 mod switch;
 mod templates;

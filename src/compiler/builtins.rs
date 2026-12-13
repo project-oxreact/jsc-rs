@@ -58,7 +58,8 @@ pub(super) enum Host {
     String,
     StringFromCharCode,
     StringFromCodePoint,
-    StringRaw,
+    RawAppend,
+    RawFinish,
     Number,
     Boolean,
     BigInt,
@@ -712,7 +713,6 @@ impl Compiler<'_> {
                     return Some(match key {
                         "fromCharCode" => Host::StringFromCharCode,
                         "fromCodePoint" => Host::StringFromCodePoint,
-                        "raw" => Host::StringRaw,
                         _ => return None,
                     });
                 }
@@ -995,100 +995,28 @@ fn string_error(
     }
 }
 
-/// `String.raw`, adapted from `stringRaw` in WebKit's `StringConstructor.cpp`
-/// (notice in src/interpreter/WEBKIT-LICENSES): the first argument is coerced to
-/// an object, its `raw` property to an object, `raw.length` with `ToLength`
-/// bounds the segment count, and each segment and substitution is converted with
-/// ToString and concatenated. Array fast paths read indexed elements directly;
-/// anything else reads the property by key. Lone surrogates pass through.
-fn string_raw(
-    args: &[RuntimeValue],
-    runtime: &Runtime<'_>,
-    site: Site<'_>,
-) -> Result<RuntimeValue, Error> {
-    let nullish = |value: &RuntimeValue| value.as_scalar().is_some_and(Word::is_undefined_or_null);
-    let template = argument(args, 0);
-    if nullish(template) {
-        return Err(runtime.throw_type_error(
-            "String.raw requires template not be null or undefined",
-            site,
-        ));
-    }
-    let raw_value = read_named(template, "raw", runtime)?;
-    if nullish(&raw_value) {
-        return Err(runtime.throw_type_error(
-            "String.raw requires template.raw not be null or undefined",
-            site,
-        ));
-    }
-    finish_raw(&raw_value, args, runtime)
-}
-
-/// Reads the string-keyed property `name` of any value, as `ToObject` plus a
-/// `get` would: an object reads it directly, a primitive through its
-/// prototype.
-fn read_named(
-    value: &RuntimeValue,
-    name: &str,
-    runtime: &Runtime<'_>,
-) -> Result<RuntimeValue, Error> {
-    runtime.read_named_property(value, name)
-}
-
-/// `ToString` of a segment or substitution of `String.raw`, in the loop's own
-/// order: a symbol throws the conversion TypeError exactly where the
-/// reference's `toString` call would.
-fn to_string_for_raw(value: &RuntimeValue) -> Result<Vec<u16>, Error> {
-    if matches!(value, RuntimeValue::Symbol(_)) {
+// Append already converted segments without repeatedly copying the prefix.
+// Both limits apply before allocating a new rope node.
+fn append_raw(prefix: &RuntimeValue, part: &RuntimeValue) -> Result<RuntimeValue, Error> {
+    if part.is_symbol() {
         return Err(crate::interpreter::symbol_string_error());
     }
-    Ok(value
-        .to_js_string()
-        .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
-        .into_owned())
-}
-
-/// The segment loop of `stringRaw`, after both coercions.
-fn finish_raw(
-    raw_value: &RuntimeValue,
-    args: &[RuntimeValue],
-    runtime: &Runtime<'_>,
-) -> Result<RuntimeValue, Error> {
-    let literal_count = to_length(read_named(raw_value, "length", runtime)?.try_to_number()?);
-    if literal_count <= 0.0 {
-        return Ok(RuntimeValue::text(""));
+    let text = part.to_js_string();
+    let length = text.string_len().ok_or(Error::Heap)?;
+    if length > crate::interpreter::HOST_STRING_LIMIT
+        || prefix.string_len().ok_or(Error::Heap)? > MAX_UNITS - length
+    {
+        return Err(Error::StringLimit);
     }
-    let literal_count = literal_count as u64;
-    let substitution_count = args.len().saturating_sub(1) as u64;
-
-    let mut result: Vec<u16> = Vec::new();
-    let append = |result: &mut Vec<u16>, units: &[u16]| -> Result<(), Error> {
-        if units.len() > MAX_UNITS - result.len() {
-            return Err(Error::StringLimit);
-        }
-        result.extend_from_slice(units);
-        Ok(())
-    };
-    for index in 0..literal_count {
-        // A hole in an array segment reads as `undefined` here, exactly as the
-        // reference's `raw->get(index)` fallback does, and ToString of it is
-        // "undefined" through to_js_string.
-        let key = index.to_string();
-        let segment = read_named(raw_value, &key, runtime)?;
-        let units = to_string_for_raw(&segment)?;
-        append(&mut result, &units)?;
-        if index + 1 == literal_count {
-            break;
-        }
-        if index < substitution_count {
-            let substitution = args
-                .get(index as usize + 1)
-                .unwrap_or(&RuntimeValue::Scalar(Word::UNDEFINED));
-            let units = to_string_for_raw(substitution)?;
-            append(&mut result, &units)?;
-        }
+    if length == 0 {
+        return Ok(prefix.clone());
     }
-    Ok(RuntimeValue::String(result.into()))
+    let rope = prefix
+        .clone()
+        .into_rope()?
+        .try_concat(&text.into_rope()?)
+        .map_err(|_| Error::StringLimit)?;
+    Ok(RuntimeValue::Rope(rope))
 }
 
 fn number_format_error(
@@ -1508,6 +1436,8 @@ impl Builtin {
                     | Host::ToNumber
                     | Host::SuppressError
                     | Host::ErrorString
+                    | Host::RawAppend
+                    | Host::RawFinish
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1681,7 +1611,12 @@ impl Builtin {
                 }
                 return Ok(RuntimeValue::String(units.into()));
             }
-            Host::StringRaw => return string_raw(args, &runtime, site),
+            Host::RawAppend => return append_raw(first, argument(args, 1)),
+            Host::RawFinish => {
+                return Ok(RuntimeValue::String(
+                    first.try_string_units(MAX_UNITS)?.into_owned().into(),
+                ));
+            }
             Host::Number => return runtime.construct_number(args, self.construct, None),
             Host::Boolean => return runtime.construct_boolean(args, self.construct, None),
             Host::BigInt => {
@@ -3187,11 +3122,6 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
         | Host::SumPreciseAdd
         | Host::SumPreciseCompute => None,
         Host::ParseInt | Host::ParseFloat | Host::Uri(_) if symbol(0) => string(),
-        // String.raw reads `raw` off its template first, so a symbol template is
-        // not a conversion error: it fails the `raw` lookup instead. Symbols in
-        // substitutions are only an error when the loop actually converts
-        // them, which string_raw reports itself.
-        Host::StringRaw => None,
         Host::ParseInt if symbol(1) => number(),
         // The receiver is a string; the first argument is what it searches or
         // measures with.

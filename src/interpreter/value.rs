@@ -362,7 +362,7 @@ impl RuntimeValue {
         })
     }
 
-    fn into_rope(self) -> Result<Rope, Error> {
+    pub(crate) fn into_rope(self) -> Result<Rope, Error> {
         match self {
             Self::Rope(rope) => Ok(rope),
             Self::String(units) => Rope::from_units(&units).map_err(rope_error),
