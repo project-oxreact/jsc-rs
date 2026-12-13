@@ -232,7 +232,24 @@ impl Realm {
                     &Descriptor::data(Some(value), Some(true), Some(false), Some(true)),
                 )?;
             }
-            let constructor = space.new_object(Some(object))?;
+            let aggregate = kind == super::AGGREGATE_ERROR;
+            let parent = if aggregate {
+                error_constructors[0]
+            } else {
+                object
+            };
+            let constructor = space.new_object(Some(parent))?;
+            if aggregate {
+                use crate::objects::promise::{Function, Slot};
+                space.vm().write(constructor, |o| {
+                    o.promise = Some(Box::new(Slot::Function(Function::AggregateError)))
+                })?;
+                space.define_own_property(
+                    global,
+                    &"AggregateError".into(),
+                    &Descriptor::data(Some(constructor), Some(true), Some(false), Some(true)),
+                )?;
+            }
             space.define_own_property(
                 constructor,
                 &"prototype".into(),
@@ -240,7 +257,7 @@ impl Realm {
             )?;
             for (key, text) in [("name", name), ("length", "")] {
                 let value = if key == "length" {
-                    Value::Scalar(Word::from_u32(1))
+                    Value::Scalar(Word::from_u32(if aggregate { 2 } else { 1 }))
                 } else {
                     self.prototype_string(text)?
                 };

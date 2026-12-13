@@ -492,6 +492,7 @@ impl Compiler<'_> {
             "SyntaxError" => PrototypeKind::Error(4),
             "TypeError" => PrototypeKind::Error(5),
             "URIError" => PrototypeKind::Error(6),
+            "AggregateError" => PrototypeKind::Error(crate::interpreter::AGGREGATE_ERROR),
             _ => return None,
         })
     }

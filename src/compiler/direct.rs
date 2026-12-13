@@ -280,7 +280,9 @@ impl Compiler<'_> {
                     // Evaluate the callee before any argument can reassign it.
                     Callee::Register(self.load(slot)?)
                 }
-                None if name == "Promise" || (self.shell && name == "drainMicrotasks") => {
+                None if matches!(name.as_str(), "Promise" | "AggregateError")
+                    || (self.shell && name == "drainMicrotasks") =>
+                {
                     Callee::Register(self.identifier(name, offset)?)
                 }
                 // Shell hints have no effect on interpreted frames. Preserve

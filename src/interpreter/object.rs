@@ -855,10 +855,14 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
 // WebAssembly exceptions inherit from Error but their constructors are
 // namespaced. Keep their names out of the compiler's global bindings.
 const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
-pub(crate) const ERROR_KIND_COUNT: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
+pub(crate) const AGGREGATE_ERROR: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
+pub(crate) const ERROR_KIND_COUNT: usize = AGGREGATE_ERROR + 1;
 
 pub(crate) fn error_kinds() -> impl Iterator<Item = &'static str> {
-    ERROR_NAMES.into_iter().chain(WASM_ERRORS)
+    ERROR_NAMES
+        .into_iter()
+        .chain(WASM_ERRORS)
+        .chain(["AggregateError"])
 }
 
 impl Realm {

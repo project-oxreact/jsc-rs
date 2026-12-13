@@ -206,3 +206,46 @@ impl Realm {
         Ok((reaction.ok_or(Error::Heap)?, rejected, self.load(value)?))
     }
 }
+
+impl ObjectRef {
+    pub(in crate::interpreter) fn implicit_iterator(&self) -> Result<bool, Error> {
+        Ok((self.is_arguments() || self.is_typed_array())
+            && !self.has(
+                self.0
+                    .realm
+                    .well_known_key(WellKnown::Iterator)
+                    .map_err(|_| Error::Heap)?,
+            )?)
+    }
+
+    // An array value can be a script getter. Split the live iterator step
+    // before Get so that the job dispatcher can run the getter on the VM.
+    // The cursor has already advanced if the getter re-enters the iterator.
+    pub(in crate::interpreter) fn array_iteration_read(
+        &self,
+    ) -> Result<Option<(R, u32, bool)>, Error> {
+        use crate::objects::IterationKind;
+        let realm = &self.0.realm;
+        let Some((mode, Some(target), index)) = realm
+            .space
+            .array_iterator_state(self.identity())
+            .map_err(|_| Error::Heap)?
+        else {
+            return Ok(None);
+        };
+        let source = realm.load(target)?;
+        if !source.object()?.is_array()? || index >= source.object()?.array_length()? {
+            return Ok(None);
+        }
+        realm
+            .space
+            .array_iterator_update(self.identity(), index + 1, Some(target))
+            .map_err(|_| Error::Heap)?;
+        let item = if mode == IterationKind::Keys {
+            Word::from_u32(index).into()
+        } else {
+            source
+        };
+        Ok(Some((item, index, mode == IterationKind::Entries)))
+    }
+}

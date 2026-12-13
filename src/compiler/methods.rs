@@ -514,6 +514,7 @@ impl Compiler<'_> {
                     | "Infinity"
                     | "RegExp"
                     | "Promise"
+                    | "AggregateError"
                     | "Proxy"
                     | "Number"
                     | "Boolean"

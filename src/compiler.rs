@@ -985,6 +985,14 @@ impl<'a> Compiler<'a> {
                 (offset, offset),
                 false,
             ),
+            "AggregateError" => self.emit_call(
+                Callee::Host(builtins::Host::ErrorConstructorValue(
+                    interpreter::AGGREGATE_ERROR,
+                )),
+                &[],
+                (offset, offset),
+                false,
+            ),
             "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
             | "TypeError" | "URIError" => {
                 let kind = interpreter::ERROR_NAMES
@@ -1166,7 +1174,7 @@ impl<'a> Compiler<'a> {
                         None if self.builtin(name).is_some() => Some("function"),
                         None => match name.as_str() {
                             "Math" | "globalThis" | "WebAssembly" => Some("object"),
-                            "Date" | "Promise" => Some("function"),
+                            "Date" | "Promise" | "AggregateError" => Some("function"),
                             "drainMicrotasks" if self.shell => Some("function"),
                             "testLoopCount" if self.shell => Some("number"),
                             "noInline" | "noDFG" | "noFTL" | "neverInlineFunction"
@@ -1317,7 +1325,13 @@ impl<'a> Compiler<'a> {
                     && !self.dynamic_name(name)
                     && !matches!(
                         name.as_str(),
-                        "undefined" | "NaN" | "Infinity" | "globalThis" | "Promise" | "Proxy"
+                        "undefined"
+                            | "NaN"
+                            | "Infinity"
+                            | "globalThis"
+                            | "Promise"
+                            | "Proxy"
+                            | "AggregateError"
                     )
                 {
                     // Keep unsupported built-in constructors explicit.

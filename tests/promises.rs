@@ -7,6 +7,28 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "let x={v:4};let e=new AggregateError([x,1],'many',{cause:x});
+         print(typeof AggregateError,AggregateError.length,globalThis.AggregateError===AggregateError);
+         print(e instanceof Error,e instanceof AggregateError,e.name,e.message,e.cause===x);
+         let d=Object.getOwnPropertyDescriptor(e,'errors');
+         print(e.errors[0]===x,e.errors[1],d.enumerable,d.writable,d.configurable);
+         print(Object.getPrototypeOf(AggregateError)===Error,AggregateError('ab').errors.join(','))",
+        "function 2 true\ntrue true AggregateError many true\ntrue 1 false true true\ntrue a,b",
+    ),
+    (
+        "let list={get [Symbol.iterator](){print('method');return function(){let i=0;return {
+         get next(){print('next');return function(){return {get done(){print('done');return i===2},get value(){gc();return ++i}}}}}}}};
+         let e=AggregateError(list,'x',{get cause(){print('cause');return 7}});
+         print(e.cause,e.errors.join(','));try{new AggregateError({})}catch(e){print(e.name)}",
+        "cause\nmethod\nnext\ndone\ndone\ndone\n7 1,2\nTypeError",
+    ),
+    (
+        "let a=[0,2];Object.defineProperty(a,'0',{get(){a.push(3);return 1}});
+         print(new AggregateError(a).errors.join(','));
+         try{new AggregateError({[Symbol.iterator](){return {next(){throw 5}}}})}catch(e){print(e)}",
+        "1,2,3\n5",
+    ),
+    (
         "let c=Promise.withResolvers();
          print(Promise.withResolvers.length,Object.keys(c).join(','),c.promise instanceof Promise,c.resolve.length);
          c.promise.then(print,print);let resolve=c.resolve;gc();

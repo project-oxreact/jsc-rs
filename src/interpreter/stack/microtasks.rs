@@ -3,10 +3,12 @@
 //! stand-alone jobs module, queued handlers can capture live lexical frames.
 //! Keep calls and completions iterative, including nested thenable getters.
 
+mod iteration;
 use super::*;
 use crate::handles::Value;
 use crate::objects::promise::{Function, Reaction};
 use RuntimeValue as R;
+use iteration::{Iteration, Phase};
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
 type Outcome = Result<R, R>;
@@ -37,6 +39,7 @@ enum ConstructorUse {
 }
 
 enum After {
+    Iterate(Box<Iteration>, Phase),
     Try(R),
     Constructor {
         source: R,
@@ -111,6 +114,7 @@ impl Tasks {
         }
         for after in &self.after {
             match after {
+                After::Iterate(walk, phase) => walk.trace(phase, &mut mark),
                 After::Constructor { source, action } => {
                     mark(source);
                     match action {
@@ -493,11 +497,12 @@ impl Tasks {
         args: &[R],
         construct: bool,
     ) -> Result<(), Error> {
-        if construct && !matches!(kind, Function::Constructor) {
+        if construct && !matches!(kind, Function::Constructor | Function::AggregateError) {
             return self.fail(realm, "Value is not a constructor");
         }
         let first = argument(args, 0);
         match kind {
+            Function::AggregateError => Iteration::aggregate(self, realm, args),
             Function::Constructor => {
                 if !construct {
                     return self.fail(realm, "Cannot call a constructor Promise without |new|");
@@ -728,6 +733,7 @@ impl Tasks {
             After::Constructor { source, action } => {
                 self.use_constructor(realm, source, action, result)
             }
+            After::Iterate(walk, phase) => walk.resume(self, realm, phase, result),
             After::Try(receiver) => {
                 let (method, value) = match result {
                     Ok(value) => (Function::Resolve, value),
