@@ -271,18 +271,26 @@ impl ObjectRef {
         strict: bool,
         reflect: bool,
     ) -> Result<R, Error> {
-        let kind = if delete {
-            Kind::Delete(strict)
-        } else {
-            Kind::Has
-        };
-        let target = self.prepare(kind, vec![self.key_value(key.clone())?], reflect)?;
-        let ok = if delete {
-            target.delete(key)?
-        } else {
-            target.has(key)?
-        };
-        Ok(Word::from_bool(ok).into())
+        let key_value = self.key_value(key.clone())?;
+        let mut current = self.clone();
+        for _ in 0..MAX_PROXY_CHAIN {
+            let kind = if delete {
+                Kind::Delete(strict)
+            } else {
+                Kind::Has
+            };
+            let target = current.prepare(kind, vec![key_value.clone()], reflect)?;
+            if !target.is_proxy() {
+                let ok = if delete {
+                    target.delete(key)?
+                } else {
+                    target.has(key)?
+                };
+                return Ok(Word::from_bool(ok).into());
+            }
+            current = target;
+        }
+        Err(Error::StackOverflow)
     }
 
     /// Return the forwarding target or suspend the caller for a script trap.
