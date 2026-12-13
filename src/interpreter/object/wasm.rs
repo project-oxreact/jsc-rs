@@ -180,9 +180,11 @@
 //!   than the one imported is the engine's `LinkError`. The importer keeps
 //!   the function, and so its instance and what that reserved, and hands out
 //!   the same object when it exports or tabulates the import again. An
-//!   instance that is already running is not entered again (that cannot
-//!   happen without script functions), and a function of another instance
-//!   cannot be put into a table with `set`. Non-callable values link as the
+//!   instance that is running is entered again, in an activation of its own
+//!   over its shared state, when a function it called (through an import or
+//!   a table) calls it back; the host calls running at once are bounded
+//!   ([`wasm_exec::MAX_HOST_DEPTH`]), past which the call is the engine's
+//!   `RangeError` for a stack overflow. Non-callable values link as the
 //!   engine links them (a `LinkError`), and so do mutable globals given anything but a
 //!   `WebAssembly.Global`. A memory import takes a `WebAssembly.Memory` and shares
 //!   it; a table import takes a `WebAssembly.Table` of the module's element type
@@ -220,6 +222,8 @@
 //! way it does where it does.
 
 mod table;
+#[cfg(test)]
+mod tests;
 
 use super::typed::{MAX_BUFFER_BYTES, SHARED_NAMES, Slot as TypedSlot};
 use super::*;
@@ -289,6 +293,13 @@ pub(super) struct InstanceData {
     reserved: usize,
 }
 
+#[cfg(test)]
+impl Drop for InstanceData {
+    fn drop(&mut self) {
+        tests::LIVE_INSTANCES.with(|live| live.set(live.get() - 1));
+    }
+}
+
 impl FunctionData {
     /// Whether every parameter and result is a number, which is all that a
     /// function can be imported with.
@@ -304,25 +315,31 @@ impl FunctionData {
     /// This function as a host function of another instance: it runs here, on
     /// the fuel its caller has left, and a trap of it is the caller's trap.
     /// It holds its instance, so the code lives as long as the import does.
+    fn origin(&self) -> wasm_exec::Origin {
+        (Rc::as_ptr(&self.instance) as usize, self.index)
+    }
+
     fn host_function(&self) -> HostFunction {
         let callee = Rc::clone(&self.instance);
         let index = self.index;
-        HostFunction::new(&self.params, &self.results, move |caller, args| {
-            // A function that is running cannot be entered again. Only a
-            // script's own callbacks could do that, and they are not imports.
-            let mut instance = callee
+        let origin = self.origin();
+        // The instance may be running already, and this a call back into it
+        // from an instance it called (through a table or an import), so it is
+        // entered again, in an activation of its own, as the engine does.
+        HostFunction::shared(&self.params, &self.results, move |caller, args| {
+            let instance = callee
                 .instance
-                .try_borrow_mut()
-                .map_err(|_| HostError::new("the function's instance is already running"))?;
-            instance.set_fuel(caller.fuel());
-            let outcome = instance.call_index(index, args);
-            caller.set_fuel(instance.fuel_left());
+                .try_borrow()
+                .map_err(|_| HostError::new("the function's instance is being changed"))?;
+            let (outcome, left) = instance.call_index_on(index, args, caller.fuel());
+            caller.set_fuel(left);
             drop(instance);
             outcome.map_err(|error| match error {
                 CallError::Trap(trap) => HostError::from_trap(trap),
                 other => HostError::new(other.to_string()),
             })
         })
+        .with_origin(origin)
     }
 }
 
@@ -359,6 +376,21 @@ pub(super) struct WasmStore {
     fuel: Cell<Option<u64>>,
 }
 
+impl Drop for WasmStore {
+    /// The functions of other instances that instances hold hold those
+    /// instances in turn, which may hold the first: let go of them when the
+    /// realm goes, as when a collection finds the instances dead.
+    fn drop(&mut self) {
+        for slot in self.slots.get_mut().values() {
+            if let Slot::Instance(instance) = slot
+                && let Ok(running) = instance.instance.try_borrow()
+            {
+                running.release_functions();
+            }
+        }
+    }
+}
+
 impl WasmStore {
     fn get(&self, id: Value) -> Option<Slot> {
         self.slots.borrow().get(&id).cloned()
@@ -381,7 +413,14 @@ impl WasmStore {
             if !live {
                 match slot {
                     Slot::Module(module) => freed += module.reserved,
-                    Slot::Instance(instance) => freed += instance.reserved,
+                    Slot::Instance(instance) => {
+                        freed += instance.reserved;
+                        // The functions of other instances its tables held
+                        // hold those instances, which may hold this one.
+                        if let Ok(running) = instance.instance.try_borrow() {
+                            running.release_functions();
+                        }
+                    }
                     Slot::Memory(memory) => freed += memory.reserved,
                     Slot::Table(table) => freed += table.reserved,
                     Slot::Exports | Slot::Function(_) | Slot::Global(_) => {}
@@ -1820,6 +1859,8 @@ impl Runtime<'_> {
         }
         let realm = self.realm();
         let roots = realm.prototypes()?;
+        #[cfg(test)]
+        tests::LIVE_INSTANCES.with(|live| live.set(live.get() + 1));
         let data = Rc::new(InstanceData {
             instance: RefCell::new(instance),
             reserved,
@@ -2045,12 +2086,11 @@ impl Runtime<'_> {
             return Err(self.wasm_refuse(site));
         }
         let realm = self.realm();
-        let Ok(mut instance) = function.instance.instance.try_borrow_mut() else {
+        let Ok(instance) = function.instance.instance.try_borrow() else {
             return Err(self.wasm_refuse(site));
         };
-        instance.set_fuel(realm.wasm.fuel());
-        let outcome = instance.call_index(function.index, &values);
-        realm.wasm.fuel.set(Some(instance.fuel_left()));
+        let (outcome, left) = instance.call_index_on(function.index, &values, realm.wasm.fuel());
+        realm.wasm.fuel.set(Some(left));
         drop(instance);
         let results = match outcome {
             Ok(results) => results,

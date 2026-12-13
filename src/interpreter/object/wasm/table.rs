@@ -76,10 +76,15 @@
 //! function object, of any instance, which reads back as that object. The table
 //! an instance exports holds indices into its own functions, as the instance
 //! runs them, so a function of that instance is written as its index and read
-//! back as the object the instance gives it (see `wasm_function_cell`), and a
-//! function of another instance, which no index of this one names, is refused
-//! as unsupported. Setting anything that is not null or an exported function is
-//! the engine's `TypeError`.
+//! back as the object the instance gives it (see `wasm_function_cell`). A
+//! function of another instance is given the next index past the instance's
+//! own functions, or the one it has already as an import or an earlier entry
+//! (see `wasm_foreign_index`): the instance keeps its object, so the table
+//! hands out the very object it was given, `call_indirect` runs it in its own
+//! instance on the caller's fuel, and a signature other than the call's is the
+//! engine's trap. An instance holds at most `MAX_FOREIGN_FUNCTIONS` of them,
+//! past which `set` and `grow` are refused as unsupported. Setting anything
+//! that is not null or an exported function is the engine's `TypeError`.
 
 use super::*;
 use crate::wasm_module::RefType;
@@ -392,12 +397,14 @@ impl Runtime<'_> {
 
     /// `ToWebAssemblyValue` of `value` for the entries of a table of
     /// `element` whose functions belong to `owner`, if the table is an
-    /// instance's. A new handle is made for a value of an `externref` table
-    /// that is not null, and for a function of a table the script made.
+    /// instance's, with the table's own object. A new handle is made for a
+    /// value of an `externref` table that is not null, and for a function of a
+    /// table the script made. A function of another instance is added to the
+    /// owner, which gives it the next index past its own functions.
     fn wasm_table_value(
         &self,
         element: RefType,
-        owner: Option<&Rc<InstanceData>>,
+        owner: Option<(&Rc<InstanceData>, &ObjectRef)>,
         value: &R,
         site: Site<'_>,
     ) -> Result<wasm_exec::Value, Error> {
@@ -407,12 +414,14 @@ impl Runtime<'_> {
                     return Ok(wasm_exec::Value::FuncRef(None));
                 };
                 match owner {
-                    // An index of another instance's functions names nothing
-                    // in this one.
-                    Some(owner) if Rc::ptr_eq(&function.instance, owner) => {
+                    Some((owner, _)) if Rc::ptr_eq(&function.instance, owner) => {
                         Ok(wasm_exec::Value::FuncRef(Some(function.index)))
                     }
-                    Some(_) => Err(self.wasm_refuse(site)),
+                    Some((owner, table)) => {
+                        let index =
+                            self.wasm_foreign_index(owner, table, &function, value, site)?;
+                        Ok(wasm_exec::Value::FuncRef(Some(index)))
+                    }
                     None => match self.realm().extern_alloc(value.clone())? {
                         Some(handle) => Ok(wasm_exec::Value::FuncRef(Some(handle))),
                         None => Err(self.wasm_refuse(site)),
@@ -427,6 +436,40 @@ impl Runtime<'_> {
                 None => Err(self.wasm_refuse(site)),
             },
         }
+    }
+
+    /// The index in the function index space of `owner`, the instance of the
+    /// table object `table`, of `function`, a function of another instance
+    /// (`object` is its object): the import or earlier entry it already is, or
+    /// a new one, which the owner keeps the object of, so the table hands out
+    /// the very object it was given. Refused as unsupported when the owner
+    /// holds all the foreign functions it may.
+    fn wasm_foreign_index(
+        &self,
+        owner: &Rc<InstanceData>,
+        table: &ObjectRef,
+        function: &Rc<FunctionData>,
+        object: &R,
+        site: Site<'_>,
+    ) -> Result<u32, Error> {
+        let (R::Object(cell), R::Object(instance_cell)) = (object, self.realm().held(table.0.id)?)
+        else {
+            return Err(self.wasm_refuse(site));
+        };
+        let Ok(instance) = owner.instance.try_borrow() else {
+            return Err(self.wasm_refuse(site));
+        };
+        let origin = function.origin();
+        if let Some(index) = instance.function_of(origin) {
+            return Ok(index);
+        }
+        let Some(index) = instance.add_function(function.host_function()) else {
+            return Err(self.wasm_refuse(site));
+        };
+        drop(instance);
+        self.realm()
+            .wasm_register_function(&instance_cell, index, cell)?;
+        Ok(index)
     }
 
     /// The value a table of `element` is given when the call names none:
@@ -673,9 +716,12 @@ impl Runtime<'_> {
                     ));
                 }
                 let value = match args.get(1) {
-                    Some(value) => {
-                        self.wasm_table_value(table.element(), data.owner.as_ref(), value, site)?
-                    }
+                    Some(value) => self.wasm_table_value(
+                        table.element(),
+                        data.owner.as_ref().map(|owner| (owner, receiver)),
+                        value,
+                        site,
+                    )?,
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 table.set(index, value).map_err(|_| Error::Heap)?;
@@ -684,9 +730,12 @@ impl Runtime<'_> {
             TableMethod::Grow => {
                 let delta = self.wasm_u32(first, site)?;
                 let fill = match args.get(1) {
-                    Some(value) => {
-                        self.wasm_table_value(table.element(), data.owner.as_ref(), value, site)?
-                    }
+                    Some(value) => self.wasm_table_value(
+                        table.element(),
+                        data.owner.as_ref().map(|owner| (owner, receiver)),
+                        value,
+                        site,
+                    )?,
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 // The engine's ceiling is the table's own maximum or its own

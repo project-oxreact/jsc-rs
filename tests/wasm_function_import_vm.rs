@@ -196,11 +196,9 @@ fn the_budget_bounds_a_callee_through_importers() {
 }
 
 /// What the engine runs natively and this one does not, refused explicitly: a script function as
-/// an import, and a function of another instance put into a table with `set`.
-const REFUSED: &[&str] = &[
-    "var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(1)",
-    "var q = p(); var d = c(CADD, q.add); d.tab.set(1, q.add); print(d.tab.get(1) === q.add)",
-];
+/// an import.
+const REFUSED: &[&str] =
+    &["var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(1)"];
 
 #[test]
 fn what_is_not_a_function_of_an_instance_is_refused() {

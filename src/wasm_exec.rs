@@ -1191,6 +1191,17 @@ impl Instance {
         Some(index)
     }
 
+    /// Lets go of the functions of other instances its tables hold, which
+    /// hold those instances, when the instance is dead, so that instances
+    /// that hold each other this way are not kept alive by it. A table that
+    /// names one traps if it is called afterwards.
+    pub fn release_functions(&self) {
+        if let Ok(mut foreign) = self.linked.foreign.try_borrow_mut() {
+            foreign.entries.clear();
+            foreign.origins.clear();
+        }
+    }
+
     /// The type of the function at `index` of the function index space,
     /// exported or not.
     pub fn function_type_at(&self, index: u32) -> Option<&FuncType> {

@@ -63,3 +63,4 @@ var n=0; for(var i=0;i<30;i++){var q=p(); var d=c(CADD,q.add); var e=c(CADD,d.re
 var q=p(); var d=c(CADD,q.add); var f=d.re; var wr=[f,d.call]; d=null; churn(); return [wr[0]===q.add,wr[1](3,3),wr[0](1,1)]; => [true,6,2]
 var q=p(); var d=c(CADD,q.add); churn(); return [d.re===q.add,d.call(1,2),d.tab.get(0)===q.add]; => [true,3,true]
 var q=p(); var d=c(CADD,q.add); var h=d.tab.get(1); d=null; churn(); return [h(2,2),h.name,h.length,h instanceof Function]; => [4,"1",2,true]
+var q=p(); var d=c(CADD,q.add); d.tab.set(1,q.add); return [d.tab.get(1)===q.add,d.tab.get(0)===q.add]; => [true,true]
