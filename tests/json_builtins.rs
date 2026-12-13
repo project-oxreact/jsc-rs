@@ -344,6 +344,12 @@ fn shadowed_json_is_not_the_builtin() {
 }
 
 #[test]
+fn json_methods_are_available_through_the_global_object_value() {
+    let value = eval("var j = JSON; typeof j.parse + ':' + j.stringify([j.parse('43')])");
+    assert_eq!(value.unwrap().to_string(), "function:[43]");
+}
+
+#[test]
 fn unsupported_forms_are_rejected_not_faked() {
     for source in [
         // The JSON builtins cannot yet invoke script functions.
@@ -352,8 +358,7 @@ fn unsupported_forms_are_rejected_not_faked() {
         "JSON.stringify({toJSON(){return 1}})",
         "JSON.stringify([{__proto__:{toJSON(){return 1}}}])",
         "JSON.stringify({}, function (k, v) { return v })",
-        // `JSON` is not a value, and only these two functions exist.
-        "typeof JSON.parse === 'function'; var j = JSON; 1",
+        // Raw JSON values still require additional intrinsic methods.
         "JSON.rawJSON('1')",
         "JSON.isRawJSON({})",
     ] {

@@ -223,8 +223,6 @@ fn unsupported_paths_fail_explicitly() {
         "let d=new Date(0);d.valueOf=()=>NaN;JSON.stringify(d)",
         "let d=new Date(0);d.toString=()=>1;print(d)",
         "[[new Date(0)], 2].toString()",
-        "parseInt(new Date(0))",
-        "parseFloat(new Date(0))",
         "'abc'.indexOf(new Date(0))",
         "'abc'.concat(new Date(0))",
     ] {
@@ -233,6 +231,21 @@ fn unsupported_paths_fail_explicitly() {
             matches!(result, Err(Error::Unsupported { .. })),
             "{source}: {result:?}"
         );
+    }
+}
+
+#[test]
+fn numeric_parsers_convert_dates_through_the_local_string() {
+    for name in ["parseInt", "parseFloat"] {
+        let source = format!("{name}(new Date(0))");
+        if cfg!(feature = "system-icu") {
+            assert_eq!(lines(&format!("print({source})")), ["NaN"]);
+        } else {
+            assert!(matches!(
+                script(&source).execute_value(10_000),
+                Err(Error::Unsupported { .. })
+            ));
+        }
     }
 }
 

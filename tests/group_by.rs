@@ -319,7 +319,7 @@ fn pinned_group_by_stress_files_document_known_gaps() {
         // Both comparison helpers reach JSON.stringify with a script replacer.
         (
             "object-groupBy.js",
-            r#"Unsupported { offset: 17, opcode: "op_call" }"#,
+            r#"Unsupported { offset: 475, opcode: "op_call" }"#,
         ),
         (
             "map-groupBy.js",
