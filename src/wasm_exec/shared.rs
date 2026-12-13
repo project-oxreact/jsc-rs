@@ -375,19 +375,30 @@ impl TableData {
 /// A table of references.
 ///
 /// Only `externref` tables can be shared between instances and a host: a
-/// `funcref` slot is an index into the function index space of one instance
-/// and means nothing to another. An entry the host reads or writes is an
-/// [`Value::ExternRef`] whose handle the host made up.
+/// `funcref` slot of an instance's own table is an index into the function
+/// index space of that instance and means nothing to another. An entry the
+/// host reads or writes is an [`Value::ExternRef`] whose handle the host made
+/// up.
+///
+/// A table the host makes ([`Table::new`]) holds the host's handles in either
+/// kind: for a `funcref` table too, [`Value::FuncRef`] carries a number the
+/// host chose, and no instance can import it (an instance's own `funcref`
+/// slots are function indices, which such a number would not be), so a
+/// `funcref` table made here is the host's store.
 #[derive(Clone, Debug)]
 pub struct Table {
     element: RefType,
+    /// Whether the host made the table, so that its entries are the host's
+    /// handles whatever the element type.
+    host: bool,
     cell: Rc<RefCell<TableData>>,
 }
 
 impl Table {
     /// A table of `initial` entries, all `init`, that can grow to `maximum`
     /// entries (if declared) and never past `limit` entries. `init` must be
-    /// a reference of the element type.
+    /// a reference of the element type, and the entries stay the host's own
+    /// handles (see [`Table`]).
     pub fn new(
         element: RefType,
         initial: u32,
@@ -398,7 +409,7 @@ impl Table {
         if init.ty() != ValueType::Ref(element) {
             return Err(TableError::Type);
         }
-        Table::with_fill(element, initial, maximum, limit, init.bits())
+        Table::with_fill(element, initial, maximum, limit, init.bits(), true)
     }
 
     /// A table of `initial` null entries, as a module declares one.
@@ -408,7 +419,7 @@ impl Table {
         maximum: Option<u32>,
         limit: u32,
     ) -> Result<Table, TableError> {
-        Table::with_fill(element, initial, maximum, limit, NULL_REF)
+        Table::with_fill(element, initial, maximum, limit, NULL_REF, false)
     }
 
     fn with_fill(
@@ -417,6 +428,7 @@ impl Table {
         maximum: Option<u32>,
         limit: u32,
         fill: u64,
+        host: bool,
     ) -> Result<Table, TableError> {
         if initial > limit || maximum.is_some_and(|maximum| maximum < initial) {
             return Err(TableError::InvalidLimits);
@@ -428,6 +440,7 @@ impl Table {
         entries.resize(initial as usize, fill);
         Ok(Table {
             element,
+            host,
             cell: Rc::new(RefCell::new(TableData {
                 entries,
                 maximum,
@@ -513,20 +526,22 @@ impl Table {
             .ok_or(TableError::Full)
     }
 
-    /// Calls `visit` with the handle of every non-null `externref` entry, in
-    /// order, with repeats. A host that keeps the values behind its handles
-    /// uses this to find the ones still in use. Does nothing for a `funcref`
-    /// table, or when the table is being changed.
-    pub fn visit_externrefs(&self, visit: &mut dyn FnMut(u32)) {
-        if self.element != RefType::ExternRef {
+    /// Calls `visit` with the handle of every non-null entry that is one of
+    /// the host's: all of an `externref` table, and of a table the host made.
+    /// A host that keeps the values behind its handles uses this to find the
+    /// ones still in use. Does nothing for the `funcref` table of an
+    /// instance, whose entries are function indices, or when the table is
+    /// being changed.
+    pub fn visit_handles(&self, visit: &mut dyn FnMut(u32)) {
+        if self.element != RefType::ExternRef && !self.host {
             return;
         }
         let Ok(data) = self.cell.try_borrow() else {
             return;
         };
         for &bits in &data.entries {
-            if let Some(Value::ExternRef(Some(handle))) =
-                Value::from_bits(ValueType::Ref(RefType::ExternRef), bits)
+            if bits != NULL_REF
+                && let Ok(handle) = u32::try_from(bits - 1)
             {
                 visit(handle);
             }

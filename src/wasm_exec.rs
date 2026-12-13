@@ -244,12 +244,16 @@
 //! as first made) as the module's initial size and, if the module declares a
 //! maximum, one that has a maximum no larger. A table import needs the same of
 //! a table, and the same element type. A table is the entries of one type of
-//! reference, and only an `externref` table is shared: an entry of a
-//! `funcref` table is an index into the functions of one instance and means
-//! nothing to another, so a `funcref` [`Table`] can be made but a module that
-//! imports one is refused as unsupported (after the engine's checks, so a type
-//! that does not match is the link error first), and
-//! [`Instance::exported_table`] gives only an `externref` table. A [`Table`]
+//! reference, and only an `externref` table is shared between instances: an
+//! entry of a `funcref` table of an instance is an index into its functions
+//! and means nothing to another, so a module that imports a `funcref` table is
+//! refused as unsupported (after the engine's checks, so a type that does not
+//! match is the link error first). [`Instance::exported_table`] gives either
+//! kind: the host reads and writes an instance's `funcref` table with indices
+//! of that instance's functions ([`Instance::function_type_at`] says what they
+//! are and [`Instance::call_index`] runs one that no export names), and a
+//! [`Table`] the host made keeps whatever numbers the host chooses in either
+//! kind, for the host to give meaning (see [`Table::visit_handles`]). A [`Table`]
 //! has a limit on the entries it may ever hold, which its host chooses when it
 //! makes it (an instance's own tables get [`Limits::max_table_entries`]); the
 //! module cannot grow it past that, nor past the table's maximum.
@@ -1102,12 +1106,25 @@ impl Instance {
         if entry.kind != ExternalKind::Func {
             return Err(CallError::NotAFunction(name.to_string()));
         }
-        let index = entry.index as usize;
+        self.call_index(entry.index, args)
+    }
+
+    /// The type of the function at `index` of the function index space,
+    /// exported or not.
+    pub fn function_type_at(&self, index: u32) -> Option<&FuncType> {
+        let type_index = *self.function_types.get(index as usize)?;
+        self.types.get(type_index as usize)
+    }
+
+    /// Calls the function at `index` of the function index space, as
+    /// [`Instance::call`] calls an exported one: a host that holds a function
+    /// of a table, which no export names, calls it this way. An index past
+    /// the functions is [`CallError::BadFunctionReference`].
+    pub fn call_index(&mut self, index: u32, args: &[Value]) -> Result<Vec<Value>, CallError> {
         let ty = self
-            .function_types
-            .get(index)
-            .and_then(|&type_index| self.types.get(type_index as usize))
-            .ok_or(CallError::Trap(Trap::Inconsistent))?;
+            .function_type_at(index)
+            .ok_or(CallError::BadFunctionReference(index))?;
+        let index = index as usize;
         if ty.params.len() != args.len() {
             return Err(CallError::ArgumentCount {
                 expected: ty.params.len(),
@@ -1209,29 +1226,29 @@ impl Instance {
     }
 
     /// The exported table `name` as a shared object: the instance and the
-    /// handle see each other's changes, and the handle can be imported by
-    /// another module. Only an `externref` table can be shared (see
-    /// [`Table`]); a `funcref` one gives `None`, as does a name that is not a
-    /// table.
+    /// handle see each other's changes. The handle of an `externref` table
+    /// can be imported by another module; a `funcref` one holds indices into
+    /// this instance's functions (see [`Table`]), which only this instance's
+    /// own functions and null may be written into. `None` for a name that is
+    /// not a table.
     pub fn exported_table(&self, name: &str) -> Option<Table> {
         let entry = self.entry(name)?;
         if entry.kind != ExternalKind::Table {
             return None;
         }
-        let table = self.state.tables.get(entry.index as usize)?;
-        (table.element() == RefType::ExternRef).then(|| table.clone())
+        self.state.tables.get(entry.index as usize).cloned()
     }
 
     /// Calls `visit` with the handle of every non-null `externref` the
     /// instance holds: in its tables, imported or its own, and in its
-    /// `externref` globals, with repeats. A host that keeps the values behind
+    /// `externref` globals, with repeats (see [`Table::visit_handles`]). A host that keeps the values behind
     /// its handles uses this to find the ones still in use between calls:
     /// nothing else of the instance holds an `externref` once a call has
     /// returned (a passive element segment of `externref` items holds only
     /// nulls).
     pub fn visit_externrefs(&self, visit: &mut dyn FnMut(u32)) {
         for table in &self.state.tables {
-            table.visit_externrefs(visit);
+            table.visit_handles(visit);
         }
         for (global, cell) in self.global_types.iter().zip(&self.state.globals) {
             if global.value != ValueType::Ref(RefType::ExternRef) {

@@ -17,6 +17,9 @@ use std::process::Command;
 /// the pinned native shell printed for them.
 const CORPUS: &str = include_str!("wasm_table_vm/corpus.js");
 const GOLDEN: &str = include_str!("wasm_table_vm/corpus.golden");
+/// The same for tables of functions, over modules whose functions sit in their own tables.
+const FUNCREF: &str = include_str!("wasm_table_vm/funcref.js");
+const FUNCREF_GOLDEN: &str = include_str!("wasm_table_vm/funcref.golden");
 
 /// The corpus up to its first test, which defines the modules and helpers.
 fn prelude() -> &'static str {
@@ -26,6 +29,11 @@ fn prelude() -> &'static str {
 
 fn program(body: &str) -> String {
     format!("{}\n{body}", prelude())
+}
+
+fn funcref_program(body: &str) -> String {
+    let end = FUNCREF.find("t('").expect("the corpus has tests");
+    format!("{}\n{body}", &FUNCREF[..end])
 }
 
 fn lines(source: &str) -> Vec<String> {
@@ -65,6 +73,100 @@ fn the_corpus_prints_what_the_native_shell_printed() {
     }
     assert_eq!(out.len(), expected.len());
     assert!(expected.len() > 200, "{} lines", expected.len());
+}
+
+#[test]
+fn the_funcref_corpus_prints_what_the_native_shell_printed() {
+    let printed = lines(FUNCREF).join("\n");
+    let out: Vec<&str> = printed.lines().collect();
+    let expected: Vec<&str> = FUNCREF_GOLDEN.lines().collect();
+    for (index, (got, want)) in out.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "output line {}", index + 1);
+    }
+    assert_eq!(out.len(), expected.len());
+    assert!(expected.len() > 120, "{} lines", expected.len());
+}
+
+/// Programs over the funcref corpus modules and what the native shell printed for each.
+const FUNCREF_PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        r#"var T = FT(4);
+(function () { for (var i = 0; i < 4; i++) { var e = E(); T.set(i, e.tab.get(i % 3)); } })();
+for (var i = 0; i < 3000; i++) { var junk = E(); junk.tab.get(2); }
+print(T.get(0)(), T.get(1)(3), T.get(2)(), T.get(3)());
+print(T.get(0) === T.get(3), T.get(0) === T.get(1), T.length);"#,
+        &["7 4 5 7", "false false 4"],
+    ),
+    (
+        r#"var tb = E().tab, f = tb.get(2), g = tb.get(0);
+for (var i = 0; i < 3000; i++) { var junk = E(); junk.tab.get(2); }
+print(tb.get(2) === f, f(), g(), tb.length);
+print(tb.grow(1, f), tb.get(4) === f, tb.get(4)(), tb.length);
+tb.set(0, f); print(tb.get(0) === f, tb.get(0)(), g === tb.get(0));"#,
+        &["true 5 7 4", "4 true 5 5", "true 5 false"],
+    ),
+    (
+        r#"var A = [E().seven, E().inc]; A.push(E().tab.get(2));
+var U = FT(3); for (var i = 0; i < 3; i++) U.set(i, A[i]);
+var e = E(), T = FT(1), n = 0;
+for (var i = 0; i < 140000; i++) { T.set(0, i % 3 == 0 ? e.seven : i % 3 == 1 ? e.inc : e.tab.get(2)); n += T.get(0) === e.seven ? 1 : 0; }
+print(n, T.get(0)(), T.length);
+A = null;
+for (var i = 0; i < 3000; i++) { var junk = E(); }
+print(U.get(0)(), U.get(1)(1), U.get(2)(), U.get(0) === U.get(0), U.get(1) === U.get(2));"#,
+        &["46667 1 1", "7 2 5 true false"],
+    ),
+    (
+        r#"var a = E(), b = E(), T = FT(2);
+T.set(0, a.seven); T.set(1, b.tab.get(1));
+print(T.get(0) === a.seven, T.get(1) === b.inc, T.get(1) === a.inc);
+a.tab.set(3, T.get(0)); print(a.tab.get(3) === a.seven, a.callind(3));
+a.tab.grow(1, T.get(0)); print(a.tab.length, a.tab.get(4) === a.seven, a.callind(4));"#,
+        &["true true false", "true 7", "5 true 7"],
+    ),
+];
+
+fn check_funcref(index: usize) {
+    let (body, expected) = FUNCREF_PROGRAMS[index];
+    assert_eq!(lines(&funcref_program(body)), expected, "{body}");
+}
+
+#[test]
+fn functions_in_a_table_the_script_made_outlive_their_instances() {
+    check_funcref(0);
+}
+
+#[test]
+fn a_function_is_one_object_however_it_is_reached_and_survives_collection() {
+    check_funcref(1);
+}
+
+#[test]
+fn funcref_tables_recycle_their_handles_and_keep_the_ones_in_use() {
+    check_funcref(2);
+}
+
+#[test]
+fn functions_move_between_tables_of_the_same_instance_and_the_scripts() {
+    check_funcref(3);
+}
+
+/// What the engine runs and this one refuses: a function of one instance in the table of another,
+/// whose entries are indices of its own functions.
+const FUNCREF_REFUSED: &[&str] = &[
+    "var a = E(), b = E(); a.tab.set(3, b.seven); print(a.callind(3))",
+    "var a = E(), b = E(); a.tab.grow(1, b.seven); print(a.tab.length)",
+    "var a = E(), b = E(); b.tab.set(0, a.tab.get(2)); print(b.tab.get(0) === a.tab.get(2))",
+    "var a = E(), b = E(); var h = FT(1); h.set(0, b.seven); a.tab.set(0, h.get(0)); print(a.callind(0))",
+    "var b = E(); print(inst(IMPF, { env: { t: b.tab } }) !== null)",
+    "print(inst(IMPF, { env: { t: FT(2) } }) !== null)",
+];
+
+#[test]
+fn a_function_of_another_instance_is_refused_in_an_instances_table() {
+    for &body in FUNCREF_REFUSED {
+        assert!(refused(&funcref_program(body)), "{body}");
+    }
 }
 
 /// Programs over the corpus modules and what the native shell printed for each.
@@ -197,12 +299,8 @@ const REFUSED: &[&str] = &[
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 2 }); print(tb.grow(9999998))",
     "print(inst(OWN).exports.t.grow(1000000))",
     "var held = []; for (var i = 0; i < 300; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1 })); print(held.length)",
-    // Tables of functions hold only null here: an exported function is a function value of an
-    // instance, and an entry of the executor's would be an index into one instance's functions.
-    "var tb = new WebAssembly.Table({ element: 'funcref', initial: 1 }); tb.set(0, inst(OWN).exports.size); print(tb.get(0) === inst(OWN).exports.size)",
-    "var f = inst(OWN).exports.size; var tb = new WebAssembly.Table({ element: 'funcref', initial: 1 }, f); print(tb.get(0) === f)",
-    "var tb = new WebAssembly.Table({ element: 'funcref', initial: 1 }); print(tb.grow(1, inst(OWN).exports.size))",
-    "print(inst(OWNF).exports.f.length)",
+    // Importing a table of functions: its entries would be functions of any instance, where an
+    // instance runs the indices of its own.
     "print(inst(IMPF, { env: { t: new WebAssembly.Table({ element: 'funcref', initial: 2 }) } }) !== null)",
     // 64-bit tables take and give BigInts.
     "print(new WebAssembly.Table({ element: 'externref', initial: 1n, address: 'i64' }).length)",
@@ -378,6 +476,32 @@ fn native_programs() {
         "var T = TB(1); for (var i = 0; i < 140000; i++) T.set(0, { i: i }); print(T.get(0).i);",
     ] {
         compare_with_native(&program(body));
+    }
+}
+
+/// The funcref corpus and its programs, as the native shell prints them.
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_funcref_corpus_and_programs() {
+    let expected = compare_with_native(FUNCREF);
+    assert_eq!(expected, FUNCREF_GOLDEN, "the recorded output is stale");
+    for &(body, expected) in FUNCREF_PROGRAMS {
+        let printed = compare_with_native(&funcref_program(body));
+        assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{body}");
+    }
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_runs_the_funcref_programs_this_engine_refuses() {
+    let (native, library) = live_binaries();
+    for &body in FUNCREF_REFUSED {
+        let wrapped =
+            format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
+        let file = program_file(&funcref_program(&wrapped));
+        let output = run_program(&native, Some(&library), &file, &[]);
+        std::fs::remove_file(&file).expect("remove the program");
+        assert!(output.ends_with("done\n"), "{body}: {output}");
     }
 }
 

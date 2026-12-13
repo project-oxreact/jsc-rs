@@ -109,7 +109,11 @@
 //!   out: `length`, `get`, `set` and `grow` act on the table the instance runs on.
 //!   An imported table is exported again as the same object, and one table is one
 //!   object however many names export it. The values of an `externref` table are
-//!   kept by the realm (see the `table` module). A table of functions holds only
+//!   kept by the realm (see the `table` module). A table of functions the script
+//!   made holds exported functions of any instance the same way, and the table of
+//!   functions an instance exports holds that instance's functions, read back as
+//!   the function objects the instance exports, or new ones for the functions no
+//!   export names; each function is one object however it is reached. Both take
 //!   null.
 //! * **`Module.imports`, `exports` and `customSections`** read the module's
 //!   bytes again, with the decoder the executor uses. `imports` and `exports`
@@ -145,9 +149,9 @@
 //! * Exports that are not functions, memories, `externref` tables or globals of a
 //!   numeric type: a table of functions has no object to hand out, and neither
 //!   do globals of reference types.
-//! * Tables: a `funcref` table holding anything but null (an exported function
-//!   set into one, or given as its fill), importing a `funcref` table, 64-bit
-//!   tables, growth past the room reserved for the table (the most a table
+//! * Tables: a function of one instance set into, grown into or exported by the
+//!   table of another instance (the table of an instance holds indices of its own
+//!   functions), importing a `funcref` table, 64-bit tables, growth past the room reserved for the table (the most a table
 //!   without a maximum has is [`MAX_TABLE_ENTRIES`] entries, though one may be
 //!   made with up to what the buffer budget holds), and more than a fixed
 //!   number of distinct values held by tables at once. `grow` of a table by
@@ -204,7 +208,7 @@ use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
 use crate::wasm_exec::{self, CallError, Imports, InstantiateError, Limits, LinkErrorKind, Trap};
-use crate::wasm_module::{self, ExternalKind, ImportDesc, ValueType};
+use crate::wasm_module::{self, ExternalKind, ImportDesc, RefType, ValueType};
 use crate::wasm_validate::{self, ValidateError};
 use std::cell::{Cell, RefCell};
 use table::{ExternPool, TableData};
@@ -266,20 +270,29 @@ pub(super) struct InstanceData {
 
 pub(crate) struct FunctionData {
     instance: Rc<InstanceData>,
-    export: String,
+    /// The function's place in the instance's function index space, which its
+    /// `name` shows and a call goes by: exported or not, a function is the
+    /// same object each time it is asked for.
     index: u32,
     params: Vec<ValueType>,
     results: Vec<ValueType>,
 }
 
+const EDGE_EXPORTS: usize = 0;
+const EDGE_MEMORY: usize = 1;
+const EDGE_FUNCTIONS: usize = 2;
+const EDGE_TABLES: usize = 3;
+
 #[derive(Default)]
 pub(super) struct WasmStore {
     slots: RefCell<HashMap<Value, Slot>>,
     /// The private keys of the hidden edges, by position: an instance holds its
-    /// `exports` at 0, the memory it imports at 1 and the tables it imports
-    /// from 2 on; an exported function holds its instance at 0; a memory holds
-    /// its instance (if it is the instance's) at 0 and its current `buffer`
-    /// at 1; a table holds its instance (if it is the instance's) at 0.
+    /// `exports` at [`EDGE_EXPORTS`], the memory it imports at
+    /// [`EDGE_MEMORY`], the object that holds its function objects at
+    /// [`EDGE_FUNCTIONS`] and the tables it imports from [`EDGE_TABLES`] on; a
+    /// function holds its instance at 0; a memory holds its instance (if it is
+    /// the instance's) at 0 and its current `buffer` at 1; a table holds its
+    /// instance (if it is the instance's) at 0.
     edges: RefCell<Vec<SymbolId>>,
     /// The values behind the handles of `externref` table entries.
     externs: ExternPool,
@@ -404,6 +417,74 @@ impl Realm {
     fn held(self: &Rc<Self>, from: Value) -> Result<R, Error> {
         self.held_at(from, 0)?.ok_or(Error::Heap)
     }
+
+    /// The hidden object that keeps the function objects of an instance, a
+    /// property for each index of the function index space, made when first
+    /// needed. A function object that a script holds is found here again, so
+    /// a function is one object however it is reached: by its export or from
+    /// a table.
+    fn wasm_function_holder(
+        self: &Rc<Self>,
+        instance_cell: &ObjectRef,
+    ) -> Result<ObjectRef, Error> {
+        if let Some(R::Object(holder)) = self.held_at(instance_cell.0.id, EDGE_FUNCTIONS)? {
+            return Ok(holder);
+        }
+        let holder = self.new_wasm_cell(None, None)?;
+        self.hold_at(instance_cell, &holder, EDGE_FUNCTIONS)?;
+        Ok(holder)
+    }
+
+    /// Records `cell` as the object of function `index` of an instance.
+    fn wasm_register_function(
+        self: &Rc<Self>,
+        instance_cell: &ObjectRef,
+        index: u32,
+        cell: &ObjectRef,
+    ) -> Result<(), Error> {
+        let holder = self.wasm_function_holder(instance_cell)?;
+        let property = Descriptor::data(Some(cell.0.id), Some(false), Some(false), Some(true));
+        self.space
+            .define_own_property(holder.0.id, &index.to_string().into(), &property)
+            .map_err(|_| Error::Heap)?;
+        Ok(())
+    }
+
+    /// The object of function `index` of an instance, exported or not: the
+    /// one made before if it is still held, else a new one.
+    fn wasm_function_cell(
+        self: &Rc<Self>,
+        data: &Rc<InstanceData>,
+        instance_cell: &ObjectRef,
+        index: u32,
+    ) -> Result<ObjectRef, Error> {
+        let holder = self.wasm_function_holder(instance_cell)?;
+        let known = self
+            .space
+            .get_own_property(holder.0.id, &index.to_string().into())
+            .map_err(|_| Error::Heap)?;
+        if let Some(id) = known.as_ref().and_then(|property| property.value())
+            && let R::Object(cell) = self.load(*id)?
+        {
+            return Ok(cell);
+        }
+        let (params, results) = {
+            let guard = data.instance.try_borrow().map_err(|_| Error::Heap)?;
+            let ty = guard.function_type_at(index).ok_or(Error::Heap)?;
+            (ty.params.clone(), ty.results.clone())
+        };
+        let function = Rc::new(FunctionData {
+            instance: Rc::clone(data),
+            index,
+            params,
+            results,
+        });
+        let roots = self.prototypes()?;
+        let cell = self.new_wasm_cell(Some(Slot::Function(function)), Some(roots.object))?;
+        self.hold(&cell, instance_cell)?;
+        self.wasm_register_function(instance_cell, index, &cell)?;
+        Ok(cell)
+    }
 }
 
 /// The names of `WebAssembly.Memory.prototype` that the engine runs by name
@@ -519,7 +600,12 @@ impl ObjectRef {
             return Err(unsupported_read());
         }
         Ok(match (&slot, name.as_deref()) {
-            (Slot::Instance(_), Some("exports")) => Some(self.0.realm.held(self.0.id)?),
+            (Slot::Instance(_), Some("exports")) => Some(
+                self.0
+                    .realm
+                    .held_at(self.0.id, EDGE_EXPORTS)?
+                    .ok_or(Error::Heap)?,
+            ),
             (Slot::Function(function), Some("name")) => Some(R::text(&function.index.to_string())),
             (Slot::Function(function), Some("length")) => {
                 Some(Word::from_number_purified(function.params.len() as f64).into())
@@ -1581,12 +1667,10 @@ impl Runtime<'_> {
             .exports()
             .map(|(name, kind)| (name.to_owned(), kind))
             .collect();
-        // A table of functions has no object here, and neither do globals of
-        // reference types.
+        // Globals of reference types have no object here.
         if exports.iter().any(|(name, kind)| match kind {
-            ExternalKind::Func | ExternalKind::Memory => false,
+            ExternalKind::Func | ExternalKind::Memory | ExternalKind::Table => false,
             ExternalKind::Global => instance.exported_global(name).is_none(),
-            ExternalKind::Table => instance.exported_table(name).is_none(),
         }) {
             return Err(self.wasm_refuse(site));
         }
@@ -1600,12 +1684,12 @@ impl Runtime<'_> {
             realm.new_wasm_cell(Some(Slot::Instance(Rc::clone(&data))), Some(roots.object))?;
         let exports_cell = realm.new_wasm_cell(Some(Slot::Exports), None)?;
         if let Some(memory) = imported_memory {
-            realm.hold_at(&instance_cell, memory, 1)?;
+            realm.hold_at(&instance_cell, memory, EDGE_MEMORY)?;
         }
         // The tables it imports stay alive with it, as the room they reserved
         // goes when their objects do.
         for (position, table) in offered.tables.iter().enumerate() {
-            realm.hold_at(&instance_cell, table, 2 + position)?;
+            realm.hold_at(&instance_cell, table, EDGE_TABLES + position)?;
         }
         let mut by_index: Vec<(u32, ObjectRef)> = Vec::new();
         let mut memory_cell: Option<ObjectRef> = imported_memory.cloned();
@@ -1630,6 +1714,9 @@ impl Runtime<'_> {
                         let slot = Slot::Table(Rc::new(TableData {
                             table: handle.clone(),
                             reserved: 0,
+                            // The entries of a table of functions are this
+                            // instance's.
+                            owner: (handle.element() == RefType::FuncRef).then(|| Rc::clone(&data)),
                         }));
                         let cell = realm.new_wasm_cell(Some(slot), Some(roots.object))?;
                         // The instance owns the reservation; this keeps it.
@@ -1724,7 +1811,6 @@ impl Runtime<'_> {
                 None => {
                     let function = Rc::new(FunctionData {
                         instance: Rc::clone(&data),
-                        export: name.clone(),
                         index,
                         params,
                         results,
@@ -1743,11 +1829,22 @@ impl Runtime<'_> {
                 .define_own_property(exports_cell.0.id, &name.to_string().into(), &property)
                 .map_err(|_| Error::Heap)?;
         }
+        // A table of functions hands out the objects of the exports again, so
+        // they are found by index.
+        if !table_cells.is_empty()
+            && table_cells
+                .iter()
+                .any(|cell| cell.wasm_table_data().is_some_and(|t| t.owner.is_some()))
+        {
+            for (index, cell) in &by_index {
+                realm.wasm_register_function(&instance_cell, *index, cell)?;
+            }
+        }
         realm
             .space
             .prevent_extensions(exports_cell.0.id)
             .map_err(|_| Error::Heap)?;
-        realm.hold(&instance_cell, &exports_cell)?;
+        realm.hold_at(&instance_cell, &exports_cell, EDGE_EXPORTS)?;
         Ok(R::Object(instance_cell))
     }
 
@@ -1795,7 +1892,7 @@ impl Runtime<'_> {
             return Err(self.wasm_refuse(site));
         };
         instance.set_fuel(realm.wasm.fuel());
-        let outcome = instance.call(&function.export, &values);
+        let outcome = instance.call_index(function.index, &values);
         realm.wasm.fuel.set(Some(instance.fuel_left()));
         drop(instance);
         let results = match outcome {

@@ -257,10 +257,9 @@ fn a_tables_own_exports_are_shared_and_importable() {
     assert_eq!(table.maximum(), Some(6));
     assert_eq!(table.limit(), 6, "the room is the declared maximum");
     assert_eq!(table.get(0), Some(NULL), "a module's own entries are null");
-    assert!(
-        owner.exported_table("fun").is_none(),
-        "a funcref table is not shared"
-    );
+    let functions = owner.exported_table("fun").unwrap();
+    assert_eq!(functions.element(), RefType::FuncRef);
+    assert_eq!(functions.get(0), Some(Value::FuncRef(None)));
     owner.call("set", &[Value::I32(1), handle(4)]).unwrap();
     assert_eq!(table.get(1), Some(handle(4)));
     // Another instance imports it and they see each other.
@@ -439,8 +438,92 @@ fn the_externrefs_an_instance_holds_are_visible_to_its_host() {
     table.set(1, NULL).unwrap();
     assert_eq!(seen(&instance), [11, 22, 22]);
     let mut from_table = Vec::new();
-    table.visit_externrefs(&mut |h| from_table.push(h));
+    table.visit_handles(&mut |h| from_table.push(h));
     assert_eq!(from_table, [11]);
     let funcs = Table::new(RefType::FuncRef, 2, None, 4, Value::FuncRef(Some(0))).unwrap();
-    funcs.visit_externrefs(&mut |h| panic!("{h}"));
+    // A table the host made holds the host's handles whatever its element type.
+    let mut from_funcs = Vec::new();
+    funcs.visit_handles(&mut |h| from_funcs.push(h));
+    assert_eq!(from_funcs, [0, 0]);
+}
+
+/// A module with a function no export names, which its funcref table holds.
+fn hidden_function_module() -> Vec<u8> {
+    let mut m = Module::new();
+    let seven = m.ty(&[], &[I32]);
+    let inc = m.ty(&[I32], &[I32]);
+    let shown = m.func(seven, &[], Code::new().i32(7));
+    let hidden = m.func(inc, &[], Code::new().get(0).i32(1).op(0x6a));
+    m.table_of(FUNCREF, 3, Some(5));
+    m.elements(0, 0, &[shown, hidden]);
+    m.export("tab", 1, 0);
+    m.export("seven", 0, shown);
+    m.export_func(
+        "through",
+        &[I32],
+        &[I32],
+        &[],
+        Code::new().get(0).i32(3).call_indirect(inc, 0),
+    );
+    m.build()
+}
+
+#[test]
+fn a_function_no_export_names_is_called_by_its_index() {
+    let mut instance = Instance::new(&hidden_function_module()).unwrap();
+    assert_eq!(instance.function_index("seven"), Some(0));
+    assert_eq!(
+        instance.function_type_at(1).unwrap().params,
+        [ValueType::I32]
+    );
+    assert!(
+        instance.function_type_at(2).is_some(),
+        "the exported `through`"
+    );
+    assert!(instance.function_type_at(3).is_none());
+    assert_eq!(
+        instance.call_index(1, &[Value::I32(41)]),
+        Ok(vec![Value::I32(42)])
+    );
+    assert_eq!(instance.call_index(0, &[]), Ok(vec![Value::I32(7)]));
+    assert_eq!(
+        instance.call_index(3, &[]),
+        Err(CallError::BadFunctionReference(3))
+    );
+    assert_eq!(
+        instance.call_index(1, &[]),
+        Err(CallError::ArgumentCount {
+            expected: 1,
+            found: 0
+        })
+    );
+}
+
+#[test]
+fn a_funcref_table_exported_holds_the_functions_of_its_instance() {
+    let instance = Instance::new(&hidden_function_module()).unwrap();
+    let table = instance.exported_table("tab").unwrap();
+    assert_eq!(table.element(), RefType::FuncRef);
+    assert_eq!(table.get(0), Some(Value::FuncRef(Some(0))));
+    assert_eq!(table.get(1), Some(Value::FuncRef(Some(1))));
+    assert_eq!(table.get(2), Some(Value::FuncRef(None)));
+    // The instance runs what the host writes.
+    table.set(2, Value::FuncRef(Some(1))).unwrap();
+    assert_eq!(table.get(2), Some(Value::FuncRef(Some(1))));
+    assert_eq!(table.grow(2, Value::FuncRef(Some(0))), Ok(3));
+    assert_eq!(table.len(), 5);
+    assert_eq!(table.grow(1, Value::FuncRef(None)), Err(TableError::Full));
+    // Its entries are indices, not handles of a host.
+    table.visit_handles(&mut |h| panic!("{h}"));
+}
+
+#[test]
+fn a_funcref_table_the_host_made_holds_the_hosts_handles() {
+    let table = Table::new(RefType::FuncRef, 2, None, 4, Value::FuncRef(Some(9))).unwrap();
+    table.set(1, Value::FuncRef(None)).unwrap();
+    let mut seen = Vec::new();
+    table.visit_handles(&mut |h| seen.push(h));
+    assert_eq!(seen, [9]);
+    assert_eq!(table.grow(1, Value::FuncRef(Some(4))), Ok(2));
+    assert_eq!(table.get(2), Some(Value::FuncRef(Some(4))));
 }

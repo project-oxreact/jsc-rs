@@ -1,0 +1,126 @@
+return E().tab.length; => 4
+return E().tab2.length; => 4
+var e=E(); return e.tab===e.tab2; => true
+var e=E(); return e.tab===e.tab; => true
+var e=E(); return e.tab.get(0)===e.seven; => true
+var e=E(); return e.tab.get(1)===e.inc; => true
+var e=E(); return e.tab.get(0)===e.inc; => false
+var e=E(); return e.tab.get(0)===e.tab.get(0); => true
+var e=E(); var h=e.tab.get(2); return [typeof h,h.name,h.length,h(),h===e.tab.get(2)]; => ["function","4",0,5,true]
+var e=E(); return [e.seven.name,e.seven.length,e.inc.name,e.inc.length,e.tab.get(2).name,e.tab.get(2).length]; => ["0",0,"1",1,"4",0]
+return E().tab.get(3); => null
+var e=E(); return e.tab.get(1)(4); => 5
+var e=E(); return e.tab.get(0)()+e.tab.get(2)(); => 12
+return E().tab.get(4); !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+return E().tab.get(-1); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return E().tab.get(4294967295); !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+return E().tab.get("1")===E().inc; => false
+var e=E(); return e.tab.get("1")===e.inc; => true
+return E().tab.get(); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); return e.tab.get(1.5)===e.inc; => true
+return E().tab.get(NaN); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return E().tab.get({}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+return E().tab.get(Symbol()); !! TypeError: Cannot convert a symbol to a number
+var e=E(); return [e.callind(0),e.callind(2)]; => [7,5]
+return E().callind(0); => 7
+return E().callind(2); => 5
+return E().callind(3); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'E().callind(3)')
+return E().callind(9); !! RuntimeError: Out of bounds call_indirect (evaluating 'E().callind(9)')
+return E().callind(1); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'E().callind(1)')
+var e=E(); e.tab.set(3,e.seven); return [e.tab.get(3)===e.seven,e.callind(3)]; => [true,7]
+var e=E(); e.tab.set(3,e.tab.get(2)); return [e.tab.get(3)===e.tab.get(2),e.callind(3)]; => [true,5]
+var e=E(); e.tab.set(0,e.tab.get(1)); return [e.tab.get(0)===e.inc,e.tab.get(1)===e.inc]; => [true,true]
+var e=E(); e.tab.set(0,null); return [e.tab.get(0),e.isnull(0),e.isnull(1)]; => [null,1,0]
+var e=E(); e.tab.set(0,null); return e.callind(0); !! RuntimeError: call_indirect to a signature that does not match (evaluating 'e.callind(0)')
+var e=E(); e.tab.set(3,e.seven); e.tab.set(3); return [e.tab.get(3),e.isnull(3)]; => [null,1]
+var e=E(); e.tab.set(3,e.seven); e.tab.set(3,null); return e.isnull(3); => 1
+var e=E(); e.tab.set(1,e.seven); return e.callind(1); => 7
+var e=E(); return e.tab.set(0,e.seven); => undefined
+var e=E(); e.tab.set(0,function(){}); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,1); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,undefined); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,{}); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,"x"); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,Symbol()); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(0,e.tab); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.set(4,e.seven); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var e=E(); e.tab.set(4,{}); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var e=E(); e.tab.set(-1,e.seven); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); e.tab.set({},e.seven); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); e.tab.set(); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); e.setseven(3); return [e.tab.get(3)===e.seven,e.callind(3)]; => [true,7]
+var e=E(); e.setinc(0); return [e.tab.get(0)===e.inc,e.tab.get(0)===e.tab.get(1)]; => [true,true]
+var e=E(); e.setseven(1); return [e.tab.get(1)===e.seven,e.callind(1)]; => [true,7]
+var e=E(); e.clear(1); return [e.tab.get(1),e.isnull(1)]; => [null,1]
+var e=E(); e.tab.set(3,e.seven); e.clear(3); return e.tab.get(3); => null
+var e=E(); return e.tab.grow(0); => 4
+var e=E(); return [e.tab.grow(2),e.tab.length,e.size()]; => [4,6,6]
+var e=E(); e.tab.grow(2); return [e.tab.get(4),e.tab.get(5),e.isnull(5)]; => [null,null,1]
+var e=E(); e.tab.grow(2,e.seven); return [e.tab.get(4)===e.seven,e.tab.get(5)===e.seven,e.callind(5)]; => [true,true,7]
+var e=E(); e.tab.grow(1,e.tab.get(2)); return [e.tab.get(4)===e.tab.get(2),e.callind(4)]; => [true,5]
+var e=E(); e.tab.grow(1,null); return e.tab.get(4); => null
+var e=E(); e.tab.grow(1,undefined); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.grow(1,{}); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.grow(1,5); !! TypeError: Argument value did not match the reference type
+var e=E(); e.tab.grow(1,e.seven); return [e.size(),e.tab.length,e.tab.get(4)===e.seven]; => [5,5,true]
+var e=E(); return [e.tgrow(3),e.tab.length,e.size(),e.tab.get(6),e.isnull(6)]; => [4,7,7,null,1]
+var e=E(); e.tgrow(2); e.tab.set(5,e.seven); return [e.tab.get(5)===e.seven,e.callind(5)]; => [true,7]
+var e=E(); e.tab.grow(1); return e.tgrow(1); => 5
+var e=E(); return e.tab.grow(-1); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); return e.tab.grow(4294967295); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+var e=E(); return e.tab.grow("2"); => 4
+var e=E(); return e.tab.grow(); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); return e.tab.grow({}); !! TypeError: Expect an integer argument in the range: [0, 2^32 - 1]
+var e=E(); return [e.tab.grow(1),e.tab.grow(1),e.tab.length]; => [4,5,6]
+var e=inst(FM).exports; return [e.tab.length,e.tab.get(0)===e.seven,e.tab.get(1)]; => [2,true,null]
+var e=inst(FM).exports; return [e.tab.grow(1),e.tab.length]; => [2,3]
+var e=inst(FM).exports; return e.tab.grow(2); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+var e=inst(FM).exports; e.tab.grow(1,e.seven); return [e.tab.get(2)===e.seven,e.tab.grow(0)]; => [true,3]
+var e=inst(FM).exports; e.tab.set(1,e.tab.get(0)); return e.tab.get(1)===e.seven; => true
+var e=inst(FM).exports; e.tab.set(2,e.seven); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var a=E(),b=E(); return [a.seven===b.seven,a.tab===b.tab,a.tab.get(0)===b.tab.get(0)]; => [false,false,false]
+var a=E(),b=E(); a.tab.set(0,null); return [b.tab.get(0)===b.seven,a.tab.get(0)]; => [true,null]
+var a=E(); var t=a.tab; a=null; return [t.length,t.get(0)(),t.get(1)(2)]; => [4,7,3]
+var t=E().tab; var f=t.get(0); return [f(),f===t.get(0)]; => [7,true]
+var f=E().tab.get(2); return [f(),f.name]; => [5,"4"]
+var e=E(); var f=e.tab.get(2); e.tab.set(2,null); return [f(),e.tab.get(2),e.isnull(2)]; => [5,null,1]
+var e=E(); var t=e.tab; var g=e.tab.get(1); e=null; return [g(5),t.get(1)===g]; => [6,true]
+return FT(2).length; => 2
+return FT(2).get(0); => null
+return FT(2).get(1); => null
+var t=FT(2); return [t.get(0),t.get(1)]; => [null,null]
+return FT(2,null).get(0); => null
+var e=E(); var t=FT(2,e.seven); return [t.get(0)===e.seven,t.get(1)===e.seven,t.get(0)()]; => [true,true,7]
+var e=E(); var t=FT(2); t.set(0,e.seven); return [t.get(0)===e.seven,t.get(1),t.get(0)()]; => [true,null,7]
+var e=E(); var t=FT(2); t.set(1,e.tab.get(2)); return [t.get(1)===e.tab.get(2),t.get(1)()]; => [true,5]
+var e=E(); var t=FT(1); t.grow(2,e.inc); return [t.get(0),t.get(1)===e.inc,t.get(2)(4),t.length]; => [null,true,5,3]
+var e=E(); var t=FT(1); return [t.grow(1,e.inc),t.grow(1),t.length,t.get(1)===e.inc,t.get(2)]; => [1,2,3,true,null]
+var e=E(); var t=FT(2); t.set(0,e.seven); t.set(0,null); return t.get(0); => null
+var e=E(); var t=FT(2,e.seven); t.set(1); return [t.get(0)===e.seven,t.get(1)]; => [true,null]
+var e=E(); var t=FT(2,e.seven); t.set(0,e.inc); return [t.get(0)===e.inc,t.get(0)(1)]; => [true,2]
+var e=E(); var t=FT(2); t.set(0,e.seven); t.set(1,t.get(0)); return t.get(0)===t.get(1); => true
+var a=E(),b=E(); var t=FT(2); t.set(0,a.seven); t.set(1,b.seven); return [t.get(0)===a.seven,t.get(1)===b.seven,t.get(0)===t.get(1),t.get(0)(),t.get(1)()]; => [true,true,false,7,7]
+var a=E(),b=E(); var t=FT(1); t.set(0,a.tab.get(2)); return [t.get(0)===a.tab.get(2),t.get(0)===b.tab.get(2)]; => [true,false]
+var t=new WebAssembly.Table({element:"anyfunc",initial:1}); var e=E(); t.set(0,e.seven); return t.get(0)===e.seven; => true
+var t=FT(1); t.set(0,function(){}); !! TypeError: Argument value did not match the reference type
+var t=FT(1); t.set(0,1); !! TypeError: Argument value did not match the reference type
+var t=FT(1); t.set(0,undefined); !! TypeError: Argument value did not match the reference type
+var t=FT(1); t.set(0,{}); !! TypeError: Argument value did not match the reference type
+var t=FT(1); t.set(1,null); !! RangeError: WebAssembly.Table.prototype.set expects an integer less than the length of the table
+var t=FT(1); t.get(1); !! RangeError: WebAssembly.Table.prototype.get expects an integer less than the length of the table
+var t=FT(1); t.grow(1,{}); !! TypeError: Argument value did not match the reference type
+var t=FT(1); t.grow(1,undefined); !! TypeError: Argument value did not match the reference type
+var t=FT(1); return t.grow(0); => 1
+return new WebAssembly.Table({element:"funcref",initial:1},{}); !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+return new WebAssembly.Table({element:"funcref",initial:1},1); !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+return new WebAssembly.Table({element:"funcref",initial:1},undefined).length; !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+return new WebAssembly.Table({element:"funcref",initial:1},function(){}); !! TypeError: WebAssembly.Table.prototype.constructor expects the second argument to be null or an instance of WebAssembly.Function
+return new WebAssembly.Table({element:"funcref",initial:1,maximum:1}).grow(1); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+var e=E(); var t=new WebAssembly.Table({element:"funcref",initial:1,maximum:2},e.seven); t.grow(1,e.inc); return [t.get(0)===e.seven,t.get(1)===e.inc,t.length]; => [true,true,2]
+var e=E(); var t=new WebAssembly.Table({element:"funcref",initial:1,maximum:2},e.seven); t.grow(2,e.inc); !! RangeError: WebAssembly.Table.prototype.grow could not grow the table
+var e=E(); var t=FT(1); t.set(0,e.seven); return t.get(0)===E().seven; => false
+return [E().seven===E().seven, E().seven===E().inc]; => [false,false]
+var e=E(); var t=FT(3); for (var i=0;i<3;i++) t.set(i,e.tab.get(i)); return [t.get(0)===e.seven,t.get(1)===e.inc,t.get(2)===e.tab.get(2)]; => [true,true,true]
+var e=E(); var t=FT(2); t.set(0,e.seven); var g=t.get(0); t.set(0,null); return [g(),t.get(0)]; => [7,null]
+var e=E(); return typeof e.tab.get(0); => "function"
+var e=E(); return String(e.tab.get(0)).slice(0,8); => "function"

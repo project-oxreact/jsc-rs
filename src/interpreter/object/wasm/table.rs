@@ -66,11 +66,15 @@
 //! entries, or growth past the reserved room) is refused as unsupported,
 //! where the engine's own limit of ten million entries is its `RangeError`.
 //!
-//! A `funcref` table can be made, but holds only `null`: setting an exported
-//! function into it, or growing it with one, is refused as unsupported,
-//! because an entry of the executor's would be an index into one instance's
-//! functions. Setting anything that is not null or such a function is the
-//! engine's `TypeError`.
+//! A `funcref` table holds `null` or exported functions. The pool serves a table
+//! the script made as it does an `externref` one: an entry is a handle on the
+//! function object, of any instance, which reads back as that object. The table
+//! an instance exports holds indices into its own functions, as the instance
+//! runs them, so a function of that instance is written as its index and read
+//! back as the object the instance gives it (see `wasm_function_cell`), and a
+//! function of another instance, which no index of this one names, is refused
+//! as unsupported. Setting anything that is not null or an exported function is
+//! the engine's `TypeError`.
 
 use super::*;
 use crate::wasm_module::RefType;
@@ -97,6 +101,11 @@ pub(in crate::interpreter) struct TableData {
     /// script made, none for the table of an instance, which the instance
     /// reserved and which the object keeps alive.
     pub(super) reserved: usize,
+    /// The instance whose functions the entries of a `funcref` table name,
+    /// when the instance made the table. A table the script made has none:
+    /// its entries are handles of the pool, for exported functions of any
+    /// instance.
+    pub(super) owner: Option<Rc<InstanceData>>,
 }
 
 /// The values behind the handles of `externref` slots.
@@ -214,7 +223,7 @@ impl Realm {
                 }
             };
             match slot {
-                Slot::Table(table) => table.table.visit_externrefs(&mut mark),
+                Slot::Table(table) => table.table.visit_handles(&mut mark),
                 Slot::Instance(instance) => match instance.instance.try_borrow() {
                     Ok(instance) => instance.visit_externrefs(&mut mark),
                     // Only while its code runs, which no script can be
@@ -247,11 +256,26 @@ impl Realm {
         Ok(())
     }
 
-    /// The script value of an entry of a table.
-    fn table_js(self: &Rc<Self>, entry: wasm_exec::Value) -> Result<R, Error> {
-        match entry {
-            wasm_exec::Value::ExternRef(Some(handle)) => self.extern_value(handle),
-            wasm_exec::Value::ExternRef(None) | wasm_exec::Value::FuncRef(None) => {
+    /// The script value of an entry of `table`, the object `cell`: the
+    /// value behind a handle, or the function object of an index of the
+    /// instance that owns the table.
+    fn table_js(
+        self: &Rc<Self>,
+        entry: wasm_exec::Value,
+        cell: &ObjectRef,
+        table: &TableData,
+    ) -> Result<R, Error> {
+        match (entry, &table.owner) {
+            (wasm_exec::Value::ExternRef(Some(handle)), _)
+            | (wasm_exec::Value::FuncRef(Some(handle)), None) => self.extern_value(handle),
+            (wasm_exec::Value::FuncRef(Some(index)), Some(owner)) => {
+                let R::Object(instance_cell) = self.held(cell.0.id)? else {
+                    return Err(Error::Heap);
+                };
+                let function = self.wasm_function_cell(owner, &instance_cell, index)?;
+                Ok(R::Object(function))
+            }
+            (wasm_exec::Value::ExternRef(None) | wasm_exec::Value::FuncRef(None), _) => {
                 Ok(R::Scalar(Word::NULL))
             }
             _ => Err(Error::Heap),
@@ -291,34 +315,54 @@ impl Runtime<'_> {
         self.wasm_type_text(value)
     }
 
-    /// `ToWebAssemblyValue` for a `funcref`: null is the only value a table
-    /// here holds; an exported function is refused, anything else is the
-    /// engine's `TypeError` with `message`.
-    fn wasm_func_value(&self, value: &R, site: Site<'_>, message: &str) -> Result<(), Error> {
+    /// `ToWebAssemblyValue` for a `funcref`: `None` for null, the exported
+    /// function for a function of an instance, and the engine's `TypeError`
+    /// with `message` for anything else.
+    fn wasm_func_value(
+        &self,
+        value: &R,
+        site: Site<'_>,
+        message: &str,
+    ) -> Result<Option<Rc<FunctionData>>, Error> {
         if value.as_scalar().is_some_and(Word::is_null) {
-            return Ok(());
+            return Ok(None);
         }
         if let R::Object(object) = value
-            && object.is_wasm_function()
+            && let Some(function) = object.wasm_function()
         {
-            return Err(self.wasm_refuse(site));
+            return Ok(Some(function));
         }
         Err(self.throw_type_error(message, site))
     }
 
     /// `ToWebAssemblyValue` of `value` for the entries of a table of
-    /// `element`. A new handle is made for a value of an `externref` table
-    /// that is not null.
+    /// `element` whose functions belong to `owner`, if the table is an
+    /// instance's. A new handle is made for a value of an `externref` table
+    /// that is not null, and for a function of a table the script made.
     fn wasm_table_value(
         &self,
         element: RefType,
+        owner: Option<&Rc<InstanceData>>,
         value: &R,
         site: Site<'_>,
     ) -> Result<wasm_exec::Value, Error> {
         match element {
             RefType::FuncRef => {
-                self.wasm_func_value(value, site, MISMATCH)?;
-                Ok(wasm_exec::Value::FuncRef(None))
+                let Some(function) = self.wasm_func_value(value, site, MISMATCH)? else {
+                    return Ok(wasm_exec::Value::FuncRef(None));
+                };
+                match owner {
+                    // An index of another instance's functions names nothing
+                    // in this one.
+                    Some(owner) if Rc::ptr_eq(&function.instance, owner) => {
+                        Ok(wasm_exec::Value::FuncRef(Some(function.index)))
+                    }
+                    Some(_) => Err(self.wasm_refuse(site)),
+                    None => match self.realm().extern_alloc(value.clone())? {
+                        Some(handle) => Ok(wasm_exec::Value::FuncRef(Some(handle))),
+                        None => Err(self.wasm_refuse(site)),
+                    },
+                }
             }
             RefType::ExternRef if value.as_scalar().is_some_and(Word::is_null) => {
                 Ok(wasm_exec::Value::ExternRef(None))
@@ -339,7 +383,7 @@ impl Runtime<'_> {
     ) -> Result<wasm_exec::Value, Error> {
         match element {
             RefType::FuncRef => Ok(wasm_exec::Value::FuncRef(None)),
-            RefType::ExternRef => self.wasm_table_value(element, &UNDEFINED, site),
+            RefType::ExternRef => self.wasm_table_value(element, None, &UNDEFINED, site),
         }
     }
 
@@ -446,7 +490,7 @@ impl Runtime<'_> {
         let build = || {
             self.wasm_charge(16 + u64::from(initial) / 8, site)?;
             let init = match given {
-                Some(value) => self.wasm_table_value(element, value, site)?,
+                Some(value) => self.wasm_table_value(element, None, value, site)?,
                 None => self.wasm_table_default(element, site)?,
             };
             wasm_exec::Table::new(element, initial, declared_maximum, room, init)
@@ -459,7 +503,11 @@ impl Runtime<'_> {
                 return Err(error);
             }
         };
-        let slot = Slot::Table(Rc::new(TableData { table, reserved }));
+        let slot = Slot::Table(Rc::new(TableData {
+            table,
+            reserved,
+            owner: None,
+        }));
         let roots = realm.prototypes()?;
         let cell = realm
             .new_wasm_cell(Some(slot), Some(roots.object))
@@ -531,7 +579,7 @@ impl Runtime<'_> {
                     ));
                 }
                 let entry = table.get(index).ok_or(Error::Heap)?;
-                realm.table_js(entry)
+                realm.table_js(entry, receiver, &data)
             }
             TableMethod::Set => {
                 let index = self.wasm_u32(first, site)?;
@@ -542,7 +590,9 @@ impl Runtime<'_> {
                     ));
                 }
                 let value = match args.get(1) {
-                    Some(value) => self.wasm_table_value(table.element(), value, site)?,
+                    Some(value) => {
+                        self.wasm_table_value(table.element(), data.owner.as_ref(), value, site)?
+                    }
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 table.set(index, value).map_err(|_| Error::Heap)?;
@@ -551,7 +601,9 @@ impl Runtime<'_> {
             TableMethod::Grow => {
                 let delta = self.wasm_u32(first, site)?;
                 let fill = match args.get(1) {
-                    Some(value) => self.wasm_table_value(table.element(), value, site)?,
+                    Some(value) => {
+                        self.wasm_table_value(table.element(), data.owner.as_ref(), value, site)?
+                    }
                     None => self.wasm_table_default(table.element(), site)?,
                 };
                 // The engine's ceiling is the table's own maximum or its own
