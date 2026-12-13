@@ -41,6 +41,14 @@
 //! to `MI` (ordered `<`), `LS` (ordered `<=`), `GT` (ordered `>`), `GE` (ordered
 //! `>=`), `EQ` (ordered `==`) and `NE` (unordered-aware `!=`).
 //!
+//! # Checked int32 conversion
+//!
+//! [`DoubleInstr::ToInt32`] with `checked` emits a NaN test (`fcmp dS,dS; b.vs`),
+//! `[-2^31, 2^31)` bounds (`fcmp` against materialized constants; `b.ge`/`b.lt`),
+//! then `fcvtzs` and an exact round-trip `scvtf`/`fcmp`/`b.ne` precision check.
+//! Each exit records its site and [`DoubleExitKind`] and links to the shared
+//! slow-path offset. Unchecked conversion emits `fcvtzs` alone.
+//!
 //! Nothing here allocates executable memory, publishes code, or runs native code.
 
 use std::collections::BTreeMap;
@@ -458,6 +466,20 @@ pub enum DoubleInstr {
         site: SiteId,
         label: LabelId,
     },
+    /// Convert a double to signed int32. `checked` adds NaN, range and
+    /// non-integral slow exits; unchecked uses saturating `fcvtzs` directly.
+    ToInt32 {
+        site: SiteId,
+        dst: Gpr,
+        src: Fpr,
+        checked: bool,
+    },
+    /// Convert signed int32 to double (`scvtf`, exact for all `i32`).
+    FromInt32 {
+        site: SiteId,
+        dst: Fpr,
+        src: Gpr,
+    },
 }
 
 impl DoubleInstr {
@@ -472,9 +494,42 @@ impl DoubleInstr {
             | Self::BranchIf { site, .. }
             | Self::Branch { site, .. }
             | Self::CondBranch { site, .. }
-            | Self::Bind { site, .. } => site,
+            | Self::Bind { site, .. }
+            | Self::ToInt32 { site, .. }
+            | Self::FromInt32 { site, .. } => site,
         }
     }
+}
+
+/// Why control leaves the double fast path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DoubleExitKind {
+    /// A checked conversion received NaN.
+    Nan,
+    /// A checked conversion was outside `[-2^31, 2^31)`.
+    OutOfRange,
+    /// A checked conversion was in range but not integral (precision loss).
+    NonIntegral,
+}
+
+impl fmt::Display for DoubleExitKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Nan => "nan",
+            Self::OutOfRange => "out-of-range",
+            Self::NonIntegral => "non-integral",
+        })
+    }
+}
+
+/// A linked slow-exit branch emitted for a checked conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoubleSlowExit {
+    pub site: SiteId,
+    pub kind: DoubleExitKind,
+    pub site_offset: usize,
+    pub target_offset: usize,
+    pub form: super::BranchForm,
 }
 
 /// Consumed-word/byte accounting for one lowered double block.
@@ -536,7 +591,9 @@ impl DoubleBudget {
 pub struct LoweredDoubleBlock {
     pub bytes: Vec<u8>,
     pub sites: Vec<SiteRecord>,
+    pub slow_exits: Vec<DoubleSlowExit>,
     pub relocations: Vec<Relocation>,
+    pub slow_path_offset: usize,
     pub budget: DoubleBudget,
 }
 
@@ -554,6 +611,19 @@ impl LoweredDoubleBlock {
     #[must_use]
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
+    }
+
+    #[must_use]
+    pub fn slow_exits(&self) -> &[DoubleSlowExit] {
+        &self.slow_exits
+    }
+
+    /// Whether every slow exit targets the shared slow-path entry.
+    #[must_use]
+    pub fn is_fully_linked(&self) -> bool {
+        self.slow_exits
+            .iter()
+            .all(|exit| exit.target_offset == self.slow_path_offset)
     }
 }
 
@@ -635,6 +705,14 @@ struct PendingReloc {
     kind: RelocKind,
     target: LabelId,
     site_offset: usize,
+}
+
+struct PendingDoubleSlow {
+    site: SiteId,
+    kind: DoubleExitKind,
+    label: Label,
+    site_offset: usize,
+    condition: Condition,
 }
 
 struct BoundedFpEmitter {
@@ -792,9 +870,11 @@ fn validate_instr(instr: &DoubleInstr) -> Result<(), DoubleError> {
             check(lhs)?;
             check(rhs)
         }
-        DoubleInstr::Branch { .. } | DoubleInstr::CondBranch { .. } | DoubleInstr::Bind { .. } => {
-            Ok(())
-        }
+        DoubleInstr::Branch { .. }
+        | DoubleInstr::CondBranch { .. }
+        | DoubleInstr::Bind { .. }
+        | DoubleInstr::ToInt32 { .. }
+        | DoubleInstr::FromInt32 { .. } => Ok(()),
     }
 }
 
@@ -821,6 +901,7 @@ pub fn lower_double_ops_with_contract(
     let mut site_map: BTreeMap<u32, SiteRecord> = BTreeMap::new();
     let mut label_map: BTreeMap<u32, Label> = BTreeMap::new();
     let mut pending_relocs: Vec<PendingReloc> = Vec::new();
+    let mut pending_slow: Vec<PendingDoubleSlow> = Vec::new();
 
     for instr in instrs {
         let site = instr.site();
@@ -927,6 +1008,18 @@ pub fn lower_double_ops_with_contract(
                     None => return Err(DoubleError::UnboundLabel(label)),
                 }
             }
+            DoubleInstr::ToInt32 {
+                dst, src, checked, ..
+            } => {
+                if checked {
+                    lower_checked_to_int32(&mut em, contract, site, dst, src, &mut pending_slow)?;
+                } else {
+                    em.emit(fcvtzs_w_word(dst, src))?;
+                }
+            }
+            DoubleInstr::FromInt32 { dst, src, .. } => {
+                em.emit(scvtf_w_word(dst, src))?;
+            }
         }
         let end = em.len();
         let words = u32::try_from((end - start) / 4).unwrap_or(u32::MAX);
@@ -949,7 +1042,23 @@ pub fn lower_double_ops_with_contract(
             return Err(DoubleError::UnboundLabel(LabelId(id)));
         }
     }
+
+    let slow_path_offset = em.len();
+    for slow in &pending_slow {
+        em.bind_label(slow.label)?;
+    }
     em.resolve_labels()?;
+
+    let slow_exits = pending_slow
+        .into_iter()
+        .map(|slow| DoubleSlowExit {
+            site: slow.site,
+            kind: slow.kind,
+            site_offset: slow.site_offset,
+            target_offset: slow_path_offset,
+            form: super::BranchForm::Conditional(slow.condition),
+        })
+        .collect();
 
     let mut relocations = Vec::with_capacity(pending_relocs.len());
     for reloc in pending_relocs {
@@ -974,9 +1083,82 @@ pub fn lower_double_ops_with_contract(
     Ok(LoweredDoubleBlock {
         bytes,
         sites: site_map.into_values().collect(),
+        slow_exits,
         relocations,
+        slow_path_offset,
         budget,
     })
+}
+
+fn lower_checked_to_int32(
+    em: &mut BoundedFpEmitter,
+    contract: DoubleContract,
+    site: SiteId,
+    dst: Gpr,
+    src: Fpr,
+    pending: &mut Vec<PendingDoubleSlow>,
+) -> Result<(), DoubleError> {
+    // NaN: `fcmp dS, dS` sets V for unordered.
+    em.emit(fcmp_word(src, src))?;
+    let nan = em.new_label();
+    let site_offset = em.b_cond_label(Condition::Vs, nan)?;
+    pending.push(PendingDoubleSlow {
+        site,
+        kind: DoubleExitKind::Nan,
+        label: nan,
+        site_offset,
+        condition: Condition::Vs,
+    });
+
+    let temp = [contract.scratch, contract.scratch2]
+        .into_iter()
+        .find(|reg| reg.code() != src.code())
+        .ok_or(DoubleError::Unsupported(
+            "no FP scratch register is free for conversion bounds",
+        ))?;
+
+    // Range: reject value >= 2^31.
+    materialize_u64(em, 2_147_483_648.0f64.to_bits(), contract.gpr_scratch)?;
+    em.emit(fmov_from_gpr_word(temp, contract.gpr_scratch))?;
+    em.emit(fcmp_word(src, temp))?;
+    let high = em.new_label();
+    let site_offset = em.b_cond_label(Condition::Ge, high)?;
+    pending.push(PendingDoubleSlow {
+        site,
+        kind: DoubleExitKind::OutOfRange,
+        label: high,
+        site_offset,
+        condition: Condition::Ge,
+    });
+
+    // Range: reject value < -2^31.
+    materialize_u64(em, (-2_147_483_648.0f64).to_bits(), contract.gpr_scratch)?;
+    em.emit(fmov_from_gpr_word(temp, contract.gpr_scratch))?;
+    em.emit(fcmp_word(src, temp))?;
+    let low = em.new_label();
+    let site_offset = em.b_cond_label(Condition::Lt, low)?;
+    pending.push(PendingDoubleSlow {
+        site,
+        kind: DoubleExitKind::OutOfRange,
+        label: low,
+        site_offset,
+        condition: Condition::Lt,
+    });
+
+    // Convert and verify the round trip is exact (no fractional precision loss).
+    em.emit(fcvtzs_w_word(dst, src))?;
+    em.emit(scvtf_w_word(temp, dst))?;
+    em.emit(fcmp_word(src, temp))?;
+    let inexact = em.new_label();
+    let site_offset = em.b_cond_label(Condition::Ne, inexact)?;
+    pending.push(PendingDoubleSlow {
+        site,
+        kind: DoubleExitKind::NonIntegral,
+        label: inexact,
+        site_offset,
+        condition: Condition::Ne,
+    });
+    Ok(())
 }
 
 fn label_for(em: &mut BoundedFpEmitter, map: &mut BTreeMap<u32, Label>, id: LabelId) -> Label {
@@ -1067,6 +1249,8 @@ pub struct DoubleReferenceOutcome {
     pub doubles: Vec<(u8, u64)>,
     /// Integer register values, keyed by register code.
     pub ints: Vec<(u8, u32)>,
+    /// Checked-conversion exit, if one was taken.
+    pub exited: Option<DoubleExitKind>,
 }
 
 fn read_double(doubles: &BTreeMap<u8, f64>, operand: DoubleOperand) -> f64 {
@@ -1089,7 +1273,7 @@ pub fn reference_eval(
     for &(reg, bits) in initial {
         doubles.insert(reg.code(), f64::from_bits(bits));
     }
-    let ints: BTreeMap<u8, u32> = BTreeMap::new();
+    let mut ints: BTreeMap<u8, u32> = BTreeMap::new();
 
     let mut labels: BTreeMap<u32, usize> = BTreeMap::new();
 
@@ -1181,6 +1365,50 @@ pub fn reference_eval(
                 }
             }
             DoubleInstr::Bind { .. } => pc += 1,
+            DoubleInstr::ToInt32 {
+                dst, src, checked, ..
+            } => {
+                let value = *doubles.get(&src.code()).unwrap_or(&0.0);
+                if checked {
+                    if value.is_nan() {
+                        return Ok(DoubleReferenceOutcome {
+                            doubles: doubles
+                                .into_iter()
+                                .map(|(code, value)| (code, value.to_bits()))
+                                .collect(),
+                            ints: ints.into_iter().collect(),
+                            exited: Some(DoubleExitKind::Nan),
+                        });
+                    }
+                    if !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
+                        return Ok(DoubleReferenceOutcome {
+                            doubles: doubles
+                                .into_iter()
+                                .map(|(code, value)| (code, value.to_bits()))
+                                .collect(),
+                            ints: ints.into_iter().collect(),
+                            exited: Some(DoubleExitKind::OutOfRange),
+                        });
+                    }
+                    if value.fract() != 0.0 {
+                        return Ok(DoubleReferenceOutcome {
+                            doubles: doubles
+                                .into_iter()
+                                .map(|(code, value)| (code, value.to_bits()))
+                                .collect(),
+                            ints: ints.into_iter().collect(),
+                            exited: Some(DoubleExitKind::NonIntegral),
+                        });
+                    }
+                }
+                ints.insert(dst.code(), (value as i32) as u32);
+                pc += 1;
+            }
+            DoubleInstr::FromInt32 { dst, src, .. } => {
+                let value = *ints.get(&src.code()).unwrap_or(&0) as i32;
+                doubles.insert(dst.code(), value as f64);
+                pc += 1;
+            }
         }
     }
 
@@ -1190,5 +1418,6 @@ pub fn reference_eval(
             .map(|(code, value)| (code, value.to_bits()))
             .collect(),
         ints: ints.into_iter().collect(),
+        exited: None,
     })
 }

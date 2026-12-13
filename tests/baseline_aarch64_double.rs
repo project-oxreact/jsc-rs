@@ -576,3 +576,187 @@ fn double_site_and_budget_metadata() {
     assert_eq!(block.budget.used_words(), 3);
     assert_eq!(block.budget.used_bytes(), 12);
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn double_checked_to_int32_matches_clang() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::constant(1.5),
+        },
+        DoubleInstr::ToInt32 {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Fpr::D0,
+            checked: true,
+        },
+    ];
+    let block = lower_double_ops(&instrs, BudgetLimit::per_words(64)).unwrap();
+    assert_eq!(block.slow_exits().len(), 4);
+    assert!(block.is_fully_linked());
+    assert_eq!(block.slow_path_offset, block.bytes().len());
+    assert_eq!(
+        block
+            .slow_exits()
+            .iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            jsc_rs::baseline::aarch64::double::DoubleExitKind::Nan,
+            jsc_rs::baseline::aarch64::double::DoubleExitKind::OutOfRange,
+            jsc_rs::baseline::aarch64::double::DoubleExitKind::OutOfRange,
+            jsc_rs::baseline::aarch64::double::DoubleExitKind::NonIntegral,
+        ]
+    );
+
+    let f = Fixture::new("toint");
+    let expected = f.assemble(
+        "movz x16, #0x3ff8, lsl #48\n\
+         fmov d0, x16\n\
+         fcmp d0, d0\n\
+         b.vs Lnan\n\
+         movz x16, #0x41e0, lsl #48\n\
+         fmov d30, x16\n\
+         fcmp d0, d30\n\
+         b.ge Lhigh\n\
+         movz x16, #0xc1e0, lsl #48\n\
+         fmov d30, x16\n\
+         fcmp d0, d30\n\
+         b.lt Llow\n\
+         fcvtzs w1, d0\n\
+         scvtf d30, w1\n\
+         fcmp d0, d30\n\
+         b.ne Linexact\n\
+         Lnan:\n\
+         Lhigh:\n\
+         Llow:\n\
+         Linexact:\n",
+    );
+    assert_eq!(block.bytes(), expected);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn double_unchecked_and_from_int32_match_clang() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let instrs = [
+        DoubleInstr::Move {
+            site: SiteId(0),
+            dst: Fpr::D0,
+            src: DoubleOperand::reg(Fpr::D1),
+        },
+        DoubleInstr::ToInt32 {
+            site: SiteId(1),
+            dst: Gpr::X1,
+            src: Fpr::D0,
+            checked: false,
+        },
+        DoubleInstr::FromInt32 {
+            site: SiteId(2),
+            dst: Fpr::D2,
+            src: Gpr::X1,
+        },
+    ];
+    let block = lower_double_ops(&instrs, BudgetLimit::per_words(16)).unwrap();
+    assert!(block.slow_exits().is_empty());
+    let f = Fixture::new("conv");
+    let expected = f.assemble("fmov d0, d1\nfcvtzs w1, d0\nscvtf d2, w1\n");
+    assert_eq!(block.bytes(), expected);
+}
+
+#[test]
+fn double_reference_model_conversions() {
+    use jsc_rs::baseline::aarch64::double::DoubleExitKind;
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let convert = |value: f64| {
+        let instrs = [DoubleInstr::ToInt32 {
+            site: SiteId(0),
+            dst: Gpr::X1,
+            src: Fpr::D0,
+            checked: true,
+        }];
+        reference_eval(&instrs, &[(Fpr::D0, value.to_bits())]).unwrap()
+    };
+    let int_of = |outcome: &jsc_rs::baseline::aarch64::double::DoubleReferenceOutcome| {
+        outcome
+            .ints
+            .iter()
+            .find(|(code, _)| *code == Gpr::X1.code())
+            .map(|(_, value)| *value)
+    };
+
+    assert_eq!(convert(1.5).exited, Some(DoubleExitKind::NonIntegral));
+    assert_eq!(convert(f64::NAN).exited, Some(DoubleExitKind::Nan));
+    assert_eq!(
+        convert(2_147_483_648.0).exited,
+        Some(DoubleExitKind::OutOfRange)
+    );
+    assert_eq!(
+        convert(-2_147_483_649.0).exited,
+        Some(DoubleExitKind::OutOfRange)
+    );
+    assert_eq!(int_of(&convert(-2_147_483_648.0)), Some(0x8000_0000));
+    assert_eq!(int_of(&convert(2_147_483_647.0)), Some(0x7fff_ffff));
+    assert_eq!(int_of(&convert(-0.0)), Some(0));
+    assert_eq!(convert(5.0).exited, None);
+
+    // Unchecked conversion saturates like `fcvtzs`.
+    let unchecked = |value: f64| {
+        let instrs = [DoubleInstr::ToInt32 {
+            site: SiteId(0),
+            dst: Gpr::X1,
+            src: Fpr::D0,
+            checked: false,
+        }];
+        let outcome = reference_eval(&instrs, &[(Fpr::D0, value.to_bits())]).unwrap();
+        int_of(&outcome)
+    };
+    assert_eq!(unchecked(1.5), Some(1));
+    assert_eq!(unchecked(2_147_483_648.0), Some(0x7fff_ffff));
+    assert_eq!(unchecked(f64::NAN), Some(0));
+
+    // int32 -> double is exact, including i32::MIN produced by the round trip.
+    let seed = [
+        DoubleInstr::ToInt32 {
+            site: SiteId(0),
+            dst: Gpr::X0,
+            src: Fpr::D0,
+            checked: true,
+        },
+        DoubleInstr::FromInt32 {
+            site: SiteId(1),
+            dst: Fpr::D2,
+            src: Gpr::X0,
+        },
+    ];
+    let outcome = reference_eval(&seed, &[(Fpr::D0, (-2_147_483_648.0f64).to_bits())]).unwrap();
+    let d2 = outcome
+        .doubles
+        .iter()
+        .find(|(code, _)| *code == Fpr::D2.code())
+        .map(|(_, bits)| f64::from_bits(*bits))
+        .unwrap();
+    assert_eq!(d2, -2_147_483_648.0);
+}
+
+#[test]
+fn double_conversion_budget_is_checked_before_partial_emit() {
+    use jsc_rs::baseline::aarch64::integer::SiteId;
+
+    let instrs = [DoubleInstr::ToInt32 {
+        site: SiteId(0),
+        dst: Gpr::X1,
+        src: Fpr::D0,
+        checked: true,
+    }];
+    assert!(matches!(
+        lower_double_ops(&instrs, BudgetLimit::per_words(0)),
+        Err(DoubleError::BudgetExceeded { .. })
+    ));
+}
