@@ -593,6 +593,81 @@ mod linux_x86_64 {
                 print('closures', last, osr, cfg.hits, aliasedTest(7), g1, g2);
                 ",
             ),
+            (
+                "array_loops_holes_and_prototypes",
+                "
+                'use strict';
+                let hooks = 0;
+                function fillAndSum(arr, n) {
+                    for (let i = 0; i < n; i++) arr[i] = i * 2 + 1;
+                    let s = 0;
+                    for (let j = 0; j < arr.length; j++) s += arr[j];
+                    return s;
+                }
+                function readArr(arr, n) {
+                    let s = 0;
+                    for (let i = 0; i < n; i++) {
+                        let v = arr[i];
+                        if (v !== undefined) s += v;
+                    }
+                    return s;
+                }
+                let a = [];
+                let r1 = fillAndSum(a, 540);
+                let dense = [1, 2, 3, 4, 5, 6];
+                let r2 = 0;
+                for (let k = 0; k < 60; k++) r2 += readArr(dense, 6);
+                let holey = [10, , 30];
+                Object.defineProperty(Array.prototype, 1, {
+                    configurable: true,
+                    get() { hooks += 5; return 500; }
+                });
+                let r3 = readArr(holey, 3);
+                delete Array.prototype[1];
+                let caught = 0;
+                try { fillAndSum(Object.freeze([1, 2]), 2); } catch (e) { caught = 1; }
+                print('arrays', r1, r2, r3, hooks, caught);
+                ",
+            ),
+            (
+                "try_catch_finally_and_slow_resume",
+                "
+                'use strict';
+                let fin = 0;
+                let vof = 0;
+                function slowLoop(x, n) {
+                    let head = x + 3;
+                    let s = 0;
+                    for (let i = 0; i < n; i++) s += i;
+                    return typeof head === 'string' ? head + ':' + s : head + s;
+                }
+                function boom(x) {
+                    if (x < 0) throw x * -10;
+                    return x + 1;
+                }
+                function guarded(o, x) {
+                    let r = 0;
+                    try {
+                        r = boom(x) + o.k;
+                    } catch (e) {
+                        r = e;
+                    } finally {
+                        fin++;
+                    }
+                    return r;
+                }
+                let acc = 0;
+                for (let i = 0; i < 60; i++) {
+                    acc += slowLoop(i, 4);
+                    acc += guarded({ k: 2 }, i % 4);
+                }
+                let rObj = slowLoop({ valueOf() { vof++; return 20; } }, 10);
+                let rStr = slowLoop('z', 6);
+                let rThrow = guarded({ k: 2 }, -5);
+                let rGet = guarded({ get k() { throw 77; } }, 1);
+                print('try_slow', acc, rObj, rStr, vof, rThrow, rGet, fin);
+                ",
+            ),
         ];
 
         for (name, source) in cases {
@@ -767,6 +842,134 @@ mod linux_x86_64 {
             }
             let r = makeLoop(1, { step: 3 });
             print(r(600));
+        ";
+        let run_budget = |jit: bool, budget: usize| -> Output {
+            let b = budget.to_string();
+            if jit {
+                run_cli(&[
+                    "--baseline-jit",
+                    "--max-instructions",
+                    &b,
+                    "-e",
+                    budget_script,
+                ])
+            } else {
+                run_cli(&["--max-instructions", &b, "-e", budget_script])
+            }
+        };
+        let mut low = 1usize;
+        let mut high = 300_000usize;
+        assert!(run_budget(false, high).status.success());
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if run_budget(false, mid).status.success() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints = vec![1, 10, 50, min_budget / 2, (min_budget * 3) / 4];
+        checkpoints.extend(min_budget.saturating_sub(5)..=min_budget + 1);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+        for budget in checkpoints {
+            let i_out = run_budget(false, budget);
+            let j_out = run_budget(true, budget);
+            assert_eq!(
+                j_out.status.success(),
+                i_out.status.success(),
+                "budget={budget}"
+            );
+            assert_eq!(j_out.stdout, i_out.stdout, "budget={budget}");
+            assert_eq!(j_out.stderr, i_out.stderr, "budget={budget}");
+        }
+    }
+
+    #[test]
+    fn cli_array_loops_try_catch_jettison_stats_and_exact_budget_parity() {
+        let script = "
+            'use strict';
+            let fin = 0;
+            function fillAndRead(arr, n) {
+                for (let i = 0; i < n; i++) arr[i] = i + 2;
+                let s = 0;
+                for (let j = 0; j < arr.length; j++) s += arr[j];
+                return s;
+            }
+            function polyAdd(a, b) {
+                let r = a + b;
+                return r;
+            }
+            function guarded(o, x) {
+                let out = 0;
+                try {
+                    if (x < 0) throw 42;
+                    out = o.k + x;
+                } catch (e) {
+                    out = e;
+                } finally {
+                    fin++;
+                }
+                return out;
+            }
+            let a = [];
+            let r1 = fillAndRead(a, 540);
+            let r2 = 0;
+            for (let i = 0; i < 60; i++) {
+                r2 += polyAdd(i, 3);
+                r2 += guarded({ k: 5 }, i % 4);
+            }
+            let s3 = 0;
+            for (let i = 0; i < 150; i++) s3 += polyAdd('p', i).length;
+            let caught = guarded({ k: 5 }, -1) + guarded({ get k() { throw 99; } }, 1);
+            let freezeCaught = 0;
+            try { fillAndRead(Object.freeze([1, 2]), 2); } catch (e) { freezeCaught = 1; }
+            print('cli_loop_trans', r1, r2, s3, caught, freezeCaught, fin);
+        ";
+
+        let interp = run_cli(&["-e", script]);
+        assert!(
+            interp.status.success() && interp.stderr.is_empty(),
+            "{interp:?}"
+        );
+
+        let jit = run_cli(&["--baseline-jit", "-e", script]);
+        assert!(jit.status.success() && jit.stderr.is_empty(), "{jit:?}");
+        assert_eq!(jit.stdout, interp.stdout);
+
+        let jit_stats = run_cli(&["--baseline-jit", "--baseline-jit-stats", "-e", script]);
+        assert!(jit_stats.status.success(), "{jit_stats:?}");
+        assert_eq!(jit_stats.stdout, interp.stdout);
+        let stats = parse_baseline_stats(&jit_stats.stderr);
+        assert!(stat(&stats, "compiled") >= 3, "{stats:?}");
+        assert!(stat(&stats, "osr") >= 1, "{stats:?}");
+        assert!(stat(&stats, "array_hits") >= 100, "{stats:?}");
+        assert!(stat(&stats, "array_invalidations") >= 1, "{stats:?}");
+        assert!(stat(&stats, "slow_resumes") >= 10, "{stats:?}");
+        assert!(stat(&stats, "abrupt") >= 2, "{stats:?}");
+        assert!(stat(&stats, "jettisons") >= 3, "{stats:?}");
+        assert!(stat(&stats, "recompilations") >= 2, "{stats:?}");
+
+        // Exact CLI `--max-instructions` sweep on dense array loop + try/catch/finally.
+        let budget_script = "
+            function work(arr) {
+                let s = 0;
+                for (let i = 0; i < arr.length; i++) {
+                    try {
+                        arr[i] = arr[i] + 1;
+                        s += arr[i];
+                    } catch (e) {
+                        s += 100;
+                    }
+                }
+                return s;
+            }
+            let arr = [];
+            for (let i = 0; i < 20; i++) arr[i] = i;
+            let acc = 0;
+            for (let r = 0; r < 14; r++) acc += work(arr);
+            print(acc);
         ";
         let run_budget = |jit: bool, budget: usize| -> Output {
             let b = budget.to_string();

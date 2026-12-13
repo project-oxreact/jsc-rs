@@ -1286,6 +1286,323 @@ const CASES: &[DifferentialCase] = &[
         expect_slow_exit: true,
         expect_refusal: false,
     },
+    DifferentialCase {
+        name: "array_dense_osr_inc_dec_relational_and_captured_loops",
+        source: "
+            function fillAndMutate(arr, n) {
+                for (let i = 0; i < n; i++) {
+                    arr[i] = i * 2 + 1;
+                }
+                let sum = 0;
+                for (let j = arr.length - 1; j >= 0; j--) {
+                    let v = arr[j];
+                    arr[j] = v + 3;
+                    sum += arr[j];
+                }
+                return sum;
+            }
+
+            function twoLoopOsr(arr) {
+                let a = 0;
+                for (let i = 0; i < 12; i++) {
+                    a += arr[i];
+                }
+                let b = 0;
+                for (let j = 0; j < arr.length; j++) {
+                    b += arr[j];
+                    arr[j] = arr[j] + 1;
+                }
+                return a + b;
+            }
+
+            function incDecEdges(x) {
+                let up = x;
+                let down = x;
+                up++;
+                down--;
+                return up > down ? up - down : -1;
+            }
+
+            function capturedArrays(arr) {
+                let fns = [];
+                for (let i = 0; i < arr.length; i++) {
+                    let k = i;
+                    fns[i] = function (m) {
+                        return arr[k] * m + k;
+                    };
+                }
+                let acc = 0;
+                for (let j = 0; j < fns.length; j++) {
+                    acc += fns[j](3);
+                }
+                return acc;
+            }
+
+            let dense = [];
+            let r1 = fillAndMutate(dense, 70);
+            let r2 = fillAndMutate(dense, 70);
+
+            let big = [];
+            for (let k = 0; k < 560; k++) {
+                big[k] = (k % 19) - 7;
+            }
+            let r3 = twoLoopOsr(big);
+            let r4 = twoLoopOsr(big);
+
+            let edgeSum = 0;
+            for (let i = 0; i < 55; i++) {
+                edgeSum += incDecEdges(i);
+            }
+            let eMax = incDecEdges(2147483647);
+            let eMin = incDecEdges(-2147483648);
+            let eNeg0 = incDecEdges(-0.0);
+            let eFrac = incDecEdges(1.5);
+
+            let small = [2, 5, 8, 11, 14, 17];
+            let capSum = 0;
+            for (let r = 0; r < 35; r++) {
+                capSum += capturedArrays(small);
+            }
+
+            __emit('array_dense', r1, r2, r3, r4, dense.length, big[559]);
+            __emit('inc_dec', edgeSum, eMax, eMin, eNeg0, eFrac);
+            __emit('captured_arr', capSum);
+            r1 + r2 + r3 + r4 + edgeSum + capSum;
+        ",
+        budget: 4_000_000,
+        expect_osr: true,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "array_holes_prototypes_invalidations_accessors_freeze_and_gc",
+        source: "
+            'use strict';
+            let hooks = 0;
+
+            function readArr(arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    let v = arr[i];
+                    if (v !== undefined) s += v;
+                }
+                return s;
+            }
+
+            function writeArr(arr, n, bias) {
+                for (let i = 0; i < n; i++) {
+                    arr[i] = i + bias;
+                }
+                return arr.length;
+            }
+
+            let dense = [1, 2, 3, 4, 5, 6, 7, 8];
+            let sum = 0;
+            for (let r = 0; r < 55; r++) {
+                sum += readArr(dense, 8);
+                writeArr(dense, 8, r);
+            }
+
+            let holey = [10, , 30, , 50];
+            let cleanHole = readArr(holey, 5);
+
+            Object.defineProperty(Array.prototype, 1, {
+                configurable: true,
+                get() { hooks += 7; return 700; },
+                set(v) { hooks += v; }
+            });
+            let protoHole = readArr(holey, 5);
+            let dst = [1];
+            writeArr(dst, 3, 10);
+            delete Array.prototype[1];
+
+            Object.defineProperty(Object.prototype, 2, {
+                configurable: true,
+                get() { hooks += 11; return 1100; },
+                set(v) { hooks += v * 2; }
+            });
+            let dst2 = [1, 2];
+            writeArr(dst2, 4, 5);
+            delete Object.prototype[2];
+
+            let accArr = [1, 2, 3];
+            let cell = 9;
+            Object.defineProperty(accArr, 1, {
+                configurable: true,
+                enumerable: true,
+                get() { hooks += 3; return cell; },
+                set(v) { cell = v + 50; }
+            });
+            let accRead = readArr(accArr, 3);
+            writeArr(accArr, 3, 4);
+
+            let throws = 0;
+            try { writeArr(Object.freeze([1, 2]), 2, 1); } catch (e) { throws += 1; }
+            try { writeArr(Object.preventExtensions([1]), 2, 1); } catch (e) { throws += 2; }
+            let fixed = [1, 2];
+            Object.defineProperty(fixed, 'length', { writable: false });
+            try { writeArr(fixed, 3, 1); } catch (e) { throws += 4; }
+
+            let proxyReads = 0;
+            let p = new Proxy([4, 5, 6], {
+                get(t, k, r) {
+                    if (k === '0' || k === '1' || k === '2') proxyReads++;
+                    return Reflect.get(t, k, r);
+                }
+            });
+            let pSum = readArr(p, 3);
+
+            let ta = new Int32Array([10, 20, 30]);
+            let taRead = readArr(ta, 3);
+            writeArr(ta, 3, 6);
+
+            let objs = [];
+            for (let i = 0; i < 60; i++) objs[i] = { v: i * 2 };
+            let gcSum = 0;
+            for (let i = 0; i < objs.length; i++) gcSum += objs[i].v;
+
+            __emit('array_inv', sum, cleanHole, protoHole, accRead, cell, hooks, throws, proxyReads, pSum, taRead, ta[2], gcSum);
+            sum + cleanHole + protoHole + accRead + cell + hooks + throws * 100 + pSum + taRead + ta[2] + gcSum;
+        ",
+        budget: 4_000_000,
+        expect_osr: false,
+        expect_slow_exit: false,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "transition_slow_exit_reentry_and_try_catch_finally_abrupt",
+        source: "
+            'use strict';
+            let finCount = 0;
+            let valOfCount = 0;
+            let getCount = 0;
+            let setCount = 0;
+
+            function slowResumeLoop(x, n) {
+                let head = x + 4;
+                let acc = 0;
+                for (let i = 0; i < n; i++) acc += i;
+                return typeof head === 'string' ? head + ':' + acc : head + acc;
+            }
+
+            function maybeBoom(x) {
+                if (x < 0) throw x * -10;
+                return x + 3;
+            }
+
+            function guardedWork(obj, arr, x) {
+                let res = 0;
+                try {
+                    let a = maybeBoom(x);
+                    let b = obj.val;
+                    arr[0] = a + b;
+                    if (x === 9) throw 999;
+                    res = a + b + arr[0];
+                } catch (e) {
+                    res = typeof e === 'number' ? e : 800;
+                } finally {
+                    finCount++;
+                }
+                return res;
+            }
+
+            function osrInsideTry(n) {
+                let s = 0;
+                try {
+                    for (let i = 0; i < n; i++) s += i;
+                    return s;
+                } finally {
+                    finCount += 4;
+                }
+            }
+
+            let warm = 0;
+            let plain = { val: 5 };
+            let buf = [0];
+            for (let i = 0; i < 60; i++) {
+                warm += slowResumeLoop(i, 4);
+                warm += guardedWork(plain, buf, i % 5);
+            }
+
+            let box = {
+                valueOf() {
+                    valOfCount++;
+                    return 25;
+                }
+            };
+            let s1 = slowResumeLoop(box, 12);
+            let s2 = slowResumeLoop('ok', 8);
+
+            let tDirect = guardedWork(plain, buf, 9);
+            let tCallee = guardedWork(plain, buf, -4);
+            let throwGetter = {
+                get val() {
+                    getCount++;
+                    throw 77;
+                }
+            };
+            let tGetter = guardedWork(throwGetter, buf, 1);
+            let tFrozen = guardedWork(plain, Object.freeze([1]), 1);
+
+            function writeProp(o, v) {
+                let out = 0;
+                try {
+                    o.p = v;
+                    out = v;
+                } catch (e) {
+                    out = e;
+                } finally {
+                    finCount += 2;
+                }
+                return out;
+            }
+            let normal = { p: 0 };
+            for (let i = 0; i < 60; i++) warm += writeProp(normal, i);
+            let tSetter = writeProp({
+                set p(v) {
+                    setCount++;
+                    throw v + 5;
+                }
+            }, 12);
+
+            let osrVal = osrInsideTry(610);
+            __emit('transitions', warm, s1, s2, valOfCount, tDirect, tCallee, tGetter, tFrozen, tSetter, osrVal, finCount, getCount, setCount);
+            warm + s1 + tDirect + tCallee + tGetter + tFrozen + tSetter + osrVal + finCount;
+        ",
+        budget: 4_000_000,
+        expect_osr: true,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
+    DifferentialCase {
+        name: "transition_sustained_slow_exit_jettison_recompilation_and_retirement",
+        source: "
+            function polyAdd(a, b) {
+                let r = a + b;
+                return r;
+            }
+            function drive(x, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    let v = polyAdd(x, i);
+                    sum = typeof v === 'string' ? sum + v.length : sum + v;
+                }
+                return sum;
+            }
+            let acc = 0;
+            for (let i = 0; i < 60; i++) {
+                acc += drive(i, 4);
+            }
+            let strSum = drive('ab', 150);
+            let postSum = drive(7, 25);
+            __emit('jettison', acc, strSum, postSum);
+            acc + strSum + postSum;
+        ",
+        budget: 3_500_000,
+        expect_osr: false,
+        expect_slow_exit: true,
+        expect_refusal: false,
+    },
 ];
 
 fn full_source(case: &DifferentialCase) -> String {
@@ -1450,6 +1767,39 @@ fn run_interpreter_and_baseline(case: &DifferentialCase) -> (String, String, Bas
             assert!(
                 stats.scope_cache_invalidations >= 2 && stats.scope_cache_misses >= 10,
                 "expected megamorphic + reenter invalidations and misses in {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name.starts_with("array_") {
+            assert!(
+                stats.array_index_hits >= 100,
+                "expected guarded array element hits in case {}: {:?}, refusals={:?}",
+                case.name,
+                stats,
+                refusals
+            );
+        }
+        if case.name == "array_holes_prototypes_invalidations_accessors_freeze_and_gc" {
+            assert!(
+                stats.array_index_invalidations >= 2 && stats.array_index_misses >= 10,
+                "expected array invalidations and misses in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "transition_slow_exit_reentry_and_try_catch_finally_abrupt" {
+            assert!(
+                stats.native_slow_resumes >= 2 && stats.abrupt_completions >= 5,
+                "expected slow-exit resumes and abrupt completions in case {}: {:?}",
+                case.name,
+                stats
+            );
+        }
+        if case.name == "transition_sustained_slow_exit_jettison_recompilation_and_retirement" {
+            assert!(
+                stats.jettisons >= 3 && stats.recompilations >= 2,
+                "expected auto-jettison and bounded recompilation in case {}: {:?}",
                 case.name,
                 stats
             );
@@ -1882,6 +2232,117 @@ fn differential_exact_budget_sweeps_across_captured_scopes_and_closures() {
                     assert_eq!(
                         stats.native_scope_resumes, stats.native_scope_handoffs,
                         "{name}: every scope handoff must resume: {stats:?}"
+                    );
+                }
+                (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn differential_exact_budget_sweeps_across_arrays_slow_resumes_and_try_catch() {
+    use jsc_rs::interpreter;
+
+    let scripts = [
+        (
+            "dense_array_osr_and_length_ic",
+            "
+            function scan(arr) {
+                let s = 0;
+                for (let i = 0; i < arr.length; i++) {
+                    arr[i] = arr[i] + 1;
+                    s += arr[i];
+                }
+                return s;
+            }
+            let a = [];
+            for (let k = 0; k < 28; k++) a[k] = k;
+            let total = 0;
+            for (let r = 0; r < 14; r++) total += scan(a);
+            total;
+            ",
+        ),
+        (
+            "slow_exit_valueof_resume_and_try_catch_finally",
+            "
+            function boom(x) {
+                if (x === 3) throw 41;
+                return x + 2;
+            }
+            function step(x, obj) {
+                let head = x + 5;
+                let out = 0;
+                try {
+                    out = boom(head % 5) + obj.k;
+                } catch (e) {
+                    out = e;
+                } finally {
+                    out += 7;
+                }
+                return out;
+            }
+            let obj = { k: 3 };
+            let sum = 0;
+            for (let i = 0; i < 45; i++) sum += step(i, obj);
+            let calls = 0;
+            let box = { valueOf() { calls++; return 13; } };
+            sum + step(box, obj) + calls * 100;
+            ",
+        ),
+    ];
+
+    for (name, source) in scripts {
+        let utf16: Vec<u16> = source.encode_utf16().collect();
+        let probe = compile(&utf16).unwrap();
+        let mut low = 0usize;
+        let mut high = 500_000usize;
+        let expected = probe.execute_value(high).unwrap();
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            match probe.execute_value(mid) {
+                Ok(_) => high = mid,
+                Err(interpreter::Error::BudgetExceeded(_)) => low = mid,
+                Err(err) => panic!("{name}: unexpected error {err:?}"),
+            }
+        }
+        let min_budget = high;
+        let mut checkpoints: Vec<usize> = (0..=25).collect();
+        for frac in [4usize, 2, 12] {
+            let center = if frac == 12 {
+                (min_budget * 3) / 4
+            } else {
+                min_budget / frac
+            };
+            checkpoints.extend(center.saturating_sub(10)..=center.saturating_add(10));
+        }
+        checkpoints.extend(min_budget.saturating_sub(30)..=min_budget);
+        checkpoints.sort_unstable();
+        checkpoints.dedup();
+
+        for budget in checkpoints {
+            let interp = compile(&utf16).unwrap().execute_value(budget);
+            let jit_script = compile(&utf16).unwrap();
+            let mut tier = BaselineTier::new(&jit_script);
+            let jit = tier.execute_value(budget);
+            match (interp, jit) {
+                (
+                    Err(interpreter::Error::BudgetExceeded(epc)),
+                    Err(interpreter::Error::BudgetExceeded(apc)),
+                ) => {
+                    assert_eq!(
+                        apc, epc,
+                        "{name}: budget exhaustion pc diverged at budget={budget} (min={min_budget})"
+                    );
+                }
+                (Ok(ev), Ok(av)) => {
+                    assert_values_bit_identical(name, &ev, &av);
+                    assert_values_bit_identical(name, &expected, &av);
+                    let stats = tier.stats();
+                    assert!(
+                        stats.compiled_blocks >= 1,
+                        "{name}: expected compiled block: {stats:?}"
                     );
                 }
                 (e, a) => panic!("{name}: mismatch at budget={budget}: interp={e:?}, jit={a:?}"),
