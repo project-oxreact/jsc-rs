@@ -2316,3 +2316,199 @@ fn native_scope_handoff_tdz_and_continuation_preserve_state_and_budgets() {
     assert_eq!(captured_acc, i32_val(17));
     assert_eq!(final_value, i32_val(17));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_indexed_array_read_and_write_loops_compile_with_to_property_key_handoffs() {
+    use jsc_rs::baseline::PropertyAccessKind;
+    use jsc_rs::bytecode::{Value, decode_at};
+
+    let script = compile_js(
+        "
+        function sum_and_bump(arr, n) {
+            let total = 0;
+            for (let i = 0; i < n; i++) {
+                let v = arr[i];
+                arr[i] = v + 1;
+                total = total + v;
+            }
+            return total;
+        }
+        ",
+    );
+    let compiled = compile_script_function(&script, 0)
+        .expect("indexed array loop with op_is_object + op_to_property_key must compile");
+    let bytes = &script.function_block(0).unwrap().bytecode().bytes;
+
+    // Drive `sum_and_bump(arr, 3)` natively with a synthetic non-scalar array marker and
+    // verify `op_is_object` takes the fast path (0 slow exits!) while `op_to_property_key`,
+    // `op_get_by_val`, and `op_put_by_val` hand off and resume cleanly.
+    let mut backing = vec![10i32, 20, 30];
+    let arr_marker = RuntimeValue::String(std::sync::Arc::from(
+        "synthetic-array".encode_utf16().collect::<Vec<u16>>(),
+    ));
+    let args = [arr_marker, i32_val(3)];
+    let mut locals = vec![RuntimeValue::Scalar(ValueBits::UNDEFINED); compiled.locals()];
+    let mut to_key_handoffs = 0usize;
+    let mut get_val_handoffs = 0usize;
+    let mut put_val_handoffs = 0usize;
+
+    let mut next = compiled
+        .execute_entry_with_locals(&mut locals, &args, 500)
+        .unwrap();
+    let final_val = loop {
+        match next {
+            NativeExecution::PropertyHandoff {
+                pc,
+                resume_pc,
+                kind,
+                remaining_budget,
+            } => {
+                let inst = decode_at(bytes, pc).unwrap();
+                match kind {
+                    PropertyAccessKind::ToPropertyKey => {
+                        to_key_handoffs += 1;
+                        let Value::Register(dst) = inst.operands().next().unwrap().value else {
+                            panic!("expected dst local");
+                        };
+                        let Value::Register(src) = inst.operands().nth(1).unwrap().value else {
+                            panic!("expected src vreg");
+                        };
+                        let idx = locals[(!src) as usize]
+                            .as_scalar()
+                            .unwrap()
+                            .as_i32()
+                            .unwrap();
+                        locals[(!dst) as usize] = RuntimeValue::String(std::sync::Arc::from(
+                            idx.to_string().encode_utf16().collect::<Vec<u16>>(),
+                        ));
+                    }
+                    PropertyAccessKind::GetByVal => {
+                        get_val_handoffs += 1;
+                        let Value::Register(dst) = inst.operands().next().unwrap().value else {
+                            panic!("expected dst local");
+                        };
+                        let Value::Register(key_reg) = inst.operands().nth(2).unwrap().value else {
+                            panic!("expected key vreg");
+                        };
+                        let key_str = locals[(!key_reg) as usize].as_utf16().unwrap();
+                        let idx = String::from_utf16_lossy(key_str).parse::<usize>().unwrap();
+                        locals[(!dst) as usize] = i32_val(backing[idx]);
+                    }
+                    PropertyAccessKind::PutByVal => {
+                        put_val_handoffs += 1;
+                        let Value::Register(key_reg) = inst.operands().nth(1).unwrap().value else {
+                            panic!("expected key vreg");
+                        };
+                        let Value::Register(val_reg) = inst.operands().nth(2).unwrap().value else {
+                            panic!("expected val vreg");
+                        };
+                        let idx = locals[(!key_reg) as usize]
+                            .as_scalar()
+                            .unwrap()
+                            .as_i32()
+                            .unwrap() as usize;
+                        let v = locals[(!val_reg) as usize]
+                            .as_scalar()
+                            .unwrap()
+                            .as_i32()
+                            .unwrap();
+                        backing[idx] = v;
+                    }
+                    other => panic!("unexpected property kind {other:?}"),
+                }
+                next = compiled
+                    .execute_property_resume_with_locals(
+                        resume_pc,
+                        &mut locals,
+                        &args,
+                        remaining_budget - 1,
+                    )
+                    .unwrap();
+            }
+            NativeExecution::Return { value, .. } => break value,
+            other => panic!("unexpected exit in indexed loop: {other:?}"),
+        }
+    };
+    assert_eq!(to_key_handoffs, 3);
+    assert_eq!(get_val_handoffs, 3);
+    assert_eq!(put_val_handoffs, 3);
+    assert_eq!(final_val, i32_val(60));
+    assert_eq!(backing, vec![11, 21, 31]);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_inc_dec_numeric_overflow_and_double_promotion_match_interpreter() {
+    let script = compile_js(
+        "
+        function step_inc(x) {
+            let v = x;
+            v++;
+            return v;
+        }
+        function step_dec(x) {
+            let v = x;
+            v--;
+            return v;
+        }
+        ",
+    );
+    let inc = compile_script_function(&script, 0).expect("compile step_inc");
+    let dec = compile_script_function(&script, 1).expect("compile step_dec");
+
+    let cases: &[(f64, f64, f64)] = &[
+        (0.0, 1.0, -1.0),
+        (-0.0, 1.0, -1.0),
+        (f64::from(i32::MAX), 2_147_483_648.0, 2_147_483_646.0),
+        (f64::from(i32::MIN), -2_147_483_647.0, -2_147_483_649.0),
+        (1.5, 2.5, 0.5),
+        (-1.5, -0.5, -2.5),
+        (
+            9_007_199_254_740_992.0,
+            9_007_199_254_740_992.0,
+            9_007_199_254_740_991.0,
+        ),
+        (f64::INFINITY, f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+    ];
+    for &(input, exp_inc, exp_dec) in cases {
+        let arg = RuntimeValue::Scalar(ValueBits::from_number_purified(input));
+        let NativeExecution::Return { value: v_inc, .. } =
+            inc.execute_entry(std::slice::from_ref(&arg), 50).unwrap()
+        else {
+            panic!("expected native Return from step_inc({input})");
+        };
+        let NativeExecution::Return { value: v_dec, .. } = dec.execute_entry(&[arg], 50).unwrap()
+        else {
+            panic!("expected native Return from step_dec({input})");
+        };
+        assert_eq!(
+            v_inc,
+            RuntimeValue::Scalar(ValueBits::from_number_purified(exp_inc)),
+            "inc({input})"
+        );
+        assert_eq!(
+            v_dec,
+            RuntimeValue::Scalar(ValueBits::from_number_purified(exp_dec)),
+            "dec({input})"
+        );
+    }
+
+    // NaN stays NaN on both inc and dec.
+    let nan = RuntimeValue::Scalar(ValueBits::nan());
+    for compiled in [&inc, &dec] {
+        let NativeExecution::Return { value, .. } = compiled
+            .execute_entry(std::slice::from_ref(&nan), 50)
+            .unwrap()
+        else {
+            panic!("expected native Return on NaN");
+        };
+        assert!(
+            value
+                .as_scalar()
+                .and_then(ValueBits::as_number)
+                .is_some_and(f64::is_nan)
+        );
+    }
+}

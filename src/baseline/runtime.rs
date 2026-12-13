@@ -21,6 +21,7 @@ use crate::interpreter::{self, BaselineHook, Realm, RuntimeValue, ScopeAccess, S
 use crate::property::PropertyKey;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Execution and compilation counters recorded by an opt-in [`BaselineTier`] run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub struct BaselineRunResult {
 }
 
 const SCOPE_CACHE_CAPACITY: usize = 4;
+const SMALL_INDEX_KEY_CACHE_LEN: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct ScopeCase {
@@ -75,6 +77,7 @@ pub struct BaselineTier<'a> {
     cache: HashMap<Option<usize>, Result<CompiledBaselineBlock, CompileError>>,
     property_caches: HashMap<(Option<usize>, usize), PropertyInlineCache>,
     scope_caches: HashMap<(Option<usize>, usize), ScopeInlineCache>,
+    small_index_keys: Vec<Option<Arc<[u16]>>>,
     stats: BaselineStats,
 }
 
@@ -87,8 +90,18 @@ impl<'a> BaselineTier<'a> {
             cache: HashMap::new(),
             property_caches: HashMap::new(),
             scope_caches: HashMap::new(),
+            small_index_keys: vec![None; SMALL_INDEX_KEY_CACHE_LEN],
             stats: BaselineStats::default(),
         }
+    }
+
+    fn small_index_key(&mut self, index: usize) -> Arc<[u16]> {
+        if let Some(cached) = &self.small_index_keys[index] {
+            return Arc::clone(cached);
+        }
+        let encoded: Arc<[u16]> = index.to_string().encode_utf16().collect();
+        self.small_index_keys[index] = Some(Arc::clone(&encoded));
+        encoded
     }
 
     /// Inspect [`Script::baseline_candidates`] and compile any hot candidate block
@@ -239,6 +252,34 @@ impl BaselineHook for BaselineTier<'_> {
         let Some(&site) = compiled.property_site(pc) else {
             return Ok(false);
         };
+        if site.kind == PropertyAccessKind::ToPropertyKey {
+            let Some(dst) = site.dst_local else {
+                return Ok(false);
+            };
+            let Some(value) = read_vreg(site.base, locals, arguments, constants) else {
+                return Ok(false);
+            };
+            let converted = match value {
+                RuntimeValue::Symbol(_) | RuntimeValue::String(_) => value.clone(),
+                RuntimeValue::Scalar(word)
+                    if word
+                        .as_i32()
+                        .is_some_and(|n| (0..SMALL_INDEX_KEY_CACHE_LEN as i32).contains(&n)) =>
+                {
+                    let idx = word.as_i32().unwrap_or(0) as usize;
+                    RuntimeValue::String(self.small_index_key(idx))
+                }
+                _ if value.is_string_like() || value.as_scalar().is_some() || value.is_bigint() => {
+                    value.to_js_string()
+                }
+                _ => return Ok(false),
+            };
+            if let Some(slot) = locals.get_mut(dst as usize) {
+                *slot = converted;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         if site.direct {
             self.stats.property_cache_misses += 1;
             return Ok(false);
@@ -258,7 +299,7 @@ impl BaselineHook for BaselineTier<'_> {
         let access_kind = match site.kind {
             PropertyAccessKind::GetById | PropertyAccessKind::GetByVal => AccessKind::Get,
             PropertyAccessKind::PutById | PropertyAccessKind::PutByVal => AccessKind::Put,
-            PropertyAccessKind::PutByValDirect => {
+            PropertyAccessKind::PutByValDirect | PropertyAccessKind::ToPropertyKey => {
                 self.stats.property_cache_misses += 1;
                 return Ok(false);
             }

@@ -162,6 +162,7 @@ pub enum SlowExitReason {
     NonInt32OrBooleanCondition = 4,
     DirectSlowCall = 5,
     ThrowStaticError = 6,
+    NonScalarPredicate = 7,
 }
 
 impl SlowExitReason {
@@ -173,6 +174,7 @@ impl SlowExitReason {
             4 => Some(Self::NonInt32OrBooleanCondition),
             5 => Some(Self::DirectSlowCall),
             6 => Some(Self::ThrowStaticError),
+            7 => Some(Self::NonScalarPredicate),
             _ => None,
         }
     }
@@ -206,6 +208,7 @@ pub enum PropertyAccessKind {
     GetByVal,
     PutByVal,
     PutByValDirect,
+    ToPropertyKey,
 }
 
 /// Static operand metadata for a compiled property access site.
@@ -869,6 +872,12 @@ pub fn compile_baseline_candidate(
                         | "op_get_by_val"
                         | "op_put_by_val"
                         | "op_put_by_val_direct"
+                        | "op_to_property_key"
+                        | "op_is_object"
+                        | "op_is_callable"
+                        | "op_is_number"
+                        | "op_is_boolean"
+                        | "op_to_this"
                         | "op_get_from_scope"
                         | "op_put_to_scope"
                         | "op_get_from_arguments"
@@ -2148,6 +2157,78 @@ fn compile_validated_block(
                 enc.decq_r(Gpr::R13);
                 emit_store_local(&mut enc, Gpr::Rax, dst)?;
             }
+            "op_is_object" | "op_is_callable" => {
+                // Every marshaled JS scalar (`Number`, `Boolean`, `null`, `undefined`) has
+                // `(word & NOT_CELL_MASK) != 0` and is never an object or callable.
+                // Synthetic non-scalar cells slow-exit before budget/store so the VM inspects
+                // the actual heap value (`Object`, `RegExp`, `String`, `Symbol`, `BigInt`).
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rsi)?;
+                enc.movq_i64r(NOT_CELL_MASK, Gpr::Rcx);
+                enc.testq_rr(Gpr::Rcx, Gpr::Rsi);
+                let is_cell = enc.je_rel32();
+                pending_slows.push(PendingSlow {
+                    site: is_cell,
+                    pc,
+                    reason: SlowExitReason::NonScalarPredicate,
+                });
+                enc.movl_i32r(VALUE_FALSE as i32, Gpr::Rax);
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_is_number" => {
+                // `Word::is_number` holds iff `(word & NUMBER_TAG) != 0`; synthetic non-scalar
+                // cells keep their top 16 bits clear so this check is exact for all values.
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rsi)?;
+                enc.testq_rr(Gpr::R14, Gpr::Rsi);
+                enc.setcc_r(Condition::NotEqual, Gpr::Rax);
+                enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+                enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_is_boolean" => {
+                // `VALUE_FALSE = 6` and `VALUE_TRUE = 7` are the only words with
+                // `(word & !1) == VALUE_FALSE`.
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                emit_load_vreg(&mut enc, src, Gpr::Rax)?;
+                enc.andq_ir(!1i32, Gpr::Rax);
+                enc.cmpq_ir(VALUE_FALSE as i32, Gpr::Rax);
+                enc.setcc_r(Condition::Equal, Gpr::Rax);
+                enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
+                enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
+                enc.decq_r(Gpr::R13);
+                emit_store_local(&mut enc, Gpr::Rax, dst)?;
+            }
+            "op_to_this" => {
+                let _receiver = expect_source(inst, 0, locals, arg_limit, block.constants().len())?;
+                let Some(mode) = inst.operands().nth(1).map(|op| op.raw) else {
+                    return Err(CompileError::Refused(RefusalReason::UnsupportedOpcode {
+                        offset: pc,
+                        opcode,
+                    }));
+                };
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                if mode == 0 {
+                    // Strict mode `op_to_this` leaves `this` untouched and only accounts budget.
+                    enc.decq_r(Gpr::R13);
+                } else {
+                    // Sloppy mode boxes primitive/nullish receivers in the interpreter.
+                    let site = enc.jmp_rel32();
+                    pending_slows.push(PendingSlow {
+                        site,
+                        pc,
+                        reason: SlowExitReason::DirectSlowCall,
+                    });
+                }
+            }
             "op_below" | "op_beloweq" => {
                 let dst = expect_local(inst, 0, locals)?;
                 let lhs = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
@@ -2157,33 +2238,83 @@ fn compile_validated_block(
                 } else {
                     Condition::BelowOrEqual
                 };
+                let lhs_u32 = const_int32(lhs, block.constants()).filter(|&v| v >= 0);
+                let rhs_u32 = const_int32(rhs, block.constants()).filter(|&v| v >= 0);
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
-                emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: lhs_bad,
-                    pc,
-                    reason: SlowExitReason::LhsNotInt32,
-                });
-                let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: rhs_bad,
-                    pc,
-                    reason: SlowExitReason::RhsNotInt32,
-                });
-                // `Word::get_u32()` requires both Int32 values to be non-negative.
-                enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
-                enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
-                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
-                let neg = enc.js_rel32();
-                pending_slows.push(PendingSlow {
-                    site: neg,
-                    pc,
-                    reason: SlowExitReason::Int32Overflow,
-                });
-                enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                enc.setcc_r(cond, Gpr::Rax);
+                match (lhs_u32, rhs_u32) {
+                    (Some(lc), Some(rc)) => {
+                        let res = if opcode.name == "op_below" {
+                            (lc as u32) < (rc as u32)
+                        } else {
+                            (lc as u32) <= (rc as u32)
+                        };
+                        enc.movl_i32r(if res { 1 } else { 0 }, Gpr::Rax);
+                    }
+                    (None, Some(rc)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.cmpl_ir(rc, Gpr::Rsi);
+                        enc.setcc_r(cond, Gpr::Rax);
+                    }
+                    (Some(lc), None) => {
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.cmpl_ir(lc, Gpr::Rdx);
+                        enc.setcc_r(swap_condition(cond), Gpr::Rax);
+                    }
+                    (None, None) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        // `Word::get_u32()` requires both Int32 values to be non-negative.
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                        enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                        enc.setcc_r(cond, Gpr::Rax);
+                    }
+                }
                 enc.movzbl_rr(Gpr::Rax, Gpr::Rax);
                 enc.addl_ir(VALUE_FALSE as i32, Gpr::Rax);
                 enc.decq_r(Gpr::R13);
@@ -2493,38 +2624,102 @@ fn compile_validated_block(
                 } else {
                     Condition::BelowOrEqual
                 };
+                let lhs_u32 = const_int32(lhs, block.constants()).filter(|&v| v >= 0);
+                let rhs_u32 = const_int32(rhs, block.constants()).filter(|&v| v >= 0);
 
                 emit_budget_check(&mut enc, pc, &mut pending_budgets);
-                emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
-                emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
-                let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: lhs_bad,
-                    pc,
-                    reason: SlowExitReason::LhsNotInt32,
-                });
-                let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
-                pending_slows.push(PendingSlow {
-                    site: rhs_bad,
-                    pc,
-                    reason: SlowExitReason::RhsNotInt32,
-                });
-                enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
-                enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
-                enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
-                let neg = enc.js_rel32();
-                pending_slows.push(PendingSlow {
-                    site: neg,
-                    pc,
-                    reason: SlowExitReason::Int32Overflow,
-                });
-                enc.decq_r(Gpr::R13);
-                enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
-                let taken = enc.jcc_rel32_cond(cond);
-                pending_jumps.push(PendingJump {
-                    site: taken,
-                    target_bc,
-                });
+                match (lhs_u32, rhs_u32) {
+                    (Some(lc), Some(rc)) => {
+                        let taken = if opcode.name == "op_jbelow" {
+                            (lc as u32) < (rc as u32)
+                        } else {
+                            (lc as u32) <= (rc as u32)
+                        };
+                        enc.decq_r(Gpr::R13);
+                        if taken {
+                            let site = enc.jmp_rel32();
+                            pending_jumps.push(PendingJump { site, target_bc });
+                        }
+                    }
+                    (None, Some(rc)) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        enc.testl_rr(Gpr::Rsi, Gpr::Rsi);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.cmpl_ir(rc, Gpr::Rsi);
+                        let taken = enc.jcc_rel32_cond(cond);
+                        pending_jumps.push(PendingJump {
+                            site: taken,
+                            target_bc,
+                        });
+                    }
+                    (Some(lc), None) => {
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.testl_rr(Gpr::Rdx, Gpr::Rdx);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.cmpl_ir(lc, Gpr::Rdx);
+                        let taken = enc.jcc_rel32_cond(swap_condition(cond));
+                        pending_jumps.push(PendingJump {
+                            site: taken,
+                            target_bc,
+                        });
+                    }
+                    (None, None) => {
+                        emit_load_vreg(&mut enc, lhs, Gpr::Rsi)?;
+                        emit_load_vreg(&mut enc, rhs, Gpr::Rdx)?;
+                        let lhs_bad = enc.branch_if_not_int32(Gpr::Rsi, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: lhs_bad,
+                            pc,
+                            reason: SlowExitReason::LhsNotInt32,
+                        });
+                        let rhs_bad = enc.branch_if_not_int32(Gpr::Rdx, Gpr::R14);
+                        pending_slows.push(PendingSlow {
+                            site: rhs_bad,
+                            pc,
+                            reason: SlowExitReason::RhsNotInt32,
+                        });
+                        enc.movl_rr(Gpr::Rsi, Gpr::Rcx);
+                        enc.orl_rr(Gpr::Rdx, Gpr::Rcx);
+                        enc.testl_rr(Gpr::Rcx, Gpr::Rcx);
+                        let neg = enc.js_rel32();
+                        pending_slows.push(PendingSlow {
+                            site: neg,
+                            pc,
+                            reason: SlowExitReason::Int32Overflow,
+                        });
+                        enc.decq_r(Gpr::R13);
+                        enc.cmpl_rr(Gpr::Rdx, Gpr::Rsi);
+                        let taken = enc.jcc_rel32_cond(cond);
+                        pending_jumps.push(PendingJump {
+                            site: taken,
+                            target_bc,
+                        });
+                    }
+                }
             }
             "op_jless" | "op_jlesseq" | "op_jgreater" | "op_jgreatereq" | "op_jnless"
             | "op_jnlesseq" | "op_jngreater" | "op_jngreatereq" | "op_jeq" | "op_jneq"
@@ -2754,6 +2949,32 @@ fn compile_validated_block(
                     enc.patch_rel32(fallthrough, after)
                         .map_err(|e| CompileError::Refused(RefusalReason::Link(e)))?;
                 }
+            }
+            "op_to_property_key" => {
+                let dst = expect_local(inst, 0, locals)?;
+                let src = expect_source(inst, 1, locals, arg_limit, block.constants().len())?;
+                let resume_pc = pc + inst.size();
+                emit_budget_check(&mut enc, pc, &mut pending_budgets);
+                let site = enc.jmp_rel32();
+                property_sites.insert(
+                    pc,
+                    PropertySite {
+                        kind: PropertyAccessKind::ToPropertyKey,
+                        dst_local: Some(dst),
+                        base: src,
+                        key_const_index: None,
+                        key_vreg: None,
+                        value_vreg: None,
+                        direct: false,
+                        strict: false,
+                        resume_pc,
+                    },
+                );
+                pending_properties.push(PendingProperty {
+                    site,
+                    pc,
+                    resume_pc,
+                });
             }
             "op_get_by_id" => {
                 let dst = expect_local(inst, 0, locals)?;
@@ -3972,6 +4193,10 @@ fn swap_condition(cond: Condition) -> Condition {
         Condition::LessOrEqual => Condition::GreaterOrEqual,
         Condition::Greater => Condition::Less,
         Condition::GreaterOrEqual => Condition::LessOrEqual,
+        Condition::Below => Condition::Above,
+        Condition::BelowOrEqual => Condition::AboveOrEqual,
+        Condition::Above => Condition::Below,
+        Condition::AboveOrEqual => Condition::BelowOrEqual,
         other => other,
     }
 }
@@ -4457,5 +4682,329 @@ mod tests {
         };
         assert_eq!(value, RuntimeValue::Scalar(ValueBits::from_i32(42)));
         assert_eq!(b3, b2 - 2); // charged 1 for op_put_by_id + 1 for op_ret
+    }
+
+    #[test]
+    fn loop_predicates_and_to_this_preserve_semantics_slow_exits_and_budgets() {
+        let arg0 = FIRST_ARGUMENT_REGISTER;
+        let scalars = [
+            RuntimeValue::Scalar(ValueBits::from_i32(0)),
+            RuntimeValue::Scalar(ValueBits::from_i32(-7)),
+            RuntimeValue::Scalar(ValueBits::from_number_purified(1.5)),
+            RuntimeValue::Scalar(ValueBits::from_number_purified(-0.0)),
+            RuntimeValue::Scalar(ValueBits::nan()),
+            RuntimeValue::Scalar(ValueBits::from_bool(false)),
+            RuntimeValue::Scalar(ValueBits::from_bool(true)),
+            RuntimeValue::Scalar(ValueBits::NULL),
+            RuntimeValue::Scalar(ValueBits::UNDEFINED),
+        ];
+        let str_cell = RuntimeValue::String(std::sync::Arc::from(
+            "abc".encode_utf16().collect::<Vec<u16>>(),
+        ));
+
+        for op in [
+            "op_is_object",
+            "op_is_callable",
+            "op_is_number",
+            "op_is_boolean",
+        ] {
+            let mut emitter = Emitter::new();
+            emitter.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+            let pred_pc = emitter.position();
+            emitter
+                .emit(
+                    opcode_id(op).unwrap(),
+                    &[Value::Register(-1), Value::Register(arg0)],
+                )
+                .unwrap();
+            emitter
+                .emit(opcode_id("op_ret").unwrap(), &[Value::Register(-1)])
+                .unwrap();
+            let code = emitter.finish().unwrap();
+            let view = BlockView::new(&code, &[], 1, 1, &[]);
+            let compiled = compile_validated_block(Some(0), view, None).unwrap();
+
+            assert_eq!(
+                compiled
+                    .execute_entry(std::slice::from_ref(&scalars[0]), 1)
+                    .unwrap(),
+                NativeExecution::BudgetExceeded { pc: pred_pc }
+            );
+
+            for val in &scalars {
+                let expected = match op {
+                    "op_is_object" | "op_is_callable" => false,
+                    "op_is_number" => val.as_scalar().is_some_and(ValueBits::is_number),
+                    "op_is_boolean" => val.as_scalar().is_some_and(ValueBits::is_boolean),
+                    _ => unreachable!(),
+                };
+                let NativeExecution::Return {
+                    value,
+                    remaining_budget,
+                } = compiled
+                    .execute_entry(std::slice::from_ref(val), 10)
+                    .unwrap()
+                else {
+                    panic!("expected native return for {op} on {val:?}");
+                };
+                assert_eq!(
+                    value,
+                    RuntimeValue::Scalar(ValueBits::from_bool(expected)),
+                    "{op} mismatch on {val:?}"
+                );
+                assert_eq!(remaining_budget, 7);
+            }
+
+            let res = compiled
+                .execute_entry(std::slice::from_ref(&str_cell), 10)
+                .unwrap();
+            match op {
+                "op_is_object" | "op_is_callable" => {
+                    assert_eq!(
+                        res,
+                        NativeExecution::SlowExit {
+                            pc: pred_pc,
+                            reason: SlowExitReason::NonScalarPredicate,
+                            remaining_budget: 9,
+                        }
+                    );
+                }
+                "op_is_number" | "op_is_boolean" => {
+                    assert_eq!(
+                        res,
+                        NativeExecution::Return {
+                            value: RuntimeValue::Scalar(ValueBits::from_bool(false)),
+                            remaining_budget: 7,
+                        }
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        // Strict `op_to_this` (mode = 0) charges 1 instruction and returns `arg0`.
+        let mut strict_em = Emitter::new();
+        strict_em.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+        let strict_pc = strict_em.position();
+        strict_em
+            .emit(
+                opcode_id("op_to_this").unwrap(),
+                &[
+                    Value::Register(arg0),
+                    Value::Unsigned(0),
+                    Value::Unsigned(0),
+                ],
+            )
+            .unwrap();
+        strict_em
+            .emit(opcode_id("op_ret").unwrap(), &[Value::Register(arg0)])
+            .unwrap();
+        let strict_code = strict_em.finish().unwrap();
+        let strict_compiled =
+            compile_validated_block(Some(0), BlockView::new(&strict_code, &[], 1, 1, &[]), None)
+                .unwrap();
+        assert_eq!(
+            strict_compiled
+                .execute_entry(&[RuntimeValue::Scalar(ValueBits::from_i32(42))], 1)
+                .unwrap(),
+            NativeExecution::BudgetExceeded { pc: strict_pc }
+        );
+        assert_eq!(
+            strict_compiled
+                .execute_entry(&[RuntimeValue::Scalar(ValueBits::from_i32(42))], 10)
+                .unwrap(),
+            NativeExecution::Return {
+                value: RuntimeValue::Scalar(ValueBits::from_i32(42)),
+                remaining_budget: 7,
+            }
+        );
+
+        // Sloppy `op_to_this` (mode = 1) slow-exits at exact PC without decrementing budget.
+        let mut sloppy_em = Emitter::new();
+        sloppy_em.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+        let sloppy_pc = sloppy_em.position();
+        sloppy_em
+            .emit(
+                opcode_id("op_to_this").unwrap(),
+                &[
+                    Value::Register(arg0),
+                    Value::Unsigned(1),
+                    Value::Unsigned(0),
+                ],
+            )
+            .unwrap();
+        sloppy_em
+            .emit(opcode_id("op_ret").unwrap(), &[Value::Register(arg0)])
+            .unwrap();
+        let sloppy_code = sloppy_em.finish().unwrap();
+        let sloppy_compiled =
+            compile_validated_block(Some(0), BlockView::new(&sloppy_code, &[], 1, 1, &[]), None)
+                .unwrap();
+        assert_eq!(
+            sloppy_compiled
+                .execute_entry(&[RuntimeValue::Scalar(ValueBits::UNDEFINED)], 10)
+                .unwrap(),
+            NativeExecution::SlowExit {
+                pc: sloppy_pc,
+                reason: SlowExitReason::DirectSlowCall,
+                remaining_budget: 9,
+            }
+        );
+    }
+
+    #[test]
+    fn unsigned_below_and_jbelow_constant_specializations_and_guards() {
+        let constants = [
+            RuntimeValue::Scalar(ValueBits::from_i32(0)),
+            RuntimeValue::Scalar(ValueBits::from_i32(1)),
+            RuntimeValue::Scalar(ValueBits::from_i32(5)),
+            RuntimeValue::Scalar(ValueBits::from_i32(10)),
+        ];
+        let arg0 = FIRST_ARGUMENT_REGISTER;
+        let arg1 = FIRST_ARGUMENT_REGISTER + 1;
+        let c5 = FIRST_CONSTANT_REGISTER + 2;
+        let c10 = FIRST_CONSTANT_REGISTER + 3;
+
+        for (op, is_eq) in [("op_below", false), ("op_beloweq", true)] {
+            for (lhs_reg, rhs_reg, params, pairs) in [
+                (
+                    arg0,
+                    arg1,
+                    2,
+                    vec![(0, 5, true), (5, 5, is_eq), (6, 5, false)],
+                ),
+                (
+                    arg0,
+                    c5,
+                    1,
+                    vec![(0, 5, true), (5, 5, is_eq), (6, 5, false)],
+                ),
+                (
+                    c5,
+                    arg0,
+                    1,
+                    vec![(5, 0, false), (5, 5, is_eq), (5, 6, true)],
+                ),
+                (c5, c10, 0, vec![(5, 10, true)]),
+                (c10, c5, 0, vec![(10, 5, false)]),
+            ] {
+                let mut em = Emitter::new();
+                em.emit(opcode_id("op_enter").unwrap(), &[]).unwrap();
+                let cmp_pc = em.position();
+                em.emit(
+                    opcode_id(op).unwrap(),
+                    &[
+                        Value::Register(-1),
+                        Value::Register(lhs_reg),
+                        Value::Register(rhs_reg),
+                    ],
+                )
+                .unwrap();
+                em.emit(opcode_id("op_ret").unwrap(), &[Value::Register(-1)])
+                    .unwrap();
+                let code = em.finish().unwrap();
+                let compiled = compile_validated_block(
+                    Some(0),
+                    BlockView::new(&code, &constants, 1, params, &[]),
+                    None,
+                )
+                .unwrap();
+
+                for (a, b, expected) in pairs {
+                    let args: Vec<RuntimeValue> = match params {
+                        0 => vec![],
+                        1 if lhs_reg == arg0 => vec![RuntimeValue::Scalar(ValueBits::from_i32(a))],
+                        1 => vec![RuntimeValue::Scalar(ValueBits::from_i32(b))],
+                        _ => vec![
+                            RuntimeValue::Scalar(ValueBits::from_i32(a)),
+                            RuntimeValue::Scalar(ValueBits::from_i32(b)),
+                        ],
+                    };
+                    assert_eq!(
+                        compiled.execute_entry(&args, 10).unwrap(),
+                        NativeExecution::Return {
+                            value: RuntimeValue::Scalar(ValueBits::from_bool(expected)),
+                            remaining_budget: 7,
+                        },
+                        "{op} ({a}, {b}) failed"
+                    );
+                }
+
+                if params == 1 {
+                    let neg = RuntimeValue::Scalar(ValueBits::from_i32(-1));
+                    assert_eq!(
+                        compiled.execute_entry(&[neg], 10).unwrap(),
+                        NativeExecution::SlowExit {
+                            pc: cmp_pc,
+                            reason: SlowExitReason::Int32Overflow,
+                            remaining_budget: 9,
+                        }
+                    );
+                    let dbl = RuntimeValue::Scalar(ValueBits::from_number_purified(2.5));
+                    let expected_reason = if lhs_reg == arg0 {
+                        SlowExitReason::LhsNotInt32
+                    } else {
+                        SlowExitReason::RhsNotInt32
+                    };
+                    assert_eq!(
+                        compiled.execute_entry(&[dbl], 10).unwrap(),
+                        NativeExecution::SlowExit {
+                            pc: cmp_pc,
+                            reason: expected_reason,
+                            remaining_budget: 9,
+                        }
+                    );
+                }
+            }
+        }
+
+        for (op, is_eq) in [("op_jbelow", false), ("op_jbeloweq", true)] {
+            for (lhs_reg, rhs_reg, params, pairs) in [
+                (
+                    arg0,
+                    c5,
+                    1,
+                    vec![(0, 5, 1), (5, 5, i32::from(is_eq)), (9, 5, 0)],
+                ),
+                (
+                    c5,
+                    arg0,
+                    1,
+                    vec![(5, 0, 0), (5, 5, i32::from(is_eq)), (5, 9, 1)],
+                ),
+                (c5, c10, 0, vec![(5, 10, 1)]),
+                (c10, c5, 0, vec![(10, 5, 0)]),
+            ] {
+                let (compiled, branch_pc) =
+                    compile_fused_branch_block(op, lhs_reg, rhs_reg, &constants, params);
+                for (a, b, expected) in pairs {
+                    let args: Vec<RuntimeValue> = match params {
+                        0 => vec![],
+                        1 if lhs_reg == arg0 => vec![RuntimeValue::Scalar(ValueBits::from_i32(a))],
+                        _ => vec![RuntimeValue::Scalar(ValueBits::from_i32(b))],
+                    };
+                    assert_eq!(
+                        compiled.execute_entry(&args, 10).unwrap(),
+                        NativeExecution::Return {
+                            value: RuntimeValue::Scalar(ValueBits::from_i32(expected)),
+                            remaining_budget: 7,
+                        },
+                        "{op} ({a}, {b}) failed"
+                    );
+                }
+                if params == 1 {
+                    assert_eq!(
+                        compiled
+                            .execute_entry(&[RuntimeValue::Scalar(ValueBits::from_i32(-3))], 10)
+                            .unwrap(),
+                        NativeExecution::SlowExit {
+                            pc: branch_pc,
+                            reason: SlowExitReason::Int32Overflow,
+                            remaining_budget: 9,
+                        }
+                    );
+                }
+            }
+        }
     }
 }
