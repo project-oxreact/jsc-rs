@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Original Rust code is BSD-3-Clause. Adapted from WebKit 6468bf53e0a3
 // bytecode/ExecutionCounter.{cpp,h}, bytecode/UnlinkedCodeBlock.cpp
-// and runtime/OptionsList.h. See tiering/WEBKIT-LICENSES for notices.
+// bytecode/CodeBlock.cpp, llint/LLIntSlowPaths.cpp and runtime/OptionsList.h.
+// See tiering/WEBKIT-LICENSES for the original notices and terms.
 
 //! Execution thresholds for tiering. A checkpoint can trigger a new
 //! countdown when executable memory pressure moves the target. The
@@ -108,25 +109,54 @@ impl ExecutionCounter {
     }
 }
 
+const BASELINE_WARM_UP: i32 = 500;
+const SCALE_CALLS_AT: usize = 50_000;
+
 /// Per-block interpreter feedback. Once a site is recorded the counter
-/// stays at that checkpoint until a new compilation policy is installed.
+/// stays at that checkpoint. Large blocks that run straight through need
+/// more calls to justify compilation, but loops can still trigger it early.
 #[derive(Debug)]
 pub struct WarmUp {
     counter: Cell<ExecutionCounter>,
     first: Cell<Option<Opportunity>>,
+    call_threshold: f64,
 }
 
 impl Default for WarmUp {
     fn default() -> Self {
         // A newly compiled unlinked block has no optimization history.
         Self {
-            counter: Cell::new(ExecutionCounter::new(Tier::Baseline, 500)),
+            counter: Cell::new(ExecutionCounter::new(Tier::Baseline, BASELINE_WARM_UP)),
             first: Cell::new(None),
+            call_threshold: f64::from(BASELINE_WARM_UP),
         }
     }
 }
 
 impl WarmUp {
+    // The emitter has validated the stream. WebKit computes bytecodeCost
+    // in opcode and operand slots. Wide prefixes and operand padding never
+    // contribute, so the encoded length gives a cheap upper bound.
+    pub(crate) fn for_bytecode(bytes: &[u8]) -> Self {
+        let mut state = Self::default();
+        if bytes.len() >= SCALE_CALLS_AT {
+            let cost: usize = crate::bytecode::instructions(bytes)
+                .map(|inst| {
+                    1 + inst
+                        .expect("validated compiler bytecode")
+                        .opcode()
+                        .operands
+                        .len()
+                })
+                .sum();
+            if cost >= SCALE_CALLS_AT {
+                let scale = 0.825914 + 0.061504 * (cost as f64 + 1.02406).sqrt();
+                state.call_threshold *= scale;
+            }
+        }
+        state
+    }
+
     pub fn points(&self) -> f64 {
         self.counter.get().count()
     }
@@ -145,9 +175,55 @@ impl WarmUp {
             Event::Loop => 1,
             Event::Return => 10,
         };
-        if counter.advance(weight) && counter.check(1.0) {
+        if counter.advance(weight)
+            && counter.check(1.0)
+            && (event == Event::Loop || counter.count() >= self.call_threshold)
+        {
             self.first.set(Some(Opportunity { event, offset }));
         }
         self.counter.set(counter);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytecode::{OPCODES, WIDE16};
+
+    #[test]
+    fn call_threshold_uses_operand_slots_and_exempts_loops() {
+        let nop = OPCODES.iter().find(|op| op.name == "op_nop").unwrap().id;
+        let small = WarmUp::for_bytecode(&vec![nop; SCALE_CALLS_AT - 1]);
+        let wide = WarmUp::for_bytecode(&[WIDE16, nop].repeat(SCALE_CALLS_AT / 2));
+        let big = WarmUp::for_bytecode(&vec![nop; SCALE_CALLS_AT]);
+        let looping = WarmUp::for_bytecode(&vec![nop; SCALE_CALLS_AT]);
+        for state in [&small, &wide, &big, &looping] {
+            for _ in 0..34 {
+                state.observe(Event::Entry, 0);
+                state.observe(Event::Return, 1);
+            }
+        }
+        assert!(small.opportunity().is_some());
+        assert!(wide.opportunity().is_some());
+        assert_eq!(big.opportunity(), None);
+        assert_eq!(looping.points(), 510.0);
+        looping.observe(Event::Loop, 10);
+        assert_eq!(
+            looping.opportunity(),
+            Some(Opportunity {
+                event: Event::Loop,
+                offset: 10
+            })
+        );
+        // A block costing 50,000 slots crosses 7,289.38 points on return 486.
+        for _ in 34..485 {
+            big.observe(Event::Entry, 0);
+            big.observe(Event::Return, 1);
+            assert!(big.opportunity().is_none());
+        }
+        big.observe(Event::Entry, 0);
+        big.observe(Event::Return, 1);
+        assert_eq!(big.opportunity().unwrap().event, Event::Return);
+        assert_eq!(big.points(), 7290.0);
     }
 }

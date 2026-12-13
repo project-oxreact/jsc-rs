@@ -492,9 +492,11 @@ impl<'a> Compiler<'a> {
     fn finish(mut self, parameters: usize, kind: FunctionKind) -> Result<Block<Builtin>> {
         debug_assert_eq!(self.scopes.len(), self.base + 1);
         self.leave_scope();
+        let code = self.out.finish()?;
         Ok(Block {
             level: self.level,
-            code: self.out.finish()?,
+            warm_up: crate::tiering::WarmUp::for_bytecode(&code.bytes),
+            code,
             constants: self.constants,
             locals: self.locals as usize,
             parameters,
@@ -504,7 +506,6 @@ impl<'a> Compiler<'a> {
             handlers: self.handlers,
             expression_spans: self.expression_spans,
             spread_sites: self.spread_sites,
-            warm_up: Default::default(),
             arithmetic_profiles: self.arithmetic_profiles,
             environments: self.environments,
         })
