@@ -195,9 +195,44 @@ fn shortest_decimal_parts(magnitude: f64) -> (String, i32) {
         return parts;
     }
     if let Some(decimal) = compact_exact_decimal(magnitude) {
+        if let Some(parts) = shortest_from_exact(&decimal, magnitude) {
+            return parts;
+        }
         return shortest_components(&decimal, magnitude);
     }
     shortest_components(&exact_decimal(magnitude), magnitude)
+}
+
+/// Returns the shortest digits when `decimal` already is a shortest
+/// representation with at most seventeen significant digits.
+///
+/// The exact coefficient represents the value uniquely, so it is the chosen
+/// candidate at its own digit count. A shorter representation exists exactly
+/// when one of the two adjacent decimals with one fewer digit parses back to
+/// the value; if neither does, no coarser decimal can either, since coarser
+/// grids are subsets. Returning `None` lets the general selector handle that
+/// case and the reference tie rule.
+fn shortest_from_exact(decimal: &ExactDecimal, magnitude: f64) -> Option<(String, i32)> {
+    let (digits, exponent) = normalize(decimal.digits.clone(), decimal.exponent);
+    let length = digits.len();
+    if length == 0 || length > 17 {
+        return None;
+    }
+    let scientific_exponent = exponent + length as i32 - 1;
+    if length == 1 {
+        return Some((digits, scientific_exponent));
+    }
+
+    let prefix = &digits[..length - 1];
+    let unit_exponent = exponent + 1;
+    if parses_to(prefix, unit_exponent, magnitude) {
+        return None;
+    }
+    let (ceiling, ceiling_exponent) = increment_with_carry(prefix, unit_exponent);
+    if parses_to(&ceiling, ceiling_exponent, magnitude) {
+        return None;
+    }
+    Some((digits, scientific_exponent))
 }
 
 /// Formats `value` like `Number.prototype.toString(radix)`.
@@ -1551,6 +1586,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_shortest_shortcut_matches_the_selector() {
+        for value in [0.5, 1.5, 2.25, 0.75, 0.125, 255.5, 123.25] {
+            let decimal = compact_exact_decimal(value).expect("compact expansion");
+            let shortcut = shortest_from_exact(&decimal, value).expect("short exact form");
+            assert_eq!(
+                shortcut,
+                shortest_components(&decimal, value),
+                "value {value}"
+            );
+        }
+        // 2^-32 has a 23-digit exact expansion; it must not take the shortcut.
+        let value = 2f64.powi(-32);
+        let decimal = compact_exact_decimal(value).expect("compact expansion");
+        assert!(shortest_from_exact(&decimal, value).is_none());
+    }
+
+    #[test]
     fn shortest_integer_parts_rejects_large_or_fractional_values() {
         assert_eq!(
             shortest_integer_parts(1200.0),
@@ -2225,6 +2277,81 @@ mod tests {
         assert_eq!(
             to_string_radix(f64::MAX, 36).unwrap(),
             "1a1e4vngaiku6scyil2a1vcbg6qvbzjfseu5nty6qyr6ft0fmxyr3nmwlm21axdq6ed914edar7zmc0m6nphl75ran22ulsb7gk2x0w8eh76j4mr2dvcv9tlpr9qo3ap6my00o4k4hhs2393945uo1rspbz2qhhhvhwp0k4z956e50710y4rp9wvby29lpsvd8xlurk"
+        );
+    }
+
+    #[test]
+    #[ignore = "timing only; run with --ignored --nocapture"]
+    fn decimal_fast_path_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // A bounded mix of ordinary script numbers, all covered by the
+        // shortest fast path except the exact 0.1 case.
+        let shortest = [
+            1.0, 42.0, 1234.0, 1e15, 0.5, 1.5, 2.25, 255.5, 0.75, 0.125, 0.1,
+        ];
+        let fixed = [1.0, 42.0, 1.5, 0.1, 1.005, 255.5];
+        let significant = [1.0, 42.0, 1.5, 0.1, 123.456, 255.5];
+        const ROUNDS: usize = 2_000;
+
+        let time = |mut body: Box<dyn FnMut()>| {
+            body(); // warm up
+            let start = Instant::now();
+            for _ in 0..ROUNDS {
+                body();
+            }
+            start.elapsed()
+        };
+
+        let shortest_fast = time(Box::new(|| {
+            for value in shortest {
+                black_box(to_string(black_box(value)));
+            }
+        }));
+        let shortest_exact = time(Box::new(|| {
+            for value in shortest {
+                black_box(to_string_exact(black_box(value)));
+            }
+        }));
+        let fixed_fast = time(Box::new(|| {
+            for value in fixed {
+                black_box(to_fixed(black_box(value), 2).unwrap());
+            }
+        }));
+        let fixed_exact = time(Box::new(|| {
+            for value in fixed {
+                black_box(to_fixed_exact(black_box(value), 2));
+            }
+        }));
+        let significant_fast = time(Box::new(|| {
+            for value in significant {
+                black_box(to_exponential(black_box(value), Some(2)).unwrap());
+            }
+        }));
+        let significant_exact = time(Box::new(|| {
+            for value in significant {
+                black_box(to_exponential_exact(black_box(value), Some(2)));
+            }
+        }));
+
+        let per_op = |elapsed: std::time::Duration, count: usize| {
+            elapsed.as_nanos() as f64 / (ROUNDS * count) as f64
+        };
+        eprintln!(
+            "shortest ns/op fast={:.1} exact={:.1}",
+            per_op(shortest_fast, shortest.len()),
+            per_op(shortest_exact, shortest.len())
+        );
+        eprintln!(
+            "toFixed ns/op fast={:.1} exact={:.1}",
+            per_op(fixed_fast, fixed.len()),
+            per_op(fixed_exact, fixed.len())
+        );
+        eprintln!(
+            "toExponential ns/op fast={:.1} exact={:.1}",
+            per_op(significant_fast, significant.len()),
+            per_op(significant_exact, significant.len())
         );
     }
 }
