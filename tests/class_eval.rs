@@ -51,6 +51,26 @@ const CASES: &[(&str, &str)] = &[
         "class A{constructor(v){if(v)throw 6}}class B extends A{constructor(){try{eval(\"super(1)\")}catch(e){print(e)}eval(\"super(0)\");print(this.y)}y=8}new B",
         "6\n8",
     ),
+    (
+        "for(let s of [\"arguments\",\"{arguments}\",\"()=>arguments\",\"eval('arguments')\",\"async()=>arguments\",\"if(false) arguments\"])try{class C{x=()=>eval(s)}new C().x()}catch(e){print(e.name)}",
+        "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError",
+    ),
+    (
+        "class A{get v(){return this.#v}#v=2}class C extends A{#n=4; x=()=>eval(\"this.#n+super.v\");static #x=()=>eval(\"()=>arguments\");static test(){try{this.#x()}catch(e){print(e.message)}}}let f=new C().x;gc();print(f());C.test()",
+        "6\nUnexpected identifier 'arguments'. arguments is not valid in this context.",
+    ),
+    (
+        "class C{x=eval(\"(function(a=arguments){return a.length})()\");y=eval(\"({m(){return eval('arguments[0]')}}).m(8)\");z=()=> (function(){return eval(\"arguments.length\")})(1,2);static{print(eval(\"arguments.length\"),typeof eval(\"()=>arguments\")())}}let c=new C;print(c.x,c.y,c.z())",
+        "0 object\n0 8 2",
+    ),
+    (
+        "class A{static m(){return this}}class B extends A{static #x=3;static {print(eval(\"super.m()===this\"),eval(\"this.#x\"))}static y=eval(\"super.m()===this\")}print(B.y)",
+        "true 3\ntrue",
+    ),
+    (
+        "try{class C{x=eval(\"super()\")}new C}catch(e){print(e.name,e.message)}try{class C{static x=()=>eval(\"eval('arguments')\")}C.x()}catch(e){print(e.name)}",
+        "SyntaxError Unexpected token '('. super call is not valid in this context.\nSyntaxError",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {
@@ -131,6 +151,7 @@ fn native_class_eval_stress() {
         .replace("1000", "3");
     assert_eq!(source.matches("i < 3").count(), 4);
     compare(&source, "");
+    compare(&stress("class-field-eval-arguments-in-nested-scope"), "");
 }
 
 #[test]

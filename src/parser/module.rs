@@ -76,7 +76,7 @@ impl Record {
 pub fn parse_module(source: &[u16]) -> Result<Module, ParseError> {
     let mut lexer = Lexer::utf16(source);
     lexer.mode = Mode::Module;
-    let mut p = new_parser(lexer, false);
+    let mut p = new_parser(lexer, Context::Script);
     p.await_mode = KeywordMode::Operator;
     let mut record = Record::default();
     while p.token.kind != TokenKind::Eof {

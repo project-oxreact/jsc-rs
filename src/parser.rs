@@ -79,8 +79,7 @@ pub(crate) fn parse_script(
     context: Context,
     private_names: HashSet<&str>,
 ) -> Result<Program, ParseError> {
-    let mut parser = script_parser(source, inherited_strict, context != Context::Script);
-    parser.context = context;
+    let mut parser = script_parser(source, inherited_strict, context);
     if !private_names.is_empty() {
         // Collect references left unresolved by classes in the eval source.
         // This outer scope predates the caller's function boundary, so it
@@ -100,16 +99,16 @@ pub(crate) fn parse_script(
     Ok(parser.program)
 }
 
-fn script_parser(source: &[u16], inherited_strict: bool, new_target: bool) -> Parser<'_> {
+fn script_parser(source: &[u16], inherited_strict: bool, context: Context) -> Parser<'_> {
     let mut lexer = Lexer::utf16(source);
     let strict = inherited_strict || strict_prologue(lexer.clone()).is_some();
     if strict {
         lexer.mode = Mode::StrictScript;
     }
-    new_parser(lexer, new_target)
+    new_parser(lexer, context)
 }
 
-fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
+fn new_parser(mut lexer: Lexer<'_>, context: Context) -> Parser<'_> {
     let strict = lexer.mode != Mode::Script;
     let end = lexer.position();
     let before_token = lexer.clone();
@@ -125,11 +124,7 @@ fn new_parser(mut lexer: Lexer<'_>, new_target: bool) -> Parser<'_> {
         },
         scopes: vec![Scope::default()],
         private_scopes: Vec::new(),
-        context: if new_target {
-            Context::Function
-        } else {
-            Context::Script
-        },
+        context,
         await_mode: KeywordMode::Identifier,
         top_level_await: false,
         yield_mode: KeywordMode::Identifier,
@@ -150,7 +145,7 @@ pub(crate) fn parse_dynamic_function(
     source: &[u16],
     parameters_end: usize,
 ) -> Parsed<(Program, FunctionId)> {
-    let mut parser = script_parser(source, false, false);
+    let mut parser = script_parser(source, false, Context::Script);
     parser.dynamic_parameters_end = Some(parameters_end);
     let start = parser.token.span.start;
     let id = parser
@@ -239,6 +234,9 @@ pub(crate) enum Context {
     Function,
     Method,
     DerivedConstructor,
+    // Unlike the source initializer, eval permits arguments in the
+    // parameter list of a nested ordinary function.
+    FieldEval,
     StaticBlock,
 }
 

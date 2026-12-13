@@ -19,6 +19,22 @@ pub(super) struct FunctionReferences {
     pub(super) kind: FunctionKind,
 }
 
+impl FunctionReferences {
+    // Arrows have no implicit bindings of their own. Resolve the context
+    // before parameter defaults, even if only nested eval uses the binding.
+    pub(super) fn eval_context(&self, outer: parser::Context) -> parser::Context {
+        if self.derived {
+            parser::Context::DerivedConstructor
+        } else if self.object_method || self.kind.is_class_member() {
+            parser::Context::Method
+        } else if matches!(self.kind, FunctionKind::Ordinary) {
+            parser::Context::Function
+        } else {
+            outer
+        }
+    }
+}
+
 pub(super) struct References {
     pub(super) templates: HashMap<ExprId, interpreter::TemplateSite>,
     pub(super) direct_eval: bool,

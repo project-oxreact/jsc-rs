@@ -15,6 +15,7 @@ struct Context {
     scopes: Vec<Scope>,
     level: u32,
     strict: bool,
+    caller: parser::Context,
     shell: bool,
     // Absolute function index shared with the enclosing constructor.
     instance_fields: Option<usize>,
@@ -29,6 +30,7 @@ pub(super) fn shell_compiler() -> interpreter::EvalCompiler<Builtin> {
         scopes: Vec::new(),
         level: 1,
         strict: false,
+        caller: parser::Context::Script,
         shell: true,
         instance_fields: None,
         cost: 1,
@@ -114,6 +116,7 @@ impl Compiler<'_> {
             scopes: self.eval_scopes(),
             level: self.level + 1,
             strict,
+            caller: self.eval_context,
             shell: self.shell,
             instance_fields: self.instance_fields,
             cost,
@@ -146,25 +149,6 @@ impl Context {
                 parser::parse(source).map(|tree| (tree, Goal::Load))
             }
             DynamicGoal::Eval => {
-                // Arrows inherit the nearest ordinary function's super
-                // binding. An ordinary nested function hides that of its
-                // enclosing method, even in its direct eval.
-                let context = self
-                    .scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| {
-                        if scope.contains_key("super.callee") {
-                            Some(parser::Context::DerivedConstructor)
-                        } else if scope.contains_key("super.home") {
-                            Some(parser::Context::Method)
-                        } else if scope.contains_key("new.target") {
-                            Some(parser::Context::Function)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(parser::Context::Script);
                 // Only expose spellings to the parser. Lowering resolves each
                 // use to the nearest captured field, method or accessor slot.
                 let private_names = self
@@ -174,7 +158,7 @@ impl Context {
                     .filter(|name| name.starts_with('#'))
                     .map(String::as_str)
                     .collect();
-                parser::parse_script(source, self.strict, context, private_names)
+                parser::parse_script(source, self.strict, self.caller, private_names)
                     .map(|tree| (tree, Goal::Eval))
             }
         }
@@ -277,6 +261,7 @@ impl Context {
         // A direct super call binds the captured receiver and runs the
         // same initializer as a call compiled in the constructor body.
         eval.instance_fields = self.instance_fields;
+        eval.eval_context = self.caller;
         eval.eval = true;
         eval.loaded = matches!(goal, Goal::Load);
         eval.emit("op_enter", &[])?;

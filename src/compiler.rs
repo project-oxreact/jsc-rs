@@ -566,6 +566,7 @@ struct Compiler<'a> {
     // Also inherited by arrows that may invoke super() for this constructor.
     instance_fields: Option<usize>,
     field_initializer: bool,
+    eval_context: parser::Context,
     in_static_block: bool,
     async_generator: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
@@ -807,6 +808,7 @@ impl<'a> Compiler<'a> {
             derived_this: None,
             instance_fields: None,
             field_initializer: false,
+            eval_context: parser::Context::Script,
             in_static_block: false,
             async_generator: false,
             expression_spans: HashMap::new(),

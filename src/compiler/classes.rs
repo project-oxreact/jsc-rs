@@ -723,6 +723,7 @@ impl Compiler<'_> {
         child.strict = true;
         child.hidden_body_names = self.hidden_body_names;
         child.field_initializer = true;
+        child.eval_context = parser::Context::FieldEval;
         child.emit("op_enter", &[])?;
         let receiver = child.snapshot(FIRST_ARGUMENT as i32 - 1)?;
         if install_brand {
@@ -809,6 +810,7 @@ impl Compiler<'_> {
         block.level = self.level + 1;
         block.strict = true;
         block.in_static_block = true;
+        block.eval_context = parser::Context::Method;
         block.hidden_body_names = self.hidden_body_names;
         block.emit("op_enter", &[])?;
         // Pinned JSC rejects direct arguments references, but arrows in

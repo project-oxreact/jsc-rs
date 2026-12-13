@@ -613,6 +613,10 @@ impl Parser<'_> {
             }
             self.bump();
             if self.at("(") {
+                if self.context == Context::FieldEval {
+                    return Err(self
+                        .error("Unexpected token '('. super call is not valid in this context."));
+                }
                 if self.context != Context::DerivedConstructor || self.in_field_initializer {
                     return Err(self.error("super is not valid in this context."));
                 }
@@ -627,10 +631,13 @@ impl Parser<'_> {
         } else if self.eat("{") {
             self.object(start)?
         } else if possible_identifier(&self.token) {
-            if (self.in_field_initializer || self.context == Context::StaticBlock)
-                && matches!(&self.token.kind, TokenKind::Identifier(name) if name == "arguments")
-            {
-                return Err(self.error("cannot use arguments in a class initializer"));
+            if matches!(&self.token.kind, TokenKind::Identifier(name) if name == "arguments") {
+                if self.context == Context::FieldEval {
+                    return Err(self.error("Unexpected identifier 'arguments'. arguments is not valid in this context."));
+                }
+                if self.in_field_initializer || self.context == Context::StaticBlock {
+                    return Err(self.error("cannot use arguments in a class initializer"));
+                }
             }
             ExprKind::Identifier(self.identifier()?)
         } else if matches!(self.token.kind, TokenKind::Template { .. }) {
