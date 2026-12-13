@@ -20,6 +20,11 @@ enum Phase {
     Primitive,
 }
 
+enum TableOutcome {
+    Call(ObjectRef),
+    Resume(Vec<W>),
+}
+
 struct Caller {
     instance: ObjectRef,
     function: Rc<FunctionData>,
@@ -224,6 +229,101 @@ impl Invocation {
         Ok(())
     }
 
+    /// Imported function tables can store host handles or indices of a
+    /// different instance. Access the live table through its original cell.
+    fn table_access(
+        &self,
+        call: &mut Suspension,
+        access: wasm_exec::TableAccess,
+        site: Site<'_>,
+    ) -> Result<TableOutcome, Error> {
+        use wasm_exec::TableAccess::*;
+        let realm = &self.realm;
+        let runtime = Runtime::new(realm);
+        let table = realm
+            .held_at(
+                self.instance.identity(),
+                EDGE_TABLES + call.request.slot as usize,
+            )?
+            .ok_or(Error::Heap)?;
+        let cell = table.object()?;
+        let data = cell.wasm_table_data().ok_or(Error::Heap)?;
+        let read = |index, trap| {
+            let entry = data
+                .table
+                .get(index)
+                .ok_or_else(|| runtime.wasm_trap(trap, site))?;
+            realm.table_js(entry, cell, &data)
+        };
+        let encode = |value| {
+            runtime.wasm_table_value(
+                RefType::FuncRef,
+                data.owner.as_ref().map(|owner| (owner, cell)),
+                &self.decode(value)?,
+                site,
+            )
+        };
+        let bounds = || runtime.wasm_trap(Trap::OutOfBoundsTable, site);
+        Ok(TableOutcome::Resume(match access {
+            Call { index, ty } => {
+                let value = read(index, Trap::OutOfBoundsCallIndirect)?;
+                let Some(function) = value.object().ok().and_then(ObjectRef::wasm_function) else {
+                    return Err(runtime.wasm_trap(Trap::BadSignature, site));
+                };
+                let checked = {
+                    let instance = self
+                        .function
+                        .instance
+                        .instance
+                        .try_borrow()
+                        .map_err(|_| Error::Heap)?;
+                    call.indirect(&instance, ty, &function.params, &function.results)
+                };
+                checked.map_err(|trap| runtime.wasm_trap(trap, site))?;
+                return Ok(TableOutcome::Call(value.object()?.clone()));
+            }
+            Get(index) => vec![self.encode_function(
+                &read(index, Trap::OutOfBoundsTable)?,
+                &self.function.instance,
+                &self.instance,
+                site,
+            )?],
+            Set { index, value } => {
+                if index >= data.table.len() {
+                    return Err(bounds());
+                }
+                data.table
+                    .set(index, encode(value)?)
+                    .map_err(|_| bounds())?;
+                vec![]
+            }
+            Grow { delta, value } => {
+                let size = data
+                    .table
+                    .grow(delta, encode(value)?)
+                    .map_or(-1, |n| n as i32);
+                vec![W::I32(size)]
+            }
+            Fill {
+                index,
+                count,
+                value,
+            } => {
+                let end = index
+                    .checked_add(count)
+                    .filter(|&end| end <= data.table.len())
+                    .ok_or_else(bounds)?;
+                if count != 0 {
+                    let fill = encode(value)?;
+                    for i in index..end {
+                        data.table.set(i, fill).map_err(|_| bounds())?;
+                    }
+                }
+                vec![]
+            }
+        }))
+    }
+
     fn types(&self) -> &[ValueType] {
         match &self.call {
             Some(call) => &call.request.results,
@@ -259,7 +359,12 @@ impl Invocation {
             Phase::Forward => {
                 self.phase = Phase::Forwarded;
                 let args = std::mem::take(&mut self.inputs);
-                return self.invoke(self.function.index, args);
+                let cell = realm.wasm_function_cell(
+                    &self.function.instance,
+                    &self.instance,
+                    self.function.index,
+                )?;
+                return self.invoke(&cell, args);
             }
             Phase::Forwarded => return Ok(WasmStep::Done(value)),
             Phase::Returned => match self.types().len() {
@@ -425,9 +530,22 @@ impl Invocation {
                             value,
                         });
                     }
-                    let index = call.request.slot;
-                    let cell =
-                        realm.wasm_function_cell(&self.function.instance, &self.instance, index)?;
+                    let cell = if let Some(access) = call.request.table.take() {
+                        match self.table_access(&mut call, access, site)? {
+                            TableOutcome::Resume(values) => {
+                                self.call = Some(call);
+                                args = values;
+                                continue;
+                            }
+                            TableOutcome::Call(cell) => cell,
+                        }
+                    } else {
+                        realm.wasm_function_cell(
+                            &self.function.instance,
+                            &self.instance,
+                            call.request.slot,
+                        )?
+                    };
                     let function = cell.wasm_function().ok_or(Error::Heap)?;
                     if !function.wrapper {
                         let depth = &realm.wasm.active;
@@ -455,7 +573,7 @@ impl Invocation {
                     self.pin_call(&call)?;
                     self.call = Some(call);
                     self.phase = Phase::Returned;
-                    return self.invoke(index, args);
+                    return self.invoke(&cell, args);
                 }
             }
         }
@@ -526,10 +644,7 @@ impl Invocation {
         Ok(false)
     }
 
-    fn invoke(&self, index: u32, mut args: Vec<R>) -> Result<WasmStep, Error> {
-        let wrapper =
-            self.realm
-                .wasm_function_cell(&self.function.instance, &self.instance, index)?;
+    fn invoke(&self, wrapper: &ObjectRef, mut args: Vec<R>) -> Result<WasmStep, Error> {
         let target = self.realm.held_at(wrapper.0.id, 1)?.ok_or(Error::Heap)?;
         args.insert(0, UNDEFINED);
         Ok(WasmStep::Run(

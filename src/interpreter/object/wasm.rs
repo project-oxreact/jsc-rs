@@ -2197,6 +2197,7 @@ impl Runtime<'_> {
                 if let R::Object(object) = &value
                     && let Some(table) = object.wasm_table_data()
                 {
+                    imports.vm_tables = true;
                     imports.table(import.module, import.name, &table.table);
                     offered.tables.push(object.clone());
                 }

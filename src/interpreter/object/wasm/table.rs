@@ -454,7 +454,7 @@ impl Realm {
     /// The script value of an entry of `table`, the object `cell`: the
     /// value behind a handle, or the function object of an index of the
     /// instance that owns the table.
-    fn table_js(
+    pub(super) fn table_js(
         self: &Rc<Self>,
         entry: wasm_exec::Value,
         cell: &ObjectRef,
@@ -536,7 +536,7 @@ impl Runtime<'_> {
     /// value of an `externref` table that is not null, and for a function of a
     /// table the script made. A function of another instance is added to the
     /// owner, which gives it the next index past its own functions.
-    fn wasm_table_value(
+    pub(super) fn wasm_table_value(
         &self,
         element: RefType,
         owner: Option<(&Rc<InstanceData>, &ObjectRef)>,

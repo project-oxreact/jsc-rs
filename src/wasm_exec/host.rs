@@ -280,6 +280,7 @@ pub struct Imports {
     // Each JS lookup is independent, including repeated module/name pairs.
     pub(crate) vm_functions: HashMap<usize, HostFunction>,
     pub(crate) vm_tags: bool,
+    pub(crate) vm_tables: bool,
     vm_entries: HashMap<usize, Entry>,
     modules: HashMap<String, HashMap<String, Entry>>,
 }
@@ -512,6 +513,13 @@ pub(super) struct Foreign {
 }
 
 impl Linked {
+    /// Imported function tables use the index space of their creator.
+    pub(super) fn vm_table(&self, index: u32) -> bool {
+        self.tables
+            .get(index as usize)
+            .is_some_and(|t| t.element() == RefType::FuncRef)
+    }
+
     pub(super) fn none() -> Linked {
         Linked {
             hosts: Vec::new(),
@@ -551,6 +559,10 @@ impl Linker {
         if let Some(entry) = self.imports.vm_entries.remove(&position) {
             self.imports.entry(module, name, entry);
         }
+    }
+
+    pub(super) fn vm_tables(&self) -> bool {
+        self.imports.vm_tables
     }
 
     pub(super) fn vm_tags(&self) -> bool {

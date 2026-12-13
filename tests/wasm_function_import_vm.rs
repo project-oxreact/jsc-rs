@@ -186,6 +186,25 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[I32],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1])])),funcs([0]),exports([exp('x',0,0),exp('t',1,0)]),code([body([32,0,65,0,17,0,0])]));var m=new WebAssembly.Module(b);function run(tab){var q=new WebAssembly.Instance(m,{e:{t:tab}}).exports;var w=c(CNEG,function(x){tab.set(0,p().neg);gc();return x+1});tab.set(0,w.re);print(q.t===tab,q.x(3),q.x(5));tab.set(0,p().seven);try{q.x(1)}catch(e){print(e.name)}tab.set(0,null);try{q.x(2)}catch(e){print(e.name)}}run(new WebAssembly.Table({element:'funcref',initial:1}));run(p().tab)",
+        &[
+            "true 4 -5",
+            "RuntimeError",
+            "RuntimeError",
+            "true 4 -5",
+            "RuntimeError",
+            "RuntimeError",
+        ],
+    ),
+    (
+        "var b=mod(typesec([[[FUN],[FUN]],[[FUN],[I32]]]),sec(2,vec([imp('e','t',[1,FUN,0,1])])),funcs([0,1]),exports([exp('swap',0,0),exp('grow',0,1)]),code([body([65,0,37,0,65,0,32,0,38,0]),body([32,0,65,1,252,15,0])]));var tab=new WebAssembly.Table({element:'funcref',initial:1,maximum:2});var q=inst(b,{e:{t:tab}}).exports;var f=c(CNEG,function(x){return x+3}).re;print(q.swap(f)===null,tab.get(0)===f,q.swap(null)===f,q.grow(f),q.grow(f));gc();print(tab.get(1)===f,tab.get(1)(6))",
+        &["true true true 1 -1", "true 9"],
+    ),
+    (
+        "var b=mod(typesec([[[],[I32]],[[FUN],[]]]),sec(2,vec([imp('e','t',[1,FUN,0,1])])),funcs([1,0]),exports([exp('fill',0,0),exp('x',0,1)]),code([body([65,0,32,0,65,2,252,17,0]),body([65,1,17,0,0])]));var tab=p().tab;var q=inst(b,{e:{t:tab}}).exports;var f=c(CSEVEN,function(){return 8}).re;q.fill(f);gc();print(tab.get(0)===f,tab.get(1)===f,q.x())",
+        &["true true 8"],
+    ),
+    (
         "var q=p();var x=c(CONS([FUN],[FUN]),function(f){gc();return f});print(x.call(q.add)===q.add,x.call(null)===null);try{x.call(function(){})}catch(e){print(e.name)}try{c(CONS([],[FUN]),function(){return 2}).call()}catch(e){print(e.name)}",
         &["true true", "TypeError", "TypeError"],
     ),

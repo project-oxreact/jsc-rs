@@ -21,15 +21,52 @@ pub(crate) struct Caught {
     pub tag: Option<u32>,
 }
 
+pub(crate) enum TableAccess {
+    Call {
+        index: u32,
+        ty: u32,
+    },
+    Get(u32),
+    Set {
+        index: u32,
+        value: Value,
+    },
+    Grow {
+        delta: u32,
+        value: Value,
+    },
+    Fill {
+        index: u32,
+        count: u32,
+        value: Value,
+    },
+}
+
 pub(crate) enum Raise {
     Tag(u32, Vec<u64>),
     Rethrow(usize),
 }
 
 impl Request {
+    fn table(table: u32, access: TableAccess) -> Self {
+        use crate::wasm_module::{RefType, ValueType};
+        let results = match access {
+            TableAccess::Get(_) => vec![ValueType::Ref(RefType::FuncRef)],
+            TableAccess::Grow { .. } => vec![ValueType::I32],
+            _ => Vec::new(),
+        };
+        Self {
+            table: Some(access),
+            raise: None,
+            args: vec![],
+            slot: table,
+            results,
+        }
+    }
     fn raise(event: Raise) -> Self {
         Self {
             raise: Some(event),
+            table: None,
             args: vec![],
             slot: 0,
             results: vec![],
@@ -40,6 +77,7 @@ impl Request {
 /// The call arguments have already been removed and charged against fuel.
 pub(crate) struct Request {
     pub raise: Option<Raise>,
+    pub table: Option<TableAccess>,
     pub slot: u32,
     pub args: Vec<Value>,
     pub results: Vec<crate::wasm_module::ValueType>,
@@ -308,6 +346,7 @@ impl State {
         if let Some(slot) = host.vm_slot() {
             return Ok(Some(Request {
                 raise: None,
+                table: None,
                 slot,
                 args,
                 results: host.results.clone(),
@@ -493,6 +532,11 @@ impl State {
 
     fn table(&self, table: u32) -> Result<&Table, Trap> {
         self.tables.get(table as usize).ok_or(Trap::Inconsistent)
+    }
+
+    fn pop_function(&mut self) -> Result<Value, Trap> {
+        use crate::wasm_module::{RefType, ValueType};
+        Value::from_bits(ValueType::Ref(RefType::FuncRef), self.pop()?).ok_or(Trap::Inconsistent)
     }
 
     fn table_get(&mut self, table: u32) -> Result<(), Trap> {
@@ -753,6 +797,14 @@ pub(super) fn drive(
             }
             Op::Call(callee) => call!(callee as usize),
             Op::CallHost(import) => host!(state.call_host(linked, import as usize)),
+            Op::CallIndirect { ty, table } if linked.vm_table(table) => {
+                let index = state.pop()? as u32;
+                state.tick()?;
+                host!(Ok::<_, Stop>(Some(Request::table(
+                    table,
+                    TableAccess::Call { index, ty }
+                ))));
+            }
             Op::CallIndirect { ty, table } => {
                 let index = state.pop()? as u32;
                 let entry = state
@@ -857,6 +909,42 @@ pub(super) fn drive(
             }
             Op::MemoryCopy => state.memory_copy()?,
             Op::MemoryFill => state.memory_fill()?,
+            Op::TableGet(table) if linked.vm_table(table) => {
+                let index = state.pop()? as u32;
+                host!(Ok::<_, Stop>(Some(Request::table(
+                    table,
+                    TableAccess::Get(index)
+                ))));
+            }
+            Op::TableSet(table) if linked.vm_table(table) => {
+                let value = state.pop_function()?;
+                let index = state.pop()? as u32;
+                host!(Ok::<_, Stop>(Some(Request::table(
+                    table,
+                    TableAccess::Set { index, value }
+                ))));
+            }
+            Op::TableGrow(table) if linked.vm_table(table) => {
+                let delta = state.pop()? as u32;
+                let value = state.pop_function()?;
+                host!(Ok::<_, Stop>(Some(Request::table(
+                    table,
+                    TableAccess::Grow { delta, value }
+                ))));
+            }
+            Op::TableFill(table) if linked.vm_table(table) => {
+                let count = state.pop()? as u32;
+                let value = state.pop_function()?;
+                let index = state.pop()? as u32;
+                host!(Ok::<_, Stop>(Some(Request::table(
+                    table,
+                    TableAccess::Fill {
+                        index,
+                        count,
+                        value
+                    }
+                ))));
+            }
             Op::TableGet(table) => state.table_get(table)?,
             Op::TableSet(table) => state.table_set(table)?,
             Op::TableSize(table) => state.table_size(table)?,

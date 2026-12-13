@@ -168,16 +168,16 @@ fn functions_move_between_tables_of_the_same_instance_and_the_scripts() {
     check_funcref(3);
 }
 
-/// What the engine runs and this one refuses: a table of functions that an instance imports.
-const FUNCREF_REFUSED: &[&str] = &[
+/// The importer shares the original function table.
+const FUNCREF_IMPORTS: &[&str] = &[
     "var b = E(); print(inst(IMPF, { env: { t: b.tab } }) !== null)",
     "print(inst(IMPF, { env: { t: FT(2) } }) !== null)",
 ];
 
 #[test]
-fn an_imported_table_of_functions_is_refused() {
-    for &body in FUNCREF_REFUSED {
-        assert!(refused(&funcref_program(body)), "{body}");
+fn an_imported_table_of_functions_links() {
+    for &body in FUNCREF_IMPORTS {
+        assert_eq!(lines(&funcref_program(body)), ["true"], "{body}");
     }
 }
 
@@ -443,9 +443,6 @@ const REFUSED: &[&str] = &[
     "var tb = new WebAssembly.Table({ element: 'externref', initial: 2 }); print(tb.grow(9999998))",
     "print(inst(OWN).exports.t.grow(1000000))",
     "var held = []; for (var i = 0; i < 300; i++) held.push(new WebAssembly.Table({ element: 'externref', initial: 1 })); print(held.length)",
-    // Importing a table of functions: its entries would be functions of any instance, where an
-    // instance runs the indices of its own.
-    "print(inst(IMPF, { env: { t: new WebAssembly.Table({ element: 'funcref', initial: 2 }) } }) !== null)",
     // 64-bit tables take and give BigInts.
     "print(new WebAssembly.Table({ element: 'externref', initial: 1n, address: 'i64' }).length)",
     // The prototype members are not function values here.
@@ -629,15 +626,15 @@ fn native_funcref_corpus_and_programs() {
 
 #[test]
 #[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_the_funcref_programs_this_engine_refuses() {
+fn native_links_imported_function_tables() {
     let (native, library) = live_binaries();
-    for &body in FUNCREF_REFUSED {
+    for &body in FUNCREF_IMPORTS {
         let wrapped =
             format!("try {{ {body} }} catch (e) {{ print('threw', e.name) }}\nprint('done')");
         let file = program_file(&funcref_program(&wrapped));
         let output = run_program(&native, Some(&library), &file, &[]);
         std::fs::remove_file(&file).expect("remove the program");
-        assert!(output.ends_with("done\n"), "{body}: {output}");
+        assert_eq!(output, "true\ndone\n", "{body}");
     }
 }
 

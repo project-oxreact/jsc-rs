@@ -395,7 +395,7 @@ pub use host::{
     Caller, HostError, HostErrorKind, HostFunction, Imports, LinkError, LinkErrorKind, Origin,
 };
 pub use interp::MAX_HOST_DEPTH;
-pub(crate) use interp::Raise;
+pub(crate) use interp::{Raise, TableAccess};
 pub use shared::{Global, GlobalError, Memory, MemoryError, Table, TableError};
 
 use host::{Linked, Linker};
@@ -804,7 +804,7 @@ fn link_imports(
                 let table = linker
                     .link_table(import.module, import.name, declared)
                     .map_err(InstantiateError::Link)?;
-                if table.element() != RefType::ExternRef {
+                if table.element() != RefType::ExternRef && !linker.vm_tables() {
                     return Err(unsupported("imported tables of funcref"));
                 }
                 tables.push(table);
@@ -1000,6 +1000,14 @@ impl Instance {
             funcs.push(compile::compile(&env, bytes, index)?);
         }
 
+        // Raw function indices may never be copied into a table owned
+        // by another instance or by JS. Reject untranslated bulk writes.
+        if module.elements.iter().any(|segment|matches!(segment.mode,ElementMode::Active{table,..} if linked.vm_table(table))) ||
+            funcs.iter().flat_map(|f|&f.code).any(|op|match *op{
+                compile::Op::TableInit{table,..}=>linked.vm_table(table),
+                compile::Op::TableCopy{destination,source}=>destination!=source && (linked.vm_table(destination)||linked.vm_table(source)),
+                _=>false,
+            }){return Err(unsupported("bulk initialization across function table owners"));}
         let mut state = State::new(limits.max_call_depth, limits.max_stack_slots);
         state.fuel = limits.fuel;
 
@@ -1235,6 +1243,38 @@ pub(crate) struct Suspension {
 }
 
 impl Suspension {
+    /// The slot of an imported table was read after yielding. Validate its
+    /// current target before removing the saved arguments, without reissuing
+    /// the call or charging it twice.
+    pub(crate) fn indirect(
+        &mut self,
+        instance: &Instance,
+        ty: u32,
+        params: &[ValueType],
+        results: &[ValueType],
+    ) -> Result<(), Trap> {
+        if !Rc::ptr_eq(&self.state.data, &instance.state.data) {
+            return Err(Trap::Inconsistent);
+        }
+        let sig = instance.types.get(ty as usize).ok_or(Trap::Inconsistent)?;
+        if sig.params != params || sig.results != results {
+            return Err(Trap::BadSignature);
+        }
+        let stack = &mut self.state.stack;
+        let base = stack
+            .len()
+            .checked_sub(params.len())
+            .ok_or(Trap::Inconsistent)?;
+        for (&bits, &param) in stack[base..].iter().zip(params) {
+            self.request
+                .args
+                .push(Value::from_bits(param, bits).ok_or(Trap::Inconsistent)?);
+        }
+        stack.truncate(base);
+        self.request.results.clone_from(&sig.results);
+        Ok(())
+    }
+
     pub(crate) fn usage(&self) -> (usize, usize) {
         (self.depth(), self.state.stack.len())
     }
