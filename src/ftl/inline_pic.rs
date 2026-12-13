@@ -49,9 +49,15 @@ struct Entry {
 pub(super) struct Feedback {
     slots: Vec<Entry>,
     probation: Option<(Target, usize)>,
+    cooling: bool,
 }
 
 impl Feedback {
+    pub(super) fn reset(&mut self, stats: &mut Stats) {
+        self.clear(stats);
+        self.cooling = false;
+        self.probation = None;
+    }
     fn clear(&mut self, stats: &mut Stats) {
         for entry in self.slots.drain(..) {
             for mut v in entry.variants {
@@ -72,13 +78,19 @@ impl Feedback {
     ) -> Option<([usize; 2], &mut Vec<Variant>, bool)> {
         let Some(target) = Target::read(input, width) else {
             if matches!(input.args.first(), Some(RuntimeValue::Object(_))) {
+                self.cooling |= !self.slots.is_empty();
                 self.clear(stats);
-                self.probation = None;
             }
+            self.probation = None;
             return None;
         };
         if target.indices.contains(&input.index) {
+            self.probation = None;
             stats.recursive_refusals += 1;
+            return None;
+        }
+        if self.cooling && self.probation.is_none() {
+            self.probation = Some((target, 1));
             return None;
         }
         if let Some((last, count)) = &mut self.probation {
@@ -93,6 +105,7 @@ impl Feedback {
                 return None;
             }
             self.probation = None;
+            self.cooling = false;
             stats.inline_retries += 1;
         } else if let Some(at) = self
             .slots
@@ -113,6 +126,7 @@ impl Feedback {
         if self.slots.len() == WIDTH {
             self.clear(stats);
             self.probation = Some((target, 1));
+            self.cooling = true;
             stats.megamorphic_sites += 1;
             return None;
         }

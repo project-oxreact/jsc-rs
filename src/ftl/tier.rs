@@ -18,6 +18,11 @@ pub struct Stats {
     pub compiled: usize,
     pub inlined_sites: usize,
     pub inline_entries: usize,
+    pub guarded_attempts: usize,
+    pub inline_instructions: usize,
+    pub inline_bytes: usize,
+    pub avoided_checks: usize,
+    pub avoided_moves: usize,
     pub guarded_entries: usize,
     pub selector_entries: usize,
     pub polymorphic_entries: usize,
@@ -130,6 +135,9 @@ impl<'a> FtlTier<'a> {
         budget: usize,
         print: impl FnMut(&[RuntimeValue]) -> Result<(), interpreter::Error>,
     ) -> Result<RuntimeValue, interpreter::Error> {
+        if let Some(cache) = &mut self.inline {
+            cache.begin_execution(&mut self.stats);
+        }
         self.script.run_with_baseline(budget, print, self)
     }
 

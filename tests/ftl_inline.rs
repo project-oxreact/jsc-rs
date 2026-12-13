@@ -426,7 +426,6 @@ fn distinct_objects_with_the_same_code_exhaust_replacement_limit() {
 #[test]
 #[ignore = "requires bounded NATIVE_JSC and RUST_SHELL"]
 fn bounded_inline_comparison() {
-    use std::process::Command;
     let text = format!(
         "{CALL_LOOP}{NESTED}{CALLBACK}
     print(sum(520,4250000));
@@ -440,12 +439,76 @@ fn bounded_inline_comparison() {
     try{{run({{valueOf(){{hits++;throw 13}}}})}}catch(e){{print(e,hits)}}
     function mul(x){{return x*0}}function zero(x){{return mul(x)}}
     for(var j=0;j<42;j++)zero(j);
-    print(1/zero(-1));print(zero(Infinity))"
+    print(1/zero(-1));print(zero(Infinity));
+    function fold(a,b,n,x){{var f=a;for(var m=0;m<n;m++){{if(m%2===0)f=a;else f=b;x=f(x)}}return x}}
+    function repeated(x){{var y=plus(x);return y+plus(x)}}
+    for(var t=0;t<45;t++){{fold(plus,minus,2,0);repeated(t)}}
+    print(fold(plus,minus,131,8));
+    print(fold(plus,minus,12,2147483647));
+    print(fold(minus,plus,3,7));gc();
+    print(fold(minus,plus,9,-2147483647));
+    print(repeated(2147483647))"
     );
+    let stats = bounded_compare(&text);
+    let count = |key: &str| stat(&stats, key);
+    assert_eq!(count("errors="), 0, "{stats}");
+    assert!(
+        count("inlined_sites=") >= 6
+            && count("inline_entries=") >= 15
+            && count("guarded_entries=") > 0,
+        "{stats}"
+    );
+    assert!(
+        count("inline_osr=") > 0 && count("inline_retired=") > 0 && count("recovered_frames=") >= 5,
+        "{stats}"
+    );
+    for key in [
+        "polymorphic_entries=",
+        "selector_entries=",
+        "handbacks=",
+        "megamorphic=",
+        "inline_bytes=",
+        "inline_instructions=",
+        "avoided_moves=",
+        "avoided_checks=",
+    ] {
+        assert!(count(key) > 0, "{key} {stats}");
+    }
+    eprintln!("{stats}");
+}
+
+// Direct eval anywhere in a script changes the compiler's global
+// binding proof. Exercise the dynamic path independently.
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and RUST_SHELL"]
+fn bounded_foreign_selector() {
+    let source = format!(
+        "{SELECT}
+        var foreign=createGlobalObject().eval('(function(x){{return x+100}})');
+        var total=0;
+        for(var j=0;j<48;j++)total+=fold(plus,foreign,3,j);
+        gc(); print(total);print(fold(foreign,minus,3,7))"
+    );
+    let stats = bounded_compare(&source);
+    assert_eq!(stat(&stats, "errors="), 0);
+    assert_eq!(stat(&stats, "selector_entries="), 0);
+    assert!(stat(&stats, "handbacks=") > 0, "{stats}");
+}
+
+fn stat(stats: &str, key: &str) -> usize {
+    stats
+        .split_whitespace()
+        .find_map(|s| s.strip_prefix(key))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+fn bounded_compare(text: &str) -> String {
+    use std::process::Command;
     let reference = Command::new("timeout")
         .arg("15s")
         .arg(std::env::var_os("NATIVE_JSC").unwrap())
-        .args(["-e", &text])
+        .args(["-e", text])
         .output()
         .unwrap();
     assert!(reference.status.success(), "{:?}", reference.status);
@@ -453,37 +516,17 @@ fn bounded_inline_comparison() {
         let output = Command::new(std::env::var_os("RUST_SHELL").unwrap())
             .arg(env!("CARGO_BIN_EXE_jsc"))
             .args(flags)
-            .args(["-e", &text])
+            .args(["-e", text])
             .output()
             .unwrap();
         let stats = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stats}");
         assert_eq!(output.stdout, reference.stdout, "{stats}");
         if !flags.is_empty() {
-            let count = |key: &str| {
-                stats
-                    .split_whitespace()
-                    .find_map(|s| s.strip_prefix(key))
-                    .unwrap()
-                    .parse::<usize>()
-                    .unwrap()
-            };
-            assert_eq!(count("errors="), 0, "{stats}");
-            assert!(
-                count("inlined_sites=") >= 6
-                    && count("inline_entries=") >= 15
-                    && count("guarded_entries=") > 0,
-                "{stats}"
-            );
-            assert!(
-                count("inline_osr=") > 0
-                    && count("inline_retired=") > 0
-                    && count("recovered_frames=") >= 5,
-                "{stats}"
-            );
-            eprintln!("{stats}");
+            return stats.into_owned();
         }
     }
+    unreachable!()
 }
 
 // One cold execution (including any promotion) followed by two executions
@@ -969,4 +1012,65 @@ fn checked_reuse_respects_zero_trip_loops_and_branch_dominance() {
             }
         }
     }
+}
+
+#[test]
+fn realm_epochs_retire_guards_without_cross_run_megamorphism() {
+    let source = format!("{CALLBACK}var t=0;for(var i=0;i<50;i++)t+=apply(i%2?plus:minus,i);t");
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    for run in 0..4 {
+        assert_eq!(tier.execute_value(8000).unwrap(), int(2450));
+        let st = tier.stats();
+        assert_eq!(st.inline_retired, 2 * run);
+        assert_eq!(st.megamorphic_sites, 0);
+        assert_eq!(st.inline_handbacks, 2 * (run + 1));
+        assert_eq!(
+            st.guarded_attempts,
+            st.guarded_entries + st.inline_handbacks
+        );
+        assert_eq!(
+            st.code_bytes - st.resident_bytes,
+            st.inline_bytes / (run + 1) * run
+        );
+    }
+}
+
+#[test]
+fn invalid_targets_cannot_rearm_churning_code() {
+    let source = format!(
+        "{CALLBACK}
+        var p=new Proxy(plus,{{}});
+        for(var i=0;i<44;i++)apply(plus,i);
+        for(var j=0;j<18;j++){{apply(p,j);apply(plus,j);apply(plus,j)}}
+        apply(plus,10)"
+    );
+    let s = script(&source);
+    let mut tier = ftl::FtlTier::new(&s);
+    assert_eq!(tier.execute_value(9000).unwrap(), int(22));
+    let st = tier.stats();
+    assert_eq!(
+        (st.inlined_sites, st.inline_retired, st.inline_retries),
+        (1, 1, 0),
+        "{st:?}"
+    );
+}
+
+#[test]
+fn cross_call_code_size_control() {
+    let s = script("function step(x){return x+1}function run(x){var t=step(x);return t+step(x)}");
+    let a = inline::compile_control(&s, 1, &[I], &ACTIVE).unwrap();
+    let b = inline::compile(&s, 1, &[I], &ACTIVE).unwrap();
+    assert!(b.code_size() < a.code_size());
+    assert!(b.instruction_count() < a.instruction_count());
+    assert_eq!(b.avoided_checks(), 1);
+    eprintln!(
+        "cross-call bytes {} -> {}, instructions {} -> {}, avoided input copies/stores {:?}, checks {}",
+        a.code_size(),
+        b.code_size(),
+        a.instruction_count(),
+        b.instruction_count(),
+        b.avoided_moves(),
+        b.avoided_checks()
+    );
 }

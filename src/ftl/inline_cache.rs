@@ -54,6 +54,13 @@ impl Variant {
 }
 
 impl Cache {
+    // Each Script execution creates a new realm. Do not let dead weak
+    // observations consume the next execution's feedback width.
+    pub(super) fn begin_execution(&mut self, stats: &mut Stats) {
+        for family in self.families.values_mut() {
+            family.feedback.reset(stats);
+        }
+    }
     pub(super) fn run(
         &mut self,
         script: &Script,
@@ -79,6 +86,10 @@ impl Cache {
             let edge = (*family
                 .edge
                 .get_or_insert_with(|| Edge::prove(script, index)))?;
+            // Count every recognized indirect admission. Only a native
+            // completion (including fuel exhaustion) avoids a VM handback.
+            stats.guarded_attempts += 1;
+            stats.inline_handbacks += 1;
             if self.monomorphic && edge.width() > 1 {
                 return None;
             }
@@ -87,7 +98,6 @@ impl Cache {
                     .feedback
                     .observe(&input, edge.width(), self.monomorphic, stats)
             else {
-                stats.inline_handbacks += 1;
                 return Some(Action::Interpret);
             };
             (&all[edge.width()..], Some((edge, target)), variants, poly)
@@ -116,6 +126,11 @@ impl Cache {
             if let Some(c) = &code {
                 stats.compiled += 1;
                 stats.inlined_sites += c.sites();
+                stats.inline_instructions += c.instruction_count();
+                stats.inline_bytes += c.code_size();
+                stats.avoided_checks += c.avoided_checks();
+                let (inputs, stores) = c.avoided_moves();
+                stats.avoided_moves += inputs + stores;
                 stats.code_bytes += c.code_size();
                 stats.resident_bytes += c.code_size();
             } else {
@@ -167,6 +182,9 @@ impl Cache {
         stats.native_steps = stats.native_steps.saturating_add(r.steps);
         stats.backedges = stats.backedges.saturating_add(r.backedges);
         let remaining_budget = r.remaining;
+        if guard.is_some() && matches!(r.outcome, Outcome::Return(_) | Outcome::Budget(_)) {
+            stats.inline_handbacks -= 1;
+        }
         Some(match r.outcome {
             Outcome::Return(x) => {
                 variants[at].failures = 0;

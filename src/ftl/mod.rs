@@ -19,6 +19,13 @@ mod dfg_adapter;
 pub mod inline;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod inline_cache;
+#[cfg(all(
+    feature = "baseline-jit",
+    test,
+    target_arch = "x86_64",
+    target_os = "linux"
+))]
+mod inline_forced;
 #[cfg(feature = "baseline-jit")]
 pub(crate) mod native;
 #[cfg(all(feature = "baseline-jit", feature = "dfg-tier"))]

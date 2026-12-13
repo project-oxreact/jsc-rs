@@ -32,7 +32,7 @@ impl Options {
     fn report(&self, s: &Stats) {
         if self.stats {
             eprintln!(
-                "ftl-jit: compiled={} refused={} code_bytes={} calls={} entries={} osr_attempts={} osr={} osr_rejected={} returns={} guards={} slow_exits={} budget_exits={} steps={} backedges={} errors={} inlined_sites={} inline_entries={} recovered_frames={} guarded_entries={} inline_osr={} inline_retired={}",
+                "ftl-jit: compiled={} refused={} code_bytes={} calls={} entries={} osr_attempts={} osr={} osr_rejected={} returns={} guards={} slow_exits={} budget_exits={} steps={} backedges={} errors={} inlined_sites={} inline_entries={} recovered_frames={} guarded_entries={} inline_osr={} inline_retired={} polymorphic_entries={} selector_entries={} handbacks={} megamorphic={} inline_bytes={} inline_instructions={} avoided_moves={} avoided_checks={}",
                 s.compiled,
                 s.refused,
                 s.code_bytes,
@@ -53,7 +53,15 @@ impl Options {
                 s.recovered_frames,
                 s.guarded_entries,
                 s.inline_osr,
-                s.inline_retired
+                s.inline_retired,
+                s.polymorphic_entries,
+                s.selector_entries,
+                s.inline_handbacks,
+                s.megamorphic_sites,
+                s.inline_bytes,
+                s.inline_instructions,
+                s.avoided_moves,
+                s.avoided_checks
             );
         }
     }
