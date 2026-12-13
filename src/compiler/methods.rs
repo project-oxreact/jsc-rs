@@ -362,7 +362,7 @@ impl Compiler<'_> {
             self.member(p, member, depth)?
         };
         if host.is_none() && matches!(property, Property::Computed(_)) {
-            key = self.property_key(key)?;
+            key = self.computed_member_key(receiver, key, call)?;
         }
 
         // Resolve the function before arguments can change the base, key,
@@ -1253,6 +1253,18 @@ impl Compiler<'_> {
         home: PrototypeKind,
     ) -> Result<Option<(MethodLookup, Label)>> {
         let pair @ (owner, key) = self.member(p, object, depth)?;
+        let pair = if matches!(
+            p.expr(object).kind,
+            ExprKind::Member {
+                property: Property::Computed(_),
+                ..
+            }
+        ) {
+            (owner, self.computed_member_key(owner, key, call)?)
+        } else {
+            pair
+        };
+        let (owner, key) = pair;
         let concrete = self.emit_call(
             Callee::Host(Host::HasMethod {
                 home: Some(home),

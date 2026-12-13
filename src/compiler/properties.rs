@@ -52,6 +52,17 @@ impl Compiler<'_> {
         span: (usize, usize),
     ) -> Result<i32> {
         let (base, key) = self.member(p, id, depth)?;
+        let key = if matches!(
+            p.expr(id).kind,
+            ExprKind::Member {
+                property: Property::Computed(_),
+                ..
+            }
+        ) {
+            self.computed_member_key(base, key, span)?
+        } else {
+            key
+        };
         let dst = self.local()?;
         self.expression_spans.insert(self.out.position(), span);
         self.emit(
@@ -87,6 +98,28 @@ impl Compiler<'_> {
         Ok((base, key))
     }
 
+    /// `ToPropertyKey` for a computed member reference. A nullish base
+    /// rejects the reference before the key conversion hooks run.
+    pub(super) fn computed_member_key(
+        &mut self,
+        base: i32,
+        key: i32,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        if key >= FIRST_CONSTANT_REGISTER {
+            return Ok(key);
+        }
+        let result = self.snapshot(key)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(base)], done)?;
+        let primitive = self.primitive(key, call, conversion::Hint::KeyTag)?;
+        let converted = self.property_key(primitive)?;
+        self.mov(result, converted)?;
+        self.out.bind(done)?;
+        Ok(result)
+    }
+
     pub(super) fn read_member(&mut self, p: &Program, id: ExprId, pair: (i32, i32)) -> Result<i32> {
         let expr = p.expr(id);
         if let ExprKind::Member {
@@ -96,10 +129,27 @@ impl Compiler<'_> {
         {
             return self.get_private(name, pair, (expr.span.start.offset, expr.span.end.offset));
         }
-        self.expression_spans
-            .insert(self.out.position(), p.operation_span(id));
         let previous = self.mark_location(expr.divot);
-        let value = self.get_member(pair);
+        let span = p.operation_span(id);
+        let value = if matches!(
+            expr.kind,
+            ExprKind::Member {
+                property: Property::Computed(_),
+                ..
+            }
+        ) {
+            let (base, key) = pair;
+            let key = self.computed_member_key(
+                base,
+                key,
+                (expr.span.start.offset, expr.span.end.offset),
+            )?;
+            self.expression_spans.insert(self.out.position(), span);
+            self.get_member((base, key))
+        } else {
+            self.expression_spans.insert(self.out.position(), span);
+            self.get_member(pair)
+        };
         self.mark_location(previous);
         value
     }

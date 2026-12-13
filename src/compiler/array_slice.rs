@@ -253,6 +253,33 @@ impl Step {
 }
 
 impl Compiler<'_> {
+    /// `String.prototype.concat` on a non-array receiver: `RequireObjectCoercible`
+    /// first, then `ToString` of the receiver and each argument in order.
+    /// Object arguments run their coercion hooks in the caller's frame.
+    fn string_concat(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = inputs.first().copied().unwrap_or(undefined);
+        let ok = self.out.new_label();
+        self.out
+            .branch(opcode("op_jnundefined_or_null"), &[Register(receiver)], ok)?;
+        self.throw_error(
+            "TypeError",
+            "String.prototype.concat requires that |this| not be null or undefined",
+        )?;
+        self.out.bind(ok)?;
+        let first = self.primitive(receiver, call, conversion::Hint::Join)?;
+        let result = self.local()?;
+        self.emit("op_to_string", &[Register(result), Register(first)])?;
+        for &argument in &inputs[1..] {
+            let primitive = self.primitive(argument, call, conversion::Hint::Join)?;
+            let text = self.local()?;
+            self.emit("op_to_string", &[Register(text), Register(primitive)])?;
+            let combined = self.binary(BinaryOp::Add, result, text, call.0)?;
+            self.mov(result, combined)?;
+        }
+        Ok(result)
+    }
+
     pub(super) fn direct_array_copy(
         &mut self,
         host: Host,
@@ -268,7 +295,26 @@ impl Compiler<'_> {
         let done = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(generic)], slow)?;
-        let result = self.emit_call(Callee::Host(host), inputs, call, false)?;
+        let result = if matches!(host, Host::StringMethod(builtins::StringMethod::Concat)) {
+            // An array keeps the array concat host; a string receiver and its
+            // arguments convert through ToPropertyKey-like string hooks.
+            let array = self.emit_call(Callee::Host(Host::IsArray), &inputs[..1], call, false)?;
+            let string = self.out.new_label();
+            let value = self.local()?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(array)], string)?;
+            let array_value = self.emit_call(Callee::Host(host), inputs, call, false)?;
+            self.mov(value, array_value)?;
+            let joined = self.out.new_label();
+            self.out.branch(opcode("op_jmp"), &[], joined)?;
+            self.out.bind(string)?;
+            let string_value = self.string_concat(inputs, call)?;
+            self.mov(value, string_value)?;
+            self.out.bind(joined)?;
+            value
+        } else {
+            self.emit_call(Callee::Host(host), inputs, call, false)?
+        };
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(slow)?;
         let copy = match host {

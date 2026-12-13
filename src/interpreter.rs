@@ -1225,6 +1225,11 @@ where
                             }
                             _ => {
                                 let base = read(1)?;
+                                // The base rejects the reference before the
+                                // key conversion hooks run.
+                                if base.as_scalar().is_some_and(Word::is_undefined_or_null) {
+                                    return Err(Error::Property);
+                                }
                                 let key = read(2)?.key()?;
                                 let removed = if let RuntimeValue::Object(object) = &base
                                     && object.is_proxy()

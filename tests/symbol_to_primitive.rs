@@ -3,12 +3,10 @@
 //! `Symbol.prototype[Symbol.toPrimitive]`: the method value, its descriptor and
 //! metadata, extraction and `.call`, receiver checks, boxed symbol identity,
 //! and ordinary conversion of symbol wrappers when the hook is missing or
-//! null/undefined. The supported half of the pinned
-//! `symbol-object-ordinary-toprimitive.js` stress runs unmodified apart from a
-//! bounded loop; numeric conversion also runs replacement hooks. The tail's
-//! script `valueOf`/`toString` overrides still reach comparison, arithmetic
-//! and string-method conversions that cannot call script yet, so it is not
-//! run here.
+//! null/undefined. The pinned `symbol-object-ordinary-toprimitive.js` stress
+//! runs whole, with only its loop count bounded, including the script
+//! `valueOf`/`toString` overrides for comparison, arithmetic, concatenation
+//! and computed property keys.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -284,24 +282,16 @@ fn to_primitive_matches_native() {
 
 #[test]
 #[ignore = "needs WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
-fn pinned_ordinary_to_primitive_supported_half_matches_native() {
+fn pinned_ordinary_to_primitive_matches_native() {
     let path = webkit_stress("symbol-object-ordinary-toprimitive.js");
     let source = fs::read_to_string(&path).expect("read symbol toPrimitive stress");
-    let marker = "delete Symbol.prototype[Symbol.toPrimitive];";
-    let head = source
-        .split_once(marker)
-        .map(|(head, _)| head)
-        .expect("pinned stress tail marker is missing");
-    let bounded = head.replace("testLoopCount", "3");
-    assert_ne!(head, bounded, "pinned stress loop marker is missing");
+    let bounded = source.replace("testLoopCount", "3");
+    assert_ne!(source, bounded, "pinned stress loop marker is missing");
     let (native, lib) = native_shell();
     let expected = run_script(&native, Some(&lib), &bounded);
     let actual = run_script(rust_shell(), None, &bounded);
-    assert_success(
-        "native symbol-object-ordinary-toprimitive.js head",
-        &expected,
-    );
-    assert_success("rust symbol-object-ordinary-toprimitive.js head", &actual);
+    assert_success("native symbol-object-ordinary-toprimitive.js", &expected);
+    assert_success("rust symbol-object-ordinary-toprimitive.js", &actual);
     assert_eq!(actual.stdout, expected.stdout);
 }
 

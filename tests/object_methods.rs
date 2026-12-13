@@ -261,11 +261,12 @@ fn object_methods_and_accessors_resolve_super() {
 }
 
 #[test]
-fn unsupported_dynamic_targets() {
+fn a_computed_object_key_resolves_before_the_method_call() {
     let source = "let k={toString(){return 'm'}};({m(){return 1}})[k]()";
     let code = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
-    assert!(
-        matches!(code.execute_value(1000), Err(Error::Unsupported { .. })),
+    assert_eq!(
+        code.execute_value(1000).unwrap().to_number(),
+        1.,
         "{source}"
     );
 }

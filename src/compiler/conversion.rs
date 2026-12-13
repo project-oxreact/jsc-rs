@@ -30,11 +30,10 @@ pub(super) enum Hint {
     Source,
     Specifier,
     Join,
-    /// String hint for property keys produced by iterators: `Object.groupBy`
-    /// and `Object.fromEntries`. The virtual `toString` fallback is the
-    /// `Object.prototype.toString` tag that `ToPropertyKey` needs, without the
-    /// function-source restriction of the plain string hint.
-    IteratorKey,
+    /// String hint for a property key whose virtual `toString` fallback is the
+    /// `Object.prototype.toString` tag. Computed member references,
+    /// `Object.groupBy` and `Object.fromEntries` use it.
+    KeyTag,
     /// Number hint for `ToBigInt`, whose fallback keeps an object's string
     /// form instead of converting it to a number.
     BigInt,
@@ -251,7 +250,7 @@ impl Compiler<'_> {
             | Hint::Specifier
             | Hint::Source
             | Hint::Join
-            | Hint::IteratorKey => ("string", ["toString", "valueOf"]),
+            | Hint::KeyTag => ("string", ["toString", "valueOf"]),
         };
         if exotic {
             let key = self.emit_call(
@@ -306,7 +305,7 @@ impl Compiler<'_> {
                         | Hint::Compare
                         | Hint::Join
                         | Hint::Source
-                        | Hint::IteratorKey
+                        | Hint::KeyTag
                         | Hint::BigInt
                 )
             {
@@ -328,7 +327,7 @@ impl Compiler<'_> {
                     | Hint::Compare
                     | Hint::PropertyKey
                     | Hint::Specifier
-                    | Hint::IteratorKey
+                    | Hint::KeyTag
             ) && name == "toString"
             {
                 // A virtual default toString takes precedence over valueOf.
@@ -355,7 +354,7 @@ impl Compiler<'_> {
                     Hint::PropertyKey => {
                         self.emit_call(Callee::Host(Host::SymbolForDefault), &[input], call, false)?
                     }
-                    Hint::IteratorKey => self.borrowed_object_to_string(&[input], call)?,
+                    Hint::KeyTag => self.borrowed_object_to_string(&[input], call)?,
                     _ => {
                         self.emit_call(Callee::Host(Host::FunctionString), &[input], call, false)?
                     }
@@ -424,7 +423,7 @@ impl Compiler<'_> {
             | Hint::Specifier
             | Hint::Source
             | Hint::Join
-            | Hint::IteratorKey => self.throw_error("TypeError", "No default value")?,
+            | Hint::KeyTag => self.throw_error("TypeError", "No default value")?,
         }
         self.out.bind(done)?;
         Ok(result)

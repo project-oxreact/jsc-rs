@@ -1431,6 +1431,10 @@ impl Realm {
     }
 
     pub(crate) fn read_property(self: &Rc<Self>, base: &R, property: &R) -> Result<R, Error> {
+        // A nullish base rejects the reference before ToPropertyKey.
+        if base.as_scalar().is_some_and(Word::is_undefined_or_null) {
+            return Err(Error::Property);
+        }
         if let R::Object(object) = base
             && object.is_proxy()
         {
