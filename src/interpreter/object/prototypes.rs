@@ -42,6 +42,9 @@ const ARRAY_UNSCOPABLES: [&str; 16] = [
 pub(super) struct Prototypes {
     pub(super) object: Value,
     object_constructor: Value,
+    // Compare original identities when taking a data-only context snapshot.
+    proto_accessors: (Value, Value),
+    array_at: Value,
     reflect: Value,
     pub(super) global: Value,
     pub(super) array: Value,
@@ -900,6 +903,8 @@ impl Realm {
         let object_constructor = self.install_object(global, object, function_prototype)?;
         let reflect = self.install_reflect(global, object, function_prototype)?;
         let mut roots = Prototypes {
+            proto_accessors: (getter, setter),
+            array_at: at,
             reflect,
             object_constructor,
             iterator,
@@ -1054,6 +1059,28 @@ impl Realm {
 }
 
 impl ObjectRef {
+    pub(crate) fn pristine_object_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
+        let realm = &self.0.realm;
+        let roots = realm.prototypes()?;
+        if keys.len() != 2 {
+            return Ok(false);
+        }
+        let proto = realm
+            .space
+            .get_own_property(self.0.id, &"__proto__".into())
+            .map_err(|_| Error::Heap)?;
+        let constructor = realm
+            .space
+            .get_own_property(self.0.id, &"constructor".into())
+            .map_err(|_| Error::Heap)?;
+        Ok(matches!(proto, Some(crate::property::Property::Accessor {
+            get, set, enumerable: false, configurable: true
+        }) if (get,set) == roots.proto_accessors)
+            && matches!(constructor, Some(crate::property::Property::Data {
+            value, writable: true, enumerable: false, configurable: true
+        }) if value == roots.object_constructor))
+    }
+
     /// Only the two unmodified aliases of the typed values function can
     /// be represented by the context's data-only typed array prototype.
     pub(crate) fn pristine_typed_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
@@ -1093,7 +1120,7 @@ impl ObjectRef {
     /// Reject a missing or modified member before sharing the context prototype.
     pub(crate) fn pristine_array_members(&self, keys: &[PropertyKey]) -> Result<bool, Error> {
         let realm = &self.0.realm;
-        if keys.len() != 7 {
+        if keys.len() != 8 {
             return Ok(false);
         }
         let function = |key: &PropertyKey, expected: CollectionFunction| {
@@ -1107,7 +1134,13 @@ impl ObjectRef {
         let unscopables = realm
             .well_known_key(WellKnown::Unscopables)
             .map_err(|_| Error::Heap)?;
+        let at = realm.prototypes()?.array_at;
         let untouched = |key: &PropertyKey| -> bool {
+            if key == &PropertyKey::from("at") {
+                return matches!(self.own_data_property(key), Ok(DataProperty {
+                    value: R::Object(f), writable: true, enumerable: false, configurable: true
+                }) if f.identity() == at);
+            }
             if key == &PropertyKey::from("constructor") {
                 return matches!(self.own_data_property(key), Ok(DataProperty {
                     value: R::Object(f), writable:true, enumerable:false, configurable:true,

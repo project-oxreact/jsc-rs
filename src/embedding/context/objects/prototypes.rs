@@ -214,8 +214,7 @@ impl Snapshot {
         match kind {
             PrototypeKind::Object
                 if parent.is_none()
-                    && keys == ["__proto__".into()]
-                    && object.own_data(&keys[0]).is_err() =>
+                    && object.pristine_object_members(&keys).map_err(|_| Failure::Execution)? =>
             {
                 Ok(self.prototypes.object)
             }
