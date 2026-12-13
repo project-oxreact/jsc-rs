@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Generator slots hold only activation indices. The VM traces these edges
+//! Suspended generators link to activation indices. The VM traces these edges
 //! from reachable objects, so a frame can contain its own iterator.
 use super::*;
+use crate::objects::promise::{AsyncGenerator, Function, Request, Slot};
 use crate::{interpreter::ResumeMode, property::Descriptor};
 
 #[derive(Clone, Copy)]
@@ -16,11 +17,26 @@ impl Realm {
         self: &Rc<Self>,
         iterator: Value,
         function: Value,
+        is_async: bool,
     ) -> Result<(Value, Value), ObjError> {
         let prototype = self.space.new_object(Some(iterator))?;
         let generator_function = self.space.new_object(Some(function))?;
-        self.define_tag(prototype, "Generator")?;
-        self.define_tag(generator_function, "GeneratorFunction")?;
+        self.define_tag(
+            prototype,
+            if is_async {
+                "AsyncGenerator"
+            } else {
+                "Generator"
+            },
+        )?;
+        self.define_tag(
+            generator_function,
+            if is_async {
+                "AsyncGeneratorFunction"
+            } else {
+                "GeneratorFunction"
+            },
+        )?;
         let define = |owner, key: &str, value, writable| {
             self.space.define_own_property(
                 owner,
@@ -39,7 +55,13 @@ impl Realm {
             define(method, "length", Value::Scalar(Word::from_u32(1)), false)?;
             define(method, "name", self.prototype_string(name)?, false)?;
             define(prototype, name, method, true)?;
-            self.generator_methods.borrow_mut().insert(method, mode);
+            if is_async {
+                self.space.vm().write(method, |obj| {
+                    obj.promise = Some(Box::new(Slot::Function(Function::AsyncGenerator(mode))))
+                })?;
+            } else {
+                self.generator_methods.borrow_mut().insert(method, mode);
+            }
         }
         Ok((prototype, generator_function))
     }
@@ -47,8 +69,9 @@ impl Realm {
     pub(super) fn install_generator_prototype(
         self: &Rc<Self>,
         function: Value,
+        is_async: bool,
     ) -> Result<(), Error> {
-        let prototype = self.create_with_prototype(self.prototypes()?.generator)?;
+        let prototype = self.create_with_prototype(self.generator_prototype(is_async)?)?;
         self.space
             .define_own_property(
                 function,
@@ -64,12 +87,34 @@ impl Realm {
         Ok(())
     }
 
-    pub(in crate::interpreter) fn generator(self: &Rc<Self>, callee: &R) -> Result<R, Error> {
+    fn generator_prototype(self: &Rc<Self>, is_async: bool) -> Result<Value, Error> {
+        let roots = self.prototypes()?;
+        Ok(if is_async {
+            roots.async_generator
+        } else {
+            roots.generator
+        })
+    }
+
+    pub(in crate::interpreter) fn generator(
+        self: &Rc<Self>,
+        callee: &R,
+        is_async: bool,
+    ) -> Result<R, Error> {
         let prototype = match callee.get(&R::text("prototype"))? {
             R::Object(obj) => obj.identity(),
-            _ => self.prototypes()?.generator,
+            _ => self.generator_prototype(is_async)?,
         };
-        self.create_with_prototype(prototype)
+        let result = self.create_with_prototype(prototype)?;
+        if is_async {
+            self.space
+                .vm()
+                .write(result.object()?.identity(), |o| {
+                    o.promise = Some(Box::new(Slot::AsyncGenerator(AsyncGenerator::default())))
+                })
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(result)
     }
 
     pub(in crate::interpreter) fn iterator_result(
@@ -121,6 +166,32 @@ impl ObjectRef {
         Ok(false)
     }
 
+    // Only heap handles cross the boundary into the queue. In particular,
+    // a queued value may itself refer to the iterator or its active frame.
+    pub(in crate::interpreter) fn async_generator_queue<T>(
+        &self,
+        f: impl FnOnce(&mut AsyncGenerator) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.0
+            .realm
+            .space
+            .vm()
+            .write(self.identity(), |o| match o.promise.as_deref_mut() {
+                Some(Slot::AsyncGenerator(state)) => Some(f(state)),
+                _ => None,
+            })
+            .map_err(|_| Error::Heap)
+    }
+
+    pub(in crate::interpreter) fn enqueue_request(
+        &self,
+        request: Request,
+    ) -> Result<Option<bool>, Error> {
+        self.async_generator_queue(|state| {
+            state.requests.push_back(request);
+            !std::mem::replace(&mut state.busy, true)
+        })
+    }
     pub(in crate::interpreter) fn generator_method(&self) -> Option<ResumeMode> {
         self.0
             .realm

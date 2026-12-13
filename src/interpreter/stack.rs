@@ -76,6 +76,7 @@ pub(crate) enum FunctionKind {
     },
     Ordinary,
     Generator {
+        is_async: bool,
         name: Option<String>,
         length: u32,
         class_member: bool,
@@ -97,6 +98,10 @@ fn class_suffix(name: Option<&str>) -> String {
 }
 
 impl FunctionKind {
+    pub(super) fn is_async_generator(&self) -> bool {
+        matches!(self, Self::Generator { is_async: true, .. })
+    }
+
     pub(crate) fn is_class_member(&self) -> bool {
         matches!(
             self,
@@ -930,9 +935,30 @@ fn execute_script_inner<B: Copy>(
                 dst,
                 value,
                 ..
-            } if matches!(block.kind, FunctionKind::Generator { .. }) => {
+            } if matches!(block.kind, FunctionKind::Generator { .. })
+                && !(block.kind.is_async_generator() && point == super::ASYNC_GENERATOR_AWAIT) =>
+            {
                 active.pc = resume;
-                Exit::Return(active.suspend(&realm, id, point, dst, value)?)
+                let iterator = active.generator.clone();
+                let result = active.suspend(&realm, id, point, dst, value)?;
+                if block.kind.is_async_generator()
+                    && let Some(iterator) = iterator
+                {
+                    stack.pop(&mut available);
+                    stack.tasks.complete_request(&realm, iterator, Ok(result))?;
+                    continue;
+                }
+                Exit::Return(result)
+            }
+            Exit::Return(value) if block.kind.is_async_generator() => {
+                let iterator = active.generator.clone().ok_or(Error::Heap)?;
+                stack.pop(&mut available);
+                stack.tasks.complete_request(
+                    &realm,
+                    iterator,
+                    Ok(realm.iterator_result(value, true)?),
+                )?;
+                continue;
             }
             Exit::Return(value) if active.generator.is_some() => {
                 Exit::Return(realm.iterator_result(value, true)?)
@@ -947,10 +973,18 @@ fn execute_script_inner<B: Copy>(
                 dst,
                 value,
             } => {
-                let promise = active.async_promise.clone().ok_or(Error::Unsupported {
-                    offset,
-                    opcode: "op_yield",
-                })?;
+                let promise = if let Some(iterator) = &active.generator {
+                    // The queue stays busy while an await owns the frame.
+                    iterator
+                        .object()?
+                        .set_generator_state(GeneratorState::Suspended(id));
+                    Word::UNDEFINED.into()
+                } else {
+                    active.async_promise.clone().ok_or(Error::Unsupported {
+                        offset,
+                        opcode: "op_yield",
+                    })?
+                };
                 active.pc = resume;
                 active.call_site = offset;
                 active.dst = Destination::Register(dst);
@@ -1611,6 +1645,13 @@ fn unwind<B: Copy>(
             }
             let binding = handler.binding;
             frame.frame().0.write(binding, value)?;
+            return Ok(None);
+        }
+        if frame.block.kind.is_async_generator()
+            && let Some(iterator) = frame.generator.clone()
+        {
+            stack.pop(available);
+            stack.tasks.reject_request(iterator, value);
             return Ok(None);
         }
         if frame.job_callback {

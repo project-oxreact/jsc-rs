@@ -60,6 +60,8 @@ pub(super) struct Prototypes {
     regexp_constructor: Value,
     eval: Value,
     function: Value,
+    pub(super) async_generator: Value,
+    pub(super) async_generator_function: Value,
     pub(super) generator: Value,
     pub(super) generator_function: Value,
     pub(super) function_prototype: Value,
@@ -97,6 +99,8 @@ impl Prototypes {
             self.regexp_constructor,
             self.eval,
             self.function,
+            self.async_generator,
+            self.async_generator_function,
             self.generator,
             self.generator_function,
             self.function_prototype,
@@ -776,7 +780,7 @@ impl Realm {
             ),
         )?;
         let (generator, generator_function) =
-            self.generator_prototypes(iterator_prototype, function_prototype)?;
+            self.generator_prototypes(iterator_prototype, function_prototype, false)?;
         let generator_constructor = self.dynamic_intrinsic(
             function,
             "GeneratorFunction",
@@ -802,7 +806,32 @@ impl Realm {
                 &Descriptor::data(Some(value), Some(false), Some(false), Some(configurable)),
             )?;
         }
+        let async_iterator = space.new_object(Some(object))?;
+        let async_identity = space.new_object(Some(function_prototype))?;
+        self.collection_functions.borrow_mut().insert(
+            async_identity,
+            (CollectionKind::Map, CollectionFunction::Identity),
+        );
+        for (name, value) in [
+            ("name", self.prototype_string("[Symbol.asyncIterator]")?),
+            ("length", Value::int32(0)),
+        ] {
+            space.define_own_property(
+                async_identity,
+                &name.into(),
+                &Descriptor::data(Some(value), Some(false), Some(false), Some(true)),
+            )?;
+        }
+        space.define_own_property(
+            async_iterator,
+            &self.well_known_key(WellKnown::AsyncIterator)?,
+            &Descriptor::data(Some(async_identity), Some(true), Some(false), Some(true)),
+        )?;
+        let (async_generator, async_generator_function) =
+            self.generator_prototypes(async_iterator, function_prototype, true)?;
         let roots = Prototypes {
+            async_generator,
+            async_generator_function,
             generator,
             generator_function,
             promise,

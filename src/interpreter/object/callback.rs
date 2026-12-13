@@ -42,9 +42,13 @@ impl Realm {
             }
         }
         let id = value.object()?.identity();
-        let prototype = if matches!(kind, FunctionKind::Generator { .. }) {
-            self.install_generator_prototype(id)?;
-            self.prototypes()?.generator_function
+        let prototype = if let FunctionKind::Generator { is_async, .. } = kind {
+            self.install_generator_prototype(id, *is_async)?;
+            if *is_async {
+                self.prototypes()?.async_generator_function
+            } else {
+                self.prototypes()?.generator_function
+            }
         } else {
             self.prototypes()?.function_prototype
         };

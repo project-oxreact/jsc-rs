@@ -3,6 +3,7 @@
 //! stand-alone jobs module, queued handlers can capture live lexical frames.
 //! Keep calls and completions iterative, including nested thenable getters.
 
+mod async_generator;
 mod combinators;
 mod iteration;
 use super::*;
@@ -21,6 +22,8 @@ enum Job {
 }
 
 enum Step {
+    Pump(R),
+    CompleteRequest(R, Outcome),
     Nullish(Word),
     Resume(usize, Outcome),
     Call {
@@ -41,6 +44,8 @@ enum ConstructorUse {
 }
 
 enum After {
+    Pump(R),
+    AwaitReturn(R),
     Iterate(Box<Iteration>, Phase),
     Try(R),
     Constructor {
@@ -132,7 +137,9 @@ impl Tasks {
                         ConstructorUse::Adopt(target) => mark(target),
                     }
                 }
-                After::Try(v)
+                After::Pump(v)
+                | After::AwaitReturn(v)
+                | After::Try(v)
                 | After::Return(v)
                 | After::Handler(v)
                 | After::Executor { target: v, .. } => mark(v),
@@ -155,6 +162,11 @@ impl Tasks {
             }
         }
         match &self.next {
+            Some(Step::Pump(iterator)) => mark(iterator),
+            Some(Step::CompleteRequest(iterator, Ok(value) | Err(value))) => {
+                mark(iterator);
+                mark(value)
+            }
             Some(Step::Resume(frame, Ok(value) | Err(value))) => {
                 frames.push(*frame);
                 mark(value);
@@ -504,6 +516,7 @@ impl Tasks {
         }
         let first = argument(args, 0);
         match kind {
+            Function::AsyncGenerator(mode) => self.enqueue_generator(realm, receiver, mode, first),
             Function::AggregateError => Iteration::aggregate(self, realm, args),
             Function::Constructor => {
                 if !construct {
@@ -677,6 +690,14 @@ impl Tasks {
         };
         let (reaction, rejected, value) = realm.take_reaction(&source)?;
         match reaction {
+            Reaction::GeneratorReturn(iterator) => {
+                let outcome = if rejected {
+                    Err(value)
+                } else {
+                    Ok(realm.iterator_result(value, true)?)
+                };
+                self.complete_request(realm, realm.promise_value(iterator)?, outcome)
+            }
             Reaction::Await(frame) => {
                 let outcome = if rejected { Err(value) } else { Ok(value) };
                 self.next = Some(Step::Resume(frame, outcome));
@@ -745,6 +766,22 @@ impl Tasks {
 
     fn complete(&mut self, realm: &Rc<Realm>, after: After, result: Outcome) -> Result<(), Error> {
         match after {
+            After::Pump(iterator) => {
+                self.next = Some(Step::Pump(iterator));
+                Ok(())
+            }
+            After::AwaitReturn(iterator) => match result {
+                Ok(source) => {
+                    self.attach(
+                        realm,
+                        source,
+                        Reaction::GeneratorReturn(iterator.object()?.identity()),
+                    )?;
+                    self.finish(Ok(UNDEFINED));
+                    Ok(())
+                }
+                Err(reason) => self.complete_request(realm, iterator, Err(reason)),
+            },
             After::Constructor { source, action } => {
                 self.use_constructor(realm, source, action, result)
             }
@@ -813,6 +850,10 @@ impl<'a, B: Copy> Stack<'a, B> {
             return self.tasks.run_job(realm, job);
         };
         match step {
+            Step::Pump(iterator) => self.pump_generator(iterator, realm, available),
+            Step::CompleteRequest(iterator, outcome) => {
+                self.tasks.complete_request(realm, iterator, outcome)
+            }
             Step::Nullish(word) => {
                 // Only fetch the expression when formatting an exception.
                 // The suspended caller can be an eval activation.
@@ -840,6 +881,11 @@ impl<'a, B: Copy> Stack<'a, B> {
             Step::Resume(frame, outcome) => {
                 self.live.push(frame);
                 let active = self.last_mut().ok_or(Error::Heap)?;
+                if let Some(iterator) = &active.generator {
+                    iterator
+                        .object()?
+                        .set_generator_state(GeneratorState::Executing);
+                }
                 let offset = active.call_site;
                 let Destination::Register(dst) = active.dst else {
                     return Err(Error::Heap);

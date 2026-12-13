@@ -102,12 +102,6 @@ impl Compiler<'_> {
             return Err(Error::Limit);
         }
         let function = p.function(id);
-        if function.is_async && function.is_generator {
-            return Err(Error::Unsupported {
-                offset: function.span.start.offset,
-                feature: "async generator execution",
-            });
-        }
         let params = p.parameter_patterns.get(&id);
         let hidden =
             params.map(|_| arguments::body_names(p, &function.body, self.hidden_body_names));
@@ -121,6 +115,7 @@ impl Compiler<'_> {
         );
         child.level = self.level + 1;
         child.strict = function.strict;
+        child.async_generator = function.is_async && function.is_generator;
         // Local functions inherit strict name resolution. A nested class
         // supplies its own context for super and initialization.
         child.in_static_block =
@@ -164,6 +159,7 @@ impl Compiler<'_> {
             let class_member = kind.is_class_member();
             if function.is_generator {
                 FunctionKind::Generator {
+                    is_async: function.is_async,
                     name,
                     length,
                     class_member,
@@ -652,6 +648,12 @@ impl Compiler<'_> {
                 declaration,
                 self.functions[index].as_ref().map(|block| &block.kind),
             ) {
+                (true, Some(FunctionKind::Generator { is_async: true, .. })) => {
+                    "op_new_async_generator_func"
+                }
+                (false, Some(FunctionKind::Generator { is_async: true, .. })) => {
+                    "op_new_async_generator_func_exp"
+                }
                 (true, Some(FunctionKind::Generator { .. })) => "op_new_generator_func",
                 (false, Some(FunctionKind::Generator { .. })) => "op_new_generator_func_exp",
                 (true, Some(FunctionKind::Async { .. })) => "op_new_async_func",

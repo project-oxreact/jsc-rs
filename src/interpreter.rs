@@ -184,6 +184,10 @@ impl CallKind {
     }
 }
 
+// Generator yield point zero is the initial suspension. Real yields use
+// the index of a resume-mode local allocated after the operand local.
+pub(crate) const ASYNC_GENERATOR_AWAIT: u32 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResumeMode {
     Next,
@@ -609,11 +613,16 @@ where
                 | "new_async_func"
                 | "new_async_func_exp"
                 | "new_generator_func"
+                | "new_async_generator_func"
+                | "new_async_generator_func_exp"
                 | "new_generator_func_exp" => {
                     return Ok(Exit::NewCallback {
                         declaration: matches!(
                             op,
-                            "new_func" | "new_async_func" | "new_generator_func"
+                            "new_func"
+                                | "new_async_func"
+                                | "new_generator_func"
+                                | "new_async_generator_func"
                         ),
                         offset: inst.offset(),
                         resume: pc,

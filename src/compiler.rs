@@ -439,6 +439,7 @@ impl Script {
 pub(crate) fn unsupported_baseline_kind(kind: &interpreter::FunctionKind) -> Option<&'static str> {
     match kind {
         interpreter::FunctionKind::Async { .. } => Some("async"),
+        interpreter::FunctionKind::Generator { is_async: true, .. } => Some("async generator"),
         interpreter::FunctionKind::Generator { .. } => Some("generator"),
         interpreter::FunctionKind::ClassConstructor(_) => Some("class constructor"),
         interpreter::FunctionKind::FieldInitializer(_) => Some("field initializer"),
@@ -488,6 +489,7 @@ struct Compiler<'a> {
     instance_fields: Option<usize>,
     field_initializer: bool,
     in_static_block: bool,
+    async_generator: bool,
     // Source spans for exceptions from calls, constructors, in and instanceof.
     expression_spans: HashMap<usize, (usize, usize)>,
     spread_sites: Vec<usize>,
@@ -629,6 +631,7 @@ impl<'a> Compiler<'a> {
             instance_fields: None,
             field_initializer: false,
             in_static_block: false,
+            async_generator: false,
             expression_spans: HashMap::new(),
             spread_sites: Vec::new(),
             arithmetic_profiles: Vec::new(),
@@ -1174,6 +1177,12 @@ impl<'a> Compiler<'a> {
                     None => self.constant(Word::UNDEFINED)?,
                 };
                 if *delegate {
+                    if self.async_generator {
+                        return Err(Error::Unsupported {
+                            offset,
+                            feature: "async generator delegation",
+                        });
+                    }
                     self.delegate_yield(src, (offset, p.expr(id).span.end.offset))
                 } else {
                     self.yield_expression(src)
@@ -1225,7 +1234,7 @@ impl<'a> Compiler<'a> {
                         // A fresh local keeps the operand intact across suspension
                         // and receives the fulfillment value on resumption.
                         self.mov(dst, src)?;
-                        self.emit("op_yield", &[Unsigned(!dst as u32), Register(dst)])?;
+                        self.emit_await(dst)?;
                     }
                     UnaryOp::Typeof => self.emit("op_typeof", &args[..2])?,
                     UnaryOp::Plus => self.emit("op_to_number", &args[..3])?,
@@ -1693,6 +1702,14 @@ impl<'a> Compiler<'a> {
             }
             StmtKind::Return(value) => {
                 let reg = match value {
+                    Some(e) if self.async_generator => {
+                        // Await before crossing any enclosing finally, so a rejection
+                        // enters the same handlers as an explicit throw here.
+                        let value = self.expr(p, *e, next)?;
+                        let result = self.snapshot(value)?;
+                        self.emit_await(result)?;
+                        result
+                    }
                     Some(e) => self.expr(p, *e, next)?,
                     None => self.constant(Word::UNDEFINED)?,
                 };

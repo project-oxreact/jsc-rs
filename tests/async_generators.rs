@@ -75,3 +75,186 @@ fn native_grammar() {
     }
     assert_eq!(native(&probe), expected.join("\n"));
 }
+
+const CORE: &[(&str, &str)] = &[
+    (
+        "let gate=Promise.withResolvers();
+         function start(x){async function* work(){let z={x};await gate.promise;let f=yield z;gc();return f()+z.x}
+         let it=work();it.next().then(r=>print(r.value.x));it.next(make(3)).then(r=>print(r.value,r.done))}
+         function make(n){return ()=>n}start(8);
+         let args=new Array(1200);for(let i=0;i<56;i++)make.apply(null,args);
+         fullGC();gate.resolve(1);gc()",
+        "8\n11 true",
+    ),
+    (
+        "let gate=Promise.withResolvers();async function* g(){yield 1}
+         function start(){let it=g();it.return(gate.promise).then(r=>print(r.value.x,r.done));
+         it.next().then(r=>print(r.done));it.throw({x:3}).catch(e=>print(e.x))}
+         start();fullGC();gate.resolve({x:7});gc()",
+        "7 true\ntrue\n3",
+    ),
+    (
+        "async function* g(){yield 'ok'}function* h(){yield 4}
+         let i=g(),j=h();try{j.next.call(i)}catch(e){print(e.name)}
+         let p=i.next.call(j);print(p instanceof Promise,j.next().value);
+         p.catch(e=>print(e.name));i.next().then(r=>print(r.value))",
+        "TypeError\ntrue 4\nTypeError\nok",
+    ),
+    (
+        "async function* g(){try{yield 1}finally{try{yield 2}finally{await 0;throw 'last'}}}
+         let it=g(),log=r=>print(r.value,r.done);
+         it.next().then(log);it.return(7).then(log);it.next().catch(print);it.next().then(log)",
+        "1 false\n2 false\nlast\nundefined true",
+    ),
+    (
+        "async function* g(){yield 1}
+         let i=g(),j=g();print(i!==j,i.next===j.next,Object.keys(i).length,i.throw.length,i.return.length);
+         let identity=i[Symbol.asyncIterator];print(identity.length,identity.call(j)===j);
+         let old=g.prototype;g.prototype={v:3};print(Object.getPrototypeOf(i)===old,g().v);
+         g.prototype=null;g().next().then(r=>print(r.value,Object.keys(r).join(',')))",
+        "true true 0 1 1\n0 true\ntrue 3\n1 value,done",
+    ),
+    (
+        "async function* g(a=0){print('begin');try{let x=yield 1;print('sent',x);yield await 2;return 4}finally{print('close')}}
+         let i=g();print(typeof i[Symbol.iterator],typeof i[Symbol.asyncIterator],i[Symbol.asyncIterator]()===i,i instanceof g);
+         let tag=x=>x[Symbol.toStringTag];
+         print(tag(i),tag(g),Object.getPrototypeOf(i)===g.prototype,i.next.name,i.next.length);
+         let f=i.next;try{f.call({}).catch(e=>print(e.message))}catch(e){print('threw')}
+         async function* h(x=(()=>{throw 3})()){}try{h()}catch(e){print('default',e)}
+         let log=r=>print(r.value,r.done);i.next().then(log);i.next(7).then(log);i.next().then(log);i.next().then(log);Promise.resolve('peer').then(print);print('sync')",
+        "undefined function true true\nAsyncGenerator AsyncGeneratorFunction true next 1\ndefault 3\nbegin\nsync\n|this| should be an async generator\nsent 7\npeer\n1 false\n2 false\nclose\n4 true\nundefined true",
+    ),
+    (
+        "let f=async function* named(a,b=2){print('run',a,b);yield arguments[0];return b};
+         let g=async function*(){yield 5};print(f.name,f.length,g.name);
+         let it=f(3);print('ready');let p=it.next(1),q=it.next();
+         print(p instanceof Promise,p!==q);p.then(r=>print(r.value));q.then(r=>print(r.value,r.done));
+         try{new f()}catch(e){print(e.name)}",
+        "named 1 g\nready\nrun 3 2\ntrue true\nTypeError\n3\n2 true",
+    ),
+    (
+        "class B {v(){return this.x}}class C extends B{x=4;async *#run(n){yield super.v()+await n}run(){return this.#run(3)}static async *go(){yield this===C}}
+         let o={x:8,async *[42](){yield this.x}};
+         let log=r=>print(r.value);new C().run().next().then(log);C.go().next().then(log);o[42]().next().then(log)",
+        "true\n8\n7",
+    ),
+    (
+        "async function* g(){try{yield Promise.reject('a')}catch(e){yield e}try{await Promise.reject('b')}catch(e){yield e}throw 'c'}
+         let it=g(),log=r=>print(r.value,r.done);it.next().then(log);it.next().then(log);it.next().catch(print);it.next().then(log);it.throw('d').catch(print)",
+        "a false\nb false\nc\nundefined true\nd",
+    ),
+    (
+        "async function* g(){try{yield 1} catch(e){yield 'caught'+e}finally{await 0;yield 'cleanup'}}
+         let it=g(),log=r=>print(r.value,r.done);
+         it.next().then(log);it.throw(2).then(log);it.return(Promise.resolve(7)).then(log);it.next().then(log);it.next().then(log)",
+        "1 false\ncaught2 false\ncleanup false\n7 true\nundefined true",
+    ),
+    (
+        "async function* g(){try{yield 1} catch(e){yield e;return 4}finally{print('finally')}}
+         let i=g(),log=r=>print(r.value,r.done);i.next().then(log);i.return(Promise.reject(3)).then(log);i.next().then(log)",
+        "1 false\n3 false\nfinally\n4 true",
+    ),
+    (
+        "async function* g(){try{return Promise.reject('r')}catch(e){print('caught',e);return 6}finally{yield 3}}
+         let i=g(),log=r=>print(r.value,r.done);i.next().then(log);i.next().then(log);print('sync')",
+        "sync\ncaught r\n3 false\n6 true",
+    ),
+    (
+        "async function* g(){try{print('wrong');yield 1}finally{print('wrong')}}
+         let i=g(),log=r=>print(r.value,r.done);i.return({then(r){print('then');r(8)}}).then(log);i.next().then(log);i.throw(2).catch(print);i.return(Promise.reject(3)).catch(print);i.next().then(log);
+         let j=g();j.throw('early').catch(print);j.next().then(log);print('sync')",
+        "sync\nthen\nearly\nundefined true\n8 true\nundefined true\n2\n3\nundefined true",
+    ),
+    (
+        "let gate=Promise.withResolvers();async function* g(){let n=await gate.promise;yield {get then(){print('getter');return r=>r(n)}};yield 2}
+         let i=g();let a=i.next(),b=i.next();print('pending');drainMicrotasks();gate.resolve(9);gc();
+         Promise.all([b,a]).then(v=>print(v[0].value,v[1].value));print('sync')",
+        "pending\nsync\ngetter\n2 9",
+    ),
+    (
+        "let second;async function* g(){second=it.next(9);let x=yield 'first';return x}
+         let it=g(),log=r=>print(r.value,r.done);
+         it.next().then(log);second.then(log);print('sync')",
+        "sync\nfirst false\n9 true",
+    ),
+    (
+        "async function* g(){yield 1;return 2}
+         let it=g();let a=it.next();let b=it.next();let c=it.next();
+         async function run(){print((await a).value,(await b).value,(await c).done)}run();fullGC()",
+        "1 2 true",
+    ),
+];
+
+fn script(source: &str) -> jsc_rs::compiler::Script {
+    jsc_rs::compiler::compile(&source.encode_utf16().collect::<Vec<_>>())
+        .unwrap_or_else(|e| panic!("{source}\n{e:?}"))
+}
+fn output(source: &str) -> String {
+    let mut lines = vec![];
+    script(source)
+        .execute_value_with_output(200_000, |args| {
+            lines.push(
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .unwrap_or_else(|e| match e {
+            jsc_rs::interpreter::Error::Thrown { offset, value } => {
+                panic!("{source}\n{lines:?} at {offset}: {value}")
+            }
+            error => panic!("{source}\n{lines:?} {error:?}"),
+        });
+    lines.join("\n")
+}
+
+#[test]
+fn requests() {
+    for &(source, expected) in CORE {
+        assert_eq!(output(source), expected, "{source}")
+    }
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and timeout"]
+fn native_requests() {
+    for &(source, _) in CORE {
+        assert_eq!(output(source), native(source), "{source}")
+    }
+}
+
+#[test]
+fn shared_budget() {
+    use jsc_rs::interpreter::Error;
+    let code = script(
+        "async function* g(){try{for(let i=0;i<16;i++)yield await i}finally{await 1}}
+    let it=g();for(let i=0;i<18;i++)it.next();print(1);42",
+    );
+    let mut queued = false;
+    let result = code.execute_value_with_output(560, |_| queued = true);
+    assert!(queued);
+    assert!(matches!(result, Err(Error::BudgetExceeded(_))));
+    assert_eq!(code.execute(10000).unwrap().get_u32(), Some(42));
+}
+
+#[cfg(feature = "baseline-jit")]
+#[test]
+fn baseline_exclusion() {
+    use jsc_rs::baseline::{
+        CompileError, RefusalReason, compile_script_function,
+        execute_script_with_baseline_and_output,
+    };
+    let code = script("async function* g(){yield 8}g().next().then(r=>print(r.value));17");
+    assert!(matches!(
+        compile_script_function(&code, 0),
+        Err(CompileError::Refused(
+            RefusalReason::UnsupportedFunctionKind("async generator")
+        ))
+    ));
+    let mut out = Vec::new();
+    let run =
+        execute_script_with_baseline_and_output(&code, 10000, |args| out.push(args[0].to_number()))
+            .unwrap();
+    assert_eq!(out, [8.]);
+    assert_eq!(run.value.to_number(), 17.);
+}

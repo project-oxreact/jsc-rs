@@ -7,10 +7,22 @@ use super::*;
 use crate::interpreter::ResumeMode;
 
 impl Compiler<'_> {
+    pub(super) fn emit_await(&mut self, dst: i32) -> Result<()> {
+        let point = if self.async_generator {
+            interpreter::ASYNC_GENERATOR_AWAIT
+        } else {
+            !dst as u32
+        };
+        self.emit("op_yield", &[Unsigned(point), Register(dst)])
+    }
+
     // The yield point encodes a second local for the resume mode. Zero
     // denotes the implicit suspension after parameter initialization.
     pub(super) fn yield_expression(&mut self, src: i32) -> Result<i32> {
         let dst = self.snapshot(src)?;
+        if self.async_generator {
+            self.emit_await(dst)?;
+        }
         let mode = self.suspend_yield(dst)?;
         let normal = self.out.new_label();
         let exit = self.out.new_label();
@@ -19,6 +31,9 @@ impl Compiler<'_> {
         // Execute the throw in the protected range of the original yield.
         self.emit("op_throw", &[Register(dst)])?;
         self.out.bind(exit)?;
+        if self.async_generator {
+            self.emit_await(dst)?;
+        }
         self.transfer(finally::Transfer::Return(dst))?;
         self.out.bind(normal)?;
         Ok(dst)

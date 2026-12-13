@@ -3,6 +3,7 @@
 //! can capture the promise itself without forming an Rc cycle.
 
 use super::Value;
+use crate::interpreter::ResumeMode;
 use crate::jobs::PromiseStatus;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
@@ -26,6 +27,7 @@ pub(crate) struct Group {
 
 #[derive(Clone)]
 pub(crate) enum Function {
+    AsyncGenerator(ResumeMode),
     Constructor,
     AggregateError,
     Combine(Combinator),
@@ -51,7 +53,21 @@ pub(crate) enum Function {
     Print,
 }
 
+#[derive(Default)]
+pub(crate) struct AsyncGenerator {
+    pub busy: bool,
+    pub requests: VecDeque<Request>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Request {
+    pub mode: ResumeMode,
+    pub argument: Value,
+    pub promise: Value,
+}
+
 pub(crate) enum Slot {
+    AsyncGenerator(AsyncGenerator),
     Function(Function),
     Promise(State),
 }
@@ -76,6 +92,7 @@ impl Default for State {
 pub(crate) enum Reaction {
     // The stack's closure tracer follows the suspended activation.
     Await(usize),
+    GeneratorReturn(Value),
     Then {
         target: Value,
         fulfilled: Value,
@@ -96,6 +113,12 @@ pub(crate) enum Reaction {
 impl Slot {
     pub(super) fn visit(&self, visit: &mut impl FnMut(Value)) {
         match self {
+            Slot::AsyncGenerator(generator) => {
+                for request in &generator.requests {
+                    visit(request.argument);
+                    visit(request.promise);
+                }
+            }
             Slot::Function(Function::Resolver { promise, .. }) => visit(*promise),
             Slot::Function(Function::Element { group, .. }) => {
                 visit(group.promise);
@@ -123,7 +146,9 @@ impl Slot {
                             visit(target);
                             visit(result);
                         }
-                        Reaction::Forward(target) => visit(target),
+                        Reaction::Forward(target) | Reaction::GeneratorReturn(target) => {
+                            visit(target)
+                        }
                         Reaction::Await(_) => {}
                     }
                 }

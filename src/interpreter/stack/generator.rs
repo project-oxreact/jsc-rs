@@ -20,7 +20,10 @@ impl<B> Activation<'_, B> {
         value: RuntimeValue,
     ) -> Result<RuntimeValue, Error> {
         let (iterator, result) = if point == 0 {
-            let iterator = realm.generator(&self.registers[self.block.locals + CALLEE])?;
+            let iterator = realm.generator(
+                &self.registers[self.block.locals + CALLEE],
+                self.block.kind.is_async_generator(),
+            )?;
             self.suspension = Some(Suspension::Start);
             (iterator.clone(), iterator)
         } else {
@@ -49,6 +52,12 @@ impl<B: Copy> Stack<'_, B> {
     ) -> Result<(), Error> {
         let offset = self.last_mut().ok_or(Error::Heap)?.call_site;
         let state = receiver.object().ok().and_then(|obj| obj.generator_state());
+        let state =
+            if state.is_some() && receiver.object()?.async_generator_queue(|_| ())?.is_some() {
+                None
+            } else {
+                state
+            };
         match state {
             None | Some(GeneratorState::Executing) => {
                 let message = if state.is_none() {
