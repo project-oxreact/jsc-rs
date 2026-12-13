@@ -41,6 +41,10 @@ show('sloppy-bigint', function(){ var s=1n; s.x=1; return s.x; });
 show('strict-bigint', function(){ 'use strict'; var s=1n; s.x=1; return s.x; });
 show('sloppy-number', function(){ var s=1; s.x=1; return s.x; });
 show('strict-number', function(){ 'use strict'; var s=1; s.x=1; return s.x; });
+show('proto-proxy-set', function(){ var t={}; var got; var p=new Proxy(t,{set(t,k,v,r){got=r; t[k]=v; return true;}}); var o=Object.create(p); var ok=Reflect.set(o,'x',3); return ok+','+t.x+','+o.x+','+(got===o); });
+show('proto-proxy-set-own', function(){ var t={}; var called=false; var p=new Proxy(t,{set(){called=true; return true;}}); var o=Object.create(p,{own:{writable:true,configurable:true,value:null}}); var ok=Reflect.set(o,'own',4); return ok+','+o.own+','+called; });
+show('proto-proxy-no-trap', function(){ var t={}; var p=new Proxy(t,{}); var o=Object.create(p); var ok=Reflect.set(o,'y',5); return ok+','+o.y+','+String(t.y)+','+String(p.y); });
+show('proto-proxy-get', function(){ var got; var p=new Proxy({a:7},{get(t,k,r){got=r; return t[k];}}); var o=Object.create(p); var v=o.a; return v+','+(got===o); });
 "#;
 
 const EXPECTED: &str = "\
@@ -73,6 +77,10 @@ sloppy-bigint:undefined
 strict-bigint:TypeError|Attempted to assign to readonly property.
 sloppy-number:undefined
 strict-number:TypeError|Attempted to assign to readonly property.
+proto-proxy-set:true,3,3,true
+proto-proxy-set-own:true,4,false
+proto-proxy-no-trap:true,5,undefined,undefined
+proto-proxy-get:7,true
 ";
 
 fn native_shell() -> (std::ffi::OsString, PathBuf) {

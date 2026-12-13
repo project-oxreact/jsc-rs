@@ -360,6 +360,84 @@ pub(crate) fn call(
             {
                 return Ok(boolean(stored));
             }
+            if receiver == object.0.id
+                && !object.is_array().map_err(|_| Error::Heap)?
+                && !object.is_typed()
+                && !object.is_arguments()
+                && space
+                    .get_own_property(object.0.id, &property)
+                    .map_err(|_| Error::Heap)?
+                    .is_none()
+            {
+                let mut cursor = space
+                    .get_prototype_of(object.0.id)
+                    .map_err(|_| Error::Heap)?;
+                while let Some(step) = cursor {
+                    let R::Object(prototype) = realm.load(step)? else {
+                        break;
+                    };
+                    if prototype.is_proxy() {
+                        // Without a `set` trap the proxy forwards [[Set]] to
+                        // its target with the original receiver. With a trap
+                        // it must run through the suspendable proxy path.
+                        let mut owner = prototype.clone();
+                        let mut trapped = false;
+                        loop {
+                            if !owner.is_proxy() {
+                                break;
+                            }
+                            let Some(slots) = realm
+                                .space
+                                .proxy_slots(owner.identity())
+                                .map_err(|_| Error::Heap)?
+                            else {
+                                break;
+                            };
+                            if slots.handler == Value::NULL
+                                || realm
+                                    .space
+                                    .has_property(slots.handler, &"set".into())
+                                    .unwrap_or(true)
+                            {
+                                trapped = true;
+                                break;
+                            }
+                            let R::Object(inner) = realm.load(slots.target)? else {
+                                break;
+                            };
+                            owner = inner;
+                        }
+                        if !trapped {
+                            return space
+                                .set_with_receiver(
+                                    owner.identity(),
+                                    &property,
+                                    value,
+                                    receiver,
+                                    primitive_receiver,
+                                )
+                                .map(boolean)
+                                .map_err(access_error);
+                        }
+                        return prototype
+                            .proxy_set_reflect_with_receiver(
+                                property.clone(),
+                                realm.load(value)?,
+                                R::Object(object.clone()),
+                                false,
+                            )
+                            .map(boolean);
+                    }
+                    if space
+                        .get_own_property(step, &property)
+                        .map_err(|_| Error::Heap)?
+                        .is_some()
+                    {
+                        break;
+                    }
+                    cursor = space.get_prototype_of(step).map_err(|_| Error::Heap)?;
+                }
+            }
             match space.set_with_receiver(
                 object.0.id,
                 &property,

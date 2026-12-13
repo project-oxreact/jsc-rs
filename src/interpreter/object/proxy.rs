@@ -140,9 +140,45 @@ impl ObjectRef {
             .map(drop)
     }
 
+    /// A `[[Get]]` on an ordinary object whose prototype chain reaches this
+    /// proxy. The original object remains the receiver of accessors.
+    pub(super) fn proxy_get_with_receiver(
+        &self,
+        key: PropertyKey,
+        receiver: R,
+    ) -> Result<R, Error> {
+        self.access(key, receiver, None, false, false)
+    }
+
     pub(super) fn proxy_set(&self, key: PropertyKey, value: R, strict: bool) -> Result<(), Error> {
         self.access(key, R::Object(self.clone()), Some(value), strict, false)
             .map(drop)
+    }
+
+    /// A `[[Set]]` on an ordinary object whose prototype chain reaches this
+    /// proxy. The original receiver, not the proxy, runs the trap.
+    pub(super) fn proxy_set_with_receiver(
+        &self,
+        key: PropertyKey,
+        value: R,
+        receiver: R,
+        strict: bool,
+    ) -> Result<(), Error> {
+        self.access(key, receiver, Some(value), strict, false)
+            .map(drop)
+    }
+
+    /// `Reflect.set` through an ordinary prototype chain that reaches this
+    /// proxy. Returns the trap result instead of throwing for false.
+    pub(super) fn proxy_set_reflect_with_receiver(
+        &self,
+        key: PropertyKey,
+        value: R,
+        receiver: R,
+        strict: bool,
+    ) -> Result<bool, Error> {
+        self.access(key, receiver, Some(value), strict, true)
+            .map(|result| result.truthy())
     }
 
     /// A `[[Set]]` from a host step such as `Object.assign`, which can suspend

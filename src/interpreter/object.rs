@@ -679,6 +679,10 @@ impl ObjectRef {
         if let Some(value) = self.wasm_get(key)? {
             return Ok(value);
         }
+        let property = PropertyKey::string(key);
+        if let Some(proxy) = self.prototype_proxy_before(&property)? {
+            return proxy.proxy_get_with_receiver(property, R::Object(self.clone()));
+        }
         let Root { realm, id, .. } = &*self.0;
         let value = realm
             .space
@@ -708,8 +712,40 @@ impl ObjectRef {
         realm.load(value)
     }
 
+    fn prototype_proxy_before(&self, key: &PropertyKey) -> Result<Option<ObjectRef>, Error> {
+        if self.is_proxy() {
+            return Ok(None);
+        }
+        let realm = &self.0.realm;
+        let mut cursor = Some(self.0.id);
+        while let Some(step) = cursor {
+            if step != self.0.id
+                && let R::Object(prototype) = realm.load(step)?
+                && prototype.is_proxy()
+            {
+                return Ok(Some(prototype));
+            }
+            if realm
+                .space
+                .get_own_property(step, key)
+                .map_err(|_| Error::Heap)?
+                .is_some()
+            {
+                return Ok(None);
+            }
+            cursor = realm
+                .space
+                .get_prototype_of(step)
+                .map_err(|_| Error::Heap)?;
+        }
+        Ok(None)
+    }
+
     /// Reads a symbol-keyed property of an object, through its prototypes.
     pub(super) fn get_symbol(&self, key: &PropertyKey) -> Result<R, Error> {
+        if let Some(proxy) = self.prototype_proxy_before(key)? {
+            return proxy.proxy_get_with_receiver(key.clone(), R::Object(self.clone()));
+        }
         let Root { realm, id, .. } = &*self.0;
         let value = realm
             .space
@@ -794,6 +830,43 @@ impl ObjectRef {
                 .is_some()
         {
             return Ok(());
+        }
+        if !self.is_array()?
+            && !self.is_typed()
+            && !self.is_arguments()
+            && realm
+                .space
+                .get_own_property(*id, &key)
+                .map_err(|_| Error::Heap)?
+                .is_none()
+            && let R::Object(receiver_object) = realm.load(receiver)?
+        {
+            let mut cursor = realm.space.get_prototype_of(*id).map_err(|_| Error::Heap)?;
+            while let Some(step) = cursor {
+                let R::Object(prototype) = realm.load(step)? else {
+                    break;
+                };
+                if prototype.is_proxy() {
+                    return prototype.proxy_set_with_receiver(
+                        key.clone(),
+                        realm.load(cell)?,
+                        R::Object(receiver_object),
+                        strict,
+                    );
+                }
+                if realm
+                    .space
+                    .get_own_property(step, &key)
+                    .map_err(|_| Error::Heap)?
+                    .is_some()
+                {
+                    break;
+                }
+                cursor = realm
+                    .space
+                    .get_prototype_of(step)
+                    .map_err(|_| Error::Heap)?;
+            }
         }
         let primitive_receiver = realm.stored_value_is_primitive_receiver(receiver);
         let result = if strict {
