@@ -227,6 +227,9 @@ const CASES: &[DifferentialCase] = &[
             function hotInc(x) { return x + 1; }
             function hotSum2(a, b) { return a + b; }
             function refusedTry(x) {
+                // Deletion still requires the interpreter after object creation gained a helper.
+                let temporary = { value: x };
+                delete temporary.value;
                 try { return hotInc(x); } catch (e) { return -1; }
             }
             function makeAdder(seed) {
