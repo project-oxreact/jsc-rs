@@ -675,3 +675,138 @@ fn extended_condition_helpers() {
     assert_eq!(Condition::from_bits(15), None);
     assert_eq!(Condition::Vs.bits(), 6);
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn extended_fixture_label_forward_and_backward() {
+    let f = Fixture::new("labels");
+    let expected = f.assemble(
+        "L0:\n\
+         b.eq L1\n\
+         mov x0, x1\n\
+         L1:\n\
+         b L0\n",
+    );
+
+    let mut enc = AArch64Encoder::new();
+    let l0 = enc.new_label();
+    let l1 = enc.new_label();
+    assert_eq!(enc.bind_label(l0).unwrap(), 0);
+    enc.b_cond_label(Condition::Eq, l1).unwrap();
+    enc.mov_reg(DataSize::X, Gpr::X0, Gpr::X1);
+    assert_eq!(enc.bind_label(l1).unwrap(), 8);
+    enc.b_label(l0).unwrap();
+    assert_eq!(enc.resolve_labels().unwrap(), 2);
+    assert!(enc.label_relocations().is_empty());
+
+    assert_eq!(enc.bytes(), expected);
+}
+
+#[test]
+fn extended_label_forward_backward_offsets() {
+    let mut enc = AArch64Encoder::new();
+    let ahead = enc.new_label();
+    let behind = enc.new_label();
+    assert_eq!(enc.bind_label(behind).unwrap(), 0);
+    enc.mov_reg(DataSize::X, Gpr::X0, Gpr::X1); // offset 0
+    let branch_site = enc.b_label(ahead).unwrap(); // offset 4 -> forward
+    enc.mov_reg(DataSize::X, Gpr::X2, Gpr::X3); // offset 8
+    assert_eq!(enc.bind_label(ahead).unwrap(), 12);
+    let back_site = enc.b_cond_label(Condition::Ne, behind).unwrap(); // offset 12 -> backward
+    assert_eq!(enc.resolve_labels().unwrap(), 2);
+
+    assert_eq!(branch_site, 4);
+    assert_eq!(back_site, 12);
+    assert_eq!(
+        enc.bytes(),
+        [
+            // mov x0, x1
+            0xe0, 0x03, 0x01, 0xaa, // b +8 -> imm26 = 2
+            0x02, 0x00, 0x00, 0x14, // mov x2, x3
+            0xe2, 0x03, 0x03, 0xaa, // b.ne -12 -> imm19 = -3
+            0xa1, 0xff, 0xff, 0x54,
+        ]
+    );
+}
+
+#[test]
+fn extended_label_errors_are_checked_and_atomic() {
+    let mut enc = AArch64Encoder::new();
+    let known = enc.new_label();
+    let unknown = {
+        // A second label from a separate encoder has index 1, which is out of
+        // bounds for the first encoder that only created index 0.
+        let mut other = AArch64Encoder::new();
+        other.new_label();
+        other.new_label()
+    };
+    assert_eq!(
+        enc.bind_label(unknown),
+        Err(jsc_rs::baseline::aarch64::LabelError::UnknownLabel(unknown))
+    );
+
+    // Already bound.
+    enc.bind_label(known).unwrap();
+    assert_eq!(
+        enc.bind_label(known),
+        Err(jsc_rs::baseline::aarch64::LabelError::AlreadyBound(known))
+    );
+
+    // Invalid condition for a conditional branch.
+    let target = enc.new_label();
+    assert!(matches!(
+        enc.b_cond_label(Condition::Al, target),
+        Err(jsc_rs::baseline::aarch64::LabelError::InvalidCondition(
+            Condition::Al
+        ))
+    ));
+
+    // Unbound labels fail resolution and leave the buffer untouched.
+    let mut enc = AArch64Encoder::new();
+    let bound = enc.new_label();
+    let unbound = enc.new_label();
+    assert_eq!(enc.bind_label(bound).unwrap(), 0);
+    enc.mov_reg(DataSize::X, Gpr::X0, Gpr::X1);
+    enc.b_label(bound).unwrap();
+    enc.b_label(unbound).unwrap();
+    let before = enc.bytes().to_vec();
+    assert_eq!(
+        enc.resolve_labels(),
+        Err(jsc_rs::baseline::aarch64::LabelError::Unbound(unbound))
+    );
+    assert_eq!(enc.bytes(), before);
+    assert_eq!(enc.label_relocations().len(), 2);
+}
+
+#[test]
+fn extended_patch_branch_form_checks_conditional_range() {
+    let mut bytes = [0u8; 8];
+    // A conditional branch beyond imm19 range is rejected without modifying bytes.
+    let far = (i64::from(jsc_rs::baseline::aarch64::COND_BRANCH_DISP_MAX) + 1) * 4;
+    let far = usize::try_from(far).unwrap();
+    assert_eq!(
+        jsc_rs::baseline::aarch64::patch_branch_form(
+            &mut bytes,
+            0,
+            jsc_rs::baseline::aarch64::BranchForm::Conditional(Condition::Eq),
+            far,
+        ),
+        Err(EncodeError::CondBranchDisplacementOutOfRange(
+            jsc_rs::baseline::aarch64::COND_BRANCH_DISP_MAX + 1
+        ))
+    );
+    assert_eq!(bytes, [0u8; 8]);
+
+    // A nearby conditional branch patches to the expected imm19 word.
+    assert_eq!(
+        jsc_rs::baseline::aarch64::patch_branch_form(
+            &mut bytes,
+            0,
+            jsc_rs::baseline::aarch64::BranchForm::Conditional(Condition::Ne),
+            8,
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(&bytes[..4], &0x5400_0041u32.to_le_bytes());
+}

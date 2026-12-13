@@ -44,6 +44,10 @@
 //! - Load/store ([`load_store_unsigned_word`], [`load_store_unscaled_word`]) mirror
 //!   `loadStoreRegisterUnsignedImmediate` and `loadStoreRegisterUnscaledImmediate`
 //!   for GPRs.
+//! - [`Label`] / [`AArch64Encoder::bind_label`] / [`AArch64Encoder::b_label`] /
+//!   [`AArch64Encoder::b_cond_label`] / [`AArch64Encoder::resolve_labels`] provide
+//!   forward and backward branch fixups with per-form (`imm26`/`imm19`) range
+//!   checks, complementing the explicit-offset `emit_branch_fixup`/`link_branch`.
 //!
 //! All instruction words are little-endian in the byte buffer, matching AArch64
 //! little-endian (`arm64e`/`arm64-apple-darwin`) code.
@@ -255,6 +259,15 @@ impl BranchKind {
     pub const fn bit(self) -> u32 {
         self as u32
     }
+}
+
+/// The two PC-relative branch instruction forms handled by the encoders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BranchForm {
+    /// `b`/`bl`, a signed 26-bit word displacement (`imm26`).
+    Unconditional(BranchKind),
+    /// `b.cond`, a signed 19-bit word displacement (`imm19`).
+    Conditional(Condition),
 }
 
 /// A recorded branch fixup in an [`AArch64Encoder`] byte buffer.
@@ -487,6 +500,26 @@ pub fn patch_branch(
     kind: BranchKind,
     target_offset: usize,
 ) -> Result<i32, EncodeError> {
+    patch_branch_form(
+        bytes,
+        site_offset,
+        BranchForm::Unconditional(kind),
+        target_offset,
+    )
+}
+
+/// Patch a recorded branch of either form at `site_offset` so that it targets
+/// `target_offset`, returning the word displacement.
+///
+/// The site and target must be 4-byte aligned and lie inside `bytes`; the
+/// displacement must fit `imm26` for [`BranchForm::Unconditional`] or `imm19`
+/// for [`BranchForm::Conditional`]. On any error `bytes` is left unchanged.
+pub fn patch_branch_form(
+    bytes: &mut [u8],
+    site_offset: usize,
+    form: BranchForm,
+    target_offset: usize,
+) -> Result<i32, EncodeError> {
     let end = site_offset
         .checked_add(4)
         .filter(|&end| end <= bytes.len())
@@ -507,14 +540,88 @@ pub fn patch_branch(
         to: target_offset,
     })?;
     let disp = (to - from) / 4;
-    let imm26 = i32::try_from(disp).map_err(|_| EncodeError::BranchOutOfRange {
+    let imm = i32::try_from(disp).map_err(|_| EncodeError::BranchOutOfRange {
         from: site_offset,
         to: target_offset,
     })?;
-    let word = branch_word(kind, imm26)?;
+    let word = match form {
+        BranchForm::Unconditional(kind) => branch_word(kind, imm)?,
+        BranchForm::Conditional(cond) => cond_branch_word(cond, imm)?,
+    };
     bytes[site_offset..end].copy_from_slice(&word.to_le_bytes());
-    Ok(imm26)
+    Ok(imm)
 }
+
+/// An opaque, encoder-local label handle for forward and backward branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Label(usize);
+
+impl Label {
+    /// Encoder-local label index.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "label.{}", self.0)
+    }
+}
+
+/// A recorded branch-to-label relocation awaiting [`AArch64Encoder::resolve_labels`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelRelocation {
+    /// Target label.
+    pub label: Label,
+    /// Byte offset of the 4-byte branch instruction in the buffer.
+    pub site_offset: usize,
+    /// Branch instruction form written at [`Self::site_offset`].
+    pub form: BranchForm,
+}
+
+/// Errors from label binding and resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelError {
+    /// The label handle does not belong to this encoder.
+    UnknownLabel(Label),
+    /// The label was already bound to an offset.
+    AlreadyBound(Label),
+    /// The label was never bound before [`AArch64Encoder::resolve_labels`].
+    Unbound(Label),
+    /// A conditional branch was requested with an unconditional-only condition.
+    InvalidCondition(Condition),
+    /// A resolved displacement does not fit the target branch form.
+    DisplacementOutOfRange {
+        label: Label,
+        site_offset: usize,
+        target_offset: usize,
+    },
+}
+
+impl fmt::Display for LabelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::UnknownLabel(label) => write!(f, "unknown {label}"),
+            Self::AlreadyBound(label) => write!(f, "{label} is already bound"),
+            Self::Unbound(label) => write!(f, "{label} was never bound"),
+            Self::InvalidCondition(cond) => {
+                write!(f, "invalid condition {cond:?} for a conditional branch")
+            }
+            Self::DisplacementOutOfRange {
+                label,
+                site_offset,
+                target_offset,
+            } => write!(
+                f,
+                "branch to {label} from {site_offset:#x} to {target_offset:#x} is out of range"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LabelError {}
 
 /// Minimal safe AArch64 instruction encoder following pinned
 /// `assembler/ARM64Assembler.h` and `assembler/ARM64Registers.h`.
@@ -522,6 +629,8 @@ pub fn patch_branch(
 pub struct AArch64Encoder {
     bytes: Vec<u8>,
     fixups: Vec<BranchFixup>,
+    labels: Vec<Option<usize>>,
+    label_relocs: Vec<LabelRelocation>,
 }
 
 impl AArch64Encoder {
@@ -530,6 +639,8 @@ impl AArch64Encoder {
         Self {
             bytes: Vec::new(),
             fixups: Vec::new(),
+            labels: Vec::new(),
+            label_relocs: Vec::new(),
         }
     }
 
@@ -538,6 +649,8 @@ impl AArch64Encoder {
         Self {
             bytes: Vec::with_capacity(capacity),
             fixups: Vec::new(),
+            labels: Vec::new(),
+            label_relocs: Vec::new(),
         }
     }
 
@@ -1568,5 +1681,168 @@ impl AArch64Encoder {
             }
         }
         count
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Label binding and forward/backward branch resolution.
+// ---------------------------------------------------------------------------
+
+impl AArch64Encoder {
+    /// Create a fresh unbound label in this encoder.
+    pub fn new_label(&mut self) -> Label {
+        let label = Label(self.labels.len());
+        self.labels.push(None);
+        label
+    }
+
+    /// Number of labels created so far.
+    #[must_use]
+    pub fn label_count(&self) -> usize {
+        self.labels.len()
+    }
+
+    /// Whether `label` is known and, if so, whether it is bound.
+    #[must_use]
+    pub fn label_bound_offset(&self, label: Label) -> Option<Option<usize>> {
+        self.labels.get(label.0).copied()
+    }
+
+    /// Pending branch-to-label relocations, in emission order.
+    #[must_use]
+    pub fn label_relocations(&self) -> &[LabelRelocation] {
+        &self.label_relocs
+    }
+
+    fn check_label(&self, label: Label) -> Result<(), LabelError> {
+        if label.0 < self.labels.len() {
+            Ok(())
+        } else {
+            Err(LabelError::UnknownLabel(label))
+        }
+    }
+
+    /// Bind `label` to the current end-of-buffer offset.
+    pub fn bind_label(&mut self, label: Label) -> Result<usize, LabelError> {
+        self.check_label(label)?;
+        let slot = &mut self.labels[label.0];
+        if slot.is_some() {
+            return Err(LabelError::AlreadyBound(label));
+        }
+        let offset = self.bytes.len();
+        *slot = Some(offset);
+        Ok(offset)
+    }
+
+    /// Emit a placeholder `b label` and record a relocation.
+    pub fn b_label(&mut self, label: Label) -> Result<usize, LabelError> {
+        self.check_label(label)?;
+        let offset = self.emit_word(branch_word(BranchKind::B, 0).expect("zero is in range"));
+        self.label_relocs.push(LabelRelocation {
+            label,
+            site_offset: offset,
+            form: BranchForm::Unconditional(BranchKind::B),
+        });
+        Ok(offset)
+    }
+
+    /// Emit a placeholder `bl label` and record a relocation.
+    pub fn bl_label(&mut self, label: Label) -> Result<usize, LabelError> {
+        self.check_label(label)?;
+        let offset = self.emit_word(branch_word(BranchKind::Bl, 0).expect("zero is in range"));
+        self.label_relocs.push(LabelRelocation {
+            label,
+            site_offset: offset,
+            form: BranchForm::Unconditional(BranchKind::Bl),
+        });
+        Ok(offset)
+    }
+
+    /// Emit a placeholder `b.cond label` and record a relocation.
+    pub fn b_cond_label(&mut self, cond: Condition, label: Label) -> Result<usize, LabelError> {
+        if cond == Condition::Al {
+            return Err(LabelError::InvalidCondition(cond));
+        }
+        self.check_label(label)?;
+        let offset = self.emit_word(cond_branch_word(cond, 0).expect("zero is in range"));
+        self.label_relocs.push(LabelRelocation {
+            label,
+            site_offset: offset,
+            form: BranchForm::Conditional(cond),
+        });
+        Ok(offset)
+    }
+
+    /// Resolve every branch-to-label relocation after all labels are bound.
+    ///
+    /// Forward and backward branches are handled uniformly because binding may
+    /// occur before or after emission. All displacements are validated before
+    /// any bytes are written, so a failed resolution leaves the buffer unchanged.
+    /// Returns the number of relocations patched.
+    pub fn resolve_labels(&mut self) -> Result<usize, LabelError> {
+        let mut resolved: Vec<(usize, BranchForm, i32)> =
+            Vec::with_capacity(self.label_relocs.len());
+        for reloc in &self.label_relocs {
+            let target = self
+                .labels
+                .get(reloc.label.0)
+                .copied()
+                .flatten()
+                .ok_or(LabelError::Unbound(reloc.label))?;
+            let from = i64::try_from(reloc.site_offset).map_err(|_| {
+                LabelError::DisplacementOutOfRange {
+                    label: reloc.label,
+                    site_offset: reloc.site_offset,
+                    target_offset: target,
+                }
+            })?;
+            let to = i64::try_from(target).map_err(|_| LabelError::DisplacementOutOfRange {
+                label: reloc.label,
+                site_offset: reloc.site_offset,
+                target_offset: target,
+            })?;
+            if (to - from) % 4 != 0 {
+                return Err(LabelError::DisplacementOutOfRange {
+                    label: reloc.label,
+                    site_offset: reloc.site_offset,
+                    target_offset: target,
+                });
+            }
+            let disp =
+                i32::try_from((to - from) / 4).map_err(|_| LabelError::DisplacementOutOfRange {
+                    label: reloc.label,
+                    site_offset: reloc.site_offset,
+                    target_offset: target,
+                })?;
+            let in_range = match reloc.form {
+                BranchForm::Unconditional(_) => (BRANCH_DISP_MIN..=BRANCH_DISP_MAX).contains(&disp),
+                BranchForm::Conditional(_) => {
+                    (COND_BRANCH_DISP_MIN..=COND_BRANCH_DISP_MAX).contains(&disp)
+                }
+            };
+            if !in_range {
+                return Err(LabelError::DisplacementOutOfRange {
+                    label: reloc.label,
+                    site_offset: reloc.site_offset,
+                    target_offset: target,
+                });
+            }
+            resolved.push((reloc.site_offset, reloc.form, disp));
+        }
+
+        for (site, form, disp) in resolved {
+            let word = match form {
+                BranchForm::Unconditional(kind) => {
+                    branch_word(kind, disp).expect("validated displacement")
+                }
+                BranchForm::Conditional(cond) => {
+                    cond_branch_word(cond, disp).expect("validated displacement")
+                }
+            };
+            self.bytes[site..site + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let count = self.label_relocs.len();
+        self.label_relocs.clear();
+        Ok(count)
     }
 }
