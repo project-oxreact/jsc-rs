@@ -40,6 +40,9 @@ fn entry_and_return_are_distinct_checkpoints() {
     s.execute_value(100).unwrap();
     let site = s.warm_up().opportunity().unwrap();
     assert_eq!(site.event, Event::Entry);
+    let entry = s.baseline_candidates().next().unwrap();
+    assert_eq!(entry.function_index(), None);
+    assert_eq!(entry.loop_live_in(), Ok(None));
     assert_eq!(site.offset, 0);
     assert_eq!(s.warm_up().points(), 500.0);
 
@@ -52,6 +55,10 @@ fn entry_and_return_are_distinct_checkpoints() {
     s.execute_value(20_000).unwrap();
     let site = s.warm_up().opportunity().unwrap();
     assert_eq!(site.event, Event::Return);
+    assert_eq!(
+        s.baseline_candidates().next().unwrap().loop_live_in(),
+        Ok(None)
+    );
     assert_eq!(
         decode_at(&s.bytecode().bytes, site.offset)
             .unwrap()
@@ -130,4 +137,46 @@ fn profiling_hints_do_not_change_the_executable_instruction_budget() {
         infinite.execute_value(500),
         Err(jsc_rs::interpreter::Error::BudgetExceeded(_))
     ));
+}
+
+#[test]
+fn hot_function_retains_loop_inputs_and_lowers_its_own_sites() {
+    use jsc_rs::baseline::{BinaryArithOp, lower_block_arith};
+    let script = compile(&"function cold(){return 2+2} function hot(){let n=600,x=0;while(n>0){x=x+n;n=n-1}return x} hot()".encode_utf16().collect::<Vec<_>>()).unwrap();
+    assert_eq!(script.baseline_candidates().count(), 0);
+    assert_eq!(script.execute_value(50000).unwrap().to_string(), "180300");
+    let candidates: Vec<_> = script.baseline_candidates().collect();
+    assert_eq!(candidates.len(), 1);
+    let hot = candidates[0];
+    let index = hot.function_index().unwrap();
+    assert!(std::ptr::eq(
+        hot.block().bytecode(),
+        script.function_block(index).unwrap().bytecode()
+    ));
+    assert_eq!(hot.opportunity().event, Event::Loop);
+    let live = hot.loop_live_in().unwrap().unwrap();
+    assert_eq!(live.len(), 2, "{live:?}");
+    let plans = lower_block_arith(hot.block()).unwrap();
+    assert_eq!(
+        plans.iter().map(|p| p.op).collect::<Vec<_>>(),
+        [BinaryArithOp::Add, BinaryArithOp::Sub]
+    );
+}
+
+#[test]
+fn loop_entries_refuse_incomplete_control_flow() {
+    use jsc_rs::compiler::LoopLivenessError;
+    let script = compile(
+        &"let i=0;try{while(i<600)i++}catch(e){i=-1} i"
+            .encode_utf16()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(script.execute_value(50000).unwrap().to_string(), "600");
+    let entry = script.baseline_candidates().next().unwrap();
+    assert_eq!(entry.function_index(), None);
+    assert_eq!(
+        entry.loop_live_in(),
+        Err(LoopLivenessError::ExceptionHandlers)
+    );
 }

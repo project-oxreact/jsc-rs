@@ -71,6 +71,8 @@ mod enumeration;
 mod finally;
 mod from_entries;
 mod group_by;
+mod hot_blocks;
+pub use hot_blocks::{BaselineCandidate, LoopLivenessError};
 mod json_builtins;
 mod map_upsert;
 mod math_builtins;

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+use super::{Block, BlockView, Builtin, Script};
+use crate::liveness::{self, Frame, Locals};
+use crate::tiering::{Event, Opportunity};
+
+/// A compiled block whose interpreter counter reached the Baseline threshold.
+/// The checkpoint is fixed. Arithmetic profiles remain shared with the VM.
+#[derive(Debug, Clone, Copy)]
+pub struct BaselineCandidate<'a> {
+    function_index: Option<usize>,
+    block: BlockView<'a>,
+    opportunity: Opportunity,
+    has_handlers: bool,
+}
+
+/// A loop entry must never use a partial live set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopLivenessError {
+    ExceptionHandlers,
+    Analysis(liveness::Error),
+    InvalidLoopHint(usize),
+}
+
+impl Script {
+    /// Visit hot blocks in script order, followed by nested function index order.
+    /// Cold blocks incur no bytecode analysis or lowering.
+    pub fn baseline_candidates(&self) -> impl Iterator<Item = BaselineCandidate<'_>> {
+        std::iter::once((None, &self.main))
+            .chain(
+                self.functions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, block)| (Some(i), block)),
+            )
+            .filter_map(|(index, block)| BaselineCandidate::new(index, block))
+    }
+}
+
+impl<'a> BaselineCandidate<'a> {
+    fn new(function_index: Option<usize>, block: &'a Block<Builtin>) -> Option<Self> {
+        Some(Self {
+            function_index,
+            block: BlockView::from_block(block),
+            opportunity: block.warm_up.opportunity()?,
+            has_handlers: !block.handlers.is_empty(),
+        })
+    }
+
+    /// None identifies the script entry block.
+    pub fn function_index(self) -> Option<usize> {
+        self.function_index
+    }
+
+    pub fn block(self) -> BlockView<'a> {
+        self.block
+    }
+
+    pub fn opportunity(self) -> Opportunity {
+        self.opportunity
+    }
+
+    /// Locals needed just before the loop hint, excluding arguments and constants.
+    /// Entry and return checkpoints do not request a loop transfer. An empty
+    /// set at a loop is distinct from a failed analysis.
+    pub fn loop_live_in(self) -> Result<Option<Locals>, LoopLivenessError> {
+        if self.opportunity.event != Event::Loop {
+            return Ok(None);
+        }
+        // The current control-flow graph contains only normal successors.
+        if self.has_handlers {
+            return Err(LoopLivenessError::ExceptionHandlers);
+        }
+        // The compiler numbers locals with nonnegative i32 indices and
+        // op_enter initializes the entire frame, including temporaries.
+        let count = self.block.locals() as u32;
+        let frame = Frame {
+            num_vars: count,
+            num_callee_locals: count,
+        };
+        let analysis =
+            liveness::analyze(self.block.bytecode(), frame).map_err(LoopLivenessError::Analysis)?;
+        let offset = self.opportunity.offset;
+        let point = analysis
+            .at(offset)
+            .filter(|p| p.operation.opcode.name == "op_loop_hint")
+            .ok_or(LoopLivenessError::InvalidLoopHint(offset))?;
+        Ok(Some(point.before_use))
+    }
+}
