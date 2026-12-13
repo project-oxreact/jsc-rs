@@ -8,7 +8,7 @@
 
 //! Minimal straight-line DFG graph built from interpreter bytecode.
 //!
-//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
+//! Only `op_enter`, `op_mov`, the arithmetic ops (`op_add`/`op_sub`/`op_mul`/`op_div`/`op_mod`/`op_negate`), the bitwise/shift ops (`op_bitand`/`op_bitor`/`op_bitxor`/`op_lshift`/`op_rshift`/`op_urshift`/`op_unsigned`/`op_bitnot`/`op_not`/`op_stricteq`) the nullish check bytecodes and the type-test predicates (`op_is_undefined_or_null`/`op_is_boolean`/`op_is_number`/`op_is_object`), the relational compares (`op_less`/`op_lesseq`/`op_greater`/`op_greatereq`), non-strict equality (`op_eq`/`op_neq`), `op_to_number`, `op_typeof`, `op_to_numeric`, `op_to_string`, `op_to_primitive`/`op_to_property_key`, `op_is_empty`/`op_is_callable`, `op_to_property_key_or_number`, and `op_ret` are supported,
 //! which covers a function body of moves, arithmetic over arguments/constants
 //! and a single return value. Everything else is a structured
 //! [`GraphError::UnsupportedOpcode`], so control flow can never be silently
@@ -64,6 +64,8 @@ pub const OP_EQ: u8 = 148;
 pub const OP_NEQ: u8 = 149;
 pub const OP_LESS: u8 = 152;
 pub const OP_LESSEQ: u8 = 153;
+pub const OP_GREATER: u8 = 154;
+pub const OP_GREATEREQ: u8 = 155;
 pub const OP_JEQ_NULL: u8 = 75;
 pub const OP_JNEQ_NULL: u8 = 76;
 pub const OP_JUNDEFINED_OR_NULL: u8 = 77;
@@ -98,6 +100,10 @@ pub enum RelOp {
     Less,
     /// `op_lesseq` -> `CompareLessEq`.
     LessEq,
+    /// `op_greater` -> `CompareGreater`.
+    Greater,
+    /// `op_greatereq` -> `CompareGreaterEq`.
+    GreaterEq,
 }
 
 /// Which boolean predicate bytecode produced the node.
@@ -1121,16 +1127,17 @@ pub fn build_graph(block: &BlockView<'_>) -> Result<DfgGraph, GraphError> {
                     prediction: Some(prediction),
                 });
             }
-            OP_LESS | OP_LESSEQ => {
+            OP_LESS | OP_LESSEQ | OP_GREATER | OP_GREATEREQ => {
                 // Relational compare: dst, lhs, rhs — no profile operands.
                 // CompareLess/CompareLessEq are NodeResultBoolean |
                 // NodeMustGenerate: always boolean, always effectful (both
                 // operands go through ToPrimitive, which can run user code),
                 // so the graph keeps both children and never marks it pure.
-                let relop = if id == OP_LESS {
-                    RelOp::Less
-                } else {
-                    RelOp::LessEq
+                let relop = match id {
+                    OP_LESS => RelOp::Less,
+                    OP_LESSEQ => RelOp::LessEq,
+                    OP_GREATER => RelOp::Greater,
+                    _ => RelOp::GreaterEq,
                 };
                 let mut operands = inst.operands();
                 let mismatch = || GraphError::SchemaMismatch {
