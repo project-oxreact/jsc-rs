@@ -479,6 +479,22 @@ impl R {
         Ok(Word::from_u32(new_length).into())
     }
 
+    /// `Array.prototype.push` with arguments already materialized by the
+    /// spread lowering into a dense list array.
+    pub(crate) fn array_push_list(&self, items: &R) -> Result<R, Error> {
+        let items = items.object()?;
+        let count = items.array_length()?;
+        let array = self.object()?;
+        let length = array.array_length()?;
+        let new_length = length.checked_add(count).ok_or(Error::Property)?;
+        for index in 0..count {
+            let value = items.array_get(index)?;
+            array.array_put(length + index, value)?;
+        }
+        array.array_set_length(new_length)?;
+        Ok(Word::from_u32(new_length).into())
+    }
+
     pub(crate) fn array_pop(&self) -> Result<R, Error> {
         let array = self.object()?;
         let length = array.array_length()?;

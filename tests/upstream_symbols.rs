@@ -220,10 +220,10 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ("symbol-instanceof.js", Passes),
     ("symbol-prototype-to-string-intrinsic.js", Passes),
     ("symbol-toprimitive-errors.js", Fails("Symbol.toPrimitive")),
-    // The property helper reaches a virtual call with spread arguments.
+    // The default budget is exhausted by the 2000 generated objects.
     (
         "has-own-property-name-cache-symbols-and-strings.js",
-        Fails("opcode: \"op_call\""),
+        Fails("BudgetExceeded"),
     ),
     // Ten million iterations that each make an object and a symbol, which exhausts the default instruction budget.
     (

@@ -169,6 +169,9 @@ pub(super) enum Host {
     Forward(bool),
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
+    /// `Array.prototype.push` called with a spread argument list that has no
+    /// concrete function value to receive the variadic call.
+    ArrayPushList,
     /// Steps used by the bytecode lowering of `Array.prototype.toLocaleString`.
     ArrayLocaleLength,
     ArrayLocaleDefault,
@@ -1890,6 +1893,15 @@ impl Builtin {
                     return Ok(Word::from_bool(obj.proxy_is_array()?).into());
                 }
                 Word::from_bool(first.is_array())
+            }
+            Host::ArrayPushList => {
+                if !first.is_array() {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "op_call",
+                    });
+                }
+                return first.array_push_list(argument(args, 1));
             }
             Host::ArrayMethod(method) => {
                 if !first.is_array() {

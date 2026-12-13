@@ -115,6 +115,11 @@ impl Compiler<'_> {
         }
         let grouped = *callee != member;
         let spread = spread::contains(p, arguments);
+        let virtual_push_spread = spread
+            && matches!(host, Some(Host::ArrayMethod(ArrayMethod::Push)))
+            && !grouped
+            && !*optional
+            && !*optional_base;
         if !spread
             && host.is_none()
             && !optional_base
@@ -415,7 +420,7 @@ impl Compiler<'_> {
             // callee, but an explicit undefined shadow can short-circuit.
             let dynamic_key = matches!(property, Property::Computed(id)
                 if !matches!(p.expr(*id).kind, ExprKind::String(_) | ExprKind::Number(_)));
-            if (spread || *optional) && (host.is_some() || dynamic_key) {
+            if (spread || *optional) && (host.is_some() || dynamic_key) && !virtual_push_spread {
                 self.emit_call(
                     Callee::Host(Host::CheckVirtualMethod),
                     &[receiver, key],
@@ -466,6 +471,51 @@ impl Compiler<'_> {
         }
 
         if spread {
+            if virtual_push_spread {
+                // `Array.prototype.push` is variadic but has no function value
+                // in the virtual method path. A concrete shadow calls normally;
+                // the virtual method consumes the spread list through array storage.
+                let found = self.emit_call(
+                    Callee::Host(Host::HasMethod {
+                        home: Some(PrototypeKind::Array),
+                        optional: false,
+                    }),
+                    &[key, receiver],
+                    call,
+                    false,
+                )?;
+                let list = self.spread_arguments(p, arguments, depth)?;
+                let script = self.out.new_label();
+                let done = self.out.new_label();
+                let result = self.local()?;
+                self.out
+                    .branch(opcode("op_jtrue"), &[Register(found)], script)?;
+                let value = self.emit_call(
+                    Callee::Host(Host::ArrayPushList),
+                    &[receiver, list],
+                    call,
+                    false,
+                )?;
+                self.mov(result, value)?;
+                self.out.branch(opcode("op_jmp"), &[], done)?;
+                self.out.bind(script)?;
+                self.emit_call(
+                    Callee::Host(Host::CheckMethod),
+                    &[function, receiver],
+                    call,
+                    false,
+                )?;
+                let value = self.emit_varargs(
+                    Callee::Register(function),
+                    receiver,
+                    list,
+                    call,
+                    CallKind::Call,
+                )?;
+                self.mov(result, value)?;
+                self.out.bind(done)?;
+                return Ok(result);
+            }
             let list = self.spread_arguments(p, arguments, depth)?;
             // Like a fixed-arity call, diagnose a non-callable value only
             // after every argument and iterator step has completed.
