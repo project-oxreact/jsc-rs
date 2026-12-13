@@ -45,6 +45,9 @@ const MAX_SNAPSHOT_BYTES: usize = 32 << 20;
 
 pub(super) struct Snapshot {
     keys: Vec<PropertyKey>,
+    /// Leading virtual index keys of a typed array, yielded without storing
+    /// their names in `keys`.
+    typed_indices: u32,
     pub(super) bytes: usize,
 }
 
@@ -303,6 +306,11 @@ impl ObjectRef {
     }
 
     fn enumerable(&self, key: &PropertyKey) -> Result<bool, Error> {
+        if let Some(units) = key.as_string()
+            && let Some(enumerable) = self.typed_index_enumerable(units)
+        {
+            return Ok(enumerable);
+        }
         let space = &self.0.realm.space;
         let mut current = Some(self.0.id);
         while let Some(id) = current {
@@ -329,18 +337,31 @@ impl Realm {
             // null and undefined, have no enumerable keys in this VM.
             return Ok(Word::UNDEFINED.into());
         };
-        // Element names of a typed array are not own properties of its cell.
-        // So are the members that a WebAssembly object's prototype defines.
-        if object.is_proxy() || object.is_typed() || object.wasm_enumerates_prototype() {
+        // A WebAssembly object's prototype defines virtual members that this
+        // enumerator cannot name. Typed array indices are virtual too, and
+        // are emitted from the view length instead of being materialized.
+        if object.is_proxy() || object.wasm_enumerates_prototype() {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "op_get_property_enumerator",
             });
         }
-        let keys = self
+        let typed_indices = match object.typed_array_length() {
+            Some(length) => u32::try_from(length).unwrap_or(u32::MAX),
+            None => 0,
+        };
+        let mut keys = self
             .space
             .for_in_keys(object.0.id)
             .map_err(|_| Error::Heap)?;
+        if object.is_typed_array() {
+            // A canonical numeric name on a typed array is either one of the
+            // leading virtual indices or not a property at all.
+            keys.retain(|key| {
+                key.as_string()
+                    .is_none_or(|units| super::typed::canonical_numeric(units).is_none())
+            });
+        }
         let mut bytes = keys.capacity() * size_of::<PropertyKey>();
         for key in &keys {
             bytes = bytes.saturating_add(size_of_val(key.as_string().ok_or(Error::Property)?));
@@ -357,7 +378,11 @@ impl Realm {
         let id = self.space.new_object(None).map_err(|_| Error::Heap)?;
         Ok(R::Object(self.root_with_snapshot(
             id,
-            Some(Box::new(Snapshot { keys, bytes })),
+            Some(Box::new(Snapshot {
+                keys,
+                typed_indices,
+                bytes,
+            })),
         )?))
     }
 
@@ -591,7 +616,25 @@ impl R {
             }
             R::Object(object) => {
                 let snapshot = state.object()?.0.snapshot.as_ref().ok_or(Error::Property)?;
-                while let Some(key) = snapshot.keys.get(index as usize) {
+                let typed_indices = snapshot.typed_indices as usize;
+                if typed_indices > 0 {
+                    // Every index below the live view length is enumerable;
+                    // the rest of the original snapshot cannot be. Jump over
+                    // an invalid tail instead of walking a huge view.
+                    let live = object
+                        .typed_array_length()
+                        .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+                    let limit = typed_indices.min(live);
+                    if (index as usize) < limit {
+                        let name = index.to_string();
+                        index += 1;
+                        return Ok((index, R::text(&name)));
+                    }
+                    if (index as usize) < typed_indices {
+                        index = snapshot.typed_indices;
+                    }
+                }
+                while let Some(key) = snapshot.keys.get(index as usize - typed_indices) {
                     index += 1;
                     if object.enumerable(key)? {
                         let name = key.as_string().ok_or(Error::Property)?;

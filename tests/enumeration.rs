@@ -288,6 +288,44 @@ const CASES: &[(&str, &str)] = &[
     "#,
         "xyaxyb",
     ),
+    (
+        r#"
+        let keys='';
+        var a=new Int32Array(4); a.foo=1; a.bar=2; for(var i=0;i<a.length;i++)a[i]=i;
+        for(var k in a) keys+=k+'|';
+        Uint8Array.prototype.x=1;
+        Object.defineProperty(Uint8Array.prototype,'0',{value:'p',enumerable:true,configurable:true});
+        var b=new Uint8Array([9,8]);
+        for(var k in b) keys+=k+',';
+        delete Uint8Array.prototype.x;
+        delete Uint8Array.prototype[0];
+        print(keys);
+    "#,
+        "0|1|2|3|foo|bar|0,1,x,",
+    ),
+    (
+        r#"
+        let out='';
+        var b=new ArrayBuffer(8,{maxByteLength:16}); var a=new Uint8Array(b); a[0]=1;a[1]=2;a[2]=3;a[3]=4;
+        for(var k in a){out+=k; if(k==='1') b.resize(2);}
+        out+='|'+a.length+'|';
+        var c=new ArrayBuffer(2,{maxByteLength:16}); var d=new Uint8Array(c); d[1]=9;
+        for(var k in d){out+=k; if(k==='0') c.resize(4);}
+        out+='|'+d.length;
+        print(out);
+    "#,
+        "01|2|01|4",
+    ),
+    (
+        r#"
+        let out='';
+        var e=new ArrayBuffer(4); var f=new Uint8Array(e); f.foo=1;
+        for(var k in f){out+=k; if(k==='0') e.transfer();}
+        out+='|'+f.length;
+        print(out);
+    "#,
+        "0foo|0",
+    ),
 ];
 
 #[test]
@@ -400,6 +438,51 @@ fn enumeration_bytecode_is_bounded_even_with_huge_sparse_lengths() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn typed_array_for_in_never_materializes_huge_index_lists() {
+    let code = script(
+        "let a=new Uint8Array(1<<20); let n=0; for(let k in a){n++; if(n===1) print(k); break;} \
+         let b=new ArrayBuffer(1<<20,{maxByteLength:1<<20}); let c=new Uint8Array(b); b.resize(0); c.foo=1; \
+         let keys=''; for(let k in c) keys+=k; print(keys);",
+    );
+    let mut lines = Vec::new();
+    code.execute_value_with_output(100_000, |args| lines.push(args[0].to_string()))
+        .unwrap();
+    assert_eq!(lines, ["0", "foo"]);
+}
+
+#[test]
+#[ignore = "requires WEBKIT_SOURCE, NATIVE_JSC and WEBKIT_RELEASE"]
+fn pinned_for_in_typed_array_matches_native() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("WEBKIT_SOURCE").expect("set WEBKIT_SOURCE to the pinned WebKit checkout"),
+    )
+    .join("JSTests/stress/for-in-typed-array.js");
+    let source = std::fs::read_to_string(&root).unwrap();
+    let source = format!("var testLoopCount=2;\n{source}");
+    let native = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
+    let release = std::env::var_os("WEBKIT_RELEASE").expect("set WEBKIT_RELEASE");
+    let lib = std::path::PathBuf::from(release).join("lib");
+    let run = |bin: &std::ffi::OsStr, lib: Option<&std::path::Path>| {
+        let mut command = Command::new("timeout");
+        command.arg("20").arg(bin).args(["-e", &source]);
+        if let Some(lib) = lib {
+            command.env("LD_LIBRARY_PATH", lib);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{out:?}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        run(env!("CARGO_BIN_EXE_jsc").as_ref(), None),
+        run(&native, Some(&lib))
+    );
 }
 
 #[test]

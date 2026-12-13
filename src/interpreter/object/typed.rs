@@ -812,6 +812,14 @@ impl ObjectRef {
         }
     }
 
+    /// Whether a canonical numeric key names a live element of this typed
+    /// array. `None` for a non-typed object or a non-numeric key.
+    pub(super) fn typed_index_enumerable(&self, key: &[u16]) -> Option<bool> {
+        let view = self.typed_array_view()?;
+        let number = canonical_numeric(key)?;
+        Some(valid_index(number, view.length()).is_some())
+    }
+
     /// Whether this is a numeric typed array whose buffer is attached and in
     /// bounds, so its prototype methods can run without a validation throw.
     pub(crate) fn typed_array_is_valid(&self) -> bool {

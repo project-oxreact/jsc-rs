@@ -859,8 +859,6 @@ fn unsupported_paths_fail_explicitly() {
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).hasOwnProperty",
         "new ArrayBuffer(2).slice",
-        // Enumeration would skip the virtual elements.
-        "let r = 0; for (let k in new Uint8Array(2)) r += 1; r",
         "Object.freeze(new Uint8Array(2))",
         // Converting an object needs user code.
         "new Uint8Array(1)[0] = {valueOf: 1}",
@@ -989,12 +987,9 @@ fn native_runs_what_this_engine_refuses() {
     let native = required("NATIVE_JSC", std::env::var_os("NATIVE_JSC"));
     let release = required("WEBKIT_RELEASE", std::env::var_os("WEBKIT_RELEASE"));
     let library = std::path::Path::new(&release).join("lib");
-    for (index, source) in [
-        "let r = 0; for (let k in new Uint8Array(2)) r += 1; print(r)",
-        "print(new ArrayBuffer(4).slice(1).byteLength)",
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, source) in ["print(new ArrayBuffer(4).slice(1).byteLength)"]
+        .into_iter()
+        .enumerate()
     {
         let file = std::env::temp_dir().join(format!(
             "jsc_rs_typed_vm_{}_refused{index}.js",
