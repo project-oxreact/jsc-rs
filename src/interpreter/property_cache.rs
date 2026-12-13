@@ -20,6 +20,11 @@ use std::rc::Rc;
 /// The most events retained for one traced run.
 pub const MAX_TRACE_EVENTS: usize = 4096;
 
+/// The most sites one run retains. Compiled bytecode is finite, but keeping a
+/// bound makes a pathological generated script degrade to the slow path
+/// instead of retaining unbounded site storage.
+const MAX_SITES: usize = 4096;
+
 const SLOW_REASONS: [SlowReason; 6] = [
     SlowReason::Accessor,
     SlowReason::ReadOnly,
@@ -162,10 +167,11 @@ impl PropertyCacheSession {
         if !self.enabled {
             return Ok(None);
         }
-        let (outcome, invalidated) = {
-            let cache = self.site(site, AccessKind::Get, key);
-            realm.cached_get(base, key, &mut cache.cache)?
+        let Some(cache) = self.site(site, AccessKind::Get, key) else {
+            self.stats.ineligible += 1;
+            return Ok(None);
         };
+        let (outcome, invalidated) = realm.cached_get(base, key, &mut cache.cache)?;
         if invalidated {
             self.stats.invalidations += 1;
         }
@@ -209,10 +215,11 @@ impl PropertyCacheSession {
         if !self.enabled {
             return Ok(false);
         }
-        let (outcome, invalidated) = {
-            let cache = self.site(site, AccessKind::Put, key);
-            realm.cached_put(base, key, value, &mut cache.cache)?
+        let Some(cache) = self.site(site, AccessKind::Put, key) else {
+            self.stats.ineligible += 1;
+            return Ok(false);
         };
+        let (outcome, invalidated) = realm.cached_put(base, key, value, &mut cache.cache)?;
         if invalidated {
             self.stats.invalidations += 1;
         }
@@ -241,7 +248,15 @@ impl PropertyCacheSession {
         }
     }
 
-    fn site(&mut self, site: PropertySite, kind: AccessKind, key: &PropertyKey) -> &mut SiteCache {
+    fn site(
+        &mut self,
+        site: PropertySite,
+        kind: AccessKind,
+        key: &PropertyKey,
+    ) -> Option<&mut SiteCache> {
+        if !self.sites.contains_key(&site) && self.sites.len() >= MAX_SITES {
+            return None;
+        }
         let entry = self.sites.entry(site).or_insert_with(|| SiteCache {
             key: key.clone(),
             kind,
@@ -252,7 +267,7 @@ impl PropertyCacheSession {
             entry.kind = kind;
             entry.cache = PropertyInlineCache::new(kind, key.clone());
         }
-        entry
+        Some(entry)
     }
 
     fn record(&mut self, site: PropertySite, kind: AccessKind, outcome: PropertyCacheOutcome) {
@@ -272,5 +287,33 @@ pub(crate) fn constant_key(value: &R) -> Option<PropertyKey> {
     match value {
         R::Symbol(symbol) => symbol.symbol_id().ok().map(PropertyKey::symbol),
         _ => value.as_utf16().map(PropertyKey::string),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_storage_is_bounded() {
+        let mut session = PropertyCacheSession::new(true, false);
+        let key = PropertyKey::from("x");
+        for index in 0..MAX_SITES {
+            let site = PropertySite::new(Some(index), 0);
+            assert!(
+                session.site(site, AccessKind::Get, &key).is_some(),
+                "site {index} must fit"
+            );
+        }
+        let overflow = PropertySite::new(Some(MAX_SITES), 0);
+        assert!(
+            session.site(overflow, AccessKind::Get, &key).is_none(),
+            "a new site beyond the bound must fall back"
+        );
+        let existing = PropertySite::new(Some(0), 0);
+        assert!(
+            session.site(existing, AccessKind::Get, &key).is_some(),
+            "an existing site stays usable at the bound"
+        );
     }
 }
