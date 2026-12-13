@@ -8,7 +8,7 @@ ARM64 and Windows x86-64.
 
 **Current status — experimental.** The Rust shell compiles and interprets a
 subset of JavaScript. You can run it without installing WebKit or linking a
-native JavaScript engine. On Linux x86-64 the Rust library can also run
+native JavaScript engine. On Linux x86-64 the shell and library can run
 some hot numeric functions and loops through the experimental
 [Baseline JIT](#execution-tiers). The library exposes individual engine
 components and a partial C API. Full compatibility and performance parity
@@ -142,8 +142,9 @@ Functions can be declared inside blocks, passed to array methods such as
 functions support `call` and `apply`. A closure can retain the `let` binding
 of a particular loop iteration. Captured frames and saved bindings count
 against the register limit. Arrow functions inherit `this` from their
-enclosing scope. Primitive receivers in non-strict functions still need
-boxing support.
+enclosing scope. [Non-strict functions](tests/sloppy_receivers.rs) box
+primitive receivers in the callee's realm. Strict functions receive the
+original value.
 
 Ordinary functions can act as constructors. `new` creates an object using
 the function's current `prototype` and exposes the constructor through
@@ -192,6 +193,8 @@ subclasses and custom conversion hooks. Local time zones require
 
 Direct [`eval`](tests/eval.rs) can read and update the caller's bindings,
 create closures and introduce non-strict `var` and function declarations.
+Inside a [class](tests/class_eval.rs), direct evaluation can use private
+names in scope and initialize a derived receiver through `super()`.
 Strict declarations stay local to the evaluation. Indirect `eval` and
 the [dynamic function constructors](tests/dynamic_constructors.rs)
 resolve names in global scope. These constructors can create ordinary,
@@ -437,7 +440,26 @@ On Linux x86-64, build with `cargo build --release --features baseline-jit`
 and call `jsc_rs::baseline::execute_script_with_baseline(&script, budget)`
 to opt into native execution. The [Baseline runtime](src/baseline/runtime.rs)
 returns the result and statistics for compilation, native entries and exits.
-The shell and the usual `Script::execute` methods keep using the interpreter.
+The [shell](tests/shell_baseline.rs) accepts `--baseline-jit` in this build.
+Add `--baseline-jit-stats` to print tier activity on stderr. The shell
+defaults to the interpreter when the flag is absent.
+
+```sh
+cargo build --release --features baseline-jit
+target/release/jsc --baseline-jit --baseline-jit-stats -e '
+  function add(n) { return n + 1; }
+  let x = 0;
+  for (let i = 0; i < 1000; ++i) x = add(x);
+  print(x);
+'
+# 1000
+```
+
+A positive `entries` counter shows that execution entered compiled code.
+The `osr` counter records transfers from the interpreter into a compiled
+loop. Dynamically compiled code from `eval`, `Function`, `load` and dynamic
+imports still runs in the interpreter. Eligible functions from the static
+script or module can enter Baseline when called from that code.
 
 The [compiler](src/baseline/function.rs) supports integer and double
 addition, subtraction, multiplication, division and negation. Numeric
