@@ -213,6 +213,7 @@ mod files {
             "typedarray-test-helper-functions.js",
             "standalone-pre.js",
             "v8-mjsunit.js",
+            "v8-typedarray-helpers.js",
         ] {
             fs::copy(source.join(name), resources.join(name)).unwrap();
         }
@@ -223,11 +224,16 @@ mod files {
             shouldBeTrue("testPrototypeFunction('slice','(1, 2)',[1,2,3],[2])");
             print(typedArrays.length,typeof shouldBeTrue);
             load("./resources/v8-mjsunit.js","caller relative");
+            load("./resources/v8-typedarray-helpers.js","caller relative");
             fullGC(); assertEquals(3,1+2); print(typeof assertEquals);
+            print(ctors.length, dataViewAccessorsAndSizes.length,typeof globalThis.ctors);
+            let d=new DataView(new ArrayBuffer(2));
+            let [get,set]=dataViewAccessorsAndSizes[0];
+            set.call(d,0,42);print(get.call(d,0));
         "#,
         );
         let expected = files.run(&native);
-        assert_eq!(expected, "10 function\nfunction\n");
+        assert_eq!(expected, "10 function\nfunction\n15 10 undefined\n42\n");
         assert_eq!(files.run(CLI), expected);
     }
 

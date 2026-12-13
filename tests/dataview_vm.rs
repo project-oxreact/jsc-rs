@@ -358,6 +358,52 @@ fn shadowed_accessors_use_the_property_value() {
     }
 }
 
+const EXTRACTED: &str = r#"
+let d=new DataView(new ArrayBuffer(8));
+let get=DataView.prototype.getBigInt64,put=d.setBigUint64;
+print(get===d.getBigInt64,get.name,get.length,put.length);
+put.call(d,0,0xffffffffffffffffn,true); fullGC();
+print(get.call(d,0,true),d.getBigUint64(0));
+d.getInt16=42;
+print(DataView.prototype.getInt16.call(d,0));
+try{get.call({})}catch(e){print(e.name)}
+"#;
+const METHOD_VALUES: [&str; 5] = [
+    "print(typeof new DataView(new ArrayBuffer(8)).getInt8)",
+    "print(typeof new DataView(new ArrayBuffer(8)).setFloat64)",
+    "print(typeof new DataView(new ArrayBuffer(8)).getBigInt64)",
+    "print(new DataView(new ArrayBuffer(8)).getBigInt64(0))",
+    "try { new DataView(new ArrayBuffer(8)).setBigInt64(0, 1) } catch (e) { print(e) }",
+];
+#[test]
+fn first_class_view_methods() {
+    for (program, expected) in METHOD_VALUES.into_iter().zip([
+        "function",
+        "function",
+        "function",
+        "0",
+        "TypeError: Invalid argument type in ToBigInt operation",
+    ]) {
+        assert_eq!(lines(program), [expected]);
+    }
+    assert_eq!(
+        lines(EXTRACTED),
+        [
+            "true getBigInt64 1 2",
+            "-1 18446744073709551615",
+            "-1",
+            "TypeError"
+        ]
+    );
+}
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_method_values() {
+    for program in METHOD_VALUES.into_iter().chain([EXTRACTED]) {
+        compare_with_native(program);
+    }
+}
+
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
 const REFUSED: [&str; 4] = [
