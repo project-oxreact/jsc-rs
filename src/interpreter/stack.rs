@@ -1056,12 +1056,6 @@ fn execute_script_inner<B: Copy>(
                     stack.completion = Some(Ok(stack.tasks.start_modules(graph)));
                     continue;
                 }
-                if active.job_callback {
-                    let promise = active.async_promise.take();
-                    stack.pop(&mut available);
-                    stack.tasks.finish_callback(promise, Ok(value));
-                    continue;
-                }
                 // Validate a derived return after all finally clauses. Errors
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
@@ -1109,6 +1103,12 @@ fn execute_script_inner<B: Copy>(
                 } else {
                     Ok(active.registers[block.locals + FIRST_ARGUMENT - 1].clone())
                 };
+                if active.job_callback {
+                    let promise = active.async_promise.take();
+                    stack.pop(&mut available);
+                    stack.tasks.finish_callback(promise, result);
+                    continue;
+                }
                 stack.pop(&mut available);
                 let value = match result {
                     Ok(value) => value,

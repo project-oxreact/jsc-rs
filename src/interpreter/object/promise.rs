@@ -146,8 +146,13 @@ impl Realm {
         self: &Rc<Self>,
         function: Function,
     ) -> Result<R, Error> {
+        let length = if matches!(function, Function::CapabilityExecutor(_)) {
+            2
+        } else {
+            1
+        };
         let id = self
-            .promise_function(self.prototypes()?.object, function, "", 1)
+            .promise_function(self.prototypes()?.function_prototype, function, "", length)
             .map_err(|_| Error::Heap)?;
         self.load(id)
     }

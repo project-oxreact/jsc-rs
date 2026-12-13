@@ -4,6 +4,7 @@
 //! Keep calls and completions iterative, including nested thenable getters.
 
 mod async_generator;
+mod capability;
 mod combinators;
 mod iteration;
 mod modules;
@@ -11,6 +12,7 @@ use super::*;
 use crate::handles::Value;
 use crate::objects::promise::{Function, Reaction};
 use RuntimeValue as R;
+use capability::Purpose;
 use iteration::{Iteration, Phase};
 pub(super) use modules::Modules;
 use std::{cell::Cell, collections::VecDeque, rc::Rc};
@@ -40,7 +42,7 @@ enum Step {
 
 enum ConstructorUse {
     Await(usize, R),
-    Resolve,
+    Resolve(R),
     Chain(Function, R, R),
     Adopt(R),
 }
@@ -51,6 +53,7 @@ enum After {
     Module(usize),
     Iterate(Box<Iteration>, Phase),
     Try(R),
+    Capability(R, Purpose),
     Constructor {
         source: R,
         action: ConstructorUse,
@@ -128,6 +131,10 @@ impl Tasks {
         }
         for after in &self.after {
             match after {
+                After::Capability(executor, purpose) => {
+                    mark(executor);
+                    purpose.trace(&mut mark);
+                }
                 After::Iterate(walk, phase) => walk.trace(phase, &mut mark),
                 After::Constructor { source, action } => {
                     mark(source);
@@ -136,7 +143,7 @@ impl Tasks {
                             frames.push(*id);
                             mark(outer);
                         }
-                        ConstructorUse::Resolve => {}
+                        ConstructorUse::Resolve(receiver) => mark(receiver),
                         ConstructorUse::Chain(_, first, second) => {
                             mark(first);
                             mark(second);
@@ -344,14 +351,12 @@ impl Tasks {
                 self.finish(Ok(outer));
                 return Ok(());
             }
-            ConstructorUse::Resolve => {
-                if !intrinsic {
-                    let target = realm.new_promise()?;
-                    self.after.push(After::Return(target.clone()));
-                    return self.resolve(realm, target, source);
+            ConstructorUse::Resolve(receiver) => {
+                if constructor == receiver {
+                    self.finish(Ok(source));
+                    return Ok(());
                 }
-                self.finish(Ok(source));
-                return Ok(());
+                return self.static_result(realm, receiver, Ok(source));
             }
             _ => {}
         }
@@ -567,42 +572,20 @@ impl Tasks {
                 if !matches!(kind, Function::WithResolvers) && !matches!(receiver, R::Object(_)) {
                     return self.fail(realm, "|this| is not an object");
                 }
-                if !matches!(
-                    receiver.object().ok().and_then(|o| o.promise_function()),
-                    Some(Function::Constructor)
-                ) {
-                    if receiver
-                        .object()
-                        .is_ok_and(|o| o.callback_info().is_some_and(|info| info.constructible))
-                    {
-                        return Err(Error::Unsupported {
-                            offset: 0,
-                            opcode: "custom promise constructor",
-                        });
-                    }
-                    return self.fail(realm, "argument is not a constructor");
-                }
                 if let Function::Combine(kind) = kind {
+                    if !capability::intrinsic(&receiver) {
+                        if capability::script_constructor(&receiver) {
+                            return Err(Error::Unsupported {
+                                offset: 0,
+                                opcode: "custom promise constructor",
+                            });
+                        }
+                        return self.fail(realm, "argument is not a constructor");
+                    }
                     return Iteration::combine(self, realm, kind, receiver, first);
                 }
                 if matches!(kind, Function::WithResolvers) {
-                    let promise = realm.new_promise()?;
-                    let pair = realm.resolvers(&promise, &Rc::new(Cell::new(false)))?;
-                    let record = realm.create(None)?;
-                    for (key, value) in ["resolve", "reject", "promise"]
-                        .into_iter()
-                        .zip(pair.into_iter().chain([promise]))
-                    {
-                        realm.define_data(
-                            &record,
-                            R::text(key),
-                            value,
-                            crate::interpreter::FIELD_ATTRIBUTES,
-                            0,
-                        )?;
-                    }
-                    self.finish(Ok(record));
-                    return Ok(());
+                    return self.new_capability(realm, receiver, Purpose::Record);
                 }
                 if matches!(kind, Function::Try) {
                     if callable(&first) {
@@ -620,15 +603,29 @@ impl Tasks {
                 }
                 if matches!(kind, Function::Resolve) && first.object().is_ok_and(|o| o.is_promise())
                 {
-                    return self.constructor(realm, first, ConstructorUse::Resolve);
+                    return self.constructor(realm, first, ConstructorUse::Resolve(receiver));
                 }
-                let target = realm.new_promise()?;
-                self.after.push(After::Return(target.clone()));
-                if matches!(kind, Function::Reject) {
-                    self.settle(realm, target, true, first)
+                let result = if matches!(kind, Function::Reject) {
+                    Err(first)
                 } else {
-                    self.resolve(realm, target, first)
+                    Ok(first)
+                };
+                self.static_result(realm, receiver, result)
+            }
+            Function::CapabilityExecutor(pair) => {
+                let [resolve, reject] = pair.get();
+                if resolve != Value::UNDEFINED {
+                    return self.fail(realm, "resolve function is already set");
                 }
+                if reject != Value::UNDEFINED {
+                    return self.fail(realm, "reject function is already set");
+                }
+                pair.set([
+                    realm.promise_result(first)?,
+                    realm.promise_result(argument(args, 1))?,
+                ]);
+                self.finish(Ok(UNDEFINED));
+                Ok(())
             }
             Function::Then | Function::Catch | Function::Finally => {
                 if !matches!(kind, Function::Then) {
@@ -810,6 +807,9 @@ impl Tasks {
                 self.use_constructor(realm, source, action, result)
             }
             After::Iterate(walk, phase) => walk.resume(self, realm, phase, result),
+            After::Capability(executor, purpose) => {
+                self.constructed(realm, executor, purpose, result)
+            }
             After::Try(receiver) => {
                 let (method, value) = match result {
                     Ok(value) => (Function::Resolve, value),
@@ -823,7 +823,7 @@ impl Tasks {
                 Ok(())
             }
             After::Return(value) => {
-                self.finish(Ok(value));
+                self.finish(result.map(|_| value));
                 Ok(())
             }
             After::Executor { target, called } => {
@@ -996,7 +996,7 @@ impl<'a, B: Copy> Stack<'a, B> {
                     return Ok(());
                 };
                 let block = functions.get(info.index).ok_or(Error::Heap)?;
-                if let FunctionKind::ClassConstructor(name) = &block.kind {
+                if !construct && let FunctionKind::ClassConstructor(name) = &block.kind {
                     return self.tasks.fail(
                         realm,
                         &format!(
@@ -1027,6 +1027,9 @@ impl<'a, B: Copy> Stack<'a, B> {
                     child.async_promise = Some(realm.new_promise()?);
                 }
                 child.registers[block.locals + CALLEE] = function;
+                if construct {
+                    return self.construct(child, receiver, functions, realm, available);
+                }
                 child.registers[block.locals + FIRST_ARGUMENT - 1] = receiver;
                 self.push(child);
                 Ok(())

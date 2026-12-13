@@ -7,6 +7,43 @@ use std::process::Command;
 
 const CASES: &[(&str, &str)] = &[
     (
+        "function C(exec){print(new.target===C,exec.length,exec.name==='');let t=this;
+         exec(function(v){'use strict';print('ok',this===undefined,v);t.value=v},x=>print('bad',x))}
+         print(Promise.resolve.call(C,4).value);print(Promise.reject.call(C,3) instanceof C);
+         let r=Promise.withResolvers.call(C);gc();print(Object.keys(r).join(','),r.promise instanceof C);
+         let f=r.resolve;f(8);print(r.promise.value)",
+        "true 2 true\nok true 4\n4\ntrue 2 true\nbad 3\ntrue\ntrue 2 true\nresolve,reject,promise true\nok true 8\n8",
+    ),
+    (
+        "class Box{constructor(e){print('new');e(x=>print('resolved',x),x=>print('rejected',x));return {id:1}}}
+         let t=Promise.try;print(t.call(Box,(x,y)=>{print('run');return x+y},2,5).id);
+         t.call(Box,()=>{throw 3});try{t.call({},()=>print('first'))}catch(e){print(e.message)}",
+        "run\nnew\nresolved 7\n1\nnew\nrejected 3\nfirst\nargument is not a constructor",
+    ),
+    (
+        "function A(e){e();e(print,print);try{e()}catch(x){print(x.message)}}
+         function B(e){e(undefined,print);try{e()}catch(x){print(x.message)}}
+         function C(e){e(print,0)}function D(e){e(print,print);throw 4}
+         for(let F of [A,B,C,D,()=>1])try{Promise.resolve.call(F,1)}catch(e){print(e.message||e)}",
+        "resolve function is already set\n1\nreject function is already set\nexecutor did not take a resolve function\nexecutor did not take a reject function\n4\nargument is not a constructor",
+    ),
+    (
+        "let saved;function C(e){saved=e;e(()=>{throw 'resolve'},()=>{throw 'reject'});fullGC()}
+         try{Promise.resolve.call(C,2)}catch(e){print(e)}
+         try{Promise.reject.call(C,2)}catch(e){print(e)}
+         try{saved(1,2)}catch(e){print(e.message)}
+         let p=Promise.resolve();Object.defineProperty(p,'constructor',{get(){print('get');return C}});
+         print(Promise.resolve.call(C,p)===p,Promise.try.call(C,()=>p)===p)",
+        "resolve\nreject\nresolve function is already set\nget\nget\ntrue true",
+    ),
+    (
+        "let x={};let a=Promise.resolve();a.constructor=x;print(Promise.resolve.call(x,a)===a);
+         let bad=Promise.resolve();Object.defineProperty(bad,'constructor',{get(){throw 'read'}});
+         function F(){print('wrong')}try{Promise.resolve.call(F,bad)}catch(e){print(e)}
+         let c=Promise.withResolvers.call(function(e){let n=3;e(v=>print(n+v),print);return {n}});gc();c.resolve(4)",
+        "true\nread\n7",
+    ),
+    (
         "let it={ [Symbol.iterator](){let i=0;return {next(){return {done:i++>0,value:1}},return(){print('closed');return {}}}}};
          Promise.resolve=()=>null;Promise.any(it).catch(e=>print(e.message));
          try{AggregateError(null)}catch(e){print(e.message)}",
@@ -348,6 +385,17 @@ fn unsupported_promise_operations_are_explicit() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn capability_construction_shares_the_script_budget() {
+    let code = script(
+        "function C(e){let n=0;for(let i=0;i<20;i++)n+=i;
+         e(x=>{this.value=n+x},()=>{})}
+         Promise.resolve.call(C,2).value",
+    );
+    assert!(matches!(code.execute(100), Err(Error::BudgetExceeded(_))));
+    assert_eq!(code.execute(10000).unwrap().get_u32(), Some(192));
 }
 
 #[test]

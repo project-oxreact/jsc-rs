@@ -29,6 +29,7 @@ pub(crate) struct Group {
 pub(crate) enum Function {
     AsyncGenerator(ResumeMode),
     Constructor,
+    CapabilityExecutor(Rc<Cell<[Value; 2]>>),
     AggregateError,
     Combine(Combinator),
     Element {
@@ -119,6 +120,11 @@ impl Slot {
                 for request in &generator.requests {
                     visit(request.argument);
                     visit(request.promise);
+                }
+            }
+            Slot::Function(Function::CapabilityExecutor(pair)) => {
+                for value in pair.get() {
+                    visit(value);
                 }
             }
             Slot::Function(Function::Resolver { promise, .. }) => visit(*promise),
