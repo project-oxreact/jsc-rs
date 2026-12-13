@@ -2694,7 +2694,7 @@ fn table_set_checks_typed_subtypes() {
     let good = custom_module_with(
         &types,
         &[0],
-        &[table.clone()],
+        std::slice::from_ref(&table),
         &[],
         &exports,
         &[body(&[0], &[0x41, 0, 0xd2, 0, 0x26, 0, 0x0b])],

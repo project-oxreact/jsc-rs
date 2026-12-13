@@ -136,6 +136,7 @@
 //!   byte range is recorded) but never decoded, so a module this parser
 //!   accepts may still be rejected by `WebAssembly.validate`. Name, branch hint
 //!   and source mapping custom sections are not interpreted.
+//!
 //! Function signatures may use the typed function references `(ref $t)` and
 //! `(ref null $t)`; the heap type must name an earlier function type, and
 //! structurally identical function types share one canonical index (the

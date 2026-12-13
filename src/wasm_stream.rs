@@ -411,9 +411,7 @@ impl StreamingParser {
                 .map(|()| self.state);
         }
         self.buffer.extend_from_slice(chunk);
-        if let Err(error) = self.advance() {
-            return Err(error);
-        }
+        self.advance()?;
         Ok(self.state)
     }
 
