@@ -105,5 +105,8 @@ fn pinned_subclasses() {
     let source =
         std::fs::read_to_string(root.join("JSTests/stress/class-subclassing-typedarray.js"))
             .unwrap();
-    compare(&format!("'use strict';const testLoopCount=32;\n{source}"), 3_000_000);
+    compare(
+        &format!("'use strict';const testLoopCount=32;\n{source}"),
+        3_000_000,
+    );
 }
