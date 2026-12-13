@@ -158,8 +158,13 @@ fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
                     _ => unknown_key(p, *id),
                 })
         }
-        ExprKind::Assignment { target, value, .. } => {
-            escaping_reference(p, *value)
+        ExprKind::Assignment { op, target, value } => {
+            // Only plain and logical assignments can retain a callable
+            // property value. Arithmetic consumes it as a primitive.
+            (matches!(
+                op,
+                AssignOp::Assign | AssignOp::And | AssignOp::Or | AssignOp::Nullish
+            ) && escaping_reference(p, *value))
                 || match &p.expr(*target).kind {
                     ExprKind::Object(items) => items.iter().any(|(key, _)| dynamic_key(key)),
                     ExprKind::ObjectLiteral(_) => true,
@@ -201,5 +206,23 @@ fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_reference_preserving_assignments_expose_computed_constructors() {
+        for op in ["=", "&&=", "||=", "??=", "+=", "-=", "**=", ">>>=", "&="] {
+            let source = format!("var total; total {op} obj[key];");
+            let program = parser::parse(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+            assert_eq!(
+                observes_bindings(&program),
+                matches!(op, "=" | "&&=" | "||=" | "??="),
+                "{op}"
+            );
+        }
     }
 }
