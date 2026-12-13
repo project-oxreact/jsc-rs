@@ -71,6 +71,7 @@ mod platform;
 mod profile;
 #[cfg(feature = "baseline-jit")]
 mod runtime;
+pub mod safepoint;
 pub mod x86_64;
 
 pub use add::{
