@@ -187,6 +187,26 @@ impl Compiler<'_> {
         Ok((target, 3))
     }
 
+    /// `TypedArray.prototype.copyWithin` with observable offsets. The target
+    /// is validated and its length captured before the three conversions; the
+    /// live length is re-read by the overlap-safe copy.
+    fn typed_copy_within_observable_frame(&mut self) -> Result<(i32, usize)> {
+        use super::array_slice::Step;
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let raw_target = FIRST_ARGUMENT as i32;
+        let raw_start = raw_target + 1;
+        let raw_end = raw_target + 2;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let to = self.primitive(raw_target, (0, 0), Hint::Number)?;
+        let to = self.slice_step(Step::Start, &[to, length], (0, 0))?;
+        let start = self.primitive(raw_start, (0, 0), Hint::Number)?;
+        let start = self.slice_step(Step::Start, &[start, length], (0, 0))?;
+        let end = self.primitive(raw_end, (0, 0), Hint::Number)?;
+        let end = self.slice_step(Step::End, &[end, length, raw_end], (0, 0))?;
+        self.typed_step(TypedOp::CopyWithinTyped, &[target, to, start, end, length])?;
+        Ok((target, 3))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -422,6 +442,7 @@ impl Compiler<'_> {
             TypedSetArrayLike => return self.typed_set_array_like_frame(),
             TypedSetTypedOffset => return self.typed_set_typed_offset_frame(),
             TypedFillObservable => return self.typed_fill_observable_frame(),
+            TypedCopyWithinObservable => return self.typed_copy_within_observable_frame(),
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),

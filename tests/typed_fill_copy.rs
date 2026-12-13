@@ -20,8 +20,7 @@
 //! that is written as `NaN` reads back the same. A detached buffer is covered by
 //! `typed_detach`.
 
-use jsc_rs::compiler::{Error as CompileError, Script, compile};
-use jsc_rs::interpreter::Error;
+use jsc_rs::compiler::{Script, compile};
 use std::process::Command;
 
 /// The programs both shells run, one independent statement per line, and what the pinned native
@@ -308,18 +307,6 @@ fn lines(source: &str) -> Vec<String> {
     out
 }
 
-/// Whether this engine refuses `source` outright, as opposed to running it.
-fn refused(source: &str) -> bool {
-    match compile(&source.encode_utf16().collect::<Vec<_>>()) {
-        Err(CompileError::Unsupported { .. } | CompileError::Binding { .. }) => true,
-        Err(other) => panic!("{source}: {other:?}"),
-        Ok(script) => matches!(
-            script.execute_value(10_000_000),
-            Err(Error::Unsupported { .. })
-        ),
-    }
-}
-
 /// Every element type, the error order of every argument, what each type stores for a grid of
 /// values, ranges, overlapping copies, aliasing views and resizable buffers, as the native
 /// shell answered them.
@@ -372,18 +359,6 @@ fn inherited_typed_methods() {
         ),
     ] {
         assert_eq!(lines(source).join("\n"), expected, "{source}");
-    }
-}
-
-const REFUSED: [&str; 2] = [
-    "print(new Uint8Array([1, 2, 3, 4]).copyWithin({ valueOf() { return 1 } }, 2) + '')",
-    "print(new Uint8Array([1, 2, 3, 4]).copyWithin(0, 1, { valueOf() { return 3 } }) + '')",
-];
-
-#[test]
-fn unsupported_paths_fail_explicitly() {
-    for source in REFUSED {
-        assert!(refused(source), "{source}");
     }
 }
 
@@ -476,18 +451,5 @@ fn native_programs() {
     ] {
         let output = compare_with_native(program);
         assert_eq!(output.lines().collect::<Vec<_>>(), expected, "{program}");
-    }
-}
-
-/// What this engine refuses is what the native shell runs, so each refusal marks a real gap.
-#[test]
-#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
-fn native_runs_what_this_engine_refuses() {
-    let (native, library) = live_binaries();
-    for source in REFUSED {
-        let file = program_file(source);
-        let output = run_program(&native, Some(&library), &file);
-        std::fs::remove_file(&file).expect("remove the program");
-        assert!(!output.is_empty(), "{source}");
     }
 }

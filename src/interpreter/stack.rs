@@ -90,6 +90,30 @@ fn typed_fill_observable(
             .any(|argument| matches!(argument, RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `copyWithin` with an object offset,
+/// whose conversions must run in the VM. Primitive-only calls keep the native
+/// fast path, and generic Array.copyWithin is a different method.
+fn typed_copy_within_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::CopyWithin)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && args
+            .iter()
+            .take(3)
+            .any(|argument| matches!(argument, RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -651,50 +675,55 @@ impl<'a, B: Copy> Stack<'a, B> {
             let args = call.proxy.as_ref().map(|trap| trap.arguments());
             let args = args.as_deref().unwrap_or(call.argument.as_slice());
             let construct = call.proxy.as_ref().is_some_and(|t| t.forwards_construct());
-            let frame = if call
-                .function
-                .collection_function()
-                .is_some_and(|method| typed_set_array_like(method, &call.receiver, args))
-            {
-                Some(BuiltinFrame::TypedSetArrayLike)
-            } else if call
-                .function
-                .collection_function()
-                .is_some_and(|method| typed_set_typed_offset(method, &call.receiver, args))
-            {
-                Some(BuiltinFrame::TypedSetTypedOffset)
-            } else if call
-                .function
-                .collection_function()
-                .is_some_and(|method| typed_fill_observable(method, &call.receiver, args))
-            {
-                Some(BuiltinFrame::TypedFillObservable)
-            } else {
-                match call.function.host_constructor() {
-                    Some(HostConstructor::Collection(kind)) if construct => {
-                        Some(BuiltinFrame::Collection(kind))
-                    }
-                    Some(HostConstructor::Object) => Some(
-                        BuiltinFrame::for_call(
+            let frame =
+                if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_set_array_like(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedSetArrayLike)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_set_typed_offset(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedSetTypedOffset)
+                } else if call
+                    .function
+                    .collection_function()
+                    .is_some_and(|method| typed_fill_observable(method, &call.receiver, args))
+                {
+                    Some(BuiltinFrame::TypedFillObservable)
+                } else if call.function.collection_function().is_some_and(|method| {
+                    typed_copy_within_observable(method, &call.receiver, args)
+                }) {
+                    Some(BuiltinFrame::TypedCopyWithinObservable)
+                } else {
+                    match call.function.host_constructor() {
+                        Some(HostConstructor::Collection(kind)) if construct => {
+                            Some(BuiltinFrame::Collection(kind))
+                        }
+                        Some(HostConstructor::Object) => Some(
+                            BuiltinFrame::for_call(
+                                &call.function,
+                                args,
+                                construct.then_some(&call.receiver),
+                            )
+                            .unwrap_or(BuiltinFrame::ObjectValue),
+                        ),
+                        Some(
+                            HostConstructor::Builtin(_)
+                            | HostConstructor::Error(_)
+                            | HostConstructor::Disposable(_)
+                            | HostConstructor::Wasm(_),
+                        ) => BuiltinFrame::for_call(
                             &call.function,
                             args,
                             construct.then_some(&call.receiver),
-                        )
-                        .unwrap_or(BuiltinFrame::ObjectValue),
-                    ),
-                    Some(
-                        HostConstructor::Builtin(_)
-                        | HostConstructor::Error(_)
-                        | HostConstructor::Disposable(_)
-                        | HostConstructor::Wasm(_),
-                    ) => BuiltinFrame::for_call(
-                        &call.function,
-                        args,
-                        construct.then_some(&call.receiver),
-                    ),
-                    _ => None,
-                }
-            };
+                        ),
+                        _ => None,
+                    }
+                };
             if let Some(method) = frame {
                 let code = builtin_code(&mut self.builtins, method)?;
                 let parent = self.ancestor(0).ok_or(Error::Heap)?;
@@ -2112,6 +2141,10 @@ fn execute_script_inner<B: ScriptHost>(
                                             Some(BuiltinFrame::TypedSetTypedOffset)
                                         } else if typed_fill_observable(method, &receiver, &args) {
                                             Some(BuiltinFrame::TypedFillObservable)
+                                        } else if typed_copy_within_observable(
+                                            method, &receiver, &args,
+                                        ) {
+                                            Some(BuiltinFrame::TypedCopyWithinObservable)
                                         } else {
                                             None
                                         };

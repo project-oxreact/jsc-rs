@@ -104,6 +104,9 @@ pub(crate) enum BuiltinFrame {
     /// value conversion happens before start/end, then the live length is
     /// re-read for a resizable target.
     TypedFillObservable,
+    /// `TypedArray.prototype.copyWithin` with observable target/start/end
+    /// conversions and a live-length overlap-safe copy.
+    TypedCopyWithinObservable,
     /// A typed element store whose object value needs observable conversion
     /// before the interpreter performs the actual `op_put_by_val`.
     TypedElementPut,
@@ -181,7 +184,7 @@ impl BuiltinFrame {
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply | Self::TypedElementPut => 3,
             Self::TypedSetArrayLike | Self::TypedSetTypedOffset => 2,
-            Self::TypedFillObservable => 3,
+            Self::TypedFillObservable | Self::TypedCopyWithinObservable => 3,
             Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
             Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys" | "toString", _) => {
                 0

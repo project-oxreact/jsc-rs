@@ -17,6 +17,7 @@ pub(crate) enum TypedOp {
     SetOffset,
     SetTyped,
     FillValue,
+    CopyWithinTyped,
     Length { validate: bool },
     DefaultConstructor,
     Buffer,
@@ -222,6 +223,17 @@ impl Runtime<'_> {
                     return Err(self.throw_range_error("Offset should not be negative", site));
                 }
                 Ok(Word::from_number_purified(integer.min(usize::MAX as f64)).into())
+            }
+            TypedOp::CopyWithinTyped => {
+                let view = view_at(0)?;
+                let target = args[1].try_to_number()? as i64;
+                let start = args[2].try_to_number()? as i64;
+                let end = args[3].try_to_number()? as i64;
+                let initial_length =
+                    usize::try_from(args[4].try_to_number()? as u64).unwrap_or(usize::MAX);
+                view.copy_within_from_length(target, start, end, initial_length)
+                    .map_err(|error| self.buffer_error(error, site))?;
+                Ok(UNDEFINED)
             }
             TypedOp::FillValue => {
                 let view = view_at(0)?;

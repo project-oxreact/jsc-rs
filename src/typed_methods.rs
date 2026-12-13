@@ -403,6 +403,55 @@ impl TypedArray {
         self.write_raw_bytes(target_offset, &bytes)
     }
 
+    /// `TypedArray.prototype.copyWithin` after observable offset conversion.
+    /// The offsets were clamped against `initial_length`; a later resize can
+    /// only trim the count, never grow the copy into the new space.
+    pub fn copy_within_from_length(
+        &self,
+        target: i64,
+        start: i64,
+        end: i64,
+        initial_length: usize,
+    ) -> Result<(), Error> {
+        let length = validated_length(self)?;
+        let to = target.max(0) as usize;
+        let from = start.max(0) as usize;
+        let final_index = end.max(0) as usize;
+        if final_index < from {
+            return Ok(());
+        }
+        let max = to.max(from);
+        let mut count = initial_length
+            .saturating_sub(max)
+            .min(final_index.saturating_sub(from));
+        if count == 0 {
+            return Ok(());
+        }
+        if length != initial_length {
+            if max > length {
+                return Ok(());
+            }
+            count = count.min(length - max);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let size = self.element_type().size();
+        let byte_count = count
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let source_offset = from
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let target_offset = to
+            .checked_mul(size)
+            .ok_or(RangeError::LengthOutOfRangeOfBuffer)?;
+        let bytes = self
+            .raw_bytes(source_offset, byte_count)
+            .ok_or(TypeError::Detached)?;
+        self.write_raw_bytes(target_offset, &bytes)
+    }
+
     /// Implements the typed-source branch of `TypedArray.prototype.set`.
     ///
     /// The source range must fit after `offset`; otherwise
