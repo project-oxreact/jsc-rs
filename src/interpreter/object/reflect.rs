@@ -100,8 +100,7 @@ impl Runtime<'_> {
                 site,
             ));
         }
-        let mut native = false;
-        let mut check = |value: &R, message| {
+        let check = |value: &R, message| {
             if let R::Object(object) = value {
                 if object
                     .callback_info()
@@ -169,15 +168,6 @@ impl Runtime<'_> {
                 {
                     return Ok(());
                 }
-                // These are constructors, but their host paths do not
-                // implement script newTarget semantics.
-                if matches!(
-                    object.host_constructor(),
-                    Some(super::HostConstructor::DataView)
-                ) {
-                    native = true;
-                    return Ok(());
-                }
             }
             Err(self.throw_type_error(message, site))
         };
@@ -200,12 +190,6 @@ impl Runtime<'_> {
                 "Reflect.construct requires the second argument be an object",
                 site,
             ));
-        }
-        if native {
-            return Err(Error::Unsupported {
-                offset: site.offset,
-                opcode: "Reflect.construct native constructor",
-            });
         }
         Ok(new_target.clone())
     }
