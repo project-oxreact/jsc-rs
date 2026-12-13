@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause AND LGPL-2.0-or-later
 // Original Rust code is BSD-3-Clause. Builtin argument and result handling
 // adapted from WebKit Source/JavaScriptCore/runtime/{StringPrototype,
-// JSGlobalObjectFunctions,NumberConstructor,ArrayPrototype}.cpp. Array
+// StringConstructor,JSGlobalObjectFunctions,NumberConstructor,ArrayPrototype}.cpp. Array
 // method bodies live in interpreter/object/array.rs with their notices. See
 // WEBKIT-LICENSES and the repository's COPYING.LIB.
 
@@ -56,6 +56,7 @@ pub(super) enum Host {
     String,
     StringFromCharCode,
     StringFromCodePoint,
+    StringRaw,
     Number,
     Boolean,
     BigInt,
@@ -601,6 +602,7 @@ impl Compiler<'_> {
                     return Some(match key {
                         "fromCharCode" => Host::StringFromCharCode,
                         "fromCodePoint" => Host::StringFromCodePoint,
+                        "raw" => Host::StringRaw,
                         _ => return None,
                     });
                 }
@@ -880,6 +882,95 @@ fn string_error(
             Error::StringLimit
         }
     }
+}
+
+/// `String.raw`, adapted from `stringRaw` in WebKit's `StringConstructor.cpp`
+/// (see the notices at the top of this file): the first argument is coerced to
+/// an object, its `raw` property to an object, `raw.length` with `ToLength`
+/// bounds the segment count, and each segment and substitution is converted with
+/// ToString and concatenated. Array fast paths read indexed elements directly;
+/// anything else reads the property by key. Lone surrogates pass through.
+fn string_raw(
+    args: &[RuntimeValue],
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+) -> Result<RuntimeValue, Error> {
+    let nullish = |value: &RuntimeValue| value.as_scalar().is_some_and(Word::is_undefined_or_null);
+    let template = argument(args, 0);
+    if nullish(template) {
+        return Err(runtime.throw_type_error(
+            "String.raw requires template not be null or undefined",
+            site,
+        ));
+    }
+    let raw_value = read_named(template, "raw", runtime)?;
+    if nullish(&raw_value) {
+        return Err(runtime.throw_type_error(
+            "String.raw requires template.raw not be null or undefined",
+            site,
+        ));
+    }
+    finish_raw(&raw_value, args, runtime)
+}
+
+/// Reads the string-keyed property `name` of any value, as `ToObject` plus a
+/// `get` would: an object reads it directly, a primitive through its
+/// prototype.
+fn read_named(
+    value: &RuntimeValue,
+    name: &str,
+    runtime: &Runtime<'_>,
+) -> Result<RuntimeValue, Error> {
+    runtime.read_named_property(value, name)
+}
+
+/// The segment loop of `stringRaw`, after both coercions.
+fn finish_raw(
+    raw_value: &RuntimeValue,
+    args: &[RuntimeValue],
+    runtime: &Runtime<'_>,
+) -> Result<RuntimeValue, Error> {
+    let literal_count = to_length(read_named(raw_value, "length", runtime)?.try_to_number()?);
+    if literal_count <= 0.0 {
+        return Ok(RuntimeValue::text(""));
+    }
+    let literal_count = literal_count as u64;
+    let substitution_count = args.len().saturating_sub(1) as u64;
+
+    let mut result: Vec<u16> = Vec::new();
+    let append = |result: &mut Vec<u16>, units: &[u16]| -> Result<(), Error> {
+        if units.len() > MAX_UNITS - result.len() {
+            return Err(Error::StringLimit);
+        }
+        result.extend_from_slice(units);
+        Ok(())
+    };
+    for index in 0..literal_count {
+        // A hole in an array segment reads as `undefined` here, exactly as the
+        // reference's `raw->get(index)` fallback does, and ToString of it is
+        // "undefined" through to_js_string.
+        let key = index.to_string();
+        let segment = read_named(raw_value, &key, runtime)?;
+        let units: Vec<u16> = segment
+            .to_js_string()
+            .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
+            .into_owned();
+        append(&mut result, &units)?;
+        if index + 1 == literal_count {
+            break;
+        }
+        if index < substitution_count {
+            let substitution = args
+                .get(index as usize + 1)
+                .unwrap_or(&RuntimeValue::Scalar(Word::UNDEFINED));
+            let units: Vec<u16> = substitution
+                .to_js_string()
+                .try_string_units(crate::interpreter::HOST_STRING_LIMIT)?
+                .into_owned();
+            append(&mut result, &units)?;
+        }
+    }
+    Ok(RuntimeValue::String(result.into()))
 }
 
 fn number_format_error(
@@ -1374,6 +1465,7 @@ impl Builtin {
                 }
                 return Ok(RuntimeValue::String(units.into()));
             }
+            Host::StringRaw => return string_raw(args, &runtime, site),
             Host::Number => return runtime.construct_number(args, self.construct),
             Host::Boolean => return runtime.construct_boolean(args, self.construct),
             Host::BigInt => {
@@ -2436,7 +2528,16 @@ fn symbol_conversion_error(host: Host, args: &[RuntimeValue]) -> Option<Error> {
         | Host::SumPrecisePrepare
         | Host::SumPreciseAdd
         | Host::SumPreciseCompute => None,
-        Host::ParseInt | Host::ParseFloat | Host::Uri(_) if symbol(0) => string(),
+        Host::ParseInt | Host::ParseFloat | Host::Uri(_) | Host::StringRaw if symbol(0) => string(),
+        // String.raw also converts every substitution with ToString.
+        Host::StringRaw
+            if args
+                .iter()
+                .skip(1)
+                .any(|arg| matches!(arg, RuntimeValue::Symbol(_))) =>
+        {
+            string()
+        }
         Host::ParseInt if symbol(1) => number(),
         // The receiver is a string; the first argument is what it searches or
         // measures with.

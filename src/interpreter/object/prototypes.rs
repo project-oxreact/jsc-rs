@@ -942,11 +942,7 @@ impl Realm {
                 .is_some_and(|p| p.value().is_none()))
     }
 
-    pub(in crate::interpreter) fn read_property(
-        self: &Rc<Self>,
-        base: &R,
-        property: &R,
-    ) -> Result<R, Error> {
+    pub(crate) fn read_property(self: &Rc<Self>, base: &R, property: &R) -> Result<R, Error> {
         if let R::Object(object) = base
             && object.is_proxy()
         {
