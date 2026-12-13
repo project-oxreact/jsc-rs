@@ -7,7 +7,7 @@
 //! at its definition, even when invoked by a sibling or recursive caller.
 
 use super::*;
-use crate::interpreter::{ObjectMethod, ReflectMethod};
+use crate::interpreter::{ObjectMethod, ReflectMethod, SymbolMethod};
 use crate::parser::FunctionId;
 
 impl Compiler<'_> {
@@ -423,6 +423,11 @@ impl Compiler<'_> {
             && !construct
         {
             return self.array_from(&inputs, call);
+        }
+        if let Callee::Host(Host::Symbol(SymbolMethod::For)) = callee
+            && !construct
+        {
+            return self.symbol_for(&inputs, call);
         }
         if let Callee::Host(Host::MapGetOrInsertComputed) = callee {
             return self.map_get_or_insert_computed(&inputs, call);

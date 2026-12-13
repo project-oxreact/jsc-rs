@@ -106,6 +106,62 @@ fn scripts_match_native_jsc() {
     }
 }
 
+const FOR_SCRIPT: &str = r#"
+function show(name, f) { try { print(name + ':' + f()); } catch (e) { print(name + ':' + e.name + '|' + e.message); } }
+show('string', function () { return Symbol.keyFor(Symbol.for('k')) + '|' + (Symbol.for('k') === Symbol.for('k')); });
+show('number', function () { return Symbol.keyFor(Symbol.for(1)) + '|' + (Symbol.for(1) === Symbol.for('1')); });
+show('missing', function () { return String(Symbol.keyFor(Symbol.for())); });
+show('undefined', function () { return Symbol.keyFor(Symbol.for(undefined)); });
+show('null', function () { return Symbol.keyFor(Symbol.for(null)); });
+show('symbol', function () { return Symbol.keyFor(Symbol.for(Symbol('x'))); });
+show('objects', function () { return Symbol.keyFor(Symbol.for({})) + '|' + Symbol.keyFor(Symbol.for([1, 2])); });
+show('custom', function () { var log = [], key = {toString: function () { log.push('toString'); return 'custom'; }}; return Symbol.keyFor(Symbol.for(key)) + '|' + log.join(','); });
+show('valueof', function () { var log = [], key = {toString: function () { log.push('toString'); return {}; }, valueOf: function () { log.push('valueOf'); return 7; }}; return Symbol.keyFor(Symbol.for(key)) + '|' + log.join(','); });
+show('primitive-hook', function () { var log = [], key = {}; key[Symbol.toPrimitive] = function (hint) { log.push('prim:' + hint); return 'hook'; }; return Symbol.keyFor(Symbol.for(key)) + '|' + log.join(','); });
+show('throw-toString', function () { var key = {toString: function () { throw new RangeError('toString'); }}; Symbol.for(key); return 'no'; });
+show('throw-valueOf', function () { var key = {toString: function () { return {}; }, valueOf: function () { throw new SyntaxError('valueOf'); }}; Symbol.for(key); return 'no'; });
+show('throw-primitive', function () { var key = {}; key[Symbol.toPrimitive] = function () { throw new EvalError('prim'); }; Symbol.for(key); return 'no'; });
+show('symbol-result', function () { var key = {}; key[Symbol.toPrimitive] = function () { return Symbol('bad'); }; Symbol.for(key); return 'no'; });
+show('no-default', function () { Symbol.for(Object.create(null)); return 'no'; });
+show('shadowed', function () { Symbol.for({toString: 1}); return 'no'; });
+show('shadowed-valueof', function () { return Symbol.keyFor(Symbol.for({valueOf: 1})); });
+show('gc', function () { var s = Symbol.for('gc-key'); var weak = s; s = null; gc(); var again = Symbol.for('gc-key'); return Symbol.keyFor(again) + '|' + (weak === again); });
+"#;
+
+const FOR_EXPECTED: &str = "\
+string:k|true
+number:1|true
+missing:undefined
+undefined:undefined
+null:null
+symbol:TypeError|Cannot convert a symbol to a string
+objects:[object Object]|1,2
+custom:custom|toString
+valueof:7|toString,valueOf
+primitive-hook:hook|prim:string
+throw-toString:RangeError|toString
+throw-valueOf:SyntaxError|valueOf
+throw-primitive:EvalError|prim
+symbol-result:TypeError|Cannot convert a symbol to a string
+no-default:TypeError|No default value
+shadowed:TypeError|No default value
+shadowed-valueof:[object Object]
+gc:gc-key|true
+";
+
+#[test]
+fn symbol_for_converts_its_key_observably() {
+    assert_eq!(run_ours(FOR_SCRIPT), FOR_EXPECTED);
+}
+
+#[test]
+#[ignore = "requires NATIVE_JSC and WEBKIT_RELEASE"]
+fn symbol_for_matches_native_jsc() {
+    let native = run_native(FOR_SCRIPT);
+    assert_eq!(native, FOR_EXPECTED);
+    assert_eq!(run_ours(FOR_SCRIPT), native);
+}
+
 /// The completion value, or why the source did not compile or run.
 fn eval(source: &str) -> Result<RuntimeValue, String> {
     eval_with(source, 50_000_000)

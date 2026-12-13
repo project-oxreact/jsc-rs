@@ -378,6 +378,22 @@ impl Runtime<'_> {
         self.realm().well_known(kind)
     }
 
+    /// The last step of `Symbol.for`'s `ToString`: the virtual
+    /// `Object.prototype.toString` applies only while the object still
+    /// inherits it and no closer `toString` shadows it. A null-prototype or
+    /// shadowed object has no default conversion.
+    pub(crate) fn symbol_for_default(&self, value: &R, site: Site<'_>) -> Result<R, Error> {
+        let R::Object(object) = value else {
+            return Ok(value.to_js_string());
+        };
+        if !self.inherits_object_prototype(object)? || object.has("toString".into())? {
+            return Err(self.throw_type_error("No default value", site));
+        }
+        Ok(value
+            .intrinsic_string()?
+            .unwrap_or_else(|| value.to_js_string()))
+    }
+
     /// The text of an argument, converted as `ToString`, which throws for a
     /// symbol.
     fn symbol_text_argument(&self, value: &R) -> Result<Arc<[u16]>, Error> {

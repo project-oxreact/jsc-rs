@@ -6,7 +6,7 @@
 
 use super::builtins::{ArrayMethod, RegExpMethod, StringMethod};
 use super::*;
-use crate::interpreter::WellKnown;
+use crate::interpreter::{SymbolMethod, WellKnown};
 use parser::Property;
 
 /// A virtual array method whose explicit `.call`/`.apply` form is lowered.
@@ -954,6 +954,15 @@ impl Compiler<'_> {
     // string conversion. The ordinary path falls back to `String(value)` for
     // the virtual Object.prototype.toString.
     pub(super) fn symbol_to_string(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
+        self.symbol_to_string_with(input, call, Host::String)
+    }
+
+    fn symbol_to_string_with(
+        &mut self,
+        input: i32,
+        call: (usize, usize),
+        default: Host,
+    ) -> Result<i32> {
         let result = self.local()?;
         let done = self.out.new_label();
         let key = self.emit_call(
@@ -1032,13 +1041,40 @@ impl Compiler<'_> {
         let no_default = self.out.new_label();
         self.out
             .branch(opcode("op_jtrue"), &[Register(tried)], no_default)?;
-        let value = self.emit_call(Callee::Host(Host::String), &[input], call, false)?;
+        let value = self.emit_call(Callee::Host(default), &[input], call, false)?;
         self.mov(result, value)?;
         self.out.branch(opcode("op_jmp"), &[], done)?;
         self.out.bind(no_default)?;
         self.throw_error("TypeError", "No default value")?;
         self.out.bind(done)?;
         Ok(result)
+    }
+
+    // Symbol.for performs ToString on its key before consulting the
+    // registry. Reuse the observable ToPrimitive(hint string) path so custom
+    // toString, valueOf and Symbol.toPrimitive hooks can run, suspend and
+    // throw before the host registers anything.
+    pub(super) fn symbol_for(&mut self, inputs: &[i32], call: (usize, usize)) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let input = inputs.first().copied().unwrap_or(undefined);
+        let key = self.local()?;
+        let primitive = self.out.new_label();
+        let done = self.out.new_label();
+        let object = self.conversion_test("op_is_object", input)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], primitive)?;
+        let converted = self.symbol_to_string_with(input, call, Host::SymbolForDefault)?;
+        self.mov(key, converted)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+        self.out.bind(primitive)?;
+        self.emit("op_to_string", &[Register(key), Register(input)])?;
+        self.out.bind(done)?;
+        self.emit_call(
+            Callee::Host(Host::Symbol(SymbolMethod::For)),
+            &[key],
+            call,
+            false,
+        )
     }
 
     fn script_method(
