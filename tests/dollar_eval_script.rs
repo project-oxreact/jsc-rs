@@ -10,8 +10,7 @@ use std::process::{Command, Output};
 
 const TIMEOUT: &str = "40s";
 
-const SCRIPT: &str = r#"$.global = globalThis;
-function show(n,f){try{print(n+':'+f())}catch(e){print(n+':'+e.name+'|'+e.message)}}
+const SCRIPT: &str = r#"function show(n,f){try{print(n+':'+f())}catch(e){print(n+':'+e.name+'|'+e.message)}}
 show('type',function(){var d=Object.getOwnPropertyDescriptor($,'evalScript');return [typeof $.evalScript,$.evalScript.length,$.evalScript.name,d.writable,d.enumerable,d.configurable].join('|')});
 show('global-name',function(){return typeof evalScript});
 show('direct',function(){return $.evalScript('1+1')});
@@ -31,16 +30,19 @@ show('undefined-this',function(){try{$.evalScript.call(undefined,'1')}catch(e){r
 show('new',function(){try{return new $.evalScript('1')}catch(e){return e.name+'|'+e.message}});
 show('scope',function(){var local=7;function f(){let inner=8;return [$.evalScript('typeof local'),$.evalScript('typeof inner')].join('|')}return f()});
 show('main-bindings',function(){$.evalScript('var evalScriptGlobal=41;let mainLet=41;const mainConst=7;function mainFn(){return 9}');return [evalScriptGlobal,$.evalScript('mainLet+1'),$.evalScript('mainConst'),$.evalScript('mainFn()')].join('|')});
-show('realm',function(){var g=createGlobalObject();var r={global:g};var v=$.evalScript.call(r,'var realmVar=41; realmVar+1');return [v,g.realmVar,typeof globalThis.realmVar].join('|')});
-show('realm-lexical',function(){var g=createGlobalObject();var r={global:g};$.evalScript.call(r,'let realmLet=5');return $.evalScript.call(r,'realmLet')});
-show('realm-this',function(){var g=createGlobalObject();return $.evalScript.call({global:g},'this===globalThis')});
-show('realm-eval-shadow',function(){var g=createGlobalObject();g.eval=function(){return 'shadow'};return $.evalScript.call({global:g},'1+1')});
-show('realm-array',function(){var g=createGlobalObject();return $.evalScript.call({global:g},'new Array(1,2,3) instanceof globalThis.Array')});
-show('realm-throw',function(){var g=createGlobalObject();try{$.evalScript.call({global:g},'throw new globalThis.TypeError("realm")')}catch(e){return [e.name,e.message,typeof g.TypeError,e instanceof g.TypeError].join('|')}return 'no'});
-show('call',function(){var g=createGlobalObject();return $.evalScript.call({global:g},'1+1')});
-show('apply',function(){var g=createGlobalObject();return $.evalScript.apply({global:g},['1+1'])});
-show('bind',function(){var g=createGlobalObject();return $.evalScript.bind({global:g})('1+1')});
-show('reflect',function(){var g=createGlobalObject();return Reflect.apply($.evalScript,{global:g},['1+1'])});
+show('realm',function(){var r=$.createRealm();var g=r.global;var v=$.evalScript.call(r,'var realmVar=41; realmVar+1');return [v,g.realmVar,typeof globalThis.realmVar].join('|')});
+show('realm-lexical',function(){var r=$.createRealm();var g=r.global;$.evalScript.call(r,'let realmLet=5');return $.evalScript.call(r,'realmLet')});
+show('realm-this',function(){var r=$.createRealm();return $.evalScript.call(r,'this===globalThis')});
+show('realm-eval-shadow',function(){var r=$.createRealm();r.global.eval=function(){return 'shadow'};return $.evalScript.call(r,'1+1')});
+show('realm-array',function(){var r=$.createRealm();return $.evalScript.call(r,'new Array(1,2,3) instanceof globalThis.Array')});
+show('realm-throw',function(){var r=$.createRealm();var g=r.global;try{$.evalScript.call(r,'throw new globalThis.TypeError("realm")')}catch(e){return [e.name,e.message,typeof g.TypeError,e instanceof g.TypeError].join('|')}return 'no'});
+show('call',function(){var r=$.createRealm();return $.evalScript.call(r,'1+1')});
+show('apply',function(){var r=$.createRealm();return $.evalScript.apply(r,['1+1'])});
+show('bind',function(){var r=$.createRealm();return $.evalScript.bind(r)('1+1')});
+show('reflect',function(){var r=$.createRealm();return Reflect.apply($.evalScript,r,['1+1'])});
+show('redecl-var-let',function(){var r=$.createRealm();var f=$.evalScript.bind(r);f('var a=1');r.global.side=0;try{f('side=1;let a=2')}catch(e){return [e.name,e.message,r.global.side].join('|')}return 'no'});
+show('redecl-let-var',function(){var r=$.createRealm();var f=$.evalScript.bind(r);f('let a=1');var v=f('var a=2');return [v,f('a'),r.global.a].join('|')});
+show('redecl-let-var-noinit',function(){var r=$.createRealm();var f=$.evalScript.bind(r);f('let a=1');r.global.side=0;try{f('side=1;var a')}catch(e){return [e.name,e.message,r.global.side,f('a')].join('|')}return 'no'});
 show('preserved',function(){return [typeof $.detachArrayBuffer,typeof releaseWeakRefs,typeof $.clearKeptObjects,typeof $.gc].join('|')});"#;
 
 const EXPECTED: &[&str] = &[
@@ -73,6 +75,9 @@ const EXPECTED: &[&str] = &[
     "apply:2",
     "bind:2",
     "reflect:2",
+    "redecl-var-let:SyntaxError|Can't create duplicate variable that shadows a global property: 'a'|0",
+    "redecl-let-var:|1|2",
+    "redecl-let-var-noinit:SyntaxError|Can't create duplicate variable: 'a'|0|1",
     "preserved:function|function|function|function",
 ];
 

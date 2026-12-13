@@ -16,6 +16,39 @@ pub(super) fn var_scope(scopes: &[Scope]) -> Option<usize> {
     scopes.iter().rposition(|s| s.contains_key(VAR_OBJECT))
 }
 
+/// JavaScriptCore lets a script consisting only of simple literal
+/// `var name = value` statements create its global properties even when an
+/// earlier script left script-lexical bindings with those names. Any other
+/// statement or initializer keeps the duplicate error.
+pub(super) fn simple_constant_var_script(p: &Program, body: &[StmtId]) -> bool {
+    !body.is_empty()
+        && body.iter().all(|&id| {
+            let StmtKind::Declaration(declaration) = &p.stmt(id).kind else {
+                return false;
+            };
+            declaration.kind == DeclKind::Var
+                && declaration.bindings.len() == 1
+                && declaration.bindings[0].init.is_some_and(|init| {
+                    matches!(
+                        p.expr(init).kind,
+                        ExprKind::Number(_)
+                            | ExprKind::String(_)
+                            | ExprKind::Bool(_)
+                            | ExprKind::Null
+                            | ExprKind::Object(_)
+                            | ExprKind::ObjectLiteral(_)
+                            | ExprKind::Array(_)
+                    ) || matches!(
+                        p.expr(init).kind,
+                        ExprKind::Unary {
+                            op: UnaryOp::Minus,
+                            argument,
+                        } if matches!(p.expr(argument).kind, ExprKind::Number(_))
+                    )
+                })
+        })
+}
+
 pub(super) fn declarations<'p>(p: &'p Program, body: &[StmtId]) -> Vec<&'p str> {
     let mut names: Vec<_> = Compiler::var_bindings(p, body)
         .into_iter()
@@ -131,6 +164,7 @@ impl Compiler<'_> {
             return Ok(());
         }
         let object = self.load(slot)?;
+        let allow_lexical_shadow = self.loaded && self.eval && simple_constant_var_script(p, body);
         let mut bindings = Vec::new();
         for name in names {
             if self.scopes[scope].contains_key(name) {
@@ -141,6 +175,7 @@ impl Compiler<'_> {
                 let check = Host::GlobalDeclaration {
                     function: functions.contains(name),
                     annex: !explicit.contains(name),
+                    allow_lexical_shadow,
                 };
                 (
                     self.emit_call(Callee::Host(check), &[key], (0, 0), false)?,

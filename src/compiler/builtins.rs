@@ -54,6 +54,9 @@ pub(super) enum Host {
     GlobalDeclaration {
         function: bool,
         annex: bool,
+        /// A script made only of simple literal `var` initializers keeps its
+        /// global property even when a script lexical binding has the name.
+        allow_lexical_shadow: bool,
     },
     Print,
     CollectGarbage(crate::heap::CollectionScope),
@@ -1818,8 +1821,18 @@ impl Builtin {
             Host::DefineLexical(mutable) => {
                 return runtime.define_lexical(first, args.get(1), mutable);
             }
-            Host::GlobalDeclaration { function, annex } => {
-                return runtime.global_declaration(first, function, annex, site);
+            Host::GlobalDeclaration {
+                function,
+                annex,
+                allow_lexical_shadow,
+            } => {
+                return runtime.global_declaration(
+                    first,
+                    function,
+                    annex,
+                    allow_lexical_shadow,
+                    site,
+                );
             }
             Host::DynamicPrototype {
                 asynchronous,

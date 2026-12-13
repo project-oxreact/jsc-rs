@@ -215,10 +215,11 @@ impl Runtime<'_> {
         name: &R,
         function: bool,
         annex: bool,
+        allow_lexical_shadow: bool,
         site: Site<'_>,
     ) -> Result<R, Error> {
         if self.script_loader_enabled() && matches!(self.script_binding(name)?, R::Object(_)) {
-            if annex {
+            if annex || allow_lexical_shadow {
                 return Ok(Word::FALSE.into());
             }
             return Err(self.throw_error(

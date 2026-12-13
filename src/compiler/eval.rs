@@ -248,9 +248,11 @@ impl Context {
         if scopes.is_empty() {
             scopes.push(Scope::new());
         }
+        let simple_var_script = matches!(goal, Goal::Load)
+            && eval_bindings::simple_constant_var_script(tree, &tree.body);
         let mut functions = FunctionTable {
             base: Some(base),
-            loadable,
+            loadable: loadable && !simple_var_script,
             ..Default::default()
         };
         let references = arguments::references(tree);
