@@ -1,0 +1,109 @@
+method with a string key "key" false,false,true,string
+method with a symbol key "[sd]" false,false,true,string
+method with a symbol key without a description ""
+method with a symbol key with an empty description "[]"
+method with a symbol key of spaces "[a b]"
+method with a well-known symbol key "[Symbol.iterator]","[Symbol.toPrimitive]"
+method with number keys "1","1.5","-1","0","1e+21","NaN","0.30000000000000004"
+method with other primitive keys "true","null","undefined","1","1,2"
+method with a computed empty string ""
+method with a computed key built from a template "a1"
+method named by a static key "key","a b","7","0.5"
+data property with a string key "key" false,false,true,string
+anonymous functions and arrows "key","[sd]","3","x",""
+async and generator function expressions "key","[sd]","3","x","y"
+class expressions "key","[sd]","3"
+class expression with a static name function
+class expression with a static name field own
+class expression with a static block reading the name """"
+class expression with a static field reading the name """"
+named function expressions keep their names "foo","Bar","baz"
+a function with a name of its own is not renamed "f","f"
+a named function stored under a computed key "g"
+an anonymous function from a variable "f""f"
+an anonymous function from a call ""
+parenthesized definitions are named "key","[sd]","3"
+comma and conditional results are not "",""
+logical expressions are not "",""
+static keys with anonymous functions "key","a b","7","0.5"
+static keys with parenthesized functions "key","other"
+getters and setters "get key","set key",true,true "get [sd]",,true,true ,"set ",true,true "get 3",,true,true
+accessor descriptors false,false,true,string length,name
+getter and setter pair "get key","set key",true,true
+a data property replaced by an accessor "get key",,true,true
+an accessor replaced by a data property "key"true
+async methods "key","[sd]","3"
+generator methods "key","[sd]","3"
+async generator methods "key","[sd]","3"
+a method is not a constructor TypeError false
+own names of a computed method length,name
+own names of a computed function length,name,prototype
+own names of a computed arrow length,name
+own names of a computed class length,name,prototype,m
+own keys of a computed generator method length,name,prototype
+length of computed methods 2,3,1
+the name is not writable TypeError "key"
+the name can be redefined "z"
+the name can be deleted ""false
+the name is read through the function true true
+toString of computed forms [k]() { return 1; }|function () { return 2; }|get [3]() { return 3; }
+a computed key converts once 1"q"
+a computed key of a data property converts once 1"q"
+a computed key of an arrow converts once 1"q"
+a computed key of a class converts once 1"q"
+a computed key of a getter converts once 1"get q"
+a computed key of a setter converts once 1"set q"
+a computed key of an async method converts once 1"q"
+a key with valueOf only [object Object]
+a key with a toPrimitive hook string"[sd]"
+a key hook sees the object being built undefineda,b,c
+keys convert in order before their values value a,key a,key b,value c,key c
+a key hook that throws leaves the value unevaluated stop1
+a value that throws after the key v0
+a symbol key hook result names the function "[fromHook]"
+the bound name of a computed method "bound "
+the bound name of a computed function "bound "
+the bound name of a computed arrow "bound "
+the bound name of a computed class "bound "
+the bound name of computed accessors "bound get ""bound set "
+the bound name of computed async and generator methods "bound ""bound ""bound "
+the bound name of static names "bound key""bound other""bound get g"
+the bound name after the name is redefined "bound zz"
+the bound name of a bound computed method "bound bound "
+the bound length is kept 1
+a computed method with super base"key"
+a computed method with this 8
+a computed method called and its name used function
+computed methods in a loop "m0""f0","m1""f1","m2""f2"
+computed methods from one literal in a function "a","a2","b","b2"
+a computed method name is not shared "a""b"false
+spread keeps the names "key","[sd]"
+assign keeps the names "key","[sd]"
+a nested literal "[sd]",""
+a literal in a default parameter "key"
+a literal in a destructuring default "key"
+a literal in a class field "key","[sd]"
+a literal in an arrow "key","[sd]"
+a literal in a generator "key"
+a literal in an async function undefined
+a literal with a proto key "__proto__"true
+a literal with a proto setter ""
+a literal with a shorthand "f","g"
+a literal with a shorthand method named get "get","set","async","static"
+a computed key named get "get"
+a function property stays the function function
+reflect and define keep the name "value"
+assignment does not name ""
+a function in an array does not take a name ""
+a function in a call argument does not take a name ""
+a function in a template does not take a name ""
+with a binding that is also named "inner"function
+with a nested computed literal and an inner function "[sd]"
+the key is a function 1
+the key is a class 1
+the key is a symbol wrapper 1
+the key is an object with no conversion threw TypeError No default value
+the key is a number wrapper "7"
+the same computed key twice "key"2
+a key that is long 70000
+a symbol key with a long description 70002

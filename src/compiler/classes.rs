@@ -261,6 +261,7 @@ impl Compiler<'_> {
                     continue;
                 }
             };
+            let computed = matches!(key, ObjectKey::Computed(_));
             let key = self.class_key(p, key, depth)?;
             let index = self.direct_function(p, id, None, depth)?;
             let owner = if element.is_static {
@@ -270,6 +271,9 @@ impl Compiler<'_> {
             };
             if kind == MethodKind::Ordinary {
                 let method = self.named_function(p, Some(id), index, key)?;
+                if computed {
+                    self.note_computed_name(method, key, "")?;
+                }
                 self.define_data(owner, key, method, interpreter::METHOD_ATTRIBUTES)?;
             } else {
                 let accessor = self.function_value(index, false)?;
@@ -280,6 +284,14 @@ impl Compiler<'_> {
                     kind,
                     interpreter::CLASS_ACCESSOR_ATTRIBUTES,
                 )?;
+                if computed {
+                    let prefix = if kind == MethodKind::Getter {
+                        "get "
+                    } else {
+                        "set "
+                    };
+                    self.note_computed_name(accessor, key, prefix)?;
+                }
             }
         }
         if let Some(name) = name {
@@ -310,7 +322,7 @@ impl Compiler<'_> {
         // the entire class, including static initializers. SetFunctionName
         // preserves a name already observed or defined by the class.
         if let (None, InferredName::Computed(key)) = (name, inferred_name) {
-            self.emit("op_set_function_name", &[Register(function), Register(key)])?;
+            self.name_computed(function, key)?;
         }
         self.leave_scope();
         self.strict = outer_strict;
@@ -851,6 +863,11 @@ impl Compiler<'_> {
             Some(name) => self.constant(RuntimeValue::text(name))?,
             None => key,
         };
-        self.named_function(p, Some(function), index, name)
+        let value = self.named_function(p, Some(function), index, name)?;
+        if p.function(function).name.is_none() && matches!(inferred_name, InferredName::Computed(_))
+        {
+            self.note_computed_name(value, key, "")?;
+        }
+        Ok(value)
     }
 }

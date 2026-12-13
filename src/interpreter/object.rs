@@ -14,6 +14,7 @@ mod constructors;
 pub(super) use callback::ClosureTrace;
 mod collection_iterators;
 mod collections;
+mod computed_names;
 mod dates;
 mod define_property;
 mod disposables;
@@ -218,6 +219,10 @@ pub(crate) struct Realm {
     function_sources: RefCell<HashMap<usize, function_source::Source>>,
     // Weak keys and immutable string data only, never receiver roots.
     native_names: RefCell<HashMap<Value, StoredString>>,
+    // The functions whose name came from a computed key: the name that was
+    // set and the one the function was made with. `bind` reads the second
+    // while the first is still the name, as the pinned engine does.
+    computed_names: RefCell<HashMap<Value, (R, R)>>,
     // The ArrayBuffer and typed array behind each such object, and the bytes
     // the live buffers reserve.
     typed: typed::TypedStore,
@@ -334,6 +339,9 @@ impl Realm {
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.native_names
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.computed_names
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.host_constructors

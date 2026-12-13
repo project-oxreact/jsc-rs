@@ -1806,41 +1806,53 @@ impl<'a> Compiler<'a> {
                 self.dynamic_import(p, *specifier, next, (offset, e.span.end.offset))
             }
             ExprKind::Function(id) | ExprKind::Arrow { function: id, .. } => {
-                let index = self.direct_function(p, *id, None, next)?;
-                // Top-level module declarations are observable through imports,
-                // including anonymous default expressions and arrow functions.
-                if self.module_body
-                    && let InferredName::Binding(binding) = inferred_name
-                {
-                    let name = p.function(*id).name.as_deref().unwrap_or(binding);
-                    let key = self.constant(RuntimeValue::text(name))?;
-                    return self.named_function(p, Some(*id), index, key);
-                }
-                let value = self.function_value(index, false)?;
-                let function = p.function(*id);
-                // An explicit name survives grouping. Only an anonymous
-                // definition can take the identifier of its destination.
-                let key = if let Some(name) = &function.name {
-                    if function.is_async || function.is_generator {
-                        return Ok(value);
-                    }
-                    self.constant(RuntimeValue::text(name))?
-                } else {
-                    match inferred_name {
-                        InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,
-                        InferredName::Property(key) => key,
-                        InferredName::Computed(key)
-                            if function.is_async || function.is_generator =>
-                        {
-                            key
-                        }
-                        _ => return Ok(value),
-                    }
-                };
-                self.emit("op_set_function_name", &[Register(value), Register(key)])?;
-                Ok(value)
+                self.function_expression(p, *id, next, inferred_name)
             }
         }
+    }
+
+    // A function or arrow expression, with the name its destination gives it.
+    // Kept out of `expression_body`, whose frame every nested expression pays.
+    #[inline(never)]
+    fn function_expression(
+        &mut self,
+        p: &Program,
+        id: parser::FunctionId,
+        depth: u16,
+        inferred_name: InferredName<'_>,
+    ) -> Result<i32> {
+        let index = self.direct_function(p, id, None, depth)?;
+        // Top-level module declarations are observable through imports,
+        // including anonymous default expressions and arrow functions.
+        if self.module_body
+            && let InferredName::Binding(binding) = inferred_name
+        {
+            let name = p.function(id).name.as_deref().unwrap_or(binding);
+            let key = self.constant(RuntimeValue::text(name))?;
+            return self.named_function(p, Some(id), index, key);
+        }
+        let value = self.function_value(index, false)?;
+        let function = p.function(id);
+        // An explicit name survives grouping. Only an anonymous
+        // definition can take the identifier of its destination.
+        let key = if let Some(name) = &function.name {
+            if function.is_async || function.is_generator {
+                return Ok(value);
+            }
+            self.constant(RuntimeValue::text(name))?
+        } else {
+            match inferred_name {
+                InferredName::Binding(name) => self.constant(RuntimeValue::text(name))?,
+                InferredName::Property(key) => key,
+                InferredName::Computed(key) => {
+                    self.name_computed(value, key)?;
+                    return Ok(value);
+                }
+                InferredName::None => return Ok(value),
+            }
+        };
+        self.emit("op_set_function_name", &[Register(value), Register(key)])?;
+        Ok(value)
     }
 
     fn template(

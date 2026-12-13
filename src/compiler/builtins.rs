@@ -123,6 +123,8 @@ pub(super) enum Host {
     InstanceofNotCallable,
     InstanceofHookNotCallable,
     BindFunction,
+    /// Notes that a function was named from a computed key, for `bind`.
+    NoteComputedName,
     FunctionToString,
     IteratorOp(crate::interpreter::IteratorOp),
     WeakReference(crate::interpreter::WeakOp),
@@ -1469,6 +1471,7 @@ impl Builtin {
                     // `Symbol(rope)` keeps the rope as the description, and
                     // `Symbol.for` and `Symbol.keyFor` bound their own reads.
                     | Host::Symbol(_)
+                    | Host::NoteComputedName
                     | Host::SumPrecisePrepare
                     | Host::SumPreciseAdd
                     | Host::SumPreciseCompute
@@ -1809,6 +1812,10 @@ impl Builtin {
             }
             Host::FunctionToString => return runtime.function_to_string(first, site),
             Host::BindFunction => return runtime.bind_function(args),
+            Host::NoteComputedName => {
+                runtime.note_computed_name(args)?;
+                Word::UNDEFINED
+            }
             Host::WeakReference(op) => return runtime.weak_reference(op, args, site),
             Host::StackOp(op) => return runtime.stack_op(op, args, site),
             Host::IteratorOp(op) => return runtime.iterator_op(op, args, site),

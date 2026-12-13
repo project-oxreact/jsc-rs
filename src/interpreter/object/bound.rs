@@ -84,6 +84,7 @@ impl Runtime<'_> {
         let length = length.as_scalar().and_then(Word::as_number).unwrap_or(0.);
         let length = (length.trunc() - f64::from(count)).max(0.);
         let prefix = R::text("bound ");
+        let name = &realm.bound_target_name(target, name);
         let original = match name {
             R::String(s) => StoredString::Flat(s.clone()),
             R::Rope(s) => StoredString::Rope(s.clone()),

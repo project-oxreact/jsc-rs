@@ -2,7 +2,30 @@
 //! Property references retain both operands across evaluation of the RHS.
 
 use super::*;
-use crate::parser::{MethodKind, ObjectKey, ObjectProperty, Property};
+use crate::parser::{ClassElementKind, ClassKey, MethodKind, ObjectKey, ObjectProperty, Property};
+
+/// `BytecodeGenerator::shouldSetFunctionName`: whether the value of a property
+/// is an anonymous function or class definition that the property names. A
+/// class with a static member called `name` is not, since it names itself.
+fn should_set_function_name(p: &Program, value: ExprId) -> bool {
+    match &p.expr(value).kind {
+        ExprKind::Function(function) | ExprKind::Arrow { function, .. } => {
+            p.function(*function).name.is_none()
+        }
+        ExprKind::Class(class) => {
+            class.name.is_none() && !class.elements.iter().any(|element| {
+                element.is_static
+                    && matches!(
+                        &element.kind,
+                        ClassElementKind::Method { key, .. } | ClassElementKind::Field { key, .. }
+                            if matches!(key, ClassKey::Public(ObjectKey::Named(name))
+                                if name.iter().copied().eq("name".encode_utf16()))
+                    )
+            })
+        }
+        _ => false,
+    }
+}
 
 impl Compiler<'_> {
     // Each optional step skips the entire remaining chain. Nested chains
@@ -231,15 +254,38 @@ impl Compiler<'_> {
         }
     }
 
+    /// The key of a property of an object literal. A computed key converts
+    /// once, with the hooks of an object running where the key is written,
+    /// before the value is evaluated, and the result names the value.
     pub(super) fn literal_key(&mut self, p: &Program, key: &ObjectKey, depth: u16) -> Result<i32> {
-        match key {
-            ObjectKey::Named(name) => self.constant(RuntimeValue::String(name.as_slice().into())),
-            ObjectKey::Numeric(id) => self.expr(p, *id, depth),
-            ObjectKey::Computed(id) => {
-                let raw = self.expr(p, *id, depth)?;
-                self.property_key(raw)
-            }
-        }
+        self.class_key(p, key, depth)
+    }
+
+    /// Notes that the function in `function` took its name from the computed
+    /// key in `key`, behind `prefix`, which is what `bind` reads of it.
+    #[inline(never)]
+    pub(super) fn note_computed_name(
+        &mut self,
+        function: i32,
+        key: i32,
+        prefix: &str,
+    ) -> Result<()> {
+        let prefix = self.constant(RuntimeValue::text(prefix))?;
+        self.emit_call(
+            Callee::Host(Host::NoteComputedName),
+            &[function, key, prefix],
+            (0, 0),
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Names a function after the computed key in `key`, as `SetFunctionName`
+    /// does for a method or an anonymous function definition.
+    #[inline(never)]
+    pub(super) fn name_computed(&mut self, function: i32, key: i32) -> Result<()> {
+        self.emit("op_set_function_name", &[Register(function), Register(key)])?;
+        self.note_computed_name(function, key, "")
     }
 
     // Define each half in source order. Even a computed key can update a
@@ -308,18 +354,37 @@ impl Compiler<'_> {
                 for item in items {
                     let (key, value) = match item {
                         ObjectProperty::Data { key, value } => {
-                            let reg = self.literal_key(p, key, depth)?;
-                            let name = InferredName::property(key, reg);
-                            (reg, self.expr_with_name(p, *value, depth, name)?)
+                            // An anonymous function or class takes its name
+                            // from the key, so the key converts first. Any
+                            // other value is evaluated before the key converts,
+                            // where the property is defined, as the pinned
+                            // engine does (`emitPutConstantProperty`).
+                            let early = !matches!(key, ObjectKey::Computed(_))
+                                || should_set_function_name(p, *value);
+                            if early {
+                                let reg = self.literal_key(p, key, depth)?;
+                                let name = InferredName::property(key, reg);
+                                (reg, self.expr_with_name(p, *value, depth, name)?)
+                            } else {
+                                let ObjectKey::Computed(id) = key else {
+                                    unreachable!()
+                                };
+                                let raw = self.expr(p, *id, depth)?;
+                                let value = self.expr(p, *value, depth)?;
+                                let span = p.expr(*id).span;
+                                let reg = self.property_key_with_hooks(
+                                    raw,
+                                    (span.start.offset, span.end.offset),
+                                )?;
+                                (reg, value)
+                            }
                         }
                         ObjectProperty::Method {
                             key,
                             kind,
                             function,
                         } => {
-                            // JSC's bound name uses the static method name.
-                            // A computed method has no such name.
-                            let named = !matches!(key, ObjectKey::Computed(_));
+                            let computed = matches!(key, ObjectKey::Computed(_));
                             let key = self.literal_key(p, key, depth)?;
                             // Only the method body sees its home. Copy the
                             // literal into a captured slot so loop re-entry
@@ -342,15 +407,16 @@ impl Compiler<'_> {
                                 self.leave_scope();
                             }
                             let value = self.function_value(index, false)?;
-                            if (named && *kind == MethodKind::Ordinary)
-                                || p.function(*function).is_generator
-                            {
-                                self.emit(
-                                    "op_set_function_name",
-                                    &[Register(value), Register(key)],
-                                )?;
-                            }
-                            if *kind != MethodKind::Ordinary {
+                            if *kind == MethodKind::Ordinary {
+                                if computed {
+                                    self.name_computed(value, key)?;
+                                } else {
+                                    self.emit(
+                                        "op_set_function_name",
+                                        &[Register(value), Register(key)],
+                                    )?;
+                                }
+                            } else {
                                 self.put_accessor(
                                     dst,
                                     key,
@@ -358,6 +424,14 @@ impl Compiler<'_> {
                                     *kind,
                                     interpreter::ACCESSOR_ATTRIBUTE,
                                 )?;
+                                if computed {
+                                    let prefix = if *kind == MethodKind::Getter {
+                                        "get "
+                                    } else {
+                                        "set "
+                                    };
+                                    self.note_computed_name(value, key, prefix)?;
+                                }
                                 continue;
                             }
                             (key, value)

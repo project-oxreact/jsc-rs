@@ -1013,17 +1013,7 @@ where
                 }
                 "define_data_property" | "set_function_name" => {
                     let (key, value, attributes) = if op == "set_function_name" {
-                        let name = match read(1)? {
-                            RuntimeValue::Symbol(symbol) => {
-                                match symbol.symbol_description_string() {
-                                    Some(description) => RuntimeValue::text("[")
-                                        .concat(&description)?
-                                        .concat(&RuntimeValue::text("]"))?,
-                                    None => RuntimeValue::text(""),
-                                }
-                            }
-                            key => key.to_js_string(),
-                        };
+                        let name = object::Realm::function_name_for_key(&read(1)?)?;
                         (RuntimeValue::text("name"), name, FUNCTION_INFO_ATTRIBUTES)
                     } else {
                         let attributes = read(3)?
