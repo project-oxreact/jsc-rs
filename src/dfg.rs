@@ -62,6 +62,7 @@ mod mul;
 mod negate;
 mod node_flags;
 mod phis;
+mod plan;
 mod pow;
 mod predict;
 mod rem;
@@ -127,6 +128,11 @@ pub use node_flags::{NodeFlags, RareCaseProfilingSource};
 pub use phis::{
     DefSource, PhiInput, PhiPlacement, PhiPlan, PhiWithInputs, PlanPhisError, local_def_blocks,
     phi_inputs, plan_block_phi_inputs, plan_block_phis, plan_phis, plan_phis_live_in,
+};
+pub use plan::{
+    DfgPlan, ExitKind, ExitProfile, FoldReport, PlanError, PlanReport, inject_exit_profile,
+    perform_backwards_propagation, perform_constant_folding, perform_dce, perform_fixup,
+    perform_prediction_propagation,
 };
 pub use pow::{
     DfgPowPlan, DfgPowSite, OP_POW, lower_block_pows, lower_function_pows, lower_pow_instruction,

@@ -1,0 +1,2132 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+// Original Rust code is BSD-3-Clause (see LICENSE).
+// Adapted from WebKit revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+//   Source/JavaScriptCore/dfg/{DFGPlan.cpp,DFGPredictionPropagationPhase.cpp,
+//     DFGFixupPhase.cpp,DFGBackwardsPropagationPhase.cpp,
+//     DFGAbstractInterpreterInlines.h,DFGConstantFoldingPhase.cpp,
+//     DFGDCEPhase.cpp,DFGCFGSimplificationPhase.cpp}
+// See src/dfg/WEBKIT-LICENSES for complete original notices and terms.
+
+//! Explicit `DFGPlan` analysis and optimization pipeline on stable [`NodeId`] /
+//! [`BlockId`] IDs.
+//!
+//! Follows the pass ordering and conditions in pinned `DFGPlan.cpp:186-357`:
+//! 1. Post-parse graph validation (`validate_ssa_graph`);
+//! 2. Exit-site profile injection (`Overflow`, `NegativeZero`, `Int52Overflow`,
+//!    `BadType`);
+//! 3. `PredictionPropagationPhase` (`DFGPredictionPropagationPhase.cpp`);
+//! 4. `BackwardsPropagationPhase` (`DFGBackwardsPropagationPhase.cpp`);
+//! 5. `FixupPhase` (`DFGFixupPhase.cpp`);
+//! 6. Post-fixup `BackwardsPropagationPhase` + mode refinement;
+//! 7. `ConstantFoldingPhase` (`DFGAbstractInterpreterInlines.h` +
+//!    `DFGConstantFoldingPhase.cpp`, including numeric edge cases and constant
+//!    branch folding);
+//! 8. Effect-aware `DCEPhase` (`DFGDCEPhase.cpp`).
+//!
+//! Every rewrite pass preserves stable [`NodeId`] indices (deactivated nodes
+//! set `alive = false` without renumbering) and runs `validate_ssa_graph` at
+//! pass boundaries. No machine code, Air, B3, or executable memory is touched.
+
+use super::arith_mode::{
+    ArithMode, does_overflow, should_check_negative_zero, should_check_overflow,
+};
+use super::bitnot::{bitnot_backward_flags, predict_bitnot};
+use super::bitwise::{BitOp, bitwise_backward_flags, predict_bitwise};
+use super::div::predict_div;
+use super::dominators::DominatorError;
+use super::graph::{ConstantValue, RelOp, TypeTestKind};
+use super::incdec::{IncDec, inc_dec_backward_flags, predict_inc_dec};
+use super::ir::{
+    BlockId, ByteOffset, Edge, IrBuildError, IrOp, NodeId, NodeOrigin, SsaGraph, UseKind,
+    sync_edges_from_terminators,
+};
+use super::mul::predict_mul;
+use super::negate::{negate_backward_flags, predict_negate};
+use super::node_flags::{NodeFlags, RareCaseProfilingSource};
+use super::predict::{ResultKind, predict_add};
+use super::shifts::{
+    ShiftOp, predict_shift, predict_uint32_to_number, shift_backward_flags,
+    uint32_to_number_backward_flags,
+};
+use super::speculated_type::SpeculatedType;
+use super::sub::predict_sub;
+use super::validate::{ValidationError, validate_ssa_graph};
+use crate::baseline::{OperandTypes, ResultType};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// OSR exit reason recorded from prior speculative executions (`ExitKind` subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExitKind {
+    /// Int32 arithmetic overflow (`Overflow`).
+    Overflow,
+    /// Negative-zero check failed (`NegativeZero`).
+    NegativeZero,
+    /// Speculated operand type check failed (`BadType`).
+    BadType,
+    /// Int52 range overflow (`Int52Overflow`).
+    Int52Overflow,
+}
+
+/// Recorded OSR exit sites fed into a `DFGPlan` recompile (`CodeBlock::exitProfile`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExitProfile {
+    pub sites: Vec<(ByteOffset, ExitKind)>,
+}
+
+impl ExitProfile {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self { sites: Vec::new() }
+    }
+
+    pub fn record(&mut self, origin: ByteOffset, kind: ExitKind) {
+        if !self.sites.contains(&(origin, kind)) {
+            self.sites.push((origin, kind));
+        }
+    }
+
+    #[must_use]
+    pub fn has_exit_site(&self, origin: ByteOffset, kind: ExitKind) -> bool {
+        self.sites.contains(&(origin, kind))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.sites.is_empty()
+    }
+}
+
+/// Per-pass execution metrics recorded by [`DfgPlan::run`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanReport {
+    pub live_nodes_before: usize,
+    pub live_nodes_after: usize,
+    pub prediction_iterations: usize,
+    pub backprop_iterations: usize,
+    pub fixup_rewrites: usize,
+    pub constants_folded: usize,
+    pub branches_folded: usize,
+    pub nodes_eliminated: usize,
+    pub validations_passed: usize,
+}
+
+/// Errors returned by [`DfgPlan::run`] or individual DFG passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    Validation(ValidationError),
+    Build(IrBuildError),
+    Dominators(DominatorError),
+    BudgetExceeded { phase: &'static str, limit: usize },
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Validation(e) => write!(f, "post-pass validation failed: {e}"),
+            Self::Build(e) => write!(f, "ir rewrite failed: {e}"),
+            Self::Dominators(e) => write!(f, "dominator recomputation failed: {e}"),
+            Self::BudgetExceeded { phase, limit } => {
+                write!(f, "phase {phase} exceeded iteration budget ({limit})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Compilation plan orchestrating Stage 8 DFG analysis and optimization passes
+/// in pinned `DFGPlan.cpp` order.
+#[derive(Debug, Clone)]
+pub struct DfgPlan {
+    /// Exit-site profile injected from prior OSR exits.
+    pub exit_profile: ExitProfile,
+    /// Optional argument speculation hints keyed by `VReg::offset()`.
+    pub argument_predictions: BTreeMap<i32, SpeculatedType>,
+    /// Whether to run `validate_ssa_graph` after every pass (enabled by default).
+    pub validate_each_phase: bool,
+}
+
+impl Default for DfgPlan {
+    fn default() -> Self {
+        Self {
+            exit_profile: ExitProfile::empty(),
+            argument_predictions: BTreeMap::new(),
+            validate_each_phase: true,
+        }
+    }
+}
+
+impl DfgPlan {
+    #[must_use]
+    pub fn with_exit_profile(exit_profile: ExitProfile) -> Self {
+        Self {
+            exit_profile,
+            ..Self::default()
+        }
+    }
+
+    /// Execute the full `DFGPlan` pass pipeline on `graph` in place, validating
+    /// after every rewrite pass and returning a structured [`PlanReport`].
+    pub fn run(&self, graph: &mut SsaGraph) -> Result<PlanReport, PlanError> {
+        let mut report = PlanReport {
+            live_nodes_before: graph.live_node_count(),
+            ..PlanReport::default()
+        };
+
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Inject exit-site profile flags (DFGByteCodeParser::makeSafe) and
+        // any supplied argument speculation hints.
+        inject_exit_profile(graph, &self.exit_profile, &self.argument_predictions);
+
+        // Pass 1: Prediction propagation (primary).
+        report.prediction_iterations += perform_prediction_propagation(graph)?;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 2: Backwards propagation (pre-fixup usage flags so Fixup sees
+        // consumer truncation vs uses-as-number / needs-neg-zero).
+        report.backprop_iterations += perform_backwards_propagation(graph)?;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 3: Arithmetic & bitwise Fixup (rewrites Value* -> Arith*,
+        // Inc/Dec -> ArithAdd/ArithSub + const 1, sets UseKinds & ArithMode).
+        report.fixup_rewrites += perform_fixup(graph, &self.exit_profile)?;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 4: Post-fixup PredictionPropagation + BackwardsPropagation so
+        // rewritten nodes (like Inc/Dec -> ArithAdd/Sub) and UInt32ToNumber
+        // converge with final flags.
+        report.prediction_iterations += perform_prediction_propagation(graph)?;
+        report.backprop_iterations += perform_backwards_propagation(graph)?;
+        refine_modes_after_backprop(graph);
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 5: Abstract interpretation + Constant folding + CFG branch folding.
+        let fold = perform_constant_folding(graph)?;
+        report.constants_folded = fold.constants_folded;
+        report.branches_folded = fold.branches_folded;
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        // Pass 6: Effect-aware Dead Code Elimination.
+        report.nodes_eliminated = perform_dce(graph);
+        graph.phase_generation += 1;
+        if self.validate_each_phase {
+            validate_ssa_graph(graph).map_err(PlanError::Validation)?;
+            report.validations_passed += 1;
+        }
+
+        report.live_nodes_after = graph.live_node_count();
+        Ok(report)
+    }
+}
+
+/// Inject prior OSR exit observations (`MAY_OVERFLOW_INT32_IN_DFG`,
+/// `MAY_NEG_ZERO_IN_DFG`, `MAY_OVERFLOW_INT52`) and argument speculation hints.
+pub fn inject_exit_profile(
+    graph: &mut SsaGraph,
+    exit_profile: &ExitProfile,
+    arg_preds: &BTreeMap<i32, SpeculatedType>,
+) {
+    for node in &mut graph.nodes {
+        if !node.alive {
+            continue;
+        }
+        let origin = node.origin.semantic;
+        if exit_profile.has_exit_site(origin, ExitKind::Overflow) {
+            node.flags.merge(NodeFlags::MAY_OVERFLOW_INT32_IN_DFG);
+        }
+        if exit_profile.has_exit_site(origin, ExitKind::NegativeZero) {
+            node.flags.merge(NodeFlags::MAY_NEG_ZERO_IN_DFG);
+        }
+        if exit_profile.has_exit_site(origin, ExitKind::Int52Overflow) {
+            node.flags.merge(NodeFlags::MAY_OVERFLOW_INT52);
+        }
+        if let IrOp::GetArgument { vreg } = node.op
+            && let Some(&pred) = arg_preds.get(&vreg.offset())
+        {
+            node.prediction = node.prediction.union(pred);
+        }
+    }
+}
+
+/// Pass: `DFGPredictionPropagationPhase` (`DFGPredictionPropagationPhase.cpp`).
+///
+/// Iterates forward over reachable blocks until `SpeculatedType` reaches a
+/// fixed point (or returns `PlanError::BudgetExceeded`). Returns iterations run.
+pub fn perform_prediction_propagation(graph: &mut SsaGraph) -> Result<usize, PlanError> {
+    let max_iters = graph.budget.max_phase_iterations.max(1);
+    for iter in 1..=max_iters {
+        let mut changed = false;
+        let n_blocks = graph.blocks.len();
+        for b_idx in 0..n_blocks {
+            if !graph.blocks[b_idx].reachable {
+                continue;
+            }
+            let node_ids = graph.blocks[b_idx].nodes.clone();
+            for nid in node_ids {
+                if !graph.node(nid).alive {
+                    continue;
+                }
+                let new_pred = compute_node_prediction(graph, nid);
+                let cur = graph.node(nid).prediction;
+                let merged = cur.union(new_pred);
+                if merged != cur {
+                    graph.node_mut(nid).prediction = merged;
+                    changed = true;
+                }
+                // Upsilon feeds its target Phi's prediction.
+                if let IrOp::Upsilon { value, phi } = graph.node(nid).op {
+                    let vp = graph.node(value.node).prediction;
+                    if !vp.is_none() {
+                        let old_phi = graph.node(phi).prediction;
+                        let merged_phi = old_phi.union(vp);
+                        if merged_phi != old_phi {
+                            graph.node_mut(phi).prediction = merged_phi;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return Ok(iter);
+        }
+    }
+    Err(PlanError::BudgetExceeded {
+        phase: "PredictionPropagation",
+        limit: max_iters,
+    })
+}
+
+fn compute_node_prediction(graph: &SsaGraph, nid: NodeId) -> SpeculatedType {
+    let node = graph.node(nid);
+    let flags = node.flags;
+    let prof = node.binary_profile;
+    let otypes = node
+        .operand_types
+        .unwrap_or_else(|| OperandTypes::new(ResultType::unknown(), ResultType::unknown()));
+    match node.op {
+        IrOp::JSConstant(cv) => cv.speculated_type(),
+        IrOp::GetArgument { .. } | IrOp::Phi { .. } => node.prediction,
+        IrOp::Identity(e) => graph.node(e.node).prediction,
+        IrOp::Check(_)
+        | IrOp::Upsilon { .. }
+        | IrOp::LoopHint
+        | IrOp::Jump { .. }
+        | IrOp::Branch { .. }
+        | IrOp::Return(_)
+        | IrOp::Unreachable => SpeculatedType::none(),
+        IrOp::LogicalNot(_)
+        | IrOp::CompareStrictEq(_, _)
+        | IrOp::CompareEq(_, _)
+        | IrOp::CompareEqNull(_)
+        | IrOp::CompareRel(_, _, _)
+        | IrOp::CompareBelow(_, _)
+        | IrOp::CompareBelowEq(_, _)
+        | IrOp::TypeTest(_, _)
+        | IrOp::Pred(_, _) => SpeculatedType::from_bits(SpeculatedType::BOOLEAN),
+        IrOp::ToString(_) | IrOp::TypeOf(_) => SpeculatedType::from_bits(SpeculatedType::STRING),
+        IrOp::ToPrimitive(_, _) => SpeculatedType::from_bits(
+            SpeculatedType::STRING
+                | SpeculatedType::SYMBOL
+                | SpeculatedType::BYTECODE_NUMBER
+                | SpeculatedType::MISC
+                | SpeculatedType::HEAP_BIGINT,
+        ),
+        IrOp::ToPropKeyOrNumber(_) => SpeculatedType::from_bits(
+            SpeculatedType::FULL_NUMBER | SpeculatedType::STRING | SpeculatedType::SYMBOL,
+        ),
+        IrOp::ValueAdd(l, r) | IrOp::ArithAdd(l, r) => {
+            if prof.is_some() {
+                predict_add(otypes, prof, flags).result
+            } else {
+                predict_binary_from_children(
+                    graph.node(l.node).prediction,
+                    graph.node(r.node).prediction,
+                    flags,
+                    true,
+                )
+            }
+        }
+        IrOp::ValueSub(l, r) | IrOp::ArithSub(l, r) => {
+            if prof.is_some() {
+                predict_sub(otypes, prof, flags).result
+            } else {
+                predict_binary_from_children(
+                    graph.node(l.node).prediction,
+                    graph.node(r.node).prediction,
+                    flags,
+                    false,
+                )
+            }
+        }
+        IrOp::ValueMul(l, r) | IrOp::ArithMul(l, r) => {
+            if prof.is_some() {
+                predict_mul(otypes, prof, flags).result
+            } else {
+                predict_binary_from_children(
+                    graph.node(l.node).prediction,
+                    graph.node(r.node).prediction,
+                    flags,
+                    false,
+                )
+            }
+        }
+        IrOp::ValueDiv(l, r) | IrOp::ArithDiv(l, r) => {
+            if prof.is_some() {
+                predict_div(otypes, prof, flags).result
+            } else {
+                let lp = graph.node(l.node).prediction;
+                let rp = graph.node(r.node).prediction;
+                if lp.is_full_number_or_boolean_expecting_defined()
+                    && rp.is_full_number_or_boolean_expecting_defined()
+                {
+                    SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+                } else {
+                    SpeculatedType::from_bits(SpeculatedType::BYTECODE_NUMBER)
+                }
+            }
+        }
+        IrOp::ValueMod(l, r) | IrOp::ArithMod(l, r) => {
+            let lp = graph.node(l.node).prediction;
+            let rp = graph.node(r.node).prediction;
+            if lp.is_int32_or_boolean()
+                && rp.is_int32_or_boolean()
+                && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+            {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+            }
+        }
+        IrOp::ValuePow(l, r) | IrOp::ArithPow(l, r) => {
+            let lp = graph.node(l.node).prediction;
+            let rp = graph.node(r.node).prediction;
+            if lp.is_heap_bigint() && rp.is_heap_bigint() {
+                SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+            } else if lp.is_full_number_or_boolean_expecting_defined()
+                && rp.is_full_number_or_boolean_expecting_defined()
+            {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+            } else {
+                SpeculatedType::from_bits(
+                    SpeculatedType::BYTECODE_DOUBLE | SpeculatedType::HEAP_BIGINT,
+                )
+            }
+        }
+        IrOp::Inc(e) | IrOp::Dec(e) => {
+            let cp = graph.node(e.node).prediction;
+            if cp.is_none() {
+                let op = if matches!(node.op, IrOp::Inc(_)) {
+                    IncDec::Inc
+                } else {
+                    IncDec::Dec
+                };
+                predict_inc_dec(op, otypes.first, prof, flags).result
+            } else if cp.is_full_number_or_boolean_expecting_defined() {
+                if cp.is_int32_or_boolean_for_arithmetic()
+                    && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                    && !flags.may_have_double_result()
+                {
+                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+                } else if cp.intersects(SpeculatedType::INT52_ANY)
+                    && flags.can_speculate_int52(RareCaseProfilingSource::AllRareCases)
+                {
+                    SpeculatedType::from_bits(SpeculatedType::INT52_ANY)
+                } else {
+                    SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+                }
+            } else if cp.is_heap_bigint() {
+                SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+            } else {
+                let mut res = SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+                if flags.may_have_double_result() {
+                    res = res.union(SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE));
+                }
+                if flags.may_have_bigint_result() {
+                    res = res.union(SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT));
+                }
+                res
+            }
+        }
+        IrOp::ValueNegate(e) | IrOp::ArithNegate(e) => {
+            let cp = graph.node(e.node).prediction;
+            if cp.is_none() {
+                predict_negate(otypes.first, prof, flags).result
+            } else if cp.is_int32_or_boolean()
+                && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                && !flags.may_have_double_result()
+            {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else if cp.intersects(SpeculatedType::INT52_ANY)
+                && flags.can_speculate_int52(RareCaseProfilingSource::AllRareCases)
+            {
+                SpeculatedType::from_bits(SpeculatedType::INT52_ANY)
+            } else if cp.is_full_number_or_boolean_expecting_defined() {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+            } else if cp.is_heap_bigint() {
+                SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+            } else {
+                let mut res = SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+                if flags.may_have_double_result() {
+                    res = res.union(SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE));
+                }
+                if matches!(node.op, IrOp::ValueNegate(_)) && flags.may_have_bigint_result() {
+                    res = res.union(SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT));
+                }
+                res
+            }
+        }
+        IrOp::ValueBitNot(e) | IrOp::ArithBitNot(e) => {
+            if matches!(node.op, IrOp::ArithBitNot(_)) {
+                return SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+            }
+            let cp = graph.node(e.node).prediction;
+            if cp.is_full_number_or_boolean_expecting_defined() {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else if cp.is_heap_bigint() {
+                SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+            } else {
+                predict_bitnot(otypes.first, prof, flags).result
+            }
+        }
+        IrOp::ArithBitwise(_, _, _)
+        | IrOp::ArithShift(_, _, _)
+        | IrOp::ValueShift(ShiftOp::URShift, _, _) => {
+            SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+        }
+        IrOp::ValueBitwise(op, l, r) => {
+            if prof.is_some() {
+                predict_bitwise(op, otypes, prof, flags).result
+            } else {
+                let lp = graph.node(l.node).prediction;
+                let rp = graph.node(r.node).prediction;
+                if lp.is_full_number_or_boolean_expecting_defined()
+                    && rp.is_full_number_or_boolean_expecting_defined()
+                {
+                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+                } else if lp.is_heap_bigint() && rp.is_heap_bigint() {
+                    SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+                } else {
+                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+                }
+            }
+        }
+        IrOp::ValueShift(op, l, r) => {
+            if prof.is_some() {
+                predict_shift(op, otypes, prof, flags).result
+            } else {
+                let lp = graph.node(l.node).prediction;
+                let rp = graph.node(r.node).prediction;
+                if lp.is_full_number_or_boolean_expecting_defined()
+                    && rp.is_full_number_or_boolean_expecting_defined()
+                {
+                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+                } else if lp.is_heap_bigint() && rp.is_heap_bigint() {
+                    SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+                } else {
+                    SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+                }
+            }
+        }
+        IrOp::UInt32ToNumber(_) => predict_uint32_to_number(prof, flags).result,
+        IrOp::ToNumber(e) => {
+            let cp = graph.node(e.node).prediction;
+            if cp.is_int32_or_boolean()
+                && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+            {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else if cp.is_full_number_or_boolean_expecting_defined() {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+            } else {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_NUMBER)
+            }
+        }
+        IrOp::ToNumeric(e) => {
+            let cp = graph.node(e.node).prediction;
+            if cp.is_heap_bigint() {
+                SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT)
+            } else if cp.is_int32_or_boolean()
+                && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+            {
+                SpeculatedType::from_bits(SpeculatedType::INT32_ONLY)
+            } else if cp.is_full_number_or_boolean_expecting_defined() {
+                SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE)
+            } else {
+                SpeculatedType::from_bits(
+                    SpeculatedType::BYTECODE_NUMBER | SpeculatedType::HEAP_BIGINT,
+                )
+            }
+        }
+    }
+}
+
+fn predict_binary_from_children(
+    lp: SpeculatedType,
+    rp: SpeculatedType,
+    flags: NodeFlags,
+    allows_string: bool,
+) -> SpeculatedType {
+    if lp.is_none() || rp.is_none() {
+        return SpeculatedType::none();
+    }
+    if lp.is_full_number_or_boolean_expecting_defined()
+        && rp.is_full_number_or_boolean_expecting_defined()
+    {
+        if lp.is_int32_or_boolean_for_arithmetic()
+            && rp.is_int32_or_boolean_for_arithmetic()
+            && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+            && !flags.may_have_double_result()
+        {
+            return SpeculatedType::from_bits(SpeculatedType::INT32_ONLY);
+        }
+        return SpeculatedType::from_bits(SpeculatedType::BYTECODE_DOUBLE);
+    }
+    if allows_string && (lp.is_string() || rp.is_string()) {
+        return SpeculatedType::from_bits(SpeculatedType::STRING);
+    }
+    if lp.is_heap_bigint() && rp.is_heap_bigint() {
+        return SpeculatedType::from_bits(SpeculatedType::HEAP_BIGINT);
+    }
+    let mut bits = SpeculatedType::INT32_ONLY;
+    if flags.may_have_double_result() {
+        bits |= SpeculatedType::BYTECODE_DOUBLE;
+    }
+    if flags.may_have_bigint_result() {
+        bits |= SpeculatedType::HEAP_BIGINT;
+    }
+    if allows_string && flags.may_have_non_numeric_result() {
+        bits |= SpeculatedType::STRING;
+    }
+    SpeculatedType::from_bits(bits)
+}
+
+/// Whether `node` is guaranteed not to be `-0.0` (`isNotNegZero` in
+/// `DFGBackwardsPropagationPhase.cpp`).
+fn is_not_neg_zero(graph: &SsaGraph, id: NodeId) -> bool {
+    match graph.node(id).op {
+        IrOp::JSConstant(cv) => !cv.is_neg_zero(),
+        IrOp::ArithBitwise(_, _, _)
+        | IrOp::ArithShift(_, _, _)
+        | IrOp::ArithBitNot(_)
+        | IrOp::ValueBitwise(_, _, _)
+        | IrOp::ValueShift(_, _, _)
+        | IrOp::ValueBitNot(_)
+        | IrOp::UInt32ToNumber(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether `node` is guaranteed not to be `+0.0` (`isNotPosZero`).
+fn is_not_pos_zero(graph: &SsaGraph, id: NodeId) -> bool {
+    match graph.node(id).op {
+        IrOp::JSConstant(cv) => !cv.is_pos_zero(),
+        _ => false,
+    }
+}
+
+/// Whether `node` is guaranteed within `[-2^32, 2^32]` (`isWithinPowerOfTwo<32>`).
+fn is_within_power_of_two_32(graph: &SsaGraph, id: NodeId) -> bool {
+    matches!(
+        graph.node(id).op,
+        IrOp::JSConstant(ConstantValue::Int32(_))
+            | IrOp::ArithBitwise(_, _, _)
+            | IrOp::ArithShift(_, _, _)
+            | IrOp::ArithBitNot(_)
+            | IrOp::UInt32ToNumber(_)
+    )
+}
+
+/// Pass: `DFGBackwardsPropagationPhase` (`DFGBackwardsPropagationPhase.cpp`).
+///
+/// Propagates consumer usage flags backward across blocks, loops, and Phis
+/// until fixed point. Returns the number of iterations executed.
+pub fn perform_backwards_propagation(graph: &mut SsaGraph) -> Result<usize, PlanError> {
+    let max_iters = graph.budget.max_phase_iterations.max(1);
+    for iter in 1..=max_iters {
+        let mut changed = false;
+        let n_blocks = graph.blocks.len();
+        for b_idx in (0..n_blocks).rev() {
+            if !graph.blocks[b_idx].reachable {
+                continue;
+            }
+            let node_ids = graph.blocks[b_idx].nodes.clone();
+            for &nid in node_ids.iter().rev() {
+                if !graph.node(nid).alive {
+                    continue;
+                }
+                let node_flags = graph.node(nid).flags;
+                let mut merge_child = |g: &mut SsaGraph, child: NodeId, add_bits: u32| {
+                    let old = g.node(child).flags.bits();
+                    g.node_mut(child).flags.merge(add_bits);
+                    if g.node(child).flags.bits() != old {
+                        changed = true;
+                    }
+                };
+                match graph.node(nid).op {
+                    IrOp::Return(e) => {
+                        merge_child(graph, e.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::Branch { condition, .. } => {
+                        // Branch truthiness does not distinguish -0 from +0.
+                        merge_child(
+                            graph,
+                            condition.node,
+                            NodeFlags::BYTECODE_USES_AS_VALUE & !NodeFlags::BYTECODE_NEEDS_NEG_ZERO,
+                        );
+                    }
+                    IrOp::Upsilon { value, phi } => {
+                        let phi_back = graph.node(phi).flags.back_prop_flags().bits();
+                        merge_child(graph, value.node, phi_back);
+                    }
+                    IrOp::Identity(e) | IrOp::Check(e) => {
+                        merge_child(graph, e.node, node_flags.back_prop_flags().bits());
+                    }
+                    IrOp::ValueBitNot(e) | IrOp::ArithBitNot(e) => {
+                        let propagated = bitnot_backward_flags(node_flags);
+                        merge_child(graph, e.node, propagated.bits());
+                    }
+                    IrOp::ValueBitwise(_, l, r) | IrOp::ArithBitwise(_, l, r) => {
+                        let propagated = bitwise_backward_flags(node_flags);
+                        merge_child(graph, l.node, propagated.bits());
+                        merge_child(graph, r.node, propagated.bits());
+                    }
+                    IrOp::ValueShift(_, l, r) | IrOp::ArithShift(_, l, r) => {
+                        let propagated = shift_backward_flags(node_flags);
+                        merge_child(graph, l.node, propagated.bits());
+                        merge_child(graph, r.node, propagated.bits());
+                    }
+                    IrOp::UInt32ToNumber(e) => {
+                        let propagated = uint32_to_number_backward_flags(node_flags);
+                        merge_child(graph, e.node, propagated.bits());
+                    }
+                    IrOp::ValueNegate(e) | IrOp::ArithNegate(e) => {
+                        let propagated = negate_backward_flags(node_flags);
+                        merge_child(graph, e.node, propagated.bits());
+                    }
+                    IrOp::Inc(e) | IrOp::Dec(e) => {
+                        let within = is_within_power_of_two_32(graph, e.node);
+                        let propagated = inc_dec_backward_flags(node_flags, within, true);
+                        merge_child(graph, e.node, propagated.bits());
+                    }
+                    IrOp::ValueAdd(l, r) | IrOp::ArithAdd(l, r) => {
+                        let mut f = node_flags.back_prop_flags();
+                        f.clear(NodeFlags::BYTECODE_USES_AS_OTHER);
+                        if is_not_neg_zero(graph, l.node) || is_not_neg_zero(graph, r.node) {
+                            f.clear(NodeFlags::BYTECODE_NEEDS_NEG_ZERO);
+                        }
+                        if !is_within_power_of_two_32(graph, l.node)
+                            && !is_within_power_of_two_32(graph, r.node)
+                        {
+                            f.merge(NodeFlags::BYTECODE_USES_AS_NUMBER);
+                        }
+                        f.merge(NodeFlags::BYTECODE_NEEDS_NAN_OR_INFINITY);
+                        merge_child(graph, l.node, f.bits());
+                        merge_child(graph, r.node, f.bits());
+                    }
+                    IrOp::ValueSub(l, r) | IrOp::ArithSub(l, r) => {
+                        let mut f = node_flags.back_prop_flags();
+                        f.clear(NodeFlags::BYTECODE_USES_AS_OTHER);
+                        if is_not_neg_zero(graph, l.node) || is_not_pos_zero(graph, r.node) {
+                            f.clear(NodeFlags::BYTECODE_NEEDS_NEG_ZERO);
+                        }
+                        if !is_within_power_of_two_32(graph, l.node)
+                            && !is_within_power_of_two_32(graph, r.node)
+                        {
+                            f.merge(NodeFlags::BYTECODE_USES_AS_NUMBER);
+                        }
+                        f.merge(NodeFlags::BYTECODE_NEEDS_NAN_OR_INFINITY);
+                        merge_child(graph, l.node, f.bits());
+                        merge_child(graph, r.node, f.bits());
+                    }
+                    IrOp::ValueMul(l, r) | IrOp::ArithMul(l, r) => {
+                        let mut f = node_flags.back_prop_flags();
+                        f.merge(
+                            NodeFlags::BYTECODE_USES_AS_NUMBER
+                                | NodeFlags::BYTECODE_NEEDS_NEG_ZERO
+                                | NodeFlags::BYTECODE_NEEDS_NAN_OR_INFINITY,
+                        );
+                        merge_child(graph, l.node, f.bits());
+                        merge_child(graph, r.node, f.bits());
+                    }
+                    IrOp::ValueDiv(l, r)
+                    | IrOp::ArithDiv(l, r)
+                    | IrOp::ValueMod(l, r)
+                    | IrOp::ArithMod(l, r)
+                    | IrOp::ValuePow(l, r)
+                    | IrOp::ArithPow(l, r)
+                    | IrOp::CompareStrictEq(l, r)
+                    | IrOp::CompareEq(l, r)
+                    | IrOp::CompareRel(_, l, r)
+                    | IrOp::CompareBelow(l, r)
+                    | IrOp::CompareBelowEq(l, r) => {
+                        merge_child(graph, l.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                        merge_child(graph, r.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::LogicalNot(e)
+                    | IrOp::CompareEqNull(e)
+                    | IrOp::TypeTest(_, e)
+                    | IrOp::Pred(_, e)
+                    | IrOp::ToNumber(e)
+                    | IrOp::ToNumeric(e)
+                    | IrOp::ToString(e)
+                    | IrOp::TypeOf(e)
+                    | IrOp::ToPrimitive(_, e)
+                    | IrOp::ToPropKeyOrNumber(e) => {
+                        merge_child(graph, e.node, NodeFlags::BYTECODE_USES_AS_VALUE);
+                    }
+                    IrOp::GetArgument { .. }
+                    | IrOp::JSConstant(_)
+                    | IrOp::Phi { .. }
+                    | IrOp::LoopHint
+                    | IrOp::Jump { .. }
+                    | IrOp::Unreachable => {}
+                }
+            }
+        }
+        if !changed {
+            return Ok(iter);
+        }
+    }
+    Err(PlanError::BudgetExceeded {
+        phase: "BackwardsPropagation",
+        limit: max_iters,
+    })
+}
+
+/// Pass: `DFGFixupPhase` (`DFGFixupPhase.cpp`).
+///
+/// Rewrites pre-fixup `Value*` / `Inc` / `Dec` nodes into typed `Arith*` or
+/// `HeapBigInt` forms, assigns `UseKind` on edges, sets `ArithMode`, and
+/// clears `clobbers_world`/`must_generate` where speculation eliminates JS
+/// side effects. Returns the count of rewritten nodes.
+pub fn perform_fixup(graph: &mut SsaGraph, exit_profile: &ExitProfile) -> Result<usize, PlanError> {
+    let mut rewrites = 0usize;
+    let n_blocks = graph.blocks.len();
+    for b_idx in 0..n_blocks {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let bid = BlockId(b_idx as u32);
+        let original_nodes = graph.blocks[b_idx].nodes.clone();
+        for nid in original_nodes {
+            if !graph.node(nid).alive {
+                continue;
+            }
+            let origin = graph.node(nid).origin;
+            let has_bad_type = exit_profile.has_exit_site(origin.semantic, ExitKind::BadType);
+            let flags = graph.node(nid).flags;
+            let prof = graph.node(nid).binary_profile;
+            let otypes = graph
+                .node(nid)
+                .operand_types
+                .unwrap_or_else(|| OperandTypes::new(ResultType::unknown(), ResultType::unknown()));
+
+            match graph.node(nid).op.clone() {
+                IrOp::ValueAdd(l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let pred = if prof.is_some() {
+                        Some(predict_add(otypes, prof, flags))
+                    } else {
+                        let lp = graph.node(l.node).prediction;
+                        let rp = graph.node(r.node).prediction;
+                        if lp.is_int32_or_boolean()
+                            && rp.is_int32_or_boolean()
+                            && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                            && !flags.may_have_double_result()
+                        {
+                            Some(predict_add(
+                                OperandTypes::new(
+                                    ResultType::number_is_int32(),
+                                    ResultType::number_is_int32(),
+                                ),
+                                Some(crate::baseline::BinaryArithProfile::with_observed_types(
+                                    crate::baseline::ObservedType::INT32,
+                                    crate::baseline::ObservedType::INT32,
+                                )),
+                                flags,
+                            ))
+                        } else if lp.is_full_number_or_boolean_expecting_defined()
+                            && rp.is_full_number_or_boolean_expecting_defined()
+                        {
+                            Some(predict_add(
+                                OperandTypes::new(ResultType::number(), ResultType::number()),
+                                Some(crate::baseline::BinaryArithProfile::with_observed_types(
+                                    crate::baseline::ObservedType::NUMBER,
+                                    crate::baseline::ObservedType::NUMBER,
+                                )),
+                                flags,
+                            ))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(p) = pred {
+                        match p.kind {
+                            ResultKind::Int32Checked => {
+                                let n = graph.node_mut(nid);
+                                n.op = IrOp::ArithAdd(
+                                    Edge::new(l.node, UseKind::Int32),
+                                    Edge::new(r.node, UseKind::Int32),
+                                );
+                                n.arith_mode = ArithMode::CheckOverflow;
+                                n.effects.clobbers_world = false;
+                                n.effects.may_exit = true;
+                                n.effects.must_generate = true;
+                                rewrites += 1;
+                            }
+                            ResultKind::Int52Checked => {
+                                let n = graph.node_mut(nid);
+                                n.op = IrOp::ArithAdd(
+                                    Edge::new(l.node, UseKind::Int52Rep),
+                                    Edge::new(r.node, UseKind::Int52Rep),
+                                );
+                                n.arith_mode = ArithMode::CheckOverflow;
+                                n.effects.clobbers_world = false;
+                                n.effects.may_exit = true;
+                                n.effects.must_generate = true;
+                                rewrites += 1;
+                            }
+                            ResultKind::Double => {
+                                let n = graph.node_mut(nid);
+                                n.op = IrOp::ArithAdd(
+                                    Edge::new(l.node, UseKind::DoubleRep),
+                                    Edge::new(r.node, UseKind::DoubleRep),
+                                );
+                                n.arith_mode = ArithMode::Unchecked;
+                                n.effects.clobbers_world = false;
+                                n.effects.may_exit = true;
+                                n.effects.must_generate = false;
+                                rewrites += 1;
+                            }
+                            ResultKind::HeapBigInt => {
+                                let n = graph.node_mut(nid);
+                                n.op = IrOp::ValueAdd(
+                                    Edge::new(l.node, UseKind::HeapBigInt),
+                                    Edge::new(r.node, UseKind::HeapBigInt),
+                                );
+                                n.effects.clobbers_world = false;
+                                n.effects.may_exit = true;
+                                n.effects.must_generate = false;
+                                rewrites += 1;
+                            }
+                            ResultKind::String | ResultKind::Value | ResultKind::Boolean => {}
+                        }
+                    }
+                }
+                IrOp::ValueSub(l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let lp = graph.node(l.node).prediction;
+                    let rp = graph.node(r.node).prediction;
+                    let kind = if prof.is_some() {
+                        predict_sub(otypes, prof, flags).kind
+                    } else if lp.is_int32_or_boolean()
+                        && rp.is_int32_or_boolean()
+                        && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                        && !flags.may_have_double_result()
+                    {
+                        ResultKind::Int32Checked
+                    } else if lp.is_full_number_or_boolean_expecting_defined()
+                        && rp.is_full_number_or_boolean_expecting_defined()
+                    {
+                        ResultKind::Double
+                    } else if lp.is_heap_bigint() && rp.is_heap_bigint() {
+                        ResultKind::HeapBigInt
+                    } else {
+                        ResultKind::Value
+                    };
+                    match kind {
+                        ResultKind::Int32Checked => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithSub(
+                                Edge::new(l.node, UseKind::Int32),
+                                Edge::new(r.node, UseKind::Int32),
+                            );
+                            n.arith_mode = ArithMode::CheckOverflow;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = true;
+                            rewrites += 1;
+                        }
+                        ResultKind::Int52Checked => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithSub(
+                                Edge::new(l.node, UseKind::Int52Rep),
+                                Edge::new(r.node, UseKind::Int52Rep),
+                            );
+                            n.arith_mode = ArithMode::CheckOverflow;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = true;
+                            rewrites += 1;
+                        }
+                        ResultKind::Double => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithSub(
+                                Edge::new(l.node, UseKind::DoubleRep),
+                                Edge::new(r.node, UseKind::DoubleRep),
+                            );
+                            n.arith_mode = ArithMode::Unchecked;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        ResultKind::HeapBigInt => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ValueSub(
+                                Edge::new(l.node, UseKind::HeapBigInt),
+                                Edge::new(r.node, UseKind::HeapBigInt),
+                            );
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        ResultKind::String | ResultKind::Value | ResultKind::Boolean => {}
+                    }
+                }
+                IrOp::ValueMul(l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let lp = graph.node(l.node).prediction;
+                    let rp = graph.node(r.node).prediction;
+                    let kind = if prof.is_some() {
+                        predict_mul(otypes, prof, flags).kind
+                    } else if lp.is_int32_or_boolean()
+                        && rp.is_int32_or_boolean()
+                        && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                        && !flags.may_have_double_result()
+                    {
+                        ResultKind::Int32Checked
+                    } else if lp.is_full_number_or_boolean_expecting_defined()
+                        && rp.is_full_number_or_boolean_expecting_defined()
+                    {
+                        ResultKind::Double
+                    } else {
+                        ResultKind::Value
+                    };
+                    match kind {
+                        ResultKind::Int32Checked => {
+                            let mode = if flags.bytecode_can_ignore_negative_zero() {
+                                ArithMode::CheckOverflow
+                            } else {
+                                ArithMode::CheckOverflowAndNegativeZero
+                            };
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithMul(
+                                Edge::new(l.node, UseKind::Int32),
+                                Edge::new(r.node, UseKind::Int32),
+                            );
+                            n.arith_mode = mode;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = true;
+                            rewrites += 1;
+                        }
+                        ResultKind::Double => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithMul(
+                                Edge::new(l.node, UseKind::DoubleRep),
+                                Edge::new(r.node, UseKind::DoubleRep),
+                            );
+                            n.arith_mode = ArithMode::Unchecked;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        ResultKind::HeapBigInt => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ValueMul(
+                                Edge::new(l.node, UseKind::HeapBigInt),
+                                Edge::new(r.node, UseKind::HeapBigInt),
+                            );
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                IrOp::ValueDiv(l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let lp = graph.node(l.node).prediction;
+                    let rp = graph.node(r.node).prediction;
+                    let kind = if prof.is_some() {
+                        predict_div(otypes, prof, flags).kind
+                    } else if lp.is_full_number_or_boolean_expecting_defined()
+                        && rp.is_full_number_or_boolean_expecting_defined()
+                    {
+                        ResultKind::Double
+                    } else {
+                        ResultKind::Value
+                    };
+                    match kind {
+                        ResultKind::Int32Checked => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithDiv(
+                                Edge::new(l.node, UseKind::Int32),
+                                Edge::new(r.node, UseKind::Int32),
+                            );
+                            n.arith_mode = ArithMode::CheckOverflowAndNegativeZero;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = true;
+                            rewrites += 1;
+                        }
+                        ResultKind::Double => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithDiv(
+                                Edge::new(l.node, UseKind::DoubleRep),
+                                Edge::new(r.node, UseKind::DoubleRep),
+                            );
+                            n.arith_mode = ArithMode::Unchecked;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                IrOp::Inc(e) | IrOp::Dec(e) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let is_inc = matches!(graph.node(nid).op, IrOp::Inc(_));
+                    let cp = graph.node(e.node).prediction;
+                    if cp.is_heap_bigint() {
+                        let one = insert_constant_before(
+                            graph,
+                            bid,
+                            nid,
+                            ConstantValue::BigInt(Some(1)),
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        let (c1, c2) = (
+                            Edge::new(e.node, UseKind::HeapBigInt),
+                            Edge::new(one, UseKind::HeapBigInt),
+                        );
+                        n.op = if is_inc {
+                            IrOp::ValueAdd(c1, c2)
+                        } else {
+                            IrOp::ValueSub(c1, c2)
+                        };
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    } else if cp.is_int32_or_boolean()
+                        && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                        && !flags.may_have_double_result()
+                    {
+                        let one = insert_constant_before(
+                            graph,
+                            bid,
+                            nid,
+                            ConstantValue::Int32(1),
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        let (c1, c2) = (
+                            Edge::new(e.node, UseKind::Int32),
+                            Edge::new(one, UseKind::Int32),
+                        );
+                        n.op = if is_inc {
+                            IrOp::ArithAdd(c1, c2)
+                        } else {
+                            IrOp::ArithSub(c1, c2)
+                        };
+                        n.arith_mode = ArithMode::CheckOverflow;
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = true;
+                        rewrites += 1;
+                    } else if cp.is_full_number_or_boolean_expecting_defined() {
+                        let one = insert_constant_before(
+                            graph,
+                            bid,
+                            nid,
+                            ConstantValue::from_f64(1.0),
+                            origin,
+                        )?;
+                        let n = graph.node_mut(nid);
+                        let (c1, c2) = (
+                            Edge::new(e.node, UseKind::DoubleRep),
+                            Edge::new(one, UseKind::DoubleRep),
+                        );
+                        n.op = if is_inc {
+                            IrOp::ArithAdd(c1, c2)
+                        } else {
+                            IrOp::ArithSub(c1, c2)
+                        };
+                        n.arith_mode = ArithMode::Unchecked;
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    }
+                }
+                IrOp::ValueNegate(e) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let cp = graph.node(e.node).prediction;
+                    if cp.is_int32_or_boolean()
+                        && flags.can_speculate_int32(RareCaseProfilingSource::AllRareCases)
+                        && !flags.may_have_double_result()
+                    {
+                        let mode = if flags.bytecode_can_ignore_negative_zero() {
+                            ArithMode::CheckOverflow
+                        } else {
+                            ArithMode::CheckOverflowAndNegativeZero
+                        };
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::ArithNegate(Edge::new(e.node, UseKind::Int32));
+                        n.arith_mode = mode;
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = true;
+                        rewrites += 1;
+                    } else if cp.is_full_number_or_boolean_expecting_defined() {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::ArithNegate(Edge::new(e.node, UseKind::DoubleRep));
+                        n.arith_mode = ArithMode::NotSet;
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    }
+                }
+                IrOp::ValueBitNot(e) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let cp = graph.node(e.node).prediction;
+                    if cp.is_heap_bigint() {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::ValueBitNot(Edge::new(e.node, UseKind::HeapBigInt));
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = true;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    } else if cp.is_full_number_or_boolean_expecting_defined() {
+                        let known = cp.is_int32_or_boolean()
+                            && matches!(
+                                graph.node(e.node).op,
+                                IrOp::JSConstant(ConstantValue::Int32(_))
+                            );
+                        let use_kind = if known {
+                            UseKind::KnownInt32
+                        } else {
+                            UseKind::Int32Truncate
+                        };
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::ArithBitNot(Edge::new(e.node, use_kind));
+                        n.arith_mode = ArithMode::Unchecked;
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = !known;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    }
+                }
+                IrOp::ValueBitwise(op, l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let lp = graph.node(l.node).prediction;
+                    let rp = graph.node(r.node).prediction;
+                    let kind = if prof.is_some() {
+                        predict_bitwise(op, otypes, prof, flags).kind
+                    } else if lp.is_full_number_or_boolean_expecting_defined()
+                        && rp.is_full_number_or_boolean_expecting_defined()
+                    {
+                        ResultKind::Int32Checked
+                    } else if lp.is_heap_bigint() && rp.is_heap_bigint() {
+                        ResultKind::HeapBigInt
+                    } else {
+                        ResultKind::Value
+                    };
+                    match kind {
+                        ResultKind::Int32Checked => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithBitwise(
+                                op,
+                                Edge::new(l.node, UseKind::Int32Truncate),
+                                Edge::new(r.node, UseKind::Int32Truncate),
+                            );
+                            n.arith_mode = ArithMode::Unchecked;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        ResultKind::HeapBigInt => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ValueBitwise(
+                                op,
+                                Edge::new(l.node, UseKind::HeapBigInt),
+                                Edge::new(r.node, UseKind::HeapBigInt),
+                            );
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                IrOp::ValueShift(op, l, r) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let lp = graph.node(l.node).prediction;
+                    let rp = graph.node(r.node).prediction;
+                    let kind = if prof.is_some() {
+                        predict_shift(op, otypes, prof, flags).kind
+                    } else if lp.is_full_number_or_boolean_expecting_defined()
+                        && rp.is_full_number_or_boolean_expecting_defined()
+                    {
+                        ResultKind::Int32Checked
+                    } else if op != ShiftOp::URShift && lp.is_heap_bigint() && rp.is_heap_bigint() {
+                        ResultKind::HeapBigInt
+                    } else {
+                        ResultKind::Value
+                    };
+                    match kind {
+                        ResultKind::Int32Checked => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ArithShift(
+                                op,
+                                Edge::new(l.node, UseKind::Int32Truncate),
+                                Edge::new(r.node, UseKind::Int32Truncate),
+                            );
+                            n.arith_mode = ArithMode::Unchecked;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        ResultKind::HeapBigInt if op != ShiftOp::URShift => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::ValueShift(
+                                op,
+                                Edge::new(l.node, UseKind::HeapBigInt),
+                                Edge::new(r.node, UseKind::HeapBigInt),
+                            );
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = true;
+                            n.effects.must_generate = false;
+                            rewrites += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                IrOp::UInt32ToNumber(e) => {
+                    let pred = predict_uint32_to_number(prof, flags);
+                    let n = graph.node_mut(nid);
+                    n.op = IrOp::UInt32ToNumber(Edge::new(e.node, UseKind::Int32Truncate));
+                    n.arith_mode = pred.arith_mode;
+                    n.prediction = pred.result;
+                    n.effects.clobbers_world = false;
+                    n.effects.may_exit = should_check_overflow(pred.arith_mode);
+                    n.effects.must_generate = n.effects.may_exit;
+                    rewrites += 1;
+                }
+                IrOp::ToNumber(e) | IrOp::ToNumeric(e) => {
+                    if has_bad_type {
+                        continue;
+                    }
+                    let cp = graph.node(e.node).prediction;
+                    if cp.is_int32_or_boolean() && !cp.intersects(SpeculatedType::BOOLEAN) {
+                        // Already Int32: ToNumber/ToNumeric is a pure identity
+                        // with an Int32 check (or no check if constant).
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Identity(Edge::new(e.node, UseKind::Int32));
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = false;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    } else if cp.is_full_number_or_boolean_expecting_defined()
+                        && !cp.intersects(SpeculatedType::BOOLEAN)
+                    {
+                        let n = graph.node_mut(nid);
+                        n.op = IrOp::Identity(Edge::new(e.node, UseKind::DoubleRep));
+                        n.effects.clobbers_world = false;
+                        n.effects.may_exit = false;
+                        n.effects.must_generate = false;
+                        rewrites += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(rewrites)
+}
+
+/// Insert a `JSConstant` node immediately before `target_node` inside `block`.
+fn insert_constant_before(
+    graph: &mut SsaGraph,
+    block: BlockId,
+    target_node: NodeId,
+    value: ConstantValue,
+    origin: NodeOrigin,
+) -> Result<NodeId, PlanError> {
+    let cid = graph
+        .alloc_node(block, IrOp::JSConstant(value), origin, None)
+        .map_err(PlanError::Build)?;
+    let pos = graph.blocks[block.index()]
+        .nodes
+        .iter()
+        .position(|&id| id == target_node)
+        .unwrap_or(0);
+    graph.blocks[block.index()].nodes.insert(pos, cid);
+    Ok(cid)
+}
+
+/// Post-fixup refinement: re-apply `UInt32ToNumber` and `ArithNegate` mode
+/// checks after post-fixup backwards propagation settles.
+fn refine_modes_after_backprop(graph: &mut SsaGraph) {
+    for node in &mut graph.nodes {
+        if !node.alive {
+            continue;
+        }
+        match node.op {
+            IrOp::UInt32ToNumber(_) => {
+                let pred = predict_uint32_to_number(node.binary_profile, node.flags);
+                node.arith_mode = pred.arith_mode;
+                node.prediction = pred.result;
+                node.effects.may_exit = should_check_overflow(pred.arith_mode);
+                node.effects.must_generate = node.effects.may_exit;
+            }
+            IrOp::ArithNegate(Edge {
+                use_kind: UseKind::Int32,
+                ..
+            }) => {
+                if node.flags.bytecode_can_ignore_negative_zero() {
+                    node.arith_mode = ArithMode::CheckOverflow;
+                } else {
+                    node.arith_mode = ArithMode::CheckOverflowAndNegativeZero;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Metrics returned by [`perform_constant_folding`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FoldReport {
+    pub constants_folded: usize,
+    pub branches_folded: usize,
+}
+
+/// Pass: `DFGAbstractInterpreterInlines.h` + `DFGConstantFoldingPhase.cpp` +
+/// constant `Branch` simplification.
+pub fn perform_constant_folding(graph: &mut SsaGraph) -> Result<FoldReport, PlanError> {
+    let mut report = FoldReport::default();
+    let max_iters = graph.budget.max_phase_iterations.max(1);
+
+    for _iter in 0..max_iters {
+        let mut changed = false;
+        let mut cfg_changed = false;
+
+        // 1. Forward Identity edges so constant folding sees through chains.
+        let n_nodes = graph.nodes.len();
+        for nid_idx in 0..n_nodes {
+            if !graph.nodes[nid_idx].alive {
+                continue;
+            }
+            let mut op = graph.nodes[nid_idx].op.clone();
+            let mut touched = false;
+            op.for_each_edge_mut(|edge| {
+                if let IrOp::Identity(inner) = graph.nodes[edge.node.index()].op {
+                    edge.node = inner.node;
+                    touched = true;
+                }
+            });
+            if touched {
+                graph.nodes[nid_idx].op = op;
+                changed = true;
+            }
+        }
+
+        // 2. Fold constant operations and algebraic identities.
+        let n_blocks = graph.blocks.len();
+        for b_idx in 0..n_blocks {
+            if !graph.blocks[b_idx].reachable {
+                continue;
+            }
+            let bid = BlockId(b_idx as u32);
+            let node_ids = graph.blocks[b_idx].nodes.clone();
+            for nid in node_ids {
+                if !graph.node(nid).alive {
+                    continue;
+                }
+                let node_op = graph.node(nid).op.clone();
+                let arith_mode = graph.node(nid).arith_mode;
+                let origin = graph.node(nid).origin;
+
+                if let Some(folded) = try_fold_node(graph, &node_op, arith_mode) {
+                    match folded {
+                        FoldResult::Constant(cv) => {
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::JSConstant(cv);
+                            n.prediction = cv.speculated_type();
+                            n.arith_mode = ArithMode::NotSet;
+                            n.effects.must_generate = false;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = false;
+                            report.constants_folded += 1;
+                            changed = true;
+                        }
+                        FoldResult::Identity(target) => {
+                            let target_pred = graph.node(target).prediction;
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::Identity(Edge::untyped(target));
+                            n.prediction = target_pred;
+                            n.arith_mode = ArithMode::NotSet;
+                            n.effects.must_generate = false;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = false;
+                            report.constants_folded += 1;
+                            changed = true;
+                        }
+                        FoldResult::ConstantWithCheck(cv, check_edge) => {
+                            let cid = graph
+                                .alloc_node(bid, IrOp::Check(check_edge), origin, None)
+                                .map_err(PlanError::Build)?;
+                            let pos = graph.blocks[b_idx]
+                                .nodes
+                                .iter()
+                                .position(|&id| id == nid)
+                                .unwrap_or(0);
+                            graph.blocks[b_idx].nodes.insert(pos, cid);
+                            let n = graph.node_mut(nid);
+                            n.op = IrOp::JSConstant(cv);
+                            n.prediction = cv.speculated_type();
+                            n.arith_mode = ArithMode::NotSet;
+                            n.effects.must_generate = false;
+                            n.effects.clobbers_world = false;
+                            n.effects.may_exit = false;
+                            report.constants_folded += 1;
+                            changed = true;
+                        }
+                    }
+                    continue;
+                }
+
+                // 3. Fold Branch with constant condition -> Jump { target }.
+                if let IrOp::Branch {
+                    condition,
+                    taken,
+                    not_taken,
+                } = node_op
+                    && let Some(truthy) = constant_truthiness(graph, condition.node)
+                {
+                    let chosen = if truthy { taken } else { not_taken };
+                    let pruned = if truthy { not_taken } else { taken };
+                    graph.node_mut(nid).op = IrOp::Jump { target: chosen };
+                    // Remove Upsilons in this block targeting Phis in pruned successor.
+                    if pruned != chosen {
+                        let to_remove: Vec<NodeId> = graph.blocks[b_idx]
+                            .nodes
+                            .iter()
+                            .copied()
+                            .filter(|&uid| {
+                                matches!(
+                                    graph.node(uid).op,
+                                    IrOp::Upsilon { phi, .. } if graph.node(phi).block == pruned
+                                )
+                            })
+                            .collect();
+                        for uid in to_remove {
+                            graph.node_mut(uid).alive = false;
+                            graph.blocks[b_idx].nodes.retain(|&id| id != uid);
+                        }
+                    }
+                    report.branches_folded += 1;
+                    changed = true;
+                    cfg_changed = true;
+                }
+            }
+        }
+
+        if cfg_changed {
+            cleanup_after_cfg_change(graph)?;
+        }
+
+        if !changed {
+            return Ok(report);
+        }
+    }
+    Err(PlanError::BudgetExceeded {
+        phase: "ConstantFolding",
+        limit: max_iters,
+    })
+}
+
+/// After a branch folds to a Jump, sync edges, recompute reachability,
+/// dominators, and loops, deactivate dead unreachable blocks, and collapse any
+/// reachable Phi that now has only a single reachable predecessor.
+fn cleanup_after_cfg_change(graph: &mut SsaGraph) -> Result<(), PlanError> {
+    sync_edges_from_terminators(graph);
+    graph
+        .recompute_cfg_metadata()
+        .map_err(PlanError::Dominators)?;
+
+    // Deactivate non-terminal nodes in newly unreachable blocks so no dead
+    // Upsilons linger.
+    let n_blocks = graph.blocks.len();
+    for b_idx in 0..n_blocks {
+        if graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let bid = BlockId(b_idx as u32);
+        let old = std::mem::take(&mut graph.blocks[b_idx].nodes);
+        for nid in old {
+            graph.node_mut(nid).alive = false;
+        }
+        let uid = graph
+            .alloc_node(
+                bid,
+                IrOp::Unreachable,
+                NodeOrigin::new(graph.blocks[b_idx].bytecode_range.start),
+                None,
+            )
+            .map_err(PlanError::Build)?;
+        graph.blocks[b_idx].nodes.push(uid);
+        graph.blocks[b_idx].successors.clear();
+    }
+    sync_edges_from_terminators(graph);
+    graph
+        .recompute_cfg_metadata()
+        .map_err(PlanError::Dominators)?;
+
+    // Collapse any Phi in a reachable block that now has <= 1 reachable predecessor.
+    for b_idx in 0..n_blocks {
+        if !graph.blocks[b_idx].reachable {
+            continue;
+        }
+        let reachable_preds: Vec<BlockId> = graph.blocks[b_idx]
+            .predecessors
+            .iter()
+            .copied()
+            .filter(|p| graph.blocks[p.index()].reachable)
+            .collect();
+        if reachable_preds.len() != 1 {
+            continue;
+        }
+        let only_pred = reachable_preds[0];
+        let phis: Vec<NodeId> = graph.blocks[b_idx]
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&id| matches!(graph.node(id).op, IrOp::Phi { .. }))
+            .collect();
+        for phi_id in phis {
+            let ups = graph.upsilons_for(phi_id);
+            if let Some((_, uid, edge)) = ups.into_iter().find(|(from, _, _)| *from == only_pred) {
+                graph.node_mut(phi_id).op = IrOp::Identity(Edge::untyped(edge.node));
+                graph.node_mut(phi_id).prediction = graph.node(edge.node).prediction;
+                graph.node_mut(uid).alive = false;
+                graph.blocks[only_pred.index()]
+                    .nodes
+                    .retain(|&id| id != uid);
+            }
+        }
+    }
+    Ok(())
+}
+
+enum FoldResult {
+    Constant(ConstantValue),
+    Identity(NodeId),
+    ConstantWithCheck(ConstantValue, Edge),
+}
+
+fn const_of(graph: &SsaGraph, id: NodeId) -> Option<ConstantValue> {
+    match graph.node(id).op {
+        IrOp::JSConstant(cv) => Some(cv),
+        _ => None,
+    }
+}
+
+fn constant_truthiness(graph: &SsaGraph, id: NodeId) -> Option<bool> {
+    match const_of(graph, id)? {
+        ConstantValue::Boolean(b) => Some(b),
+        ConstantValue::Int32(i) => Some(i != 0),
+        ConstantValue::Double(bits) => {
+            let d = f64::from_bits(bits);
+            Some(d != 0.0 && !d.is_nan())
+        }
+        ConstantValue::Null | ConstantValue::Undefined => Some(false),
+        ConstantValue::BigInt(Some(v)) => Some(v != 0),
+        _ => None,
+    }
+}
+
+/// JS `ToInt32` (`MathCommon.h`) for constant folding.
+fn js_to_int32(x: f64) -> i32 {
+    if !x.is_finite() || x == 0.0 {
+        return 0;
+    }
+    let truncated = x.trunc();
+    let modulo = truncated.rem_euclid(4_294_967_296.0);
+    (modulo as u32) as i32
+}
+
+fn constant_number_as_int32(cv: ConstantValue) -> Option<i32> {
+    match cv {
+        ConstantValue::Int32(i) => Some(i),
+        ConstantValue::Double(bits) => Some(js_to_int32(f64::from_bits(bits))),
+        ConstantValue::Boolean(b) => Some(i32::from(b)),
+        _ => None,
+    }
+}
+
+fn try_fold_node(graph: &SsaGraph, op: &IrOp, arith_mode: ArithMode) -> Option<FoldResult> {
+    match *op {
+        IrOp::ArithAdd(l, r) | IrOp::ValueAdd(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            if matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+                && matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+            {
+                let (a, b) = (lc.as_i32()?, rc.as_i32()?);
+                if should_check_overflow(arith_mode) {
+                    return a
+                        .checked_add(b)
+                        .map(|sum| FoldResult::Constant(ConstantValue::Int32(sum)));
+                }
+                return Some(FoldResult::Constant(ConstantValue::Int32(
+                    a.wrapping_add(b),
+                )));
+            }
+            if let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) {
+                let sum = a + b;
+                return Some(FoldResult::Constant(box_js_number(sum)));
+            }
+            None
+        }
+        IrOp::ArithSub(l, r) | IrOp::ValueSub(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            if matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+                && matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+            {
+                let (a, b) = (lc.as_i32()?, rc.as_i32()?);
+                if should_check_overflow(arith_mode) {
+                    return a
+                        .checked_sub(b)
+                        .map(|d| FoldResult::Constant(ConstantValue::Int32(d)));
+                }
+                return Some(FoldResult::Constant(ConstantValue::Int32(
+                    a.wrapping_sub(b),
+                )));
+            }
+            if let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) {
+                return Some(FoldResult::Constant(box_js_number(a - b)));
+            }
+            None
+        }
+        IrOp::ArithMul(l, r) | IrOp::ValueMul(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            if matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+                && matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+            {
+                let (a, b) = (lc.as_i32()?, rc.as_i32()?);
+                if should_check_negative_zero(arith_mode)
+                    && ((a == 0 && b < 0) || (b == 0 && a < 0))
+                {
+                    // Produces -0.0; must trigger OSR exit in CheckOverflowAndNegativeZero!
+                    return None;
+                }
+                if should_check_overflow(arith_mode) {
+                    return a
+                        .checked_mul(b)
+                        .map(|p| FoldResult::Constant(ConstantValue::Int32(p)));
+                }
+                return Some(FoldResult::Constant(ConstantValue::Int32(
+                    a.wrapping_mul(b),
+                )));
+            }
+            if let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) {
+                return Some(FoldResult::Constant(box_js_number(a * b)));
+            }
+            None
+        }
+        IrOp::ArithDiv(l, r) | IrOp::ValueDiv(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            if matches!(l.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+                && matches!(r.use_kind, UseKind::Int32 | UseKind::KnownInt32)
+            {
+                let (a, b) = (lc.as_i32()?, rc.as_i32()?);
+                if b == 0 || (a == i32::MIN && b == -1) || (a % b != 0) {
+                    return None;
+                }
+                if should_check_negative_zero(arith_mode) && a == 0 && b < 0 {
+                    return None;
+                }
+                return Some(FoldResult::Constant(ConstantValue::Int32(a / b)));
+            }
+            if let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) {
+                return Some(FoldResult::Constant(box_js_number(a / b)));
+            }
+            None
+        }
+        IrOp::ArithPow(l, r) | IrOp::ValuePow(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) else {
+                return None;
+            };
+            // JS Math.pow edge case: abs(base) == 1 and exp is +/-Infinity => NaN.
+            let res = if a.abs() == 1.0 && b.is_infinite() {
+                f64::NAN
+            } else {
+                a.powf(b)
+            };
+            Some(FoldResult::Constant(box_js_number(res)))
+        }
+        IrOp::ArithNegate(e) => {
+            let cv = const_of(graph, e.node)?;
+            match e.use_kind {
+                UseKind::Int32 | UseKind::KnownInt32 => {
+                    let a = cv.as_i32()?;
+                    if !should_check_overflow(arith_mode) {
+                        return Some(FoldResult::Constant(ConstantValue::Int32(a.wrapping_neg())));
+                    }
+                    let d = if should_check_negative_zero(arith_mode) {
+                        -(a as f64)
+                    } else {
+                        0.0 - (a as f64)
+                    };
+                    if d.to_bits() == (-0.0_f64).to_bits() {
+                        return None;
+                    }
+                    let res = d as i32;
+                    if (res as f64).to_bits() == d.to_bits() {
+                        Some(FoldResult::Constant(ConstantValue::Int32(res)))
+                    } else {
+                        None
+                    }
+                }
+                UseKind::DoubleRep => {
+                    let d = cv.as_f64()?;
+                    Some(FoldResult::Constant(ConstantValue::from_f64(-d)))
+                }
+                _ => None,
+            }
+        }
+        IrOp::ValueBitNot(e) | IrOp::ArithBitNot(e) => {
+            let cv = const_of(graph, e.node)?;
+            let a = constant_number_as_int32(cv)?;
+            Some(FoldResult::Constant(ConstantValue::Int32(!a)))
+        }
+        IrOp::ArithBitwise(bitop, l, r) => {
+            if let (Some(lc), Some(rc)) = (const_of(graph, l.node), const_of(graph, r.node))
+                && let (Some(a), Some(b)) =
+                    (constant_number_as_int32(lc), constant_number_as_int32(rc))
+            {
+                let res = match bitop {
+                    BitOp::And => a & b,
+                    BitOp::Or => a | b,
+                    BitOp::Xor => a ^ b,
+                };
+                return Some(FoldResult::Constant(ConstantValue::Int32(res)));
+            }
+            // Algebraic identities (`DFGAbstractInterpreterInlines.h:690-735`),
+            // preserving edge speculation check when the surviving operand is
+            // not already proven Int32!
+            let rc_int = const_of(graph, r.node).and_then(constant_number_as_int32);
+            let lc_int = const_of(graph, l.node).and_then(constant_number_as_int32);
+            let l_is_int32 = graph.node(l.node).prediction.bits() == SpeculatedType::INT32_ONLY;
+            let r_is_int32 = graph.node(r.node).prediction.bits() == SpeculatedType::INT32_ONLY;
+            match bitop {
+                BitOp::And => {
+                    if rc_int == Some(0) {
+                        return Some(if l_is_int32 {
+                            FoldResult::Constant(ConstantValue::Int32(0))
+                        } else {
+                            FoldResult::ConstantWithCheck(ConstantValue::Int32(0), l)
+                        });
+                    }
+                    if lc_int == Some(0) {
+                        return Some(if r_is_int32 {
+                            FoldResult::Constant(ConstantValue::Int32(0))
+                        } else {
+                            FoldResult::ConstantWithCheck(ConstantValue::Int32(0), r)
+                        });
+                    }
+                    if (rc_int == Some(-1) || l.node == r.node) && l_is_int32 {
+                        return Some(FoldResult::Identity(l.node));
+                    }
+                }
+                BitOp::Or => {
+                    if rc_int == Some(-1) {
+                        return Some(if l_is_int32 {
+                            FoldResult::Constant(ConstantValue::Int32(-1))
+                        } else {
+                            FoldResult::ConstantWithCheck(ConstantValue::Int32(-1), l)
+                        });
+                    }
+                    if (rc_int == Some(0) || l.node == r.node) && l_is_int32 {
+                        return Some(FoldResult::Identity(l.node));
+                    }
+                }
+                BitOp::Xor => {
+                    if l.node == r.node {
+                        return Some(if l_is_int32 {
+                            FoldResult::Constant(ConstantValue::Int32(0))
+                        } else {
+                            FoldResult::ConstantWithCheck(ConstantValue::Int32(0), l)
+                        });
+                    }
+                    if rc_int == Some(0) && l_is_int32 {
+                        return Some(FoldResult::Identity(l.node));
+                    }
+                }
+            }
+            None
+        }
+        IrOp::ValueBitwise(bitop, l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            let (a, b) = (lc.as_i32()?, rc.as_i32()?);
+            let res = match bitop {
+                BitOp::And => a & b,
+                BitOp::Or => a | b,
+                BitOp::Xor => a ^ b,
+            };
+            Some(FoldResult::Constant(ConstantValue::Int32(res)))
+        }
+        IrOp::ArithShift(sop, l, r) | IrOp::ValueShift(sop, l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            let (a, b) = if matches!(op, IrOp::ArithShift(..)) {
+                (constant_number_as_int32(lc)?, constant_number_as_int32(rc)?)
+            } else {
+                (lc.as_i32()?, rc.as_i32()?)
+            };
+            let shift = (b as u32) & 0x1f;
+            let res = match sop {
+                ShiftOp::LShift => a.wrapping_shl(shift),
+                ShiftOp::RShift => a.wrapping_shr(shift),
+                ShiftOp::URShift => ((a as u32).wrapping_shr(shift)) as i32,
+            };
+            Some(FoldResult::Constant(ConstantValue::Int32(res)))
+        }
+        IrOp::UInt32ToNumber(e) => {
+            let cv = const_of(graph, e.node)?;
+            let a = constant_number_as_int32(cv)?;
+            if does_overflow(arith_mode) {
+                let u = a as u32;
+                return Some(FoldResult::Constant(box_js_number(f64::from(u))));
+            }
+            if a >= 0 {
+                return Some(FoldResult::Constant(ConstantValue::Int32(a)));
+            }
+            None
+        }
+        IrOp::LogicalNot(e) => {
+            let b = constant_truthiness(graph, e.node)?;
+            Some(FoldResult::Constant(ConstantValue::Boolean(!b)))
+        }
+        IrOp::CompareStrictEq(l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            let eq = match (lc, rc) {
+                (ConstantValue::Int32(a), ConstantValue::Int32(b)) => a == b,
+                (ConstantValue::Boolean(a), ConstantValue::Boolean(b)) => a == b,
+                (ConstantValue::Null, ConstantValue::Null)
+                | (ConstantValue::Undefined, ConstantValue::Undefined) => true,
+                _ => match (lc.as_f64(), rc.as_f64()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => return None,
+                },
+            };
+            Some(FoldResult::Constant(ConstantValue::Boolean(eq)))
+        }
+        IrOp::CompareEqNull(e) => {
+            let cv = const_of(graph, e.node)?;
+            let is_nullish = matches!(cv, ConstantValue::Null | ConstantValue::Undefined);
+            Some(FoldResult::Constant(ConstantValue::Boolean(is_nullish)))
+        }
+        IrOp::TypeTest(kind, e) => {
+            let cv = const_of(graph, e.node)?;
+            let res = match kind {
+                TypeTestKind::IsUndefinedOrNull => {
+                    matches!(cv, ConstantValue::Null | ConstantValue::Undefined)
+                }
+                TypeTestKind::IsBoolean => matches!(cv, ConstantValue::Boolean(_)),
+                TypeTestKind::IsNumber => {
+                    matches!(cv, ConstantValue::Int32(_) | ConstantValue::Double(_))
+                }
+                TypeTestKind::IsObject => return None,
+            };
+            Some(FoldResult::Constant(ConstantValue::Boolean(res)))
+        }
+        IrOp::CompareRel(rel, l, r) => {
+            let (lc, rc) = (const_of(graph, l.node)?, const_of(graph, r.node)?);
+            let (Some(a), Some(b)) = (lc.as_f64(), rc.as_f64()) else {
+                return None;
+            };
+            let res = match rel {
+                RelOp::Less => a < b,
+                RelOp::LessEq => a <= b,
+                RelOp::Greater => a > b,
+                RelOp::GreaterEq => a >= b,
+            };
+            Some(FoldResult::Constant(ConstantValue::Boolean(res)))
+        }
+        IrOp::ToNumber(e) | IrOp::ToNumeric(e) => {
+            let cv = const_of(graph, e.node)?;
+            match cv {
+                ConstantValue::Int32(_) | ConstantValue::Double(_) => {
+                    Some(FoldResult::Constant(cv))
+                }
+                ConstantValue::Boolean(b) => {
+                    Some(FoldResult::Constant(ConstantValue::Int32(i32::from(b))))
+                }
+                ConstantValue::Null => Some(FoldResult::Constant(ConstantValue::Int32(0))),
+                ConstantValue::Undefined => {
+                    Some(FoldResult::Constant(ConstantValue::from_f64(f64::NAN)))
+                }
+                ConstantValue::BigInt(_) if matches!(op, IrOp::ToNumeric(_)) => {
+                    Some(FoldResult::Constant(cv))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Box an `f64` into `ConstantValue::Int32` if it is an exact non-negative-zero
+/// 32-bit integer, else `ConstantValue::Double` preserving IEEE-754 bits.
+fn box_js_number(value: f64) -> ConstantValue {
+    if value.to_bits() == (-0.0_f64).to_bits() {
+        return ConstantValue::from_f64(-0.0);
+    }
+    let as_i32 = value as i32;
+    if (as_i32 as f64).to_bits() == value.to_bits() {
+        ConstantValue::Int32(as_i32)
+    } else {
+        ConstantValue::from_f64(value)
+    }
+}
+
+/// Pass: Effect-aware Dead Code Elimination (`DFGDCEPhase.cpp`).
+///
+/// Marks every `must_generate` node (terminators, `LoopHint`, `Check`,
+/// effectful `Value*`/conversion/comparison nodes, checked overflowing ops)
+/// and propagates liveness backward through operand edges and `Phi`/`Upsilon`
+/// pairs. Eliminated nodes are deactivated (`alive = false`) and removed from
+/// `block.nodes` without renumbering any surviving [`NodeId`]. Returns the
+/// number of eliminated nodes.
+pub fn perform_dce(graph: &mut SsaGraph) -> usize {
+    let n_nodes = graph.nodes.len();
+    let mut live = vec![false; n_nodes];
+    let mut worklist: Vec<NodeId> = Vec::new();
+
+    // Seed with all must_generate roots in reachable blocks EXCEPT Upsilons
+    // (an Upsilon is live iff its target Phi is live).
+    for b in &graph.blocks {
+        if !b.reachable {
+            continue;
+        }
+        for &nid in &b.nodes {
+            let node = &graph.nodes[nid.index()];
+            if !node.alive {
+                continue;
+            }
+            if matches!(node.op, IrOp::Upsilon { .. }) {
+                continue;
+            }
+            if node.effects.must_generate || node.op.is_terminal() {
+                live[nid.index()] = true;
+                worklist.push(nid);
+            }
+        }
+    }
+
+    // Build reverse Phi -> incoming Upsilon index for reachable blocks.
+    let mut phi_upsilons: Vec<Vec<NodeId>> = vec![Vec::new(); n_nodes];
+    for b in &graph.blocks {
+        if !b.reachable {
+            continue;
+        }
+        for &nid in &b.nodes {
+            if let IrOp::Upsilon { phi, .. } = graph.nodes[nid.index()].op {
+                phi_upsilons[phi.index()].push(nid);
+            }
+        }
+    }
+
+    while let Some(nid) = worklist.pop() {
+        let node = &graph.nodes[nid.index()];
+        node.op.for_each_edge(|edge| {
+            let ci = edge.node.index();
+            if ci < n_nodes && !live[ci] {
+                live[ci] = true;
+                worklist.push(edge.node);
+            }
+        });
+        if matches!(node.op, IrOp::Phi { .. }) {
+            for &uid in &phi_upsilons[nid.index()] {
+                if !live[uid.index()] {
+                    live[uid.index()] = true;
+                    worklist.push(uid);
+                }
+            }
+        }
+    }
+
+    let mut eliminated = 0usize;
+    for b in &mut graph.blocks {
+        if !b.reachable {
+            continue;
+        }
+        let mut kept = Vec::with_capacity(b.nodes.len());
+        for &nid in &b.nodes {
+            if live[nid.index()] {
+                kept.push(nid);
+            } else {
+                graph.nodes[nid.index()].alive = false;
+                eliminated += 1;
+            }
+        }
+        b.nodes = kept;
+    }
+    eliminated
+}
