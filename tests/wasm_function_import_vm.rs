@@ -186,6 +186,14 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(sec(1,vec([[96,1,I32,1,I32],[96,2,100,0,I32,1,I32]])),funcs([0,1]),exports([exp('f',0,0),exp('x',0,1)]),code([body([32,0,65,1,106]),body([32,1,32,0,21,0])]));var q=inst(b).exports;var n=0;for(var j=0;j<80;j++)n=q.x(q.f,n);print(n)",
+        &["80"],
+    ),
+    (
+        "function T(ts){return sec(1,vec(ts.map(function(t){return [96].concat(vec(t[0]),vec(t[1]))})))} var neg=[[[I32]],[[I32]]],nul=[99,0],nn=[100,0],f=p().neg,wrong=p().seven; function show(q){try{print(q())}catch(e){print(e.name,e.message.split(' (evaluating')[0])}} var b=mod(T([neg,[[nn],[[I32]]]]),funcs([1]),exports([exp('x',0,0)]),code([body([65,9,32,0,21,0])])); var user=mod(T([neg,[[nul],[[I32]]]]),sec(2,vec([imp('env','f',[0,1])]))); WebAssembly.instantiate(b).then(function(r){var x=r.instance.exports.x;gc();print(x(f));return WebAssembly.instantiate(user,{env:{f:x}})}).then(function(){print('miss')},function(e){print(e.name)})",
+        &["-9", "LinkError"],
+    ),
+    (
         "var b=mod(typesec([[[111,FUN,I32],[111,FUN,I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),exports([exp('x',0,1)]),code([body([32,0,32,1,32,2,18,0])]));var n=0,o={},f=p().neg,z=c(b,function(a,g,x){n++;if(x===1){var y=z.x(a,g,0);print(y[0]===o,y[1]===f,y[2]);gc()}return [a,g,x+8]});var r=c(b,z.x).x(o,f,1);print(r[0]===o,r[1]===f,r[2],n)",
         &["true true 8", "true true 9 2"],
     ),
@@ -639,4 +647,16 @@ fn javascript_imports_on_opt_in_baseline() {
         assert_eq!(actual.value.as_scalar().unwrap().as_number(), Some(80.0));
         assert!(actual.stats.native_entries > 0);
     }
+}
+
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn javascript_imports_typed_tail_on_baseline() {
+    let source = program(
+        "var b=mod(sec(1,vec([[96,1,I32,1,I32],[96,2,100,0,I32,1,I32]])),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),exports([exp('f',0,0),exp('x',0,1)]),code([body([32,1,32,0,21,0])]));function next(x){return x+1}var q=c(b,next);var n=0;for(var j=0;j<80;j++)n=q.x(q.f,n);n",
+    );
+    let script = compile(&source.encode_utf16().collect::<Vec<_>>()).unwrap();
+    let actual = jsc_rs::baseline::execute_script_with_baseline(&script, 2_000_000).unwrap();
+    assert_eq!(actual.value.as_scalar().unwrap().as_number(), Some(80.0));
+    assert!(actual.stats.native_entries > 0);
 }

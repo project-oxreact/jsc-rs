@@ -330,8 +330,7 @@ impl State {
         Ok(())
     }
 
-    /// Calls the host function behind import `import` with the arguments on
-    /// top of the stack, and pushes its results.
+    /// Stage the host call behind an import, preserving its module slot.
     fn call_host(&mut self, linked: &Linked, import: usize) -> Result<Option<Request>, Stop> {
         let slot = *linked.slots.get(import).ok_or(Trap::Inconsistent)?;
         let host = linked.hosts.get(slot).ok_or(Trap::Inconsistent)?;
@@ -344,8 +343,8 @@ impl State {
         Ok(request)
     }
 
-    /// Calls `host` with the arguments on top of the stack, and pushes its
-    /// results. A host function can run wasm code, which calls host functions
+    /// Stage the arguments before leaving dispatch. A host function can
+    /// run Wasm code, which calls host functions
     /// again, on the native stack: the nesting is bounded by
     /// [`MAX_HOST_DEPTH`].
     fn call_function(&mut self, host: &HostFunction) -> Result<Option<Request>, Stop> {

@@ -38,6 +38,10 @@ impl Signatures {
         }))
     }
 
+    pub(super) fn describes(&self, module: &Module<'_>) -> bool {
+        self.0.types == module.type_signatures && self.0.canonical == module.canonical_types
+    }
+
     pub(crate) fn get(&self, index: u32) -> Option<Signature> {
         Some(Signature {
             types: self.clone(),

@@ -165,12 +165,11 @@
 //! functions and Shared memory, tables and globals below). An imported
 //! `funcref` table is refused either way, and so is an imported function
 //! whose type mentions a reference, an imported mutable `funcref` global,
-//! and a module that both imports and defines a memory. Everything
-//! [`crate::wasm_validate`] does not model (SIMD, atomics, exceptions, indirect
-//! tail calls, GC, typed function references) fails [`Instance::new`] with
-//! [`InstantiateError::Unsupported`]. Direct `return_call` replaces its frame
-//! and charges the target entry against the same fuel budget.
-//! Nothing ever runs partially.
+//! and a module that both imports and defines a memory. The Rust host API
+//! rejects signatures and table elements that require precise reference
+//! contracts. The JS VM supplies these contracts during preparation.
+//! Direct, indirect and reference tail calls replace their current frame
+//! and charge the target entry against the same fuel budget.
 //!
 //! # Host functions
 //!
@@ -1040,6 +1039,9 @@ impl Instance {
         })?;
 
         check_boundary(&module, vm.is_some())?;
+        if vm.as_ref().is_some_and(|plan| !plan.describes(&module)) {
+            return Err(unsupported("call metadata does not describe this module"));
+        }
         if imports.is_none() && !module.imports.is_empty() {
             return Err(unsupported("imports: the module must be import-free"));
         }
@@ -1064,6 +1066,7 @@ impl Instance {
             Some(imports) => link_imports(&module, imports, canonical, &numeric_only)?,
             None => Linked::none(),
         };
+        let require_contract = vm.is_some();
         linked.signatures = vm.unwrap_or_else(|| Signatures::new(&module));
         for (table, expected) in linked.tables.iter().zip(&module.tables) {
             if !table.matches_element(expected.element_type, &linked.signatures) {
@@ -1071,6 +1074,9 @@ impl Instance {
             }
         }
         for (index, &slot) in linked.slots.iter().enumerate() {
+            if require_contract && linked.hosts[slot].signature.is_none() {
+                return Err(unsupported("missing function import contract"));
+            }
             if let Some(sig) = &linked.hosts[slot].signature
                 && linked.signatures.resolve(sig) != Some(linked.type_ids[index])
             {
@@ -1591,8 +1597,7 @@ impl Instance {
         }
     }
 
-    /// The type of the function at `index` of the function index space,
-    /// exported or not.
+    /// The precise contract of an imported or defined function.
     pub(crate) fn contract(&self, index: u32) -> Option<Signature> {
         self.linked
             .signatures

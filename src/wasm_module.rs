@@ -147,8 +147,8 @@
 //! typed function table can be declared and used with `call_indirect`.
 //!
 //! * **Unsupported forms** are reported as [`ErrorKind::Unsupported`], never as
-//!   success: GC types (`rec`, `sub`, `struct`, `array`), GC/exception heap
-//!   types, typed and non-null references in globals, `v128`, 64-bit memories
+//!   success: GC types (`rec`, `sub`, `struct`, `array`), GC heap types,
+//!   exception tables, typed and non-null references in globals, `v128`, 64-bit memories
 //!   and tables, more than one memory, extended constant
 //!   expressions, `v128`/GC constants. JavaScriptCore accepts these, so an `Unsupported`
 //!   result carries no claim about validity.

@@ -95,3 +95,45 @@ fn widened_reference_contracts_do_not_reach_rust_hosts() {
         ));
     }
 }
+
+#[test]
+fn vm_preparation_rejects_stale_or_erased_import_contracts() {
+    let mut m = Module::new();
+    let ty = m.ty(&[], &[]);
+    m.import_func("env", "f", ty);
+    let bytes = m.build();
+    let module = wasm_module::parse(&bytes).unwrap();
+    let valid = Signatures::new(&module);
+    let make_imports = || {
+        let mut imports = Imports::new();
+        imports
+            .vm_functions
+            .insert(0, HostFunction::suspending(&[], &[], 0));
+        imports
+    };
+    for plan in [Signatures::default(), valid] {
+        assert!(matches!(
+            Instance::prepare_vm(&bytes, make_imports(), limits(), plan),
+            Err(InstantiateError::Unsupported(_))
+        ));
+    }
+}
+
+#[test]
+fn exception_handles_cannot_escape_through_untyped_tag_payloads() {
+    let bytes = [
+        b"\0asm\x01\0\0\0".as_slice(),
+        &[1, 5, 1, 96, 1, 105, 0, 13, 3, 1, 0, 0],
+    ]
+    .concat();
+    wasm_validate::validate(&bytes).unwrap();
+    let module = wasm_module::parse(&bytes).unwrap();
+    assert!(matches!(
+        check_boundary(&module, true),
+        Err(InstantiateError::Unsupported(_))
+    ));
+    assert!(matches!(
+        Instance::new(&bytes),
+        Err(InstantiateError::Unsupported(_))
+    ));
+}
