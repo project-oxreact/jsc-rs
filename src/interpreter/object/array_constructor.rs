@@ -8,6 +8,7 @@ use crate::property::Descriptor;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ArrayBuiltin {
     ToString,
+    Join,
     JoinElement,
     Slice,
     Splice,

@@ -633,6 +633,29 @@ impl Realm {
             ),
         )?;
         self.define_tag(regexp_string_iterator, "RegExp String Iterator")?;
+        // `toString` and `join` are first-class builtins too. Script can read,
+        // borrow and proxy them, and conversion of an array-like receiver goes
+        // through the live `toString` and `join` it finds by [[Get]].
+        let to_string = self.dynamic_intrinsic(
+            function_prototype,
+            "toString",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::ToString)),
+        )?;
+        space.define_own_property(
+            array,
+            &"toString".into(),
+            &Descriptor::data(Some(to_string), Some(true), Some(false), Some(true)),
+        )?;
+        let join = self.dynamic_intrinsic(
+            function_prototype,
+            "join",
+            HostConstructor::Builtin(BuiltinFrame::Array(ArrayBuiltin::Join)),
+        )?;
+        space.define_own_property(
+            array,
+            &"join".into(),
+            &Descriptor::data(Some(join), Some(true), Some(false), Some(true)),
+        )?;
         // `Array.prototype.at` is a first-class builtin so its length, call
         // and shadowing behavior match the pinned script builtin.
         let at = self.dynamic_intrinsic(

@@ -70,6 +70,34 @@ var nlog = [];
 var nullKey = Object.create(null);
 Object.defineProperty(nullKey, Symbol.toStringTag, { get: function () { nlog.push("tag"); return "N"; } });
 print("nullProtoTagGetter:" + JSON.stringify([attempt(function () { return keysOf(OG([0], function () { return nullKey; })); }), attempt(function () { return keysOf(OF([[nullKey, 1]])); }), nlog]));
+
+function runArrayLike(label, make) {
+  var log = [];
+  var g = attempt(function () { log = []; return [keysOf(OG([0], function () { return make(log); })), log]; });
+  var f = attempt(function () { log = []; return [keysOf(OF([[make(log), 1]])), log]; });
+  print(label + ":" + JSON.stringify([g, f]));
+}
+// An object that inherits Array.prototype converts through the live
+// Array.prototype.toString and join, not the Object tag.
+runArrayLike("arrayProto", function () { return Object.create(Array.prototype); });
+runArrayLike("arrayProtoIndexed", function () {
+  var o = Object.create(Array.prototype);
+  o.length = 2;
+  o[0] = "a";
+  return o;
+});
+runArrayLike("arrayProtoOwnJoin", function (log) {
+  var o = Object.create(Array.prototype);
+  o.length = 1;
+  o[0] = "a";
+  o.join = function () { log.push("join"); return "J"; };
+  return o;
+});
+// A proxy over an array forwards the conversion to the target's methods.
+runArrayLike("proxyArray", function (log) {
+  var a = [1, 2];
+  return new Proxy(a, { get: function (t, k) { log.push("get:" + String(k)); return t[k]; } });
+});
 "#;
 
 const EXPECTED: &str = r#"ownToString:[[["str:own"],[]],[["str:own"],[]],[["str:own"],[]],[["str:own"],[]]]
@@ -94,6 +122,10 @@ nullProto:["TypeError:No default value","TypeError:No default value","TypeError:
 closeTagThrows:[["RangeError:tag",["next","return"]],["RangeError:tag",["next","return"]]]
 closeStringThrows:[["RangeError:str",["next","return"]],["RangeError:str",["next","return"]]]
 nullProtoTagGetter:["TypeError:No default value","TypeError:No default value",[]]
+arrayProto:[[["str:"],[]],[["str:"],[]]]
+arrayProtoIndexed:[[["str:a,"],[]],[["str:a,"],[]]]
+arrayProtoOwnJoin:[[["str:J"],["join"]],[["str:J"],["join"]]]
+proxyArray:[[["str:1,2"],["get:Symbol(Symbol.toPrimitive)","get:toString","get:join","get:length","get:0","get:1"]],[["str:1,2"],["get:Symbol(Symbol.toPrimitive)","get:toString","get:join","get:length","get:0","get:1"]]]
 "#;
 
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, script: &str) -> Output {

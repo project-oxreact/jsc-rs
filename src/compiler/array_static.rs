@@ -16,6 +16,7 @@ impl Compiler<'_> {
                 self.primitive(first - 1, (0, 0), conversion::Hint::Join)?,
                 0,
             ),
+            ArrayBuiltin::Join => (self.array_join(&[first - 1, first], (0, 0))?, 1),
             ArrayBuiltin::ToString => (self.array_to_string(first - 1)?, 0),
             ArrayBuiltin::At => (self.borrowed_at(&[first - 1, first], false, (0, 0))?, 1),
             ArrayBuiltin::Construct => {

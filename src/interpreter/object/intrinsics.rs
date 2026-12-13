@@ -262,6 +262,7 @@ impl BuiltinFrame {
                 _,
             ) => 0,
             Self::Array(ArrayBuiltin::Reverse | ArrayBuiltin::ToReversed)
+            | Self::Array(ArrayBuiltin::ToString)
             | Self::CaptureStackTrace
             | Self::RegExpToString
             | Self::ObjectToString

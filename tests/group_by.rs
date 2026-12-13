@@ -238,6 +238,182 @@ const EXPECTED: &[&str] = &[
     "indices-seen:3",
 ];
 
+// The observable contract of the two builtins: the callback receiver and
+// arguments, the conversion order of object keys, iterator closing on abrupt
+// completion, and Map's identity keys. Every line was checked against the
+// pinned native shell.
+const SEMANTICS_SCRIPT: &str = r#"
+function attempt(f) { try { return f(); } catch (e) { return (e && e.name) + '|' + (e && e.message); } }
+function keys(o) {
+    return Reflect.ownKeys(o).map(function (k) {
+        return typeof k === 'symbol' ? 'sym:' + k.description : String(k);
+    }).join(',');
+}
+var recv = [];
+Object.groupBy([10, 20], function (v, i) {
+    recv.push(v + ':' + i + ':' + arguments.length + ':' + (this === globalThis));
+    return 1;
+});
+print('recv:' + recv.join(','));
+print('strict-this:' + keys(Object.groupBy([1], function () { 'use strict'; return String(this === undefined); })));
+var arrowThis = this;
+print('arrow-this:' + keys(Object.groupBy([1], () => String(this === arrowThis))));
+var idx = [];
+Object.groupBy([1, , 3], function (v, i) { idx.push(i + '=' + typeof v); return 1; });
+print('indices:' + idx.join(','));
+function conv(label, make) {
+    var log = [];
+    var result = attempt(function () { return keys(Object.groupBy([0], function () { return make(log); })); });
+    print(label + ':' + result + ':' + log.join(','));
+}
+conv('order', function (log) {
+    return { toString: function () { log.push('ts'); return 'T'; }, valueOf: function () { log.push('vo'); return 'V'; } };
+});
+conv('undefined-stops', function (log) {
+    return { toString: function () { log.push('ts'); return undefined; }, valueOf: function () { log.push('vo'); return 'V'; } };
+});
+conv('noncallable-shadow', function (log) {
+    return { toString: 5, valueOf: function () { log.push('vo'); return 'V'; } };
+});
+conv('object-then-value', function (log) {
+    return { toString: function () { log.push('ts'); return {}; }, valueOf: function () { log.push('vo'); return 'V'; } };
+});
+conv('both-objects', function (log) {
+    return { toString: function () { log.push('ts'); return {}; }, valueOf: function () { log.push('vo'); return {}; } };
+});
+conv('to-primitive-hint', function (log) {
+    return { [Symbol.toPrimitive]: function (hint) { log.push('tp:' + hint); return 'P'; }, toString: function () { log.push('ts'); return 'T'; }, valueOf: function () { log.push('vo'); return 'V'; } };
+});
+conv('to-primitive-object', function (log) {
+    return { [Symbol.toPrimitive]: function () { log.push('tp'); return {}; } };
+});
+conv('to-primitive-noncallable', function (log) {
+    return { [Symbol.toPrimitive]: 5 };
+});
+conv('symbol-result', function (log) {
+    return { toString: function () { log.push('ts'); return Symbol('s'); } };
+});
+conv('null-proto-value', function (log) {
+    var o = Object.create(null);
+    o.valueOf = function () { log.push('vo'); return 'V'; };
+    return o;
+});
+conv('null-proto-order', function (log) {
+    var o = Object.create(null);
+    o.toString = function () { log.push('ts'); return 'T'; };
+    o.valueOf = function () { log.push('vo'); return 'V'; };
+    return o;
+});
+conv('array-proto', function (log) { return Object.create(Array.prototype); });
+conv('array-proto-indexed', function (log) {
+    var o = Object.create(Array.prototype);
+    o.length = 2;
+    o[0] = 'a';
+    return o;
+});
+conv('array-proto-own-join', function (log) {
+    var o = Object.create(Array.prototype);
+    o.length = 1;
+    o[0] = 'a';
+    o.join = function () { log.push('join'); return 'J'; };
+    return o;
+});
+conv('proxy-array', function (log) {
+    var a = [1, 2];
+    return new Proxy(a, { get: function (t, k) { log.push('get:' + String(k)); return t[k]; } });
+});
+function close(label, setup) {
+    var log = [];
+    var it = { n: 0 };
+    it[Symbol.iterator] = function () { log.push('iter'); return this; };
+    it.next = function () { log.push('next'); it.n++; return { done: it.n > (setup.values || 1), value: 1 }; };
+    setup.install(it, log);
+    var e = attempt(function () { return Object.groupBy(it, setup.callback || function () { throw new Error('cb'); }); });
+    print(label + ':' + e + ':' + log.join(','));
+}
+function ret(fn) { return function (it, log) { it.return = fn(log); }; }
+close('close-callback', { install: ret(function (log) { return function () { log.push('ret:' + arguments.length); return {}; }; }) });
+close('close-key', {
+    install: ret(function (log) { return function () { log.push('ret'); return {}; }; }),
+    callback: function () { return { toString: function () { throw new Error('key'); } }; }
+});
+close('close-key-typeerror', {
+    install: ret(function (log) { return function () { log.push('ret'); return {}; }; }),
+    callback: function () { return { toString: function () { return {}; }, valueOf: function () { return {}; } }; }
+});
+close('return-throws', {
+    install: ret(function (log) { return function () { log.push('ret'); throw 7; }; })
+});
+close('return-primitive', {
+    install: ret(function (log) { return function () { log.push('ret'); return 7; }; })
+});
+close('return-getter-throws', {
+    install: function (it, log) { Object.defineProperty(it, 'return', { get: function () { log.push('get-ret'); throw new RangeError('get'); } }); }
+});
+close('return-noncallable', {
+    install: function (it, log) { it.return = 7; }
+});
+close('next-throws', {
+    install: function (it, log) { it.return = function () { log.push('ret'); return {}; }; it.next = function () { log.push('next'); throw new Error('n'); }; }
+});
+close('done-throws', {
+    install: function (it, log) { it.return = function () { log.push('ret'); return {}; }; it.next = function () { log.push('next'); return { get done() { throw new Error('d'); } }; }; }
+});
+close('value-throws', {
+    install: function (it, log) { it.return = function () { log.push('ret'); return {}; }; it.next = function () { log.push('next'); return { done: false, get value() { throw new Error('v'); } }; }; }
+});
+close('default-return', {
+    install: ret(function (log) { return function () { log.push('old'); return {}; }; }),
+    callback: function () { throw new Error('cb'); }
+});
+var touch = [];
+var source = {};
+Object.defineProperty(source, Symbol.iterator, { get: function () { touch.push('iter'); return function () { touch.push('call'); return { next: function () { return { done: true }; } }; }; } });
+print('callback-before-iterator:' + attempt(function () { return Object.groupBy(source, 5); }) + ':' + touch.join(','));
+var mapLog = [];
+var key = { toString: function () { mapLog.push('ts'); return 'k'; }, valueOf: function () { mapLog.push('vo'); return 'v'; } };
+var map = Map.groupBy([1], function () { return key; });
+print('map-no-conversion:' + map.get(key).length + ':' + map.size + ':' + mapLog.join(','));
+var map2 = Map.groupBy([NaN, NaN, -0, 0, key, key], function (v) { return v; });
+print('map-identity:' + map2.size + ':' + map2.get(NaN).length + ':' + map2.get(0).length + ':' + map2.get(key).length);
+"#;
+
+const SEMANTICS_EXPECTED: &[&str] = &[
+    "recv:10:0:2:true,20:1:2:true",
+    "strict-this:true",
+    "arrow-this:true",
+    "indices:0=number,1=undefined,2=number",
+    "order:T:ts",
+    "undefined-stops:undefined:ts",
+    "noncallable-shadow:V:vo",
+    "object-then-value:V:ts,vo",
+    "both-objects:TypeError|No default value:ts,vo",
+    "to-primitive-hint:P:tp:string",
+    "to-primitive-object:TypeError|Symbol.toPrimitive returned an object:tp",
+    "to-primitive-noncallable:TypeError|Symbol.toPrimitive is not a function, undefined, or null:",
+    "symbol-result:sym:s:ts",
+    "null-proto-value:V:vo",
+    "null-proto-order:T:ts",
+    "array-proto::",
+    "array-proto-indexed:a,:",
+    "array-proto-own-join:J:join",
+    "proxy-array:1,2:get:Symbol(Symbol.toPrimitive),get:toString,get:join,get:length,get:0,get:1",
+    "close-callback:Error|cb:iter,next,ret:0",
+    "close-key:Error|key:iter,next,ret",
+    "close-key-typeerror:TypeError|No default value:iter,next,ret",
+    "return-throws:Error|cb:iter,next,ret",
+    "return-primitive:Error|cb:iter,next,ret",
+    "return-getter-throws:Error|cb:iter,next,get-ret",
+    "return-noncallable:Error|cb:iter,next",
+    "next-throws:Error|n:iter,next",
+    "done-throws:Error|d:iter,next",
+    "value-throws:Error|v:iter,next",
+    "default-return:Error|cb:iter,next,old",
+    "callback-before-iterator:TypeError|Object.groupBy requires that the second argument must be a function:",
+    "map-no-conversion:1:1:",
+    "map-identity:3:2:2:2",
+];
+
 fn run_script(shell: &OsStr, native_lib: Option<&Path>, source: &str) -> Output {
     let mut command = Command::new("timeout");
     command.arg(TIMEOUT).arg(shell);
@@ -292,6 +468,30 @@ fn group_by_runs_user_object_key_conversion() {
     let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, source);
     assert_success("rust", &output);
     assert_eq!(output.stdout, b"1\n");
+}
+
+#[test]
+fn group_by_covers_callback_receiver_key_conversion_and_closing() {
+    let output = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, SEMANTICS_SCRIPT);
+    assert_success("rust", &output);
+    let actual = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(actual.lines().collect::<Vec<_>>(), SEMANTICS_EXPECTED);
+}
+
+#[test]
+#[ignore = "needs NATIVE_JSC and WEBKIT_RELEASE"]
+fn group_by_semantics_match_the_native_shell() {
+    let (native, lib) = native_shell();
+    let expected = run_script(&native, Some(&lib), SEMANTICS_SCRIPT);
+    let actual = run_script(env!("CARGO_BIN_EXE_jsc").as_ref(), None, SEMANTICS_SCRIPT);
+    assert_success("native", &expected);
+    assert_success("rust", &actual);
+    let expected_text = String::from_utf8_lossy(&expected.stdout);
+    assert_eq!(
+        expected_text.lines().collect::<Vec<_>>(),
+        SEMANTICS_EXPECTED
+    );
+    assert_eq!(actual.stdout, expected.stdout);
 }
 
 #[test]
