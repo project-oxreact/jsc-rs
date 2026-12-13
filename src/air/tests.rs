@@ -2843,3 +2843,273 @@ fn spill_plan_rejects_a_bad_frame_and_wraps_liveness() {
         SpillPlanError::Code(Error::ConflictingRole { tmp: found, .. }) if found == tmp
     ));
 }
+
+fn parallel(src: Tmp, dst: Tmp, width: u32) -> ParallelCopy {
+    ParallelCopy { src, dst, width }
+}
+
+fn scratch_of(gp_regs: &[Tmp], fp_regs: &[Tmp]) -> ShuffleScratch {
+    ShuffleScratch {
+        gp: gp_regs.to_vec(),
+        fp: fp_regs.to_vec(),
+    }
+}
+
+fn step(kind: StepKind, src: Tmp, dst: Tmp, width: u32) -> ShuffleStep {
+    ShuffleStep {
+        kind,
+        src,
+        dst,
+        width,
+    }
+}
+
+/// Apply the plan one move at a time and the copies all at once.
+fn assert_simultaneous(copies: &[ParallelCopy], scratch: &ShuffleScratch, plan: &ShufflePlan) {
+    assert_eq!(plan_shuffle(copies, scratch).unwrap(), *plan);
+    assert!(plan.steps.len() <= copies.len().saturating_mul(2));
+    let mut initial = BTreeMap::new();
+    for copy in copies {
+        initial.insert(copy.src, copy.src);
+        initial.insert(copy.dst, copy.dst);
+    }
+    for move_step in &plan.steps {
+        initial.insert(move_step.src, move_step.src);
+        initial.insert(move_step.dst, move_step.dst);
+    }
+    let mut parallel = initial.clone();
+    for copy in copies {
+        parallel.insert(copy.dst, initial[&copy.src]);
+    }
+    let mut sequential = initial;
+    for move_step in &plan.steps {
+        assert_eq!(move_step.src.bank, move_step.dst.bank);
+        let value = sequential[&move_step.src];
+        sequential.insert(move_step.dst, value);
+    }
+    for copy in copies {
+        assert_eq!(sequential[&copy.dst], parallel[&copy.dst]);
+    }
+}
+
+#[test]
+fn shifts_run_backwards_and_cycles_use_one_scratch() {
+    let chain = [parallel(gp(0), gp(1), 4), parallel(gp(1), gp(2), 8)];
+    let none = scratch_of(&[], &[]);
+    let planned = plan_shuffle(&chain, &none).unwrap();
+    assert_eq!(
+        planned.steps,
+        vec![
+            step(StepKind::Move, gp(1), gp(2), 8),
+            step(StepKind::Move, gp(0), gp(1), 4),
+        ]
+    );
+    assert_simultaneous(&chain, &none, &planned);
+
+    let disjoint = [parallel(gp(0), gp(1), 8), parallel(gp(2), gp(3), 8)];
+    let planned = plan_shuffle(&disjoint, &none).unwrap();
+    assert_eq!(
+        planned.steps,
+        vec![
+            step(StepKind::Move, gp(2), gp(3), 8),
+            step(StepKind::Move, gp(0), gp(1), 8),
+        ]
+    );
+    assert_simultaneous(&disjoint, &none, &planned);
+
+    let cycle = [parallel(gp(0), gp(1), 8), parallel(gp(1), gp(0), 8)];
+    let saved = scratch_of(&[gp(0), gp(5)], &[]);
+    let planned = plan_shuffle(&cycle, &saved).unwrap();
+    assert_eq!(
+        planned.steps,
+        vec![
+            step(StepKind::Save, gp(0), gp(5), 8),
+            step(StepKind::Move, gp(1), gp(0), 8),
+            step(StepKind::Restore, gp(5), gp(1), 8),
+        ]
+    );
+    assert_simultaneous(&cycle, &saved, &planned);
+
+    let mixed = [parallel(gp(0), gp(1), 4), parallel(gp(1), gp(0), 8)];
+    let planned = plan_shuffle(&mixed, &saved).unwrap();
+    assert_eq!(planned.steps[0], step(StepKind::Save, gp(0), gp(5), 4));
+    assert_eq!(planned.steps[1], step(StepKind::Move, gp(1), gp(0), 8));
+    assert_eq!(planned.steps[2], step(StepKind::Restore, gp(5), gp(1), 4));
+    assert_simultaneous(&mixed, &saved, &planned);
+
+    let fringe = [
+        parallel(gp(0), gp(1), 8),
+        parallel(gp(1), gp(0), 8),
+        parallel(gp(0), gp(2), 8),
+        parallel(gp(1), gp(3), 8),
+    ];
+    let park = scratch_of(&[gp(4)], &[]);
+    let planned = plan_shuffle(&fringe, &park).unwrap();
+    assert_eq!(
+        planned.steps,
+        vec![
+            step(StepKind::Move, gp(1), gp(3), 8),
+            step(StepKind::Move, gp(0), gp(2), 8),
+            step(StepKind::Save, gp(0), gp(4), 8),
+            step(StepKind::Move, gp(1), gp(0), 8),
+            step(StepKind::Restore, gp(4), gp(1), 8),
+        ]
+    );
+    assert_simultaneous(&fringe, &park, &planned);
+}
+
+#[test]
+fn a_later_shift_lends_its_destination_to_a_cycle() {
+    let copies = [
+        parallel(gp(0), gp(1), 8),
+        parallel(gp(1), gp(0), 8),
+        parallel(gp(2), gp(3), 8),
+    ];
+    let planned = plan_shuffle(&copies, &scratch_of(&[], &[])).unwrap();
+    assert_eq!(
+        planned.steps,
+        vec![
+            step(StepKind::Save, gp(0), gp(3), 8),
+            step(StepKind::Move, gp(1), gp(0), 8),
+            step(StepKind::Restore, gp(3), gp(1), 8),
+            step(StepKind::Move, gp(2), gp(3), 8),
+        ]
+    );
+    assert_simultaneous(&copies, &scratch_of(&[], &[]), &planned);
+
+    let banks = [
+        parallel(gp(0), gp(1), 8),
+        parallel(gp(1), gp(0), 8),
+        parallel(fp(0), fp(1), 16),
+        parallel(fp(1), fp(0), 16),
+    ];
+    let both = scratch_of(&[gp(5)], &[fp(6)]);
+    let planned = plan_shuffle(&banks, &both).unwrap();
+    assert_eq!(planned.steps[0], step(StepKind::Save, gp(0), gp(5), 8));
+    assert_eq!(planned.steps[3], step(StepKind::Save, fp(0), fp(6), 16));
+    assert!(
+        planned
+            .steps
+            .iter()
+            .take(3)
+            .all(|move_step| move_step.src.bank == Bank::Gp)
+    );
+    assert!(
+        planned
+            .steps
+            .iter()
+            .skip(3)
+            .all(|move_step| move_step.src.bank == Bank::Fp)
+    );
+    assert_simultaneous(&banks, &both, &planned);
+
+    let err = plan_shuffle(&copies[..2], &scratch_of(&[], &[fp(0)])).unwrap_err();
+    assert_eq!(err, ShuffleError::NeedScratch { bank: Bank::Gp });
+    assert!(err.to_string().contains("scratch"));
+    assert!(std::error::Error::source(&err).is_none());
+}
+
+#[test]
+fn random_parallel_copies_match_simultaneous_moves() {
+    // Fixed seed. Each trial uses at most five registers and one scratch.
+    const TRIALS: u32 = 24;
+    const MAX_REGS: u32 = 5;
+    let mut rng = 0x5A17_5A17_u64;
+    let mut next = || {
+        rng ^= rng << 7;
+        rng ^= rng >> 9;
+        rng ^= rng << 8;
+        rng
+    };
+    for trial in 0..TRIALS {
+        let regs = 1 + (next() % u64::from(MAX_REGS)) as u32;
+        let mut order: Vec<u32> = (0..regs).collect();
+        for index in (1..regs).rev() {
+            let swap_with = (next() % u64::from(index + 1)) as u32;
+            order.swap(index as usize, swap_with as usize);
+        }
+        let mut copies = Vec::new();
+        if trial % 2 == 0 {
+            for src in 0..regs {
+                copies.push(parallel(gp(src), gp(order[src as usize]), 8));
+            }
+        } else {
+            let destinations = 1 + (next() % u64::from(regs)) as u32;
+            for &dst in order.iter().take(destinations as usize) {
+                let src = (next() % u64::from(regs)) as u32;
+                copies.push(parallel(gp(src), gp(dst), 8));
+            }
+        }
+        let scratch = scratch_of(&[gp(regs)], &[]);
+        let planned = plan_shuffle(&copies, &scratch).unwrap();
+        assert!(copies.len() <= 5);
+        assert_simultaneous(&copies, &scratch, &planned);
+        for move_step in &planned.steps {
+            if move_step.kind != StepKind::Move {
+                assert!(move_step.src == gp(regs) || move_step.dst == gp(regs));
+            }
+        }
+    }
+}
+
+#[test]
+fn shuffle_rejects_crossed_banks_and_unusable_widths() {
+    let mismatch = [parallel(gp(0), fp(0), 8)];
+    assert!(matches!(
+        plan_shuffle(&mismatch, &ShuffleScratch::default()).unwrap_err(),
+        ShuffleError::BankMismatch { src, dst } if src == gp(0) && dst == fp(0)
+    ));
+    assert!(matches!(
+        plan_shuffle(&[parallel(gp(0), gp(1), 16)], &ShuffleScratch::default()).unwrap_err(),
+        ShuffleError::Width { bytes: 16, .. }
+    ));
+    assert!(matches!(
+        plan_shuffle(&[parallel(gp(0), gp(0), 0)], &ShuffleScratch::default()).unwrap_err(),
+        ShuffleError::Width { bytes: 0, .. }
+    ));
+    assert!(matches!(
+        plan_shuffle(
+            &[parallel(gp(0), gp(1), 8), parallel(gp(2), gp(1), 8)],
+            &ShuffleScratch::default()
+        )
+        .unwrap_err(),
+        ShuffleError::DuplicateDestination { tmp } if tmp == gp(1)
+    ));
+    assert!(matches!(
+        plan_shuffle(
+            &[parallel(gp(MAX_TMP_INDEX + 1), gp(0), 8)],
+            &ShuffleScratch::default()
+        )
+        .unwrap_err(),
+        ShuffleError::TmpIndex { .. }
+    ));
+    assert!(matches!(
+        plan_shuffle(&[], &scratch_of(&[fp(0)], &[])).unwrap_err(),
+        ShuffleError::ScratchBank { tmp } if tmp == fp(0)
+    ));
+    assert!(matches!(
+        plan_shuffle(&[], &scratch_of(&[gp(0), gp(0)], &[])).unwrap_err(),
+        ShuffleError::DuplicateScratch { tmp } if tmp == gp(0)
+    ));
+
+    let mut many = Vec::new();
+    for index in 0..=MAX_SCRATCHES as u32 {
+        many.push(gp(index));
+    }
+    assert!(matches!(
+        plan_shuffle(&[], &scratch_of(&many, &[])).unwrap_err(),
+        ShuffleError::ScratchLimit { count, .. } if count == MAX_SCRATCHES + 1
+    ));
+
+    let mut copies = Vec::new();
+    for index in 0..=MAX_SHUFFLE_COPIES as u32 {
+        copies.push(parallel(gp(index), gp(index), 8));
+    }
+    assert!(matches!(
+        plan_shuffle(&copies, &ShuffleScratch::default()).unwrap_err(),
+        ShuffleError::CopyLimit { count } if count == MAX_SHUFFLE_COPIES + 1
+    ));
+
+    let kept = plan_shuffle(&[parallel(gp(3), gp(3), 8)], &ShuffleScratch::default()).unwrap();
+    assert!(kept.steps.is_empty());
+}
