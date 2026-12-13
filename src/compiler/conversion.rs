@@ -99,6 +99,29 @@ impl Compiler<'_> {
         self.throw_error("TypeError", "Symbol.toPrimitive returned an object")
     }
 
+    /// The operand of `String(x)` and `new String(x)`: an object converts with
+    /// the string hint, each hook an ordinary call, and a symbol it yields
+    /// throws. A symbol operand is not converted here, since `String(symbol)`
+    /// describes it while `new String(symbol)` throws in the constructor.
+    pub(super) fn string_argument(&mut self, input: i32, call: (usize, usize)) -> Result<i32> {
+        if input >= FIRST_CONSTANT_REGISTER {
+            return Ok(input);
+        }
+        let object = self.conversion_test("op_is_object", input)?;
+        let primitive = self.primitive(input, call, Hint::Join)?;
+        let done = self.out.new_label();
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], done)?;
+        self.emit_call(
+            Callee::Host(Host::ToStringSymbolCheck),
+            &[primitive],
+            call,
+            false,
+        )?;
+        self.out.bind(done)?;
+        Ok(primitive)
+    }
+
     // ToPrimitive invokes each method in a VM frame.
     pub(super) fn primitive(
         &mut self,

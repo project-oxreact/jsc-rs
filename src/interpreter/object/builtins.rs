@@ -431,9 +431,10 @@ impl Runtime<'_> {
         }
         // A user-defined conversion method has to run script code, which this
         // host path cannot enter. Refuse it instead of silently producing the
-        // ordinary object tag.
+        // ordinary object tag. A valueOf alone is not read by ToString.
         if matches!(value, R::Object(object)
-            if object.has_conversion_hook()?
+            if object.has("toString".into())?
+                || object.has_to_primitive()?
                 || (value.is_array()
                     && object.has(crate::property::PropertyKey::from("join"))?))
         {

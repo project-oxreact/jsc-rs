@@ -243,10 +243,6 @@ fn a_replaced_hook_is_unsupported_not_ignored() {
         "Symbol.toPrimitive",
     );
     refused(
-        "var old = BigInt.prototype.toString; BigInt.prototype.toString = function () { return 'T'; }; String(Object(1n))",
-        "Symbol.toPrimitive",
-    );
-    refused(
         "var o = Object(1n); o[Symbol.toPrimitive] = function () { return 5n; }; o + 1n",
         "Symbol.toPrimitive",
     );

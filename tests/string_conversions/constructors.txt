@@ -1,0 +1,13 @@
+new nt object
+shadowed sh
+big 20000 16384
+big hook 30000
+big arr 3299
+sym wrapper TypeError: Cannot convert a symbol to a string
+sym wrapper new TypeError: Cannot convert a symbol to a string
+sym wrapper toString Symbol(w)
+sym toStringTag [object Tg]
+bigint wrapper 12false
+prim 1,s,true,null,undefined,1,NaN,0
+new prim 1|null|undefined|1|00
+String length prop 1 2

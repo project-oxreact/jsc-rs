@@ -217,16 +217,12 @@ fn strict_code_cannot_store_on_a_symbol_and_sloppy_code_is_ignored() {
 
 #[test]
 fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
-    for source in [
-        "Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {value: function () { return 7; }}); String(Object(Symbol()))",
-        "var w = Object(Symbol()); Object.defineProperty(w, Symbol.toPrimitive, {value: function () { return 1; }}); w + 1",
-    ] {
-        let error = eval(source).unwrap_err();
-        assert!(
-            error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
-            "{source}\n{error}"
-        );
-    }
+    let source = "var w = Object(Symbol()); Object.defineProperty(w, Symbol.toPrimitive, {value: function () { return 1; }}); w + 1";
+    let error = eval(source).unwrap_err();
+    assert!(
+        error.contains("Unsupported") && error.contains("Symbol.toPrimitive"),
+        "{source}\n{error}"
+    );
 }
 
 #[test]

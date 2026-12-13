@@ -234,10 +234,6 @@ fn a_replaced_hook_is_unsupported_not_ignored() {
         "Symbol.toPrimitive",
     );
     refused(
-        "class X extends String { toString() { return 'T'; } } String(new X('a'))",
-        "Symbol.toPrimitive",
-    );
-    refused(
         "class X extends Boolean { [Symbol.toPrimitive]() { return 1; } } new X(true) + 1",
         "Symbol.toPrimitive",
     );

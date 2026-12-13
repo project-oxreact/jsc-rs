@@ -1,0 +1,56 @@
+String toString ab
+String valueOf s
+String valueOf only [object Object]
+String order 5 [t,v]
+String toprim P [p:string]
+String toprim obj TypeError: Symbol.toPrimitive returned an object
+String none callable TypeError: No default value
+String null proto TypeError: No default value
+String throw RangeError: boom
+new String hook 3objectb
+String sym Symbol(d) Symbol()
+new String sym TypeError: Cannot convert a symbol to a string
+String sym obj TypeError: Cannot convert a symbol to a string
+String result sym TypeError: Cannot convert a symbol to a string
+new String result sym TypeError: Cannot convert a symbol to a string
+String toprim sym TypeError: Cannot convert a symbol to a string
+String bigint 105
+String arr 1,2,3,,,x
+String arr hook A,B [a,b]
+String arr toprim Tstring
+String arr join J
+String arr toString TS
+String arr sym TypeError: Cannot convert a symbol to a string
+String empty []undefinednulltrue01e+210.1
+String extra Aa
+String wrapper 5falsew7
+String wrapper override ov
+String wrapper valueOf only 5
+String Date dt
+String fn ft
+String err etTypeError: t
+String this yes
+String getter Gg
+String proto OP
+String plain [object Object]/a/gError: e
+inst plain abc
+wrapper valueOf override ab
+nested arr hook n
+arr sparse 1,,3,,
+proxy hook pxSymbol(Symbol.toPrimitive),toString
+typed 1,2
+wasm [object WebAssembly.Global]
+regexp err /x/gRangeError: r
+fn own toString fs
+class KS
+cycle RangeError: Maximum call stack size exceeded.
+deep 1
+replaced Symbol hook 7 1
+replaced Symbol hook symbol TypeError: Cannot convert a symbol to a string
+replaced BigInt toString T 1
+replaced Number toString NT 1
+replaced Boolean valueOf false
+wasm own toString x
+wasm global [object WebAssembly.Global]
+null proto map TypeError: No default value
+toprim own on array Astring

@@ -209,8 +209,9 @@ fn a_tag_decides_the_string_form_and_a_shadowing_property_wins() {
     // The inherited tag is not writable, so an assignment leaves it alone.
     let assigned = "var m = new Map(); m[Symbol.toStringTag] = 'X'; String(m)";
     assert_eq!(text(assigned), "[object Map]");
-    let removed = "var m = new Map(); Object.setPrototypeOf(m, null); String(m)";
-    assert_eq!(text(removed), "[object Object]");
+    // Without a prototype there is no toString to reach, so the conversion fails.
+    let removed = "var m = new Map(); Object.setPrototypeOf(m, null); var r; try { String(m); } catch (e) { r = e.name + ': ' + e.message; } r";
+    assert_eq!(text(removed), "TypeError: No default value");
 }
 
 #[test]
@@ -287,19 +288,11 @@ fn extracted_string_iterator_requires_a_receiver() {
 fn protocols_that_need_a_script_call_name_themselves() {
     for (source, protocol) in [
         (
-            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; +o",
-            "Symbol.toPrimitive",
-        ),
-        (
             "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o * 2",
             "Symbol.toPrimitive",
         ),
         (
             "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o + ''",
-            "Symbol.toPrimitive",
-        ),
-        (
-            "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; String(o)",
             "Symbol.toPrimitive",
         ),
         (

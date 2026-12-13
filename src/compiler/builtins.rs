@@ -2175,6 +2175,21 @@ impl Builtin {
                         opcode: "op_call",
                     });
                 }
+                // Reading the tag of a proxy would run its traps.
+                if matches!(first, RuntimeValue::Object(object) if object.is_proxy()) {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "Proxy operation",
+                    });
+                }
+                // The source text of a function is not kept, so its default
+                // string would be a wrong one.
+                if matches!(first, RuntimeValue::Object(object) if object.is_callback()) {
+                    return Err(Error::Unsupported {
+                        offset: self.offset,
+                        opcode: "Function.prototype.toString",
+                    });
+                }
                 let text = runtime.regexp_string(first, site)?;
                 let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
                 return Ok(RuntimeValue::String(units.into_owned().into()));

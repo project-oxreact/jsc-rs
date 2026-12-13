@@ -359,10 +359,32 @@ impl Runtime<'_> {
             Some(R::Symbol(_)) if construct => {
                 return Err(crate::interpreter::symbol_string_error());
             }
-            Some(value @ R::Object(_)) => match value.intrinsic_string()? {
-                Some(text) => text,
-                None => value.to_js_string(),
-            },
+            Some(value @ R::Object(object)) => {
+                // The compiler converts an argument that is written at the
+                // call, hooks and all. An object that arrives here came through
+                // a call the compiler cannot see, such as `[x].map(String)`,
+                // and its script methods cannot run from inside this one.
+                // A function has no source text to give either.
+                if object.is_callback() {
+                    return Err(Error::Unsupported {
+                        offset,
+                        opcode: "Function.prototype.toString",
+                    });
+                }
+                match value.intrinsic_string()? {
+                    Some(text) => text,
+                    None if object.has("toString".into())?
+                        || object.has_to_primitive()?
+                        || (value.is_array() && object.has("join".into())?) =>
+                    {
+                        return Err(Error::Unsupported {
+                            offset,
+                            opcode: "Symbol.toPrimitive",
+                        });
+                    }
+                    None => value.to_js_string(),
+                }
+            }
             Some(value) => value.to_js_string(),
         };
         if construct {

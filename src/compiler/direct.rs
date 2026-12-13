@@ -455,6 +455,13 @@ impl Compiler<'_> {
             // the number, or the BigInt's number, is taken.
             *first = self.primitive(*first, call, conversion::Hint::Number)?;
         }
+        if let Callee::Host(Host::String) = callee
+            && let Some(first) = inputs.first_mut()
+        {
+            // ToString runs the argument's conversion hooks in order before
+            // the string, or the wrapper around it, is made.
+            *first = self.string_argument(*first, call)?;
+        }
         if let Callee::Host(Host::Symbol(SymbolMethod::For)) = callee
             && !construct
         {

@@ -292,7 +292,6 @@ fn big_ints_and_wasm_globals_keep_their_conversions() {
 fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
     for source in [
         "var old = Number.prototype.valueOf; Number.prototype.valueOf = function () { return 42; }; new Number(1) + 1",
-        "Number.prototype.toString = function () { return 'T'; }; String(new Number(1))",
         "var n = new Number(1); n.valueOf = function () { return 9; }; n + 1",
         "var n = new Number(1); Object.defineProperty(n, Symbol.toPrimitive, {value: function () { return 9; }}); n + 1",
         "Boolean.prototype.valueOf = function () { return true; }; new Boolean(false) + 1",
