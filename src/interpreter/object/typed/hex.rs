@@ -115,8 +115,11 @@ impl Runtime<'_> {
         let count = units.len() / 2;
         let reserved = self.allocate(count as u64, site)?;
         let buffer = ArrayBuffer::new(reserved);
-        let view = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved))
-            .map_err(|error| self.buffer_error(error, site))?;
+        let view =
+            TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved)).map_err(|error| {
+                self.realm().unreserve(reserved);
+                self.buffer_error(error, site)
+            })?;
         if let Err(error) = view.set_from_hex(&units) {
             self.realm().unreserve(reserved);
             // The pinned constructor's invalid-character message names the

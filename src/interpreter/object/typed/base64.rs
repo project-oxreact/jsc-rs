@@ -172,8 +172,11 @@ impl Runtime<'_> {
         let count = decoded.len();
         let reserved = self.allocate(count as u64, site)?;
         let buffer = ArrayBuffer::new(reserved);
-        let view = TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved))
-            .map_err(|error| self.buffer_error(error, site))?;
+        let view =
+            TypedArray::new(&buffer, ElementType::Uint8, 0, Some(reserved)).map_err(|error| {
+                self.realm().unreserve(reserved);
+                self.buffer_error(error, site)
+            })?;
         let mut decoded = decoded;
         if !view.write_view_bytes(0, &mut decoded) {
             self.realm().unreserve(reserved);

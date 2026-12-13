@@ -1835,8 +1835,10 @@ impl Runtime<'_> {
         let reserved = self.allocate(max.unwrap_or(length), site)?;
         let buffer = match max {
             None => ArrayBuffer::new(reserved),
-            Some(_) => ArrayBuffer::new_resizable(length as usize, reserved)
-                .map_err(|error| self.buffer_error(error, site))?,
+            Some(_) => ArrayBuffer::new_resizable(length as usize, reserved).map_err(|error| {
+                self.realm().unreserve(reserved);
+                self.buffer_error(error, site)
+            })?,
         };
         self.realm()
             .new_buffer_object(buffer, reserved)
@@ -2082,8 +2084,11 @@ impl Runtime<'_> {
         let bytes = length.saturating_mul(element.size() as u64);
         let reserved = self.allocate(bytes, site)?;
         let buffer = ArrayBuffer::new(reserved);
-        let view = TypedArray::new(&buffer, element, 0, Some(length as usize))
-            .map_err(|error| self.buffer_error(error, site))?;
+        let view =
+            TypedArray::new(&buffer, element, 0, Some(length as usize)).map_err(|error| {
+                self.realm().unreserve(reserved);
+                self.buffer_error(error, site)
+            })?;
         let object = self.realm().new_buffer_object(buffer, reserved)?;
         self.realm().new_view_object(&object, view)
     }
@@ -2298,6 +2303,87 @@ mod tests {
             .get(&"buffer".encode_utf16().collect::<Vec<_>>())
             .unwrap();
         assert!(buffer.object().unwrap().is_array_buffer());
+    }
+
+    // A transfer reserves the new storage and returns the old at once, not at the next
+    // collection, and a resizable buffer reserves its maximum, before and after.
+    #[test]
+    fn transfer_and_detach_return_storage_at_once() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        let options = |max: f64| -> R {
+            let object = realm.create(None).unwrap();
+            let R::Object(handle) = &object else { panic!() };
+            handle
+                .put("maxByteLength".into(), count(max), false, true)
+                .unwrap();
+            object
+        };
+        let buffer = runtime
+            .construct_array_buffer(&[count(1024.0)], true, SITE)
+            .unwrap();
+        let R::Object(handle) = &buffer else { panic!() };
+        assert_eq!(realm.typed.reserved.get(), 1024);
+        let moved = runtime
+            .transfer_array_buffer(handle, &[count(4096.0)], false, SITE)
+            .unwrap();
+        // The old buffer is detached and holds nothing; only the new one is reserved.
+        assert_eq!(realm.typed.reserved.get(), 4096);
+        let R::Object(moved) = &moved else { panic!() };
+        assert!(
+            runtime
+                .shell_transfer_array_buffer(&[R::Object(moved.clone())], SITE)
+                .is_ok()
+        );
+        assert_eq!(realm.typed.reserved.get(), 0);
+        // Detaching again is a no-op that gives nothing back twice.
+        runtime
+            .shell_transfer_array_buffer(&[R::Object(moved.clone())], SITE)
+            .unwrap();
+        assert_eq!(realm.typed.reserved.get(), 0);
+
+        let growable = runtime
+            .construct_array_buffer(&[count(8.0), options(65536.0)], true, SITE)
+            .unwrap();
+        let R::Object(growable) = &growable else {
+            panic!()
+        };
+        assert_eq!(realm.typed.reserved.get(), 65536);
+        let fixed = runtime
+            .transfer_array_buffer(growable, &[count(16.0)], true, SITE)
+            .unwrap();
+        assert_eq!(realm.typed.reserved.get(), 16);
+        let R::Object(fixed) = &fixed else { panic!() };
+        let kept = runtime
+            .transfer_array_buffer(fixed, &[], false, SITE)
+            .unwrap();
+        assert_eq!(realm.typed.reserved.get(), 16);
+        drop(kept);
+        realm.space.vm().collect().unwrap();
+        realm.prune();
+        // Cells that died hold nothing, however often the storage moved.
+        assert_eq!(realm.typed.reserved.get(), 0);
+    }
+
+    // A failed construction leaves nothing reserved.
+    #[test]
+    fn failed_constructions_reserve_nothing() {
+        let realm = Rc::new(Realm::default());
+        let runtime = Runtime::new(&realm);
+        let options = realm.create(None).unwrap();
+        let R::Object(handle) = &options else {
+            panic!()
+        };
+        handle
+            .put("maxByteLength".into(), count(4.0), false, true)
+            .unwrap();
+        let result = runtime.construct_array_buffer(&[count(8.0), options], true, SITE);
+        assert!(result.is_err());
+        assert_eq!(realm.typed.reserved.get(), 0);
+        let result = runtime.construct_typed_array(ElementType::Uint32, &[count(-1.0)], true, SITE);
+        assert!(result.is_err());
+        assert_eq!(realm.typed.reserved.get(), 0);
+        assert_eq!(realm.typed.len(), 0);
     }
 
     // A request over either limit is refused without leaving a reservation behind.
