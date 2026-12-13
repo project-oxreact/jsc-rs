@@ -195,7 +195,7 @@ fn trunc_i64_u(x: f64) -> Result<u64, Trap> {
 
 /// Runs the numeric instruction with opcode `op` (`0x45..=0xc4`) on the top of
 /// `stack`.
-pub(super) fn execute(op: u8, stack: &mut Stack) -> Result<(), Trap> {
+pub(crate) fn execute(op: u8, stack: &mut Stack) -> Result<(), Trap> {
     match op {
         // i32 comparisons.
         0x45 => unary(stack, |a| Ok(flag(a as u32 == 0))),

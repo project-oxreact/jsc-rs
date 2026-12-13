@@ -845,8 +845,17 @@ pub(super) fn drive(
     }
 
     loop {
-        let op = *func.code.get(pc).ok_or(Trap::Inconsistent)?;
-        pc += 1;
+        let op = if let Some(plan) = &func.plan {
+            // No replay. A compiled block publishes its frame before the
+            // shared runtime performs the terminal operation exactly once.
+            let (next, op) = plan.execute(pc, base, &mut state.stack)?;
+            pc = next;
+            op
+        } else {
+            let op = *func.code.get(pc).ok_or(Trap::Inconsistent)?;
+            pc += 1;
+            op
+        };
         match op {
             Op::Unreachable => return Err(Trap::Unreachable.into()),
             Op::Throw { tag, count } => {
@@ -1150,7 +1159,7 @@ pub(super) fn drive(
                 let value = state.pop()?;
                 state.push(u64::from(value == super::NULL_REF));
             }
-            Op::Const(value) => state.push(value),
+            Op::Const(value) | Op::Number(value, _) => state.push(value),
             Op::Numeric(op) => numeric::execute(op, &mut state.stack)?,
             Op::TruncSat(op) => numeric::truncate_saturating(op, &mut state.stack)?,
         }

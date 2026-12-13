@@ -356,10 +356,12 @@ use crate::wasm_module::{
 };
 use crate::wasm_validate::{self, ValidateError};
 
-mod compile;
+pub(crate) mod compile;
+#[cfg(test)]
+mod compiler_tests;
 mod host;
 mod interp;
-mod numeric;
+pub(crate) mod numeric;
 mod shared;
 
 #[cfg(test)]
@@ -944,6 +946,16 @@ fn link_imports(
 }
 
 impl Instance {
+    /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
+    pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
+        crate::wasm_compiler::install(&mut self.funcs, &self.linked.signatures)
+    }
+
+    /// Installed functions and actual block entries since installation.
+    pub fn b3_report(&self) -> crate::wasm_compiler::Report {
+        crate::wasm_compiler::report(&self.funcs)
+    }
+
     /// Instantiates an import-free `bytes` with the default [`Limits`]. A
     /// module that imports anything is refused as unsupported; use
     /// [`with_imports`](Instance::with_imports) to link it.
@@ -1164,6 +1176,16 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
+    pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
+        crate::wasm_compiler::install(&mut self.funcs, &self.linked.signatures)
+    }
+
+    /// Installed functions and actual block entries since installation.
+    pub fn b3_report(&self) -> crate::wasm_compiler::Report {
+        crate::wasm_compiler::report(&self.funcs)
+    }
+
     /// Applies the element and data segments and runs the start function,
     /// with `fuel` to run on, over the same `bytes` that were prepared.
     pub fn finish(self, bytes: &[u8], fuel: u64) -> Result<Instance, InstantiateError> {

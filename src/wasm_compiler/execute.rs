@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Portable execution of the lowered SSA. Evaluate in program order,
+//! including unused trapping operations. No interpreter PC is consulted
+//! between the block entry and the recovery boundary.
+
+use super::{Plan, scalar};
+use crate::b3::{Opcode::*, Value, ValueId};
+use crate::wasm_exec::{Trap, compile::Op, numeric};
+
+impl Plan {
+    #[inline(never)]
+    pub(crate) fn execute(
+        &self,
+        pc: usize,
+        base: usize,
+        stack: &mut Vec<u64>,
+    ) -> Result<(usize, Op), Trap> {
+        let block = &self.block;
+        if pc != 0 || stack.len().checked_sub(base) != Some(block.inputs) {
+            return Err(Trap::Inconsistent);
+        }
+        self.ir_entries.set(self.ir_entries.get().saturating_add(1));
+        let ids = self.proc.block_values(block.id);
+        let start = ids[0].index();
+        let mut words = Vec::with_capacity(ids.len());
+        let mut args = Vec::with_capacity(2);
+        for &id in ids {
+            let v = self.proc.value(id);
+            let read = |i: usize| words[(v.child(i).index() - start) as usize];
+            let word = match v.opcode() {
+                Const32 => u64::from(v.as_const32().ok_or(Trap::Inconsistent)? as u32),
+                Const64 => v.as_const64().ok_or(Trap::Inconsistent)? as u64,
+                ConstFloat => u64::from(v.as_const_float().ok_or(Trap::Inconsistent)?.to_bits()),
+                ConstDouble => v.as_const_double().ok_or(Trap::Inconsistent)?.to_bits(),
+                ArgumentReg => {
+                    stack[base + v.as_argument_reg().ok_or(Trap::Inconsistent)?.index() as usize]
+                }
+                BitwiseCast => read(0),
+                Trunc => u64::from(read(0) as u32),
+                Select => {
+                    if read(0) != 0 {
+                        read(1)
+                    } else {
+                        read(2)
+                    }
+                }
+                Return | Oops => break,
+                _ => self.operation(v, &mut args, |child| {
+                    words[(child.index() - start) as usize]
+                })?,
+            };
+            words.push(word);
+        }
+        stack.truncate(base);
+        stack.extend(
+            block
+                .outputs
+                .iter()
+                .map(|id| words[(id.index() - start) as usize]),
+        );
+        Ok((block.next, block.exit))
+    }
+
+    fn operation(
+        &self,
+        v: &Value,
+        args: &mut Vec<u64>,
+        read: impl Fn(ValueId) -> u64,
+    ) -> Result<u64, Trap> {
+        let ty = self.proc.value(v.child(0)).ty();
+        let op = scalar::semantics(v.opcode(), ty).ok_or(Trap::Inconsistent)?;
+        args.clear();
+        args.extend(v.children().iter().copied().map(read));
+        numeric::execute(op, args)?;
+        args.pop().ok_or(Trap::Inconsistent)
+    }
+}

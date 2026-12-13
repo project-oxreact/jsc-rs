@@ -27,7 +27,7 @@ use super::{InstantiateError, numeric};
 /// A branch: where to go, how many values to carry, and the operand height
 /// (relative to the function's operand base) to unwind to first.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Branch {
+pub(crate) struct Branch {
     pub target: u32,
     pub keep: u32,
     pub height: u32,
@@ -35,7 +35,7 @@ pub(super) struct Branch {
 
 /// One executor instruction.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Op {
+pub(crate) enum Op {
     Unreachable,
     /// Unconditional jump with no stack effect (the end of a `then` arm).
     Jump(u32),
@@ -123,6 +123,7 @@ pub(super) enum Op {
         non_null: bool,
     },
     Const(u64),
+    Number(u64, ValueType),
     Numeric(u8),
     TruncSat(u8),
 }
@@ -130,7 +131,7 @@ pub(super) enum Op {
 /// A protected range excludes every catch arm, including its siblings.
 /// Nested handlers are emitted before enclosing ones, in declaration order.
 #[derive(Debug)]
-pub(super) struct Handler {
+pub(crate) struct Handler {
     pub range: std::ops::Range<usize>,
     pub scope: usize,
     pub delegate: Option<usize>,
@@ -143,9 +144,11 @@ pub(super) struct Handler {
 
 /// A translated function.
 #[derive(Debug)]
-pub(super) struct Func {
+pub(crate) struct Func {
     /// Canonical id of its type: equal for structurally equal types.
     pub type_id: u32,
+    pub local_types: Vec<u8>,
+    pub plan: Option<Box<crate::wasm_compiler::Plan>>,
     pub params: u32,
     pub results: u32,
     /// Declared locals, not counting the parameters.
@@ -246,7 +249,7 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
         .ok_or_else(|| inconsistent("type id out of range"))?;
 
     let mut reader = Reader::new(body);
-    let locals = read_locals(&mut reader)?;
+    let (locals, local_types) = read_locals(&mut reader)?;
     let mut compiler = Compiler {
         env,
         reader,
@@ -272,6 +275,8 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
     };
     compiler.run()?;
     Ok(Func {
+        local_types,
+        plan: None,
         type_id,
         params,
         results,
@@ -299,7 +304,8 @@ fn scalar_slot(reader: &mut Reader<'_>, ty: u8) -> Res<bool> {
 }
 
 /// Reads the local declarations and returns the count of declared locals.
-fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
+fn read_locals(reader: &mut Reader<'_>) -> Res<(u32, Vec<u8>)> {
+    let mut types = Vec::new();
     let groups = reader
         .parse_var_uint32()
         .ok_or_else(|| inconsistent("local declarations"))?;
@@ -314,11 +320,16 @@ fn read_locals(reader: &mut Reader<'_>) -> Res<u32> {
         if !scalar_slot(reader, ty)? {
             return Err(unsupported("vector locals"));
         }
+        // Only retain the local prefix addressable by the B3 block ABI.
+        types.resize(
+            (types.len().saturating_add(count as usize)).min(crate::b3::GPR_COUNT as usize),
+            ty,
+        );
         total = total
             .checked_add(count)
             .ok_or_else(|| inconsistent("too many locals"))?;
     }
-    Ok(total)
+    Ok((total, types))
 }
 
 impl Compiler<'_> {
@@ -786,28 +797,28 @@ impl Compiler<'_> {
                     .reader
                     .parse_var_int32()
                     .ok_or_else(|| inconsistent("i32 constant"))?;
-                self.emit(Op::Const(u64::from(value as u32)), 0, 1)?;
+                self.emit(Op::Number(u64::from(value as u32), ValueType::I32), 0, 1)?;
             }
             0x42 => {
                 let value = self
                     .reader
                     .parse_var_int64()
                     .ok_or_else(|| inconsistent("i64 constant"))?;
-                self.emit(Op::Const(value as u64), 0, 1)?;
+                self.emit(Op::Number(value as u64, ValueType::I64), 0, 1)?;
             }
             0x43 => {
                 let bits = self
                     .reader
                     .parse_uint32()
                     .ok_or_else(|| inconsistent("f32 constant"))?;
-                self.emit(Op::Const(u64::from(bits)), 0, 1)?;
+                self.emit(Op::Number(u64::from(bits), ValueType::F32), 0, 1)?;
             }
             0x44 => {
                 let bits = self
                     .reader
                     .parse_uint64()
                     .ok_or_else(|| inconsistent("f64 constant"))?;
-                self.emit(Op::Const(bits), 0, 1)?;
+                self.emit(Op::Number(bits, ValueType::F64), 0, 1)?;
             }
             0xd0 => {
                 let heap_type = self

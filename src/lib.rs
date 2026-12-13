@@ -56,6 +56,7 @@ pub mod typed_sort;
 pub mod uri;
 pub mod values;
 pub mod wasm;
+pub mod wasm_compiler;
 pub mod wasm_exec;
 pub mod wasm_module;
 pub mod wasm_stream;
