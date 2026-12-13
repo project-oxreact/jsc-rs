@@ -315,26 +315,21 @@ fn pinned_group_by_stress_files_document_known_gaps() {
             .expect("WEBKIT_SOURCE must name the pinned WebKit checkout"),
     );
     let (native, lib) = native_shell();
-    for (name, reason) in [
-        // Both comparison helpers reach JSON.stringify with a script replacer.
-        (
-            "object-groupBy.js",
-            r#"Unsupported { offset: 475, opcode: "op_call" }"#,
-        ),
-        (
-            "map-groupBy.js",
-            r#"Unsupported { offset: 17, opcode: "op_call" }"#,
-        ),
-    ] {
+    for name in ["object-groupBy.js", "map-groupBy.js"] {
         let path = root.join("JSTests/stress").join(name);
         let expected = run_file(&native, Some(&lib), &path);
         let actual = run_file(env!("CARGO_BIN_EXE_jsc").as_ref(), None, &path);
         assert_success(&format!("native {name}"), &expected);
-        assert!(!actual.status.success(), "{name} unexpectedly ran");
-        assert!(
-            String::from_utf8_lossy(&actual.stderr).contains(reason),
-            "{name} should stop at {reason:?}: {:?}",
-            String::from_utf8_lossy(&actual.stderr)
-        );
+        // The position of the unsupported call changes with bytecode
+        // layout. Require a single diagnostic with a valid instruction
+        // offset and the same opcode, and no partial script output.
+        assert_eq!(actual.status.code(), Some(1), "{name}");
+        assert!(actual.stdout.is_empty(), "{name}");
+        let diagnostic = std::str::from_utf8(&actual.stderr).unwrap().trim_end();
+        let offset = diagnostic
+            .strip_prefix("Execution error: Unsupported { offset: ")
+            .and_then(|tail| tail.strip_suffix(r#", opcode: "op_call" }"#))
+            .and_then(|value| value.parse::<usize>().ok());
+        assert!(offset.is_some(), "{name}: {diagnostic}");
     }
 }
