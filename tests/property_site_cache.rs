@@ -135,6 +135,59 @@ fn put_plans_refuse_prototype_accessors_and_new_properties_before_effects() {
 }
 
 #[test]
+fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
+    let source = "
+        function hasX(o) { return 'x' in o; }
+        function hasM(o) { return 'm' in o; }
+        let proto = { x: 1 };
+        let child = Object.create(proto);
+        let sum = 0;
+        for (let i = 0; i < 8; i++) {
+            sum += hasX(child) ? 1 : 0;
+            sum += hasM(child) ? 10 : 0;
+        }
+        gc();
+        proto.m = 2;
+        sum += hasM(child) ? 1 : 0;
+        delete proto.x;
+        sum += hasX(child) ? 1 : 0;
+        Object.setPrototypeOf(child, { x: 3 });
+        sum += hasX(child) ? 1 : 0;
+        sum += hasM(child) ? 1 : 0;
+        let getterCalls = 0;
+        let acc = { get x() { getterCalls++; return 1; } };
+        for (let i = 0; i < 8; i++) sum += hasX(acc) ? 1 : 0;
+        let proxyHits = 0;
+        let proxy = new Proxy({ x: 1 }, { has(t, k) { proxyHits++; return k in t; } });
+        for (let i = 0; i < 8; i++) sum += hasX(proxy) ? 1 : 0;
+        let arr = [1, 2];
+        for (let i = 0; i < 8; i++) {
+            sum += (0 in arr ? 1 : 0) + (9 in arr ? 1 : 0);
+        }
+        let typed = new Uint8Array(2);
+        for (let i = 0; i < 8; i++) sum += (0 in typed ? 1 : 0) + (9 in typed ? 1 : 0);
+        print(sum, getterCalls, proxyHits, 0 in arr, 9 in arr);
+        sum + getterCalls + proxyHits;
+    ";
+    let run = assert_same_as_uncached(source);
+    let stats = &run.stats;
+    assert!(stats.hits >= 8, "{stats:?}");
+    assert!(stats.absences >= 1, "{stats:?}");
+    assert!(stats.invalidations >= 1, "{stats:?}");
+    assert!(
+        stats.slow(SlowReason::StaleSnapshot) >= 1,
+        "array index presence checks must refuse the shape cache: {stats:?}"
+    );
+    assert!(
+        run.events
+            .iter()
+            .any(|event| event.kind == jsc_rs::inline_cache::AccessKind::In),
+        "{:?}",
+        run.events
+    );
+}
+
+#[test]
 fn deep_inherited_and_negative_plans_survive_replacement_getters_and_gc() {
     let source = "
         function rX(o) { return o.x; }

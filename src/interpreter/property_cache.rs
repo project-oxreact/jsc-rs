@@ -11,7 +11,7 @@
 use super::Error;
 use crate::inline_cache::{AccessKind, Holder, PropertyInlineCache, SlowReason};
 use crate::interpreter::RuntimeValue as R;
-use crate::interpreter::object::{CachedGet, CachedPut, Realm};
+use crate::interpreter::object::{CachedGet, CachedIn, CachedPut, Realm};
 use crate::property::PropertyKey;
 use crate::values::ValueBits as Word;
 use std::collections::HashMap;
@@ -196,6 +196,53 @@ impl PropertyCacheSession {
                 Ok(None)
             }
             CachedGet::Ineligible => {
+                self.stats.ineligible += 1;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Tries one guarded `in` presence check. `Some` is the final boolean;
+    /// `None` means the caller must run the ordinary algorithm.
+    pub(crate) fn contains(
+        &mut self,
+        realm: &Rc<Realm>,
+        site: PropertySite,
+        base: &R,
+        key: &PropertyKey,
+    ) -> Result<Option<bool>, Error> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let Some(cache) = self.site(site, AccessKind::In, key) else {
+            self.stats.ineligible += 1;
+            return Ok(None);
+        };
+        let (outcome, invalidated) = realm.cached_in(base, key, &mut cache.cache)?;
+        if invalidated {
+            self.stats.invalidations += 1;
+        }
+        match outcome {
+            CachedIn::Present(holder) => {
+                self.stats.lookups += 1;
+                self.stats.hits += 1;
+                self.record(site, AccessKind::In, PropertyCacheOutcome::Hit(holder));
+                Ok(Some(true))
+            }
+            CachedIn::Absent => {
+                self.stats.lookups += 1;
+                self.stats.absences += 1;
+                self.record(site, AccessKind::In, PropertyCacheOutcome::Absent);
+                Ok(Some(false))
+            }
+            CachedIn::Slow(reason) => {
+                self.stats.lookups += 1;
+                self.stats.misses += 1;
+                self.stats.record_slow(reason);
+                self.record(site, AccessKind::In, PropertyCacheOutcome::Miss(reason));
+                Ok(None)
+            }
+            CachedIn::Ineligible => {
                 self.stats.ineligible += 1;
                 Ok(None)
             }

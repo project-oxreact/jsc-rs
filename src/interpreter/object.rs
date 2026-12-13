@@ -1353,7 +1353,40 @@ pub(crate) enum CachedPut {
     Ineligible,
 }
 
+/// The guarded result of one cached presence check.
+pub(crate) enum CachedIn {
+    /// A data or accessor property exists at this holder.
+    Present(crate::inline_cache::Holder),
+    /// Every guarded prototype was searched and the property is absent.
+    Absent,
+    /// The site must use the ordinary `in` algorithm.
+    Slow(crate::inline_cache::SlowReason),
+    /// The receiver is not an ordinary object this cache models.
+    Ineligible,
+}
+
 impl Realm {
+    /// The receivers this shape cache can decide without running script: an
+    /// ordinary object whose named properties live in its structure. Proxies,
+    /// typed views, callbacks, arguments, wrappers and Wasm objects have
+    /// separate internal slots.
+    fn ordinary_for_cache(base: &R) -> Option<&ObjectRef> {
+        let R::Object(object) = base else {
+            return None;
+        };
+        if object.is_proxy()
+            || object.is_bound()
+            || object.is_callback()
+            || object.is_arguments()
+            || object.is_primitive_wrapper()
+            || object.typed_slot().is_some()
+            || object.is_wasm()
+        {
+            return None;
+        }
+        Some(object)
+    }
+
     /// Guarded ordinary-object property read via [`crate::inline_cache::PropertyInlineCache`]
     /// and [`crate::objects::ObjectSpace`]'s live [`crate::shapes::ShapeGraph`].
     ///
@@ -1368,19 +1401,9 @@ impl Realm {
     ) -> Result<(CachedGet, bool), Error> {
         use crate::inline_cache::Decision;
 
-        let R::Object(object) = base else {
+        let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedGet::Ineligible, false));
         };
-        if object.is_proxy()
-            || object.is_bound()
-            || object.is_callback()
-            || object.is_arguments()
-            || object.is_primitive_wrapper()
-            || object.typed_slot().is_some()
-            || object.is_wasm()
-        {
-            return Ok((CachedGet::Ineligible, false));
-        }
         let (decision, holder, invalidated) = self
             .space
             .property_cache_decide(object.0.id, key, cache)
@@ -1427,6 +1450,32 @@ impl Realm {
         }
     }
 
+    /// Guarded ordinary-object presence check for the `in` operator. Accessors
+    /// count as present but are never invoked, so this can use a cache case
+    /// that a read must treat as slow.
+    pub(crate) fn cached_in(
+        self: &Rc<Self>,
+        base: &R,
+        key: &crate::property::PropertyKey,
+        cache: &mut crate::inline_cache::PropertyInlineCache,
+    ) -> Result<(CachedIn, bool), Error> {
+        use crate::inline_cache::Decision;
+
+        let Some(object) = Self::ordinary_for_cache(base) else {
+            return Ok((CachedIn::Ineligible, false));
+        };
+        let (decision, _holder, invalidated) = self
+            .space
+            .property_cache_decide(object.0.id, key, cache)
+            .map_err(|_| Error::Heap)?;
+        let outcome = match decision {
+            Decision::Hit { holder, .. } => CachedIn::Present(holder),
+            Decision::Absent => CachedIn::Absent,
+            Decision::Slow(reason) => CachedIn::Slow(reason),
+        };
+        Ok((outcome, invalidated))
+    }
+
     /// Guarded ordinary-object own writable data property write via
     /// [`crate::inline_cache::PropertyInlineCache`] and `Vm::write`.
     ///
@@ -1442,19 +1491,9 @@ impl Realm {
     ) -> Result<(CachedPut, bool), Error> {
         use crate::inline_cache::{Decision, Holder, SlowReason};
 
-        let R::Object(object) = base else {
+        let Some(object) = Self::ordinary_for_cache(base) else {
             return Ok((CachedPut::Ineligible, false));
         };
-        if object.is_proxy()
-            || object.is_bound()
-            || object.is_callback()
-            || object.is_arguments()
-            || object.is_primitive_wrapper()
-            || object.typed_slot().is_some()
-            || object.is_wasm()
-        {
-            return Ok((CachedPut::Ineligible, false));
-        }
         let (decision, holder, invalidated) = self
             .space
             .property_cache_decide(object.0.id, key, cache)

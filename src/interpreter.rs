@@ -1175,6 +1175,7 @@ where
                         };
                         let get = op == "get_by_id" || op == "get_by_val";
                         let put = op == "put_by_id" || op == "put_by_val";
+                        let contains = op == "in_by_val";
                         if get
                             && let Some(key) = named_key(2, 2)
                             && let Some(cache) = cache.as_deref_mut()
@@ -1192,6 +1193,14 @@ where
                             if cache.put(realm, site, &base, &key, value.clone())? {
                                 continue;
                             }
+                        }
+                        if contains
+                            && let Some(key) = named_key(2, 2)
+                            && let Some(cache) = cache.as_deref_mut()
+                            && let Some(present) = cache.contains(realm, site, &read(1)?, &key)?
+                        {
+                            self.write(reg(0)?, Word::from_bool(present).into())?;
+                            continue;
                         }
                     }
                     let mut typed_put = None;
