@@ -174,6 +174,27 @@ fn typed_index_of_observable(
         && matches!(args.get(1), Some(RuntimeValue::Object(_)))
 }
 
+/// Whether this call is the default typed `lastIndexOf` with an object
+/// fromIndex, whose conversion must run in the VM. Missing and explicit
+/// undefined offsets keep the native path.
+fn typed_last_index_of_observable(
+    method: (
+        crate::objects::CollectionKind,
+        super::object::CollectionFunction,
+    ),
+    receiver: &RuntimeValue,
+    args: &[RuntimeValue],
+) -> bool {
+    matches!(
+        method,
+        (
+            _,
+            super::object::CollectionFunction::TypedMethod(TypedMethod::LastIndexOf)
+        )
+    ) && matches!(receiver, RuntimeValue::Object(target) if target.is_typed_array())
+        && matches!(args.get(1), Some(RuntimeValue::Object(_)))
+}
+
 mod dynamic;
 mod imports;
 pub(crate) use dynamic::{DynamicCode, DynamicGoal, DynamicSource, EvalCompiler};
@@ -780,6 +801,10 @@ impl<'a, B: Copy> Stack<'a, B> {
                     .is_some_and(|method| typed_index_of_observable(method, &call.receiver, args))
                 {
                     Some(BuiltinFrame::TypedIndexOfObservable)
+                } else if call.function.collection_function().is_some_and(|method| {
+                    typed_last_index_of_observable(method, &call.receiver, args)
+                }) {
+                    Some(BuiltinFrame::TypedLastIndexOfObservable)
                 } else {
                     match call.function.host_constructor() {
                         Some(HostConstructor::Collection(kind)) if construct => {
@@ -2293,6 +2318,10 @@ fn execute_script_inner<B: ScriptHost>(
                                             method, &receiver, &args,
                                         ) {
                                             Some(BuiltinFrame::TypedIndexOfObservable)
+                                        } else if typed_last_index_of_observable(
+                                            method, &receiver, &args,
+                                        ) {
+                                            Some(BuiltinFrame::TypedLastIndexOfObservable)
                                         } else {
                                             None
                                         };

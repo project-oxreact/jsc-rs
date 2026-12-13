@@ -339,6 +339,67 @@ impl Compiler<'_> {
         Ok((result, 2))
     }
 
+    /// `TypedArray.prototype.lastIndexOf` with an observable fromIndex. An
+    /// empty view returns -1 before conversion; a negative converted index is
+    /// offset from the original length, then the live length bounds a backward
+    /// strict-equality search.
+    fn typed_last_index_of_observable_frame(&mut self) -> Result<(i32, usize)> {
+        let target = FIRST_ARGUMENT as i32 - 1;
+        let search = FIRST_ARGUMENT as i32;
+        let raw_from = FIRST_ARGUMENT as i32 + 1;
+        let length = self.typed_step(TypedOp::Length { validate: true }, &[target])?;
+        let result = self.local()?;
+        let not_found = self.constant(Word::from_i32(-1))?;
+        self.mov(result, not_found)?;
+        let zero = self.constant(Word::from_i32(0))?;
+        let done = self.out.new_label();
+        let empty = self.binary(BinaryOp::StrictEq, length, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(empty)], done)?;
+        let from = self.primitive(raw_from, (0, 0), Hint::Number)?;
+        let index = self.local()?;
+        let converted = self.typed_step(TypedOp::AtIndex, &[from])?;
+        self.mov(index, converted)?;
+        let positive = self.out.new_label();
+        let below = self.binary(BinaryOp::Lt, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(below)], positive)?;
+        let adjusted = self.binary(BinaryOp::Add, index, length, 0)?;
+        self.mov(index, adjusted)?;
+        let still_below = self.binary(BinaryOp::Lt, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(still_below)], done)?;
+        self.out.bind(positive)?;
+        let live = self.typed_step(TypedOp::Length { validate: false }, &[target])?;
+        let live_empty = self.binary(BinaryOp::StrictEq, live, zero, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(live_empty)], done)?;
+        let search_label = self.out.new_label();
+        let in_live = self.binary(BinaryOp::Lt, index, live, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(in_live)], search_label)?;
+        let one = self.constant(Word::from_i32(1))?;
+        let last = self.binary(BinaryOp::Sub, live, one, 0)?;
+        self.mov(index, last)?;
+        self.out.bind(search_label)?;
+        let next = self.out.new_label();
+        let found = self.out.new_label();
+        self.out.bind(next)?;
+        let more = self.binary(BinaryOp::Ge, index, zero, 0)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(more)], done)?;
+        let value = self.get_member((target, index))?;
+        let equal = self.binary(BinaryOp::StrictEq, search, value, 0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(equal)], found)?;
+        self.emit("op_dec", &[Register(index), Unsigned(0)])?;
+        self.out.branch(opcode("op_jmp"), &[], next)?;
+        self.out.bind(found)?;
+        self.mov(result, index)?;
+        self.out.bind(done)?;
+        Ok((result, 2))
+    }
+
     /// Slow typed element store: receiver is the base, then key, original
     /// value and the caller's strictness. The frame converts the object value,
     /// repeats the store, and returns the original right-hand side.
@@ -579,6 +640,9 @@ impl Compiler<'_> {
             TypedAtObservable => return self.typed_at_observable_frame(),
             TypedIncludesObservable => return self.typed_includes_observable_frame(),
             TypedIndexOfObservable => return self.typed_index_of_observable_frame(),
+            TypedLastIndexOfObservable => {
+                return self.typed_last_index_of_observable_frame();
+            }
             TypedElementPut => return self.typed_element_put_frame(),
             DateConstruct(n) => return self.date_constructor(n),
             DateCall => return self.date_call(),
