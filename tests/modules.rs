@@ -522,3 +522,24 @@ fn request_phase_type_and_spans_survive_syntax_analysis() {
         "42"
     );
 }
+
+#[test]
+fn module_errors_keep_the_offending_utf16_range() {
+    for (source, name) in [
+        ("let a;\r\nconst a=42", "a"),
+        ("export {x as z, y as z};let x,y", "z"),
+        ("import '😀';\u{2028}export {missing}", "missing"),
+        ("import a from 'mod'; import {b as a} from 'dep'", "a"),
+    ] {
+        let units = source.encode_utf16().collect::<Vec<_>>();
+        let error = parser::parse_module(&units).unwrap_err();
+        assert_eq!(
+            String::from_utf16(&units[error.span.range()]).unwrap(),
+            name
+        );
+        assert_eq!(
+            error.span.start.offset,
+            source[..source.rfind(name).unwrap()].encode_utf16().count()
+        );
+    }
+}

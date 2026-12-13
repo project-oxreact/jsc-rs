@@ -60,7 +60,19 @@ fn output(s: &str) -> String {
                     .join(" "),
             )
         })
-        .unwrap_or_else(|e| panic!("{e:?} {lines:?}"));
+        .unwrap_or_else(|e| {
+            if let Error::Thrown {
+                value: jsc_rs::interpreter::RuntimeValue::Object(o),
+                ..
+            } = &e
+            {
+                panic!(
+                    "exception: {:?}",
+                    o.get(&units("message")).map(|v| v.to_string())
+                );
+            }
+            panic!("{e:?} {lines:?}")
+        });
     lines.join("\n")
 }
 
@@ -151,4 +163,18 @@ fn attribute_analysis_and_duplicate_keys() {
         output(source),
         "number\nnumber\nnumber\nSyntaxError: :-1\nSyntaxError: :-1\nSyntaxError: Unexpected number '3'. Expected an attribute value.:1\nSyntaxError: Unexpected identifier 'type'. A duplicate key for import attributes 'type'.:1"
     );
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_SOURCE"]
+fn pinned_module_diagnostics() {
+    for name in [
+        "modules-syntax-error.js",
+        "modules-syntax-error-with-names.js",
+        "escaped-await-as-imported-binding-name.js",
+        "async-await-module-reserved-word.js",
+    ] {
+        eprintln!("{name}");
+        pinned(name);
+    }
 }

@@ -211,6 +211,14 @@ impl<'a> Parser<'a> {
             if kind.is_resource() && (self.at("{") || self.at("[")) {
                 return Err(self.error("resource declarations require a binding identifier"));
             }
+            if self.lexer.mode == Mode::Module && self.token.kind == TokenKind::Keyword("await") {
+                return Err(self.error(if kind == DeclKind::Var {
+                    "Cannot use 'await' as a variable name in a module."
+                } else {
+                    "Cannot use 'await' as a lexical variable name in a module."
+                }));
+            }
+            let first_token = self.token.span;
             let binding = self.binding_element(Site::Declarator { allow_in })?;
             let mut names = Vec::new();
             binding.names(&mut names);
@@ -227,6 +235,19 @@ impl<'a> Parser<'a> {
                 if let Err(error) = self.declare(kind, name, span) {
                     if self.lexer.mode == Mode::Module {
                         let message = match kind {
+                            DeclKind::Let | DeclKind::Const
+                                if !matches!(binding.pattern, BindingPattern::Identifier(_)) =>
+                            {
+                                let shorthand = matches!(&binding.pattern, BindingPattern::Object(properties)
+                                    if properties.iter().any(|property| property.key.is_none() && property.value.span == span));
+                                if shorthand {
+                                    format!("duplicate shorthand binding '{name}'")
+                                } else {
+                                    format!(
+                                        "Unexpected identifier '{name}'. Cannot declare a lexical variable twice: '{name}'."
+                                    )
+                                }
+                            }
                             DeclKind::Var => format!(
                                 "Cannot declare a var variable that shadows a let/const/class variable: '{name}'."
                             ),
@@ -237,6 +258,11 @@ impl<'a> Parser<'a> {
                                 format!("Cannot declare a let variable twice: '{name}'.")
                             }
                             _ => return Err(error),
+                        };
+                        let span = if matches!(binding.pattern, BindingPattern::Identifier(_)) {
+                            first_token
+                        } else {
+                            span
                         };
                         return Err(ParseError { span, message });
                     }
@@ -293,6 +319,13 @@ impl<'a> Parser<'a> {
             MethodKind::Setter => params.push(self.binding_element(Site::Single)?),
             MethodKind::Ordinary => {
                 while !self.at(")") {
+                    if self.lexer.mode == Mode::Module
+                        && self.token.kind == TokenKind::Keyword("await")
+                    {
+                        return Err(
+                            self.error("Cannot use 'await' as a parameter name in a module.")
+                        );
+                    }
                     let param = self.binding_element(Site::List)?;
                     let last = param.rest;
                     params.push(param);

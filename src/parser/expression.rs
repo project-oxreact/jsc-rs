@@ -438,6 +438,9 @@ impl Parser<'_> {
                 if !constructors.is_empty() {
                     return Err(self.error("cannot construct import directly"));
                 }
+                if self.lexer.mode == Mode::Module && !self.at("(") {
+                    return Err(self.module_expected("import call expects one or two arguments."));
+                }
                 self.expect("(")?;
                 let specifier = self.expression(ASSIGN, true)?;
                 if self.eat(",") && !self.at(")") {

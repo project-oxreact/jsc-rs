@@ -12,7 +12,14 @@ fn unexpected(token: &TokenKind) -> String {
         TokenKind::Number { value, .. } => format!("Unexpected number '{value}'"),
         TokenKind::String(text) => format!(
             "Unexpected string literal \"{}\"",
-            String::from_utf16_lossy(text)
+            char::decode_utf16(text.iter().copied()).fold(String::new(), |mut result, unit| {
+                use std::fmt::Write;
+                match unit {
+                    Ok(c) => result.push(c),
+                    Err(e) => write!(result, "\\u{:04x}", e.unpaired_surrogate()).unwrap(),
+                }
+                result
+            })
         ),
         TokenKind::Punctuator(p) => format!("Unexpected token '{p}'"),
         _ => "Unexpected token".into(),
@@ -35,15 +42,28 @@ impl Parser<'_> {
 
 impl ParseError {
     pub(crate) fn module_diagnostic(&self, source: &[u16]) -> String {
-        let line = self.span.start.line;
+        let mut line = self.span.start.line;
         let token = || {
             Lexer::utf16(&source[self.span.start.offset..])
                 .next_token()
                 .kind
         };
         let message = match self.message.as_str() {
-            // The pinned analyzer fails after the parser has returned,
-            // leaving the shell ParserError unset.
+            text if text.starts_with("duplicate shorthand binding ") => {
+                // The parser has already consumed a shorthand name when
+                // validating its binding. Quote the following token.
+                let mut lexer = Lexer::utf16(&source[self.span.start.offset..]);
+                lexer.mode = Mode::Module;
+                lexer.next_token();
+                let next = lexer.next_token();
+                line += next.span.start.line - 1;
+                format!(
+                    "{}. Cannot declare a lexical variable twice: {}.",
+                    unexpected(&next.kind),
+                    &text["duplicate shorthand binding ".len()..]
+                )
+            }
+            // The analyzer leaves the shell ParserError unset.
             "invalid import attribute" => return "SyntaxError: :-1".into(),
             "return requires an enclosing function" => {
                 "Return statements are only valid inside functions.".into()
@@ -54,10 +74,6 @@ impl ParseError {
             "cannot construct import directly" => "Cannot use new with import.".into(),
             "line break after throw" => "Cannot have a newline after 'throw'.".into(),
             "invalid local export name" => "Cannot use keyword as exported variable name.".into(),
-            "expected an export declaration" => format!(
-                "{}. Expected either a declaration or a variable statement.",
-                unexpected(&token())
-            ),
             "duplicate export 'default'" => "Only one 'default' export is allowed.".into(),
             text if text.starts_with("duplicate export ") => format!(
                 "Cannot export a duplicate name {}.",

@@ -372,7 +372,7 @@ impl Parser<'_> {
                 Err(self.error("cannot use yield as an identifier in a generator"))
             }
             TokenKind::Keyword("await") if self.lexer.mode == Mode::Module => {
-                Err(self.error("await is reserved in modules outside async bodies"))
+                Err(self.error("Cannot use 'await' as an identifier in a module."))
             }
             TokenKind::Keyword("await") if self.await_mode != KeywordMode::Identifier => {
                 Err(self.error("cannot use await as an identifier in an async function"))

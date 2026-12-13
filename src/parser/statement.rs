@@ -621,6 +621,9 @@ impl Parser<'_> {
         }
         self.bump();
         let is_generator = self.eat("*");
+        if self.lexer.mode == Mode::Module && self.token.kind == TokenKind::Keyword("await") {
+            return Err(self.error("Cannot declare function named 'await' in a module."));
+        }
         if is_generator && !declaration && self.word("yield") {
             return Err(self.error("invalid generator function name"));
         }
@@ -628,6 +631,7 @@ impl Parser<'_> {
             return Err(self.error("invalid async function name"));
         }
         let name_span = self.token.span;
+        let mut module_conflict = None;
         let block = declaration && self.scopes.len() > self.function_scope + 1;
         let name = if declaration || !self.at("(") {
             // A nested ordinary function expression parses its private
@@ -652,16 +656,21 @@ impl Parser<'_> {
                     self.declare(DeclKind::Let, &name, name_span)?;
                 }
             } else if declaration {
-                let lexical = self.lexer.mode == Mode::Module && self.function_scope == 0;
-                self.declare(
-                    if lexical {
-                        DeclKind::Let
-                    } else {
-                        DeclKind::Var
-                    },
-                    &name,
-                    name_span,
-                )?;
+                if self.lexer.mode == Mode::Module && self.function_scope == 0 {
+                    if let Err(mut conflict) = self.declare(DeclKind::Let, &name, name_span) {
+                        let label = if is_async {
+                            "an async function"
+                        } else {
+                            "a function"
+                        };
+                        conflict.message = format!(
+                            "Cannot declare {label} that shadows a let/const/class/function variable '{name}'."
+                        );
+                        module_conflict = Some(conflict);
+                    }
+                } else {
+                    self.declare(DeclKind::Var, &name, name_span)?;
+                }
             }
             Some(name)
         } else {
@@ -674,6 +683,9 @@ impl Parser<'_> {
             is_async,
             is_generator,
         )?;
+        if let Some(error) = module_conflict {
+            return Err(error);
+        }
         if block && !self.strict() && !is_async && !is_generator {
             // Skip the declaring block's own lexical binding.
             let parent = self.scopes.len() - 2;
