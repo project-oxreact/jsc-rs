@@ -74,6 +74,14 @@ print(String(d),Date.parse(d),new Date(0).setTime(d),log);
 try{d.setFullYear({valueOf(){throw 3}})}catch(e){print(e,d.getTime())}",
         "NaN NaN Invalid Date Invalid Date Invalid Date null\n2000-01-01 946684800000 5 ssv\n3 0",
     ),
+    (
+        "let g=createGlobalObject();class D extends g.Date{}let d=new D(0),b=new Date(NaN);d.self=d;
+Object.defineProperty(b,'toISOString',{get(){throw 9}});
+print(JSON.stringify(d),JSON.stringify([b,{d}]));
+let a=new Date(0);a.toJSON=null;a.x=1;print(JSON.stringify(a));",
+        r#""1970-01-01T00:00:00.000Z" [null,{"d":"1970-01-01T00:00:00.000Z"}]
+{"toJSON":null,"x":1}"#,
+    ),
 ];
 
 #[test]

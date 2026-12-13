@@ -140,44 +140,85 @@ impl Runtime<'_> {
 }
 
 impl ObjectRef {
+    /// Check a method without running an accessor in a host-only path.
+    fn date_builtin(&self, key: PropertyKey, name: &'static str) -> Result<bool, Error> {
+        let Root { realm, id, .. } = &*self.0;
+        let mut cursor = Some(*id);
+        while let Some(cell) = cursor {
+            match realm
+                .space
+                .get_own_property(cell, &key)
+                .map_err(|_| Error::Heap)?
+            {
+                Some(Property::Data { value, .. }) => {
+                    return Ok(matches!(
+                        realm.host_constructors.borrow().get(&value), Some(f) if *f == method(name)
+                    ));
+                }
+                Some(_) => return Ok(false),
+                None => {
+                    cursor = realm
+                        .space
+                        .get_prototype_of(cell)
+                        .map_err(|_| Error::Heap)?
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn date_conversion(&self, name: &'static str) -> Result<bool, Error> {
+        let symbol = self
+            .0
+            .realm
+            .well_known_key(WellKnown::ToPrimitive)
+            .map_err(|_| Error::Heap)?;
+        Ok(self.date_builtin(symbol, "[Symbol.toPrimitive]")?
+            && self.date_builtin(name.into(), name)?)
+    }
+
+    pub(crate) fn can_format_date(&self) -> Result<bool, Error> {
+        self.date_conversion("toString")
+    }
+
     /// Numeric opcodes without a call frame may only read the slot when
     /// both steps of ToPrimitive would invoke the unmodified intrinsics.
     pub(in crate::interpreter) fn intrinsic_date_number(&self) -> Result<f64, Error> {
-        let Root { realm, id, .. } = &*self.0;
-        let builtin = |key: PropertyKey, name| -> Result<bool, Error> {
-            let mut cursor = Some(*id);
-            while let Some(cell) = cursor {
-                match realm
-                    .space
-                    .get_own_property(cell, &key)
-                    .map_err(|_| Error::Heap)?
-                {
-                    Some(Property::Data { value, .. }) => {
-                        return Ok(matches!(
-                            realm.load(value)?, R::Object(f) if f.host_constructor() == Some(method(name))
-                        ));
-                    }
-                    Some(_) => return Ok(false),
-                    None => {
-                        cursor = realm
-                            .space
-                            .get_prototype_of(cell)
-                            .map_err(|_| Error::Heap)?
-                    }
-                }
-            }
-            Ok(false)
-        };
-        let symbol = realm
-            .well_known_key(WellKnown::ToPrimitive)
-            .map_err(|_| Error::Heap)?;
-        if builtin(symbol, "[Symbol.toPrimitive]")? && builtin("valueOf".into(), "valueOf")? {
+        if self.date_conversion("valueOf")? {
             return self.date_value().ok_or(Error::Heap);
         }
         Err(Error::Unsupported {
             offset: 0,
             opcode: "Date numeric conversion",
         })
+    }
+
+    /// The iterative JSON writer cannot enter script. Only use the slot
+    /// when the observable calls all select the intrinsic implementations.
+    pub(super) fn date_json(&self, hook: Value) -> Result<Option<R>, Error> {
+        if self.0.realm.host_constructors.borrow().get(&hook) != Some(&method("toJSON")) {
+            if matches!(self.0.realm.load(hook)?, R::Object(f) if f.is_callable()?) {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "Date toJSON",
+                });
+            }
+            return Ok(None);
+        }
+        let time = self.intrinsic_date_number()?;
+        if !time.is_finite() {
+            return Ok(Some(Word::NULL.into()));
+        }
+        if !self.date_builtin("toISOString".into(), "toISOString")? {
+            return Err(Error::Unsupported {
+                offset: 0,
+                opcode: "Date toISOString",
+            });
+        }
+        let text = crate::date_utc::UtcDate::new(time)
+            .to_iso_string()
+            .map_err(|_| Error::Heap)?;
+        Ok(Some(R::text(&text)))
     }
 
     /// C snapshots share a data-only prototype within each context. Never

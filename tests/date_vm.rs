@@ -216,6 +216,10 @@ fn unsupported_paths_fail_explicitly() {
         "new Date(0).toLocaleTimeString()",
         "new Date(0).toTemporalInstant()",
         "new Date(0).toLocaleString()",
+        "let d=new Date(0);d.toJSON=()=>0;JSON.stringify(d)",
+        "let d=new Date(0);d.toISOString=()=>0;JSON.stringify([d])",
+        "let d=new Date(0);d.valueOf=()=>NaN;JSON.stringify(d)",
+        "let d=new Date(0);d.toString=()=>1;print(d)",
         "[[new Date(0)], 2].toString()",
         // These operations still lack a general ToPrimitive call path.
         "new Date(0) + 1",

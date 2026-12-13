@@ -322,19 +322,13 @@ impl Method {
     }
 }
 
-/// ToNumber for an argument. A Date converts by `valueOf`. Any other object would need
-/// user code, so it is not converted.
-fn number_of(value: &RuntimeValue) -> Option<f64> {
-    match value {
-        RuntimeValue::Object(object) => object.date_value(),
-        _ => Some(value.to_number()),
-    }
-}
-
-/// ToNumber of the first `limit` arguments, as `millisecondsFromComponents` and the setters
-/// read them. Missing ones are left out for the callee's own defaults.
+/// The VM has already converted these arguments, including any hooks.
+/// Missing arguments stay absent for the calendar operation's defaults.
 fn numbers(args: &[RuntimeValue], limit: usize) -> Option<Vec<f64>> {
-    args.iter().take(limit).map(number_of).collect()
+    args.iter()
+        .take(limit)
+        .map(|v| v.as_scalar()?.as_number())
+        .collect()
 }
 
 /// `jsCurrentTime`: whole milliseconds since the epoch.
@@ -397,6 +391,12 @@ pub(super) fn printable<'a>(
                 }
                 _ => Ok(arg.clone()),
             },
+            Some(_) if matches!(arg,RuntimeValue::Object(o) if !o.can_format_date()?) => {
+                Err(Error::Unsupported {
+                    offset,
+                    opcode: "Date print conversion",
+                })
+            }
             Some(time) => zone
                 .format(Format::DateAndTime, time)
                 .map(|text| RuntimeValue::text(&text))

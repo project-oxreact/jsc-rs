@@ -220,6 +220,10 @@ fn script_dates_share_the_context_prototype_only_when_pristine() {
         snapshot("Date.prototype.getTime=Date.prototype.setTime;new Date(0)"),
         Err(Failure::Unsupported)
     );
+    assert_eq!(
+        snapshot("delete Date.prototype[Symbol.toPrimitive];new Date(0)"),
+        Err(Failure::Unsupported)
+    );
     assert!(!ctx.has_property(proto, &source("tag")));
     OpaqueJSContext::release(id);
 }

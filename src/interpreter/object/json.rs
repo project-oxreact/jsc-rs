@@ -14,8 +14,8 @@
 //! Script revivers and replacers are unsupported. A reviver or replacer
 //! that is not a function or a property list is ignored, as
 //! it is natively, and an array `replacer` selects the property names of
-//! objects. There is no `toJSON`, no accessor property (so serialization never
-//! runs script), no `BigInt`, `Symbol`, primitive wrapper or `Date`, and no
+//! objects. Serialization supports the intrinsic Date `toJSON` but cannot
+//! run script hooks or accessors. There is no support for
 //! `JSON.rawJSON`, `JSON.isRawJSON` or `JSON[Symbol.toStringTag]`.
 //!
 //! # Bounds
@@ -502,11 +502,16 @@ impl super::Runtime<'_> {
                     Node::Object { id, array } => {
                         // JSON serialization cannot re-enter script. Reject
                         // a callable hook instead of serializing past it.
-                        if !realm.callbacks.borrow().is_empty() {
+                        let date = realm.dates.get(id).is_some();
+                        if date || !realm.callbacks.borrow().is_empty() {
                             let hook = realm
                                 .space
                                 .get(id, &to_json, id)
                                 .map_err(|e| self.fail(e, site))?;
+                            if date && let Some(result) = realm.root(id)?.date_json(hook)? {
+                                pending = Some(self.json_root(&result)?);
+                                continue;
+                            }
                             if realm.callbacks.borrow().contains_key(&hook) {
                                 return Err(Error::Unsupported {
                                     offset: site.offset,
