@@ -50,6 +50,9 @@ enum Borrowed {
     StringEndsWith,
     StringIncludes,
     StringRepeat,
+    StringTrim,
+    StringTrimStart,
+    StringTrimEnd,
 }
 
 impl Compiler<'_> {
@@ -250,9 +253,21 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "includes")?
             {
                 Some((Borrowed::StringIncludes, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "repeat")?
-                    .map(|(shadow, args)| (Borrowed::StringRepeat, shadow, args))
+            {
+                Some((Borrowed::StringRepeat, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "trim")?
+            {
+                Some((Borrowed::StringTrim, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "trimStart")?
+            {
+                Some((Borrowed::StringTrimStart, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "trimEnd")?
+                    .map(|(shadow, args)| (Borrowed::StringTrimEnd, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -323,9 +338,21 @@ impl Compiler<'_> {
                 self.string_at_shadow(p, *object, depth, call, "includes")?
             {
                 Some((Borrowed::StringIncludes, shadow, args))
-            } else {
+            } else if let Some((shadow, args)) =
                 self.string_at_shadow(p, *object, depth, call, "repeat")?
-                    .map(|(shadow, args)| (Borrowed::StringRepeat, shadow, args))
+            {
+                Some((Borrowed::StringRepeat, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "trim")?
+            {
+                Some((Borrowed::StringTrim, shadow, args))
+            } else if let Some((shadow, args)) =
+                self.string_at_shadow(p, *object, depth, call, "trimStart")?
+            {
+                Some((Borrowed::StringTrimStart, shadow, args))
+            } else {
+                self.string_at_shadow(p, *object, depth, call, "trimEnd")?
+                    .map(|(shadow, args)| (Borrowed::StringTrimEnd, shadow, args))
             }
         } else {
             None
@@ -729,6 +756,15 @@ impl Compiler<'_> {
                     matches!(host, Host::Forward(true)),
                     call,
                 )?,
+                Some((Borrowed::StringTrim, _, _)) => {
+                    self.borrowed_string_trim(StringMethod::Trim, &inputs[1..], call)?
+                }
+                Some((Borrowed::StringTrimStart, _, _)) => {
+                    self.borrowed_string_trim(StringMethod::TrimStart, &inputs[1..], call)?
+                }
+                Some((Borrowed::StringTrimEnd, _, _)) => {
+                    self.borrowed_string_trim(StringMethod::TrimEnd, &inputs[1..], call)?
+                }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };
             self.mov(result, copy)?;
@@ -1608,6 +1644,9 @@ impl Compiler<'_> {
         let native_ends_with = self.out.new_label();
         let native_includes = self.out.new_label();
         let native_repeat = self.out.new_label();
+        let native_trim = self.out.new_label();
+        let native_trim_start = self.out.new_label();
+        let native_trim_end = self.out.new_label();
         let done = self.out.new_label();
         let result = self.local()?;
         let zero = self.constant(Word::from_i32(0))?;
@@ -1623,6 +1662,9 @@ impl Compiler<'_> {
         let ten = self.constant(Word::from_i32(10))?;
         let eleven = self.constant(Word::from_i32(11))?;
         let twelve = self.constant(Word::from_i32(12))?;
+        let thirteen = self.constant(Word::from_i32(13))?;
+        let fourteen = self.constant(Word::from_i32(14))?;
+        let fifteen = self.constant(Word::from_i32(15))?;
         let count = self.constant(Word::from_i32(DYNAMIC_STRING_METHOD_COUNT))?;
         let not_applicable = self.binary(BinaryOp::Lt, mode, zero, call.0)?;
         self.out
@@ -1681,6 +1723,18 @@ impl Compiler<'_> {
         let repeat = self.binary(BinaryOp::StrictEq, mode, twelve, call.0)?;
         self.out
             .branch(opcode("op_jtrue"), &[Register(repeat)], native_repeat)?;
+        let trim = self.binary(BinaryOp::StrictEq, mode, thirteen, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(trim)], native_trim)?;
+        let trim_start = self.binary(BinaryOp::StrictEq, mode, fourteen, call.0)?;
+        self.out.branch(
+            opcode("op_jtrue"),
+            &[Register(trim_start)],
+            native_trim_start,
+        )?;
+        let trim_end = self.binary(BinaryOp::StrictEq, mode, fifteen, call.0)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(trim_end)], native_trim_end)?;
         self.out.branch(opcode("op_jmp"), &[], native_substr)?;
 
         self.out.bind(native_slice)?;
@@ -1818,6 +1872,39 @@ impl Compiler<'_> {
         let value = self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::Repeat)),
             &repeat_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_trim)?;
+        let trim_inputs = [inputs[0]];
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::Trim)),
+            &trim_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_trim_start)?;
+        let trim_start_inputs = [inputs[0]];
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::TrimStart)),
+            &trim_start_inputs,
+            call,
+            false,
+        )?;
+        self.mov(result, value)?;
+        self.out.branch(opcode("op_jmp"), &[], done)?;
+
+        self.out.bind(native_trim_end)?;
+        let trim_end_inputs = [inputs[0]];
+        let value = self.emit_call(
+            Callee::Host(Host::StringMethod(StringMethod::TrimEnd)),
+            &trim_end_inputs,
             call,
             false,
         )?;

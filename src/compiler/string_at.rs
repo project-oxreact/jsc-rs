@@ -2,8 +2,8 @@
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver and index
 // conversion order of `String.prototype.at`, `charAt`, `charCodeAt`,
-// `codePointAt`, `startsWith` and `endsWith` is adapted from WebKit at
-// revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+// `codePointAt`, `startsWith`, `endsWith`, `includes`, `repeat`, `trim`,
+// `trimStart` and `trimEnd` is adapted from WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/runtime/StringPrototype.cpp
 //     stringProtoFuncAt
@@ -12,6 +12,9 @@
 //     stringProtoFuncCodePointAt
 //     stringProtoFuncStartsWith
 //     stringProtoFuncEndsWith
+//     stringProtoFuncTrim
+//     stringProtoFuncTrimStart
+//     stringProtoFuncTrimEnd
 //
 // That file is available under the GNU Lesser General Public License, version
 // 2 or later. See COPYING.LIB in this repository.
@@ -323,6 +326,24 @@ impl Compiler<'_> {
         self.emit_call(
             Callee::Host(Host::StringMethod(StringMethod::Repeat)),
             &[receiver, count],
+            call,
+            false,
+        )
+    }
+
+    /// `trim`, `trimStart` and `trimEnd` take no converted arguments after
+    /// ToString(this).
+    pub(super) fn borrowed_string_trim(
+        &mut self,
+        method: StringMethod,
+        inputs: &[i32],
+        call: (usize, usize),
+    ) -> Result<i32> {
+        let undefined = self.constant(Word::UNDEFINED)?;
+        let receiver = self.string_receiver(inputs.first().copied().unwrap_or(undefined), call)?;
+        self.emit_call(
+            Callee::Host(Host::StringMethod(method)),
+            &[receiver],
             call,
             false,
         )

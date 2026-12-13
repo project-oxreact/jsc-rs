@@ -335,7 +335,7 @@ pub(super) enum Host {
 /// Number of virtual string methods the dynamic-key dispatcher recognizes.
 /// Native codes occupy `0..COUNT`; explicit-undefined shadows use
 /// `COUNT..2*COUNT`.
-pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 13;
+pub(super) const DYNAMIC_STRING_METHOD_COUNT: i32 = 16;
 
 impl Host {
     // A virtual builtin wins over a property farther up the chain, but
@@ -1359,6 +1359,9 @@ impl Builtin {
                         [101, 110, 100, 115, 87, 105, 116, 104] => Some(10),
                         [105, 110, 99, 108, 117, 100, 101, 115] => Some(11),
                         [114, 101, 112, 101, 97, 116] => Some(12),
+                        [116, 114, 105, 109] => Some(13),
+                        [116, 114, 105, 109, 83, 116, 97, 114, 116] => Some(14),
+                        [116, 114, 105, 109, 69, 110, 100] => Some(15),
                         _ => None,
                     })
             } else {
