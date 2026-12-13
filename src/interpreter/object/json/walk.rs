@@ -324,6 +324,13 @@ impl Output {
                 );
             }
             R::Object(o) => {
+                if let Some(text) = runtime.realm.raw_json.borrow().get(&o.0.id) {
+                    if text.len() > w.remaining() {
+                        return Err(runtime.throw("RangeError", "Out of memory", site));
+                    }
+                    w.raw(text);
+                    return Ok(false);
+                }
                 if !self.active.insert(o.0.id) {
                     return Err(runtime.throw_type_error(
                         "JSON.stringify cannot serialize cyclic structures.",

@@ -52,6 +52,8 @@ pub(crate) const MAX_STEPS: usize = 1 << 27;
 pub(crate) enum JsonMethod {
     Parse,
     Revive,
+    Raw,
+    IsRaw,
     Next,
     Holder,
     Key,
@@ -91,6 +93,8 @@ impl super::Runtime<'_> {
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
+            JsonMethod::Raw=>self.raw_json(arg(0),site),
+            JsonMethod::IsRaw=>Ok(Word::from_bool(matches!(arg(0),R::Object(o) if self.realm.raw_json.borrow().contains_key(&o.identity()))).into()),
             JsonMethod::Array => {
                 let mut item = arg(0).clone();
                 while let R::Object(ref proxy) = item
@@ -167,6 +171,33 @@ impl super::Runtime<'_> {
             | JsonMethod::AtRoot => self.json_walk(method, args, site),
             JsonMethod::Stringify => self.json_stringify(arg(0), arg(1), site),
         }
+    }
+
+    fn raw_json(&self, input: &R, site: Site<'_>) -> Result<R, Error> {
+        let text = self.json_text(input)?;
+        let syntax = |message: &str| self.throw("SyntaxError", message, site);
+        let Some(&first) = text.first() else {
+            return Err(syntax("JSON.rawJSON cannot accept empty string"));
+        };
+        for (position, unit) in [("starting", first), ("ending", text[text.len() - 1])] {
+            if matches!(unit, 9 | 10 | 13 | 32) {
+                return Err(syntax(&format!(
+                    "JSON.rawJSON cannot accept string {position} with '{}'",
+                    char::from(unit as u8)
+                )));
+            }
+        }
+        crate::json::events::validate_primitive(&text).map_err(|message| syntax(&message))?;
+        let space = &self.realm.space;
+        let id = space.new_object(None).map_err(|_| Error::Heap)?;
+        let object = self.realm.root(id)?;
+        let token = self.realm.store(R::String(text.clone()))?;
+        space
+            .create_data_property(id, &"rawJSON".into(), token)
+            .map_err(|_| Error::Heap)?;
+        space.freeze(id).map_err(|_| Error::Heap)?;
+        self.realm.raw_json.borrow_mut().insert(id, text);
+        Ok(R::Object(object))
     }
 
     /// `ToString` of the text argument.
@@ -487,6 +518,13 @@ impl super::Runtime<'_> {
                     Node::Number(number) => writer.number(number),
                     Node::String(text) => writer.string(&text),
                     Node::Object { id, array } => {
+                        if let Some(text) = realm.raw_json.borrow().get(&id) {
+                            if text.len() > writer.remaining() {
+                                return Err(out_of_memory());
+                            }
+                            writer.raw(text);
+                            continue;
+                        }
                         if self.json_data(id, &to_json)? != Some(Value::Scalar(Word::UNDEFINED))
                             || realm.root(id)?.is_callable()?
                         {

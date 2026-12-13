@@ -949,13 +949,18 @@ impl Compiler<'_> {
                 let length = self.numeric_input(first)?;
                 (Host::ArrayBuffer, vec![length, first + 1])
             }
-            Json(true) => return Ok((self.json_stringify_frame(first)?, 3)),
-            Json(false) => return Ok((self.json_parse_frame(first)?, 2)),
             DollarGlobalObjectFor => {
                 let args = self.local()?;
                 self.emit("op_create_rest", &[Register(args), Unsigned(0)])?;
                 return Ok((self.call_host_list(Host::DollarGlobalObjectFor, args)?, 0));
             }
+            RawJson => {
+                let text = self.string_argument(first, call)?;
+                (Host::Json(interpreter::JsonMethod::Raw), vec![text])
+            }
+            IsRawJson => (Host::Json(interpreter::JsonMethod::IsRaw), vec![first]),
+            JsonStringify => return Ok((self.json_stringify_frame(first)?, 3)),
+            JsonParse => return Ok((self.json_parse_frame(first)?, 2)),
             Global("noInline" | "neverInlineFunction" | "noDFG" | "noFTL") => {
                 return Ok((self.constant(Word::UNDEFINED)?, 1));
             }

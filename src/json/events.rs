@@ -342,6 +342,60 @@ fn syntax<E>(token: &Token, parse_message: Option<&str>) -> Failure<E> {
     Failure::Syntax(format!("{PREFIX}{message}"))
 }
 
+fn value_error<E>(input: &[u16], token: Token) -> Failure<E> {
+    match token {
+        Token::Identifier { start, length } => {
+            let shown = length.min(MAX_QUOTED_IDENTIFIER);
+            let ellipsis = if shown == length { "" } else { "..." };
+            let message = format!(
+                "Unexpected identifier \"{}{ellipsis}\"",
+                lossy(&input[start..start + shown])
+            );
+            syntax(&token, Some(&message))
+        }
+        _ => {
+            let message = match token {
+                Token::RightBracket => "Unexpected token ']'",
+                Token::RightBrace => "Unexpected token '}'",
+                Token::Colon => "Unexpected token ':'",
+                Token::LeftParen => "Unexpected token '('",
+                Token::RightParen => "Unexpected token ')'",
+                Token::Comma => "Unexpected token ','",
+                Token::Dot => "Unexpected token '.'",
+                Token::Assign => "Unexpected token '='",
+                Token::Semicolon => "Unexpected token ';'",
+                Token::End => "Unexpected EOF",
+                _ => "Could not parse value expression",
+            };
+            syntax(&token, Some(message))
+        }
+    }
+}
+
+/// Validate one primitive token for raw JSON without converting it back
+/// to a string. The caller checks leading and trailing whitespace.
+pub(crate) fn validate_primitive(input: &[u16]) -> Result<(), String> {
+    let mut lexer = Lexer {
+        input,
+        position: 0,
+        start: 0,
+        string: Vec::new(),
+    };
+    match lexer.next() {
+        Token::String | Token::Number(_) | Token::True | Token::False | Token::Null => {
+            if lexer.next() == Token::End {
+                Ok(())
+            } else {
+                Err(format!("{PREFIX}Unexpected content at end of JSON literal"))
+            }
+        }
+        token => match value_error::<std::convert::Infallible>(input, token) {
+            Failure::Syntax(message) => Err(message),
+            Failure::Sink(never) => match never {},
+        },
+    }
+}
+
 /// Parses a complete strict JSON text, reporting it to `sink`.
 pub(crate) fn parse_with<S: Sink>(input: &[u16], sink: &mut S) -> Result<(), Failure<S::Error>> {
     let mut lexer = Lexer {
@@ -415,31 +469,7 @@ pub(crate) fn parse_with<S: Sink>(input: &[u16], sink: &mut S) -> Result<(), Fai
                 sink.leaf(Leaf::Null)?;
                 token = lexer.next();
             }
-            Token::Identifier { start, length } => {
-                let shown = length.min(MAX_QUOTED_IDENTIFIER);
-                let ellipsis = if shown == length { "" } else { "..." };
-                let message = format!(
-                    "Unexpected identifier \"{}{ellipsis}\"",
-                    lossy(&input[start..start + shown])
-                );
-                return Err(syntax(&token, Some(&message)));
-            }
-            _ => {
-                let message = match token {
-                    Token::RightBracket => "Unexpected token ']'",
-                    Token::RightBrace => "Unexpected token '}'",
-                    Token::Colon => "Unexpected token ':'",
-                    Token::LeftParen => "Unexpected token '('",
-                    Token::RightParen => "Unexpected token ')'",
-                    Token::Comma => "Unexpected token ','",
-                    Token::Dot => "Unexpected token '.'",
-                    Token::Assign => "Unexpected token '='",
-                    Token::Semicolon => "Unexpected token ';'",
-                    Token::End => "Unexpected EOF",
-                    _ => "Could not parse value expression",
-                };
-                return Err(syntax(&token, Some(message)));
-            }
+            token => return Err(value_error(input, token)),
         }
         if !completed {
             continue;

@@ -391,11 +391,18 @@ fn replacers_and_to_json_run_on_the_vm() {
 }
 
 #[test]
-fn unsupported_forms_are_rejected_not_faked() {
+fn raw_json_requires_a_valid_primitive() {
+    assert_eq!(
+        eval("JSON.stringify(JSON.rawJSON('1'))")
+            .unwrap()
+            .to_string(),
+        "1"
+    );
+    assert_eq!(eval("JSON.isRawJSON({})").unwrap().to_string(), "false");
     for source in [
-        // Raw JSON values still require additional intrinsic methods.
-        "JSON.rawJSON('1')",
-        "JSON.isRawJSON({})",
+        "JSON.rawJSON('1 2')",
+        "JSON.rawJSON('[]')",
+        "JSON.rawJSON('{}')",
     ] {
         assert!(eval(source).is_err(), "{source}");
     }

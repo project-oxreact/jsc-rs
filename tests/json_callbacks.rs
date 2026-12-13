@@ -22,10 +22,15 @@ fn run(source: &str) -> String {
 }
 
 fn compare(source: &str) {
+    compare_with(source, &[]);
+}
+
+fn compare_with(source: &str, options: &[&str]) {
     let shell = std::env::var_os("NATIVE_JSC").expect("set NATIVE_JSC");
     let output = Command::new("timeout")
         .arg("15s")
         .arg(shell)
+        .args(options)
         .args(["-e", source])
         .output()
         .unwrap();
@@ -189,4 +194,78 @@ fn stringify_budget() {
     exhaust("JSON.stringify(new Array(120),(k,v)=>v)");
     exhaust("JSON.stringify({get x(){let i=1000;while(i-->0){}return 1}})");
     exhaust("JSON.stringify({toJSON(){let i=1000;while(i-->0){}return 1}})");
+}
+
+const RAW: &[(&str, &str)] = &[
+    (
+        r#"let r=createGlobalObject(),raw=r.JSON.rawJSON,is=JSON.isRawJSON;let x=raw("1.00e4");gc();print(is(x),r.JSON.isRawJSON(x),is(new Proxy(x,{})),is({rawJSON:x.rawJSON}));print(Object.getPrototypeOf(x),Object.isFrozen(x),Object.keys(x).join(","));print(JSON.stringify(Object.getOwnPropertyDescriptor(x,'rawJSON')));print(JSON.stringify([x,{x}]),r.JSON.stringify(x,(k,v)=>v));print(raw!==JSON.rawJSON,raw.name,raw.length,is.name,is.length)"#,
+        r#"true true false false
+null true rawJSON
+{"value":"1.00e4","writable":false,"enumerable":true,"configurable":false}
+[1.00e4,{"x":1.00e4}] 1.00e4
+true rawJSON 1 isRawJSON 1"#,
+    ),
+    (
+        r#"let raw=JSON.rawJSON, x=raw({[Symbol.toPrimitive](hint){print(hint);gc();return '"\\u0041"'}}); print(JSON.stringify({x,a:raw('-0'),z:raw('null')}));print(JSON.stringify({toJSON(){return x}},(k,v)=>JSON.isRawJSON(v)?raw("true"):v));let v=JSON.parse("9007199254740993",(k,v,c)=>BigInt(c.source));print(JSON.stringify([v],(k,v)=>typeof v==="bigint"?raw(String(v)):v))"#,
+        r#"string
+{"x":"\u0041","a":-0,"z":null}
+true
+[9007199254740993]"#,
+    ),
+    (
+        r#"let r=createGlobalObject(),raw=r.JSON.rawJSON;for(let s of [""," 1","1 ","01","[]","{}","1 2","false,7"])try{raw(s)}catch(e){print(e instanceof r.SyntaxError,e.message)}try{raw({toString(){throw 9}})}catch(e){print(e)}try{raw(Symbol())}catch(e){print(e instanceof r.TypeError)}"#,
+        r#"true JSON.rawJSON cannot accept empty string
+true JSON.rawJSON cannot accept string starting with ' '
+true JSON.rawJSON cannot accept string ending with ' '
+true JSON Parse error: Unexpected content at end of JSON literal
+true JSON Parse error: Could not parse value expression
+true JSON Parse error: Could not parse value expression
+true JSON Parse error: Unexpected content at end of JSON literal
+true JSON Parse error: Unexpected content at end of JSON literal
+9
+true"#,
+    ),
+    (
+        r#"let p=Proxy.revocable(JSON.rawJSON('1'),{});p.revoke();print(JSON.isRawJSON(p.proxy),JSON.isRawJSON(null),JSON.isRawJSON());let x=JSON.rawJSON("true");try{(function(){'use strict';x.rawJSON='0'})()}catch(e){print(e.name)}print(JSON.stringify(x),JSON.stringify(new Proxy(x,{})))"#,
+        "false false false\nTypeError\ntrue {\"rawJSON\":\"true\"}",
+    ),
+];
+
+#[test]
+fn raw_json() {
+    for &(s, expected) in RAW {
+        assert_eq!(run(s), expected, "{s}")
+    }
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_raw_json() {
+    for &(s, _) in RAW {
+        compare(s)
+    }
+}
+#[test]
+#[ignore = "requires WEBKIT_SOURCE and bounded NATIVE_JSC"]
+fn pinned_json_callbacks() {
+    let stress =
+        std::path::PathBuf::from(std::env::var_os("WEBKIT_SOURCE").expect("WEBKIT_SOURCE"))
+            .join("JSTests/stress");
+    for name in [
+        "json-raw-json.js",
+        "json-raw-json-stringify.js",
+        "json-const-raw-json-should-be-const.js",
+        "json-parse-source-text-access.js",
+        "json-parse-reviver-array-proxy.js",
+        "json-parse-reviver-array-proxy-complex.js",
+        "json-parse-reviver-revoked-proxy.js",
+        "json-parse-reviver-revoked-proxy-complex.js",
+    ] {
+        let source = std::fs::read_to_string(stress.join(name)).unwrap();
+        let options: &[&str] = if name.ends_with("-complex.js") {
+            &["--useRecursiveJSONParse=0"]
+        } else {
+            &[]
+        };
+        compare_with(&source.replace("testLoopCount", "4"), options);
+    }
 }

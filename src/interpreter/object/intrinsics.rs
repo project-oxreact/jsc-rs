@@ -9,7 +9,10 @@ use prototypes::Prototypes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinFrame {
-    Json(bool),
+    JsonParse,
+    JsonStringify,
+    RawJson,
+    IsRawJson,
     Global(&'static str),
     /// `$.globalObjectFor(value)`.
     DollarGlobalObjectFor,
@@ -206,8 +209,8 @@ impl BuiltinFrame {
 
     pub(super) fn length(self) -> u32 {
         match self {
-            Self::Json(true) => 3,
-            Self::Json(false) => 2,
+            Self::JsonStringify => 3,
+            Self::JsonParse => 2,
             Self::WeakReference(op) => op.length(),
             Self::Global("gc" | "fullGC" | "edenGC") => 0,
             Self::AsyncIteratorIdentity | Self::AsyncDispose => 0,

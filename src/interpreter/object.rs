@@ -161,6 +161,9 @@ pub(crate) struct Realm {
     // A string stored on an object gets a traced cell. Its immutable data
     // can also be shared directly by registers without a heap lookup.
     strings: RefCell<HashMap<Value, StoredString>>,
+    // Only validated frozen raw objects carry this brand. The immutable
+    // token shares storage with the own rawJSON property.
+    raw_json: RefCell<HashMap<Value, Arc<[u16]>>>,
     bound_functions: RefCell<HashMap<Value, bound::Bound>>,
     finalizers: RefCell<weak_refs::Finalizers>,
     kept_objects: RefCell<std::collections::HashSet<Value>>,
@@ -300,6 +303,9 @@ impl Realm {
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.collection_functions
+            .borrow_mut()
+            .retain(|id, _| vm.is_live(*id).unwrap_or(true));
+        self.raw_json
             .borrow_mut()
             .retain(|id, _| vm.is_live(*id).unwrap_or(true));
         self.native_names

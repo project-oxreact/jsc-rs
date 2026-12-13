@@ -162,6 +162,11 @@ impl Writer {
         }
     }
 
+    /// Append the validated, immutable text of a raw JSON object.
+    pub(crate) fn raw(&mut self, units: &[u16]) {
+        self.out.extend_from_slice(units);
+    }
+
     pub(crate) fn string(&mut self, units: &[u16]) {
         push_quoted(&mut self.out, units);
     }

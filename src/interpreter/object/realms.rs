@@ -48,11 +48,16 @@ impl Realm {
             )
         };
         define(roots.global, "JSON", json)?;
-        for name in ["parse", "stringify"] {
+        for (name, frame) in [
+            ("parse", BuiltinFrame::JsonParse),
+            ("stringify", BuiltinFrame::JsonStringify),
+            ("isRawJSON", BuiltinFrame::IsRawJson),
+            ("rawJSON", BuiltinFrame::RawJson),
+        ] {
             let method = self.dynamic_intrinsic(
                 roots.function_prototype,
                 name,
-                HostConstructor::Builtin(BuiltinFrame::Json(name == "stringify")),
+                HostConstructor::Builtin(frame),
             )?;
             define(json, name, method)?;
         }
