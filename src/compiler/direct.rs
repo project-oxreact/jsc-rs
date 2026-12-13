@@ -357,6 +357,13 @@ impl Compiler<'_> {
                     Some(Host::RegExpConstructor) => {
                         Callee::Register(self.identifier(name, offset)?)
                     }
+                    // A spread has no fixed argument list for a host call, so
+                    // the function value takes it and converts in its frame.
+                    Some(Host::ParseInt | Host::ParseFloat | Host::IsNaN | Host::IsFinite)
+                        if spread =>
+                    {
+                        Callee::Register(self.identifier(name, offset)?)
+                    }
                     Some(host) => Callee::Host(host),
                     None if optional || name == "Proxy" => {
                         Callee::Register(self.identifier(name, offset)?)
@@ -433,6 +440,27 @@ impl Compiler<'_> {
         {
             // ToNumeric runs the argument's conversion hooks in order before
             // the number, or the BigInt's number, is taken.
+            *first = self.primitive(*first, call, conversion::Hint::Number)?;
+        }
+        if let Callee::Host(host @ (Host::ParseInt | Host::ParseFloat)) = callee
+            && !construct
+            && let Some(first) = inputs.first_mut()
+        {
+            // ToString of the argument runs its conversion hooks first, then
+            // the radix converts. A constant has no hooks and the host takes
+            // its text and number itself, so a plain call adds nothing.
+            *first = self.string_argument(*first, call)?;
+            if matches!(host, Host::ParseInt)
+                && let Some(radix) = inputs.get_mut(1)
+            {
+                *radix = self.primitive(*radix, call, conversion::Hint::Number)?;
+            }
+        }
+        if let Callee::Host(Host::IsNaN | Host::IsFinite) = callee
+            && !construct
+            && let Some(first) = inputs.first_mut()
+        {
+            // ToNumber of the argument runs its conversion hooks in order.
             *first = self.primitive(*first, call, conversion::Hint::Number)?;
         }
         if let Callee::Host(Host::String) = callee

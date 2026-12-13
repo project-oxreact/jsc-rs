@@ -693,13 +693,9 @@ impl Compiler<'_> {
                 "Uint8Array" if key == "fromBase64" => return Some(Host::Uint8FromBase64),
                 "Object" | "Reflect" => return None,
                 "JSON" => return json_builtins::resolve(key).map(Host::Json),
-                "Number"
-                    if self.shell
-                        && self.argument_references.dynamic
-                        && matches!(key, "parseInt" | "parseFloat") =>
-                {
-                    return None;
-                }
+                // A shell lets a script replace any property of Number, so the
+                // call reads the property and calls what it finds.
+                "Number" if self.shell => return None,
                 "String"
                     if self.shell
                         && self.argument_references.dynamic

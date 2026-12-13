@@ -1,0 +1,16 @@
+distinct functions false,false,false,false,false,false
+aliases inside the realm true,true,false,false
+same behavior 12,1.5,true,true,31,true
+foreign hooks 33,33,false,true,33,8
+foreign hook order 10 10 ls,lr
+foreign hook throws true false | true false | true false | true false
+foreign symbol and bigint errors true false | true false | true false | true false
+errors of the local functions with foreign values false true | false true
+foreign array and wrappers 5,true,2.5,false,3
+call across realms 3,9,true,3.5
+not constructors across realms other,other
+override in the other realm far,1,1,far,1
+override Number in the other realm farf,farf,1.5,1.5
+prototype of a foreign function true,false
+globals in a foreign realm script function,function,true,true,true
+foreign hooks in a foreign call 63

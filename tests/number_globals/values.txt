@@ -1,0 +1,38 @@
+parseInt basics 42,42,42,NaN,-42,42,NaN,NaN,NaN,0,0,true,12,1,1
+parseInt hex prefix 31,31,-31,NaN,NaN,31,0,31,42819,0,0,0
+parseInt radices NaN,NaN,NaN,NaN,NaN 35,35,36,1,2,511,1
+parseInt whitespace 5,5,5,5,NaN,5,5
+parseInt large 9007199254740992,12345678901234567000,1.111111111111111e+29,1e+25,Infinity,-1e+30,1.2089258196146292e+24,1152921504606847000,1.7868991024601697e+62
+parseInt precision 9007199254740992,9007199254740992,9007199254740996,18014398509481984,0,1,1,-1,123456789012345680000,1,0,0,1
+parseInt of non strings 42,-42,NaN,NaN,NaN,NaN,NaN,NaN,12,NaN,NaN,16,NaN
+parseInt negative zero true,true,true,true,true
+parseInt long input 7,7,Infinity,9
+parseFloat basics 3.14,3.14,3.14,0.5,5,-0.5,0.5,NaN,NaN,NaN,NaN,1000,1000,1000,0.001,1,1,150
+parseFloat infinity and nan Infinity,-Infinity,Infinity,Infinity,NaN,NaN,NaN,NaN,Infinity,-Infinity,0,true
+parseFloat prefixes 0,0,0,10,1,1,1,NaN,1e-7,1e+21,1.2345678901234568e+29
+parseFloat whitespace 5.5,5.5,5.5,5.5,NaN,5.5
+parseFloat precision 0.1,0.30000000000000004,9007199254740992,1.7976931348623157e+308,Infinity,5e-324,5e-324,5e-324,123456789.12345679
+parseFloat of non strings 3.5,0,NaN,NaN,NaN,NaN,Infinity,1.5,NaN,NaN,1e+21,1e-7,123456789012345680000
+parseFloat long input 7.5,7.5,Infinity,0,Infinity,9.5
+isNaN values true,false,false,true,false,false,false,true,false,false,false,true,true,false,false,false,false,true,false,true,true
+isFinite values true,true,false,true,true,false,false,false,false,false,false,true,true,true,false,true,true,true
+Number.isNaN values true,false,false,false,true,false,false,false
+Number.isFinite values true,false,false,false,true,false,true,false
+wrappers 12,34,NaN,1.5,2.5,false,true,false,true
+wrapper hooks replaced true,99,99,false
+prototype hooks replaced 42,42,false,true
+array hooks 77,88,false,true
+date hooks false,true
+date hooks replaced true,false,77,77
+symbol arguments TypeError: Cannot convert a symbol to a string | TypeError: Cannot convert a symbol to a string | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a string
+bigint arguments 1 | 1 | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | false | false
+hooks returning primitives 12,12,NaN,NaN,NaN,15,0,true,false,true,true,false
+hooks returning symbols and bigints TypeError: Cannot convert a symbol to a string | TypeError: Cannot convert a symbol to a number | TypeError: Cannot convert a symbol to a number | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Cannot convert a symbol to a string | 10 | 1.1805916207174113e+21
+proxies 34 false Symbol(Symbol.toPrimitive),toString,Symbol(Symbol.toPrimitive),valueOf
+proxy traps throw RangeError: trap | RangeError: trap | RangeError: trap | RangeError: trap | RangeError: trap
+revoked proxy TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it | TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+typed arrays and others 7,7,false,true,NaN,true,false
+hot loop numbers 90450
+hot loop hooks 1720 8080
+gc inside the hooks 597,255,true,true
+gc with a long string 8,8

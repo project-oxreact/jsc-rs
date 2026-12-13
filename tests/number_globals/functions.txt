@@ -1,0 +1,59 @@
+typeof function,function,function,function,function,function,function,function
+alias identity true,true,false,false,true
+names and lengths parseInt/2,parseFloat/1,isNaN/1,isFinite/1,isNaN/1,isFinite/1
+descriptors of globals truefalsetruefunction,truefalsetruefunction,truefalsetruefunction,truefalsetruefunction
+descriptors of Number truefalsetruefunction,truefalsetruefunction,truefalsetruefunction,truefalsetruefunction
+descriptors of the functions falsefalsetrue/falsefalsetrue,falsefalsetrue/falsefalsetrue
+not constructors TypeError,TypeError,TypeError,TypeError
+no prototype false,false,false,false
+prototype chain true,true
+toString function parseInt() {
+    [native code]
+}|function parseFloat() {
+    [native code]
+}|function isNaN() {
+    [native code]
+}|function isFinite() {
+    [native code]
+}
+first class calls 12,1.5,true,true
+call apply bind 3,9,3,25,true,false
+bound with hooks 17 [s,r]
+call with hooks 17 [s,r]
+apply with hooks false [v]
+reflect with hooks 4.5 [s]
+map and forEach 1,NaN,NaN 1.5,2.5 false,true,true true,false,true
+map keeps the radix quirk 10,NaN,2,3
+filter 2 1 0
+sort and callbacks 1,9,10
+hooks through map 7,NaN [a,b]
+override global parseInt mine,5,2,true,5
+override Number.parseInt number-mine,5,false
+override Number.parseFloat pf,5.5
+override isNaN mine,false
+override Number.isNaN nn,false
+override isFinite mf,true
+override Number.isFinite nf,true
+delete and restore undefined 2.5 2.5
+shadowed locals local,5
+shadowed by parameters param1.5
+shadowed Number fake 5
+method on a replaced Number namespace 7,true,true
+detached methods 9,true,1.25
+this is ignored 3,4.5,true,true
+Reflect on the globals true,true,true
+property enumeration 0 0
+globalThis access 3,true,false
+typeof of undeclared uses functionfunction
+eval sees the globals 13.5 true
+indirect eval true,false
+new Function sees the globals 7.5
+strict mode 1,true,true
+arguments 3 255
+spread 3 true 3.5
+optional call 5,2.5,true,true
+tagged and template 42-1.5-true
+callbacks in promises 0
+generator 14.5
+class 12,1.5,false
+setter and getter 8 true

@@ -1,0 +1,46 @@
+parseInt string first 12 [s,r]
+parseInt uses string hint 9 [t]
+parseInt radix after string 255 [s,r]
+parseInt radix not converted when string throws S s
+parseInt radix throws R s,r
+parseInt radix is toNumber 3,3,4,11,11,NaN,11,3,NaN,11,NaN,NaN,37
+parseInt radix int32 wrap 3,11,17,3,11,11,NaN
+parseInt radix once 1
+parseInt radix not converted for a bad string? still converted r,r2
+parseInt radix bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+parseInt radix symbol TypeError: Cannot convert a symbol to a number
+parseInt string symbol TypeError: Cannot convert a symbol to a string
+parseInt string bigint 12,-5,1.1805916207174113e+21,7
+parseInt hook throws RangeError: boom
+parseInt hook returns object TypeError: No default value
+parseInt toPrimitive 21 string
+parseInt toPrimitive for radix 15 number
+parseInt operands first 2 a,b,conv-a,conv-b
+parseFloat string hint 9.5 [t]
+parseFloat once 15 [s]
+parseFloat ignores extra args 1.5 []
+parseFloat hook throws RangeError: boom
+parseFloat symbol TypeError: Cannot convert a symbol to a string
+parseFloat bigint 12,1.1805916207174113e+21,5,0
+parseFloat negative zero true,true,true,false
+isNaN number hint true [v]
+isNaN once false [v]
+isNaN ignores extra args false []
+isNaN hook throws RangeError: boom
+isNaN symbol TypeError: Cannot convert a symbol to a number
+isNaN bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isNaN bigint object TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isNaN bigint from hook TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isNaN toPrimitive true number
+isFinite number hint false [v]
+isFinite once true [v]
+isFinite hook throws RangeError: boom
+isFinite symbol TypeError: Cannot convert a symbol to a number
+isFinite bigint TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isFinite bigint object TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+isFinite toPrimitive true number
+Number.isNaN does not convert false,false,true,false,false,false []
+Number.isFinite does not convert false,false,true,false,false,false,false []
+Number.parseInt converts 27 [s,r]
+Number.parseFloat converts 3.5 [s]
+missing arguments NaN,NaN,true,false,NaN,NaN,1112745,NaN,true,false,true,false
