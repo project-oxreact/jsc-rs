@@ -533,6 +533,95 @@ fn a_custom_section_without_a_name_is_malformed() {
 }
 
 #[test]
+fn data_sections_after_code_stream_correctly() {
+    let [types, functions] = type_and_function_sections();
+    let bytes = module(&[
+        types,
+        functions,
+        section(5, &[1, 0, 1]), // one memory, minimum one page
+        section(12, &[1]),      // data count one
+        section(10, &vector(&[body(&[0], &[0x0b])])),
+        section(11, &[1, 1, 3, 1, 2, 3]), // one passive data segment
+    ]);
+    let validated = check_all_splits(&bytes).expect("post-code data is valid");
+    assert_eq!(
+        section_events(&validated),
+        [
+            Section::Type,
+            Section::Function,
+            Section::Memory,
+            Section::DataCount,
+            Section::Code,
+            Section::Data
+        ]
+    );
+}
+
+#[test]
+fn start_section_is_framed_and_checked() {
+    let [types, functions] = type_and_function_sections();
+    let bytes = module(&[
+        types,
+        functions,
+        section(8, &[0]),
+        section(10, &vector(&[body(&[0], &[0x0b])])),
+    ]);
+    let validated = check_all_splits(&bytes).expect("start function is valid");
+    assert_eq!(
+        section_events(&validated),
+        [
+            Section::Type,
+            Section::Function,
+            Section::Start,
+            Section::Code
+        ]
+    );
+}
+
+#[test]
+fn exception_tag_imports_are_unsupported() {
+    let import = [1, 1, b'm', 1, b't', 4];
+    let bytes = module(&[section(2, &import)]);
+    let expected = one_shot(&bytes);
+    assert!(matches!(
+        &expected,
+        Err(FinishError::Module(error)) if error.kind == ErrorKind::Unsupported
+    ));
+    check_all_splits(&bytes).expect_err("exception tag import");
+}
+
+#[test]
+fn two_body_sizes_are_framed_independently() {
+    let [types, _] = type_and_function_sections();
+    let bytes = module(&[
+        types,
+        section(3, &vector(&[vec![0], vec![0]])),
+        section(
+            10,
+            &vector(&[
+                body(&[0], &[0x0b]),
+                body(&[1, 1, 0x7f], &[0x41, 0, 0x1a, 0x0b]),
+            ]),
+        ),
+    ]);
+    let validated = check_all_splits(&bytes).expect("both bodies are valid");
+    assert_eq!(validated.function_bodies.len(), 2);
+    assert_eq!(&bytes[validated.function_bodies[0].clone()], &[0, 0x0b]);
+    assert_eq!(
+        &bytes[validated.function_bodies[1].clone()],
+        &[1, 1, 0x7f, 0x41, 0, 0x1a, 0x0b]
+    );
+}
+
+#[test]
+fn truncated_function_body_is_split_point_equivalent() {
+    let [types, functions] = type_and_function_sections();
+    let payload = vec![1, 5, 0, 0x0b];
+    let short = module(&[types, functions, section(10, &payload)]);
+    check_all_splits(&short).expect_err("body overflows the module");
+}
+
+#[test]
 fn section_offsets_are_absolute() {
     let bytes = one_function();
     let validated = one_shot(&bytes).unwrap();
