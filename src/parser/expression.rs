@@ -762,6 +762,9 @@ impl Parser<'_> {
                         self.identifier()?
                     };
                     let reference = self.add_expr(start, ExprKind::Identifier(name));
+                    if escaped_keyword {
+                        self.cover.escaped_keywords.insert(reference);
+                    }
                     return Ok(ObjectProperty::Shorthand(reference));
                 }
                 TokenKind::Punctuator(":" | "(") => {}

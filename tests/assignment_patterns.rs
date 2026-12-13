@@ -3,6 +3,8 @@ use jsc_rs::parser;
 use std::{env, path::PathBuf, process::Command};
 
 const VALID: &[&str] = &[
+    r"({\u0069f:a}=o)",
+    r"({\u0065val}=o)",
     "[a,,(o.x), ...[b,...c]]=xs",
     "({a=1, [key()]: [o[i]]=xs, ...o.rest}=src)",
     "({__proto__:a,__proto__:b}=src)",
@@ -18,6 +20,7 @@ const VALID: &[&str] = &[
     "'use strict'; ({eval:o.eval,arguments:x}=src)",
 ];
 const INVALID: &[&str] = &[
+    r"({\u0069f}=o)",
     "([x])=xs",
     "({x})=src",
     "([([x])]=xs)",
@@ -262,6 +265,10 @@ fn native_collection_assignments() {
 }
 
 const SCOPE: &[(&str, &str)] = &[
+    ("class B{set x(v){print('set',v)}}class C extends B{run(){let k={toString(){print('convert');return 'x'}};
+      let it={[Symbol.iterator](){return this},next(){print('next');return {value:9}},return(){print('close');return {}}};
+      [super[(print('expr'),k)]]=it;({v:super[k]}={get v(){print('get');return 3}})}}new C().run()",
+      "expr\nnext\nconvert\nset 9\nclose\nget\nconvert\nset 3"),
     ("function outer(){let x=0;let held={id:13};held.self=held;return [()=>{[x]=[held]},()=>x]}let [set,get]=outer();gc();set();fullGC();print(get().self===get(),get().id)",
       "true 13"),
     ("function f(){function write(){[x]=[3]}try{write()}catch(e){print(e.name)}let x=1;write();print(x)}f();

@@ -541,6 +541,35 @@ impl Compiler<'_> {
         })
     }
 
+    // Pattern assignments snapshot the lookup base and the raw subscript
+    // before IteratorNext or Get. Conversion belongs to the later store.
+    pub(super) fn pattern_super_reference(
+        &mut self,
+        p: &Program,
+        id: ExprId,
+        offset: usize,
+        depth: u16,
+    ) -> Result<SuperReference> {
+        let receiver = self.identifier("this", offset)?;
+        let home = self.identifier("super.home", offset)?;
+        let base = self.get_parent(home)?;
+        let key = self.expr(p, id, depth)?;
+        Ok(SuperReference {
+            base,
+            receiver,
+            key,
+        })
+    }
+
+    pub(super) fn write_pattern_super(
+        &mut self,
+        mut reference: SuperReference,
+        value: i32,
+    ) -> Result<()> {
+        reference.key = self.assignment_key(reference.base, reference.key)?;
+        self.write_super(reference, value)
+    }
+
     pub(super) fn read_super(&mut self, reference: SuperReference) -> Result<i32> {
         let SuperReference {
             base,

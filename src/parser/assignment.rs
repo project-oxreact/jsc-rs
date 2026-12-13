@@ -8,6 +8,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Cover {
     pub grouped: HashSet<ExprId>,
+    pub escaped_keywords: HashSet<ExprId>,
     pub comma_after_rest: HashSet<ExprId>,
     literal_errors: std::collections::BTreeMap<usize, ParseError>,
 }
@@ -108,7 +109,15 @@ impl Parser<'_> {
                         ObjectProperty::Data { value, .. } | ObjectProperty::Prototype(value) => {
                             self.pattern_element(value, patterns)?
                         }
-                        ObjectProperty::Shorthand(target) => self.check_target(target)?,
+                        ObjectProperty::Shorthand(target) => {
+                            if self.cover.escaped_keywords.contains(&target) {
+                                return Err(ParseError {
+                                    span: self.program.expr(target).span,
+                                    message: "invalid escaped assignment target".into(),
+                                });
+                            }
+                            self.check_target(target)?;
+                        }
                         ObjectProperty::Spread(target) => {
                             self.check_rest(target)?;
                             self.check_target(target)?;

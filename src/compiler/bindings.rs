@@ -734,22 +734,26 @@ impl Compiler<'_> {
         }
     }
 
+    pub(super) fn assignment_key(&mut self, base: i32, key: i32) -> Result<i32> {
+        // Form the reference before reading its value, but defer
+        // ToPropertyKey until PutValue. A nullish base rejects the
+        // write without ever running conversion hooks on the key.
+        if key >= FIRST_CONSTANT_REGISTER {
+            Ok(key)
+        } else {
+            let valid = self.out.new_label();
+            self.out
+                .branch(opcode("op_jnundefined_or_null"), &[Register(base)], valid)?;
+            self.throw_error("TypeError", "Invalid property operation")?;
+            self.out.bind(valid)?;
+            self.primitive(key, (0, 0), conversion::Hint::Specifier)
+        }
+    }
+
     fn write_target(&mut self, target: Target<'_>, value: i32) -> Result<()> {
         match target {
             Target::Member((base, key)) => {
-                // Form the reference before reading its value, but defer
-                // ToPropertyKey until PutValue. A nullish base rejects the
-                // write without ever running conversion hooks on the key.
-                let key = if key >= FIRST_CONSTANT_REGISTER {
-                    key
-                } else {
-                    let valid = self.out.new_label();
-                    self.out
-                        .branch(opcode("op_jnundefined_or_null"), &[Register(base)], valid)?;
-                    self.throw_error("TypeError", "Invalid property operation")?;
-                    self.out.bind(valid)?;
-                    self.primitive(key, (0, 0), conversion::Hint::Specifier)?
-                };
+                let key = self.assignment_key(base, key)?;
                 self.set_member((base, key), value, false)
             }
             Target::Private(name, pair, span) => self.set_private(name, pair, span, value),

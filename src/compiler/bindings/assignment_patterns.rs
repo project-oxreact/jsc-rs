@@ -83,6 +83,19 @@ impl Compiler<'_> {
                 Target::Name(name, p.expr(id).span.start.offset),
                 Self::assignment_name(p, id),
             ))
+        } else if let ExprKind::Member {
+            object,
+            property: parser::Property::Computed(key),
+            ..
+        } = p.expr(id).kind
+            && matches!(p.expr(object).kind, ExprKind::Super)
+        {
+            let reference =
+                self.pattern_super_reference(p, key, p.expr(id).span.start.offset, depth)?;
+            Ok(Destination::Reference(
+                Target::Super(reference),
+                InferredName::None,
+            ))
         } else if p.expr(id).kind.is_pattern() {
             Ok(Destination::Nested(id))
         } else {
@@ -121,6 +134,9 @@ impl Compiler<'_> {
             Destination::Nested(id) => return self.assign_pattern(p, id, value, depth),
             Destination::Reference(target, _) => target,
         };
+        if let Target::Super(reference) = target {
+            return self.write_pattern_super(reference, value);
+        }
         if let Target::Name(name, _) = target {
             // A pattern assigns, it never initializes a lexical slot.
             // Check readiness at PutValue, after the getter and default.
