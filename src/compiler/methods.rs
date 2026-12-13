@@ -18,6 +18,7 @@ enum Borrowed {
     IndexOf,
     LastIndexOf,
     Some,
+    Every,
 }
 
 impl Compiler<'_> {
@@ -112,9 +113,11 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
+            } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Some, shadow, args))
             } else {
-                self.some_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Some, shadow, args))
+                self.every_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::Every, shadow, args))
             }
         } else if matches!(host, Some(Host::Forward(true))) {
             if let Some((shadow, args)) = self.at_shadow(p, *object, depth, call)? {
@@ -127,9 +130,11 @@ impl Compiler<'_> {
                 self.last_index_of_shadow(p, *object, depth, call)?
             {
                 Some((Borrowed::LastIndexOf, shadow, args))
+            } else if let Some((shadow, args)) = self.some_shadow(p, *object, depth, call)? {
+                Some((Borrowed::Some, shadow, args))
             } else {
-                self.some_shadow(p, *object, depth, call)?
-                    .map(|(shadow, args)| (Borrowed::Some, shadow, args))
+                self.every_shadow(p, *object, depth, call)?
+                    .map(|(shadow, args)| (Borrowed::Every, shadow, args))
             }
         } else {
             None
@@ -363,6 +368,9 @@ impl Compiler<'_> {
                 )?,
                 Some((Borrowed::Some, _, _)) => {
                     self.borrowed_some(&inputs[1..], matches!(host, Host::Forward(true)), call)?
+                }
+                Some((Borrowed::Every, _, _)) => {
+                    self.borrowed_every(&inputs[1..], matches!(host, Host::Forward(true)), call)?
                 }
                 None => unreachable!("intrinsic path has a borrowed method"),
             };

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 //
 // Original jsc-rs code is BSD 3-Clause (see LICENSE). The receiver, length,
-// callback and short-circuit order of `Array.prototype.some` is adapted from
-// WebKit at revision 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
+// callback and short-circuit order of `Array.prototype.some` and
+// `Array.prototype.every` is adapted from WebKit at revision
+// 6468bf53e0a3a1fb364fc0bd894b35dbc50af01b:
 //
 //   Source/JavaScriptCore/builtins/ArrayPrototype.js
+//     every
 //     some
 //
 // That file is available under the BSD 2-Clause license:
@@ -33,18 +35,31 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-//! Lower the explicit `Array.prototype.some.call` and `.apply` forms for
+//! Lower the explicit `Array.prototype.some.call`/`.every.call` forms for
 //! array-like receivers. The receiver is boxed as needed, `length` is read and
 //! converted, then the callback is checked for callability, matching the pinned
-//! builtin's order. The shared indexed loop reads each present index with an
+//! builtins' order. The shared indexed loop reads each present index with an
 //! ordinary get and calls back with `(element, index, receiver)`, honoring
-//! `thisArg` and stopping at the first truthy result. Holes are skipped;
-//! inherited values, accessors and proxies stay visible.
+//! `thisArg`. `some` stops at the first truthy result and `every` at the first
+//! falsy one. Holes are skipped; inherited values, accessors and proxies stay
+//! visible.
 
+use super::array_iteration::Iteration;
 use super::conversion::Hint;
 use super::*;
 
 impl Compiler<'_> {
+    fn predicate_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+        name: &str,
+    ) -> Result<Option<(i32, Label)>> {
+        self.array_method_shadow(p, object, depth, call, name)
+    }
+
     pub(super) fn some_shadow(
         &mut self,
         p: &Program,
@@ -52,13 +67,43 @@ impl Compiler<'_> {
         depth: u16,
         call: (usize, usize),
     ) -> Result<Option<(i32, Label)>> {
-        self.array_method_shadow(p, object, depth, call, "some")
+        self.predicate_shadow(p, object, depth, call, "some")
     }
 
-    /// The intrinsic `some` algorithm for `inputs = [receiver, callback, thisArg]`,
-    /// or `[receiver, argumentList]` for `apply`.
+    pub(super) fn every_shadow(
+        &mut self,
+        p: &Program,
+        object: ExprId,
+        depth: u16,
+        call: (usize, usize),
+    ) -> Result<Option<(i32, Label)>> {
+        self.predicate_shadow(p, object, depth, call, "every")
+    }
+
     pub(super) fn borrowed_some(
         &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_predicate(Iteration::Any, inputs, apply, call)
+    }
+
+    pub(super) fn borrowed_every(
+        &mut self,
+        inputs: &[i32],
+        apply: bool,
+        call: (usize, usize),
+    ) -> Result<i32> {
+        self.borrowed_predicate(Iteration::Every, inputs, apply, call)
+    }
+
+    /// The intrinsic predicate algorithm for
+    /// `inputs = [receiver, callback, thisArg]`, or `[receiver, argumentList]`
+    /// for `apply`.
+    fn borrowed_predicate(
+        &mut self,
+        method: Iteration,
         inputs: &[i32],
         apply: bool,
         call: (usize, usize),
@@ -86,13 +131,13 @@ impl Compiler<'_> {
 
         let receiver = inputs.first().copied().unwrap_or(undefined);
         let receiver = self.emit_call(
-            Callee::Host(Host::ArraySomeReceiver),
+            Callee::Host(Host::ArrayPredicateReceiver(method)),
             &[receiver],
             call,
             false,
         )?;
 
-        // The pinned builtin reads and converts length before checking that
+        // The pinned builtins read and convert length before checking that
         // the callback is callable.
         let length_key = self.constant(RuntimeValue::text("length"))?;
         let raw_length = self.get_member((receiver, length_key))?;
@@ -104,25 +149,18 @@ impl Compiler<'_> {
             false,
         )?;
         self.emit_call(
-            Callee::Host(Host::SomeCallbackCheck),
+            Callee::Host(Host::PredicateCallbackCheck(method)),
             &[callback],
             call,
             false,
         )?;
 
         let result = self.local()?;
-        let none = self.constant(Word::from_bool(false))?;
-        self.mov(result, none)?;
+        let initial = self.constant(Word::from_bool(method == Iteration::Every))?;
+        self.mov(result, initial)?;
         let stop = self.out.new_label();
         let iteration_inputs = [receiver, callback, this_arg];
-        self.indexed_iteration(
-            super::array_iteration::Iteration::Any,
-            &iteration_inputs,
-            call,
-            length,
-            result,
-            stop,
-        )?;
+        self.indexed_iteration(method, &iteration_inputs, call, length, result, stop)?;
         Ok(result)
     }
 }

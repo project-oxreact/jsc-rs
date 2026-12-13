@@ -166,9 +166,9 @@ pub(super) enum Host {
     ApplyArgumentPresent,
     /// A bounded search exceeded its element visits.
     ArraySearchLimit,
-    /// Receiver and callback checks for generic `Array.prototype.some`.
-    ArraySomeReceiver,
-    SomeCallbackCheck,
+    /// Receiver and callback checks for generic predicate methods.
+    ArrayPredicateReceiver(Iteration),
+    PredicateCallbackCheck(Iteration),
     ToStringValue,
     ToStringSymbolCheck,
     IsUndefined,
@@ -1336,8 +1336,8 @@ impl Builtin {
                     | Host::ApplyArgumentPresent
                     | Host::ArraySearchLimit
                     | Host::NeedsGenericSearch
-                    | Host::ArraySomeReceiver
-                    | Host::SomeCallbackCheck
+                    | Host::ArrayPredicateReceiver(_)
+                    | Host::PredicateCallbackCheck(_)
                     | Host::ToStringValue
                     | Host::ToStringSymbolCheck
                     | Host::IsUndefined
@@ -1891,10 +1891,13 @@ impl Builtin {
                 Word::from_bool(index >= 0.0 && index < f64::from(length))
             }
             Host::ArraySearchLimit => return Err(Error::StringLimit),
-            Host::ArraySomeReceiver => {
+            Host::ArrayPredicateReceiver(method) => {
                 if first.as_scalar().is_some_and(Word::is_undefined_or_null) {
                     return Err(runtime.throw_type_error(
-                        "Array.prototype.some requires that |this| not be null or undefined",
+                        &format!(
+                            "Array.prototype.{} requires that |this| not be null or undefined",
+                            method.name()
+                        ),
                         site,
                     ));
                 }
@@ -1903,10 +1906,13 @@ impl Builtin {
                 }
                 return runtime.construct_object(Some(first), self.offset);
             }
-            Host::SomeCallbackCheck => {
+            Host::PredicateCallbackCheck(method) => {
                 if !matches!(first, RuntimeValue::Object(object) if object.is_callback()) {
                     return Err(runtime.throw_type_error(
-                        "Array.prototype.some callback must be a function",
+                        &format!(
+                            "Array.prototype.{} callback must be a function",
+                            method.name()
+                        ),
                         site,
                     ));
                 }
