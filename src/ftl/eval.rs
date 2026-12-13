@@ -155,36 +155,63 @@ impl Lowered {
             return Err(Fault::Arguments);
         }
         let mut values = vec![0; s.nodes.len()];
-        let mut locals = vec![None; s.locals];
-        for (i, n) in s.nodes.iter().enumerate() {
-            step(&mut fuel)?;
-            let x = n.children.first().map_or(0, |&id| values[id]);
-            let y = n.children.get(1).map_or(0, |&id| values[id]);
-            let value = match (n.kind, n.def) {
-                (K::GetArgument, Some(Vr::Argument(slot))) => args[(slot - FIRST) as usize],
-                (K::Constant, _) => s.literals[i].ok_or(Fault::InvalidCode)?.bits(),
-                (K::Return, _) => return Ok(Outcome::Return(s.reps[n.children[0]].decode(x)?)),
-                _ => match high(n.kind, x, y, n.children.len()) {
-                    Ok(value) => value,
-                    Err(reason) => {
-                        return Ok(Outcome::Exit {
-                            node: i,
-                            origin: n.origin,
-                            reason,
-                            frame: Frame {
-                                arguments: args.to_vec(),
-                                locals,
-                            },
-                        });
+        let mut locals: Vec<Option<Scalar>> = vec![None; s.locals];
+        let mut block = 0;
+        loop {
+            let body: &Block = &s.blocks[block];
+            for (slot, def) in locals.iter_mut().zip(&body.head) {
+                if def.is_none() {
+                    *slot = None;
+                }
+            }
+            for i in body.nodes.clone() {
+                let n = &s.nodes[i];
+                step(&mut fuel)?;
+                let x = n.children.first().map_or(0, |&id| values[id]);
+                let y = n.children.get(1).map_or(0, |&id| values[id]);
+                let value = match (n.kind, n.def) {
+                    (K::GetArgument, Some(Vr::Argument(slot))) => args[(slot - FIRST) as usize],
+                    (K::Constant, _) => s.literals[i].ok_or(Fault::InvalidCode)?.bits(),
+                    (K::GetLocal, Some(Vr::Local(r))) if n.children.is_empty() => {
+                        locals[r as usize].ok_or(Fault::InvalidCode)?.bits()
                     }
-                },
-            };
-            values[i] = value;
-            if let Some(Vr::Local(slot)) = n.def {
-                locals[slot as usize] = Some(s.reps[i].decode(value)?)
+                    (K::Return, _) => {
+                        block = match body.flow {
+                            Flow::Return => {
+                                return Ok(Outcome::Return(s.reps[n.children[0]].decode(x)?));
+                            }
+                            Flow::Jump(to) => to,
+                            Flow::Branch { yes, no } => {
+                                if x != 0 {
+                                    yes
+                                } else {
+                                    no
+                                }
+                            }
+                        };
+                        break;
+                    }
+                    _ => match high(n.kind, x, y, n.children.len()) {
+                        Ok(value) => value,
+                        Err(reason) => {
+                            return Ok(Outcome::Exit {
+                                node: i,
+                                origin: n.origin,
+                                reason,
+                                frame: Frame {
+                                    arguments: args.to_vec(),
+                                    locals,
+                                },
+                            });
+                        }
+                    },
+                };
+                values[i] = value;
+                if let Some(Vr::Local(slot)) = n.def {
+                    locals[slot as usize] = Some(s.reps[i].decode(value)?)
+                }
             }
         }
-        Err(Fault::InvalidCode)
     }
     fn read_scalar(&self, id: ValueId, values: &[i32]) -> Result<Scalar, Fault> {
         let index = id.index() as usize;
@@ -223,17 +250,37 @@ impl Lowered {
         }
         let p = &self.procedure;
         let mut values = vec![0; p.len()];
-        for &id in p.block_values(b3::BlockId::new(0)) {
-            step(&mut fuel)?;
-            let v = p.value(id);
-            if v.opcode() == O::Return {
-                return Ok(Outcome::Return(self.read_scalar(v.child(0), &values)?));
+        let mut block = b3::BlockId::new(0);
+        let mut regs = [0; b3::GPR_COUNT as usize];
+        regs[..args.len()].copy_from_slice(args);
+        loop {
+            for &id in p.block_values(block) {
+                step(&mut fuel)?;
+                let v = p.value(id);
+                match v.opcode() {
+                    O::Return => {
+                        return Ok(Outcome::Return(self.read_scalar(v.child(0), &values)?));
+                    }
+                    O::Jump | O::Branch => {
+                        let next = usize::from(
+                            v.opcode() == O::Branch && values[v.child(0).index() as usize] == 0,
+                        );
+                        let to = p.successors_of(block).ok_or(Fault::InvalidCode)?[next];
+                        for edge in self.transfers(block, to) {
+                            step(&mut fuel)?;
+                            regs[edge.register.index() as usize] =
+                                values[edge.source.index() as usize];
+                        }
+                        block = to;
+                        break;
+                    }
+                    _ => {}
+                }
+                let Some(result) = low(v, &values, &regs)? else {
+                    return self.exit(id, args, &values);
+                };
+                values[id.index() as usize] = result;
             }
-            let Some(result) = low(v, &values, args)? else {
-                return self.exit(id, args, &values);
-            };
-            values[id.index() as usize] = result;
         }
-        Err(Fault::InvalidCode)
     }
 }

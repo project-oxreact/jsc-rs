@@ -12,8 +12,11 @@ use crate::{
     interpreter::RuntimeValue,
 };
 use std::collections::HashMap;
+mod cfg;
 mod eval;
 mod lower;
+use cfg::{Block, Flow, Incoming};
+pub use cfg::{Upsilon, lower_block};
 pub use eval::{Fault, Frame, Outcome};
 
 const MAX_NODES: usize = 4096;
@@ -63,6 +66,8 @@ pub struct Site {
 pub enum Error {
     Limit,
     InvalidGraph,
+    Cfg(crate::dfg::CfgError),
+    Bytecode(usize, &'static str),
     InvalidNode(usize),
     Unsupported(usize, K),
     Representation(usize),
@@ -82,6 +87,7 @@ pub struct Lowered {
     results: Vec<ValueId>,
     owners: Vec<usize>,
     sites: Vec<Site>,
+    edges: HashMap<(b3::BlockId, b3::BlockId), Vec<Upsilon>>,
     maps: HashMap<usize, Vec<Option<ValueId>>>,
 }
 impl Lowered {
@@ -103,6 +109,9 @@ impl Lowered {
     }
 }
 struct Source {
+    blocks: Vec<Block>,
+    incoming: Vec<Incoming>,
+    phis: HashMap<usize, b3::Reg>,
     nodes: Vec<Node>,
     reps: Vec<Rep>,
     literals: Vec<Option<Scalar>>,
@@ -230,6 +239,9 @@ pub fn lower(graph: &DfgGraph, pool: &[RuntimeValue]) -> Result<Lowered, Error> 
     }
     lower::emit(Source {
         nodes: graph.nodes.clone(),
+        blocks: vec![Block::single(n, graph.num_locals)],
+        incoming: Vec::new(),
+        phis: HashMap::new(),
         reps,
         literals,
         parameters: graph.num_parameters,
