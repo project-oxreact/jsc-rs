@@ -416,11 +416,15 @@ pub(super) struct BufferPrototypes {
     buffer: Value,
     data_view: Value,
     views: [Value; ElementType::ALL.len()],
+    constructors: [Value; ElementType::ALL.len()],
 }
 
 impl BufferPrototypes {
     pub(super) fn roots(self) -> impl Iterator<Item = Value> {
-        [self.buffer, self.data_view].into_iter().chain(self.views)
+        [self.buffer, self.data_view]
+            .into_iter()
+            .chain(self.views)
+            .chain(self.constructors)
     }
 }
 
@@ -478,6 +482,12 @@ impl Realm {
             let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
             define(base, name, value, true)?;
         }
+        for name in ["slice", "subarray"] {
+            let method = BuiltinFrame::TypedPrototype(name, 0);
+            let value = self.dynamic_intrinsic(function, name, HostConstructor::Builtin(method))?;
+            define(shared, name, value, true)?;
+        }
+        let mut constructors = [Value::NULL; ElementType::ALL.len()];
         let mut views = [Value::NULL; ElementType::ALL.len()];
         for element in ElementType::ALL {
             let prototype = self.space.new_object(Some(shared))?;
@@ -496,12 +506,14 @@ impl Realm {
                     false,
                 )?;
             }
+            constructors[element as usize] = constructor;
             views[element as usize] = prototype;
         }
         Ok(BufferPrototypes {
             buffer,
             data_view,
             views,
+            constructors,
         })
     }
 
@@ -876,6 +888,7 @@ impl ObjectRef {
                     || (id == p.views[ElementType::Uint8 as usize] && UINT8_METHODS.contains(&name))
             };
             if reserved
+                && !matches!(name, "slice" | "subarray")
                 && !realm
                     .space
                     .has_property(id, &PropertyKey::string(key))
@@ -971,7 +984,10 @@ impl ObjectRef {
                 || (self.is_data_view() && is_data_view_method(n))
                 || (UINT8_METHODS.contains(&n) && self.is_uint8_array())
         });
-        if name == Some("constructor") && self.0.realm.prototypes()?.buffers.is_some() {
+        if (name == Some("constructor")
+            || self.is_typed_array() && matches!(name, Some("slice" | "subarray")))
+            && self.0.realm.prototypes()?.buffers.is_some()
+        {
             return Ok(None);
         }
         if reserved && !self.is_own(key)? {
@@ -1051,7 +1067,10 @@ impl ObjectRef {
                     return Some(valid_index(index, view.length()).is_some());
                 }
                 if self.0.realm.prototypes().ok()?.buffers.is_some()
-                    && name.is_some_and(|n| VIEW_READ_ONLY.contains(&n) || n == "constructor")
+                    && name.is_some_and(|n| {
+                        VIEW_READ_ONLY.contains(&n)
+                            || matches!(n, "constructor" | "slice" | "subarray")
+                    })
                 {
                     return None;
                 }

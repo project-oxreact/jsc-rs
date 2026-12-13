@@ -121,6 +121,26 @@ try{d.get.call({})}catch(e){print(e.name)}
 function T(){}T.prototype={};const x=Reflect.construct(Uint16Array,[3],T);
 print(x.length,x.BYTES_PER_ELEMENT,'byteLength' in x,d.get.call(x));",
 "4 6 x Uint16Array 3 false true get length\ntrue values 0\nTypeError\nundefined undefined false 3"),
+("let trace=''; class Wide extends Uint16Array {constructor(...args){trace+='C'+args.length;super(...args)}}
+class D extends Uint8Array {static get [Symbol.species](){gc();trace+='S';return Wide}}
+let d=new D([1,2,3,4]),s=d.slice({valueOf(){trace+='a';return 1}},{valueOf(){trace+='b';return 3}});
+print(s instanceof Wide,s[0],s[1],trace);
+class B extends BigInt64Array {}let b=new B([1n,2n]);let t=b.subarray(1,{valueOf(){return 2}});t[0]=3n;
+print(b[1],t instanceof B,t.buffer===b.buffer,b.slice() instanceof B,typeof b.subarray);
+for(const ctor of [BigInt64Array,function(){return {}},function(){return new D(1)},42]){
+ d.constructor={[Symbol.species]:ctor};try{d.slice()}catch(e){print(e.name)}}",
+"true 2 3 abSC1\n3 true true true function\nTypeError\nTypeError\nTypeError\nTypeError"),
+("let buf=new ArrayBuffer(4,{maxByteLength:8});
+class V extends Uint8Array {constructor(...args){print(args.length);super(...args)}}
+let a=new V(buf);const b=a.subarray(1), c=a.subarray(1,3);
+buf.resize(7);print(a.length,b.length,c.length,b.byteOffset);
+a[1]=12;a.constructor={[Symbol.species]:function(n){buf.resize(2);return new Uint8Array(n)}};
+const d=a.slice(1);print(d.length,d[0],d[1])",
+"1\n2\n3\n7 6 2 1\n6 12 0"),
+("const g=createGlobalObject(),T=g.Uint8Array;class A extends T{};let a=new A([4,5]);a.constructor=undefined;g.Uint8Array=0;T.prototype.constructor=0;gc();
+const c=a.slice();print(c instanceof T,c instanceof A,c[0]);
+const s=Uint8Array.prototype.slice.call(a,1);print(s instanceof Uint8Array,s instanceof T,s[0]);",
+"true false 4\ntrue false 5"),
 ];
 
 #[test]
@@ -157,6 +177,10 @@ fn pinned_subclasses() {
     for (name, loops) in [
         ("class-subclassing-typedarray", 32),
         ("typed-array-constructor-undefined", 1),
+        ("typed-array-slice-species-define", 1),
+        ("typed-array-slice-constructor-replace", 1),
+        ("typed-array-slice-proto-constructor-replace", 1),
+        ("typed-array-slice-parent-species-replace", 1),
         ("typed-array-from-array-iterator-protocol", 1),
         ("bigint-typed-array-constructor-undefined", 1),
         ("typedarray-construct-from-array-mutated-by-tonumber", 2),

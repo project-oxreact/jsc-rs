@@ -859,7 +859,6 @@ fn unsupported_paths_fail_explicitly() {
         // The typed array prototypes have functions this engine cannot hold.
         "new Uint8Array(2).fill",
         "new Uint8Array(2).map",
-        "new Uint8Array(2).subarray",
         "new Uint8Array(2).set",
         "new Uint8Array(2).hasOwnProperty",
         "new Uint8Array(2).__proto__",

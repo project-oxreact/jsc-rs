@@ -7,8 +7,118 @@ use conversion::Hint;
 use interpreter::TypedOp;
 
 impl Compiler<'_> {
-    fn typed_step(&mut self, op: TypedOp, inputs: &[i32]) -> Result<i32> {
+    pub(super) fn typed_step(&mut self, op: TypedOp, inputs: &[i32]) -> Result<i32> {
         self.emit_call(Callee::Host(Host::Typed(op)), inputs, (0, 0), false)
+    }
+
+    pub(super) fn typed_prototype(
+        &mut self,
+        name: &'static str,
+        _argc: u8,
+    ) -> Result<(i32, usize)> {
+        use array_slice::Step;
+        let first = FIRST_ARGUMENT as i32;
+        let receiver = first - 1;
+        let subarray = name == "subarray";
+        let length = self.typed_step(
+            TypedOp::Length {
+                validate: !subarray,
+            },
+            &[receiver],
+        )?;
+        let start = self.primitive(first, (0, 0), Hint::Number)?;
+        let start = self.slice_step(Step::Start, &[start, length], (0, 0))?;
+        let end = self.primitive(first + 1, (0, 0), Hint::Number)?;
+        let end = self.slice_step(Step::End, &[end, length, first + 1], (0, 0))?;
+        let count = self.slice_step(Step::Count, &[start, end], (0, 0))?;
+        let result = if subarray {
+            let buffer = self.typed_step(TypedOp::Buffer, &[receiver])?;
+            let offset = self.typed_step(TypedOp::ByteOffset, &[receiver, start])?;
+            let auto = self.typed_step(TypedOp::AutoLength, &[receiver, first + 1])?;
+            let ctor = self.typed_species(receiver)?;
+            // JSC builds the intrinsic view directly, using the original
+            // bounds even when a getter has since resized the buffer.
+            let result = self.typed_step(
+                TypedOp::Subarray,
+                &[receiver, ctor, buffer, offset, count, auto],
+            )?;
+            let fixed = self.out.new_label();
+            let done = self.out.new_label();
+            self.out
+                .branch(opcode("op_jnundefined_or_null"), &[Register(result)], done)?;
+            self.out
+                .branch(opcode("op_jfalse"), &[Register(auto)], fixed)?;
+            let tracking = self.emit_call_with_receiver(
+                Callee::Register(ctor),
+                &[buffer, offset],
+                (0, 0),
+                true,
+                Some(ctor),
+            )?;
+            self.mov(result, tracking)?;
+            self.out.branch(opcode("op_jmp"), &[], done)?;
+            self.out.bind(fixed)?;
+            let sized = self.emit_call_with_receiver(
+                Callee::Register(ctor),
+                &[buffer, offset, count],
+                (0, 0),
+                true,
+                Some(ctor),
+            )?;
+            self.mov(result, sized)?;
+            self.out.bind(done)?;
+            let zero = self.constant(Word::from_i32(0))?;
+            self.typed_step(TypedOp::CheckResult, &[result, zero, receiver])?
+        } else {
+            let output = self.typed_species_create(receiver, count)?;
+            self.typed_step(TypedOp::Copy, &[receiver, output, start, count])?
+        };
+        Ok((result, 2))
+    }
+
+    // Get both properties in the VM, retaining the receiver and the
+    // intrinsic fallback even if either getter changes the global.
+    fn typed_species(&mut self, source: i32) -> Result<i32> {
+        let default = self.typed_step(TypedOp::DefaultConstructor, &[source])?;
+        let ctor = self.iterator_member(source, "constructor")?;
+        let done = self.out.new_label();
+        let lookup = self.out.new_label();
+        let undefined = self.constant(Word::UNDEFINED)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(ctor), Register(undefined)],
+            done,
+        )?;
+        let object = self.conversion_test("op_is_object", ctor)?;
+        self.out
+            .branch(opcode("op_jtrue"), &[Register(object)], lookup)?;
+        self.throw_error("TypeError", "constructor Property should not be null")?;
+        self.out.bind(lookup)?;
+        let key = self.emit_call(
+            Callee::Host(Host::WellKnownSymbol(interpreter::WellKnown::Species)),
+            &[],
+            (0, 0),
+            false,
+        )?;
+        let species = self.get_member((ctor, key))?;
+        self.out
+            .branch(opcode("op_jundefined_or_null"), &[Register(species)], done)?;
+        self.typed_step(TypedOp::CheckStatic, &[species])?;
+        self.mov(default, species)?;
+        self.out.bind(done)?;
+        Ok(default)
+    }
+
+    pub(super) fn typed_species_create(&mut self, source: i32, count: i32) -> Result<i32> {
+        let ctor = self.typed_species(source)?;
+        let output = self.emit_call_with_receiver(
+            Callee::Register(ctor),
+            &[count],
+            (0, 0),
+            true,
+            Some(ctor),
+        )?;
+        self.typed_step(TypedOp::CheckResult, &[output, count, source])
     }
 
     pub(super) fn typed_construct(&mut self) -> Result<i32> {

@@ -107,6 +107,7 @@ impl Compiler<'_> {
             Iterator(method) => return self.iterator_frame(method),
             Array(method) => return self.array_frame(method),
             TypedFrom | TypedOf => return self.typed_static(method == TypedFrom),
+            TypedPrototype(name, argc) => return self.typed_prototype(name, argc),
             TypedConstruct => return Ok((self.typed_construct()?, 3)),
             MapGroupBy => {
                 return Ok((

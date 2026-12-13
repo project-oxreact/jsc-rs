@@ -8,6 +8,13 @@ use super::*;
 pub(crate) enum TypedOp {
     CheckLength,
     CheckStatic,
+    Length { validate: bool },
+    DefaultConstructor,
+    Buffer,
+    ByteOffset,
+    AutoLength,
+    Subarray,
+    Copy,
     CheckResult,
     IsBuffer,
     NeedsList,
@@ -17,7 +24,89 @@ pub(crate) enum TypedOp {
 
 impl Runtime<'_> {
     pub(crate) fn typed_op(&self, op: TypedOp, args: &[R], site: Site<'_>) -> Result<R, Error> {
+        let view_at = |i: usize| {
+            args[i]
+                .object()
+                .ok()
+                .and_then(ObjectRef::typed_array_view)
+                .ok_or_else(|| self.throw_type_error("Receiver should be a typed array view", site))
+        };
         match op {
+            TypedOp::Length { validate } => {
+                let view = view_at(0)?;
+                if validate {
+                    self.validate_view(&view, site)?;
+                }
+                Ok(number(view.length()))
+            }
+            TypedOp::DefaultConstructor => {
+                let element = view_at(0)?.element_type();
+                let roots = self.realm.prototypes()?.buffers.ok_or(Error::Heap)?;
+                self.realm.load(roots.constructors[element as usize])
+            }
+            TypedOp::Buffer => self.realm.buffer_object_of(args[0].object()?.identity()),
+            TypedOp::ByteOffset => {
+                let view = view_at(0)?;
+                let start = args[1].try_to_number()? as usize;
+                Ok(number(
+                    view.byte_offset_raw() + start * view.element_type().size(),
+                ))
+            }
+            TypedOp::AutoLength => Ok(Word::from_bool(
+                view_at(0)?.is_auto_length() && args[1].as_scalar().is_some_and(Word::is_undefined),
+            )
+            .into()),
+            TypedOp::Subarray => {
+                let view = view_at(0)?;
+                let element = view.element_type();
+                if args[1].object()?.identity()
+                    != self
+                        .realm
+                        .prototypes()?
+                        .buffers
+                        .ok_or(Error::Heap)?
+                        .constructors[element as usize]
+                {
+                    return Ok(UNDEFINED);
+                }
+                let offset = args[3].try_to_number()? as usize;
+                let count = if args[5].as_scalar() == Some(Word::TRUE) {
+                    None
+                } else {
+                    Some(args[4].try_to_number()? as usize)
+                };
+                let part =
+                    TypedArray::new(&view.buffer(), element, offset, count).map_err(|error| {
+                        let error = if error
+                            == buffers::Error::Range(buffers::RangeError::ByteOffsetExceedsBuffer)
+                        {
+                            buffers::RangeError::LengthOutOfRangeOfBuffer.into()
+                        } else {
+                            error
+                        };
+                        self.buffer_error(error, site)
+                    })?;
+                self.realm.new_view_object(args[2].object()?, part)
+            }
+            TypedOp::Copy => {
+                let source = view_at(0)?;
+                let target = view_at(1)?;
+                let start = args[2].try_to_number()? as i64;
+                let count = args[3].try_to_number()? as i64;
+                if count > 0 {
+                    // The species constructor can detach or resize the source.
+                    self.validate_view(&source, site)?;
+                    if start < source.length() as i64 {
+                        let range = source
+                            .subarray(start, Some(start + count))
+                            .map_err(|e| self.buffer_error(e, site))?;
+                        target
+                            .set_from_typed_array(&range, 0)
+                            .map_err(|e| self.buffer_error(e, site))?;
+                    }
+                }
+                Ok(args[1].clone())
+            }
             TypedOp::CheckStatic => {
                 if !self.custom_array_constructor(&args[0])?
                     && !matches!(&args[0],R::Object(o)
@@ -38,6 +127,13 @@ impl Runtime<'_> {
                     return Err(self.throw_type_error("Expected a typed array", site));
                 };
                 self.validate_view(&view, site)?;
+                if args.len() > 2
+                    && view_at(2)?.element_type().is_bigint() != view.element_type().is_bigint()
+                {
+                    return Err(
+                        self.buffer_error(buffers::TypeError::ContentTypeMismatch.into(), site)
+                    );
+                }
                 if view.length() < args[1].try_to_number()? as usize {
                     return Err(self.throw_type_error("Typed array length is too small", site));
                 }

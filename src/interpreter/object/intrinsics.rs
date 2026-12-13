@@ -20,6 +20,7 @@ pub(crate) enum BuiltinFrame {
     Iterator(IteratorBuiltin),
     Array(ArrayBuiltin),
     TypedConstruct,
+    TypedPrototype(&'static str, u8),
     TypedFrom,
     TypedOf,
     Collection(crate::objects::CollectionKind),
@@ -52,6 +53,8 @@ impl BuiltinFrame {
             Self::ObjectGroupBy | Self::ReflectConstruct { .. } => 2,
             Self::Reflect(method) | Self::ReflectWithReceiver(method) => method.length(),
             Self::ReflectApply => 3,
+            Self::TypedPrototype("slice" | "subarray" | "copyWithin" | "with", _) => 2,
+            Self::TypedPrototype("reverse" | "toReversed" | "entries" | "keys", _) => 0,
             Self::TypedOf | Self::Math("random") => 0,
             Self::ParseInt | Self::Math("atan2" | "hypot" | "imul" | "min" | "max" | "pow") => 2,
             _ => 1,
@@ -107,6 +110,9 @@ impl BuiltinFrame {
                 return Some(Self::ReflectConstruct {
                     explicit_target: args.len() >= 3,
                 });
+            }
+            Some(HostConstructor::Builtin(Self::TypedPrototype(name, _))) => {
+                return Some(Self::TypedPrototype(name, args.len().min(3) as u8));
             }
             Some(HostConstructor::Builtin(frame)) => return Some(frame),
             _ => {}

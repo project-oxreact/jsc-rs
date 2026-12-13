@@ -324,8 +324,7 @@ fn typed_methods_respect_overrides() {
 
 /// Programs that run natively and that this engine must refuse, not answer. Each prints
 /// something natively.
-const REFUSED: [&str; 11] = [
-    "print(typeof new Uint8Array(2).subarray)",
+const REFUSED: [&str; 8] = [
     "print(typeof new Uint8Array(2).set)",
     "print(typeof new Uint8Array(2).fill)",
     "print(new Uint8Array([1, 2]).at({valueOf: function () { return 1 }}))",
@@ -333,8 +332,6 @@ const REFUSED: [&str; 11] = [
     "print(new Uint8Array(4).fill(1, {valueOf: function () { return 1 }}) + '')",
     "new Uint8Array(4).set([{valueOf: function () { return 7 }}]); print('set')",
     "new Uint8Array(4).set([1], {valueOf: function () { return 1 }}); print('set')",
-    "print(new Uint8Array(4).slice({valueOf: function () { return 1 }}).length)",
-    "print(new Uint8Array(4).subarray(0, {valueOf: function () { return 1 }}).length)",
     "print(new Uint8Array(4).copyWithin({valueOf: function () { return 1 }}) + '')",
 ];
 
