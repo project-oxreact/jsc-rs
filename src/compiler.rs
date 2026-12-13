@@ -1786,9 +1786,17 @@ impl<'a> Compiler<'a> {
         let StmtKind::Block(body) = &p.stmt(id).kind else {
             unreachable!("expected block statement")
         };
+        let start = self.locals;
         self.enter_block(p, body, depth)?;
+        let end = self.locals;
         self.scoped_statements(p, body, depth)?;
         self.leave_scope();
+        // Block-local bindings expire at the closing brace. Escaped
+        // closures still read the slots in the block's capture table.
+        if start < end {
+            self.dead_temporaries
+                .push((self.out.position(), start as usize..end as usize));
+        }
         Ok(())
     }
 

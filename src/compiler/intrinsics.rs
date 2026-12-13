@@ -11,8 +11,12 @@ use crate::interpreter::{
 use conversion::Hint;
 
 impl ScriptHost for Builtin {
-    fn collects(self) -> bool {
-        matches!(self.host, Host::CollectGarbage(_))
+    fn collection_scope(self) -> Option<crate::heap::CollectionScope> {
+        if let Host::CollectGarbage(scope) = self.host {
+            Some(scope)
+        } else {
+            None
+        }
     }
 
     fn native_frame(self) -> Option<&'static str> {

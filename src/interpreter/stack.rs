@@ -1089,6 +1089,21 @@ impl<'a, B: Copy> Stack<'a, B> {
         available: &mut usize,
         pending_call: Option<&super::AccessorCall>,
     ) -> Result<(), Error> {
+        self.reclaim_with(
+            realm,
+            available,
+            pending_call,
+            ClosureTrace::between_collections(realm)?,
+        )
+    }
+
+    fn reclaim_with(
+        &mut self,
+        realm: &Realm,
+        available: &mut usize,
+        pending_call: Option<&super::AccessorCall>,
+        mut objects: ClosureTrace<'_>,
+    ) -> Result<(), Error> {
         let mut marked = vec![false; self.frames.len()];
         let mut pending = self.live.clone();
         if self.frames[0]
@@ -1097,7 +1112,6 @@ impl<'a, B: Copy> Stack<'a, B> {
         {
             pending.push(0);
         }
-        let mut objects = ClosureTrace::new(realm);
         if let Some(Ok(value) | Err(Error::Thrown { value, .. })) = &self.completion {
             objects.register(value);
         }
@@ -1303,7 +1317,7 @@ pub(crate) trait BaselineHook {
 /// Generate the immutable implementation on first use in a script. This
 /// keeps host methods out of the user's function table and tiering counters.
 pub(crate) trait ScriptHost: Copy {
-    fn collects(self) -> bool;
+    fn collection_scope(self) -> Option<crate::heap::CollectionScope>;
     fn native_frame(self) -> Option<&'static str>;
     fn at_call_site(self, call: (usize, usize)) -> Self;
     fn compile_builtin(method: BuiltinFrame) -> Result<Block<Self>, Error>;
@@ -2067,7 +2081,9 @@ fn execute_script_inner<B: ScriptHost>(
                 if reg != callee || (construct && !matches!(target, Callee::Register(_))) {
                     return Err(unsupported);
                 }
-                if matches!(target,Callee::Host(host) if host.collects()) {
+                if let Callee::Host(host) = target
+                    && let Some(scope) = host.collection_scope()
+                {
                     // GC sees the heap's counted roots. Release expired
                     // scratch registers and unreachable lexical frames first.
                     for &live in &stack.live {
@@ -2081,8 +2097,17 @@ fn execute_script_inner<B: ScriptHost>(
                             frame.clear_uncaptured(range.clone());
                         }
                     }
-                    if stack.retired_words != 0 {
-                        stack.reclaim(&realm, &mut available, None)?;
+                    // Revisit even previously retained closures. Their
+                    // last external edge may have been removed since GC.
+                    if scope == crate::heap::CollectionScope::Full
+                        && stack.frames.len() > stack.live.len() + stack.free.len()
+                    {
+                        stack.reclaim_with(
+                            &realm,
+                            &mut available,
+                            None,
+                            ClosureTrace::new(&realm),
+                        )?;
                     }
                 }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;

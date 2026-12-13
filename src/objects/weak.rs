@@ -11,6 +11,13 @@ pub(super) struct WeakTable {
 }
 
 impl Object {
+    pub(crate) fn weak_ref_target(&self) -> Option<Value> {
+        match self.collection.as_deref() {
+            Some(Collection::WeakRef(slot)) => Some(slot.map_or(Value::UNDEFINED, Value::Cell)),
+            _ => None,
+        }
+    }
+
     // Shared with the interpreter's lexical environment reachability walk.
     // Neither keys nor conditional values belong in visit_values.
     pub(crate) fn visit_ephemerons(&self, mut visit: impl FnMut(Handle, Handle)) {
@@ -38,12 +45,7 @@ impl ObjectSpace {
 
     // None means an incompatible receiver. A cleared reference retains its brand.
     pub(crate) fn weak_ref_target(&self, cell: Value) -> Result<Option<Value>, ObjError> {
-        Ok(self
-            .vm
-            .read(cell, |object| match object.collection.as_deref() {
-                Some(Collection::WeakRef(slot)) => Some(slot.map_or(Value::UNDEFINED, Value::Cell)),
-                _ => None,
-            })?)
+        Ok(self.vm.read(cell, Object::weak_ref_target)?)
     }
 
     /// Make an empty weak collection. Like other allocations it is unrooted.

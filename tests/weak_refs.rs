@@ -117,6 +117,34 @@ const CASES: &[(&str, &str)] = &[
         "function make(){return new WeakRef({})}function touch(r){return !!r.deref()}let w=make();$.clearKeptObjects();print(touch(w));$.gc();print(touch(w));$.clearKeptObjects();$.gc();print(touch(w))",
         "true\ntrue\nfalse",
     ),
+    (
+        "let w;{let k={};w=new WeakRef(k)} releaseWeakRefs();gc();gc();print(!!w.deref())",
+        "false",
+    ),
+    (
+        "let w;function f(){let k={};let fn=()=>k;w=new WeakRef(fn);k.fn=fn}f();releaseWeakRefs();gc();gc();print(!!w.deref())",
+        "false",
+    ),
+    (
+        "let w=new WeakRef({a:1});releaseWeakRefs();gc();gc();print(!!w.deref())",
+        "false",
+    ),
+    (
+        "let w;function make(){let x={};let cb=()=>x;w=new WeakRef(x);x.cb=cb}make();releaseWeakRefs();gc();gc();print(w.deref())",
+        "undefined",
+    ),
+    (
+        "let w;function add(){let r=new FinalizationRegistry(()=>print(\"unreachable\"));w=new WeakRef(r);r.register({},8)}add();releaseWeakRefs();gc();gc();print(w.deref())",
+        "undefined",
+    ),
+    (
+        "function make(k){return [()=>k,new WeakRef(k)]}let a=make({v:1});releaseWeakRefs();gc();print(a[0]().v);a[0]=null;gc();gc();print(a[1].deref())",
+        "1\nundefined",
+    ),
+    (
+        "let w,read;{let k={};w=new WeakRef(k);read=()=>k}releaseWeakRefs();gc();print(w.deref()===read())",
+        "true",
+    ),
 ];
 
 fn script(source: &str) -> compiler::Script {

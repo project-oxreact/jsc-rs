@@ -188,6 +188,7 @@ pub(in crate::interpreter) struct ClosureTrace<'a> {
     realm: &'a Realm,
     seen: std::collections::HashSet<Value>,
     pending: Vec<Value>,
+    preserve_weak_frames: bool,
     waiting: HashMap<Value, Vec<Value>>,
 }
 
@@ -197,6 +198,7 @@ impl<'a> ClosureTrace<'a> {
             realm,
             seen: Default::default(),
             pending: Vec::new(),
+            preserve_weak_frames: false,
             waiting: HashMap::new(),
         };
         for roots in realm.globals.roots.borrow().iter() {
@@ -213,6 +215,19 @@ impl<'a> ClosureTrace<'a> {
             }
         }
         trace
+    }
+
+    // A register-pressure sweep alone cannot clear a WeakRef or cancel
+    // a queued registry. Keep lexical parents usable until the heap can
+    // actually prune weak slots. No counted heap root is added here.
+    pub(in crate::interpreter) fn between_collections(realm: &'a Realm) -> Result<Self, Error> {
+        let mut trace = Self::new(realm);
+        trace.preserve_weak_frames = true;
+        realm
+            .finalizers
+            .borrow()
+            .visit_scheduled(&realm.space, |id| trace.mark(id))?;
+        Ok(trace)
     }
 
     fn mark(&mut self, value: Value) {
@@ -250,6 +265,11 @@ impl<'a> ClosureTrace<'a> {
                 .read(value, |object| {
                     use crate::objects::promise::{Reaction, Slot};
                     object.visit_values(&mut |edge| self.mark(edge));
+                    if self.preserve_weak_frames
+                        && let Some(target) = object.weak_ref_target()
+                    {
+                        self.mark(target);
+                    }
                     object.visit_symbol_keys(|symbol| {
                         if let Some(cell) = realm.symbols.cell(symbol) {
                             self.mark(cell);

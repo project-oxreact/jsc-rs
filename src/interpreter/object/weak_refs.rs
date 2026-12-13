@@ -211,6 +211,27 @@ pub(super) struct Finalizers {
 }
 
 impl Finalizers {
+    pub(super) fn visit_scheduled(
+        &self,
+        space: &ObjectSpace,
+        mut visit: impl FnMut(Value),
+    ) -> Result<(), Error> {
+        if self.dirty {
+            for &id in &self.known {
+                if space
+                    .registry_ready(id)
+                    .map_err(|_| Error::Heap)?
+                    .ok_or(Error::Heap)?
+                {
+                    visit(id);
+                }
+            }
+        } else {
+            self.pending.iter().copied().for_each(visit);
+        }
+        Ok(())
+    }
+
     pub(super) fn prune(&mut self, space: &ObjectSpace) {
         self.known
             .retain(|id| space.vm().is_live(*id).unwrap_or(true));
@@ -222,25 +243,17 @@ impl Finalizers {
 impl Realm {
     pub(in crate::interpreter) fn next_registry(self: &Rc<Self>) -> Result<Option<R>, Error> {
         let mut state = self.finalizers.borrow_mut();
-        let Finalizers {
-            known,
-            pending,
-            dirty,
-        } = &mut *state;
-        if *dirty {
-            for &id in known.iter() {
-                if self
-                    .space
-                    .registry_ready(id)
-                    .map_err(|_| Error::Heap)?
-                    .ok_or(Error::Heap)?
-                {
-                    pending.push_back(id);
-                }
-            }
-            *dirty = false;
+        if state.dirty {
+            let mut pending = std::collections::VecDeque::new();
+            state.visit_scheduled(&self.space, |id| pending.push_back(id))?;
+            state.pending = pending;
+            state.dirty = false;
         }
-        pending.pop_front().map(|id| self.load(id)).transpose()
+        state
+            .pending
+            .pop_front()
+            .map(|id| self.load(id))
+            .transpose()
     }
 
     pub(in crate::interpreter) fn take_finalizer(
@@ -315,5 +328,48 @@ impl Runtime<'_> {
             });
         }
         Ok(Word::UNDEFINED.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::CollectionScope;
+
+    #[test]
+    fn pressure_without_heap_collection_preserves_weakly_observable_frames() {
+        let realm = Rc::<Realm>::default();
+        let proto = realm.prototypes().unwrap().weak_ref;
+        let target = realm.create(None).unwrap();
+        let id = target.object().unwrap().identity();
+        let weak = realm
+            .space
+            .new_weak_ref(proto, id.handle().unwrap())
+            .unwrap();
+        let reference = realm.load(weak).unwrap();
+        realm
+            .generators
+            .borrow_mut()
+            .insert(id, GeneratorState::Suspended(7));
+        drop(target);
+
+        let mut frames = Vec::new();
+        let mut pressure = ClosureTrace::between_collections(&realm).unwrap();
+        pressure.register(&reference);
+        pressure.follow(&mut frames).unwrap();
+        assert_eq!(frames, [7]);
+
+        frames.clear();
+        let mut gc = ClosureTrace::new(&realm);
+        gc.register(&reference);
+        gc.follow(&mut frames).unwrap();
+        assert!(frames.is_empty());
+        Runtime::new(&realm)
+            .collect_garbage(CollectionScope::Full)
+            .unwrap();
+        assert_eq!(
+            realm.space.weak_ref_target(weak).unwrap(),
+            Some(Value::UNDEFINED)
+        );
     }
 }
