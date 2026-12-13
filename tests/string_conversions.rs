@@ -181,7 +181,7 @@ fn script_functions_keep_source_text() {
         text("[function () {}].map(String).join()"),
         "function () {}"
     );
-    refused("new String(class K {})", "Function.prototype.toString");
+    assert_eq!(text("new String(class K {}).valueOf()"), "class K {}");
 }
 
 #[test]

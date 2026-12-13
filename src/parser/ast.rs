@@ -213,6 +213,8 @@ pub enum Property {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
+    /// From the class keyword through the closing brace, excluding grouping.
+    pub span: Span,
     /// Required on declarations, optional on expressions.
     pub name: Option<String>,
     pub extends: Option<ExprId>,

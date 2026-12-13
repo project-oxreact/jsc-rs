@@ -173,9 +173,9 @@ fn refused(source: &str, what: &str) {
 
 #[test]
 fn a_value_without_text_to_convert_is_refused_by_name() {
-    // The source of a class, of a native or bound function and the default
+    // The source of a native or bound function and the default
     // string of a proxy are not available here.
-    refused("`${class K {}}`", "Function.prototype.toString");
+    assert_eq!(text("`${class K {}}`"), "class K {}");
     refused("Math.abs + 1", "Function.prototype.toString");
     refused(
         "(function () {}).bind(null) + ''",

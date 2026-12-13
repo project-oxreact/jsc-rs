@@ -101,6 +101,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn class(&mut self, declaration: bool) -> Parsed<Class> {
+        let start = self.token.span.start;
         // Heritage may directly contain another class expression.
         self.enter()?;
         let outer_mode = self.lexer.mode;
@@ -164,6 +165,7 @@ impl Parser<'_> {
         self.before_token.mode = outer_mode;
         self.depth -= 1;
         Ok(Class {
+            span: self.span_since(start),
             name,
             extends,
             elements,

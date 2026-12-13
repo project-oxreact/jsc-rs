@@ -33,10 +33,7 @@ impl Realm {
             self.create(None)?
         };
         if let Some(info) = info
-            && !matches!(
-                kind,
-                FunctionKind::ClassConstructor(_) | FunctionKind::FieldInitializer(_)
-            )
+            && !matches!(kind, FunctionKind::FieldInitializer(_))
         {
             self.function_sources
                 .borrow_mut()

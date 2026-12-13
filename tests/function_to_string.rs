@@ -93,3 +93,35 @@ fn unpaired_surrogate_and_nul() {
     source.extend(units("; f.toString()"));
     assert_eq!(run(&source), text);
 }
+
+const CLASSES: &[Case] = &[
+    (
+        "class C /* c */ { constructor (x){this.x=x} static /*s*/ m ( ) { } get x(){return 0} } let t=Function.prototype.toString;return [t.call(C),C.m.toString(),Object.getOwnPropertyDescriptor(C.prototype,'x').get.toString()].join('|')",
+        "class C /* c */ { constructor (x){this.x=x} static /*s*/ m ( ) { } get x(){return 0} }|m ( ) { }|get x(){return 0}",
+    ),
+    (
+        "class Base {} let Child=(((class  extends Base {/* 🐾 */ static async *[ 'g' ] (a){} })));return [Base,Child,Child.g].map(x=>String(x)).join('|')",
+        "class Base {}|class  extends Base {/* 🐾 */ static async *[ 'g' ] (a){} }|async *[ 'g' ] (a){}",
+    ),
+    (
+        "let C=eval('(class { #f ( ) {} m(){return this.#f} })');let f=new C().m();gc();return [C.toString(),f.toString()].join('|')",
+        "class { #f ( ) {} m(){return this.#f} }|#f ( ) {}",
+    ),
+    (
+        "let a=Function(),b=new Function('a','b /*x*/','return a+b');let G=(function*(){}).constructor;let c=G('x','yield x');fullGC();return [a,b,c].map(x=>x.toString()).join('|')",
+        "function anonymous(\n) {\n\n}|function anonymous(a,b /*x*/\n) {\nreturn a+b\n}|function* anonymous(x\n) {\nyield x\n}",
+    ),
+    (
+        "let f=Function('/*a*/ x','return [typeof anonymous, () => /*x*/ x]');let result=f(3);return result[0]+'|'+result[1].toString()",
+        "undefined|() => /*x*/ x",
+    ),
+];
+#[test]
+fn class_and_dynamic_source() {
+    compare(CLASSES, false)
+}
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn live_class_and_dynamic_source() {
+    compare(CLASSES, true)
+}

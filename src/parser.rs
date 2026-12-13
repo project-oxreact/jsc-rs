@@ -142,6 +142,9 @@ pub(crate) fn parse_dynamic_function(
     let mut parser = script_parser(source, false, false);
     let start = parser.token.span.start;
     let id = parser.function(false)?;
+    // The generated "anonymous" is part of the source and public name,
+    // never a lexical binding inside a dynamically constructed function.
+    parser.program.functions[id.0].name = None;
     if parser.token.kind != TokenKind::Eof || parser.end.offset != source.len() {
         return Err(parser.error("unexpected input after function body"));
     }

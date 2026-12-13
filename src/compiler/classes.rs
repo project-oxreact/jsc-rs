@@ -151,6 +151,21 @@ impl Compiler<'_> {
             Some(id) => self.direct_function(p, id, None, depth)?,
             None => self.default_constructor(name, heritage.is_some())?,
         };
+        // A class constructor prints the complete class, even when the
+        // executable body is a synthesized default constructor.
+        let span = class.span.start.offset..class.span.end.offset;
+        let block = self.functions[index]
+            .as_mut()
+            .expect("compiled class constructor");
+        if let Some(info) = &mut block.function_info {
+            info.span = span;
+        } else {
+            block.function_info = Some(interpreter::FunctionInfo {
+                span,
+                name: name.map(str::to_owned),
+                length: 0,
+            });
+        }
         self.instance_fields = enclosing_fields;
         let class_name = match (name, inferred_name) {
             (Some("*default*"), _) => self.constant(RuntimeValue::text("default"))?,
