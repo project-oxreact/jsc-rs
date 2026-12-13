@@ -183,7 +183,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
         "get-private-name-with-constant-symbol.js",
         Fails("Invalid or unsupported binding count"),
     ),
-    ("proxy-get-symbol.js", Fails("Unsupported constructor")),
+    ("proxy-get-symbol.js", Passes),
     (
         "symbol-with-description-throw-error.js",
         Fails("opcode: \"op_call\""),
@@ -219,7 +219,7 @@ const UPSTREAM: &[(&str, Outcome)] = &[
     ),
     (
         "proxy-with-private-symbols.js",
-        Fails("Unsupported constructor"),
+        Fails("Invalid or unsupported binding target at UTF-16 offset 1350"),
     ),
     (
         "ropes-symbol-toprimitive.js",

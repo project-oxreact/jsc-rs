@@ -382,18 +382,22 @@ fn unsupported_constructor_protocols() {
         })
     ));
 
-    for source in [
-        "class C extends Object{}new C()",
-        "function C(){}new Proxy(C,{})",
-    ] {
-        assert!(
-            matches!(
-                compile(&source.encode_utf16().collect::<Vec<_>>()),
-                Err(compiler::Error::Unsupported { .. } | compiler::Error::Binding { .. })
-            ),
-            "{source}"
-        );
-    }
+    assert!(matches!(
+        compile(
+            &"class C extends Object{}new C()"
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        ),
+        Err(compiler::Error::Unsupported { .. } | compiler::Error::Binding { .. })
+    ));
+    // Proxy is recognized, but callable targets require call and construct traps.
+    assert!(matches!(
+        script("function C(){}new Proxy(C,{})").execute_value(1000),
+        Err(Error::Unsupported {
+            opcode: "op_call",
+            ..
+        })
+    ));
 }
 
 fn compare(args: &[&OsStr]) -> Vec<u8> {
