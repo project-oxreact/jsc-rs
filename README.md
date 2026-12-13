@@ -112,13 +112,29 @@ the `Function` constructor resolve names in global scope. Dynamically
 compiled code shares the script's execution budget. Source length and
 scope depth are bounded, and some host global declarations are unsupported.
 
+[Synchronous generators](tests/generators.rs) suspend at `yield` and delegate
+with `yield*`. The interpreter keeps local bindings and pending `finally`
+blocks alive between calls to `next`, `throw` and `return`. Scripts can
+consume generators with `for...of`, spread and destructuring.
+
+The Rust [module API](src/modules.rs) links a graph of named source strings
+in memory. Call `jsc_rs::modules::link(entry, &sources)`, then `compile()`
+on the graph and `execute_value(budget)` on the resulting script. The result
+is the entry module's namespace. [Module tests](tests/modules.rs) cover
+live imports, reexports, cycles and access before initialization.
+Dependencies share one instruction budget and job queue. The caller
+provides the sources. Dynamic import and top-level `await` remain open.
+
 [Async functions and arrows](tests/async_execution.rs) can suspend at
 `await`. The interpreter keeps the local bindings alive until a promise
 reaction resumes the function. A rejection can enter a surrounding
 `catch` or `finally` block. The [promise tests](tests/promises.rs) cover
-construction, thenables, `resolve`, `reject`, `then`, `catch` and `finally`.
-Microtasks run in queue order and share the script's instruction budget.
-Promise combinators and custom constructors remain incomplete.
+construction, thenables, `resolve`, `reject`, `then`, `catch`, `finally`,
+`Promise.try` and `Promise.withResolvers`. Scripts can combine promises with
+`all`, `allSettled`, `any` and `race`. When all inputs reject, `any` collects
+the reasons in input order in an `AggregateError`. Microtasks share the
+script's instruction budget. Custom promise constructors and species
+overrides remain unsupported.
 
 [Proxies](tests/proxy.rs) support scripted traps for property reads and
 writes, descriptors, membership, deletion, key enumeration, prototypes
@@ -131,9 +147,9 @@ Scripts can use selected `Math`, `Number`, `String`, `Array`, `Object` and
 `Reflect` operations, inspect property descriptors and change prototype
 links. Symbol keys retain their identity through property access and
 collection lookup. Scripts can wrap numbers, booleans and symbols as
-objects and recover their primitive values with `valueOf()`. Scripts can read well-known symbols, use
-`Symbol.toStringTag` and inspect built-in iterator methods. Calling
-custom script iterators remains unsupported. `Object.fromEntries` builds
+objects and recover their primitive values with `valueOf()`. Scripts can read
+well-known symbols, use `Symbol.toStringTag` and inspect built-in iterator
+methods. Support for custom iterators varies by consumer. `Object.fromEntries` builds
 objects from iterable key-value pairs, including symbol keys. Maps and
 Sets distinguish BigInt keys from numbers.
 `Object.groupBy` and `Map.groupBy` group iterable values by callback result.
@@ -148,12 +164,11 @@ Scripts can parse and serialize JSON and access `ArrayBuffer` storage
 through typed arrays and `DataView`. A buffer transfer detaches the
 original buffer and its views. `Uint8Array` supports `fromHex`, `toHex`
 and `setFromHex`. Typed arrays support `set`, `fill`,
-`copyWithin`, `slice` and `subarray`. Numeric typed arrays also support
-`at`, `includes`, `indexOf`, `lastIndexOf`, `reverse`,
-`forEach`, `map`, `filter`, `reduce`, `reduceRight`, `every`, `some` and the
-four `find` variants. `BigInt64Array` and `BigUint64Array` support construction,
-shared buffer views, indexed reads and writes, `at`, `includes`, `indexOf`,
-`lastIndexOf` and `reverse`. Their callback methods remain unsupported.
+`copyWithin`, `slice` and `subarray`. Numeric and BigInt typed arrays also
+support `at`, `includes`, `indexOf`, `lastIndexOf` and `reverse`. Their
+[callback methods](tests/typed_bigint_callbacks.rs) include `forEach`,
+`map`, `filter`, [both reductions](tests/typed_bigint_folds.rs), `every`,
+`some` and all four `find` variants.
 Scripts can sum an iterable of numbers with `Math.sumPrecise`.
 UTC date operations work in the default build. Local time and
 `String.prototype.normalize` require the `system-icu` feature.
@@ -163,6 +178,9 @@ Scripts can escape literal pattern text with `RegExp.escape` and inspect
 Regular expressions support a subset of patterns in `test`, `exec`, `match`,
 `search`, `split`, `replace` and `replaceAll`. String `matchAll` returns a
 lazy iterator for global regular expressions and primitive patterns.
+String methods can call custom `Symbol.match`, `Symbol.search`,
+`Symbol.split` and [`Symbol.replace`](tests/upstream_string_symbol_replace.rs)
+methods.
 The `d` flag exposes capture ranges in `match.indices`. Named captures are available
 through `match.groups`, named backreferences and `$<name>` replacement
 strings. Patterns can use positive and negative lookbehind and scoped
@@ -193,7 +211,8 @@ can expose mutable state shared between a script and an instance.
 Scripts can construct and grow a `WebAssembly.Table`, read its `length`
 and use `get` and `set` on its elements. Imported and exported `externref`
 tables preserve JavaScript object identity across the module boundary.
-An exported function keeps its identity across table reads and calls.
+[Exported functions](tests/wasm_function_vm.rs) inherit from
+`Function.prototype` and keep their identity across table reads and calls.
 A table owned by an instance cannot yet accept a function from a
 different instance.
 `WebAssembly.Module.imports`, `.exports` and `.customSections` expose module
@@ -229,27 +248,30 @@ returns the result and statistics for compilation, native entries and exits.
 The shell and the usual `Script::execute` methods keep using the interpreter.
 
 The [compiler](src/baseline/function.rs) accepts a subset of integer
-arithmetic, comparisons, branches and loops. It can enter compiled code
+addition, subtraction, negation, bitwise operations, shifts, comparisons,
+branches and loops. It can enter compiled code
 when a function starts or while a hot loop is running. On a type mismatch
 or overflow, the interpreter resumes at the affected bytecode with the
 remaining instruction budget. Dynamically compiled functions, async
-functions and blocks with exception handlers stay in the interpreter.
+functions, generators and blocks with exception handlers stay in the interpreter.
 The [executable memory layer](src/baseline/platform.rs) changes pages
 from writable to executable before calling the generated code.
 
 The [DFG](src/dfg.rs) discovers basic blocks and control-flow edges in
-bytecode, computes dominators and predicts addition and subtraction results.
+bytecode, finds natural loops, computes dominance frontiers for phi
+placement and predicts addition and subtraction results.
 [B3](src/b3.rs) builds scalar SSA values and folds integer and floating-point
 constants. Checked integer operations retain an exit for overflow.
 [Air](src/air.rs) computes temporary liveness, builds an interference
 graph, assigns registers and allocates stack slots for spilled values.
+It plans spill and reload operations and orders parallel register copies.
 
 ### What the complete port includes
 
 | Area | Current implementation | Remaining scope |
 | --- | --- | --- |
-| Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding and liveness analysis | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, modules, linking and code caches |
-| VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, promises, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, promise combinators and module loading |
+| Language and bytecode | Tokenization, syntax trees, bytecode emission, decoding, liveness analysis and synchronous module linking | Full ECMAScript grammar and semantics, scope analysis, lazy compilation, dynamic import and code caches |
+| VM and runtime | Call frames, exceptions, tagged values, property descriptors, shared prototypes, generators, promise combinators, microtasks and async suspension | Full call and construction semantics, realms, host callbacks, builtins, async iteration and module loading |
 | Memory management | Handles, roots, tracing and object storage | Production allocation, write barriers, generational and concurrent collection, weak references, finalization and external storage lifetimes |
 | Standard library | Rust components for BigInt, JSON, collections, dates, typed buffers, array methods and jobs | Complete script integration, shared memory, Atomics, internationalization, locale and time-zone behavior |
 | JavaScript execution | Rust interpreter, inline caches, arithmetic profiles, opt-in Linux x86-64 Baseline execution and DFG analysis | Low-level interpreter parity, full profiling, broader Baseline coverage, DFG and FTL optimization, on-stack replacement and deoptimization across tiers |
