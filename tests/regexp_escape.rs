@@ -279,11 +279,7 @@ fn pinned_escape_supplementary_matches_native() {
     );
     let path = root.join("JSTests/stress/regexp-escape-supplementary.js");
     let (native, lib) = native_shell();
-    let expected = run_file(&native,Some(&lib),&path);
-    let actual=run_file(rust_shell(),None,&path);
-    assert_same_output(
-        "regexp-escape-supplementary.js",
-        &expected,
-        &actual,
-    );
+    let expected = run_file(&native, Some(&lib), &path);
+    let actual = run_file(rust_shell(), None, &path);
+    assert_same_output("regexp-escape-supplementary.js", &expected, &actual);
 }
