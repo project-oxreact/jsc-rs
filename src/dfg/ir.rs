@@ -121,6 +121,9 @@ pub enum UseKind {
     /// Int32 conversion edge used by bitwise/shift/UInt32ToNumber fixup
     /// (`fixIntConvertingEdge`).
     Int32Truncate,
+    /// Dense array index edge: exact `Int32` or canonical decimal Int32 string
+    /// emitted by `op_to_property_key` for computed `a[i]`.
+    ArrayIndex,
 }
 
 /// Directed operand edge from a node to a child [`NodeId`] with a [`UseKind`].
@@ -2645,7 +2648,7 @@ fn parse_instruction(
             Ok(false)
         }
         OP_CALL | OP_CALL_IGNORE_RESULT => {
-            const FIRST_ARGUMENT_SLOTS: usize = 5;
+            const FIRST_ARGUMENT_SLOTS: usize = crate::baseline::FIRST_ARGUMENT_REGISTER as usize;
             let has_dst = id == OP_CALL;
             let mut ops = inst.operands();
             let dst_reg = if has_dst {

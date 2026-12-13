@@ -504,7 +504,7 @@ fn decode_ext_op(
 ) -> Result<ExtOp, CfgError> {
     use crate::bytecode::Value;
 
-    const FIRST_ARGUMENT_SLOTS: usize = 5;
+    const FIRST_ARGUMENT_SLOTS: usize = crate::baseline::FIRST_ARGUMENT_REGISTER as usize;
 
     let opcode = inst.opcode();
     let offset = inst.offset();

@@ -1121,8 +1121,8 @@ fn evaluate_inner(
                     }
                 }
                 IrOp::CheckInBounds { index, length } => {
-                    let ok = match (get(index), get(length)) {
-                        (EvalValue::Int32(i), EvalValue::Int32(len)) => *i >= 0 && *i < *len,
+                    let ok = match (eval_as_array_index(get(index)), get(length)) {
+                        (Some(i), EvalValue::Int32(len)) => i >= 0 && i < *len,
                         _ => false,
                     };
                     if ok {
@@ -1629,7 +1629,8 @@ fn evaluate_inner(
                     let base_val = get(base).clone();
                     let idx_val = get(index).clone();
                     if array_mode.is_dense() && array_mode.is_in_bounds() {
-                        let (EvalValue::Array(aid), EvalValue::Int32(i)) = (&base_val, &idx_val)
+                        let (EvalValue::Array(aid), Some(i)) =
+                            (&base_val, eval_as_array_index(&idx_val))
                         else {
                             let ev = build_exit_event(
                                 nid,
@@ -1654,7 +1655,7 @@ fn evaluate_inner(
                             };
                         };
                         let elem = heap.array(*aid).and_then(|arr| {
-                            usize::try_from(*i)
+                            usize::try_from(i)
                                 .ok()
                                 .and_then(|u| arr.elements.get(u).cloned())
                         });
@@ -1663,7 +1664,7 @@ fn evaluate_inner(
                                 effects.push(EffectEvent::ArrayLoad {
                                     node: nid,
                                     array: *aid,
-                                    index: *i,
+                                    index: i,
                                     dense: true,
                                 });
                                 Some(val)
@@ -1697,7 +1698,7 @@ fn evaluate_inner(
                                 effects.push(EffectEvent::ArrayLoad {
                                     node: nid,
                                     array: *aid,
-                                    index: *i,
+                                    index: i,
                                     dense: true,
                                 });
                                 Some(EvalValue::Undefined)
@@ -1796,7 +1797,8 @@ fn evaluate_inner(
                     let idx_val = get(index).clone();
                     let new_val = get(value).clone();
                     if array_mode.is_dense() && array_mode.is_in_bounds() {
-                        let (EvalValue::Array(aid), EvalValue::Int32(i)) = (&base_val, &idx_val)
+                        let (EvalValue::Array(aid), Some(i)) =
+                            (&base_val, eval_as_array_index(&idx_val))
                         else {
                             let ev = build_exit_event(
                                 nid,
@@ -1820,7 +1822,7 @@ fn evaluate_inner(
                                 outcome: EvalOutcome::OsrExit(ev),
                             };
                         };
-                        let u = match usize::try_from(*i) {
+                        let u = match usize::try_from(i) {
                             Ok(u) => u,
                             Err(_) => {
                                 let ev = build_exit_event(
@@ -1921,7 +1923,7 @@ fn evaluate_inner(
                         effects.push(EffectEvent::ArrayStore {
                             node: nid,
                             array: *aid,
-                            index: *i,
+                            index: i,
                             dense: true,
                         });
                         None
@@ -2144,6 +2146,27 @@ fn matches_use_kind(val: &EvalValue, kind: UseKind) -> bool {
             val,
             EvalValue::Int32(_) | EvalValue::Double(_) | EvalValue::Boolean(_)
         ),
+        UseKind::ArrayIndex => eval_as_array_index(val).is_some(),
+    }
+}
+
+/// Extract an `Int32` array index from an `Int32` value or canonical decimal
+/// Int32 string produced by `op_to_property_key` (rejects non-index strings,
+/// leading zeros, floats, and non-primitives).
+fn eval_as_array_index(val: &EvalValue) -> Option<i32> {
+    match val {
+        EvalValue::Int32(i) => Some(*i),
+        EvalValue::String(s) => {
+            if s == "0" {
+                return Some(0);
+            }
+            let bytes = s.as_bytes();
+            if bytes.is_empty() || bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            s.parse::<i32>().ok()
+        }
+        _ => None,
     }
 }
 

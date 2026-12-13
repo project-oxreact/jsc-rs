@@ -1795,7 +1795,7 @@ pub fn perform_fixup_with_profiles(
                             bid,
                             nid,
                             IrOp::CheckInBounds {
-                                index: Edge::new(index.node, UseKind::Int32),
+                                index: Edge::new(index.node, UseKind::ArrayIndex),
                                 length: Edge::new(len_id, UseKind::KnownInt32),
                             },
                             origin,
@@ -1803,7 +1803,7 @@ pub fn perform_fixup_with_profiles(
                         let n = graph.node_mut(nid);
                         n.op = IrOp::GetByVal {
                             base,
-                            index: Edge::new(index.node, UseKind::Int32),
+                            index: Edge::new(index.node, UseKind::ArrayIndex),
                             array_mode: effective_mode,
                         };
                         n.prediction = if !result_prediction.is_none()
@@ -1867,7 +1867,7 @@ pub fn perform_fixup_with_profiles(
                             bid,
                             nid,
                             IrOp::CheckInBounds {
-                                index: Edge::new(index.node, UseKind::Int32),
+                                index: Edge::new(index.node, UseKind::ArrayIndex),
                                 length: Edge::new(len_id, UseKind::KnownInt32),
                             },
                             origin,
@@ -1875,7 +1875,7 @@ pub fn perform_fixup_with_profiles(
                         let n = graph.node_mut(nid);
                         n.op = IrOp::PutByVal {
                             base,
-                            index: Edge::new(index.node, UseKind::Int32),
+                            index: Edge::new(index.node, UseKind::ArrayIndex),
                             value: Edge::new(value.node, mode.store_value_use_kind()),
                             array_mode: *mode,
                             strict,
