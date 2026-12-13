@@ -59,6 +59,7 @@ impl Realm {
             receiver,
             argument,
             reflect,
+            proxy: None,
         }))
     }
 

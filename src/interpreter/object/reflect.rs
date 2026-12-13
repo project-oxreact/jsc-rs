@@ -174,6 +174,11 @@ pub(crate) fn call(
     runtime: &Runtime<'_>,
     site: Site<'_>,
 ) -> Result<R, Error> {
+    if let R::Object(proxy) = argument(args, 0)
+        && proxy.is_proxy()
+    {
+        return proxy.reflect_proxy(method, args);
+    }
     if method == ReflectMethod::DefineProperty {
         return define_property::define_reflect(runtime, args, site);
     }
@@ -200,6 +205,7 @@ pub(crate) fn call(
     let realm = runtime.realm();
     let space = &realm.space;
     let access_error = |error| match error {
+        crate::objects::ObjError::UnsupportedProxy => super::proxy::unsupported(),
         crate::objects::ObjError::ScriptAccessor { .. } => realm.accessor_call(error, true),
         _ => define_property::fail(runtime, error, site),
     };

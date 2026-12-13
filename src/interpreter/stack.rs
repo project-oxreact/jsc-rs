@@ -126,6 +126,7 @@ struct Activation<'a, B> {
     call_site: usize,
     field_site: Option<FieldSite>,
     constructing: bool,
+    trap: Option<Box<super::object::proxy::Trap>>,
     // When suspended, this is the destination in this frame for op_ret.
     dst: Destination,
 }
@@ -161,6 +162,7 @@ impl<'a, B> Activation<'a, B> {
             call_site: 0,
             field_site: None,
             constructing: false,
+            trap: None,
             dst: Destination::Discard,
         })
     }
@@ -293,13 +295,27 @@ impl<'a, B> Stack<'a, B> {
     ) -> Result<(), Error> {
         let info = call.function.callback_info().ok_or(Error::Heap)?;
         let callee = functions.get(info.index).ok_or(Error::Heap)?;
+        if let FunctionKind::ClassConstructor(name) = &callee.kind {
+            let message = format!(
+                "Cannot call a class constructor{} without |new|",
+                class_suffix(name.as_deref())
+            );
+            let value = realm.exception("TypeError", RuntimeValue::text(&message))?;
+            let offset = self.last_mut().unwrap().call_site;
+            if let Some(value) = unwind(self, available, offset, value)? {
+                return Err(Error::Thrown { offset, value });
+            }
+            return Ok(());
+        }
+        let args = call.proxy.as_ref().map(|trap| trap.arguments());
         if let Some(mut child) = self.activate(
             callee,
-            call.argument.as_slice(),
+            args.as_deref().unwrap_or(call.argument.as_slice()),
             info.parent,
             realm,
             available,
         )? {
+            child.trap = call.proxy;
             child.registers[callee.locals + CALLEE] = RuntimeValue::Object(call.function);
             child.registers[callee.locals + FIRST_ARGUMENT - 1] = call.receiver;
             self.push(child);
@@ -321,7 +337,8 @@ impl<'a, B> Stack<'a, B> {
     fn pop(&mut self, available: &mut usize) {
         let id = self.live.pop().unwrap();
         let slot = &mut self.frames[id];
-        let frame = slot.as_ref().unwrap();
+        let frame = slot.as_mut().unwrap();
+        frame.trap = None;
         if frame.last_capture.is_some() {
             self.retired_words += frame.words();
         } else {
@@ -345,6 +362,9 @@ impl<'a, B> Stack<'a, B> {
             marked[id] = true;
             let frame = self.frames[id].as_ref().ok_or(Error::Heap)?;
             pending.extend(frame.parent.map(|link| link.frame));
+            if let Some(trap) = &frame.trap {
+                trap.trace(&mut objects);
+            }
             for value in frame.saved.values() {
                 objects.register(value);
             }
@@ -526,7 +546,9 @@ pub(crate) fn execute_script<B: Copy>(
                 // Validate a derived return after all finally clauses. Errors
                 // here belong to the caller's construct site, outside any
                 // catch in the constructor that just completed.
-                let result = if !active.constructing || matches!(value, RuntimeValue::Object(_)) {
+                let result = if let Some(trap) = active.trap.take() {
+                    trap.finish(value)?
+                } else if !active.constructing || matches!(value, RuntimeValue::Object(_)) {
                     Ok(value)
                 } else if let Some(reg) = block.derived_this {
                     let receiver = active.frame().0.read(reg)?;
@@ -554,7 +576,10 @@ pub(crate) fn execute_script<B: Copy>(
                 let value = match result {
                     Ok(value) => value,
                     Err(value) => {
-                        let offset = stack.last_mut().expect("construct caller").call_site;
+                        let offset = stack
+                            .last_mut()
+                            .expect("construct or trap caller")
+                            .call_site;
                         if let Some(value) = unwind(&mut stack, &mut available, offset, value)? {
                             return Err(Error::Thrown { offset, value });
                         }
@@ -689,7 +714,7 @@ pub(crate) fn execute_script<B: Copy>(
                             Ok(value) => active.frame().0.write(dst, value)?,
                             Err(Error::Accessor(call)) if call.reflect => {
                                 active.call_site = offset;
-                                active.dst = if call.argument.is_some() {
+                                active.dst = if call.argument.is_some() && call.proxy.is_none() {
                                     Destination::ReflectSet(dst)
                                 } else {
                                     Destination::Register(dst)

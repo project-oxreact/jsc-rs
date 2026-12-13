@@ -73,7 +73,8 @@
 //!
 //! # Limits
 //!
-//! No other exotic objects (proxies, typed arrays, arguments), no strings or symbols as
+//! Proxy cells carry traced edges for the interpreter and reject ordinary internal methods.
+//! No other exotic objects (typed arrays, arguments), no strings or symbols as
 //! values, no realm, no property inline caches, no immutable-prototype
 //! objects, and no `__proto__` accessor. Symbol keys are bare [`SymbolId`]s.
 
@@ -81,6 +82,7 @@ mod array_exotic;
 mod collection;
 mod integrity;
 mod private_fields;
+mod proxy;
 mod storage;
 
 use crate::array::{ElementAttributes, Error as ArrayError};
@@ -132,6 +134,8 @@ pub enum ObjError {
     Descriptor(DescriptorError),
     /// An object was required and a scalar was given.
     NotAnObject,
+    /// Proxy internal methods need interpreter dispatch.
+    UnsupportedProxy,
     /// A callable was required.
     NotCallable,
     /// A script accessor must run on its interpreter's activation stack.
@@ -164,6 +168,7 @@ impl fmt::Display for ObjError {
             Self::Array(error) => error.fmt(f),
             Self::ObjectToNumber => f.write_str("an object cannot be converted to a number"),
             Self::Descriptor(error) => error.fmt(f),
+            Self::UnsupportedProxy => f.write_str("unsupported Proxy operation"),
             Self::NotAnObject => f.write_str("an object is required"),
             Self::NotCallable => f.write_str("a function is required"),
             Self::ScriptAccessor { .. } => f.write_str("script accessor requires a VM frame"),
@@ -248,6 +253,7 @@ pub struct Object {
     // Private names never enter the property map. Allocate storage only
     // on receivers that actually acquire a private field.
     private_fields: Option<Box<PrivateFields>>,
+    proxy: Option<Box<proxy::Slots>>,
     function: Option<Function>,
     /// Present for array exotic objects: indexed elements and `length`.
     array: Option<Elements>,
@@ -286,6 +292,10 @@ impl Object {
         }
         if let Some(fields) = &self.private_fields {
             fields.visit_values(visit);
+        }
+        if let Some(slots) = &self.proxy {
+            visit(slots.target);
+            visit(slots.handler);
         }
         for (_, property) in self.props.iter() {
             match property {
@@ -356,6 +366,7 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
 pub struct ObjectSpace {
     vm: Vm<Object>,
     next_symbol: StdCell<u64>,
+    has_proxies: StdCell<bool>,
     max_call_depth: usize,
 }
 
@@ -378,6 +389,7 @@ impl ObjectSpace {
         Self {
             vm: Vm::new(),
             next_symbol: StdCell::new(0),
+            has_proxies: StdCell::new(false),
             max_call_depth: depth,
         }
     }
@@ -411,7 +423,11 @@ impl ObjectSpace {
     }
 
     fn object(&self, value: Value) -> Result<Handle, ObjError> {
-        value.handle().ok_or(ObjError::NotAnObject)
+        let handle = value.handle().ok_or(ObjError::NotAnObject)?;
+        if self.proxy_slots(value)?.is_some() {
+            return Err(ObjError::UnsupportedProxy);
+        }
+        Ok(handle)
     }
 
     /// Allocates an ordinary object whose prototype is `proto` (`None` for null).
@@ -529,6 +545,7 @@ impl ObjectSpace {
             function_name: StdCell::new(FunctionName::Unset),
             props: PropertyMap::default(),
             private_fields: None,
+            proxy: None,
             function,
             array,
             collection: None,
@@ -871,6 +888,7 @@ impl ObjectSpace {
                 })
             }
             Some(Property::Data { .. }) | None => {
+                let receiver = self.data_receiver(receiver)?;
                 let Some(target) = receiver.handle() else {
                     return refused(SetRefusal::ReadOnly);
                 };

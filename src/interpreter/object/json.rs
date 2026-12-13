@@ -271,6 +271,14 @@ impl super::Runtime<'_> {
                 _ if word.is_null() => Node::Null,
                 _ => Node::Undefined,
             },
+            cell if realm
+                .space
+                .proxy_slots(cell)
+                .map_err(|_| Error::Heap)?
+                .is_some() =>
+            {
+                return Err(super::proxy::unsupported());
+            }
             cell if realm.callbacks.borrow().contains_key(&cell)
                 || realm.symbol_id(cell).is_some() =>
             {

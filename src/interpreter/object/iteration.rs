@@ -204,7 +204,7 @@ impl Realm {
         };
         // Element names of a typed array are not own properties of its cell.
         // So are the members that a WebAssembly object's prototype defines.
-        if object.is_typed() || object.wasm_enumerates_prototype() {
+        if object.is_proxy() || object.is_typed() || object.wasm_enumerates_prototype() {
             return Err(Error::Unsupported {
                 offset,
                 opcode: "op_get_property_enumerator",

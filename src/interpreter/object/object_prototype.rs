@@ -120,6 +120,10 @@ impl Runtime<'_> {
         if is_nullish(receiver) {
             return Ok(false);
         }
+        // Method syntax must perform [[Get]] on a proxy, never a speculative [[HasProperty]].
+        if matches!(receiver, R::Object(o) if o.is_proxy()) {
+            return Ok(true);
+        }
         let start = self.method_start(receiver, site)?;
         let space = &self.realm.space;
         let key = key.key()?;

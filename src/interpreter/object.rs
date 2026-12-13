@@ -20,6 +20,7 @@ mod object_spread;
 mod private_fields;
 pub(super) use private_fields::PrivateAccess;
 mod prototypes;
+pub(super) mod proxy;
 mod reflect;
 mod regex;
 mod regex_legacy;
@@ -373,6 +374,9 @@ impl ObjectRef {
         &self,
     ) -> Result<(Option<Self>, Option<PrototypeKind>, bool), Error> {
         let Root { realm, id, .. } = &*self.0;
+        if self.is_proxy() {
+            return Err(proxy::unsupported());
+        }
         let parent = realm.space.get_prototype_of(*id).map_err(|_| Error::Heap)?;
         let intrinsic = realm.prototypes.get().and_then(|p| {
             if *id == p.object {
@@ -400,6 +404,9 @@ impl ObjectRef {
     }
 
     pub(crate) fn is_array(&self) -> Result<bool, Error> {
+        if self.is_proxy() {
+            return Ok(false);
+        }
         let Root { realm, id, .. } = &*self.0;
         realm
             .space
@@ -410,6 +417,9 @@ impl ObjectRef {
 
     pub(crate) fn own_keys(&self) -> Result<Vec<PropertyKey>, Error> {
         let Root { realm, id, .. } = &*self.0;
+        if self.is_proxy() {
+            return Err(proxy::unsupported());
+        }
         realm.space.own_keys(*id).map_err(|_| Error::Heap)
     }
 
@@ -483,6 +493,7 @@ impl ObjectRef {
             .space
             .get(*id, &PropertyKey::string(key), *id)
             .map_err(|error| match error {
+                ObjError::UnsupportedProxy => proxy::unsupported(),
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
                 // A getter on a prototype rejected its receiver.
                 ObjError::TypeError(message) => {
@@ -505,6 +516,7 @@ impl ObjectRef {
             .space
             .get(*id, key, *id)
             .map_err(|error| match error {
+                ObjError::UnsupportedProxy => proxy::unsupported(),
                 ObjError::ScriptAccessor { .. } => realm.accessor_call(error, false),
                 _ => Error::Heap,
             })?;
@@ -520,6 +532,12 @@ impl ObjectRef {
         direct: bool,
         strict: bool,
     ) -> Result<(), Error> {
+        if self.is_proxy() {
+            if direct {
+                return Err(proxy::unsupported());
+            }
+            return self.proxy_set(key, value, strict);
+        }
         if !direct
             && (self.typed_put(&key, &value, strict)? || self.wasm_put(&key, &value, strict)?)
         {
@@ -603,6 +621,9 @@ impl ObjectRef {
     }
 
     pub(crate) fn has(&self, key: PropertyKey) -> Result<bool, Error> {
+        if self.is_proxy() {
+            return Err(proxy::unsupported());
+        }
         if let Some(found) = self.typed_has(&key).or_else(|| self.wasm_has(&key)) {
             return Ok(found);
         }
@@ -614,6 +635,9 @@ impl ObjectRef {
     }
 
     pub(super) fn delete(&self, key: PropertyKey) -> Result<bool, Error> {
+        if self.is_proxy() {
+            return Err(proxy::unsupported());
+        }
         self.before_argument_delete(&key)?;
         if let Some(removed) = self.typed_delete(&key) {
             return Ok(removed);
@@ -637,6 +661,7 @@ impl R {
 
     pub(super) fn key(&self) -> Result<PropertyKey, Error> {
         match self {
+            R::Object(o) if o.is_proxy() => Err(proxy::unsupported()),
             R::Object(o) if let Some(symbol) = o.wrapper_primitive()? => {
                 symbol.symbol_id().map(PropertyKey::symbol)
             }

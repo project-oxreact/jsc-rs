@@ -1098,7 +1098,7 @@ impl<'a> Compiler<'a> {
             // direct construction of unshadowed globals.
             ExprKind::Construct { callee, .. }
                 if matches!(&p.expr(*callee).kind, ExprKind::Identifier(name)
-                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Map" | "Set" | "BigInt" | "Symbol"
+                    if (matches!(name.as_str(), "Array" | "Object" | "RegExp" | "Proxy" | "Map" | "Set" | "BigInt" | "Symbol"
                         | "Error" | "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError"
                         | "TypeError" | "URIError")
                         || builtins::is_buffer_constructor(name))

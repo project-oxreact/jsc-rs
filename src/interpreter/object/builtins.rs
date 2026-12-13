@@ -397,6 +397,13 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
+        if method != ObjectMethod::Is
+            && args
+                .iter()
+                .any(|v| matches!(v, R::Object(o) if o.is_proxy()))
+        {
+            return Err(self.unsupported(site));
+        }
         // An ArrayBuffer or typed array has internal slots and virtual
         // elements that the property operations below do not see. Assign and
         // descriptor reads handle the supported virtual indices themselves.
@@ -573,7 +580,8 @@ impl Runtime<'_> {
             ObjError::Array(error) if error.js_name() == "RangeError" => {
                 self.throw("RangeError", "Invalid array length", site)
             }
-            ObjError::ScriptAccessor { .. }
+            ObjError::UnsupportedProxy
+            | ObjError::ScriptAccessor { .. }
             | ObjError::NotAnObject
             | ObjError::NotCallable
             | ObjError::ObjectToNumber => self.unsupported(site),
@@ -808,7 +816,7 @@ fn key_text(key: &PropertyKey) -> R {
 
 /// `SameValue`: like strict equality except that `NaN` equals itself and `+0`
 /// differs from `-0`.
-fn same_value(a: &R, b: &R) -> bool {
+pub(super) fn same_value(a: &R, b: &R) -> bool {
     match (a, b) {
         (R::Scalar(a), R::Scalar(b)) => match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits(),

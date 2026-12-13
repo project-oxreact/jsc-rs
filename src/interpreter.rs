@@ -97,6 +97,7 @@ pub struct AccessorCall {
     receiver: RuntimeValue,
     argument: Option<RuntimeValue>,
     reflect: bool,
+    proxy: Option<Box<object::proxy::Trap>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -753,6 +753,11 @@ impl Realm {
         base: &R,
         property: &R,
     ) -> Result<R, Error> {
+        if let R::Object(object) = base
+            && object.is_proxy()
+        {
+            return object.proxy_get(property.key()?);
+        }
         if matches!(base, R::Object(_) | R::Symbol(_)) {
             return base.get(property);
         }

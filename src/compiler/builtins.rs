@@ -104,6 +104,7 @@ pub(super) enum Host {
     FlatMapAppend,
     ArrayMethod(ArrayMethod),
     RegExpMethod(RegExpMethod),
+    ProxyConstructor,
     RegExpConstructor,
     RegExpValue,
     Date(Date),
@@ -320,6 +321,7 @@ impl Compiler<'_> {
             "Symbol" => Host::Symbol(SymbolMethod::Create),
             "Array" => Host::Array,
             "Object" => Host::NewObject,
+            "Proxy" => Host::ProxyConstructor,
             "RegExp" => Host::RegExpConstructor,
             "ArrayBuffer" => Host::ArrayBuffer,
             "DataView" => Host::DataView,
@@ -865,6 +867,20 @@ impl Builtin {
             offset: self.offset,
             text: source.get(self.call.0..self.call.1).unwrap_or_default(),
         };
+        if matches!(
+            self.host,
+            Host::String
+                | Host::Number
+                | Host::ObjectSpreadKeys
+                | Host::ObjectEnumerableKeys(_)
+                | Host::ArrayFromPrepare
+        ) && matches!(first, RuntimeValue::Object(o) if o.is_proxy())
+        {
+            return Err(Error::Unsupported {
+                offset: self.offset,
+                opcode: "Proxy operation",
+            });
+        }
         // Observe the original tags, before any string or object conversion.
         if let Host::Shell(op) = self.host {
             return Ok(op.call(args));
@@ -1298,6 +1314,7 @@ impl Builtin {
                     RegExpMethod::Exec => first.regex_exec(&input, self.offset),
                 };
             }
+            Host::ProxyConstructor => return runtime.construct_proxy(args, self.construct, site),
             Host::RegExpConstructor => {
                 return runtime.construct_regex(args, self.construct, site);
             }
