@@ -39,8 +39,8 @@ use super::common::{
 use super::dominators::Dominators;
 use super::natural_loops::NaturalLoops;
 use super::value::{
-    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, Payload, Reg, Type, Value, ValueError,
-    ValueId, num_children_for_kind, type_for,
+    BlockId, GraphOrder, HandleId, Kind, Opcode, Origin, PatchpointMeta, Payload, Reg, Type, Value,
+    ValueError, ValueId, num_children_for_kind, type_for,
 };
 use super::{Const32, Const64, ConstDouble, ConstFloat};
 
@@ -792,31 +792,273 @@ impl Procedure {
     }
 
     /// `Procedure::resetReachability()`: recompute predecessors from the
-    /// root block (block 0), remove every unreachable block (detaching its
-    /// values and clearing its edges while keeping live [`BlockId`] indices
-    /// stable, like pinned `m_blocks[i] = nullptr`), and invalidate cached
-    /// CFG analyses. Returns the removed block ids in stable id order.
+    /// root block (block 0), turn live `Upsilon`s targeting dead `Phi`s into
+    /// `Nop` (matching pinned `B3Procedure.cpp:218-238`), remove every
+    /// unreachable block (detaching its values and clearing its edges while
+    /// keeping live [`BlockId`] indices stable, like pinned
+    /// `m_blocks[i] = nullptr`), and invalidate cached CFG analyses. Returns
+    /// the removed block ids in stable id order.
     pub fn reset_reachability(&mut self) -> Vec<BlockId> {
         let _ = self.recompute_predecessors();
-        let mut removed = Vec::new();
+        let mut dead_blocks = Vec::new();
+        let mut dead_phis = vec![false; self.values.len()];
+        let mut has_dead_phis = false;
         for idx in 1..self.blocks.len() {
             if self.alive[idx] && self.predecessors[idx].is_empty() {
-                let block = BlockId::new(idx as u32);
-                for v in self.blocks[idx].drain(..) {
-                    if let Some(slot) = self.owner.get_mut(v.index() as usize) {
-                        *slot = None;
+                dead_blocks.push(idx);
+                for &v in &self.blocks[idx] {
+                    if self
+                        .get_value(v)
+                        .is_some_and(|val| val.opcode() == Opcode::Phi)
+                    {
+                        dead_phis[v.index() as usize] = true;
+                        has_dead_phis = true;
                     }
                 }
-                self.successors[idx].clear();
-                self.predecessors[idx].clear();
-                self.alive[idx] = false;
-                removed.push(block);
             }
         }
-        if !removed.is_empty() {
+        if dead_blocks.is_empty() {
+            return Vec::new();
+        }
+        if has_dead_phis {
+            for val in &mut self.values {
+                if val.opcode() == Opcode::Upsilon
+                    && let Some(phi) = val.as_upsilon_phi()
+                    && dead_phis
+                        .get(phi.index() as usize)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    val.replace_with_nop();
+                }
+            }
+        }
+        let mut removed = Vec::with_capacity(dead_blocks.len());
+        for idx in dead_blocks {
+            let block = BlockId::new(idx as u32);
+            for v in self.blocks[idx].drain(..) {
+                if let Some(slot) = self.owner.get_mut(v.index() as usize) {
+                    *slot = None;
+                }
+            }
+            self.successors[idx].clear();
+            self.predecessors[idx].clear();
+            self.alive[idx] = false;
+            removed.push(block);
+        }
+        self.invalidate_cfg();
+        removed
+    }
+
+    /// Run full B3 IR validation (`validate_procedure`), checking CFG
+    /// structure, value ownership, SSA dominance of uses, Phi/Upsilon rules
+    /// and dominance, types, and effect boundaries.
+    pub fn validate(&self) -> Result<(), ValueError> {
+        super::validate::validate_procedure(self)
+    }
+
+    /// `BasicBlock::appendNonTerminal`: insert `value` immediately before the
+    /// last value (the terminal) of `block`, taking ownership. Rejects empty
+    /// blocks, out-of-range handles, and duplicate ownership without mutating.
+    pub fn insert_before_last_in_block(
+        &mut self,
+        block: BlockId,
+        value: ValueId,
+    ) -> Result<(), ValueError> {
+        self.check_block(block)?;
+        let idx = block.index() as usize;
+        if self.blocks[idx].is_empty() {
+            return Err(ValueError::BadTerminalPlacement {
+                block,
+                detail: "cannot insert before last value in an empty block",
+            });
+        }
+        let Some(&owner) = self.owner.get(value.index() as usize) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        if owner.is_some() {
+            return Err(ValueError::DuplicateOwner { value });
+        }
+        let pos = self.blocks[idx].len() - 1;
+        self.blocks[idx].insert(pos, value);
+        self.owner[value.index() as usize] = Some(block);
+        self.invalidate_cfg();
+        Ok(())
+    }
+
+    /// Replace `id` in-place with `Identity(target)` while preserving its
+    /// stable [`ValueId`]. Rejects out-of-range handles, self-identity, and
+    /// mismatched or Void types without mutating.
+    pub fn replace_with_identity(
+        &mut self,
+        id: ValueId,
+        target: ValueId,
+    ) -> Result<(), ValueError> {
+        let Some(val_ty) = self.get_value(id).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(id),
+            });
+        };
+        let Some(target_ty) = self.get_value(target).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(target),
+            });
+        };
+        if id == target {
+            return Err(ValueError::Validation {
+                block: self.owner_of(id),
+                value: Some(id),
+                detail: "cannot replace a value with an Identity pointing to itself",
+            });
+        }
+        if val_ty == Type::Void || val_ty != target_ty {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Identity,
+                detail: "replace_with_identity requires matching non-Void types",
+            });
+        }
+        self.values[id.index() as usize].replace_with_identity(target);
+        Ok(())
+    }
+
+    /// Replace `id` in-place with `Nop` (Void, 0 children). Invalidates CFG
+    /// analyses if `id` was a terminal.
+    pub fn replace_with_nop(&mut self, id: ValueId) -> Result<(), ValueError> {
+        let Some(was_terminal) = self.get_value(id).map(Value::is_terminal) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(id),
+            });
+        };
+        self.values[id.index() as usize].replace_with_nop();
+        if was_terminal {
             self.invalidate_cfg();
         }
-        removed
+        Ok(())
+    }
+
+    /// Replace `id` in-place with a scalar constant matching its type.
+    pub fn replace_with_constant(&mut self, id: ValueId, folded: Folded) -> Result<(), ValueError> {
+        let Some(val_ty) = self.get_value(id).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(id),
+            });
+        };
+        if val_ty != folded.ty() {
+            return Err(ValueError::BadType {
+                opcode: self.values[id.index() as usize].opcode(),
+                detail: "constant replacement type does not match value type",
+            });
+        }
+        let (opcode, payload) = match folded {
+            Folded::I32(v) => (Opcode::Const32, Payload::Const32(v)),
+            Folded::I64(v) => (Opcode::Const64, Payload::Const64(v)),
+            Folded::F32(v) => (Opcode::ConstFloat, Payload::ConstFloat(v)),
+            Folded::F64(v) => (Opcode::ConstDouble, Payload::ConstDouble(v)),
+        };
+        self.values[id.index() as usize].replace_with_constant_payload(opcode, payload);
+        Ok(())
+    }
+
+    /// Rewrite child slot `child_index` of `id` to `new_child`, checking
+    /// handle bounds and preserving the child's type.
+    pub fn replace_child(
+        &mut self,
+        id: ValueId,
+        child_index: usize,
+        new_child: ValueId,
+    ) -> Result<(), ValueError> {
+        let Some(old_child) = self
+            .get_value(id)
+            .and_then(|v| v.children().get(child_index).copied())
+        else {
+            if self.get_value(id).is_none() {
+                return Err(ValueError::OutOfRange {
+                    id: HandleId::Value(id),
+                });
+            }
+            return Err(ValueError::BadChildCount {
+                opcode: self.values[id.index() as usize].opcode(),
+                num_args: child_index,
+            });
+        };
+        let Some(new_ty) = self.get_value(new_child).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(new_child),
+            });
+        };
+        let old_ty = self.values[old_child.index() as usize].ty();
+        if old_ty != new_ty {
+            return Err(ValueError::BadType {
+                opcode: self.values[id.index() as usize].opcode(),
+                detail: "replacement child type does not match original child type",
+            });
+        }
+        self.values[id.index() as usize].replace_child(child_index, new_child);
+        Ok(())
+    }
+
+    /// Replace a non-terminal value's kind and children in-place after
+    /// verifying `num_children_for_kind` and `type_for` preserve its result
+    /// type (used by strength reduction such as `Mul(x, 2^k) -> Shl(x, k)`).
+    pub fn replace_kind_and_children(
+        &mut self,
+        id: ValueId,
+        kind: Kind,
+        children: Vec<ValueId>,
+    ) -> Result<(), ValueError> {
+        let Some(val_ty) = self.get_value(id).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(id),
+            });
+        };
+        num_children_for_kind(kind, children.len())?;
+        let child_vals: Vec<Value> = children
+            .iter()
+            .map(|&cid| {
+                self.get_value(cid).cloned().ok_or(ValueError::OutOfRange {
+                    id: HandleId::Value(cid),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let new_ty = type_for(kind, &child_vals, Payload::None)?;
+        if new_ty != val_ty {
+            return Err(ValueError::BadType {
+                opcode: kind.opcode(),
+                detail: "replacement opcode does not preserve value type",
+            });
+        }
+        self.values[id.index() as usize].replace_kind_and_children(kind, children);
+        Ok(())
+    }
+
+    /// Compact `block`'s value list by retaining only values for which `keep`
+    /// returns `true`, detaching removed values (`owner = None`) and returning
+    /// the count removed.
+    pub fn compact_block_values(
+        &mut self,
+        block: BlockId,
+        mut keep: impl FnMut(ValueId) -> bool,
+    ) -> Result<usize, ValueError> {
+        self.check_block(block)?;
+        let idx = block.index() as usize;
+        let old = std::mem::take(&mut self.blocks[idx]);
+        let mut removed = 0usize;
+        for v in old {
+            if keep(v) {
+                self.blocks[idx].push(v);
+            } else {
+                if let Some(slot) = self.owner.get_mut(v.index() as usize) {
+                    *slot = None;
+                }
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.invalidate_cfg();
+        }
+        Ok(removed)
     }
 
     /// Per-block terminal placement and outgoing edge checks shared by
@@ -1508,7 +1750,12 @@ impl Procedure {
         origin: Origin,
         child: ValueId,
     ) -> Result<ValueId, ValueError> {
-        let child_ty = self.value(child).ty();
+        let Some(child_val) = self.get_value(child) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(child),
+            });
+        };
+        let child_ty = child_val.ty();
         let supported = matches!(
             child_ty,
             Type::Int64 | Type::Double | Type::Int32 | Type::Float
@@ -1626,6 +1873,108 @@ impl Procedure {
             origin,
             vec![phantom],
             Payload::None,
+        )
+    }
+
+    /// `proc.add<Value>(Phi, type, origin)`: SSA merge node (`readsLocalState`).
+    /// Childless, non-Void result type. Values are fed into it via `Upsilon`.
+    pub fn add_phi(&mut self, origin: Origin, ty: Type) -> Result<ValueId, ValueError> {
+        self.add(Kind::new(Opcode::Phi), origin, Vec::new(), Payload::Phi(ty))
+    }
+
+    /// `proc.add<UpsilonValue>(origin, value, phi?)`: writes `value` into the
+    /// shadow slot of `phi` (`writesLocalState`). Passing `phi = None` mirrors
+    /// the pinned two-phase pattern where the `Phi` is linked later via
+    /// [`Procedure::set_upsilon_phi`].
+    pub fn add_upsilon(
+        &mut self,
+        origin: Origin,
+        value: ValueId,
+        phi: Option<ValueId>,
+    ) -> Result<ValueId, ValueError> {
+        let Some(val_ty) = self.get_value(value).map(Value::ty) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(value),
+            });
+        };
+        if let Some(phi_id) = phi {
+            let Some(phi_val) = self.get_value(phi_id) else {
+                return Err(ValueError::OutOfRange {
+                    id: HandleId::Value(phi_id),
+                });
+            };
+            if phi_val.opcode() != Opcode::Phi {
+                return Err(ValueError::BadType {
+                    opcode: Opcode::Upsilon,
+                    detail: "Upsilon target must be a Phi",
+                });
+            }
+            if phi_val.ty() != val_ty {
+                return Err(ValueError::BadType {
+                    opcode: Opcode::Upsilon,
+                    detail: "Upsilon value type must match target Phi type",
+                });
+            }
+        }
+        self.add(
+            Kind::new(Opcode::Upsilon),
+            origin,
+            vec![value],
+            Payload::Upsilon(phi),
+        )
+    }
+
+    /// `UpsilonValue::setPhi(phi)`: bind an existing `Upsilon` to its target
+    /// `Phi`, checking handles, opcodes, and type match without mutating on error.
+    pub fn set_upsilon_phi(&mut self, upsilon: ValueId, phi: ValueId) -> Result<(), ValueError> {
+        let Some(up_val) = self.get_value(upsilon) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(upsilon),
+            });
+        };
+        if up_val.opcode() != Opcode::Upsilon {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Upsilon,
+                detail: "set_upsilon_phi target value is not an Upsilon",
+            });
+        }
+        let child_ty = self.values[up_val.child(0).index() as usize].ty();
+        let Some(phi_val) = self.get_value(phi) else {
+            return Err(ValueError::OutOfRange {
+                id: HandleId::Value(phi),
+            });
+        };
+        if phi_val.opcode() != Opcode::Phi {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Upsilon,
+                detail: "Upsilon target must be a Phi",
+            });
+        }
+        if phi_val.ty() != child_ty {
+            return Err(ValueError::BadType {
+                opcode: Opcode::Upsilon,
+                detail: "Upsilon value type must match target Phi type",
+            });
+        }
+        self.values[upsilon.index() as usize].set_upsilon_phi(phi);
+        Ok(())
+    }
+
+    /// `proc.add<PatchpointValue>(type, origin)`: stackmap/patchpoint node
+    /// carrying varargs live children and explicit [`PatchpointMeta`] effects
+    /// and scratch-register counts.
+    pub fn add_patchpoint(
+        &mut self,
+        origin: Origin,
+        ty: Type,
+        children: Vec<ValueId>,
+        meta: PatchpointMeta,
+    ) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Patchpoint),
+            origin,
+            children,
+            Payload::Patchpoint { ty, meta },
         )
     }
 
@@ -1843,8 +2192,22 @@ impl Procedure {
             },
             Opcode::Identity => {
                 // Identity(x) folds to whatever x folds to (the pinned
-                // Value::foldIdentity).
-                self.fold_binary(value.child(0))
+                // Value::foldIdentity), peeled iteratively to avoid deep
+                // recursion on untrusted chains.
+                let mut cur = value.child(0);
+                let limit = self.values.len();
+                let mut steps = 0usize;
+                while let Some(v) = self.get_value(cur) {
+                    if v.opcode() != Opcode::Identity {
+                        return self.fold_binary(cur);
+                    }
+                    steps += 1;
+                    if steps > limit {
+                        return None;
+                    }
+                    cur = v.child(0);
+                }
+                None
             }
             // Opaque is a folding barrier: never look through it (pinned
             // ReduceStrength only collapses Opaque(Opaque(x)); the child is

@@ -17,7 +17,8 @@
 //   Source/JavaScriptCore/b3/B3NaturalLoops.h       (Copyright (C) 2017-2023 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3CheckValue.{h,cpp} (Copyright (C) 2015-2016 Apple Inc.)
-//   Source/JavaScriptCore/b3/B3Effects.h          (Copyright (C) 2015-2017 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Effects.h / B3HeapRange.h (Copyright (C) 2015-2017 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3UpsilonValue.h / B3PatchpointValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3Validate.cpp       (Copyright (C) 2015-2017 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ReduceStrength.cpp (Copyright (C) 2008-2023 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h              (Copyright (C) 2014-2019 Apple Inc.)
@@ -59,6 +60,7 @@ pub mod dominators;
 mod float_common;
 pub mod natural_loops;
 pub mod procedure;
+pub mod validate;
 pub mod value;
 
 pub use common::{
@@ -74,9 +76,10 @@ pub use dominators::{Dominators, MAX_NODES_FOR_SEMI_NCA, naive_dominator_sets};
 pub use float_common::{P_NAN, P_NAN_BITS, f_max, f_min, purify_nan, purify_nan_f32};
 pub use natural_loops::{CfgEdge, NaturalLoop, NaturalLoops};
 pub use procedure::{CheckFold, CheckedFold, Folded, Procedure};
+pub use validate::validate_procedure;
 pub use value::{
-    BlockId, COMPARE_OPCODES, GPR_COUNT, GraphOrder, HandleId, Kind, Opcode, Origin, Reg, Type,
-    Value, ValueError, ValueId,
+    BlockId, COMPARE_OPCODES, Effects, GPR_COUNT, GraphOrder, HandleId, HeapRange, Kind, Opcode,
+    Origin, PatchpointMeta, Reg, Type, Value, ValueError, ValueId,
 };
 
 #[cfg(test)]

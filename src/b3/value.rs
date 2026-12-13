@@ -8,6 +8,9 @@
 //   Source/JavaScriptCore/b3/B3Origin.h        (Copyright (C) 2015 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3ArgumentRegValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/b3/B3BasicBlock.h   (Copyright (C) 2015-2023 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3Effects.h      (Copyright (C) 2015-2017 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3UpsilonValue.h (Copyright (C) 2015-2016 Apple Inc.)
+//   Source/JavaScriptCore/b3/B3PatchpointValue.h (Copyright (C) 2015-2016 Apple Inc.)
 //   Source/JavaScriptCore/jit/Reg.h            (Copyright (C) 2014-2019 Apple Inc.)
 //   Source/WTF/wtf/GraphOrdering.h             (Copyright (C) 2026 Apple Inc.)
 // See src/b3/WEBKIT-LICENSES for the complete original notices.
@@ -148,6 +151,9 @@ pub enum Opcode {
     SExt16,
     SExt8To64,
     SExt16To64,
+    Phi,
+    Upsilon,
+    Patchpoint,
     Jump,
     Branch,
     Return,
@@ -250,8 +256,185 @@ impl Reg {
     }
 }
 
+/// A half-open abstract heap range (`B3::HeapRange`, from `B3HeapRange.h`).
+/// `[begin, end)` is empty when `begin >= end`; `HeapRange::TOP` covers the
+/// entire abstract heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct HeapRange {
+    pub begin: u32,
+    pub end: u32,
+}
+
+impl HeapRange {
+    pub const EMPTY: HeapRange = HeapRange { begin: 0, end: 0 };
+    pub const TOP: HeapRange = HeapRange {
+        begin: 0,
+        end: u32::MAX,
+    };
+
+    pub const fn new(begin: u32, end: u32) -> HeapRange {
+        HeapRange { begin, end }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.begin >= self.end
+    }
+
+    pub const fn overlaps(self, other: HeapRange) -> bool {
+        !self.is_empty() && !other.is_empty() && self.begin < other.end && other.begin < self.end
+    }
+}
+
+/// Side-effect summary for a B3 [`Value`], adapted from pinned
+/// `Source/JavaScriptCore/b3/B3Effects.h`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Effects {
+    pub terminal: bool,
+    pub exits_sideways: bool,
+    pub control_dependent: bool,
+    pub writes_local_state: bool,
+    pub reads_local_state: bool,
+    pub reads_pinned: bool,
+    pub writes_pinned: bool,
+    pub fence: bool,
+    pub reads: HeapRange,
+    pub writes: HeapRange,
+}
+
+impl Effects {
+    pub const fn none() -> Effects {
+        Effects {
+            terminal: false,
+            exits_sideways: false,
+            control_dependent: false,
+            writes_local_state: false,
+            reads_local_state: false,
+            reads_pinned: false,
+            writes_pinned: false,
+            fence: false,
+            reads: HeapRange::EMPTY,
+            writes: HeapRange::EMPTY,
+        }
+    }
+
+    /// `Effects::forCall()`: default conservative effects for a `Patchpoint`.
+    pub const fn for_call() -> Effects {
+        Effects {
+            terminal: false,
+            exits_sideways: true,
+            control_dependent: true,
+            writes_local_state: false,
+            reads_local_state: false,
+            reads_pinned: true,
+            writes_pinned: true,
+            fence: true,
+            reads: HeapRange::TOP,
+            writes: HeapRange::TOP,
+        }
+    }
+
+    /// `Effects::forCheck()`: side-exit effect summary for `Check*` opcodes.
+    pub const fn for_check() -> Effects {
+        Effects {
+            terminal: false,
+            exits_sideways: true,
+            control_dependent: false,
+            writes_local_state: false,
+            reads_local_state: false,
+            reads_pinned: false,
+            writes_pinned: false,
+            fence: false,
+            reads: HeapRange::TOP,
+            writes: HeapRange::EMPTY,
+        }
+    }
+
+    pub const fn is_write(self) -> bool {
+        self.writes_local_state || !self.writes.is_empty() || self.writes_pinned || self.fence
+    }
+
+    pub const fn is_trap_barrier(self) -> bool {
+        self.exits_sideways || self.is_write()
+    }
+
+    pub const fn must_execute(self) -> bool {
+        self.terminal || self.is_trap_barrier()
+    }
+
+    /// Conservative reordering interference check (`Effects::interferes`).
+    pub const fn interferes(self, other: Effects) -> bool {
+        if self.terminal || other.terminal {
+            return true;
+        }
+        if self.fence && other.fence {
+            return true;
+        }
+        if (self.exits_sideways && other.is_write())
+            || (other.exits_sideways && self.is_write())
+            || (self.exits_sideways && other.exits_sideways)
+        {
+            return true;
+        }
+        if (self.control_dependent && other.exits_sideways)
+            || (other.control_dependent && self.exits_sideways)
+        {
+            return true;
+        }
+        if (self.writes_local_state && (other.reads_local_state || other.writes_local_state))
+            || (other.writes_local_state && (self.reads_local_state || self.writes_local_state))
+        {
+            return true;
+        }
+        if (self.writes_pinned && (other.reads_pinned || other.writes_pinned))
+            || (other.writes_pinned && (self.reads_pinned || self.writes_pinned))
+        {
+            return true;
+        }
+        self.writes.overlaps(other.reads)
+            || other.writes.overlaps(self.reads)
+            || self.writes.overlaps(other.writes)
+    }
+}
+
+/// Metadata for a B3 `Patchpoint` value, adapted from pinned
+/// `B3PatchpointValue.h` without host generator closures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PatchpointMeta {
+    pub tag: u32,
+    pub effects: Effects,
+    pub num_gp_scratch_registers: u8,
+    pub num_fp_scratch_registers: u8,
+}
+
+impl PatchpointMeta {
+    /// Default call-like patchpoint metadata (`Effects::for_call()`, 0 scratch regs).
+    pub const fn call(tag: u32) -> PatchpointMeta {
+        PatchpointMeta {
+            tag,
+            effects: Effects::for_call(),
+            num_gp_scratch_registers: 0,
+            num_fp_scratch_registers: 0,
+        }
+    }
+
+    /// Custom-effect patchpoint metadata.
+    pub const fn with_effects(
+        tag: u32,
+        effects: Effects,
+        num_gp_scratch_registers: u8,
+        num_fp_scratch_registers: u8,
+    ) -> PatchpointMeta {
+        PatchpointMeta {
+            tag,
+            effects,
+            num_gp_scratch_registers,
+            num_fp_scratch_registers,
+        }
+    }
+}
+
 /// The per-value payload, the data behind `Value::dumpMeta` and the
-/// `Const*Value`/`ArgumentRegValue` members (`m_value`, `m_reg`).
+/// `Const*Value`/`ArgumentRegValue`/`UpsilonValue`/`PatchpointValue` members.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Payload {
     None,
@@ -260,6 +443,9 @@ pub enum Payload {
     ConstDouble(f64),
     ConstFloat(f32),
     ArgumentReg(Reg),
+    Phi(Type),
+    Upsilon(Option<ValueId>),
+    Patchpoint { ty: Type, meta: PatchpointMeta },
 }
 
 /// One SSA value in the procedure arena. Mirrors the accessors of
@@ -332,22 +518,58 @@ impl Value {
         ) || self.is_free()
     }
 
-    /// Whether this value exits sideways: `Effects::forCheck()` sets
-    /// `exitsSideways` for the Check* opcodes including the bare `Check`
-    /// side-exit (pinned `Value::effects()` maps `case Check:` to
-    /// `Effects::forCheck()`).
-    pub const fn exits_sideways(&self) -> bool {
-        matches!(
-            self.kind.opcode(),
-            Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul
-        )
+    /// Full side-effect summary of this value, adapted from pinned
+    /// `B3::Value::effects()` (`B3Value.cpp:constantEffectsForOpcode` +
+    /// `effectsSlow()` for `Patchpoint`).
+    pub const fn effects(&self) -> Effects {
+        match self.kind.opcode() {
+            Opcode::Div | Opcode::UDiv | Opcode::Mod | Opcode::UMod => {
+                let mut e = Effects::none();
+                e.control_dependent = true;
+                e
+            }
+            Opcode::Check | Opcode::CheckAdd | Opcode::CheckSub | Opcode::CheckMul => {
+                Effects::for_check()
+            }
+            Opcode::Upsilon => {
+                let mut e = Effects::none();
+                e.writes_local_state = true;
+                e
+            }
+            Opcode::Phi => {
+                let mut e = Effects::none();
+                e.reads_local_state = true;
+                e
+            }
+            Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops => {
+                let mut e = Effects::none();
+                e.terminal = true;
+                e
+            }
+            Opcode::Patchpoint => match self.payload {
+                Payload::Patchpoint { meta, .. } => meta.effects,
+                _ => Effects::for_call(),
+            },
+            _ => Effects::none(),
+        }
     }
 
-    /// Whether this value is a Check-style side-exit that reads the whole
-    /// heap after exiting (`Effects::forCheck()` sets `reads = HeapRange::top()`
-    /// alongside `exitsSideways`). Conservative: true for every Check* node.
+    /// `Value::mustExecute()`: whether this value cannot be eliminated even
+    /// if its SSA result has zero uses.
+    pub const fn must_execute(&self) -> bool {
+        self.effects().must_execute()
+    }
+
+    /// Whether this value exits sideways (`Effects::exits_sideways`).
+    pub const fn exits_sideways(&self) -> bool {
+        self.effects().exits_sideways
+    }
+
+    /// Whether this value reads the whole heap after exiting (`exits_sideways`
+    /// with non-empty `reads`).
     pub const fn reads_top_on_exit(&self) -> bool {
-        self.exits_sideways()
+        let e = self.effects();
+        e.exits_sideways && !e.reads.is_empty()
     }
 
     /// Whether this value carries the `controlDependent` effect: it must not
@@ -470,6 +692,57 @@ impl Value {
             _ => None,
         }
     }
+
+    /// Target `Phi` of an `Upsilon` value (`UpsilonValue::phi()`).
+    pub fn as_upsilon_phi(&self) -> Option<ValueId> {
+        match self.payload {
+            Payload::Upsilon(phi) => phi,
+            _ => None,
+        }
+    }
+
+    /// Metadata of a `Patchpoint` value.
+    pub fn as_patchpoint(&self) -> Option<PatchpointMeta> {
+        match self.payload {
+            Payload::Patchpoint { meta, .. } => Some(meta),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_upsilon_phi(&mut self, phi: ValueId) {
+        debug_assert_eq!(self.kind.opcode(), Opcode::Upsilon);
+        self.payload = Payload::Upsilon(Some(phi));
+    }
+
+    pub(crate) fn replace_with_identity(&mut self, target: ValueId) {
+        self.kind = Kind::new(Opcode::Identity);
+        self.children.clear();
+        self.children.push(target);
+        self.payload = Payload::None;
+    }
+
+    pub(crate) fn replace_with_nop(&mut self) {
+        self.kind = Kind::new(Opcode::Nop);
+        self.ty = Type::Void;
+        self.children.clear();
+        self.payload = Payload::None;
+    }
+
+    pub(crate) fn replace_with_constant_payload(&mut self, opcode: Opcode, payload: Payload) {
+        self.kind = Kind::new(opcode);
+        self.children.clear();
+        self.payload = payload;
+    }
+
+    pub(crate) fn replace_child(&mut self, index: usize, new_child: ValueId) {
+        self.children[index] = new_child;
+    }
+
+    pub(crate) fn replace_kind_and_children(&mut self, kind: Kind, children: Vec<ValueId>) {
+        self.kind = kind;
+        self.children = children;
+        self.payload = Payload::None;
+    }
 }
 
 /// A stable handle to a value in a [`Procedure`](super::procedure::Procedure),
@@ -569,6 +842,13 @@ pub enum ValueError {
         expected_epoch: u64,
         actual_epoch: u64,
     },
+    /// Full B3 IR validation failure (SSA dominance of uses, Phi/Upsilon
+    /// dominance or typing, Void child, effect boundaries, or orphan use).
+    Validation {
+        block: Option<BlockId>,
+        value: Option<ValueId>,
+        detail: &'static str,
+    },
 }
 
 /// Which handle was out of bounds for a [`Procedure`](super::procedure::Procedure),
@@ -617,6 +897,16 @@ impl core::fmt::Display for ValueError {
                 write!(
                     f,
                     "stale CFG analysis: computed at epoch {expected_epoch}, procedure is at epoch {actual_epoch}"
+                )
+            }
+            ValueError::Validation {
+                block,
+                value,
+                detail,
+            } => {
+                write!(
+                    f,
+                    "B3 validation failed (block={block:?}, value={value:?}): {detail}"
                 )
             }
         }
@@ -702,6 +992,10 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::PurifyNaN
         | Opcode::SExt8
         | Opcode::SExt16 => num_args == 1,
+        // Phi is childless; Upsilon takes 1 value child; Patchpoint is varargs.
+        Opcode::Phi => num_args == 0,
+        Opcode::Upsilon => num_args == 1,
+        Opcode::Patchpoint => true,
         Opcode::Return => num_args <= 1,
         // Jump is childless and Branch takes exactly its predicate child
         // (pinned numChildrenForKind: `case Jump: ... Zero`,
@@ -1117,12 +1411,73 @@ pub(crate) fn type_for(
             }
             Type::Int32
         }
+        // Phi: childless, non-Void result type carried in payload (B3Validate).
+        Opcode::Phi => match payload {
+            Payload::Phi(ty) if ty != Type::Void => ty,
+            Payload::Phi(_) => {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Phi requires a non-Void type",
+                });
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Upsilon: one non-Void child, Void result, optional target Phi in payload.
+        Opcode::Upsilon => {
+            if !matches!(payload, Payload::Upsilon(_)) {
+                return Err(ValueError::BadPayload { opcode });
+            }
+            if children[0].ty == Type::Void {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Upsilon requires a non-Void child",
+                });
+            }
+            Type::Void
+        }
+        // Patchpoint: varargs non-Void children, declared result type (may be Void).
+        Opcode::Patchpoint => match payload {
+            Payload::Patchpoint { ty, .. } => {
+                for child in children {
+                    if child.ty == Type::Void {
+                        return Err(ValueError::BadType {
+                            opcode,
+                            detail: "Patchpoint children must be non-Void",
+                        });
+                    }
+                }
+                ty
+            }
+            _ => return Err(ValueError::BadPayload { opcode }),
+        },
+        // Branch: Int predicate child, Void result (pinned B3Validate).
+        Opcode::Branch => {
+            if !children[0].ty.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Branch requires an Int predicate child",
+                });
+            }
+            Type::Void
+        }
+        // Return: 0 or 1 non-Void child, Void result.
+        Opcode::Return => {
+            if let Some(child) = children.first()
+                && child.ty == Type::Void
+            {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Return child must be non-Void",
+                });
+            }
+            Type::Void
+        }
         // FramePointer: no children, result is pointerType() == Int64
         // (pinned typeFor / B3Validate). The value is a symbolic frame
         // pointer; no host address is ever materialized.
         Opcode::FramePointer => Type::pointer_type(),
-        // Nop: no children, result Void (pinned typeFor / B3Validate).
-        Opcode::Nop | Opcode::Jump | Opcode::Branch | Opcode::Return | Opcode::Oops => Type::Void,
+        // Nop/Jump/Oops: no children, result Void (pinned typeFor / B3Validate).
+        Opcode::Nop | Opcode::Jump | Opcode::Oops => Type::Void,
     };
     Ok(ty)
 }
