@@ -879,6 +879,7 @@ impl Compiler<'_> {
                 // have identical behavior on these inputs.
                 (Host::RegExpConstructor, vec![source, flags])
             }
+            DerivedRegExp => return Ok((self.derived_regexp(first)?, 2)),
             RegExpFlagsGetter => {
                 return Ok((self.regexp_flags_getter(&[first - 1], call)?, 0));
             }

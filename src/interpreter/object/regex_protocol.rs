@@ -33,6 +33,7 @@ use crate::regex_exec::advance_string_index;
 pub(crate) enum RegexStep {
     IteratorCreate,
     Construct,
+    SetPrototype,
     IteratorStart,
     IteratorMatcher,
     IteratorInput,
@@ -76,13 +77,30 @@ impl Runtime<'_> {
                     unicode.truthy(),
                 )
             }
+            (SetPrototype, [R::Object(matcher), target, prototype]) => {
+                let realm = self.realm();
+                let parent = match prototype {
+                    R::Object(o) if o.is_proxy() => return Err(super::proxy::unsupported()),
+                    R::Object(o) => o.identity(),
+                    _ => realm.constructor_roots(target)?.regexp,
+                };
+                if !realm
+                    .space
+                    .set_prototype_of(matcher.identity(), Some(parent))
+                    .map_err(|_| Error::Heap)?
+                {
+                    return Err(Error::Heap);
+                }
+                Ok(R::Object(matcher.clone()))
+            }
             (Construct, [pattern, flags]) => {
                 // Reuse the compiled pattern only when the effective flags
                 // still agree after all observable reads of the source.
                 if let R::Object(rx) = pattern
                     && let Some(cell) = self.realm().regexes.get(rx.identity())
-                    && crate::regexp::parse_flags(&flags.try_string_units(HOST_STRING_LIMIT)?)
-                        == Some(cell.borrow().flags())
+                    && (flags.as_scalar().is_some_and(Word::is_undefined)
+                        || crate::regexp::parse_flags(&flags.try_string_units(HOST_STRING_LIMIT)?)
+                            == Some(cell.borrow().flags()))
                 {
                     let clone = cell.borrow().clone();
                     return self.realm().create_compiled_regex(clone);

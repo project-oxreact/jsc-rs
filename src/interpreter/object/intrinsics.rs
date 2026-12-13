@@ -181,6 +181,7 @@ pub(crate) enum BuiltinFrame {
     RegExpReplace,
     RegExpExec,
     RegExpFlagsGetter,
+    DerivedRegExp,
     RegExp {
         pattern: bool,
         flags: bool,
@@ -356,6 +357,10 @@ impl BuiltinFrame {
             }
             Some(HostConstructor::ArrayBuffer) if construct && input_object => {
                 return Some(Self::BufferLength);
+            }
+            Some(HostConstructor::RegExp) if matches!(new_target, Some(R::Object(target)) if target.identity() != object.identity()) =>
+            {
+                return Some(Self::DerivedRegExp);
             }
             Some(HostConstructor::RegExp) => {
                 // Branded patterns use their internal matcher. Ordinary

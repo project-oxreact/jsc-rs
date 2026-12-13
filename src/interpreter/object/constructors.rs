@@ -216,6 +216,7 @@ impl Runtime<'_> {
                                 | HostConstructor::WeakReference(_) | HostConstructor::Disposable(_)
                                 | HostConstructor::Iterator
                                 | HostConstructor::Date
+                                | HostConstructor::RegExp
                                 | HostConstructor::SharedArrayBuffer
                                 | HostConstructor::TypedArray(_)
                                 | HostConstructor::DataView

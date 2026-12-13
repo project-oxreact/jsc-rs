@@ -469,6 +469,76 @@ impl Compiler<'_> {
         Ok(limit)
     }
 
+    fn optional_regexp_text(&mut self, value: i32) -> Result<i32> {
+        let text = self.snapshot(value)?;
+        let missing = self.constant(Word::UNDEFINED)?;
+        let done = self.out.new_label();
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(value), Register(missing)],
+            done,
+        )?;
+        let converted = self.protocol_text(value)?;
+        self.mov(text, converted)?;
+        self.out.bind(done)?;
+        Ok(text)
+    }
+
+    // A subclass used as its own species must receive a branded object
+    // whose prototype supplies the subclass exec. For a branded pattern
+    // JSC snapshots its matcher before looking up new.target.prototype.
+    pub(super) fn derived_regexp(&mut self, first: i32) -> Result<i32> {
+        let target = first - 1;
+        let source = self.snapshot(first)?;
+        let flags = self.snapshot(first + 1)?;
+        let ordinary = self.out.new_label();
+        let fake = self.out.new_label();
+        let install = self.out.new_label();
+        let missing = self.constant(Word::UNDEFINED)?;
+        let object = self.conversion_test("op_is_object", first)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(object)], ordinary)?;
+        let is_regex = self.protocol_member(first, WellKnown::Match)?;
+        let branded =
+            self.emit_call(Callee::Host(Host::IsBuiltInRegExp), &[first], (0, 0), false)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(branded)], fake)?;
+        let snapshot = self.regex_step(RegexStep::Construct, &[first, missing])?;
+        let prototype = self.iterator_member(target, "prototype")?;
+        let result = self.snapshot(snapshot)?;
+        self.out.branch(
+            opcode("op_jstricteq"),
+            &[Register(flags), Register(missing)],
+            install,
+        )?;
+        let converted = self.protocol_text(flags)?;
+        let copy = self.regex_step(RegexStep::Construct, &[snapshot, converted])?;
+        self.mov(result, copy)?;
+        self.out.branch(opcode("op_jmp"), &[], install)?;
+        self.out.bind(fake)?;
+        self.out
+            .branch(opcode("op_jfalse"), &[Register(is_regex)], ordinary)?;
+        let value = self.iterator_member(first, "source")?;
+        self.mov(source, value)?;
+        self.out.branch(
+            opcode("op_jnstricteq"),
+            &[Register(flags), Register(missing)],
+            ordinary,
+        )?;
+        let key = self.constant(RuntimeValue::text("flags"))?;
+        let value = self.regexp_flags_member((first, key), (0, 0))?;
+        self.mov(flags, value)?;
+        self.out.bind(ordinary)?;
+        let pattern = self.optional_regexp_text(source)?;
+        let options = self.optional_regexp_text(flags)?;
+        let fresh = self.regex_step(RegexStep::Construct, &[pattern, options])?;
+        self.mov(result, fresh)?;
+        let parent = self.iterator_member(target, "prototype")?;
+        self.mov(prototype, parent)?;
+        self.out.bind(install)?;
+        self.regex_step(RegexStep::SetPrototype, &[result, target, prototype])
+    }
+
     fn protocol_species(&mut self, rx: i32, intrinsic: i32) -> Result<i32> {
         let species = self.snapshot(intrinsic)?;
         let ready = self.out.new_label();
