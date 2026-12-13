@@ -7606,3 +7606,394 @@ fn sysv_placement_matches_an_independent_classification() {
         assert!(frame.frame_size.is_multiple_of(16));
     }
 }
+
+fn ccall(args: &[CValue], result: CReturn, callee: Tmp) -> CCallInst {
+    let plan = sysv(args, result);
+    let first = build_c_call(&plan, CCallee::tmp(callee)).unwrap();
+    let again = build_c_call(&plan, CCallee::tmp(callee)).unwrap();
+    assert_eq!(first, again);
+    first
+}
+
+fn reg_use(tmp: Tmp) -> CCallOperand {
+    CCallOperand::Reg(CRegOperand {
+        tmp,
+        role: Role::Use,
+        width: CCALL_ROLE_WIDTH,
+    })
+}
+
+fn reg_def(tmp: Tmp) -> CCallOperand {
+    CCallOperand::Reg(CRegOperand {
+        tmp,
+        role: Role::Def,
+        width: CCALL_ROLE_WIDTH,
+    })
+}
+
+fn mention(tmp: Tmp, role: Role) -> Mention {
+    Mention::new(tmp, role)
+}
+
+#[test]
+fn ccall_lists_the_callee_results_and_register_arguments_in_order() {
+    let callee = gp(12);
+    let void = ccall(&[], CReturn::Value(CValue::Void), callee);
+    assert_eq!(void.operands[0], CCallOperand::Special);
+    assert_eq!(
+        &void.operands[1..],
+        &[
+            CCallOperand::Callee(CCallee::tmp(callee)),
+            reg_def(gp(RETURN_GPR)),
+            reg_def(gp(RETURN_GPR2)),
+            reg_def(fp(RETURN_FPR)),
+        ]
+    );
+    let void_plan = sysv(&[], CReturn::Value(CValue::Void));
+    assert!(void_plan.results.is_empty());
+    let void_inst = void.inst().unwrap();
+    assert_eq!(
+        void_inst.mentions,
+        vec![
+            mention(callee, Role::Use),
+            mention(gp(0), Role::Def),
+            mention(gp(2), Role::Def),
+            mention(fp(0), Role::Def),
+        ]
+    );
+    assert!(void_inst.early_clobbers.is_empty());
+    assert!(!void_inst.coalescable_move);
+
+    let float = ccall(&[], CReturn::Value(CValue::Float), callee);
+    assert_eq!(float.operands.len(), 5);
+    assert_eq!(
+        sysv(&[], CReturn::Value(CValue::Float)).results[0].width(),
+        4
+    );
+    assert!(matches!(
+        float.operands[4],
+        CCallOperand::Reg(CRegOperand {
+            width: CCALL_ROLE_WIDTH,
+            ..
+        })
+    ));
+
+    let six = ccall(
+        &c_values(CValue::Int64, 6),
+        CReturn::Value(CValue::Int64),
+        callee,
+    );
+    let arg_regs = [7u32, 6, 2, 1, 8, 9];
+    assert_eq!(&six.operands[5..], &arg_regs.map(gp).map(reg_use)[..]);
+    let six_inst = six.inst().unwrap();
+    let rdx: Vec<_> = six_inst
+        .mentions
+        .iter()
+        .filter(|mention| mention.tmp == gp(RETURN_GPR2))
+        .collect();
+    assert_eq!(rdx.len(), 2);
+    assert_eq!(rdx[0].role, Role::Def);
+    assert_eq!(rdx[1].role, Role::Use);
+    assert_eq!(six_inst.mentions[0].role, Role::Use);
+    assert_eq!(six_inst.mentions[1].role, Role::Def);
+
+    let narrow = ccall(&[CValue::Int32], CReturn::Value(CValue::Int32), callee);
+    assert_eq!(
+        sysv(&[CValue::Int32], CReturn::Value(CValue::Int32)).args[0].width(),
+        4
+    );
+    assert_eq!(narrow.operands[5], reg_use(gp(7)));
+}
+
+#[test]
+fn ccall_keeps_source_order_and_omits_stack_arguments() {
+    let mixed = ccall(
+        &[CValue::Int64, CValue::Double, CValue::Int64],
+        CReturn::Value(CValue::Double),
+        gp(3),
+    );
+    assert_eq!(
+        &mixed.operands[5..],
+        &[reg_use(gp(7)), reg_use(fp(0)), reg_use(gp(6))]
+    );
+    let inst = mixed.inst().unwrap();
+    let xmm0: Vec<_> = inst
+        .mentions
+        .iter()
+        .filter(|mention| mention.tmp == fp(0))
+        .map(|mention| mention.role)
+        .collect();
+    assert_eq!(xmm0, vec![Role::Def, Role::Use]);
+
+    let mut args = c_values(CValue::Int64, 6);
+    args.extend(c_values(CValue::Double, 8));
+    args.push(CValue::Int64);
+    args.push(CValue::Double);
+    let plan = sysv(&args, CReturn::Value(CValue::Void));
+    assert_eq!(plan.stack_bytes, 16);
+    assert_eq!(plan.call_arg_area, 16);
+    assert!(matches!(plan.args[14], CPlace::Stack { offset: 0, .. }));
+    assert!(matches!(plan.args[15], CPlace::Stack { offset: 8, .. }));
+    let call = build_c_call(&plan, CCallee::tmp(gp(12))).unwrap();
+    let mut expected = Vec::new();
+    for reg in [7u32, 6, 2, 1, 8, 9] {
+        expected.push(reg_use(gp(reg)));
+    }
+    for reg in 0..8u32 {
+        expected.push(reg_use(fp(reg)));
+    }
+    assert_eq!(&call.operands[5..], expected.as_slice());
+    assert!(
+        call.operands
+            .iter()
+            .all(|operand| !matches!(operand, CCallOperand::Stack { .. }))
+    );
+    assert_eq!(call.inst().unwrap().mentions.len(), 4 + expected.len());
+}
+
+#[test]
+fn ccall_clobbers_are_scalar_caller_saves_without_the_result_regs() {
+    let call = ccall(&[CValue::Int64], CReturn::Value(CValue::Void), gp(12));
+    assert!(call.early_clobbers.is_empty());
+    let mut expected = Vec::new();
+    for reg in CCALL_CLOBBERS_GP {
+        expected.push(gp(reg));
+    }
+    for reg in CCALL_CLOBBERS_FP {
+        expected.push(fp(reg));
+    }
+    assert_eq!(call.late_clobbers, expected);
+    for reg in [RETURN_GPR, RETURN_GPR2, 3, 4, 5, 12, 13, 14, 15] {
+        assert!(!call.late_clobbers.contains(&gp(reg)));
+    }
+    assert!(!call.late_clobbers.contains(&fp(RETURN_FPR)));
+    for reg in [CCALL_SCRATCH_GPR, 11] {
+        assert!(call.late_clobbers.contains(&gp(reg)));
+    }
+    assert!(call.late_clobbers.contains(&fp(15)));
+}
+
+#[test]
+fn ccall_rejects_a_bad_callee_order_or_clobber() {
+    let plan = sysv(&[CValue::Int64], CReturn::Value(CValue::Void));
+    let callee_message =
+        "the c-call callee must be a gp temporary; an immediate or an address is rejected";
+    assert_ccall(
+        build_c_call(&plan, CCallee::tmp(fp(1))).unwrap_err(),
+        CCallError::Callee,
+        callee_message,
+    );
+    assert_ccall(
+        build_c_call(&plan, CCallee::Imm).unwrap_err(),
+        CCallError::Callee,
+        callee_message,
+    );
+    assert_ccall(
+        build_c_call(&plan, CCallee::Address).unwrap_err(),
+        CCallError::Callee,
+        callee_message,
+    );
+    assert_ccall(
+        build_c_call(
+            &plan,
+            CCallee::Tmp {
+                tmp: gp(12),
+                width: 4,
+            },
+        )
+        .unwrap_err(),
+        CCallError::Width { width: 4 },
+        "c-call operand width 4 is not the 8-byte scalar width",
+    );
+
+    let mut windows = plan.clone();
+    windows.convention = CallingConvention::WindowsX64;
+    assert_ccall(
+        build_c_call(&windows, CCallee::tmp(gp(12))).unwrap_err(),
+        CCallError::Convention {
+            convention: CallingConvention::WindowsX64,
+        },
+        "Windows x64 is not the Linux x86-64 system v convention",
+    );
+    let mut arm = plan.clone();
+    arm.convention = CallingConvention::Arm64Darwin;
+    assert_ccall(
+        build_c_call(&arm, CCallee::tmp(gp(12))).unwrap_err(),
+        CCallError::Convention {
+            convention: CallingConvention::Arm64Darwin,
+        },
+        "ARM64 Darwin packs c arguments to their natural alignment, which this phase does not place",
+    );
+
+    let mut scratch = plan.clone();
+    scratch.args[0] = CPlace::Reg {
+        tmp: gp(CCALL_SCRATCH_GPR),
+        width: 8,
+    };
+    assert_ccall(
+        build_c_call(&scratch, CCallee::tmp(gp(CCALL_SCRATCH_GPR))).unwrap_err(),
+        CCallError::ScratchArgument,
+        "r10 is the c-call scratch and cannot pass an argument",
+    );
+
+    let mut corrupted = plan.clone();
+    corrupted.clobbers_gp.push(RETURN_GPR);
+    assert_ccall(
+        build_c_call(&corrupted, CCallee::tmp(gp(12))).unwrap_err(),
+        CCallError::Clobbers,
+        "c-call late clobbers are the scalar caller-saves except rax, rdx, and xmm0, and there is no early clobber",
+    );
+
+    let call = build_c_call(&plan, CCallee::tmp(gp(12))).unwrap();
+    let scratch_callee = build_c_call(&plan, CCallee::tmp(gp(CCALL_SCRATCH_GPR))).unwrap();
+    assert_eq!(
+        scratch_callee.operands[1],
+        CCallOperand::Callee(CCallee::tmp(gp(CCALL_SCRATCH_GPR)))
+    );
+    let virtual_callee = build_c_call(&plan, CCallee::tmp(gp(20))).unwrap();
+    assert_eq!(virtual_callee.inst().unwrap().mentions[0].tmp, gp(20));
+    let operand_message =
+        "c-call operands are the special, the callee, rax, rdx, xmm0, then register arguments";
+    let clobber_message = "c-call late clobbers are the scalar caller-saves except rax, rdx, and xmm0, and there is no early clobber";
+
+    let mut swapped = call.clone();
+    swapped.operands.swap(2, 3);
+    assert_ccall(
+        check_c_call(&swapped).unwrap_err(),
+        CCallError::Operands,
+        operand_message,
+    );
+
+    let mut virtual_arg = plan.clone();
+    virtual_arg.args[0] = CPlace::Reg {
+        tmp: gp(20),
+        width: 8,
+    };
+    assert_ccall(
+        build_c_call(&virtual_arg, CCallee::tmp(gp(12))).unwrap_err(),
+        CCallError::Operands,
+        operand_message,
+    );
+
+    let mut stacked = call.clone();
+    stacked.operands.push(CCallOperand::Stack { offset: 0 });
+    assert_ccall(
+        check_c_call(&stacked).unwrap_err(),
+        CCallError::Operands,
+        operand_message,
+    );
+
+    let mut missing = call.clone();
+    missing.operands.remove(1);
+    assert_ccall(
+        check_c_call(&missing).unwrap_err(),
+        CCallError::Callee,
+        callee_message,
+    );
+
+    let mut late_use = call.clone();
+    late_use.operands[5] = CCallOperand::Reg(CRegOperand {
+        tmp: gp(7),
+        role: Role::LateUse,
+        width: CCALL_ROLE_WIDTH,
+    });
+    assert_ccall(
+        check_c_call(&late_use).unwrap_err(),
+        CCallError::Operands,
+        operand_message,
+    );
+
+    let mut wide = call.clone();
+    wide.operands[4] = CCallOperand::Reg(CRegOperand {
+        tmp: fp(0),
+        role: Role::Def,
+        width: 16,
+    });
+    assert_ccall(
+        check_c_call(&wide).unwrap_err(),
+        CCallError::Width { width: 16 },
+        "c-call operand width 16 is not the 8-byte scalar width",
+    );
+
+    let mut early = call.clone();
+    early.early_clobbers.push(gp(12));
+    assert_ccall(
+        check_c_call(&early).unwrap_err(),
+        CCallError::Clobbers,
+        clobber_message,
+    );
+
+    let mut with_rax = call.clone();
+    with_rax.late_clobbers.insert(0, gp(RETURN_GPR));
+    assert_ccall(
+        check_c_call(&with_rax).unwrap_err(),
+        CCallError::Clobbers,
+        clobber_message,
+    );
+
+    let mut dropped_scratch = call.clone();
+    dropped_scratch
+        .late_clobbers
+        .retain(|tmp| *tmp != gp(CCALL_SCRATCH_GPR));
+    assert_ccall(
+        check_c_call(&dropped_scratch).unwrap_err(),
+        CCallError::Clobbers,
+        clobber_message,
+    );
+}
+
+#[test]
+fn ccall_liveness_kills_caller_saves_and_keeps_a_callee_saved_value() {
+    let callee = gp(12);
+    let preserved = gp(3);
+    let argument = gp(7);
+    let result = gp(RETURN_GPR);
+    let call = ccall(&[CValue::Int64], CReturn::Value(CValue::Void), callee);
+    let inst = call.inst().unwrap();
+    let procedure = code([block(
+        [
+            Inst::mentions([mention(preserved, Role::Def)]),
+            inst,
+            Inst::mentions([mention(preserved, Role::Use)]),
+            Inst::mentions([mention(result, Role::Use)]),
+        ],
+        [],
+    )]);
+    let live = analyze(&procedure, Options::default()).unwrap();
+    let again = analyze(&procedure, Options::default()).unwrap();
+    assert_eq!(live.blocks[0].boundaries, again.blocks[0].boundaries);
+    let facts = &live.blocks[0];
+    assert_eq!(facts.live_in, set(&[argument, callee]));
+    assert!(facts.boundaries[1].uses.contains(&argument));
+    assert!(facts.boundaries[1].uses.contains(&callee));
+    assert!(facts.boundaries[1].live.contains(&preserved));
+    assert!(facts.boundaries[1].live.contains(&argument));
+    assert!(!facts.boundaries[1].live.contains(&result));
+    let after = &facts.boundaries[2];
+    assert!(after.defs.contains(&result));
+    assert!(after.defs.contains(&gp(RETURN_GPR2)));
+    assert!(after.defs.contains(&fp(RETURN_FPR)));
+    assert!(after.defs.contains(&argument));
+    assert!(after.defs.contains(&gp(CCALL_SCRATCH_GPR)));
+    assert!(after.defs.contains(&gp(11)));
+    assert!(after.defs.contains(&fp(15)));
+    assert!(!after.defs.contains(&preserved));
+    assert!(!after.defs.contains(&callee));
+    assert!(!after.defs.contains(&gp(4)));
+    assert!(!after.defs.contains(&gp(5)));
+    assert!(after.live.contains(&preserved));
+    assert!(after.live.contains(&result));
+    assert!(!after.live.contains(&argument));
+    assert!(!after.live.contains(&callee));
+    assert_eq!(after.uses, set(&[preserved]));
+
+    let graph = build_interference(&procedure, Options::default()).unwrap();
+    assert!(graph.gp.contains(preserved, result));
+    assert!(graph.gp.contains(preserved, gp(CCALL_SCRATCH_GPR)));
+    assert!(graph.gp.contains(preserved, gp(11)));
+    assert!(graph.gp.contains(preserved, argument));
+    assert!(!graph.gp.contains(preserved, preserved));
+    assert!(graph.fp.vertices().contains(&fp(RETURN_FPR)));
+    assert!(graph.fp.vertices().contains(&fp(15)));
+    assert_eq!(graph.fp.edge_count(), 0);
+}

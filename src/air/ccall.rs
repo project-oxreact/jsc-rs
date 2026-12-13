@@ -1,9 +1,15 @@
 // Adapted from WebKit Source/JavaScriptCore/b3/air/AirCCallingConvention.cpp
 // (separate GP and FP counts, six integer and eight scalar FP argument
-// registers, then 8-byte stack slots, and the rax / xmm0 / rax+rdx results),
+// registers, then 8-byte stack slots, the rax / xmm0 / rax+rdx results,
+// and buildCCall's operand order: special, callee, rax, rdx, xmm0, then
+// only register arguments),
 // AirCCallingConvention.h (how many registers one value uses),
-// AirCCallSpecial.h and AirCCallSpecial.cpp (r10 is not an argument
-// register; the scalar clobber set drops rax, rdx, and xmm0),
+// AirCCallSpecial.h and AirCCallSpecial.cpp (callee use, defs of rax,
+// rdx, and xmm0, register-argument uses, r10 not an argument register,
+// empty early clobbers, and the scalar clobber set dropping rax, rdx,
+// and xmm0),
+// AirCustom.cpp (a late def or late use cannot also be a late clobber),
+// b3/B3Bank.h (conservative scalar widths, 8 bytes without vectors),
 // jit/GPRInfo.h and jit/FPRInfo.h (the SysV register numbers), and
 // b3/B3Type.h (scalar byte sizes).
 // See air/WEBKIT-LICENSES for the original notices and terms.
@@ -29,11 +35,21 @@
 //! [`marshal_c_call`] plans the copies into those places, and the copies
 //! out of the result registers, with the existing shuffle. The two sets
 //! stay separate because the results are not available until the call
-//! returns. Nothing is emitted.
+//! returns.
+//!
+//! [`build_c_call`] records the lowered patch the allocator sees. The
+//! operands are the special, the callee as a use, rax, rdx, and xmm0 as
+//! defs, then each register argument as a use, in source order. Every
+//! role is 8 bytes. Early clobbers are empty. Late clobbers are the
+//! scalar caller-saves except rax, rdx, and xmm0, including r10. A stack
+//! argument stays on the plan and is not an operand. An immediate or
+//! address callee is rejected, because an address base is not re-derived.
+//! Nothing is emitted.
 
 use super::{
-    Bank, LINUX_X64_CALLEE_SAVES, ParallelCopy, STACK_ALIGNMENT_BYTES, ShuffleError, ShuffleLoc,
-    ShufflePlan, ShuffleScratch, StackAccess, Tmp, plan_shuffle,
+    Bank, Inst, LINUX_X64_CALLEE_SAVES, MAX_TMP_INDEX, Mention, ParallelCopy, Role,
+    STACK_ALIGNMENT_BYTES, ShuffleError, ShuffleLoc, ShufflePlan, ShuffleScratch, StackAccess, Tmp,
+    plan_shuffle,
 };
 
 /// Arguments accepted for one call. A larger list is an error.
@@ -71,6 +87,11 @@ pub const CCALL_CLOBBERS_GP: [u32; 7] = [1, 6, 7, 8, 9, 10, 11];
 
 /// `CCallSpecial` clobbers: the caller-saved XMMs except xmm0.
 pub const CCALL_CLOBBERS_FP: [u32; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Role width of every scalar patch operand. This is `pointerWidth` and
+/// `conservativeWidthWithoutVectors` on 64-bit, not the move width of an
+/// Int32 or Float argument.
+pub const CCALL_ROLE_WIDTH: u32 = 8;
 
 const STACK_POINTER: u32 = 4;
 const FRAME_POINTER: u32 = 5;
@@ -181,6 +202,95 @@ pub struct CCallMoves {
     pub results: ShufflePlan,
 }
 
+/// The callee operand. Only a GP temporary is accepted.
+///
+/// `Imm` is the immediate form `CCallSpecial::isValid` rejects. `Address`
+/// is an addr, stack, or callArg callee. Its base temporary is not
+/// re-derived, so the form is rejected instead of dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CCallee {
+    Tmp { tmp: Tmp, width: u32 },
+    Imm,
+    Address,
+}
+
+impl CCallee {
+    /// A GP or FP temporary at the scalar role width. The bank is checked
+    /// by [`build_c_call`].
+    #[must_use]
+    pub const fn tmp(tmp: Tmp) -> Self {
+        Self::Tmp {
+            tmp,
+            width: CCALL_ROLE_WIDTH,
+        }
+    }
+}
+
+/// One register role on the lowered patch, after the special.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CRegOperand {
+    pub tmp: Tmp,
+    pub role: Role,
+    pub width: u32,
+}
+
+/// One operand of the lowered C call, in patch order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CCallOperand {
+    /// The patch special. It is not a temporary, so liveness does not see it.
+    Special,
+    Callee(CCallee),
+    Reg(CRegOperand),
+    /// A stack argument. The patch does not list these.
+    Stack {
+        offset: u32,
+    },
+}
+
+/// The lowered C call: ordered operands and the extra clobber sets.
+///
+/// `early_clobbers` stays empty. `late_clobbers` is the scalar caller-save
+/// set without rax, rdx, and xmm0. Those three registers are defs, so a
+/// late clobber must not name them again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CCallInst {
+    pub operands: Vec<CCallOperand>,
+    pub early_clobbers: Vec<Tmp>,
+    pub late_clobbers: Vec<Tmp>,
+}
+
+impl CCallInst {
+    /// Mentions in operand order, with no special and no stack argument.
+    ///
+    /// The callee is a [`Role::Use`](super::Role::Use). rax, rdx, and xmm0
+    /// are [`Role::Def`](super::Role::Def)s. Each register argument is a
+    /// use. This does not emit a call.
+    #[must_use = "c-call operand errors are returned, not logged"]
+    pub fn inst(&self) -> Result<Inst, CCallError> {
+        check_c_call(self)?;
+        let mut mentions = Vec::with_capacity(self.operands.len().saturating_sub(1));
+        for operand in &self.operands {
+            match *operand {
+                CCallOperand::Special => {}
+                CCallOperand::Stack { .. } => return Err(CCallError::Operands),
+                CCallOperand::Callee(CCallee::Imm | CCallee::Address) => {
+                    return Err(CCallError::Callee);
+                }
+                CCallOperand::Callee(CCallee::Tmp { tmp, .. }) => {
+                    mentions.push(Mention::new(tmp, Role::Use));
+                }
+                CCallOperand::Reg(reg) => mentions.push(Mention::new(reg.tmp, reg.role)),
+            }
+        }
+        Ok(Inst {
+            mentions,
+            early_clobbers: self.early_clobbers.clone(),
+            late_clobbers: self.late_clobbers.clone(),
+            coalescable_move: false,
+        })
+    }
+}
+
 /// Why a scalar C call could not be placed or marshalled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CCallError {
@@ -223,6 +333,19 @@ pub enum CCallError {
     },
     /// The shuffle planner rejected a parallel copy.
     Move(ShuffleError),
+    /// The callee is not a GP temporary.
+    Callee,
+    /// The patch prefix, return registers, or argument operands are not
+    /// the `CCallSpecial` order. A stack argument is not an operand.
+    Operands,
+    /// The early clobber set is not empty, the late set is not the scalar
+    /// caller-saves without rax, rdx, and xmm0, or a late role names one
+    /// of those clobbers.
+    Clobbers,
+    /// A role width other than [`CCALL_ROLE_WIDTH`].
+    Width {
+        width: u32,
+    },
 }
 
 impl std::fmt::Display for CCallError {
@@ -271,6 +394,24 @@ impl std::fmt::Display for CCallError {
             } => write!(f, "{role} count {got} does not match the {expected} places"),
             Self::Bank { src, dst } => write!(f, "move {src} to {dst} crosses register banks"),
             Self::Move(err) => write!(f, "c-call move failed: {err}"),
+            Self::Callee => write!(
+                f,
+                "the c-call callee must be a gp temporary; an immediate or an address is rejected"
+            ),
+            Self::Operands => write!(
+                f,
+                "c-call operands are the special, the callee, rax, rdx, xmm0, then register arguments"
+            ),
+            Self::Clobbers => write!(
+                f,
+                "c-call late clobbers are the scalar caller-saves except rax, rdx, and xmm0, and there is no early clobber"
+            ),
+            Self::Width { width } => {
+                write!(
+                    f,
+                    "c-call operand width {width} is not the {CCALL_ROLE_WIDTH}-byte scalar width"
+                )
+            }
         }
     }
 }
@@ -432,6 +573,192 @@ pub fn marshal_c_call(
     }
     let results = plan_shuffle(&result_copies, scratch).map_err(CCallError::Move)?;
     Ok(CCallMoves { arguments, results })
+}
+
+/// Build the lowered C-call patch for `plan` and `callee`.
+///
+/// The operand order matches `buildCCall`: the special, the callee, rax,
+/// rdx, xmm0, then each [`CPlace::Reg`] argument in source order. Stack
+/// places stay on the plan. The three return defs are present for a void
+/// result and for a single floating-point result. A register argument that
+/// is also a result (rdx or xmm0) is listed twice, def then use.
+///
+/// ```
+/// use jsc_rs::air::{
+///     CCallee, CCallOperand, CReturn, CValue, CallingConvention, Role, Tmp, build_c_call,
+///     place_c_call,
+/// };
+/// let plan = place_c_call(
+///     CallingConvention::LinuxX64SysV,
+///     &[CValue::Int64],
+///     CReturn::Value(CValue::Void),
+/// )?;
+/// let call = build_c_call(&plan, CCallee::tmp(Tmp::gp(12)))?;
+/// assert!(matches!(call.operands[0], CCallOperand::Special));
+/// let inst = call.inst()?;
+/// assert_eq!(inst.mentions[0], jsc_rs::air::Mention::new(Tmp::gp(12), Role::Use));
+/// assert_eq!(inst.mentions[1].tmp, Tmp::gp(0));
+/// assert_eq!(inst.mentions[1].role, Role::Def);
+/// assert!(inst.early_clobbers.is_empty());
+/// assert!(inst.late_clobbers.contains(&Tmp::gp(10)));
+/// assert!(!inst.late_clobbers.contains(&Tmp::gp(0)));
+/// assert!(!inst.coalescable_move);
+/// # Ok::<(), jsc_rs::air::CCallError>(())
+/// ```
+#[must_use = "c-call operand errors are returned, not logged"]
+pub fn build_c_call(plan: &CCallPlan, callee: CCallee) -> Result<CCallInst, CCallError> {
+    if plan.convention != CallingConvention::LinuxX64SysV {
+        return Err(CCallError::Convention {
+            convention: plan.convention,
+        });
+    }
+    let mut operands = Vec::with_capacity(plan.args.len().saturating_add(5));
+    operands.push(CCallOperand::Special);
+    operands.push(CCallOperand::Callee(callee));
+    operands.push(def_operand(Tmp::gp(RETURN_GPR)));
+    operands.push(def_operand(Tmp::gp(RETURN_GPR2)));
+    operands.push(def_operand(Tmp::fp(RETURN_FPR)));
+    for place in &plan.args {
+        match *place {
+            CPlace::Stack { .. } => {}
+            CPlace::Reg { tmp, .. } => operands.push(CCallOperand::Reg(CRegOperand {
+                tmp,
+                role: Role::Use,
+                width: CCALL_ROLE_WIDTH,
+            })),
+        }
+    }
+    let inst = CCallInst {
+        operands,
+        early_clobbers: Vec::new(),
+        late_clobbers: scalar_late_clobbers(),
+    };
+    check_c_call(&inst)?;
+    if plan.clobbers_gp.as_slice() != CCALL_CLOBBERS_GP.as_slice()
+        || plan.clobbers_fp.as_slice() != CCALL_CLOBBERS_FP.as_slice()
+    {
+        return Err(CCallError::Clobbers);
+    }
+    Ok(inst)
+}
+
+/// Check the operand order and clobber roles of a lowered C call.
+///
+/// The prefix is the special, one callee, rax, rdx, and xmm0. Later
+/// operands are hardware registers other than r10. A late def or late use
+/// of a register that is also a late clobber is rejected, and an early
+/// role that is also an early clobber is rejected.
+#[must_use = "c-call operand errors are returned, not logged"]
+pub fn check_c_call(inst: &CCallInst) -> Result<(), CCallError> {
+    let ops = &inst.operands;
+    if ops.first() != Some(&CCallOperand::Special) {
+        return Err(CCallError::Operands);
+    }
+    match ops.get(1) {
+        Some(CCallOperand::Callee(callee)) => check_callee(*callee)?,
+        _ => return Err(CCallError::Callee),
+    }
+    if ops.len() < 5 {
+        return Err(CCallError::Operands);
+    }
+    expect_def(ops.get(2), Tmp::gp(RETURN_GPR))?;
+    expect_def(ops.get(3), Tmp::gp(RETURN_GPR2))?;
+    expect_def(ops.get(4), Tmp::fp(RETURN_FPR))?;
+    for operand in &ops[5..] {
+        match *operand {
+            CCallOperand::Reg(reg) => {
+                if reg.width != CCALL_ROLE_WIDTH {
+                    return Err(CCallError::Width { width: reg.width });
+                }
+                if reg.role != Role::Use || !is_hardware_reg(reg.tmp) {
+                    return Err(CCallError::Operands);
+                }
+                if reg.tmp == Tmp::gp(CCALL_SCRATCH_GPR) {
+                    return Err(CCallError::ScratchArgument);
+                }
+            }
+            CCallOperand::Stack { .. } | CCallOperand::Special | CCallOperand::Callee(_) => {
+                return Err(CCallError::Operands);
+            }
+        }
+    }
+    reject_clobber_overlap(inst)?;
+    if !inst.early_clobbers.is_empty() || inst.late_clobbers != scalar_late_clobbers() {
+        return Err(CCallError::Clobbers);
+    }
+    Ok(())
+}
+
+fn def_operand(tmp: Tmp) -> CCallOperand {
+    CCallOperand::Reg(CRegOperand {
+        tmp,
+        role: Role::Def,
+        width: CCALL_ROLE_WIDTH,
+    })
+}
+
+fn scalar_late_clobbers() -> Vec<Tmp> {
+    let mut clobbers = Vec::with_capacity(CCALL_CLOBBERS_GP.len() + CCALL_CLOBBERS_FP.len());
+    clobbers.extend(CCALL_CLOBBERS_GP.iter().copied().map(Tmp::gp));
+    clobbers.extend(CCALL_CLOBBERS_FP.iter().copied().map(Tmp::fp));
+    clobbers
+}
+
+fn check_callee(callee: CCallee) -> Result<(), CCallError> {
+    match callee {
+        CCallee::Tmp { tmp, width } if tmp.bank == Bank::Gp && tmp.index <= MAX_TMP_INDEX => {
+            if width != CCALL_ROLE_WIDTH {
+                return Err(CCallError::Width { width });
+            }
+            Ok(())
+        }
+        CCallee::Tmp { .. } | CCallee::Imm | CCallee::Address => Err(CCallError::Callee),
+    }
+}
+
+fn expect_def(operand: Option<&CCallOperand>, tmp: Tmp) -> Result<(), CCallError> {
+    match operand {
+        Some(CCallOperand::Reg(reg)) => {
+            if reg.width != CCALL_ROLE_WIDTH {
+                return Err(CCallError::Width { width: reg.width });
+            }
+            if reg.tmp != tmp || reg.role != Role::Def {
+                return Err(CCallError::Operands);
+            }
+            Ok(())
+        }
+        _ => Err(CCallError::Operands),
+    }
+}
+
+fn is_hardware_reg(tmp: Tmp) -> bool {
+    match tmp.bank {
+        Bank::Gp => tmp.index < GP_REGISTER_COUNT,
+        Bank::Fp => tmp.index < FP_REGISTER_COUNT,
+    }
+}
+
+fn reject_clobber_overlap(inst: &CCallInst) -> Result<(), CCallError> {
+    for operand in &inst.operands {
+        let Some((tmp, role)) = operand_role(*operand) else {
+            continue;
+        };
+        if (role.is_late_def() || role.is_late_use()) && inst.late_clobbers.contains(&tmp) {
+            return Err(CCallError::Clobbers);
+        }
+        if (role.is_early_def() || role.is_early_use()) && inst.early_clobbers.contains(&tmp) {
+            return Err(CCallError::Clobbers);
+        }
+    }
+    Ok(())
+}
+
+fn operand_role(operand: CCallOperand) -> Option<(Tmp, Role)> {
+    match operand {
+        CCallOperand::Callee(CCallee::Tmp { tmp, .. }) => Some((tmp, Role::Use)),
+        CCallOperand::Reg(reg) => Some((reg.tmp, reg.role)),
+        CCallOperand::Special | CCallOperand::Callee(_) | CCallOperand::Stack { .. } => None,
+    }
 }
 
 struct Scalar {
