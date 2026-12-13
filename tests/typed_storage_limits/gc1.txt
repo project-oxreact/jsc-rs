@@ -1,0 +1,15 @@
+many dead buffers => 104857600
+many dead views => 104857600
+dead resizable => 60
+transfer chain => 1048576
+transfer grow chain => 262203
+slice chain => 104857600
+typed copies => 104857600
+subarray many => 2095153000
+views of one buffer => 2095153000
+retained then dropped => 100663296
+detached then dropped => 20
+dv many => 30000
+view keeps buffer => 4194304
+sab many => 62914560
+from array many => 204800

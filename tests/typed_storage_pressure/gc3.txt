@@ -1,5 +1,5 @@
-other realm dead loop => 503316480
-cross realm view of buffer loop => 503316480
-cross realm transfer loop => 16777216
-cross realm slice species loop => 503316480
-cross realm typed from => 335544320
+other realm dead loop => 3072
+cross realm view of buffer loop => 3072
+cross realm transfer loop => 256
+cross realm slice species loop => 3072
+cross realm typed from => 3072

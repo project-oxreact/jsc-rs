@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Buffer storage under allocation pressure: dead buffers and views, transfers, copies and sorts must hand their reserved bytes back so loops that the native shell runs also run here.
+//! Buffer storage churn with small buffers and short loops: dead buffers and views, transfers, copies, sorts and foreign-realm objects. The loops at the realm limits are in typed_storage_limits, which never runs the native shell.
 //!
 //! The scripts print what the native shell printed for them. The ignored test compares them
 //! with the native shell live:
@@ -126,5 +126,27 @@ fn scripts_match_native_jsc() {
         let native = run_cases(script, run_native);
         assert_eq!(native, *expected, "{name}: stored output is stale");
         assert_eq!(run_cases(script, run_ours), native, "{name}");
+    }
+}
+
+/// The live comparison runs the native shell, so no script of it may ask for more than a few
+/// kilobytes at once or loop more than a few dozen times.
+#[test]
+fn live_comparison_scripts_stay_small() {
+    for (name, script, _) in SCRIPTS {
+        for shift in script.split("<<").skip(1) {
+            let digits: String = shift
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let bits: u32 = digits.parse().unwrap_or(0);
+            assert!(bits <= 10, "{name}: 1 << {bits}");
+        }
+        for bound in script.split("i < ").skip(1) {
+            let digits: String = bound.chars().take_while(char::is_ascii_digit).collect();
+            let count: u32 = digits.parse().unwrap_or(0);
+            assert!(count <= 32, "{name}: loop of {count}");
+        }
     }
 }
