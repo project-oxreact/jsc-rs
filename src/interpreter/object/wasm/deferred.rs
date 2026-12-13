@@ -326,9 +326,9 @@ impl Runtime<'_> {
         promise: R,
         module: Rc<ModuleData>,
         linking: Linking,
+        pins: Vec<(u32, Value)>,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let pins = self.realm().extern_pin();
         self.wasm_defer(
             promise,
             Work::Finish {

@@ -795,6 +795,7 @@ fn link_imports(
     let mut memory = None;
     let mut tables = Vec::new();
     for (position, import) in module.imports.iter().enumerate() {
+        linker.select(position, import.module, import.name);
         let type_index = match import.desc {
             ImportDesc::Tag(_) if linker.vm_tags() => continue,
             ImportDesc::Tag(_) => return Err(unsupported("tag imports require JavaScript")),

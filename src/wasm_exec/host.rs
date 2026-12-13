@@ -280,10 +280,45 @@ pub struct Imports {
     // Each JS lookup is independent, including repeated module/name pairs.
     pub(crate) vm_functions: HashMap<usize, HostFunction>,
     pub(crate) vm_tags: bool,
+    vm_entries: HashMap<usize, Entry>,
     modules: HashMap<String, HashMap<String, Entry>>,
 }
 
 impl Imports {
+    /// A JS binding must be checked before the next getter runs. Keep its
+    /// entry by declaration position, since a second read may differ.
+    pub(crate) fn stage(
+        &mut self,
+        position: usize,
+        import: &crate::wasm_module::Import<'_>,
+    ) -> Result<(), LinkError> {
+        use crate::wasm_module::ImportDesc;
+        let (module, name) = (import.module, import.name);
+        let mut linker = Linker::new(std::mem::take(self));
+        match import.desc {
+            ImportDesc::Memory(ty) => {
+                linker.link_memory(module, name, ty)?;
+            }
+            ImportDesc::Global(ty) => {
+                linker.link_global(module, name, ty)?;
+            }
+            ImportDesc::Table(ty) => {
+                linker.link_table(module, name, ty)?;
+            }
+            _ => {}
+        }
+        if let Some(entry) = linker
+            .imports
+            .modules
+            .get_mut(module)
+            .and_then(|entries| entries.remove(name))
+        {
+            linker.imports.vm_entries.insert(position, entry);
+        }
+        *self = linker.imports;
+        Ok(())
+    }
+
     /// No imports.
     pub fn new() -> Imports {
         Imports::default()
@@ -512,6 +547,12 @@ pub(super) struct Linker {
 }
 
 impl Linker {
+    pub(super) fn select(&mut self, position: usize, module: &str, name: &str) {
+        if let Some(entry) = self.imports.vm_entries.remove(&position) {
+            self.imports.entry(module, name, entry);
+        }
+    }
+
     pub(super) fn vm_tags(&self) -> bool {
         self.imports.vm_tags
     }

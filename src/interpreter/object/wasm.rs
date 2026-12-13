@@ -1091,6 +1091,7 @@ struct ImportedFunction {
 }
 
 /// What the call of an import is told, one import at a time.
+#[derive(Default)]
 struct Offered {
     /// Ordinary callable targets, kept on hidden edges of their wrappers.
     scripts: Vec<(u32, ObjectRef)>,
@@ -1115,6 +1116,14 @@ struct Offered {
     /// table imports: the instance keeps them alive and exports them again
     /// under their own identity.
     tables: Vec<ObjectRef>,
+}
+
+#[derive(Default)]
+struct Bindings {
+    imports: Imports,
+    offered: Offered,
+    global_index: u32,
+    function_index: u32,
 }
 
 /// An instance whose imports are linked and whose segments and start
@@ -2044,190 +2053,173 @@ impl Runtime<'_> {
         Some(wasm_exec::Value::I64(wrapped.to_i64()?))
     }
 
-    /// What the script's import object offers the module's imports.
-    fn wasm_imports(
+    /// Process one Get before starting another, even with duplicate names.
+    fn wasm_bind(
         &self,
-        module: &wasm_module::Module<'_>,
-        values: &[R],
+        plan: &linking::Plan,
+        bindings: &mut Bindings,
+        position: usize,
+        import: wasm_module::Import<'_>,
+        value: R,
         site: Site<'_>,
-    ) -> Result<(Imports, Offered), Error> {
-        let mut imports = Imports::new();
-        let mut offered = Offered {
-            scripts: Vec::new(),
-            tags: Vec::new(),
-            functions: Vec::new(),
-            memory: None,
-            globals: Vec::new(),
-            held_functions: Vec::new(),
-            tables: Vec::new(),
-        };
-        if values.len() != module.imports.len() {
-            return Err(Error::Heap);
-        }
-        let mut function_index = 0;
-        let mut global_index = 0;
-        for (position, (import, value)) in module.imports.iter().zip(values).enumerate() {
-            imports.module(import.module);
-            let value = value.clone();
-            match import.desc {
-                ImportDesc::Tag(_) => {
-                    imports.vm_tags = true;
-                    offered.tags.push(value.object()?.clone());
-                }
-                ImportDesc::Func(type_index) => {
-                    let index = function_index;
-                    function_index += 1;
-                    let R::Object(function) = value else { continue };
-                    if !function.is_callable()? {
-                        continue;
+    ) -> Result<(), Error> {
+        let Bindings {
+            imports,
+            offered,
+            function_index,
+            global_index,
+        } = bindings;
+        imports.module(import.module);
+        match import.desc {
+            ImportDesc::Tag(_) => {
+                imports.vm_tags = true;
+                offered.tags.push(value.object()?.clone());
+            }
+            ImportDesc::Func(type_index) => {
+                let index = *function_index;
+                *function_index += 1;
+                let function = value.object()?.clone();
+                let ty = plan.types.get(type_index as usize).ok_or(Error::Heap)?;
+                let mut target = function.clone();
+                if let Some(data) = function.wasm_function() {
+                    if !data.wrapper {
+                        imports.vm_functions.insert(position, data.host_function());
+                        offered.functions.push(ImportedFunction {
+                            position,
+                            index,
+                            module: import.module.to_owned(),
+                            name: import.name.to_owned(),
+                            cell: function,
+                        });
+                        return Ok(());
                     }
-                    let ty = module.types.get(type_index as usize).ok_or(Error::Heap)?;
-                    let mut target = function.clone();
-                    if let Some(data) = function.wasm_function() {
-                        if data.params != ty.params || data.results != ty.results {
-                            return Err(self.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",import.module,import.name),site));
-                        }
-                        if !data.wrapper {
-                            imports.vm_functions.insert(position, data.host_function());
-                            offered.functions.push(ImportedFunction {
-                                position,
-                                index,
-                                module: import.module.to_owned(),
-                                name: import.name.to_owned(),
-                                cell: function,
-                            });
-                            continue;
-                        }
-                        target = self
+                    target = self
+                        .realm()
+                        .held_at(function.0.id, 1)?
+                        .ok_or(Error::Heap)?
+                        .object()?
+                        .clone();
+                }
+                imports.vm_functions.insert(
+                    position,
+                    HostFunction::suspending(&ty.params, &ty.results, index),
+                );
+                offered.scripts.push((index, target));
+            }
+            ImportDesc::Global(ty) => {
+                let index = *global_index;
+                *global_index += 1;
+                if let R::Object(object) = &value
+                    && let Some(global) = object.wasm_global_data()
+                {
+                    // The executor checks its type and mutability, in the
+                    // engine's order and with its messages.
+                    let funcref = ValueType::Ref(RefType::FuncRef);
+                    if ty.value == funcref
+                        && global.global.ty() == funcref
+                        && !ty.mutable
+                        && !global.global.is_mutable()
+                    {
+                        // The cell of a `funcref` global means nothing to
+                        // another instance: the module copies the function.
+                        let function = self
                             .realm()
-                            .held_at(function.0.id, 1)?
-                            .ok_or(Error::Heap)?
-                            .object()?
-                            .clone();
-                    }
-                    imports.vm_functions.insert(
-                        position,
-                        HostFunction::suspending(&ty.params, &ty.results, index),
-                    );
-                    offered.scripts.push((index, target));
-                }
-                ImportDesc::Global(ty) => {
-                    let index = global_index;
-                    global_index += 1;
-                    if let R::Object(object) = &value
-                        && let Some(global) = object.wasm_global_data()
-                    {
-                        // The executor checks its type and mutability, in the
-                        // engine's order and with its messages.
-                        let funcref = ValueType::Ref(RefType::FuncRef);
-                        if ty.value == funcref
-                            && global.global.ty() == funcref
-                            && !ty.mutable
-                            && !global.global.is_mutable()
-                        {
-                            // The cell of a `funcref` global means nothing to
-                            // another instance: the module copies the function.
-                            let function = self
-                                .realm()
-                                .global_function(object, &global)?
-                                .map(|(function, cell)| {
-                                    self.wasm_imported_function(function, cell, site)
-                                })
-                                .transpose()?;
-                            if let Some((host, held)) = function {
-                                offered.held_functions.push(held);
-                                imports.global_funcref(
-                                    import.module,
-                                    import.name,
-                                    &global.global,
-                                    Some(host),
-                                );
-                            } else {
-                                imports.global_funcref(
-                                    import.module,
-                                    import.name,
-                                    &global.global,
-                                    None,
-                                );
-                            }
-                        } else {
-                            imports.global(import.module, import.name, &global.global);
-                        }
-                        offered.globals.push((index, object.clone()));
-                    } else if !ty.mutable
-                        && let ValueType::Ref(element) = ty.value
-                    {
-                        // A plain value of an immutable reference import: any
-                        // value for an `externref`, null or an exported
-                        // function for a `funcref`.
-                        let realm = self.realm();
-                        match (element, &value) {
-                            (RefType::ExternRef, _) => {
-                                let handle = if value.as_scalar().is_some_and(Word::is_null) {
-                                    None
-                                } else {
-                                    Some(
-                                        realm
-                                            .extern_alloc(value.clone())?
-                                            .ok_or_else(|| self.wasm_refuse(site))?,
-                                    )
-                                };
-                                imports.global_value(
-                                    import.module,
-                                    import.name,
-                                    wasm_exec::Value::ExternRef(handle),
-                                );
-                            }
-                            (RefType::FuncRef, _)
-                                if value.as_scalar().is_some_and(Word::is_null) =>
-                            {
-                                imports.global_value(
-                                    import.module,
-                                    import.name,
-                                    wasm_exec::Value::FuncRef(None),
-                                );
-                            }
-                            (RefType::FuncRef, R::Object(function)) => {
-                                if let Some(data) = function.wasm_function() {
-                                    let (host, held) =
-                                        self.wasm_imported_function(data, function.clone(), site)?;
-                                    offered.held_functions.push(held);
-                                    imports.global_function(import.module, import.name, host);
-                                }
-                            }
-                            _ => {}
-                        }
-                    } else if !ty.mutable
-                        && let Some(number) =
-                            Self::wasm_import_number(&value, ty.value).or_else(|| {
-                                Self::wasm_import_bigint(&value)
-                                    .filter(|_| ty.value == ValueType::I64)
+                            .global_function(object, &global)?
+                            .map(|(function, cell)| {
+                                self.wasm_imported_function(function, cell, site)
                             })
-                    {
-                        imports.global_value(import.module, import.name, number);
+                            .transpose()?;
+                        if let Some((host, held)) = function {
+                            offered.held_functions.push(held);
+                            imports.global_funcref(
+                                import.module,
+                                import.name,
+                                &global.global,
+                                Some(host),
+                            );
+                        } else {
+                            imports.global_funcref(
+                                import.module,
+                                import.name,
+                                &global.global,
+                                None,
+                            );
+                        }
+                    } else {
+                        imports.global(import.module, import.name, &global.global);
                     }
+                    offered.globals.push((index, object.clone()));
+                } else if !ty.mutable
+                    && let ValueType::Ref(element) = ty.value
+                {
+                    // A plain value of an immutable reference import: any
+                    // value for an `externref`, null or an exported
+                    // function for a `funcref`.
+                    let realm = self.realm();
+                    match (element, &value) {
+                        (RefType::ExternRef, _) => {
+                            let handle = if value.as_scalar().is_some_and(Word::is_null) {
+                                None
+                            } else {
+                                Some(
+                                    realm
+                                        .extern_alloc(value.clone())?
+                                        .ok_or_else(|| self.wasm_refuse(site))?,
+                                )
+                            };
+                            imports.global_value(
+                                import.module,
+                                import.name,
+                                wasm_exec::Value::ExternRef(handle),
+                            );
+                        }
+                        (RefType::FuncRef, _) if value.as_scalar().is_some_and(Word::is_null) => {
+                            imports.global_value(
+                                import.module,
+                                import.name,
+                                wasm_exec::Value::FuncRef(None),
+                            );
+                        }
+                        (RefType::FuncRef, R::Object(function)) => {
+                            if let Some(data) = function.wasm_function() {
+                                let (host, held) =
+                                    self.wasm_imported_function(data, function.clone(), site)?;
+                                offered.held_functions.push(held);
+                                imports.global_function(import.module, import.name, host);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if !ty.mutable
+                    && let Some(number) = Self::wasm_import_number(&value, ty.value).or_else(|| {
+                        Self::wasm_import_bigint(&value).filter(|_| ty.value == ValueType::I64)
+                    })
+                {
+                    imports.global_value(import.module, import.name, number);
                 }
-                ImportDesc::Memory(_) => {
-                    // Anything else is the engine's LinkError, from the executor.
-                    if let R::Object(object) = &value
-                        && let Some(memory) = object.wasm_memory_data()
-                    {
-                        imports.memory(import.module, import.name, &memory.memory);
-                        offered.memory = Some(object.clone());
-                    }
+            }
+            ImportDesc::Memory(_) => {
+                // Anything else is the engine's LinkError, from the executor.
+                if let R::Object(object) = &value
+                    && let Some(memory) = object.wasm_memory_data()
+                {
+                    imports.memory(import.module, import.name, &memory.memory);
+                    offered.memory = Some(object.clone());
                 }
-                ImportDesc::Table(_) => {
-                    // Anything else is the engine's LinkError, from the executor.
-                    if let R::Object(object) = &value
-                        && let Some(table) = object.wasm_table_data()
-                    {
-                        imports.table(import.module, import.name, &table.table);
-                        offered.tables.push(object.clone());
-                    }
+            }
+            ImportDesc::Table(_) => {
+                // Anything else is the engine's LinkError, from the executor.
+                if let R::Object(object) = &value
+                    && let Some(table) = object.wasm_table_data()
+                {
+                    imports.table(import.module, import.name, &table.table);
+                    offered.tables.push(object.clone());
                 }
             }
         }
-        Ok((imports, offered))
+        imports.stage(position, &import).map_err(|error| {
+            self.wasm_instantiate_error(InstantiateError::Link(error), offered, site)
+        })
     }
 
     /// The function `data` (object `cell`) as a host function for the copy of
@@ -2303,11 +2295,13 @@ impl Runtime<'_> {
     fn wasm_link(
         &self,
         module: &ModuleData,
-        values: &[R],
+        bindings: Bindings,
         site: Site<'_>,
     ) -> Result<Linking, Error> {
         let parsed = wasm_module::parse(&module.bytes).map_err(|_| self.wasm_refuse(site))?;
-        let (imports, offered) = self.wasm_imports(&parsed, values, site)?;
+        let Bindings {
+            imports, offered, ..
+        } = bindings;
         // What the memory may grow to is reserved up front.
         // An imported memory is the importer's, and reserved by it.
         let imports_memory = parsed

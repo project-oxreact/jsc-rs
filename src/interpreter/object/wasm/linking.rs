@@ -65,6 +65,8 @@ pub(in crate::interpreter) struct Reads {
     module: Rc<ModuleData>,
     object: ObjectRef,
     values: Vec<R>,
+    bindings: Bindings,
+    pins: Vec<(u32, Value)>,
     phase: Phase,
     destination: Destination,
     pub(super) prototype: Option<ObjectRef>,
@@ -159,6 +161,12 @@ impl WasmWork {
     }
 }
 
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.realm.extern_unpin(&self.pins);
+    }
+}
+
 impl Reads {
     fn advance(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
         let site = Site {
@@ -226,6 +234,21 @@ impl Reads {
                         return Err(runtime.wasm_error("LinkError",&format!("imported function {}:{} signature doesn't match the provided WebAssembly function's signature",read.module,read.name),site));
                     }
                 }
+                let result = runtime.wasm_bind(
+                    plan,
+                    &mut self.bindings,
+                    self.values.len(),
+                    wasm_module::Import {
+                        module: &read.module,
+                        name: &read.name,
+                        desc: read.desc,
+                    },
+                    value.clone(),
+                    site,
+                );
+                self.pins.extend(self.realm.extern_pin());
+                self.realm.extern_settle();
+                result?;
                 self.values.push(value);
             }
         }
@@ -233,7 +256,13 @@ impl Reads {
             self.phase = Phase::Module;
             return get(R::Object(self.object.clone()), &next.module);
         }
-        let result = runtime.wasm_link_values(&self.module, &self.values, &self.destination, site);
+        let result = runtime.wasm_link_values(
+            &self.module,
+            std::mem::take(&mut self.bindings),
+            &mut self.pins,
+            &self.destination,
+            site,
+        );
         self.realm.extern_settle();
         let result = result?;
         if let Some(prototype) = &self.prototype {
@@ -255,7 +284,13 @@ impl Runtime<'_> {
         site: Site<'_>,
     ) -> Result<R, Error> {
         if module.plan.reads.is_empty() {
-            return self.wasm_link_values(&module, &[], &destination, site);
+            return self.wasm_link_values(
+                &module,
+                Bindings::default(),
+                &mut vec![],
+                &destination,
+                site,
+            );
         }
         let object=object.ok_or_else(||self.throw_type_error(
             "can't make WebAssembly.Instance because there is no imports Object and the WebAssembly.Module requires imports",site))?;
@@ -267,6 +302,8 @@ impl Runtime<'_> {
             module,
             object,
             values: vec![],
+            bindings: Bindings::default(),
+            pins: vec![],
             phase: Phase::Initial,
             destination,
             prototype: None,
@@ -281,15 +318,20 @@ impl Runtime<'_> {
     fn wasm_link_values(
         &self,
         module: &Rc<ModuleData>,
-        values: &[R],
+        bindings: Bindings,
+        pins: &mut Vec<(u32, Value)>,
         destination: &Destination,
         site: Site<'_>,
     ) -> Result<R, Error> {
-        let linking = self.wasm_link(module, values, site)?;
+        let linking = self.wasm_link(module, bindings, site)?;
         match destination {
-            Destination::Deferred(promise) => {
-                self.wasm_queue_linked(promise.clone(), Rc::clone(module), linking, site)
-            }
+            Destination::Deferred(promise) => self.wasm_queue_linked(
+                promise.clone(),
+                Rc::clone(module),
+                linking,
+                std::mem::take(pins),
+                site,
+            ),
             Destination::Sync => self.wasm_complete(module, linking, site),
             Destination::Bytes(cell) => {
                 let instance = self.wasm_complete(module, linking, site)?;

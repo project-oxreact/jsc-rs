@@ -153,7 +153,7 @@ fn requests_let_go_of_the_handles_they_pinned() {
          var done = 0;
          WebAssembly.instantiate(taker, { e: { x: 'finished', m: shared } }).then(function () { done++ });
          WebAssembly.instantiate(taker, { e: { x: 'also', m: shared } }).then(function () { done++ });
-         // The link fails before anything is pinned.
+         // The link fails after a plain reference was pinned.
          WebAssembly.instantiate(taker, { e: { x: 'failed', m: 1 } }).then(function () {}, function () { done++ });
          Promise.resolve().then(function () {}).then(function () {}).then(function () { print(done) });
          // Requests no one waits for, which finish after the script's microtasks.

@@ -186,6 +186,22 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "function bad(desc){var b=mod(typesec([[[],[]]]),sec(2,vec([imp('a','x',desc),imp('a','next',[0,0])])));var n=0;try{inst(b,{a:{get x(){n++;return {}},get next(){n+=10;throw 9}}})}catch(e){print(e.name,n)}}bad([3,I32,0]);bad([2,0,1]);bad([1,111,0,1])",
+        &["LinkError 1", "LinkError 1", "LinkError 1"],
+    ),
+    (
+        "var d=imp('e','g',[3,I32,0]);var b=mod(sec(2,vec([d,d])),exports([exp('a',3,0),exp('b',3,1)]));var n=0;var q=inst(b,{e:{get g(){return ++n}}}).exports;print(q.a.value,q.b.value,n)",
+        &["1 2 2"],
+    ),
+    (
+        "var d=imp('e','g',[1,111,0,1]);var b=mod(sec(2,vec([d,d])),exports([exp('a',1,0),exp('b',1,1)]));var n=0;var x=new WebAssembly.Table({element:'externref',initial:1});var y=new WebAssembly.Table({element:'externref',initial:1});var q=inst(b,{e:{get g(){return ++n===1?x:y}}}).exports;print(q.a===x,q.b===y,n)",
+        &["true true 2"],
+    ),
+    (
+        "var d=imp('e','g',[3,111,0]);var b=mod(sec(2,vec([d,d])),exports([exp('a',3,0),exp('b',3,1)]));var n=0;var x={},y={};WebAssembly.instantiate(new WebAssembly.Module(b),{e:{get g(){gc();return ++n===1?x:y}}}).then(function(i){print(i.exports.a.value===x,i.exports.b.value===y,n)})",
+        &["true true 2"],
+    ),
+    (
         "function b(ins){return mod(typesec([[[I32],[]],[[],[I32]]]),funcs([1]),sec(13,[1,0,0]),exports([exp('x',0,0)]),code([body(ins)]))}print(inst(b([31,I32,1,0,0,0,65,11,8,0,11])).exports.x(),inst(b([2,I32,31,I32,1,0,0,0,65,8,8,0,11,11,65,5,106])).exports.x());print(WebAssembly.validate(b([31,I32,1,0,0,1,65,2,11])),WebAssembly.validate(b([31,I32,1,2,0,65,2,11])))",
         &["11 13", "false false"],
     ),
