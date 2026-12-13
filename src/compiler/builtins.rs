@@ -105,6 +105,10 @@ pub(super) enum Host {
     ArrayFromPrepare,
     ArrayFromLimit,
     Prototype(PrototypeKind),
+    /// `String.prototype.isWellFormed` or `toWellFormed` reached through an
+    /// explicit `.call`/`.apply` on the prototype object: the first argument is
+    /// the receiver. Resolved from `String.prototype.<name>` member reads.
+    StringPrototypeCall(StringMethod),
     NewObject,
     LiteralPrototype,
     FinishNamespace,
@@ -344,6 +348,7 @@ impl Host {
             | Self::StringMethod(At | Slice | Concat | IndexOf | LastIndexOf | Includes) => {
                 Some(PrototypeKind::Array)
             }
+            Self::StringPrototypeCall(_) => Some(PrototypeKind::String),
             _ => None,
         }
     }
@@ -566,6 +571,35 @@ impl Compiler<'_> {
 
     /// The real prototype object behind `X.prototype` when `X` is an
     /// unshadowed global. Computed string keys resolve like named keys.
+    /// `String.prototype.isWellFormed` / `toWellFormed` as callable values, so
+    /// `String.prototype.isWellFormed.call(x)` dispatches here instead of
+    /// reading undefined off the virtual method.
+    pub(super) fn string_prototype_method(
+        &self,
+        p: &Program,
+        object: ExprId,
+        property: &Property,
+    ) -> Option<Host> {
+        let ExprKind::Member {
+            object: base,
+            property: proto,
+            optional: false,
+        } = &p.expr(object).kind
+        else {
+            return None;
+        };
+        if self.prototype_kind(p, *base, proto) != Some(PrototypeKind::String) {
+            return None;
+        }
+        let literal = Self::spelled_key(p, property)?;
+        let method = match literal.as_str() {
+            "isWellFormed" => StringMethod::IsWellFormed,
+            "toWellFormed" => StringMethod::ToWellFormed,
+            _ => return None,
+        };
+        Some(Host::StringPrototypeCall(method))
+    }
+
     pub(super) fn prototype_kind(
         &self,
         p: &Program,
@@ -626,6 +660,9 @@ impl Compiler<'_> {
     }
 
     pub(super) fn method(&self, p: &Program, object: ExprId, property: &Property) -> Option<Host> {
+        if let Some(host) = self.string_prototype_method(p, object, property) {
+            return Some(host);
+        }
         let literal = Self::spelled_key(p, property)?;
         let key = literal.as_str();
         // `WebAssembly.Module.imports` and the other functions of its constructor.
@@ -965,6 +1002,54 @@ fn string_error(
 /// bounds the segment count, and each segment and substitution is converted with
 /// ToString and concatenated. Array fast paths read indexed elements directly;
 /// anything else reads the property by key. Lone surrogates pass through.
+/// `String.prototype.isWellFormed.call(x)` / `.toWellFormed.call(x)`, adapted
+/// from `stringProtoFuncIsWellFormed`/`stringProtoFuncToWellFormed` in WebKit's
+/// `StringPrototype.cpp` (notice in strings.rs): the receiver must not be null
+/// or undefined, is converted with ToString, and then checked for unpaired
+/// surrogates (or repaired with U+FFFD). A receiver whose ToString needs a
+/// script call is the explicit unsupported path, exactly as the reference's
+/// exception would propagate.
+fn string_prototype_call(
+    method: StringMethod,
+    args: &[RuntimeValue],
+    runtime: &Runtime<'_>,
+    site: Site<'_>,
+) -> Result<RuntimeValue, Error> {
+    let receiver = argument(args, 0);
+    if receiver.as_scalar().is_some_and(Word::is_undefined_or_null) {
+        return Err(runtime.throw_type_error("Type error", site));
+    }
+    if matches!(receiver, RuntimeValue::Symbol(_)) {
+        return Err(crate::interpreter::symbol_string_error());
+    }
+    // ToString of the receiver. Objects with a script `toString`/`valueOf`/
+    // `Symbol.toPrimitive` need a script call the host path cannot make: the
+    // abrupt completion propagates as the explicit unsupported error.
+    let text = match receiver.intrinsic_string()? {
+        Some(text) => text,
+        None => {
+            return Err(Error::Unsupported {
+                offset: site.offset,
+                opcode: "op_call",
+            });
+        }
+    };
+    // A script `toString` property itself is an abrupt-completion path unless
+    // it is intrinsic, which intrinsic_string already established.
+    let units = text.try_string_units(crate::interpreter::HOST_STRING_LIMIT)?;
+    Ok(match method {
+        StringMethod::IsWellFormed => Word::from_bool(strings::is_well_formed(&units)).into(),
+        StringMethod::ToWellFormed => {
+            let repaired = strings::to_well_formed(&units);
+            if repaired.len() > MAX_UNITS {
+                return Err(Error::StringLimit);
+            }
+            RuntimeValue::String(repaired.into())
+        }
+        _ => unreachable!("only the two well-formedness methods resolve here"),
+    })
+}
+
 fn string_raw(
     args: &[RuntimeValue],
     runtime: &Runtime<'_>,
@@ -2722,6 +2807,11 @@ impl Builtin {
                     Receiver::Valid => runtime.iterator_method(method, args),
                     Receiver::Missing => Err(number_receiver_error(first, &runtime, site)),
                 };
+            }
+            Host::StringPrototypeCall(method) => {
+                // `String.prototype.<isWellFormed|toWellFormed>.call(x)`: the
+                // checkObjectCoercible and ToString of a generic receiver.
+                return string_prototype_call(method, args, &runtime, site);
             }
             Host::StringMethod(method) => {
                 // A symbol reaches here only when `Symbol.prototype` no longer

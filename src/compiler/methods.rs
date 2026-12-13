@@ -427,8 +427,15 @@ impl Compiler<'_> {
             );
         }
         let mut inputs = vec![receiver];
-        let skip = if host.is_some() && !grouped && !optional && !arguments.is_empty() {
+        let skip = if host.is_some()
+            && !matches!(host, Some(Host::StringPrototypeCall(_)))
+            && !grouped
+            && !optional
+            && !arguments.is_empty()
+        {
             // Nullish intrinsic receivers use the existing host diagnostic.
+            // A String.prototype method called explicitly checks nullish
+            // itself, with the reference's message.
             let skip = self.out.new_label();
             self.out
                 .branch(opcode("op_jundefined_or_null"), &[Register(receiver)], skip)?;
