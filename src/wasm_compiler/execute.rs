@@ -15,6 +15,7 @@ impl Plan {
         base: usize,
         stack: &mut Vec<u64>,
         scratch: &mut super::Scratch,
+        site: &mut usize,
     ) -> Result<(usize, Op), Trap> {
         let block = self.blocks.get(&pc).ok_or(Trap::Inconsistent)?;
         let mut exit = block.exit;
@@ -24,20 +25,27 @@ impl Plan {
         let ids = self.proc.block_values(block.id);
         let start = ids[0].index();
         #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
-        if let Some(leaf) = self.native.get(&pc) {
-            leaf.execute(&stack[base..], &mut scratch.words)
-                .ok_or(Trap::Inconsistent)?
+        let decision = if let Some(leaf) = self.native.get(&pc) {
+            leaf.execute(&stack[base..], &mut scratch.words, site)?
         } else {
-            self.evaluate(ids, &stack[base..], scratch)?
+            self.evaluate(ids, &stack[base..], scratch, site)?;
+            None
         };
         #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
-        self.evaluate(ids, &stack[base..], scratch)?;
+        let decision: Option<bool> = {
+            self.evaluate(ids, &stack[base..], scratch, site)?;
+            None
+        };
         let words = &scratch.words;
         let terminal = self.proc.value(*ids.last().ok_or(Trap::Inconsistent)?);
         if terminal.opcode() == Branch {
-            let taken = words[(terminal.child(0).index() - start) as usize] != 0;
+            let taken = decision
+                .unwrap_or_else(|| words[(terminal.child(0).index() - start) as usize] != 0);
             exit = match (exit, taken) {
                 (Op::BrIf(b), true) => Op::Br(b),
+                (Op::BrIf(_), false) if block.switch_miss.is_some() => {
+                    block.switch_miss.ok_or(Trap::Inconsistent)?
+                }
                 (Op::IfFalse(t), false) => Op::Jump(t),
                 (Op::BrIf(_) | Op::IfFalse(_), _) => Op::Jump(block.next as u32),
                 _ => return Err(Trap::Inconsistent),
@@ -50,6 +58,9 @@ impl Plan {
                 .iter()
                 .map(|id| words[(id.index() - start) as usize]),
         );
+        if block.switch_miss.is_some() && matches!(exit, Op::Br(_)) {
+            stack.pop().ok_or(Trap::Inconsistent)?;
+        }
         Ok((block.next, exit))
     }
 
@@ -58,6 +69,7 @@ impl Plan {
         ids: &[ValueId],
         inputs: &[u64],
         scratch: &mut super::Scratch,
+        site: &mut usize,
     ) -> Result<(), Trap> {
         self.ir_entries.set(self.ir_entries.get().saturating_add(1));
         let start = ids[0].index();
@@ -85,7 +97,13 @@ impl Plan {
                     }
                 }
                 Branch | Jump | Return | Oops => break,
-                _ => self.operation(v, args, |child| words[(child.index() - start) as usize])?,
+                _ => self
+                    .operation(v, args, |child| words[(child.index() - start) as usize])
+                    .inspect_err(|_| {
+                        if let Some(pc) = v.origin().bytecode_index() {
+                            *site = pc as usize;
+                        }
+                    })?,
             };
             words.push(word);
         }

@@ -156,6 +156,7 @@ pub(super) const MAX_PAGES: usize = 65536;
 /// A suspended caller.
 #[derive(Clone, Copy)]
 struct Frame {
+    tier: Option<u64>,
     roots: Option<crate::wasm_compiler::Roots>,
     func: usize,
     pc: usize,
@@ -167,6 +168,8 @@ struct Frame {
 pub(super) struct State {
     pub(super) stack: Vec<u64>,
     frames: Vec<Frame>,
+    running: usize,
+    site: usize,
     /// The linear memory, shared with whoever else holds the handle.
     pub memory: Memory,
     /// The most pages this instance will grow the memory to, whatever the
@@ -194,6 +197,8 @@ impl State {
         State {
             stack: Vec::new(),
             frames: Vec::new(),
+            running: 0,
+            site: 0,
             memory: Memory::none(),
             page_limit: 0,
             globals: Vec::new(),
@@ -215,6 +220,8 @@ impl State {
         State {
             stack: Vec::new(),
             frames: Vec::new(),
+            running: 0,
+            site: 0,
             memory: self.memory.clone(),
             page_limit: self.page_limit,
             globals: self.globals.clone(),
@@ -478,6 +485,52 @@ impl State {
             }
             _ => Err(Trap::Inconsistent),
         }
+    }
+
+    // The runtime owns address arithmetic and the memory borrow. A miss
+    // occurs before the word is touched and executes only this effect in
+    // the existing checked path, never the scalar prefix a second time.
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    fn native_word(
+        &mut self,
+        leaf: &crate::baseline::wasm_native::Leaf,
+        op: Op,
+    ) -> Result<bool, Trap> {
+        if self.memory.is_shared() || !leaf.has_word_access() {
+            return Ok(false);
+        }
+        let (offset, value) = match op {
+            Op::Load {
+                op: 0x29 | 0x2b,
+                offset,
+            } => (offset, None),
+            Op::Store {
+                op: 0x37 | 0x39,
+                offset,
+            } => (offset, Some(*self.stack.last().ok_or(Trap::Inconsistent)?)),
+            _ => return Err(Trap::Inconsistent),
+        };
+        let index = self
+            .stack
+            .len()
+            .checked_sub(1 + usize::from(value.is_some()))
+            .ok_or(Trap::Inconsistent)?;
+        let base = self.stack[index] as u32;
+        let mut data = self.memory.lock()?;
+        let range = Self::access(data.bytes.len(), base, offset, 8)?;
+        let generation = data.generation;
+        let window = (&mut data.bytes[range])
+            .try_into()
+            .map_err(|_| Trap::Inconsistent)?;
+        let Some(result) = leaf.access(window, generation, value)? else {
+            return Ok(false);
+        };
+        if value.is_some() {
+            self.stack.truncate(index);
+        } else {
+            self.stack[index] = result;
+        }
+        Ok(true)
     }
 
     fn load_op(&mut self, op: u8, offset: u32) -> Result<(), Trap> {
@@ -757,10 +810,14 @@ pub(super) fn run(
         return state.deliver(request);
     }
     let func = function - imported;
-    let (base, sp0) = state.enter(funcs.get(func).ok_or(Trap::Inconsistent)?)?;
+    let callee = funcs.get(func).ok_or(Trap::Inconsistent)?;
+    let (base, sp0) = state
+        .enter(callee)
+        .inspect_err(|&trap| callee.trap(trap, None, state.fuel))?;
     state.frames.push(Frame {
         func,
         roots: None,
+        tier: funcs[func].tier(None, None),
         pc: 0,
         base,
         sp0,
@@ -796,18 +853,37 @@ pub(super) fn drive(
     linked: &Linked,
     state: &mut State,
 ) -> Result<Option<Request>, Stop> {
-    while let Some(request) = dispatch(funcs, linked, state)? {
-        if let Some(vm) = state.deliver(request)? {
-            return Ok(Some(vm));
+    loop {
+        let outcome = match dispatch(funcs, linked, state) {
+            Ok(None) => return Ok(None),
+            Ok(Some(request)) => state.deliver(request),
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(None) => continue,
+            Err(Stop::Trap(trap)) => {
+                if let Some(f) = funcs.get(state.running) {
+                    f.trap(trap, Some(state.site), state.fuel);
+                }
+                for frame in &state.frames {
+                    if frame.func != state.running
+                        && let Some(h) = funcs[frame.func].hot.as_ref()
+                    {
+                        h.cool();
+                    }
+                }
+                return Err(Stop::Trap(trap));
+            }
+            other => return other,
         }
     }
-    Ok(None)
 }
 
 fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option<Request>, Stop> {
     // An imported function called as the entry point has no caller.
     let Some(Frame {
         roots: _,
+        tier: saved,
         func: mut func_index,
         mut pc,
         mut base,
@@ -819,10 +895,14 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
     let imported = linked.slots.len();
     let mut scratch = crate::wasm_compiler::Scratch::default();
     let mut func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
+    state.running = func_index;
+    let mut tier = func.recover(saved);
     macro_rules! save_frame {
         () => {
             state.frames.push(Frame {
-                roots: func.plan.as_ref().and_then(|plan| plan.roots(pc)),
+                tier,
+                roots: tier
+                    .and_then(|_| func.plan.borrow().as_ref().and_then(|plan| plan.roots(pc))),
                 func: func_index,
                 pc,
                 base,
@@ -838,6 +918,8 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             };
             func_index = frame.func;
             func = funcs.get(func_index).ok_or(Trap::Inconsistent)?;
+            state.running = func_index;
+            tier = func.recover(frame.tier);
             pc = frame.pc;
             base = frame.base;
             sp0 = frame.sp0;
@@ -850,6 +932,9 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
         };
         ($call:expr,$tail:expr) => {{
             if let Some(request) = $call? {
+                if let Some(h) = &func.hot {
+                    h.handoff(request.native.is_none());
+                }
                 // A tail transfer leaves no return PC or catch site behind.
                 if !$tail {
                     save_frame!();
@@ -875,27 +960,52 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
             (base, sp0) = state.enter(next)?;
             func = next;
             func_index = callee;
+            state.running = callee;
+            tier = func.tier(None, None);
             pc = 0;
         }};
     }
 
+    let mut native;
     // Takes `$branch`, spending fuel when it goes backwards.
     macro_rules! branch {
         ($branch:expr) => {{
             let branch: Branch = $branch;
-            if (branch.target as usize) < pc {
+            let backward = (branch.target as usize) < pc;
+            if backward {
                 state.tick()?;
             }
             state.unwind(sp0, branch)?;
             pc = branch.target as usize;
+            if backward {
+                tier = func.tier(
+                    Some((pc, state.stack.len() - base, state.fuel, native)),
+                    tier,
+                );
+            }
         }};
     }
 
     loop {
-        let op = if let Some(plan) = &func.plan {
+        native = false;
+        state.site = pc;
+        let op = if tier.is_some() {
+            let published = func.plan.borrow();
+            let plan = published.as_ref().ok_or(Trap::Inconsistent)?;
             // No replay. A compiled block publishes its frame before the
             // shared runtime performs the terminal operation exactly once.
-            let (next, op) = plan.execute(pc, base, &mut state.stack, &mut scratch)?;
+            native = plan.is_native(pc);
+            let (next, op) =
+                plan.execute(pc, base, &mut state.stack, &mut scratch, &mut state.site)?;
+            state.site = next.saturating_sub(1);
+            #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+            if matches!(op, Op::Load { .. } | Op::Store { .. })
+                && let Some(leaf) = plan.leaf(pc)
+                && state.native_word(leaf, op)?
+            {
+                pc = next;
+                continue;
+            }
             pc = next;
             op
         } else {
@@ -1073,7 +1183,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     RefAccess::Global(value)
                 ))));
             }
-            Op::GlobalGet(index) => {
+            Op::GlobalGet(index, _) => {
                 let value = state
                     .globals
                     .get(index as usize)
@@ -1081,7 +1191,7 @@ fn dispatch(funcs: &[Func], linked: &Linked, state: &mut State) -> Result<Option
                     .get();
                 state.push(value);
             }
-            Op::GlobalSet(index) => {
+            Op::GlobalSet(index, _) => {
                 let value = state.pop()?;
                 state
                     .globals

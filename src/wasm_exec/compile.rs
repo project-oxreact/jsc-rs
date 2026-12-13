@@ -79,8 +79,8 @@ pub(crate) enum Op {
         index: u32,
         write: bool,
     },
-    GlobalGet(u32),
-    GlobalSet(u32),
+    GlobalGet(u32, ValueType),
+    GlobalSet(u32, ValueType),
     Load {
         op: u8,
         offset: u32,
@@ -148,7 +148,9 @@ pub(crate) struct Func {
     /// Canonical id of its type: equal for structurally equal types.
     pub type_id: u32,
     pub local_types: Vec<u8>,
-    pub plan: Option<Box<crate::wasm_compiler::Plan>>,
+    pub plan: std::cell::RefCell<Option<Box<crate::wasm_compiler::Plan>>>,
+    pub generation: std::cell::Cell<u64>,
+    pub hot: Option<Box<crate::wasm_compiler::Hot>>,
     pub params: u32,
     pub results: u32,
     /// Declared locals, not counting the parameters.
@@ -276,7 +278,9 @@ pub(super) fn compile(env: &Env<'_>, bytes: &[u8], index: usize) -> Res<Func> {
     compiler.run()?;
     Ok(Func {
         local_types,
-        plan: None,
+        plan: Default::default(),
+        generation: Default::default(),
+        hot: None,
         type_id,
         params,
         results,
@@ -756,9 +760,9 @@ impl Compiler<'_> {
                 {
                     Op::ImportedFunctionGlobal { index, write }
                 } else if write {
-                    Op::GlobalSet(index)
+                    Op::GlobalSet(index, global.ty.value)
                 } else {
-                    Op::GlobalGet(index)
+                    Op::GlobalGet(index, global.ty.value)
                 };
                 self.emit(access, u32::from(write), u32::from(!write))?;
             }

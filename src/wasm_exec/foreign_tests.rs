@@ -258,7 +258,7 @@ fn b3_rechecks_mutable_table_targets_across_instances() {
     let mut other = provider();
     let mut owner = dispatcher();
     Rc::get_mut(&mut other).unwrap().enable_b3();
-    assert_eq!(owner.enable_b3().safepoints, 1);
+    assert_eq!(owner.enable_b3().safepoints, 5);
     let table = owner.exported_table("t").unwrap();
     let good = owner.add_function(via(&other, 0, (1, 0))).unwrap();
     let wrong = owner.add_function(via(&other, 1, (1, 1))).unwrap();

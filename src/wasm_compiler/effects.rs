@@ -125,3 +125,36 @@ pub(super) fn numeric(op: Op, layout: &mut Vec<Slot>) -> Option<()> {
     layout.push(Slot::Number(result));
     Some(())
 }
+
+// Table cells, imported globals and the functions they contain can change
+// on any host turn. Retain the index and slot contract, never the binding.
+pub(super) fn resource(op: Op, layout: &mut Vec<Slot>) -> Option<Option<Roots>> {
+    let word = Slot::Number(Type::Int32);
+    let reference = Slot::Reference;
+    let (args, result, suspends): (&[Slot], _, _) = match op {
+        Op::GlobalGet(_, ty) => (&[], Some(slot(ty)), false),
+        Op::GlobalSet(_, ty) => (&[slot(ty)], None, false),
+        Op::ImportedFunctionGlobal { write: false, .. } => (&[], Some(reference), true),
+        Op::ImportedFunctionGlobal { write: true, .. } => (&[reference], None, true),
+        Op::TableGet(_) => (&[word], Some(reference), true),
+        Op::TableSet(_) => (&[word, reference], None, true),
+        Op::TableSize(_) => (&[], Some(word), false),
+        Op::TableGrow(_) => (&[reference, word], Some(word), true),
+        Op::TableFill(_) => (&[word, reference, word], None, true),
+        Op::TableInit { .. } | Op::TableCopy { .. } => (&[word, word, word], None, true),
+        Op::ElemDrop(_) => (&[], None, false),
+        _ => return None,
+    };
+    let len = layout.len().checked_sub(args.len())?;
+    if &layout[len..] != args {
+        return None;
+    }
+    layout.truncate(len);
+    let roots = if suspends {
+        Some(Roots::new(layout)?)
+    } else {
+        None
+    };
+    layout.extend(result);
+    Some(roots)
+}

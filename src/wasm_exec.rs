@@ -938,6 +938,33 @@ fn link_imports(
 }
 
 impl Instance {
+    /// Start in the interpreter and promote after this many successful
+    /// entries and taken backedges. A zero threshold means first entry.
+    /// With baseline-jit, eligible Linux x86-64 blocks promote to native code.
+    pub fn enable_hot_b3(&mut self, threshold: u32) {
+        crate::wasm_compiler::configure(
+            &mut self.funcs,
+            &self.linked.signatures,
+            &self.linked.type_ids,
+            threshold,
+        );
+    }
+
+    /// Read the profile of a defined function by module function index.
+    pub fn b3_profile(&self, index: u32) -> Option<crate::wasm_compiler::Profile> {
+        self.funcs
+            .get((index as usize).checked_sub(self.linked.type_ids.len())?)?
+            .profile()
+    }
+
+    /// Retire compiled code. Suspended frames retain canonical values and
+    /// will resume in the interpreter even if the function promotes again.
+    pub fn invalidate_b3(&self) {
+        for f in &self.funcs {
+            f.invalidate();
+        }
+    }
+
     /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
     pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
         crate::wasm_compiler::install(
@@ -1034,10 +1061,9 @@ impl Instance {
         #[cfg(feature = "wasm-b3")]
         let prepared = {
             let mut prepared = prepared;
-            #[cfg(feature = "baseline-jit")]
-            prepared.enable_native_b3();
-            #[cfg(not(feature = "baseline-jit"))]
-            prepared.enable_b3();
+            // Keep cold JS-created modules interpreted. Entries and
+            // successfully charged loop edges share the profile.
+            prepared.enable_hot_b3(8);
             prepared
         };
         Ok(prepared)
@@ -1232,6 +1258,33 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Start in the interpreter and promote after this many successful
+    /// entries and taken backedges. A zero threshold means first entry.
+    /// With baseline-jit, eligible Linux x86-64 blocks promote to native code.
+    pub fn enable_hot_b3(&mut self, threshold: u32) {
+        crate::wasm_compiler::configure(
+            &mut self.funcs,
+            &self.linked.signatures,
+            &self.linked.type_ids,
+            threshold,
+        );
+    }
+
+    /// Read the profile of a defined function by module function index.
+    pub fn b3_profile(&self, index: u32) -> Option<crate::wasm_compiler::Profile> {
+        self.funcs
+            .get((index as usize).checked_sub(self.linked.type_ids.len())?)?
+            .profile()
+    }
+
+    /// Retire compiled code. Suspended frames retain canonical values and
+    /// will resume in the interpreter even if the function promotes again.
+    pub fn invalidate_b3(&self) {
+        for f in &self.funcs {
+            f.invalidate();
+        }
+    }
+
     /// Opt into the B3 tier. Unsupported functions retain their complete interpreter body.
     pub fn enable_b3(&mut self) -> crate::wasm_compiler::Report {
         crate::wasm_compiler::install(

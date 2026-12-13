@@ -45,7 +45,10 @@ pub(super) fn graph(
     input: Vec<Slot>,
     ctx: &Context<'_>,
 ) -> Option<Plan> {
-    let mut leaders = BTreeSet::new();
+    let mut leaders: BTreeSet<usize> = f.targets.iter().map(|b| b.target as usize).collect();
+    // Synthetic comparison blocks have private PCs beyond the function.
+    // Keep the real post-switch PC for fuel accounting and recovery.
+    let mut cases = BTreeMap::<usize, (usize, u32)>::new();
     for &op in &f.code {
         match op {
             Op::Jump(t) | Op::IfFalse(t) => {
@@ -73,8 +76,9 @@ pub(super) fn graph(
             .zip(&input)
             .filter_map(|(id, &ty)| (ty == Slot::Reference).then_some(id))
             .collect();
-        let mut pc = start;
-        let (exit, at) = loop {
+        let (mut pc, case) = cases.get(&start).copied().unwrap_or((start, 0));
+        let mut switch_miss = None;
+        let (mut exit, at) = loop {
             let at = Origin::bytecode(pc as u32);
             if pc > start && leaders.contains(&pc) {
                 break (Op::Jump(pc as u32), at);
@@ -87,6 +91,7 @@ pub(super) fn graph(
                     | Op::Unreachable
                     | Op::Call { .. }
                     | Op::CallIndirect { .. }
+                    | Op::BrTable{..}
                     | Op::Br(_)
                     | Op::BrIf(_)
                     | Op::IfFalse(_)
@@ -99,6 +104,9 @@ pub(super) fn graph(
                     | Op::MemoryFill
                     | Op::MemoryInit(_)
                     | Op::DataDrop(_)
+            |Op::GlobalGet(..)|Op::GlobalSet(..)|Op::ImportedFunctionGlobal{..}
+            |Op::TableGet(_)|Op::TableSet(_)|Op::TableSize(_)|Op::TableGrow(_)
+            |Op::TableFill(_)|Op::TableCopy{..}|Op::TableInit{..}|Op::ElemDrop(_)
                     | Op::TruncSat(_)
                     | Op::Numeric(0x90|0x9e|0x98|0xa6|0xa8..=0xab|0xae..=0xb1|0xb3|0xb5|0xb8|0xba)
             ) {
@@ -144,6 +152,55 @@ pub(super) fn graph(
                 proc.add_jump(at);
                 proc.set_jump(id, to).ok()?;
             }
+            Op::BrTable {
+                start: offset,
+                count,
+            } => {
+                if count > 64 || case > count || layout.last() != Some(&Slot::Number(Type::Int32)) {
+                    return None;
+                }
+                let mut popped = layout.clone();
+                popped.pop()?;
+                let b = *f.targets.get((offset + case) as usize)?;
+                let hit = entries.edge(
+                    &mut proc,
+                    b.target as usize,
+                    slide(popped.clone(), slots, b)?,
+                )?;
+                if count == 0 {
+                    frame.pop()?;
+                    exit = Op::Br(b);
+                    proc.add_jump(at);
+                    proc.set_jump(id, hit).ok()?;
+                } else {
+                    let (miss, action) = if case + 1 == count {
+                        let other = *f.targets.get((offset + count) as usize)?;
+                        (
+                            entries.edge(
+                                &mut proc,
+                                other.target as usize,
+                                slide(popped, slots, other)?,
+                            )?,
+                            Op::Br(other),
+                        )
+                    } else {
+                        let synthetic = f.code.len() + (offset + case) as usize;
+                        cases.insert(synthetic, (pc - 1, case + 1));
+                        (
+                            entries.edge(&mut proc, synthetic, layout)?,
+                            Op::Jump(synthetic as u32),
+                        )
+                    };
+                    let imm = proc.add_const32(at, case as i32);
+                    let cond = proc
+                        .add_compare(crate::b3::Opcode::Equal, at, *frame.last()?, imm)
+                        .ok()?;
+                    proc.add_branch(at, cond).ok()?;
+                    proc.set_branch(id, hit, miss).ok()?;
+                    exit = Op::BrIf(b);
+                    switch_miss = Some(action);
+                }
+            }
             Op::IfFalse(_) | Op::BrIf(_) => {
                 if layout.pop()? != Slot::Number(Type::Int32) {
                     return None;
@@ -179,7 +236,22 @@ pub(super) fn graph(
             _ => {
                 match exit {
                     Op::Numeric(_) | Op::TruncSat(_) => effects::numeric(exit, &mut layout)?,
-                    _ => effects::memory(exit, &mut layout)?,
+                    Op::Load { .. }
+                    | Op::Store { .. }
+                    | Op::MemorySize
+                    | Op::MemoryGrow
+                    | Op::MemoryInit(_)
+                    | Op::MemoryCopy
+                    | Op::MemoryFill
+                    | Op::DataDrop(_) => effects::memory(exit, &mut layout)?,
+                    _ => {
+                        if let Some(roots) = effects::resource(exit, &mut layout)? {
+                            if roots.len < slots {
+                                return None;
+                            }
+                            safepoints.insert(pc, roots);
+                        }
+                    }
                 }
                 if layout.len() < slots {
                     return None;
@@ -202,6 +274,7 @@ pub(super) fn graph(
                 inputs: input.len(),
                 outputs: frame,
                 next: pc,
+                switch_miss,
                 exit,
             },
         );

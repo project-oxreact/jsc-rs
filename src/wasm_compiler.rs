@@ -7,6 +7,9 @@
 //! Unsupported functions are declined before their first instruction.
 
 mod effects;
+mod hot;
+pub(crate) use hot::{Hot, configure};
+pub use hot::{OsrPoint, Profile, TrapPoint};
 mod execute;
 
 /// Owned by one dispatch turn. Reused across loop backedges and dropped
@@ -44,6 +47,12 @@ pub struct Report {
     pub native_blocks: usize,
     pub native_bytes: usize,
     pub native_entries: u64,
+    pub native_branches: u64,
+    pub native_traps: u64,
+    /// Separate sealed word-access stubs, in addition to native SSA blocks.
+    pub native_memory_entries: u64,
+    pub relocation_exits: u64,
+    pub register_reuses: usize,
     pub ir_entries: u64,
     pub safepoints: usize,
 }
@@ -51,13 +60,20 @@ pub struct Report {
 pub(crate) fn report(funcs: &[Func]) -> Report {
     let mut out = Report::default();
     for f in funcs {
-        if let Some(plan) = &f.plan {
+        if let Some(plan) = f.plan.borrow().as_ref() {
             out.compiled_functions += 1;
             out.blocks += plan.proc.block_len();
             out.nodes += plan.proc.len();
             #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
             for leaf in plan.native.values() {
                 out.native_blocks += 1;
+                out.native_branches = out.native_branches.saturating_add(leaf.branches.get());
+                out.native_traps = out.native_traps.saturating_add(leaf.traps.get());
+                out.register_reuses += leaf.reuses;
+                out.native_memory_entries = out
+                    .native_memory_entries
+                    .saturating_add(leaf.memory_entries.get());
+                out.relocation_exits = out.relocation_exits.saturating_add(leaf.relocations.get());
                 out.native_bytes += leaf.bytes();
                 out.native_entries = out.native_entries.saturating_add(leaf.entries.get());
             }
@@ -98,15 +114,14 @@ fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
     let mut nodes = budget.saturating_sub(
         funcs
             .iter()
-            .filter_map(|f| f.plan.as_ref())
-            .map(|p| p.proc.len())
+            .filter_map(|f| f.plan.borrow().as_ref().map(|p| p.proc.len()))
             .sum(),
     );
     for f in funcs {
         if nodes == 0 || work == 0 {
             break;
         }
-        if f.plan.is_some() {
+        if f.plan.get_mut().is_some() {
             continue;
         }
         let Some(left) = work.checked_sub(f.code.len() + 1) else {
@@ -118,7 +133,7 @@ fn install_with_budget(funcs: &mut [Func], ctx: &Context<'_>, budget: usize) {
                 break;
             };
             nodes = left;
-            f.plan = Some(Box::new(plan));
+            *f.plan.get_mut() = Some(Box::new(plan));
         }
     }
 }
@@ -129,28 +144,33 @@ pub(crate) fn emit_native(funcs: &mut [Func]) -> Report {
     {
         // Limit both RX pages and code size. Unsupported blocks remain SSA.
         let mut available = 128;
-        for plan in funcs.iter_mut().filter_map(|f| f.plan.as_mut()) {
-            for (&pc, block) in &plan.blocks {
-                if available == 0 {
-                    break;
-                }
-                if let std::collections::btree_map::Entry::Vacant(entry) = plan.native.entry(pc) {
-                    let Some(leaf) = crate::baseline::wasm_native::Leaf::compile(
-                        &plan.proc,
-                        block.id,
-                        block.inputs,
-                    ) else {
-                        continue;
-                    };
-                    entry.insert(leaf);
-                }
-                available -= 1;
-            }
+        for plan in funcs.iter_mut().filter_map(|f| f.plan.get_mut().as_mut()) {
+            emit_leaves(plan, &mut available);
         }
     }
     report(funcs)
 }
-
+#[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+fn emit_leaves(plan: &mut Plan, available: &mut usize) {
+    for (&pc, block) in &plan.blocks {
+        if *available == 0 {
+            break;
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = plan.native.entry(pc) {
+            let Some(leaf) = crate::baseline::wasm_native::Leaf::compile(
+                &plan.proc,
+                block.id,
+                block.inputs,
+                &block.outputs,
+                block.exit,
+            ) else {
+                continue;
+            };
+            entry.insert(leaf);
+        }
+        *available -= 1;
+    }
+}
 pub(crate) struct Plan {
     #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
     native: BTreeMap<usize, crate::baseline::wasm_native::Leaf>,
@@ -174,6 +194,9 @@ struct Block {
     outputs: Vec<ValueId>,
     next: usize,
     exit: Op,
+    // A switch keeps the selector for the next test, then consumes it
+    // exactly once when a case or the default takes a real Wasm edge.
+    switch_miss: Option<Op>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,13 +256,33 @@ impl Roots {
 }
 
 impl Plan {
+    #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn leaf(&self, pc: usize) -> Option<&crate::baseline::wasm_native::Leaf> {
+        self.native.get(&pc)
+    }
+
+    pub(crate) fn is_native(&self, _pc: usize) -> bool {
+        #[cfg(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64"))]
+        {
+            self.native.contains_key(&_pc)
+        }
+        #[cfg(not(all(feature = "baseline-jit", target_os = "linux", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn roots(&self, resume: usize) -> Option<Roots> {
         self.safepoints.get(&resume).copied()
     }
 }
 fn lower(f: &Func, ctx: &Context<'_>) -> Option<Plan> {
     let slots = f.params as usize + f.locals as usize;
-    if slots > GPR_COUNT as usize || f.code.len() > MAX_OPS || !f.handlers.is_empty() {
+    if slots > GPR_COUNT as usize
+        || f.code.len() > MAX_OPS
+        || f.targets.len() > 256
+        || !f.handlers.is_empty()
+    {
         return None;
     }
     let sig = ctx.types.get(f.type_id)?;

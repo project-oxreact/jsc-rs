@@ -186,6 +186,18 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var b=mod(typesec([[[],[]],[[I32],[I64]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('read',0,1),exp('mem',2,0)]),code([body([32,0,16,0,41,0,0])]));var n=0;var q=c(b,function(){if(++n===9){var old=q.mem.buffer;q.mem.grow(1);new Uint8Array(q.mem.buffer)[65537]=29;gc();print(old.byteLength)}});for(var j=0;j<8;j++)q.read(0);print(q.read(65537).toString(),q.read(65537).toString());try{q.read(-1)}catch(e){print(e.name)}",
+        &["0", "29 29", "RuntimeError"],
+    ),
+    (
+        "var b=mod(typesec([[[I32],[I32]],[[I32,I32],[I32]]]),funcs([0,1]),exports([exp('spin',0,0),exp('div',0,1)]),code([body([2,64,3,64,32,0,65,1,107,34,0,14,2,1,0,0,11,11,32,0]),body([32,0,32,1,109])]));var q=inst(b).exports;print(q.spin(11));for(var j=0;j<8;j++)q.div(11,3);function d(a,b){try{print(q.div(a,b))}catch(e){print(e.name)}}d(-2147483648,-1);d(7,0);d(-9,2)",
+        &["0", "RuntimeError", "RuntimeError", "-4"],
+    ),
+    (
+        "var b=mod(typesec([[[111],[111]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0,0]),tabs([[FUN,1,1]]),exports([exp('t',1,0),exp('f',0,0),exp('id',0,1),exp('go',0,2)]),code([body([32,0]),body([32,0,65,0,17,0,0])]));var n=0;var q=c(b,function(x){if(++n===9){q.t.set(0,q.id);gc();print(q.go(x)===x);gc()}return x});q.t.set(0,q.f);for(var j=0;j<10;j++){var obj={v:j};if(q.go(obj)!==obj)throw 1}print(n);q.t.set(0,null);try{q.go(obj)}catch(e){print(e.name)}q.t.set(0,q.id);print(q.go(obj).v)",
+        &["true", "9", "RuntimeError", "9"],
+    ),
+    (
         "var b=mod(typesec([[[],[]],[[111],[111,I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('go',0,1),exp('mem',2,0)]),code([body([32,0,208,111,33,0,16,0,65,128,128,4,45,0,0])]));var n=0;var q=c(b,function(){gc();if(++n===1){var old=q.mem.buffer;q.mem.grow(1);new Uint8Array(q.mem.buffer)[65536]=71;var inner=q.go({v:8});print(inner[0].v,inner[1],old.byteLength);gc()}});var r=q.go({v:19});print(r[0].v,r[1],n)",
         &["8 71 0", "19 71 2"],
     ),
