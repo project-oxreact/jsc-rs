@@ -7,6 +7,7 @@ use wasm_exec::{Suspension, Turn, Value as W};
 
 pub(in crate::interpreter) enum WasmStep {
     Done(R),
+    Trace(R, R),
     Run(BuiltinFrame, R, Vec<R>),
 }
 

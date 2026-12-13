@@ -2682,12 +2682,17 @@ fn drive_in_place<B: ScriptHost>(
                 stack.last_mut().unwrap().frame().0.write(dst, callback)?;
             }
             Exit::Return(value) => {
+                let mut trace_target = None;
                 let value = if let Some(mut work) = active.wasm.take() {
                     let site = Site {
                         offset: 0,
                         text: active.call_text(0, script_source),
                     };
                     match work.advance(value, site) {
+                        Ok(WasmStep::Trace(result, holder)) => {
+                            trace_target = Some(holder);
+                            result
+                        }
                         Ok(WasmStep::Done(result)) => {
                             if let Some(task) = realm.wasm_take_deferred() {
                                 stack.tasks.defer_wasm(task);
@@ -2799,6 +2804,9 @@ fn drive_in_place<B: ScriptHost>(
                     continue;
                 }
                 stack.pop(&mut available);
+                if let Some(holder) = trace_target {
+                    stack.capture_trace(&[holder], error_trace::Capture::Wasm, pc)?;
+                }
                 let value = match result {
                     Ok(value) => value,
                     Err(value) => {

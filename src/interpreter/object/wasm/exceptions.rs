@@ -138,7 +138,10 @@ impl Runtime<'_> {
                     ));
                 };
                 if method == ExceptionStack {
-                    return Ok(UNDEFINED);
+                    let Some(saved) = realm.held_at(this.object()?.identity(), 1)? else {
+                        return Ok(UNDEFINED);
+                    };
+                    return Ok(saved.object()?.own_data_property(&"stack".into())?.value);
                 }
                 if args.len() < method.length() as usize {
                     return Err(self.throw_type_error("Not enough arguments", site));
@@ -223,6 +226,7 @@ impl ExceptionWork {
     pub(super) fn advance(&mut self, value: R, site: Site<'_>) -> Result<WasmStep, Error> {
         let runtime = Runtime::new(&self.realm);
         let run = |frame, args| Ok(WasmStep::Run(frame, UNDEFINED, args));
+        let mut trace = false;
         match self.op {
             Operation::Tag => {
                 self.op = Operation::Parameters;
@@ -339,15 +343,23 @@ impl ExceptionWork {
                 }
             }
             Operation::Options => {
-                if value.truthy() {
-                    return Err(runtime.wasm_refuse(site));
-                }
+                trace = value.truthy();
             }
         }
         let object = runtime.exception_cell(
             self.tag.take().ok_or(Error::Heap)?,
             std::mem::take(&mut self.items),
         )?;
+        if trace {
+            // The stack is exposed through the prototype accessor. Keep
+            // the backing record private, even for a frozen exception.
+            let holder = self.realm.new_wasm_cell(None, None)?;
+            self.realm.hold_at(&object, &holder, 1)?;
+            let WasmStep::Done(result) = self.finish(object)? else {
+                return Err(Error::Heap);
+            };
+            return Ok(WasmStep::Trace(result, R::Object(holder)));
+        }
         self.finish(object)
     }
 }

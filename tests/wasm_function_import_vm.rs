@@ -186,6 +186,26 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var r=createGlobalObject();var m=new r.WebAssembly.Module(CNEG);var x=new r.WebAssembly.Instance(m,{env:{f:function(x){'use strict';print(this===undefined);return x+2}}}).exports;print(x.re instanceof r.Function,x.call instanceof r.Function,x.call(3));try{new r.WebAssembly.Instance(m,{env:{f:1}})}catch(e){print(e instanceof r.WebAssembly.LinkError,e instanceof WebAssembly.LinkError)}",
+        &["true", "true true 5", "true false"],
+    ),
+    (
+        "var r=createGlobalObject();var m=new r.WebAssembly.Module(CONS([],[I32,I32]));var q=new r.WebAssembly.Instance(m,{env:{f:function(){return [3,4]}}}).exports;var a=q.call();print(a instanceof r.Array,a instanceof Array,a[0]+a[1]);var t=new r.WebAssembly.Tag({parameters:['i32']});var e=new WebAssembly.Exception(t,[8]);print(e.is(t),e.getArg(t,0))",
+        &["true false 7", "true 8"],
+    ),
+    (
+        "var r=createGlobalObject();var m=new r.WebAssembly.Module(STARTI);var o={};r.WebAssembly.instantiate(m,{env:{f:function(){throw o}}}).catch(function(e){print(e===o)});print('sync')",
+        &["sync", "true"],
+    ),
+    (
+        "function make(){var tag=new WebAssembly.Tag({parameters:[]});return new WebAssembly.Exception(tag,[],{traceStack:true})}var e=make();gc();print(typeof e.stack,e.stack.indexOf('make@')===0,Object.hasOwn(e,'stack'),Reflect.ownKeys(e).length);Error.stackTraceLimit=0;print(make().stack==='')",
+        &["string true false 0", "true"],
+    ),
+    (
+        "var tag=new WebAssembly.Tag({parameters:[]});var o={};try{new WebAssembly.Exception(tag,[],{get traceStack(){throw o}})}catch(e){print(e===o)}var e=new WebAssembly.Exception(tag,[],{traceStack:1});var get=Object.getOwnPropertyDescriptor(WebAssembly.Exception.prototype,'stack').get;print(get.call(e)===e.stack,typeof e.stack)",
+        &["true", "true string"],
+    ),
+    (
         "var b=mod(typesec([[[],[I32]],[[],[]]]),sec(2,vec([imp('e','t',[1,FUN,0,2]),imp('e','f',[0,0])])),funcs([1]),exports([exp('init',0,1),exp('f',0,0)]),sec(9,vec([[1,0,2,0,0]])),code([body([65,0,65,0,65,2,252,12,0,0,252,13,0])]));var tab=new WebAssembly.Table({element:'funcref',initial:2});var q=inst(b,{e:{t:tab,f:function(){return 4}}}).exports;q.init();gc();print(q.f===tab.get(1),tab.get(0)());try{q.init()}catch(e){print(e.name)}",
         &["true 4", "RuntimeError"],
     ),

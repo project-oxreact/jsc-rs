@@ -10,6 +10,7 @@ use std::fmt::Write;
 pub(super) enum Capture {
     Explicit,
     Constructor,
+    Wasm,
     Implicit { limit: usize },
 }
 
@@ -140,7 +141,7 @@ impl<'a> Sources<'a> {
         offset: usize,
     ) -> Result<(), Error> {
         let realm = &self.realm;
-        let explicit = matches!(kind, Capture::Explicit);
+        let explicit = matches!(kind, Capture::Explicit | Capture::Wasm);
         let Some(target @ R::Object(object)) = args.first() else {
             return Err(Runtime::new(realm).throw_type_error(
                 "captureStackTrace expects the first argument to be an object",
@@ -160,6 +161,7 @@ impl<'a> Sources<'a> {
         // A VM exception has no constructor activation to skip. The limit was
         // read in its creation global, which can differ from the caller's.
         let (limit, depth_limit) = match kind {
+            Capture::Wasm => (realm.trace_limit()?, stack.live.len()),
             Capture::Implicit { limit } => (limit, stack.live.len()),
             _ => (realm.trace_limit()?, stack.live.len().saturating_sub(1)),
         };
