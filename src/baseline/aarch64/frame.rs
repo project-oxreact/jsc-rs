@@ -253,7 +253,7 @@ impl From<EncodeError> for FrameError {
 }
 
 fn pair_imm7(offset: i64) -> Result<u32, EncodeError> {
-    if !offset.is_multiple_of(8) {
+    if offset % 8 != 0 {
         return Err(EncodeError::MemOffsetMisaligned { offset, size: 8 });
     }
     let imm7 = offset / 8;
