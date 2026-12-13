@@ -42,6 +42,10 @@
 //!   where every live handle is reachable from a root.
 //! * Nothing here knows about `JSValue`, the VM or native clients.
 
+mod sweep;
+use sweep::Sweeper;
+pub use sweep::{SweepReport, SweepStats};
+
 use core::fmt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -157,6 +161,9 @@ enum Age {
     Clean,
     Remembered,
     Conservative,
+    // Logically dead. A pending slot is inaccessible and cannot be reused
+    // until the sweeper has taken its payload and advanced its generation.
+    Pending,
 }
 
 struct Cell<T> {
@@ -318,7 +325,11 @@ pub struct Tracer<'a, T> {
 impl<T> Tracer<'_, T> {
     fn is_valid(&mut self, handle: Handle) -> bool {
         let key = handle.0;
-        let valid = key.heap == self.heap && self.cells.get(key.index, key.generation).is_some();
+        let valid = key.heap == self.heap
+            && self
+                .cells
+                .get(key.index, key.generation)
+                .is_some_and(|c| c.age != Age::Pending);
         if !valid {
             self.stale_edges += 1;
         }
@@ -416,9 +427,9 @@ pub struct Collection {
     pub allocated_bytes: usize,
     /// Cost decreases on existing payloads, separate from sweeping.
     pub released_bytes: usize,
-    /// Cells swept.
+    /// Cells declared dead this cycle, even when destruction is deferred.
     pub freed_cells: usize,
-    /// Bytes swept.
+    /// Payload bytes declared dead this cycle.
     pub freed_bytes: usize,
     /// Cells that survived.
     pub live_cells: usize,
@@ -470,6 +481,7 @@ pub struct Heap<T: Trace> {
     id: u32,
     config: Config,
     cells: Slab<Cell<T>>,
+    sweep: Sweeper,
     // Between collections the marks are exactly the old generation.
     // Eden only adds marks. Full clears the marks and starts from roots.
     marks: Vec<u32>,
@@ -514,6 +526,7 @@ impl<T: Trace> Heap<T> {
             id: NEXT_HEAP_ID.fetch_add(1, Ordering::Relaxed),
             config,
             cells: Slab::new(),
+            sweep: Sweeper::default(),
             marks: Vec::new(),
             young: Vec::new(),
             remembered: Vec::new(),
@@ -536,6 +549,7 @@ impl<T: Trace> Heap<T> {
         }
         self.cells
             .get(key.index, key.generation)
+            .filter(|c| c.age != Age::Pending)
             .ok_or(HeapError::StaleHandle)
     }
 
@@ -606,7 +620,9 @@ impl<T: Trace> Heap<T> {
         let mut charge = |cell: &Cell<T>| costs.update(&mut total, cell.cost, cell.value.cost());
         if !T::TRACKED_COST {
             for (_, _, cell) in self.cells.iter() {
-                charge(cell);
+                if cell.age != Age::Pending {
+                    charge(cell);
+                }
             }
         } else if let Some(index) = self.pending_cost {
             charge(self.cells.entries[index as usize].value.as_ref().unwrap());
@@ -713,14 +729,16 @@ impl<T: Trace> Heap<T> {
     }
 
     pub(crate) fn collect_scope(&mut self, scope: CollectionScope) -> Collection {
-        self.collect_recording(scope, &mut None)
+        self.finish_sweep();
+        self.collect_recording(scope, &mut None, false)
     }
 
     /// A small exact death list lets the interpreter remove weak metadata
     /// by key. Larger batches fall back to the ordinary liveness scan.
     pub(crate) fn eden_deaths(&mut self) -> (Collection, Option<Vec<Handle>>) {
+        self.finish_sweep();
         let mut deaths = Some(Vec::new());
-        let report = self.collect_recording(CollectionScope::Eden, &mut deaths);
+        let report = self.collect_recording(CollectionScope::Eden, &mut deaths, false);
         (report, deaths)
     }
 
@@ -728,12 +746,15 @@ impl<T: Trace> Heap<T> {
         &mut self,
         scope: CollectionScope,
         deaths: &mut Option<Vec<Handle>>,
+        defer: bool,
     ) -> Collection {
-        let before = self.cells.len;
+        let before = self.len();
         self.finish_write();
         if !T::TRACKED_COST {
             for (_, _, cell) in self.cells.iter_mut() {
-                self.costs.refresh(&mut self.live_bytes, cell);
+                if cell.age != Age::Pending {
+                    self.costs.refresh(&mut self.live_bytes, cell);
+                }
             }
         }
         let mut report = Collection::default();
@@ -851,17 +872,25 @@ impl<T: Trace> Heap<T> {
             CollectionScope::Full => {
                 self.conservative.clear();
                 for (index, _, cell) in self.cells.iter_mut() {
-                    if prune(index, cell) {
+                    if cell.age == Age::Pending {
+                        continue;
+                    }
+                    if defer && marks[index as usize] == 0 {
+                        freed += self.sweep.enqueue(index, cell);
+                    } else if prune(index, cell) {
                         self.conservative.push(index);
                     }
                 }
-                self.cells.retain(|index, cell| {
-                    if marks[index as usize] == 0 {
-                        freed += cell.cost as u128;
-                        return false;
-                    }
-                    true
-                });
+                // Preserve the eager full sweep as an independent reference.
+                if !defer {
+                    self.cells.retain(|index, cell| {
+                        if marks[index as usize] == 0 {
+                            freed += cell.cost as u128;
+                            return false;
+                        }
+                        true
+                    });
+                }
             }
             CollectionScope::Eden => {
                 self.conservative.retain(|&index| {
@@ -889,10 +918,20 @@ impl<T: Trace> Heap<T> {
                                 }));
                             }
                         }
-                        freed += self.cells.take(index).unwrap().cost as u128;
+                        if defer {
+                            let cell = self.cells.entries[index as usize].value.as_mut().unwrap();
+                            freed += self.sweep.enqueue(index, cell);
+                        } else {
+                            freed += self.cells.take(index).unwrap().cost as u128;
+                        }
                     }
                 }
             }
+        }
+        if defer {
+            // Reserve during the stop-the-world phase, never while ticking
+            // a slice. No other path publishes free cells while pending.
+            self.cells.free.reserve(self.sweep.queue.len());
         }
         self.young.clear();
         self.remembered.clear();
@@ -913,9 +952,9 @@ impl<T: Trace> Heap<T> {
         Collection {
             allocated_bytes: costs.allocated,
             released_bytes: costs.released,
-            freed_cells: before - self.cells.len,
+            freed_cells: before - self.len(),
             freed_bytes: bytes(freed),
-            live_cells: self.cells.len,
+            live_cells: self.len(),
             live_bytes: bytes(self.live_bytes),
             ephemeron_marks,
             stale_edges,
@@ -926,13 +965,13 @@ impl<T: Trace> Heap<T> {
     /// Number of live cells.
     #[must_use]
     pub const fn len(&self) -> usize {
-        self.cells.len
+        self.cells.len - self.sweep.pending
     }
 
     /// Whether the heap has no live cells.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.cells.len == 0
+        self.len() == 0
     }
 
     /// Bytes charged to live cells.
@@ -986,6 +1025,9 @@ impl<T: Trace> Heap<T> {
 
     /// Checks the structural invariants that must hold between collections.
     pub fn verify(&self) -> Result<(), &'static str> {
+        if self.sweep.pending != self.sweep.queue.len() {
+            return Err("pending count mismatch");
+        }
         if !self.cells.is_consistent() || !self.roots.is_consistent() || !self.weaks.is_consistent()
         {
             return Err("slab bookkeeping is inconsistent");
@@ -994,6 +1036,25 @@ impl<T: Trace> Heap<T> {
             return Err("mark table size does not match the slab");
         }
         let mut ages = vec![Age::Clean; self.marks.len()];
+        let mut pending_bytes = 0;
+        for &index in &self.sweep.queue {
+            let Some(cell) = self
+                .cells
+                .entries
+                .get(index as usize)
+                .and_then(|e| e.value.as_ref())
+            else {
+                return Err("sweep queue contains an empty slot");
+            };
+            if ages[index as usize] != Age::Clean || cell.roots != 0 {
+                return Err("duplicate or rooted pending slot");
+            }
+            ages[index as usize] = Age::Pending;
+            pending_bytes += cell.cost as u128;
+        }
+        if pending_bytes != self.sweep.pending_bytes {
+            return Err("pending byte count does not match sweep queue");
+        }
         for (list, age) in [
             (&self.young, Age::Young),
             (&self.remembered, Age::Remembered),
@@ -1014,7 +1075,7 @@ impl<T: Trace> Heap<T> {
                 if cell.age != ages[index] {
                     return Err("generation list missing owner");
                 }
-                if cell.age == Age::Young {
+                if matches!(cell.age, Age::Young | Age::Pending) {
                     0
                 } else {
                     entry.generation
@@ -1032,13 +1093,13 @@ impl<T: Trace> Heap<T> {
         let bytes = self
             .cells
             .iter()
+            .filter(|(_, _, c)| c.age != Age::Pending)
             .map(|(_, _, c)| c.cost as u128)
             .sum::<u128>();
         if bytes != self.live_bytes {
             return Err("live byte count does not match the cells");
         }
-        let valid =
-            |h: &Handle| h.0.heap == self.id && self.cells.get(h.0.index, h.0.generation).is_some();
+        let valid = |h: &Handle| self.contains(*h);
         if !self.roots.iter().all(|(_, _, h)| valid(h)) {
             return Err("a root names a dead cell");
         }

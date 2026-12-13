@@ -4,6 +4,7 @@
 //! model check against a naive reachability oracle.
 
 use super::*;
+mod sweeping;
 use std::cell::Cell as StdCell;
 use std::rc::Rc;
 
