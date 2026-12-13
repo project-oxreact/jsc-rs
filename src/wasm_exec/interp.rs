@@ -208,7 +208,13 @@ impl State {
     fn call_host(&mut self, linked: &Linked, import: usize) -> Result<Option<Request>, Stop> {
         let slot = *linked.slots.get(import).ok_or(Trap::Inconsistent)?;
         let host = linked.hosts.get(slot).ok_or(Trap::Inconsistent)?;
-        self.call_function(host)
+        let mut request = self.call_function(host)?;
+        if let Some(call) = &mut request
+            && host.origin.is_some()
+        {
+            call.slot = u32::try_from(import).map_err(|_| Trap::Inconsistent)?;
+        }
+        Ok(request)
     }
 
     /// Calls `host` with the arguments on top of the stack, and pushes its
@@ -702,7 +708,11 @@ pub(super) fn drive(
                             None => return Err(Trap::Inconsistent.into()),
                         }
                     };
-                    host!(state.call_function(&held));
+                    let mut request = state.call_function(&held)?;
+                    if let Some(call) = &mut request {
+                        call.slot = u32::try_from(callee).map_err(|_| Trap::Inconsistent)?;
+                    }
+                    host!(Ok::<_, Stop>(request));
                 }
             }
             Op::Drop => {

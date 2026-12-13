@@ -186,6 +186,38 @@ fn the_budget_bounds_a_callee_through_importers() {
 
 const SCRIPT: &[(&str, &[&str])] = &[
     (
+        "var n=0;var d=c(CNEG,function(x){gc();n++;return x+3});var e=c(CNEG,d.call);print(e.call(4),n,e.re===d.call)",
+        &["7 1 true"],
+    ),
+    (
+        "var d=c(CNEG,function(x){return x+1});var q=p();q.tab.set(0,d.re);print(q.tab.get(0)===d.re,q.tab.get(0)(5))",
+        &["true 6"],
+    ),
+    (
+        "var n=0;var d=c(STARTI,function(){gc();n++});print(n);var tag={};try{c(STARTI,function(){throw tag})}catch(e){print(e===tag)}",
+        &["1", "true"],
+    ),
+    (
+        "var m=new WebAssembly.Module(STARTI);WebAssembly.instantiate(m,{env:{f:function(){print('start')}}}).then(function(i){print(i instanceof WebAssembly.Instance)});print('sync');Promise.resolve().then(function(){print('job')})",
+        &["sync", "job", "start", "true"],
+    ),
+    (
+        "WebAssembly.instantiate(STARTI,{env:{f:function(){print('start')}}}).then(function(r){print(r.instance instanceof WebAssembly.Instance,r.module instanceof WebAssembly.Module)});print('sync')",
+        &["sync", "start", "true true"],
+    ),
+    (
+        "var tag={};WebAssembly.instantiate(STARTI,{env:{f:function(){throw tag}}}).catch(function(e){print(e===tag)});print('sync')",
+        &["sync", "true"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([0]),sec(8,[1]),code([body([16,0,0])]));WebAssembly.instantiate(new WebAssembly.Module(b),{env:{f:function(){print('once')}}}).catch(function(e){print(e instanceof WebAssembly.RuntimeError)})",
+        &["once", "true"],
+    ),
+    (
+        "var b=mod(typesec([[[],[]],[[],[I32]]]),sec(2,vec([imp('env','f',[0,0])])),funcs([1]),sec(5,vec([lim(1,2)])),exports([exp('call',0,1),exp('m',2,0)]),code([body([16,0,63,0])]));var d=c(b,function(){d.m.grow(1);gc()});var old=d.m.buffer;print(d.call(),old.byteLength,d.m.buffer.byteLength)",
+        &["2 0 131072"],
+    ),
+    (
         "var q = p(); var d = c(CADD, q.add); var e = c(CNEG, function () { return 1 }); print(e.call(5))",
         &["1"],
     ),

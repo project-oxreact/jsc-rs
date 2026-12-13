@@ -1126,6 +1126,19 @@ impl<'a, B: ScriptHost> Stack<'a, B> {
                 realm.clear_kept_objects()?;
                 if let Some(task) = self.tasks.wasm.pop_front() {
                     let (promise, outcome) = task.run()?;
+                    if let Some(work) = realm.take_wasm_work()
+                        && outcome.is_ok()
+                    {
+                        let code = builtin_code(&mut self.builtins, BuiltinFrame::WasmDrive)?;
+                        let mut child = Activation::new(code, &[], *available, None)?;
+                        *available -= child.registers.len();
+                        child.global = work.global();
+                        child.wasm = Some(work);
+                        child.job_callback = true;
+                        self.tasks.after.push(After::Handler(promise));
+                        self.push(child);
+                        return Ok(());
+                    }
                     return self.tasks.complete(realm, After::Handler(promise), outcome);
                 }
                 // The timer that is due first runs next, and the clock moves

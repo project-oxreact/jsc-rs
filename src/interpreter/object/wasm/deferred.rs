@@ -111,6 +111,24 @@ impl DeferredWasm {
     /// Marks what the request keeps alive.
     pub(in crate::interpreter) fn trace(&self, mark: &mut impl FnMut(&R)) {
         mark(&self.promise);
+        if let Work::Finish { linking, .. } = &self.work {
+            let offered = &linking.offered;
+            for (_, target) in &offered.scripts {
+                mark(&R::Object(target.clone()));
+            }
+            for target in &offered.functions {
+                mark(&R::Object(target.cell.clone()));
+            }
+            for (_, cell) in &offered.held_functions {
+                mark(&R::Object(cell.clone()));
+            }
+            for (_, cell) in &offered.globals {
+                mark(&R::Object(cell.clone()));
+            }
+            for cell in offered.tables.iter().chain(&offered.memory) {
+                mark(&R::Object(cell.clone()));
+            }
+        }
         if let Work::Instantiate {
             imports: Some(imports),
             ..
@@ -343,6 +361,9 @@ impl Runtime<'_> {
             ) {
                 return Err(Error::Heap);
             }
+        }
+        if let Some(work) = realm.wasm.pending.borrow_mut().as_mut() {
+            work.start_result = Some(result.clone());
         }
         Ok(result)
     }

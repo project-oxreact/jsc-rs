@@ -1233,6 +1233,27 @@ impl<'a, B: Copy> Stack<'a, B> {
         Some(self.frame(id))
     }
 
+    fn enter_wasm(
+        &mut self,
+        work: Box<WasmWork>,
+        realm: &Rc<Realm>,
+        available: &mut usize,
+    ) -> Result<(), Error>
+    where
+        B: ScriptHost,
+    {
+        let code = builtin_code(&mut self.builtins, BuiltinFrame::WasmDrive)?;
+        let parent = self.ancestor(0).ok_or(Error::Heap)?;
+        if let Some(mut child) = self.activate(code, &[], parent, None, realm, available)? {
+            let caller = self.last_mut().ok_or(Error::Heap)?;
+            child.builtin_origin = Some(caller.call_origin(caller.call_site));
+            child.global = work.global();
+            child.wasm = Some(work);
+            self.push(child);
+        }
+        Ok(())
+    }
+
     fn enter_builtin(
         &mut self,
         method: BuiltinFrame,
@@ -2177,6 +2198,7 @@ fn execute_script_inner<B: ScriptHost>(
                     match work.advance(value, site) {
                         Ok(WasmStep::Done(result)) => result,
                         Ok(WasmStep::Run(frame, receiver, args)) => {
+                            active.global = work.global();
                             active.pc = 0;
                             active.call_site = 0;
                             active.dst = Destination::Wasm;
@@ -2764,17 +2786,7 @@ fn execute_script_inner<B: ScriptHost>(
                         }
                         Err(error) => return Err(error),
                     };
-                    let code = builtin_code(&mut stack.builtins, BuiltinFrame::WasmDrive)?;
-                    let parent = stack.ancestor(0).ok_or(Error::Heap)?;
-                    if let Some(mut child) =
-                        stack.activate(code, &[], parent, None, &realm, &mut available)?
-                    {
-                        child.builtin_origin =
-                            Some(stack.last_mut().ok_or(Error::Heap)?.call_origin(offset));
-                        child.global = work.global();
-                        child.wasm = Some(work);
-                        stack.push(child);
-                    }
+                    stack.enter_wasm(work, &realm, &mut available)?;
                     continue;
                 }
                 let hosted = match target {
@@ -2828,10 +2840,17 @@ fn execute_script_inner<B: ScriptHost>(
                 } else {
                     None
                 };
+                let work = realm.take_wasm_work();
                 match (hosted, target) {
                     (Some(result), _) => {
                         match result {
                             Ok(value) => {
+                                if let Some(work) = work {
+                                    active.call_site = offset;
+                                    active.dst = Destination::Register(dst);
+                                    stack.enter_wasm(work, &realm, &mut available)?;
+                                    continue;
+                                }
                                 active.frame().0.write(dst, value)?;
                                 if let Some(wait) = wait {
                                     stack.tasks.defer_wait(wait, offset)?;

@@ -19,7 +19,15 @@ enum Phase {
     Primitive,
 }
 
+struct Caller {
+    instance: ObjectRef,
+    function: Rc<FunctionData>,
+    call: Box<Suspension>,
+}
+
 pub(in crate::interpreter) struct WasmWork {
+    callers: Vec<Caller>,
+    pub(super) start_result: Option<R>,
     realm: Rc<Realm>,
     instance: ObjectRef,
     function: Rc<FunctionData>,
@@ -35,7 +43,7 @@ impl Drop for WasmWork {
     fn drop(&mut self) {
         self.realm.extern_unpin(&self.pins);
         let depth = &self.realm.wasm.active;
-        depth.set(depth.get() - 1);
+        depth.set(depth.get() - 1 - self.callers.len());
     }
 }
 
@@ -47,6 +55,40 @@ impl WasmWork {
     ) -> Result<Box<Self>, Error> {
         let function = cell.wasm_function().ok_or(Error::Heap)?;
         let instance = realm.held(cell.0.id)?.object()?.clone();
+        Self::enter(realm, instance, function, args)
+    }
+
+    pub(super) fn start(
+        realm: &Rc<Realm>,
+        result: R,
+        index: u32,
+        site: Site<'_>,
+    ) -> Result<Box<Self>, Error> {
+        let instance = result.object()?.clone();
+        let Some(Slot::Instance(data)) = instance.wasm_slot() else {
+            return Err(Error::Heap);
+        };
+        let function = Rc::new(FunctionData {
+            instance: data,
+            index,
+            params: vec![],
+            results: vec![],
+            wrapper: false,
+        });
+        let mut work = Self::enter(realm, instance, function, vec![]).map_err(|err| match err {
+            Error::StackOverflow => Runtime::new(realm).wasm_trap(Trap::StackOverflow, site),
+            _ => err,
+        })?;
+        work.start_result = Some(result);
+        Ok(work)
+    }
+
+    fn enter(
+        realm: &Rc<Realm>,
+        instance: ObjectRef,
+        function: Rc<FunctionData>,
+        args: Vec<R>,
+    ) -> Result<Box<Self>, Error> {
         let depth = &realm.wasm.active;
         if depth.get() >= wasm_exec::MAX_HOST_DEPTH {
             return Err(Error::StackOverflow);
@@ -59,6 +101,8 @@ impl WasmWork {
         };
         Ok(Box::new(Self {
             realm: Rc::clone(realm),
+            callers: vec![],
+            start_result: None,
             instance,
             function,
             phase,
@@ -76,6 +120,12 @@ impl WasmWork {
 
     pub(in crate::interpreter) fn trace(&self, trace: &mut ClosureTrace<'_>) {
         trace.register(&R::Object(self.instance.clone()));
+        for caller in &self.callers {
+            trace.register(&R::Object(caller.instance.clone()));
+        }
+        if let Some(value) = &self.start_result {
+            trace.register(value);
+        }
         for input in self.inputs.iter().chain(&self.roots) {
             trace.register(input);
         }
@@ -178,60 +228,97 @@ impl WasmWork {
             };
             self.converted.push(converted);
         }
-        let args = std::mem::take(&mut self.converted);
+        let mut args = std::mem::take(&mut self.converted);
         self.inputs.clear();
-        let turn = {
-            let instance = self
-                .function
-                .instance
-                .instance
-                .try_borrow()
-                .map_err(|_| Error::Heap)?;
-            let fuel = realm.wasm.fuel();
-            let result = match self.call.take() {
-                Some(call) => instance.resume(*call, &args, fuel),
-                None => instance.begin(self.function.index, &args, fuel),
+        loop {
+            realm.enter_global(self.global());
+            let turn = {
+                let instance = self
+                    .function
+                    .instance
+                    .instance
+                    .try_borrow()
+                    .map_err(|_| Error::Heap)?;
+                let fuel = realm.wasm.fuel();
+                let result = match self.call.take() {
+                    Some(call) => instance.resume(*call, &args, fuel),
+                    None => instance.begin(self.function.index, &args, fuel),
+                };
+                realm.wasm.fuel.set(Some(instance.fuel_left()));
+                result.map_err(|error| match error {
+                    CallError::Trap(trap) => runtime.wasm_trap(trap, site),
+                    _ => runtime.wasm_refuse(site),
+                })?
             };
-            realm.wasm.fuel.set(Some(instance.fuel_left()));
-            result.map_err(|error| match error {
-                CallError::Trap(trap) => runtime.wasm_trap(trap, site),
-                _ => runtime.wasm_refuse(site),
-            })?
-        };
-        let decode = |value: W| match value {
-            W::ExternRef(Some(handle)) => realm.extern_value(handle),
-            W::ExternRef(None) => Ok(Word::NULL.into()),
-            W::FuncRef(_) => Err(runtime.wasm_refuse(site)),
-            other => Ok(js_value(other)),
-        };
-        match turn {
-            Turn::Returned(values) => {
-                let mut results = values
-                    .into_iter()
-                    .map(decode)
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(WasmStep::Done(match results.len() {
-                    0 => UNDEFINED,
-                    1 => results.pop().ok_or(Error::Heap)?,
-                    _ => runtime.array(results)?,
-                }))
-            }
-            Turn::Import(call) => {
-                let index = call.request.slot;
-                let args = call
-                    .request
-                    .args
-                    .iter()
-                    .copied()
-                    .map(decode)
-                    .collect::<Result<Vec<_>, _>>()?;
-                realm.extern_unpin(&self.pins);
-                self.pins.clear();
-                self.roots.clear();
-                realm.pin_operands(call.possible_handles(), &mut self.pins, &mut self.roots)?;
-                self.call = Some(call);
-                self.phase = Phase::Returned;
-                self.invoke(index, args)
+            let decode = |value: W| match value {
+                W::ExternRef(Some(handle)) => realm.extern_value(handle),
+                W::ExternRef(None) => Ok(Word::NULL.into()),
+                W::FuncRef(_) => Err(runtime.wasm_refuse(site)),
+                other => Ok(js_value(other)),
+            };
+            match turn {
+                Turn::Returned(values) => {
+                    if let Some(parent) = self.callers.pop() {
+                        self.function = parent.function;
+                        self.instance = parent.instance;
+                        self.call = Some(parent.call);
+                        realm.wasm.active.set(realm.wasm.active.get() - 1);
+                        args = values;
+                        continue;
+                    }
+                    if let Some(result) = self.start_result.take() {
+                        return Ok(WasmStep::Done(result));
+                    }
+                    let mut results = values
+                        .into_iter()
+                        .map(decode)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok(WasmStep::Done(match results.len() {
+                        0 => UNDEFINED,
+                        1 => results.pop().ok_or(Error::Heap)?,
+                        _ => runtime.array(results)?,
+                    }));
+                }
+                Turn::Import(mut call) => {
+                    let index = call.request.slot;
+                    let cell =
+                        realm.wasm_function_cell(&self.function.instance, &self.instance, index)?;
+                    let function = cell.wasm_function().ok_or(Error::Heap)?;
+                    if !function.wrapper {
+                        let depth = &realm.wasm.active;
+                        if depth.get() >= wasm_exec::MAX_HOST_DEPTH {
+                            return Err(runtime.wasm_trap(Trap::StackOverflow, site));
+                        }
+                        let instance = realm.held(cell.0.id)?.object()?.clone();
+                        args = std::mem::take(&mut call.request.args);
+                        self.callers.push(Caller {
+                            call,
+                            instance: std::mem::replace(&mut self.instance, instance),
+                            function: std::mem::replace(&mut self.function, function),
+                        });
+                        depth.set(depth.get() + 1);
+                        continue;
+                    }
+                    let args = call
+                        .request
+                        .args
+                        .iter()
+                        .copied()
+                        .map(decode)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    realm.extern_unpin(&self.pins);
+                    self.pins.clear();
+                    self.roots.clear();
+                    realm.pin_operands(
+                        call.possible_handles()
+                            .chain(self.callers.iter().flat_map(|c| c.call.possible_handles())),
+                        &mut self.pins,
+                        &mut self.roots,
+                    )?;
+                    self.call = Some(call);
+                    self.phase = Phase::Returned;
+                    return self.invoke(index, args);
+                }
             }
         }
     }
@@ -247,5 +334,11 @@ impl WasmWork {
             target,
             args,
         ))
+    }
+}
+
+impl Realm {
+    pub(in crate::interpreter) fn take_wasm_work(&self) -> Option<Box<WasmWork>> {
+        self.wasm.pending.take()
     }
 }

@@ -1097,6 +1097,25 @@ impl Prepared {
     /// Applies the element and data segments and runs the start function,
     /// with `fuel` to run on, over the same `bytes` that were prepared.
     pub fn finish(self, bytes: &[u8], fuel: u64) -> Result<Instance, InstantiateError> {
+        let (instance, start) = self.initialize(bytes, fuel)?;
+        if let Some(start) = start {
+            instance
+                .invoke(start as usize, &[], instance.fuel)
+                .map_err(|stop| match stop {
+                    Stop::Trap(trap) => InstantiateError::Start(trap),
+                    Stop::Host(error) => InstantiateError::Host(error),
+                })?;
+        }
+        Ok(instance)
+    }
+
+    /// Only the embedding VM can run a start that enters JavaScript. Apply
+    /// segments exactly once, then hand the entry index back to its caller.
+    pub(crate) fn initialize(
+        self,
+        bytes: &[u8],
+        fuel: u64,
+    ) -> Result<(Instance, Option<u32>), InstantiateError> {
         let Prepared {
             funcs,
             linked,
@@ -1195,15 +1214,7 @@ impl Prepared {
             fuel,
             left: Cell::new(fuel),
         };
-        if let Some(start) = module.start {
-            instance
-                .invoke(start as usize, &[], instance.fuel)
-                .map_err(|stop| match stop {
-                    Stop::Trap(trap) => InstantiateError::Start(trap),
-                    Stop::Host(error) => InstantiateError::Host(error),
-                })?;
-        }
-        Ok(instance)
+        Ok((instance, module.start))
     }
 }
 

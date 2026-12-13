@@ -304,8 +304,7 @@ use super::*;
 use crate::buffers::{self, ArrayBuffer, ElementType};
 use crate::property::{Descriptor, SymbolId};
 use crate::wasm_exec::{
-    self, CallError, HostError, HostFunction, Imports, InstantiateError, Limits, LinkErrorKind,
-    Prepared, Trap,
+    self, CallError, HostFunction, Imports, InstantiateError, Limits, LinkErrorKind, Prepared, Trap,
 };
 use crate::wasm_module::{self, ExternalKind, ImportDesc, RefType, ValueType};
 use crate::wasm_validate::{self, ValidateError};
@@ -402,26 +401,9 @@ impl FunctionData {
     }
 
     fn host_function(&self) -> HostFunction {
-        let callee = Rc::clone(&self.instance);
-        let index = self.index;
-        let origin = self.origin();
-        // The instance may be running already, and this a call back into it
-        // from an instance it called (through a table or an import), so it is
-        // entered again, in an activation of its own, as the engine does.
-        HostFunction::shared(&self.params, &self.results, move |caller, args| {
-            let instance = callee
-                .instance
-                .try_borrow()
-                .map_err(|_| HostError::new("the function's instance is being changed"))?;
-            let (outcome, left) = instance.call_index_on(index, args, caller.fuel());
-            caller.set_fuel(left);
-            drop(instance);
-            outcome.map_err(|error| match error {
-                CallError::Trap(trap) => HostError::from_trap(trap),
-                other => HostError::new(other.to_string()),
-            })
-        })
-        .with_origin(origin)
+        // The importing cell keeps this function and its instance alive.
+        // Dispatch by index in the VM so the callee can itself suspend.
+        HostFunction::suspending(&self.params, &self.results, self.index).with_origin(self.origin())
     }
 }
 
@@ -458,6 +440,7 @@ pub(super) struct WasmStore {
     /// The fuel the realm's wasm code has left, once any has run.
     fuel: Cell<Option<u64>>,
     active: Cell<usize>,
+    pending: RefCell<Option<Box<WasmWork>>>,
     /// The request of `compile` or `instantiate` that the call being made
     /// leaves for the event loop, which takes it when the call returns.
     deferred: RefCell<Option<Box<DeferredWasm>>>,
@@ -2319,7 +2302,10 @@ impl Runtime<'_> {
             reserved,
         } = linking;
         let realm = self.realm();
-        let instance = match self.wasm_start(module, prepared, &offered, site) {
+        let (instance, start) = match prepared
+            .initialize(&module.bytes, realm.wasm.fuel())
+            .map_err(|error| self.wasm_instantiate_error(error, &offered, site))
+        {
             Ok(instance) => instance,
             Err(error) => {
                 realm.unreserve(reserved);
@@ -2330,7 +2316,12 @@ impl Runtime<'_> {
         if result.is_err() {
             realm.unreserve(reserved);
         }
-        result
+        let result = result?;
+        if let Some(index) = start {
+            let work = WasmWork::start(realm, result.clone(), index, site)?;
+            realm.wasm.pending.replace(Some(work));
+        }
+        Ok(result)
     }
 
     fn wasm_prepare(
@@ -2349,22 +2340,6 @@ impl Runtime<'_> {
         };
         wasm_exec::Instance::prepare(&module.bytes, imports, limits)
             .map_err(|error| self.wasm_instantiate_error(error, offered, site))
-    }
-
-    /// The rest of instantiation, on what fuel the realm has left.
-    fn wasm_start(
-        &self,
-        module: &ModuleData,
-        prepared: Prepared,
-        offered: &Offered,
-        site: Site<'_>,
-    ) -> Result<wasm_exec::Instance, Error> {
-        let realm = self.realm();
-        let instance = prepared
-            .finish(&module.bytes, realm.wasm.fuel())
-            .map_err(|error| self.wasm_instantiate_error(error, offered, site))?;
-        realm.wasm.fuel.set(Some(instance.fuel_left()));
-        Ok(instance)
     }
 
     fn wasm_instantiate_error(
