@@ -135,6 +135,35 @@ fn put_plans_refuse_prototype_accessors_and_new_properties_before_effects() {
 }
 
 #[test]
+fn inherited_data_reads_drop_when_the_prototype_becomes_an_accessor() {
+    let source = "
+        function readX(o) { return o.x; }
+        let proto = { x: 1 };
+        let child = Object.create(proto);
+        let seen = [];
+        for (let i = 0; i < 8; i++) seen.push(readX(child));
+        let calls = 0;
+        Object.defineProperty(proto, 'x', {
+            get() { calls++; return 2; }, configurable: true
+        });
+        seen.push(readX(child));
+        delete proto.x;
+        seen.push(String(readX(child)));
+        proto.x = 3;
+        seen.push(readX(child));
+        gc();
+        fullGC();
+        seen.push(readX(child));
+        print(seen.join(','), calls);
+        seen.length + calls;
+    ";
+    let run = assert_same_as_uncached(source);
+    assert!(run.stats.hits >= 8, "{:?}", run.stats);
+    assert!(run.stats.invalidations >= 1, "{:?}", run.stats);
+    assert!(run.stats.slow(SlowReason::Accessor) >= 1, "{:?}", run.stats);
+}
+
+#[test]
 fn in_negative_and_inherited_presence_plans_refuse_hooks_and_exotics() {
     let source = "
         function hasX(o) { return 'x' in o; }
