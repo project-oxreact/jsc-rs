@@ -126,6 +126,10 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
+        // These methods convert their values to Numbers; the BigInt views have none yet.
+        if view.element_type().is_bigint() {
+            return Err(self.unsupported(site));
+        }
         let arg = |index: usize| args.get(index).unwrap_or(&UNDEFINED);
         match method {
             TypedMethod::Set => {

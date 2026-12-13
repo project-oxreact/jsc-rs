@@ -760,6 +760,7 @@ fn same_value(a: &R, b: &R) -> bool {
             _ => false,
         },
         (R::String(a), R::String(b)) => a == b,
+        (R::BigInt(a), R::BigInt(b)) => a == b,
         (R::Object(a), R::Object(b)) | (R::Symbol(a), R::Symbol(b)) => a == b,
         _ => false,
     }

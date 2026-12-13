@@ -1,0 +1,718 @@
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 -1 bigint 0,-1
+-1 bigint 1
+0 255 bigint 0,255
+255 bigint 1
+0 256 bigint 0,256
+256 bigint 1
+0 65535 bigint 0,65535
+65535 bigint 1
+0 4294967295 bigint 0,4294967295
+4294967295 bigint 1
+0 4294967296 bigint 0,4294967296
+4294967296 bigint 1
+0 2147483648 bigint 0,2147483648
+2147483648 bigint 1
+0 4294967296 bigint 0,4294967296
+4294967296 bigint 1
+0 9007199254740992 bigint 0,9007199254740992
+9007199254740992 bigint 1
+0 4611686018427387904 bigint 0,4611686018427387904
+4611686018427387904 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 -9223372036854775808 bigint 0,-9223372036854775808
+-9223372036854775808 bigint 1
+0 -9223372036854775807 bigint 0,-9223372036854775807
+-9223372036854775807 bigint 1
+0 -9223372036854775808 bigint 0,-9223372036854775808
+-9223372036854775808 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 -1 bigint 0,-1
+-1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 7 bigint 0,7
+7 bigint 1
+0 -1 bigint 0,-1
+-1 bigint 1
+0 -3 bigint 0,-3
+-3 bigint 1
+0 3 bigint 0,3
+3 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 -1 bigint 0,-1
+-1 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 12 bigint 0,12
+12 bigint 1
+0 7 bigint 0,7
+7 bigint 1
+0 16 bigint 0,16
+16 bigint 1
+0 5 bigint 0,5
+5 bigint 1
+0 15 bigint 0,15
+15 bigint 1
+0 -5 bigint 0,-5
+-5 bigint 1
+0 5 bigint 0,5
+5 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 -1 bigint 0,-1
+-1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 -9223372036854775808 bigint 0,-9223372036854775808
+-9223372036854775808 bigint 1
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+0 42 bigint 0,42
+42 bigint 1
+0 12 bigint 0,12
+12 bigint 1
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+bigint 0 0,0,0
+bigint 0 0,0,0 undefined 3
+0,0,0 undefined undefined 0 3
+bigint 5 0,5,0
+bigint 5 0,0,0 undefined 3
+0,0,5 undefined undefined 5 3
+bigint -5 0,-5,0
+bigint -5 0,0,0 undefined 3
+0,0,-5 undefined undefined -5 3
+bigint 9223372036854775808 0,-9223372036854775808,0
+bigint 9223372036854775808 0,0,0 undefined 3
+0,0,-9223372036854775808 undefined undefined 9223372036854775808 3
+bigint 18446744073709551615 0,-1,0
+bigint 18446744073709551615 0,0,0 undefined 3
+0,0,-1 undefined undefined 18446744073709551615 3
+boolean true 0,1,0
+boolean true 0,0,0 undefined 3
+0,0,1 undefined undefined true 3
+string 9 0,9,0
+string 9 0,0,0 undefined 3
+0,0,9 undefined undefined 9 3
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+0 0 0 
+1 8 0 0
+5 40 0 0,0,0,0,0
+3 24 0 0,0,0
+1 8 0 0
+0 0 0 
+0 0 0 
+0 0 0 
+2 16 0 0,0
+0 0 0 
+0 0 0 
+1 8 0 1
+3 24 0 1,2,3
+TypeError: Invalid argument type in ToBigInt operation
+2 16 0 5,6
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+0 0 0 
+2 16 0 -1,2
+2 16 0 -1,2
+TypeError: Content types of source and new typed array are different
+TypeError: Content types of source and new typed array are different
+2 16 0 0,0
+0 0 0 
+1 8 0 0
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+0 0 0 
+RangeError: length cannot be negative
+RangeError: length larger than (2 ** 53) - 1
+RangeError: Out of memory
+0 0 0 
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+SyntaxError: Failed to parse String to BigInt
+2 16 0 1,0
+TypeError: Invalid argument type in ToBigInt operation
+1 8 0 0
+TypeError: Cannot convert a symbol to a number
+1 8 8 true
+2 16 0 true
+RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+0 0 16 true
+RangeError: Length out of range of buffer
+RangeError: byteOffset cannot be negative
+1 8 8 true
+0 0 8 true
+RangeError: Length out of range of buffer
+2 16 0 true
+RangeError: Length out of range of buffer
+RangeError: length cannot be negative
+1 8 0 true
+2 16 0 true
+1 8 8 true
+RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+2 16 8 true
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+2 16 0 true
+1 8 8 true
+0 0 0 true
+RangeError: Length out of range of buffer
+TypeError: calling BigInt64Array constructor without new is invalid
+0 0 
+0 undefined  false
+RangeError: Out of memory
+2097152 16777216 0
+4194304
+9,2,3 1,2,3 false
+9,2,3 9,2,3 true
+18446744073709551615,9223372036854775808,1 3
+TypeError Content types of source and new typed array are different
+TypeError Content types of source and new typed array are different
+TypeError Content types of source and new typed array are different
+8,7,6,5,4,3,2,1,254,255,255,255,255,255,255,255
+578437695752307201 -1 578437695752307201,-1
+55667788 11223344
+-9223372036854775807
+4607182418800017408 -9223372036854775808
+2
+-281474976710656 -281474976710656,0
+4 3 2 1
+0,11,22,0
+11,22 8 2
+77 true true
+-77
+8 1 84281096 16909060
+72623859790383103
+4 4 false
+0 0 0 undefined undefined undefined undefined undefined undefined undefined
+0 0
+
+0 0 0 undefined undefined undefined undefined undefined undefined undefined
+0 0
+
+1 0 0 1 undefined undefined undefined undefined undefined undefined
+0 0
+1
+1 0 0 1 undefined undefined undefined undefined undefined undefined
+0 0
+1
+2 2 1 1 2 undefined 1 2 2 undefined
+16 0
+1,2
+3 2 2 1 2 0 1 2 2 0
+16 0
+1,2,0
+4 0 undefined
+5,0,0,9
+5 undefined
+0 undefined undefined
+TypeError Invalid argument type in ToBigInt operation
+2 0 0
+1 2 3 undefined undefined undefined 2 undefined undefined 1 undefined undefined undefined undefined undefined undefined undefined
+true true false false true false true false false true true 1,2,3
+5 undefined 2
+bigint1,bigint2,bigint3
+3 bigint 1,2,3
+3 bigint 1,2,3
+bigint 1 2 undefined
+0:1,1:2
+0,1,1,2
+2 16 0 8 object 16
+1 8 8
+1
+9 14 5 3 1 49 true true true true -7 bigint
+87
+TypeError Invalid mix of BigInt and other type in addition.
+TypeError Invalid mix of BigInt and other type in addition.
+87
+-4611686018427387904
+-9223372036854775808
+0
+-9223372036854775808 9223372036854775807 -9223372036854775808,9223372036854775807
+3 t false and 1
+f t true false true 1 1 1
+x 1 30 b
+1,2 1,2 1,2 1,2 true 1,2
+ [] 0
+0,0,0 0 true
+0 0
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 18446744073709551615 bigint 0,18446744073709551615
+18446744073709551615 bigint 1
+0 255 bigint 0,255
+255 bigint 1
+0 256 bigint 0,256
+256 bigint 1
+0 65535 bigint 0,65535
+65535 bigint 1
+0 4294967295 bigint 0,4294967295
+4294967295 bigint 1
+0 4294967296 bigint 0,4294967296
+4294967296 bigint 1
+0 2147483648 bigint 0,2147483648
+2147483648 bigint 1
+0 4294967296 bigint 0,4294967296
+4294967296 bigint 1
+0 9007199254740992 bigint 0,9007199254740992
+9007199254740992 bigint 1
+0 4611686018427387904 bigint 0,4611686018427387904
+4611686018427387904 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 9223372036854775808 bigint 0,9223372036854775808
+9223372036854775808 bigint 1
+0 9223372036854775809 bigint 0,9223372036854775809
+9223372036854775809 bigint 1
+0 9223372036854775808 bigint 0,9223372036854775808
+9223372036854775808 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 18446744073709551615 bigint 0,18446744073709551615
+18446744073709551615 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 7 bigint 0,7
+7 bigint 1
+0 18446744073709551615 bigint 0,18446744073709551615
+18446744073709551615 bigint 1
+0 18446744073709551613 bigint 0,18446744073709551613
+18446744073709551613 bigint 1
+0 3 bigint 0,3
+3 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 18446744073709551615 bigint 0,18446744073709551615
+18446744073709551615 bigint 1
+0 1 bigint 0,1
+1 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 12 bigint 0,12
+12 bigint 1
+0 7 bigint 0,7
+7 bigint 1
+0 16 bigint 0,16
+16 bigint 1
+0 5 bigint 0,5
+5 bigint 1
+0 15 bigint 0,15
+15 bigint 1
+0 18446744073709551611 bigint 0,18446744073709551611
+18446744073709551611 bigint 1
+0 5 bigint 0,5
+5 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 18446744073709551615 bigint 0,18446744073709551615
+18446744073709551615 bigint 1
+0 0 bigint 0,0
+0 bigint 1
+0 9223372036854775807 bigint 0,9223372036854775807
+9223372036854775807 bigint 1
+0 9223372036854775808 bigint 0,9223372036854775808
+9223372036854775808 bigint 1
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+SyntaxError: Failed to parse String to BigInt
+0 42 bigint 0,42
+42 bigint 1
+0 12 bigint 0,12
+12 bigint 1
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+bigint 0 0,0,0
+bigint 0 0,0,0 undefined 3
+0,0,0 undefined undefined 0 3
+bigint 5 0,5,0
+bigint 5 0,0,0 undefined 3
+0,0,5 undefined undefined 5 3
+bigint -5 0,18446744073709551611,0
+bigint -5 0,0,0 undefined 3
+0,0,18446744073709551611 undefined undefined -5 3
+bigint 9223372036854775808 0,9223372036854775808,0
+bigint 9223372036854775808 0,0,0 undefined 3
+0,0,9223372036854775808 undefined undefined 9223372036854775808 3
+bigint 18446744073709551615 0,18446744073709551615,0
+bigint 18446744073709551615 0,0,0 undefined 3
+0,0,18446744073709551615 undefined undefined 18446744073709551615 3
+boolean true 0,1,0
+boolean true 0,0,0 undefined 3
+0,0,1 undefined undefined true 3
+string 9 0,9,0
+string 9 0,0,0 undefined 3
+0,0,9 undefined undefined 9 3
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+TypeError Invalid argument type in ToBigInt operation
+5,6
+0 0 0 
+1 8 0 0
+5 40 0 0,0,0,0,0
+3 24 0 0,0,0
+1 8 0 0
+0 0 0 
+0 0 0 
+0 0 0 
+2 16 0 0,0
+0 0 0 
+0 0 0 
+1 8 0 1
+3 24 0 1,2,3
+TypeError: Invalid argument type in ToBigInt operation
+2 16 0 5,6
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+0 0 0 
+2 16 0 18446744073709551615,2
+2 16 0 18446744073709551615,2
+TypeError: Content types of source and new typed array are different
+TypeError: Content types of source and new typed array are different
+2 16 0 0,0
+0 0 0 
+1 8 0 0
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+0 0 0 
+RangeError: length cannot be negative
+RangeError: length larger than (2 ** 53) - 1
+RangeError: Out of memory
+0 0 0 
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+TypeError: Invalid argument type in ToBigInt operation
+SyntaxError: Failed to parse String to BigInt
+2 16 0 1,0
+TypeError: Invalid argument type in ToBigInt operation
+1 8 0 0
+TypeError: Cannot convert a symbol to a number
+1 8 8 true
+2 16 0 true
+RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+0 0 16 true
+RangeError: Length out of range of buffer
+RangeError: byteOffset cannot be negative
+1 8 8 true
+0 0 8 true
+RangeError: Length out of range of buffer
+2 16 0 true
+RangeError: Length out of range of buffer
+RangeError: length cannot be negative
+1 8 0 true
+2 16 0 true
+1 8 8 true
+RangeError: byteOffset modulo TypedArray.BYTES_PER_ELEMENT must be 0
+2 16 8 true
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+RangeError: ArrayBuffer length minus the byteOffset is not a multiple of the element size
+2 16 0 true
+1 8 8 true
+0 0 0 true
+RangeError: Length out of range of buffer
+TypeError: calling BigUint64Array constructor without new is invalid
+0 0 
+0 undefined  false
+RangeError: Out of memory
+2097152 16777216 0
+4194304
+9,2,3 1,2,3 false
+9,2,3 9,2,3 true
+-1,-9223372036854775808,1 3
+TypeError Content types of source and new typed array are different
+TypeError Content types of source and new typed array are different
+TypeError Content types of source and new typed array are different
+8,7,6,5,4,3,2,1,254,255,255,255,255,255,255,255
+578437695752307201 18446744073709551615 578437695752307201,18446744073709551615
+55667788 11223344
+9223372036854775809
+4607182418800017408 9223372036854775808
+2
+18446462598732840960 18446462598732840960,0
+4 3 2 1
+0,11,22,0
+11,22 8 2
+77 true true
+18446744073709551539
+8 1 84281096 16909060
+72623859790383103
+4 4 false
+0 0 0 undefined undefined undefined undefined undefined undefined undefined
+0 0
+
+0 0 0 undefined undefined undefined undefined undefined undefined undefined
+0 0
+
+1 0 0 1 undefined undefined undefined undefined undefined undefined
+0 0
+1
+1 0 0 1 undefined undefined undefined undefined undefined undefined
+0 0
+1
+2 2 1 1 2 undefined 1 2 2 undefined
+16 0
+1,2
+3 2 2 1 2 0 1 2 2 0
+16 0
+1,2,0
+4 0 undefined
+5,0,0,9
+5 undefined
+0 undefined undefined
+TypeError Invalid argument type in ToBigInt operation
+2 0 0
+1 2 3 undefined undefined undefined 2 undefined undefined 1 undefined undefined undefined undefined undefined undefined undefined
+true true false false true false true false false true true 1,2,3
+5 undefined 2
+bigint1,bigint2,bigint3
+3 bigint 1,2,3
+3 bigint 1,2,3
+bigint 1 2 undefined
+0:1,1:2
+0,1,1,2
+2 16 0 8 object 16
+1 8 8
+1
+9 14 5 3 1 49 true true true true -7 bigint
+87
+TypeError Invalid mix of BigInt and other type in addition.
+TypeError Invalid mix of BigInt and other type in addition.
+87
+13835058055282163712
+9223372036854775808
+0
+9223372036854775808 9223372036854775807 9223372036854775808,9223372036854775807
+3 t false and 1
+f t true false true 1 1 1
+x 1 30 b
+1,2 1,2 1,2 1,2 true 1,2
+ [] 0
+0,0,0 0 true
+0 0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+8 8 2
+-1 18446744073709551615 -1,0 18446744073709551615,0
+-9223372036854775808 9223372036854775808
+1 TypeError SyntaxError 1 3
+1048576 5 0
+-2,-1,2,7
+6
+18446744073709551614,18446744073709551615,0,1
+true false false
+8 true
+zero five 2
+-12 18446744073709551613 -1
+9007199254740992 9007199254740992 9007199254740992 false
+TypeError Content types of source and destination typed arrays are different
+TypeError Content types of source and destination typed arrays are different
+TypeError Conversion from 'BigInt' to 'number' is not allowed.
+0,0
+true false true true true false true false true false true
+1010 a
+[object Array Iterator] 3,1,2
+[object Array Iterator] 3,1,2
+[object Array Iterator] 3,1,2
+3,1,2 3,1,2
+3,1,2 3,1,2
+true 3,1,2
+[object Array Iterator] 3,1,2
+[object Array Iterator] 3,1,2
+[object Array Iterator] 3,1,2
+3,1,2 3,1,2
+3,1,2 3,1,2
+true 3,1,2
+[object Object]
+1
+true
+undefined
+3
+true
+1
+true
+false
+false
+true
+object
+1
+2,4,6
+1,2
+1
+0,1,1,2,2,3
+0,1,2
+1,2,3
+3
+2
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+1
+true
+18446744073709551612
+TypeError: Invalid mix of BigInt and other type in addition.
+TypeError: Invalid mix of BigInt and other type in bitwise 'or' operation.
+TypeError: Conversion from 'BigInt' to 'number' is not allowed.
+TypeError: BigInt does not support >>> operator
+-2
+true
+true
+0,0,0
+false
+true
+true
+true

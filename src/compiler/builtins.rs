@@ -672,12 +672,11 @@ fn missing_intrinsic(receiver: &RuntimeValue, key: &RuntimeValue) -> bool {
     virtual_method(receiver, key).is_some()
 }
 
-/// The numeric typed array constructors. BigInt elements need BigInt values.
+/// The typed array constructors. BigInt elements need BigInt values.
 fn typed_array_element(name: &str) -> Option<ElementType> {
-    let element = ElementType::ALL
+    ElementType::ALL
         .into_iter()
-        .find(|element| name.strip_suffix("Array") == Some(element.name()))?;
-    (!element.is_bigint()).then_some(element)
+        .find(|element| name.strip_suffix("Array") == Some(element.name()))
 }
 
 /// `DataView.prototype.get<Type>` and `set<Type>`. The BigInt ones need BigInt values.

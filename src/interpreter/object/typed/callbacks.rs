@@ -101,6 +101,10 @@ impl Runtime<'_> {
         let Some(Slot::View(view)) = receiver.typed_slot() else {
             return Err(self.unsupported(site));
         };
+        // The loops and their result arrays hold Numbers; the BigInt views have no callbacks yet.
+        if view.element_type().is_bigint() {
+            return Err(self.unsupported(site));
+        }
         self.validate_view(&view, site)?;
         if !matches!(callback, R::Object(object) if object.is_callback()) {
             return Err(self.throw_type_error(

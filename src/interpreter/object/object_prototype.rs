@@ -154,11 +154,14 @@ impl Runtime<'_> {
     fn has_own_property(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let key = self.property_key(argument(args, 1), site)?;
         let found = match receiver {
-            R::Object(object) => self
-                .realm
-                .space
-                .has_own_property(object.0.id, &key)
-                .map_err(|error| self.fail(error, site))?,
+            R::Object(object) => match object.typed_own_element(&key) {
+                Some(element) => element,
+                None => self
+                    .realm
+                    .space
+                    .has_own_property(object.0.id, &key)
+                    .map_err(|error| self.fail(error, site))?,
+            },
             R::String(_) | R::Rope(_) => {
                 let units = receiver.try_string_units(HOST_STRING_LIMIT)?;
                 string_own_property(&key, &units)
@@ -172,12 +175,15 @@ impl Runtime<'_> {
     fn property_is_enumerable(&self, receiver: &R, args: &[R], site: Site<'_>) -> Result<R, Error> {
         let key = self.property_key(argument(args, 1), site)?;
         let enumerable = match receiver {
-            R::Object(object) => self
-                .realm
-                .space
-                .get_own_property(object.0.id, &key)
-                .map_err(|error| self.fail(error, site))?
-                .is_some_and(|property| property.enumerable()),
+            R::Object(object) => match object.typed_own_element(&key) {
+                Some(element) => element,
+                None => self
+                    .realm
+                    .space
+                    .get_own_property(object.0.id, &key)
+                    .map_err(|error| self.fail(error, site))?
+                    .is_some_and(|property| property.enumerable()),
+            },
             R::String(_) | R::Rope(_) => {
                 let units = receiver.try_string_units(HOST_STRING_LIMIT)?;
                 key.array_index()

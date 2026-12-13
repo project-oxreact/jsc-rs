@@ -324,6 +324,38 @@ pub(crate) fn element_number(value: &R) -> Result<f64, Error> {
     Ok(f64::NAN)
 }
 
+/// The element of `view` at the valid `index`, a Number or a BigInt.
+fn element_value(view: &TypedArray, index: u64) -> R {
+    match view.get(index) {
+        Some(buffers::Value::Number(number)) => Word::from_number_purified(number).into(),
+        Some(buffers::Value::BigInt64(value)) => {
+            crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(value))
+        }
+        Some(buffers::Value::BigUint64(value)) => {
+            crate::interpreter::bigint::make(crate::bigint::BigInt::from_u64(value))
+        }
+        None => Word::UNDEFINED.into(),
+    }
+}
+
+/// `ToBigInt` of a value stored into an element of the BigInt type `element`, wrapped to 64
+/// bits as `ToBigInt64` or `ToBigUint64` does. A Number is a TypeError. An object would
+/// convert through its own methods, which run user code, so only a WebAssembly.Global (which
+/// converts as its value) is accepted.
+pub(crate) fn element_bigint(element: ElementType, value: &R) -> Result<buffers::Value, Error> {
+    if matches!(value, R::Object(object) if !object.is_wasm_global()) {
+        return Err(unsupported());
+    }
+    let big = crate::interpreter::bigint::to_bigint(value)?;
+    let signed = element == ElementType::BigInt64;
+    let wrapped = crate::interpreter::bigint::as_int_n(64, &big, signed)?;
+    Ok(if signed {
+        buffers::Value::BigInt64(wrapped.to_i64().ok_or_else(unsupported)?)
+    } else {
+        buffers::Value::BigUint64(wrapped.to_u64().ok_or_else(unsupported)?)
+    })
+}
+
 /// `ToIndex`, naming the argument in its RangeErrors.
 fn to_index(rt: &Runtime<'_>, name: &str, value: &R, site: Site<'_>) -> Result<u64, Error> {
     let number = element_number(value)?;
@@ -504,19 +536,10 @@ impl ObjectRef {
         }
     }
 
-    /// One element of a numeric typed array. The caller has checked the index.
+    /// One element of a typed array. The caller has checked the index.
     pub(super) fn typed_array_element(&self, index: u64) -> Result<R, Error> {
         let view = self.typed_array_view().ok_or(Error::Property)?;
-        Ok(match view.get(index) {
-            Some(buffers::Value::Number(number)) => Word::from_number_purified(number).into(),
-            Some(buffers::Value::BigInt64(value)) => {
-                crate::interpreter::bigint::make(crate::bigint::BigInt::from_i64(value))
-            }
-            Some(buffers::Value::BigUint64(value)) => {
-                crate::interpreter::bigint::make(crate::bigint::BigInt::from_u64(value))
-            }
-            None => Word::UNDEFINED.into(),
-        })
+        Ok(element_value(&view, index))
     }
 
     /// Whether this is a typed array or a `DataView`, as `ArrayBuffer.isView` asks.
@@ -538,7 +561,9 @@ impl ObjectRef {
             Slot::View(view) => (0..view.length() as u64)
                 .map(|index| match view.get(index) {
                     Some(buffers::Value::Number(n)) => crate::number_format::to_string(n),
-                    _ => String::new(),
+                    Some(buffers::Value::BigInt64(value)) => value.to_string(),
+                    Some(buffers::Value::BigUint64(value)) => value.to_string(),
+                    None => String::new(),
                 })
                 .collect::<Vec<_>>()
                 .join(","),
@@ -577,10 +602,7 @@ impl ObjectRef {
             Slot::View(view) => {
                 if let Some(index) = canonical_numeric(key) {
                     return Ok(Some(match valid_index(index, view.length()) {
-                        Some(index) => match view.get(index) {
-                            Some(buffers::Value::Number(n)) => Word::from_number_purified(n).into(),
-                            _ => Word::UNDEFINED.into(),
-                        },
+                        Some(index) => element_value(view, index),
                         None => Word::UNDEFINED.into(),
                     }));
                 }
@@ -651,6 +673,19 @@ impl ObjectRef {
         Ok(None)
     }
 
+    /// The exception of a failed BigInt conversion, thrown from the write that made it, as an
+    /// element write has no host call to report it. Other errors pass through.
+    fn thrown(&self, error: Error) -> Error {
+        let (kind, message) = match error {
+            Error::BigIntType(message) => ("TypeError", message),
+            Error::BigIntSyntax(message) => ("SyntaxError", message),
+            Error::BigIntRange(message) => ("RangeError", message),
+            other => return other,
+        };
+        self.0.realm.refuse(kind, message);
+        Error::Property
+    }
+
     /// A write the typed object answers itself. True when it was handled.
     pub(super) fn typed_put(
         &self,
@@ -665,7 +700,15 @@ impl ObjectRef {
             && let Some(index) = canonical_numeric(units)
         {
             // The value converts first, even when the index turns out invalid.
-            let number = element_number(value)?;
+            if view.element_type().is_bigint() {
+                let element =
+                    element_bigint(view.element_type(), value).map_err(|e| self.thrown(e))?;
+                if let Some(index) = valid_index(index, view.length()) {
+                    view.set(index, element).map_err(|_| unsupported())?;
+                }
+                return Ok(true);
+            }
+            let number = element_number(value).map_err(|e| self.thrown(e))?;
             if let Some(index) = valid_index(index, view.length()) {
                 view.set_number(index, number).map_err(|_| unsupported())?;
             }
@@ -720,6 +763,16 @@ impl ObjectRef {
                 })
                 .map(|_| true),
         }
+    }
+
+    /// Whether `key` names an element of this typed array, which is an own, enumerable
+    /// property that the property space does not hold. `None` for anything else.
+    pub(crate) fn typed_own_element(&self, key: &PropertyKey) -> Option<bool> {
+        let Some(Slot::View(view)) = self.typed_slot() else {
+            return None;
+        };
+        let index = canonical_numeric(key.as_string()?)?;
+        Some(valid_index(index, view.length()).is_some())
     }
 
     /// `[[Delete]]` of an element: a valid one cannot be deleted.
@@ -833,7 +886,7 @@ impl Runtime<'_> {
             .map(R::Object)
     }
 
-    /// `new Int8Array(...)` and the other numeric typed array constructors.
+    /// `new Int8Array(...)` and the other typed array constructors, the BigInt ones included.
     pub(crate) fn construct_typed_array(
         &self,
         element: ElementType,
@@ -996,6 +1049,12 @@ impl Runtime<'_> {
             let error = buffers::TypeError::Detached;
             return Err(self.throw_type_error(&error.to_string(), site));
         }
+        if source.element_type().is_bigint() != element.is_bigint() {
+            return Err(self.throw_type_error(
+                "Content types of source and new typed array are different",
+                site,
+            ));
+        }
         let made = self.fresh_view(element, length, site)?;
         let R::Object(object) = &made else {
             return Err(Error::Heap);
@@ -1015,6 +1074,14 @@ impl Runtime<'_> {
         source: &ObjectRef,
         site: Site<'_>,
     ) -> Result<R, Error> {
+        // A collection or an iterator is read through its iterator, not its length, which
+        // would make an empty array.
+        if source.collection_kind().is_some()
+            || source.is_collection_iterator()
+            || source.is_array_iterator()
+        {
+            return Err(self.unsupported(site));
+        }
         let length = list_length(source)?;
         let made = self.fresh_view(element, length, site)?;
         let R::Object(object) = &made else {
@@ -1024,7 +1091,14 @@ impl Runtime<'_> {
             return Err(Error::Heap);
         };
         for index in 0..length {
-            let number = element_number(&list_item(source, index)?)?;
+            let item = list_item(source, index)?;
+            if element.is_bigint() {
+                target
+                    .set(index, element_bigint(element, &item)?)
+                    .map_err(|error| self.buffer_error(error, site))?;
+                continue;
+            }
+            let number = element_number(&item)?;
             target
                 .set_number(index, number)
                 .map_err(|error| self.buffer_error(error, site))?;

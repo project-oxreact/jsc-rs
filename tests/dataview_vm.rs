@@ -405,7 +405,6 @@ fn unsupported_paths_fail_explicitly() {
         "new DataView(...[new ArrayBuffer(1)])",
         "DataView.BYTES_PER_ELEMENT",
         "new SharedArrayBuffer(8)",
-        "new BigInt64Array(1)",
     ] {
         match compile_error(source) {
             CompileError::Unsupported { .. } | CompileError::Binding { .. } => {}
