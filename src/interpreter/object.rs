@@ -671,7 +671,7 @@ pub(crate) const ERROR_NAMES: [&str; 7] = [
 const WASM_ERRORS: [&str; 3] = ["CompileError", "LinkError", "RuntimeError"];
 pub(crate) const ERROR_KIND_COUNT: usize = ERROR_NAMES.len() + WASM_ERRORS.len();
 
-fn error_kinds() -> impl Iterator<Item = &'static str> {
+pub(crate) fn error_kinds() -> impl Iterator<Item = &'static str> {
     ERROR_NAMES.into_iter().chain(WASM_ERRORS)
 }
 

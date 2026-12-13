@@ -33,9 +33,9 @@ mod date;
 mod object;
 pub use object::ObjectRef;
 pub(crate) use object::{
-    CollectionMethod, ERROR_NAMES, GroupByKind, IteratorMethod, JsonMethod, ObjectMethod,
-    ObjectPrototypeMethod, Receiver, ReflectMethod, Runtime, Site, SymbolMethod, TypedMethod,
-    TypedStep, reflect_call, symbol_number_error, symbol_string_error,
+    CollectionMethod, ERROR_KIND_COUNT, ERROR_NAMES, GroupByKind, IteratorMethod, JsonMethod,
+    ObjectMethod, ObjectPrototypeMethod, Receiver, ReflectMethod, Runtime, Site, SymbolMethod,
+    TypedMethod, TypedStep, error_kinds, reflect_call, symbol_number_error, symbol_string_error,
 };
 use std::rc::Rc;
 mod stack;

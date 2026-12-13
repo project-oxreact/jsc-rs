@@ -7,7 +7,7 @@ use super::{
     Entry, Failure, Key, MAX_OBJECTS, Object, ObjectRef, OpaqueJSContext, Properties, PropertyKey,
     RuntimeValue, Slot, Snapshot, Value, ValueBits, Values, fresh_id, register_immediate,
 };
-use crate::interpreter::{ERROR_NAMES, PrototypeKind};
+use crate::interpreter::{ERROR_KIND_COUNT, PrototypeKind, error_kinds};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +27,7 @@ pub(in crate::embedding::context) struct Prototypes {
     array: usize,
     pub(super) date: usize,
     pub(super) regexp: usize,
-    errors: [usize; ERROR_NAMES.len()],
+    errors: [usize; ERROR_KIND_COUNT],
 }
 
 impl Prototypes {
@@ -37,7 +37,7 @@ impl Prototypes {
             array: fresh_id()?,
             date: fresh_id()?,
             regexp: fresh_id()?,
-            errors: [0; ERROR_NAMES.len()],
+            errors: [0; ERROR_KIND_COUNT],
         };
         let object_props = Properties {
             intrinsic: Some(Intrinsic::Object),
@@ -61,7 +61,7 @@ impl Prototypes {
         ] {
             Self::install(values, id, array, properties);
         }
-        for (kind, name) in ERROR_NAMES.iter().enumerate() {
+        for (kind, name) in error_kinds().enumerate() {
             let id = fresh_id()?;
             roots.errors[kind] = id;
             let mut properties = Properties {
@@ -69,7 +69,7 @@ impl Prototypes {
                 prototype: Some(roots.error_parent(kind)),
                 ..Properties::default()
             };
-            for (key, text) in [("name", *name), ("message", "")] {
+            for (key, text) in [("name", name), ("message", "")] {
                 let token = properties.prototype_string(values, text)?;
                 properties.add(
                     &key.encode_utf16().collect::<Vec<_>>(),
@@ -228,7 +228,7 @@ fn check_error_prototype(
     };
     // The callable itself cannot cross the data-only boundary. Verify
     // its identity before omitting the constructor slot.
-    if read(&keys[0])? != RuntimeValue::text(ERROR_NAMES[index])
+    if read(&keys[0])? != RuntimeValue::text(error_kinds().nth(index).ok_or(Failure::Unsupported)?)
         || read(&keys[1])? != RuntimeValue::text("")
         || !matches!(read(&keys[2])?, RuntimeValue::Object(o) if o.error_constructor_kind() == Some(index))
     {

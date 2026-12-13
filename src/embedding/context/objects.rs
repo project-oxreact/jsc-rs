@@ -615,6 +615,31 @@ mod tests {
     }
 
     #[test]
+    fn wasm_compile_errors_share_a_namespaced_prototype() {
+        let id = OpaqueJSContext::create().unwrap();
+        let ctx = OpaqueJSContext::lookup(id).unwrap();
+        let base = ctx.store_result(result("Error.prototype")).unwrap();
+        let script = units("new WebAssembly.Module(new Uint8Array(3))");
+        let snapshot = || {
+            let Completion::Thrown(exception) = evaluate(&script, INSTRUCTION_BUDGET).unwrap()
+            else {
+                panic!("expected a WebAssembly compile error");
+            };
+            ctx.store_result(exception).unwrap()
+        };
+        let error = snapshot();
+        let proto = ctx.prototype(error).unwrap();
+        assert_eq!(ctx.prototype(snapshot()), Some(proto));
+        assert_eq!(ctx.prototype(proto), Some(base));
+        let name = ctx.get_property(error, &units("name")).unwrap();
+        assert_eq!(
+            ctx.decode(name).unwrap().text().unwrap().as_ref(),
+            units("CompileError")
+        );
+        OpaqueJSContext::release(id);
+    }
+
+    #[test]
     fn thrown_errors_keep_aliases_and_inherit_from_their_own_context() {
         let id = OpaqueJSContext::create().unwrap();
         let sibling =
