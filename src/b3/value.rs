@@ -87,6 +87,7 @@ pub enum Opcode {
     Nop,
     Identity,
     Opaque,
+    Depend,
     Add,
     Sub,
     Mul,
@@ -343,6 +344,15 @@ impl Value {
         self.exits_sideways()
     }
 
+    /// Whether this value is control-dependent: it must not be moved across
+    /// control flow. `Depend` is the canonical marker (pinned comment: users
+    /// of its result cannot execute until the phantom is computed), so this
+    /// port reports `control_dependent() == true` for Depend nodes;
+    /// Div/Mod-style controlDependent effects are out of scope here.
+    pub const fn control_dependent(&self) -> bool {
+        matches!(self.kind.opcode(), Opcode::Depend)
+    }
+
     /// `Value::returnsBool()`: comparison opcodes always return bool
     /// (Int32 0/1) in the pinned `Value::returnsBool`.
     pub const fn returns_bool(&self) -> bool {
@@ -508,7 +518,7 @@ pub(crate) fn num_children_for_kind(kind: Kind, num_args: usize) -> Result<usize
         | Opcode::ArgumentReg
         | Opcode::FramePointer
         | Opcode::Nop => num_args == 0,
-        Opcode::Identity | Opcode::Opaque => num_args == 1,
+        Opcode::Identity | Opcode::Opaque | Opcode::Depend => num_args == 1,
         Opcode::Add
         | Opcode::Sub
         | Opcode::Mul
@@ -638,6 +648,18 @@ pub(crate) fn type_for(
                 return Err(ValueError::BadType {
                     opcode,
                     detail: "Opaque requires a non-Void child",
+                });
+            }
+            child
+        }
+        // Depend: result type equals the phantom child's type, and the
+        // pinned B3Validate additionally requires an Int result.
+        Opcode::Depend => {
+            let child = children[0].ty;
+            if !child.is_int() {
+                return Err(ValueError::BadType {
+                    opcode,
+                    detail: "Depend requires an Int phantom child",
                 });
             }
             child

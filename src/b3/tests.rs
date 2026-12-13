@@ -3432,3 +3432,61 @@ fn check_folds_conservatively_for_constants_and_unknown() {
     assert_eq!(proc.fold_check(id), Some(CheckFold::Unknown));
     assert_eq!(proc.fold_binary(id), None);
 }
+
+// ---- Depend (invisible dependency) through the SSA representation ----
+
+#[test]
+fn depend_validates_int_child_same_type_result_and_origin() {
+    let mut proc = Procedure::new();
+    let p = proc.add_const32(Origin::bytecode(2200), 9);
+    let id = proc.add_depend(Origin::bytecode(2201), p).unwrap();
+    let v = proc.value(id);
+    assert_eq!(v.opcode(), Opcode::Depend);
+    assert_eq!(v.num_children(), 1);
+    assert_eq!(v.ty(), Type::Int32, "Depend keeps the phantom's type");
+    assert_eq!(v.origin().bytecode_index(), Some(2201));
+    // Int64 phantom gives Int64 result.
+    let p64 = proc.add_const64(Origin::NONE, 9);
+    let id = proc.add_depend(Origin::NONE, p64).unwrap();
+    assert_eq!(proc.value(id).ty(), Type::Int64);
+    // Float/Double phantom rejected (B3Validate: result must be Int).
+    let f = proc.add_const_float(Origin::NONE, 1.0);
+    let d = proc.add_const_double(Origin::NONE, 1.0);
+    for child in [f, d] {
+        assert!(matches!(
+            proc.add_depend(Origin::NONE, child),
+            Err(ValueError::BadType {
+                opcode: Opcode::Depend,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn depend_effects_and_never_folds_to_zero() {
+    let mut proc = Procedure::new();
+    let p = proc.add_const32(Origin::NONE, 0);
+    let id = proc.add_depend(Origin::NONE, p).unwrap();
+    let v = proc.value(id);
+    assert!(
+        v.control_dependent(),
+        "Depend blocks motion across control flow"
+    );
+    assert!(!v.exits_sideways());
+    assert!(!v.is_free(), "pinned isFree() does not list Depend");
+    // Conservative non-folding: even a constant-zero phantom must NOT fold
+    // to 0 (the pinned source forbids relying on Depend == $0).
+    assert_eq!(
+        proc.fold_binary(id),
+        None,
+        "Depend is preserved, not folded"
+    );
+    // Unknown phantom: also preserved.
+    let c5 = proc.add_const32(Origin::NONE, 5);
+    let hidden = proc.add_opaque(Origin::NONE, c5).unwrap();
+    let id = proc.add_depend(Origin::NONE, hidden).unwrap();
+    assert_eq!(proc.fold_binary(id), None);
+    // ...but the phantom itself still folds independently.
+    assert_eq!(proc.fold_binary(p), Some(Folded::I32(0)));
+}

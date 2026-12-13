@@ -776,6 +776,21 @@ impl Procedure {
         )
     }
 
+    /// `root->appendNew<Value>(proc, Depend, origin, phantom)`: an invisible
+    /// dependency that blocks motion of the result's users until the phantom
+    /// is computed. One Int child, result keeps the Int type (pinned
+    /// typeFor / B3Validate). The pinned source forbids reasoning that Depend
+    /// "really is zero", so constant folding never replaces it with 0 here —
+    /// the node is preserved.
+    pub fn add_depend(&mut self, origin: Origin, phantom: ValueId) -> Result<ValueId, ValueError> {
+        self.add(
+            Kind::new(Opcode::Depend),
+            origin,
+            vec![phantom],
+            Payload::None,
+        )
+    }
+
     /// `root->appendNew<Value>(proc, Return, origin, child?)`.
     pub fn add_return(
         &mut self,
@@ -960,6 +975,11 @@ impl Procedure {
             // ReduceStrength only collapses Opaque(Opaque(x)); the child is
             // otherwise opaque to every fold).
             Opcode::Opaque => None,
+            // Depend is preserved, never folded: the pinned source forbids
+            // reasoning about the fact that Depend codegens like `$0` (it
+            // would unlock unsound reordering of users vs the phantom). Even a
+            // constant phantom does not fold here.
+            Opcode::Depend => None,
             // FramePointer and Nop are explicit non-folding: the frame
             // pointer is a symbolic register value (never a constant), and
             // Nop has no payload to fold.
