@@ -320,7 +320,11 @@ impl Compiler<'_> {
                     || (self.shell
                         && (matches!(
                             name.as_str(),
-                            "drainMicrotasks" | "createGlobalObject" | "setTimeout" | "quit"
+                            "drainMicrotasks"
+                                | "createGlobalObject"
+                                | "runString"
+                                | "setTimeout"
+                                | "quit"
                         ) || (self.argument_references.dynamic
                             && matches!(
                                 name.as_str(),
@@ -406,6 +410,7 @@ impl Compiler<'_> {
                 Callee::Function(index) => Callee::Function(index),
                 Callee::Register(reg) => Callee::Register(reg),
                 Callee::Array(_)
+                | Callee::RunStringGlobal
                 | Callee::CaptureStack { .. }
                 | Callee::Template(_)
                 | Callee::Import { .. }
@@ -834,6 +839,7 @@ impl Compiler<'_> {
         let callee = match callee {
             Callee::Array(method) => Callee::Array(method),
             Callee::CaptureStack { explicit } => Callee::CaptureStack { explicit },
+            Callee::RunStringGlobal => Callee::RunStringGlobal,
             Callee::Template(index) => Callee::Template(index),
             Callee::Import { rejected } => Callee::Import { rejected },
             Callee::Host(host) => Callee::Host(Builtin {

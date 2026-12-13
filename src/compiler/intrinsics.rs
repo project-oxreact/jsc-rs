@@ -547,7 +547,7 @@ impl Compiler<'_> {
         Ok((value, 3))
     }
 
-    fn agent_text(&mut self, input: i32) -> Result<i32> {
+    fn source_text(&mut self, input: i32) -> Result<i32> {
         let primitive = self.primitive(input, (0, 0), Hint::Source)?;
         self.emit_call(
             Callee::Host(Host::FunctionString),
@@ -562,6 +562,19 @@ impl Compiler<'_> {
         let first = FIRST_ARGUMENT as i32;
         let call = (0, 0);
         let (host, inputs) = match method {
+            RunString => {
+                let text = self.source_text(first)?;
+                let global = self.emit_call(Callee::RunStringGlobal, &[], call, false)?;
+                let eval = self.emit_call(
+                    Callee::Host(Host::DollarEvalFunction),
+                    &[global],
+                    call,
+                    false,
+                )?;
+                // Run a script in this global, ignoring its completion value.
+                self.emit_call(Callee::Register(eval), &[text], call, false)?;
+                return Ok((global, 1));
+            }
             LoadArguments => {
                 let value = self.primitive(first, call, Hint::Source)?;
                 let text =
@@ -1075,7 +1088,7 @@ impl Compiler<'_> {
                 use interpreter::AgentMethod::*;
                 let inputs = match method {
                     Start | Report => {
-                        let text = self.agent_text(first)?;
+                        let text = self.source_text(first)?;
                         if method == Start {
                             let path = self.snapshot(first + 1)?;
                             let done = self.out.new_label();
@@ -1085,7 +1098,7 @@ impl Compiler<'_> {
                                 &[Register(path), Register(undefined)],
                                 done,
                             )?;
-                            let label = self.agent_text(path)?;
+                            let label = self.source_text(path)?;
                             self.mov(path, label)?;
                             self.out.bind(done)?;
                             vec![text, path]

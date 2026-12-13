@@ -209,6 +209,12 @@ impl Realm {
                 )?;
                 define(roots.global, "load", load)?;
             }
+            let run_string = self.dynamic_intrinsic(
+                roots.function_prototype,
+                "runString",
+                HostConstructor::Builtin(BuiltinFrame::RunString),
+            )?;
+            define(roots.global, "runString", run_string)?;
             let name = "createGlobalObject";
             let function = self.dynamic_intrinsic(
                 roots.function_prototype,
@@ -496,6 +502,37 @@ impl Realm {
             .ok_or(Error::BudgetExceeded(offset))?;
         self.collect()?;
         self.load(self.build_global()?.global)
+    }
+
+    /// The array belongs to the fresh global. Its elements keep their
+    /// original identities, including callbacks and objects from other globals.
+    pub(in crate::interpreter) fn run_string_global(
+        self: &Rc<Self>,
+        extra: &[R],
+        budget: &mut usize,
+        offset: usize,
+    ) -> Result<R, Error> {
+        *budget = budget
+            .checked_sub(extra.len())
+            .ok_or(Error::BudgetExceeded(offset))?;
+        let caller = self.current_global();
+        let index = self.globals.roots.borrow().len();
+        let global = self.create_global(budget, offset)?;
+        self.enter_global(index);
+        let arguments = Runtime::new(self).array(extra.to_vec());
+        self.enter_global(caller);
+        if !self
+            .space
+            .create_data_property(
+                global.object()?.identity(),
+                &"arguments".into(),
+                arguments?.object()?.identity(),
+            )
+            .map_err(|_| Error::Heap)?
+        {
+            return Err(Error::Heap);
+        }
+        Ok(global)
     }
 
     /// `$.createRealm()`: a new global and the dollar object that belongs to it.

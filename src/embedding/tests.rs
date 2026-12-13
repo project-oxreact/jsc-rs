@@ -1034,6 +1034,8 @@ fn compare_client(reference: &str, actual: &str, tz: &str) {
 fn global_creation_is_shell_only() {
     for script in [
         "typeof createGlobalObject === 'undefined'",
+        "typeof runString === 'undefined'",
+        "eval('typeof globalThis.runString') === 'undefined'",
         "typeof globalThis.createGlobalObject === 'undefined'",
         "eval('typeof createGlobalObject') === 'undefined'",
         "Function('return typeof globalThis.createGlobalObject')() === 'undefined'",

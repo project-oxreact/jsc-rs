@@ -281,6 +281,7 @@ const MAX_STACK_WORDS: usize = 1 << 20;
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<B> {
     Template(usize),
+    RunStringGlobal,
     Import { rejected: bool },
     CaptureStack { explicit: bool },
     Array(ArrayBuiltin),
@@ -2381,6 +2382,14 @@ fn execute_script_inner<B: ScriptHost>(
                 }
                 let active = stack.frames[id].as_mut().ok_or(Error::Heap)?;
                 active.pc = resume;
+                if let Callee::RunStringGlobal = target {
+                    // The converter has one formal. Surplus arguments remain
+                    // rooted in its frame across conversion and collection.
+                    let extra = &active.registers[block.locals + FIRST_ARGUMENT + 1..];
+                    let global = realm.run_string_global(extra, &mut stack.budget, offset)?;
+                    active.frame().0.write(dst, global)?;
+                    continue;
+                }
                 if let Callee::Template(index) = target {
                     let site = block.templates.get(index).ok_or(Error::Heap)?;
                     let value = templates.get(&realm, site, &mut stack.budget, offset)?;
@@ -2971,6 +2980,7 @@ fn execute_script_inner<B: ScriptHost>(
                             }
                             Callee::Array(_)
                             | Callee::CaptureStack { .. }
+                            | Callee::RunStringGlobal
                             | Callee::Template(_)
                             | Callee::Import { .. }
                             | Callee::Host(_) => {
@@ -3035,6 +3045,7 @@ fn execute_script_inner<B: ScriptHost>(
                         None,
                         Callee::Array(_)
                         | Callee::CaptureStack { .. }
+                        | Callee::RunStringGlobal
                         | Callee::Template(_)
                         | Callee::Import { .. }
                         | Callee::Host(_),

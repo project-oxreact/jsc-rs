@@ -125,6 +125,7 @@ impl Compiler<'_> {
                         | "waiterListSize"
                         | "drainMicrotasks"
                         | "createGlobalObject"
+                        | "runString"
                         | "setTimeout"
                         | "quit"
                         | "testLoopCount"

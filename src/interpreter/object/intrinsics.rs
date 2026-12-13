@@ -19,6 +19,7 @@ pub(crate) enum BuiltinFrame {
     Agent(AgentMethod),
     /// `$.evalScript(source)`: evaluate in `this.global`'s realm.
     DollarEvalScript,
+    RunString,
     AsyncIteratorIdentity,
     AsyncDispose,
     AsyncFromSync(crate::interpreter::ResumeMode, bool),

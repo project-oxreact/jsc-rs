@@ -81,9 +81,15 @@ fn computed_reference(p: &Program, id: ExprId) -> bool {
 }
 
 fn dynamic_key(key: &[u16]) -> bool {
-    ["eval", "Function", "createGlobalObject", "constructor"]
-        .iter()
-        .any(|name| key.iter().copied().eq(name.encode_utf16()))
+    [
+        "eval",
+        "Function",
+        "createGlobalObject",
+        "runString",
+        "constructor",
+    ]
+    .iter()
+    .any(|name| key.iter().copied().eq(name.encode_utf16()))
 }
 
 // Binding patterns store their property keys outside the expression arena.
@@ -106,7 +112,7 @@ fn dynamic_pattern(list: &[parser::BindingElement]) -> bool {
                                     .eq("getOwnPropertyDescriptor".encode_utf16())
                         }
                         None => matches!(&item.value.pattern, BindingPattern::Identifier(name)
-                            if matches!(name.as_str(), "eval" | "Function" | "createGlobalObject" | "constructor" | "getOwnPropertyDescriptor")),
+                            if matches!(name.as_str(), "eval" | "Function" | "createGlobalObject" | "runString" | "constructor" | "getOwnPropertyDescriptor")),
                         Some(ObjectKey::Numeric(_)) => false,
                     };
                     if exposes_constructor {
@@ -172,7 +178,10 @@ fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
                 }
         }
         ExprKind::Identifier(name) => {
-            matches!(name.as_str(), "eval" | "Function" | "createGlobalObject")
+            matches!(
+                name.as_str(),
+                "eval" | "Function" | "createGlobalObject" | "runString"
+            )
         }
         // Reading a constructor can expose Function through an alias
         // even when the script never names Function or eval.
@@ -189,7 +198,7 @@ fn dynamic_reference(p: &Program, expr: &ExprKind) -> bool {
             ..
         } => matches!(
             name.as_str(),
-            "eval" | "Function" | "createGlobalObject" | "constructor"
+            "eval" | "Function" | "createGlobalObject" | "runString" | "constructor"
         ),
         ExprKind::Member {
             object,
