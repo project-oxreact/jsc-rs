@@ -67,6 +67,11 @@ impl ObjectRef {
         {
             Ok(()) => Ok(Word::TRUE.into()),
             Err(e) if e.is_rejection() => refused(),
+            Err(super::ObjError::Array(e)) if e.js_name() == "RangeError" => {
+                realm.refuse("RangeError", "Invalid array length");
+                Err(Error::Property)
+            }
+            Err(super::ObjError::ObjectToNumber) => Err(super::unsupported()),
             Err(_) => Err(Error::Heap),
         }
     }

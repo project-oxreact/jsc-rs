@@ -1364,7 +1364,7 @@ impl Builtin {
                 if let RuntimeValue::Object(obj) = first
                     && obj.is_proxy()
                 {
-                    obj.check_proxy()?;
+                    return Ok(Word::from_bool(obj.proxy_is_array()?).into());
                 }
                 Word::from_bool(first.is_array())
             }

@@ -139,7 +139,7 @@ fn traps_share_the_instruction_budget() {
 #[test]
 fn unimplemented_internal_methods_are_not_ordinary_operations() {
     for operation in [
-        "new Proxy([], {})",
+        "new Proxy(new Uint8Array(2), {})",
         "new Proxy(p, {})",
         "JSON.stringify({p})",
         "String(p)",
@@ -688,4 +688,42 @@ fn constructor_values() {
 #[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
 fn native_constructor_values() {
     differential(CONSTRUCTOR_VALUES);
+}
+
+const ARRAY_TARGETS: &[(&str, &str)] = &[
+    (
+        r#"
+        let a=[1,,3],p=new Proxy(a,{});
+        print(Array.isArray(p),p.length,p[2],1 in p,Reflect.ownKeys(p).join());
+        p[4]=7;print(a.length,p[4],delete p[0],Object.keys(p).join());
+        p.length=2; print(a.length,p[2],p[4],Reflect.deleteProperty(p,'length'));
+        try{p.length=-1}catch(e){print(e.name)}
+"#,
+        "true 3 3 false 0,2,length\n5 7 true 2,4\n2 undefined undefined false\nRangeError",
+    ),
+    (
+        r#"
+        let a=[1,2],log='';
+        function h(){}
+        h.set=function(t,k,v,r){log+='s'+k;return Reflect.set(t,k,v,r)};
+        h.defineProperty=function(t,k,d){log+='f'+k;return Reflect.defineProperty(t,k,d)};
+        let p=new Proxy(a,h);p[2]=4;print(log,p.length);
+        h.ownKeys=function(){return ['2']};
+        try{Object.keys(p)}catch(e){print(e.name)}
+        let q=Proxy.revocable(a,{get(){throw 4}});
+        print(Array.isArray(q.proxy));q.revoke();try{Array.isArray(q.proxy)}catch(e){print(e.name)}
+"#,
+        "s2f2 3\nTypeError\ntrue\nTypeError",
+    ),
+];
+
+#[test]
+fn array_targets() {
+    check(ARRAY_TARGETS);
+}
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC and WEBKIT_RELEASE"]
+fn native_array_targets() {
+    differential(ARRAY_TARGETS);
 }

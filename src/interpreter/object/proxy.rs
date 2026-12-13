@@ -3,7 +3,7 @@
 // Source/JavaScriptCore/runtime/{ProxyObject,ProxyConstructor}.cpp.
 // See ../WEBKIT-LICENSES.
 
-//! Construction and internal methods for ordinary proxy targets. A trap
+//! Proxy operations on ordinary objects, arrays and script functions. A trap
 //! suspends the property instruction just like a script accessor. Its return
 //! is checked against the *current* target descriptor on the VM stack.
 
@@ -39,6 +39,18 @@ impl ObjectRef {
             .realm
             .space
             .revoke(self.identity())
+            .map_err(|_| Error::Heap)
+    }
+
+    /// IsArray checks the target without consulting the get trap. The
+    /// proxy itself has no array storage for intrinsic fast paths to use.
+    pub(crate) fn proxy_is_array(&self) -> Result<bool, Error> {
+        let (target, _) = self.live_slots()?;
+        self.0
+            .realm
+            .space
+            .array_length(target)
+            .map(|length| length.is_some())
             .map_err(|_| Error::Heap)
     }
 
@@ -165,7 +177,11 @@ impl ObjectRef {
                 realm.refuse("TypeError", message);
                 Error::Property
             }
-            ObjError::UnsupportedProxy => unsupported(),
+            ObjError::Array(e) if e.js_name() == "RangeError" => {
+                realm.refuse("RangeError", "Invalid array length");
+                Error::Property
+            }
+            ObjError::ObjectToNumber | ObjError::UnsupportedProxy => unsupported(),
             _ => Error::Heap,
         };
         // String, symbol and BigInt values use cells too. Only a

@@ -88,9 +88,12 @@ impl Runtime<'_> {
         let Some(R::Object(handler)) = args.get(1) else {
             return Err(self.throw_type_error("A Proxy's 'handler' should be an Object", site));
         };
-        if (!target.ordinary_for_proxy() && target.callback_info().is_none())
-            || !handler.ordinary_for_proxy()
-        {
+        let supported = |object: &super::ObjectRef| {
+            object.ordinary_for_proxy()
+                || object.has_array_storage()
+                || object.callback_info().is_some()
+        };
+        if !supported(target) || !supported(handler) {
             return Err(self.unsupported(site));
         }
         let realm = self.realm();
