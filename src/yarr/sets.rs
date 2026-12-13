@@ -295,6 +295,9 @@ impl Parser<'_> {
 
     fn set_char(&mut self) -> Result<u32> {
         if self.eat(b'\\') {
+            if self.peek() == Some(u16::from(b'q')) {
+                return Err(BadChar);
+            }
             if self.set_escape_start() {
                 return Err(CompileError::InvalidRange);
             }
@@ -338,6 +341,9 @@ impl Parser<'_> {
                     return Ok(set.into_node(self.ignore_case));
                 };
                 frame = parent;
+                if self.peek() == Some(u16::from(b'-')) && !self.doubled(b'-') {
+                    return Err(BadOp);
+                }
                 frame.push(set, self)?;
                 continue;
             }
@@ -421,7 +427,7 @@ pub(super) struct Strings {
 }
 
 impl Strings {
-    fn new(mut words: BTreeSet<Vec<u32>>, ignore_case: bool) -> Option<Box<Self>> {
+    fn new(mut words: BTreeSet<Vec<u32>>, ignore_case: bool) -> Option<std::sync::Arc<Self>> {
         if words.is_empty() {
             return None;
         }
@@ -443,7 +449,7 @@ impl Strings {
             .map(|s| s.iter().rev().copied().collect())
             .collect();
         backward.sort_unstable();
-        Some(Box::new(Self {
+        Some(std::sync::Arc::new(Self {
             forward,
             backward,
             empty,
@@ -460,13 +466,31 @@ impl Strings {
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
         let mut choices = Vec::new();
-        if self.empty {
-            choices.push(position);
-        }
+        self.endpoints(program, class, context, position, direction, &mut choices);
+        choices
+            .into_iter()
+            .rev()
+            .any(|end| context.step() && continuation(context, end))
+    }
+
+    // Push in reverse trial order. Pinned Yarr emits the strings
+    // longest-first (including the empty member), then the scalar class.
+    fn endpoints(
+        &self,
+        program: &Program,
+        class: &CharacterClass,
+        context: &mut Context<'_>,
+        position: usize,
+        direction: Direction,
+        choices: &mut Vec<usize>,
+    ) {
         if let Some((c, next)) = program.atom(context.input, position, direction)
             && class.matches(c, context.ignore_case, program.flags)
         {
             choices.push(next);
+        }
+        if self.empty {
+            choices.push(position);
         }
         let mut words = match direction {
             Direction::Forward => self.forward.as_slice(),
@@ -476,7 +500,7 @@ impl Strings {
         let mut depth = 0;
         while !words.is_empty() {
             if !context.step() {
-                return false;
+                return;
             }
             let Some((mut c, next)) = program.atom(context.input, at, direction) else {
                 break;
@@ -495,10 +519,6 @@ impl Strings {
                 words = &words[1..];
             }
         }
-        choices
-            .into_iter()
-            .rev()
-            .any(|end| context.step() && continuation(context, end))
     }
 }
 
@@ -526,6 +546,14 @@ impl Parser<'_> {
             } else {
                 // Pinned Yarr treats class escapes in a class string as
                 // literal letters. Property escapes remain invalid here.
+                if self.peek() == Some(u16::from(b'\\'))
+                    && self
+                        .pattern
+                        .get(self.index + 1)
+                        .is_some_and(|&ch| matches!(u8::try_from(ch), Ok(b'q' | b'p' | b'P')))
+                {
+                    return Err(CompileError::InvalidUnicodeEscape);
+                }
                 let ch = if self.peek() == Some(u16::from(b'\\'))
                     && self
                         .pattern
@@ -542,5 +570,101 @@ impl Parser<'_> {
             }
         }
         Err(CompileError::ClassStringDisjunctionUnmatched)
+    }
+}
+
+// A quantified class can choose different lengths at each position. Keep
+// pending alternatives on the heap so a long run of words does not grow
+// the native call stack. Class atoms themselves do not write captures.
+impl Program {
+    pub(super) fn repeat_set(
+        &self,
+        repeat: &RepeatSpec,
+        class: &CharacterClass,
+        context: &mut Context<'_>,
+        start: usize,
+        direction: Direction,
+        continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
+    ) -> bool {
+        enum Branch {
+            More(usize, usize),
+            Accept(usize),
+        }
+        const MAX_BRANCHES: usize = 1 << 18;
+        let mut pending = vec![Branch::More(start, 0)];
+        let snapshot = context.captures.clone();
+        let mut choices = Vec::new();
+        while let Some(item) = pending.pop() {
+            if context.limit_hit.is_some() || !context.step() {
+                return false;
+            }
+            let (at, count) = match item {
+                Branch::Accept(at) => {
+                    if continuation(context, at) {
+                        return true;
+                    }
+                    context.captures.clone_from(&snapshot);
+                    continue;
+                }
+                Branch::More(at, count) => (at, count),
+            };
+            if count >= repeat.min {
+                if repeat.greedy {
+                    pending.push(Branch::Accept(at))
+                } else {
+                    if continuation(context, at) {
+                        return true;
+                    }
+                    context.captures.clone_from(&snapshot);
+                }
+            }
+            if count == repeat.max {
+                continue;
+            }
+            choices.clear();
+            if let Some(words) = &class.strings {
+                words.endpoints(self, class, context, at, direction, &mut choices);
+            } else if let Some((ch, end)) = self.atom(context.input, at, direction)
+                && class.matches(ch, context.ignore_case, self.flags)
+            {
+                choices.push(end);
+            }
+            if pending.len() + choices.len() > MAX_BRANCHES
+                || pending.try_reserve(choices.len()).is_err()
+            {
+                context.limit_hit = Some(MatchError::StackLimit);
+                return false;
+            }
+            for &end in &choices {
+                if end != at || count < repeat.min {
+                    pending.push(Branch::More(end, count + 1))
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expansion_is_charged_before_discarding_operands() {
+        let flags = Flags::parse("v").unwrap();
+        for source in [
+            r"[\p{L}]",
+            r"[\p{RGI_Emoji}]",
+            r"[a--\q{ab|bc|cd}]",
+            r"[[a-z]&&[0-9]]",
+        ] {
+            let units: Vec<_> = source.encode_utf16().collect();
+            let mut parser = Parser::new(&units, flags, usize::MAX);
+            parser.set_work = MAX_SET_WORK - 4;
+            assert!(
+                matches!(parser.parse_set(), Err(CompileError::PatternTooLarge)),
+                "{source}"
+            );
+        }
     }
 }

@@ -220,3 +220,70 @@ fn native_properties_of_strings() {
     compare(EMOJI);
     pinned("regexp-vflag-property-of-strings");
 }
+
+const BACKTRACKING: &str = r#"
+for (let r of [/[\q{a|}]/v,/[\q{abc|a|}]/v,/[\q{abc|a|}]+/v,/[\q{abc|a|}]*/v,/[\q{abc|a|}]{2}/v,/[\q{abc|a|}]+?/v,/[\q{abc|a|}]b/v,/[\q{ab|a}]+b/v]) {
+    print(r.source,["abc","a","ab","x",""].map(s=>r.exec(s)?.[0].length??"miss").join(","));
+}
+print(/([\q{aba|ab|a}]+)(b)$/dv.exec("abab").indices[1].join(","));
+print(/(?<=([\q{ab|b}]+))x/dv.exec("ababx").indices[1].join(","));
+print(/(?<=([a-z]+))x/dv.exec("ababx").indices[1].join(","));
+for (let r of [/./gv,/./yv,/[\q{😀|a}]/gv,/(?:)/gv,/\uDE00/gv]) {
+    r.lastIndex=1;
+    let m=r.exec("😀a");
+    print(r.source,m?.index,m?.[0].length,r.lastIndex);
+}
+for (let p of ["[a-\\q{b}]","[a-\\p{Lu}]","[a&&b-c]","[a&&[b]-c]","[\\q{ab}-]","[[a]-b]","[\\q{\\p}]","[\\q{\\P}]","[\\q{\\q}]","[\\d-\\d]"]) {
+    try {new RegExp(p,"v");print("accepted",p)}catch(e){print(e.name,e.message)}
+}
+"#;
+
+#[test]
+#[ignore = "requires bounded NATIVE_JSC"]
+fn native_backtracking_and_advancement() {
+    compare(BACKTRACKING);
+}
+
+#[test]
+fn iterative_repetition_and_search_limits() {
+    use jsc_rs::yarr::{Limits, MatchError};
+    let fixed = "[a-z]😀".repeat(128);
+    let text = "a😀".repeat(128);
+    for pattern in [format!("^{fixed}$"), format!("(?<={fixed})$")] {
+        let mut r = Regex::new(&pattern, "v").unwrap();
+        r.set_limits(Limits {
+            max_stack_depth: 16,
+            ..Default::default()
+        });
+        assert_eq!(r.find_str(&text).unwrap().unwrap().end, 384);
+    }
+    let input = "ab".repeat(512);
+    for pattern in [r"^[\q{ab|a}]+$", r"^[\q{|a|ab}]+?$", r"^[\q{ab}]{512}$"] {
+        let mut r = Regex::new(pattern, "v").unwrap();
+        r.set_limits(Limits {
+            max_stack_depth: 16,
+            ..Default::default()
+        });
+        assert_eq!(
+            r.find_str(&input).unwrap().unwrap().end,
+            input.len(),
+            "{pattern}"
+        );
+    }
+    let backwards = Regex::new(r"(?<=([\q{ab|b}]+))x", "v").unwrap();
+    let m = backwards.exec_str(&(input + "x"), 1024).unwrap().unwrap();
+    assert_eq!(m.capture(1), Some((0, 1024)));
+    for (pattern, input) in [
+        (r"[\q{abc|ab}]", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+        (r"^(?![\q{ab|a}]+b)", "aaaaaaaaaaa"),
+        (r"^[\q{a|aa}]+b", "aaaaaaaaaaa"),
+        (r"[\q{}]{1000}", ""),
+    ] {
+        let mut r = Regex::new(pattern, "v").unwrap();
+        r.set_limits(Limits {
+            max_steps: 32,
+            ..Default::default()
+        });
+        assert_eq!(r.find_str(input), Err(MatchError::StepLimit), "{pattern}");
+    }
+}

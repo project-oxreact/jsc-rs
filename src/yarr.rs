@@ -290,7 +290,9 @@ impl Display for MatchError {
 
 impl Error for MatchError {}
 
-/// Work and recursion limits for one match attempt.
+/// Work and recursion limits for one match attempt. In Unicode Sets mode
+/// the step limit spans all candidate starts in a search, and native
+/// recursion is capped at 128 active matcher levels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     pub max_steps: u64,
@@ -350,7 +352,7 @@ impl NamedGroup {
 
 #[derive(Clone, Debug)]
 struct CharacterClass {
-    strings: Option<Box<sets::Strings>>,
+    strings: Option<std::sync::Arc<sets::Strings>>,
     ranges: Vec<(u32, u32)>,
     negated: bool,
 }
@@ -2410,8 +2412,9 @@ impl Regex {
 
         let sticky = self.program.flags.sticky;
         let mut position = start;
+        let mut steps = 0;
         loop {
-            if let Some(matched) = self.match_at(input, position)? {
+            if let Some(matched) = self.match_at(input, position, &mut steps)? {
                 return Ok(Some(matched));
             }
             if sticky || position == input.len() {
@@ -2432,16 +2435,27 @@ impl Regex {
         self.find(&units)
     }
 
-    fn match_at(&self, input: &[u16], start: usize) -> Result<Option<Match>, MatchError> {
+    fn match_at(
+        &self,
+        input: &[u16],
+        start: usize,
+        steps: &mut u64,
+    ) -> Result<Option<Match>, MatchError> {
+        let mut limits = self.limits;
+        if self.program.flags.unicode_sets {
+            // Set nesting and class repetitions are iterative. Bound the
+            // remaining recursive paths through groups and continuations.
+            limits.max_stack_depth = limits.max_stack_depth.min(128);
+        }
         let mut context = Context {
             input,
             captures: vec![None; self.program.group_count + 1],
             ignore_case: self.program.flags.ignore_case,
             multiline: self.program.flags.multiline,
             dot_all: self.program.flags.dot_all,
-            steps: 0,
+            steps: *steps,
             depth: 0,
-            limits: self.limits,
+            limits,
             limit_hit: None,
             nested_limit_hit: false,
             end: None,
@@ -2459,6 +2473,14 @@ impl Regex {
             &mut accept,
         );
 
+        if self.program.flags.unicode_sets {
+            // One search shares its work allowance across starting offsets.
+            // A failed negative assertion must not hide an exhausted limit.
+            *steps = context.steps;
+            if let Some(error) = context.limit_hit {
+                return Err(error);
+            }
+        }
         if context.nested_limit_hit {
             return Err(MatchError::StackLimit);
         }
@@ -2717,12 +2739,38 @@ impl Program {
 
     fn match_sequence(
         &self,
-        nodes: &[Node],
+        mut nodes: &[Node],
         context: &mut Context<'_>,
-        position: usize,
+        mut position: usize,
         direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
+        // Fixed-width atoms introduce no alternatives. Walk their run in
+        // the current direction without reserving recursive continuations.
+        if self.flags.unicode_sets {
+            while let Some((node, rest)) = match direction {
+                Direction::Forward => nodes.split_first(),
+                Direction::Backward => nodes.split_last(),
+            } {
+                if !matches!(
+                    node,
+                    Node::Char(_) | Node::Any | Node::Class(CharacterClass { strings: None, .. })
+                ) {
+                    break;
+                }
+                if !context.step() {
+                    return false;
+                }
+                let Some((actual, next)) = self.atom(context.input, position, direction) else {
+                    return false;
+                };
+                if !self.single_matches(node, actual, context.ignore_case, context.dot_all) {
+                    return false;
+                }
+                position = next;
+                nodes = rest;
+            }
+        }
         if !context.enter() {
             return false;
         }
@@ -3118,6 +3166,12 @@ impl Program {
         direction: Direction,
         continuation: &mut dyn FnMut(&mut Context<'_>, usize) -> bool,
     ) -> bool {
+        if let Node::Class(class) = repeat.body.as_ref()
+            && (class.strings.is_some()
+                || (self.flags.unicode_sets && direction == Direction::Backward))
+        {
+            return self.repeat_set(repeat, class, context, position, direction, continuation);
+        }
         let snapshot = context.captures.clone();
         let matched = if direction == Direction::Forward {
             if let Some(single) =
@@ -3305,13 +3359,17 @@ impl Program {
         dot_all: bool,
     ) -> Option<usize> {
         let (actual, width) = code_point_at(input, position, self.flags.unicode)?;
-        let matched = match body {
+        self.single_matches(body, actual, ignore_case, dot_all)
+            .then_some(position + width)
+    }
+
+    fn single_matches(&self, body: &Node, actual: u32, ignore_case: bool, dot_all: bool) -> bool {
+        match body {
             Node::Char(expected) => self.char_matches(*expected, actual, ignore_case),
             Node::Any => dot_all || !is_line_terminator(actual),
             Node::Class(class) => class.matches(actual, ignore_case, self.flags),
             _ => unreachable!("checked single-character node"),
-        };
-        matched.then_some(position + width)
+        }
     }
 
     fn char_matches(&self, expected: u32, actual: u32, ignore_case: bool) -> bool {
