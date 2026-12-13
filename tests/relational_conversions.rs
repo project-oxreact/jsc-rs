@@ -169,6 +169,8 @@ fn refused(source: &str, what: &str) {
 
 #[test]
 fn a_value_without_text_to_convert_is_refused_by_name() {
+    // The source of a class and of a native function converts to text as it
+    // does natively. The default string of a proxy is not available here.
     assert_eq!(text("(class K {}) < 'x'"), "true");
     assert_eq!(text("Math.abs >= 'x'"), "false");
     refused("'x' > new Proxy({}, {})", "Proxy operation");

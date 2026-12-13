@@ -121,6 +121,32 @@ impl Compiler<'_> {
                 };
                 return Ok((self.binary(op, left, right, 0)?, 2));
             }
+            Subtract | Multiply | Divide | Remainder | Exponent => {
+                // The pinned engine takes the number or BigInt of the left
+                // operand before it converts the right one, so a symbol or a
+                // text that is no number is read before the right hook runs.
+                let left = self.primitive(first, call, Hint::Compare)?;
+                let left = self.numeric(left)?;
+                let right = self.primitive(first + 1, call, Hint::Compare)?;
+                let right = self.numeric(right)?;
+                let op = match method {
+                    Subtract => BinaryOp::Sub,
+                    Multiply => BinaryOp::Mul,
+                    Divide => BinaryOp::Div,
+                    Remainder => BinaryOp::Rem,
+                    _ => BinaryOp::Pow,
+                };
+                return Ok((self.binary(op, left, right, 0)?, 2));
+            }
+            ToNumber => {
+                let value = self.primitive(first, call, Hint::Number)?;
+                let result = self.local()?;
+                self.emit(
+                    "op_to_number",
+                    &[Register(result), Register(value), Unsigned(0)],
+                )?;
+                return Ok((result, 1));
+            }
             Equal | NotEqual => {
                 let left = self.primitive(first, call, Hint::Default)?;
                 let right = self.primitive(first + 1, call, Hint::Default)?;

@@ -1,0 +1,50 @@
+number wrappers 2,24,1.5,2,1296 2,24,1.5,2,1296 0,9,1,0,27
+string wrappers 8,48,3,0,20736 NaN,NaN,NaN,NaN,NaN
+boolean wrappers -1,2,0.5,1,1 -1,0,0,0,0
+wrapper valueOf replaced 6,27,3,0,729
+wrapper toString replaced 6,16,4,0,64
+prototype valueOf replaced 40,84,21,0,1764
+bigint hooks 4,12,3,3,1024
+bigint sign and zero -3,-1,1,1,-8
+bigint divide by zero RangeError: 0 is an invalid divisor value.
+bigint remainder by zero RangeError: 0 is an invalid divisor value.
+bigint negative exponent RangeError: Negative exponent is not allowed
+bigint mixed with number TypeError: Invalid mix of BigInt and other type in subtraction. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Invalid mix of BigInt and other type in division. | TypeError: Invalid mix of BigInt and other type in remainder. | TypeError: Invalid mix of BigInt and other type in exponentiation.
+bigint mixed with string TypeError: Invalid mix of BigInt and other type in subtraction. | TypeError: Invalid mix of BigInt and other type in multiplication.
+bigint mixed with nothing TypeError: Invalid mix of BigInt and other type in subtraction. | TypeError: Invalid mix of BigInt and other type in multiplication.
+bigint and a wrapper 4,12,4,1,8
+bigint wrapper with a number TypeError: Invalid mix of BigInt and other type in multiplication.
+bigint from toPrimitive 4,25,2,32
+bigint big values 1393796574908163946345982392040522594123776,142857142857142857142857142857,85
+number that looks like a bigint NaN
+symbol operand TypeError: Cannot convert a symbol to a number
+symbol operand right TypeError: Cannot convert a symbol to a number
+symbol from hook TypeError: Cannot convert a symbol to a number
+symbol from hook on the right TypeError: Cannot convert a symbol to a number
+symbol wrapper TypeError: Cannot convert a symbol to a number
+symbol conversion order TypeError []
+symbol left hook first TypeError l
+symbol and bigint TypeError: Cannot convert a symbol to a number
+array 2,24,1.5,2,1296 NaN,NaN,NaN,NaN,NaN -2,0,0,0,0 1,6,1.5,1,9 6,16,4,0,64
+array element hook 6,27,3,0,729
+array join replaced 3,18,2,0,216
+typed array 4,12,3,0,36 NaN,NaN,NaN,NaN,NaN -2,0,0,0,0
+plain objects NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN
+function NaN,NaN,NaN,NaN,NaN
+error NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN
+map and set NaN,NaN,NaN,NaN,NaN NaN,NaN,NaN,NaN,NaN
+regexp NaN,NaN,NaN,NaN,NaN
+date 6,40,2.5,2,10000 6,40,2.5,2,10000 16,80,5,0,160000
+date hook replaced 50,5000,2,0,1.0000000000000002e+100
+date toPrimitive replaced -4,0,0,0,0
+global NaN,NaN,NaN,NaN,NaN
+primitive pairs 4,12,3,3,8,-1,NaN,1,8,3,1
+mixed primitives TypeError: Invalid mix of BigInt and other type in subtraction. | TypeError: Invalid mix of BigInt and other type in multiplication. | TypeError: Invalid mix of BigInt and other type in exponentiation.
+parameters in a hot loop 89700 8
+number loop 5992
+double arithmetic 0.30000000000000004,0.19999999999999998,0.3333333333333333,1.5,1.4142135623730951,64,0.25,2.5
+int overflow 4294967294,4294967296,-2147483649,2147483648,0,1
+multiplication by one TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Conversion from 'BigInt' to 'number' is not allowed. | TypeError: Invalid mix of BigInt and other type in multiplication. | TypeError: Cannot convert a symbol to a number | 7 | NaN
+gc inside the right hook 9999999999999999999999999999999999999997,30000000000000000000000000000000000000000,3333333333333333333333333333333333333333,1
+gc inside both hooks 8.5,50,3.125,0.5,24414.0625
+gc with live operands 323

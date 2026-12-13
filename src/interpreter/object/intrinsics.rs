@@ -29,6 +29,17 @@ pub(crate) enum BuiltinFrame {
     LessEq,
     Greater,
     GreaterEq,
+    /// `a - b`, `a * b`, `a / b`, `a % b` and `a ** b` where an operand is an
+    /// object: both convert with the number hint, the left one first, then
+    /// each primitive becomes a number or a BigInt and the operation runs.
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Exponent,
+    /// `a * 1` and `1 * a` with an object `a`, which the pinned engine reads
+    /// as a unary plus: the number hint, then a number.
+    ToNumber,
     ObjectValue,
     NativeError {
         kind: usize,

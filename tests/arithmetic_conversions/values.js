@@ -1,0 +1,54 @@
+function show(label, f) { try { print(label, f()); } catch (e) { print(label, e.name + ": " + e.message); } }
+function all(a, b) { return [a - b, a * b, a / b, a % b, a ** b].join(); }
+function big(v) { return {valueOf: function () { return v; }}; }
+function mixed(f) { try { return f(); } catch (e) { return e.name + ": " + e.message; } }
+show("number wrappers", function () { return all(new Number(6), 4) + " " + all(new Number(6), new Number(4)) + " " + all(3, new Number(3)); });
+show("string wrappers", function () { return all(new String("12"), 4) + " " + all(new String("a"), 1); });
+show("boolean wrappers", function () { return all(new Boolean(true), 2) + " " + all(new Boolean(false), 1); });
+show("wrapper valueOf replaced", function () { var n = new Number(1); n.valueOf = function () { return 9; }; return all(n, 3); });
+show("wrapper toString replaced", function () { var s = new String("a"); s.valueOf = null; s.toString = function () { return "8"; }; return all(s, 2); });
+show("prototype valueOf replaced", function () { Number.prototype.valueOf = function () { return 42; }; return all(new Number(1), 2); });
+show("bigint hooks", function () { return [big(6n) - big(2n), big(6n) * 2n, 7n / big(2n), big(7n) % 4n, big(2n) ** big(10n)].join(); });
+show("bigint sign and zero", function () { return [big(-7n) / 2n, big(-7n) % 3n, big(7n) % -3n, big(0n) ** 0n, big(-2n) ** 3n].join(); });
+show("bigint divide by zero", function () { return mixed(function () { return big(1n) / 0n; }); });
+show("bigint remainder by zero", function () { return mixed(function () { return 1n % big(0n); }); });
+show("bigint negative exponent", function () { return mixed(function () { return big(2n) ** -1n; }); });
+show("bigint mixed with number", function () { return [mixed(function () { return big(1n) - 1; }), mixed(function () { return 1 * big(1n); }), mixed(function () { return big(1) / 1n; }), mixed(function () { return 2n % big(2); }), mixed(function () { return big(2) ** 2n; })].join(" | "); });
+show("bigint mixed with string", function () { return [mixed(function () { return big(1n) - "1"; }), mixed(function () { return "2" * big(1n); })].join(" | "); });
+show("bigint mixed with nothing", function () { return [mixed(function () { return big(1n) - big(undefined); }), mixed(function () { return big(null) * 1n; })].join(" | "); });
+show("bigint and a wrapper", function () { return [Object(6n) - 2n, 3n * Object(4n), Object(9n) / Object(2n), Object(9n) % 4n, Object(2n) ** 3n].join(); });
+show("bigint wrapper with a number", function () { return mixed(function () { return Object(1n) * 2; }); });
+show("bigint from toPrimitive", function () { var o = {[Symbol.toPrimitive]: function (h) { return h == "number" ? 5n : 0n; }}; return [o - 1n, o * o, o % 3n, 2n ** o].join(); });
+show("bigint big values", function () { return [big(2n ** 70n) * big(2n ** 70n), big(10n ** 30n) / 7n, big(10n ** 30n) % 97n].join(); });
+show("number that looks like a bigint", function () { return mixed(function () { return big("1n") - 1; }); });
+show("symbol operand", function () { return Symbol() - {valueOf: function () { return 1; }}; });
+show("symbol operand right", function () { return {valueOf: function () { return 1; }} * Symbol(); });
+show("symbol from hook", function () { var s = Symbol(); return {valueOf: function () { return s; }} / 1; });
+show("symbol from hook on the right", function () { var s = Symbol(); return 1 % {valueOf: function () { return s; }}; });
+show("symbol wrapper", function () { return Object(Symbol("a")) ** 1; });
+show("symbol conversion order", function () { var log = []; try { Symbol() - {valueOf: function () { log.push("hook"); return 1; }}; } catch (e) { return e.name + " [" + log.join() + "]"; } });
+show("symbol left hook first", function () { var log = []; try { ({valueOf: function () { log.push("l"); return Symbol(); }}) * ({valueOf: function () { log.push("r"); return 1; }}); } catch (e) { return e.name + " " + log.join(); } });
+show("symbol and bigint", function () { return mixed(function () { return big(Symbol()) - 1n; }); });
+show("array", function () { return all([6], 4) + " " + all([6, 2], 1) + " " + all([], 2) + " " + all([[3]], 2) + " " + all(["8"], [2]); });
+show("array element hook", function () { return all([{toString: function () { return "9"; }}], 3); });
+show("array join replaced", function () { var a = [1]; a.join = function () { return "6"; }; return all(a, 3); });
+show("typed array", function () { return all(new Uint8Array([6]), 2) + " " + all(new Uint8Array([6, 1]), 2) + " " + all(new Uint8Array(0), 2); });
+show("plain objects", function () { return all({}, {}) + " " + all({a: 1}, 2); });
+show("function", function () { return all(function () {}, 1); });
+show("error", function () { return all(new Error("m"), 1) + " " + all(new RangeError("3"), 1); });
+show("map and set", function () { return all(new Map(), 1) + " " + all(new Set(), 1); });
+show("regexp", function () { return all(/a/g, 1); });
+show("date", function () { return all(new Date(10), new Date(4)) + " " + all(new Date(10), 4) + " " + all(20, new Date(4)); });
+show("date hook replaced", function () { var d = new Date(0); d.valueOf = function () { return 100; }; return all(d, 50); });
+show("date toPrimitive replaced", function () { var d = new Date(0); d[Symbol.toPrimitive] = function (h) { return h == "number" ? 12 : 2; }; return all(d, 4); });
+show("global", function () { return all(globalThis, 1); });
+show("primitive pairs", function () { return [6 - 2, 6 * "2", "6" / 2, "7" % 4, 2 ** "3", null - 1, undefined * 1, true + true - 1, 2n ** 3n, 7n % 4n, 6n / 4n].join(); });
+show("mixed primitives", function () { return [mixed(function () { return 1n - 1; }), mixed(function () { return 1n * "1"; }), mixed(function () { return 1n ** true; })].join(" | "); });
+show("parameters in a hot loop", function () { function mul(a, b) { return a * b; } var c = 0; for (var i = 0; i < 300; i++) { c += mul(i, 2); } return c + " " + mul({valueOf: function () { return 4; }}, 2); });
+show("number loop", function () { var n = 0; for (var i = 1; i < 1000; i++) { n += (i * 2 - i) / i + i % 7 + (i % 2 == 0 ? 2 ** 2 : 0); } return n; });
+show("double arithmetic", function () { return [0.1 * 3, 0.3 - 0.1, 1 / 3, 5.5 % 2, 2 ** 0.5, (-8) ** 2, 2 ** -2, 10 / 4].join(); });
+show("int overflow", function () { return [2147483647 * 2, 65536 * 65536, -2147483648 - 1, 2147483647 - -1, 0 * -1, 4294967296 % 3].join(); });
+show("multiplication by one", function () { return [mixed(function () { return big(1n) * 1; }), mixed(function () { return 1 * big(1n); }), mixed(function () { return big(1n) * 2; }), mixed(function () { return big(Symbol()) * 1; }), mixed(function () { return big("7") * 1; }), mixed(function () { return big(undefined) * 1; })].join(" | "); });
+show("gc inside the right hook", function () { var left = {valueOf: function () { return 10n ** 40n; }}; var right = {valueOf: function () { fullGC(); edenGC(); for (var i = 0; i < 50; i++) { [i, {i: i}, "s" + i]; } fullGC(); return 3n; }}; return [left - right, left * right, left / right, left % right].join(); });
+show("gc inside both hooks", function () { var left = {valueOf: function () { fullGC(); return "12.5"; }}; var right = {valueOf: function () { fullGC(); return " 4 "; }}; return all(left, right); });
+show("gc with live operands", function () { var objs = []; for (var i = 0; i < 20; i++) { objs.push({valueOf: function () { edenGC(); return i; }}); } var s = 0; for (var i = 0; i < 20; i++) { s += objs[i] * 2 - objs[19 - i] % 7; } return s; });

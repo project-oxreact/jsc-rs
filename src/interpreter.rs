@@ -499,6 +499,12 @@ impl Frame<'_> {
                     BuiltinFrame::LessEq => "op_lesseq",
                     BuiltinFrame::Greater => "op_greater",
                     BuiltinFrame::GreaterEq => "op_greatereq",
+                    BuiltinFrame::Subtract => "op_sub",
+                    BuiltinFrame::Multiply => "op_mul",
+                    BuiltinFrame::Divide => "op_div",
+                    BuiltinFrame::Remainder => "op_mod",
+                    BuiltinFrame::Exponent => "op_pow",
+                    BuiltinFrame::ToNumber => "op_mul",
                     _ => "op_to_string",
                 },
             }),
@@ -1480,23 +1486,46 @@ where
                                 None
                             };
                             // An object converts through its hooks, in a frame.
-                            let relational = match op {
+                            let converting = match op {
                                 "less" => Some(BuiltinFrame::Less),
                                 "lesseq" => Some(BuiltinFrame::LessEq),
                                 "greater" => Some(BuiltinFrame::Greater),
                                 "greatereq" => Some(BuiltinFrame::GreaterEq),
+                                "sub" => Some(BuiltinFrame::Subtract),
+                                "mul" => Some(BuiltinFrame::Multiply),
+                                "div" => Some(BuiltinFrame::Divide),
+                                "mod" => Some(BuiltinFrame::Remainder),
+                                "pow" => Some(BuiltinFrame::Exponent),
                                 _ => None,
                             };
-                            if let Some(frame) = relational
+                            // The parser of the pinned engine turns a
+                            // multiplication by the literal 1 into a unary
+                            // plus, which converts one operand to a number.
+                            let by_one = |i| {
+                                reg(i).is_ok_and(|r| r >= FIRST_CONSTANT_REGISTER)
+                                    && read(i).is_ok_and(|v| {
+                                        v.as_scalar().and_then(Word::as_number) == Some(1.0)
+                                    })
+                            };
+                            if let Some(frame) = converting
                                 && (a.is_object_like() || b.is_object_like())
                             {
+                                let (frame, operands) = match (frame, by_one(1), by_one(2)) {
+                                    (BuiltinFrame::Multiply, _, true) => {
+                                        (BuiltinFrame::ToNumber, vec![a])
+                                    }
+                                    (BuiltinFrame::Multiply, true, _) => {
+                                        (BuiltinFrame::ToNumber, vec![b])
+                                    }
+                                    _ => (frame, vec![a, b]),
+                                };
                                 return Ok(Exit::Conversion {
                                     frame,
                                     offset: inst.offset(),
                                     resume: pc,
                                     dst,
                                     branch: None,
-                                    operands: vec![a, b],
+                                    operands,
                                 });
                             }
                             if op == "add" && (a.is_object_like() || b.is_object_like()) {
@@ -1542,6 +1571,15 @@ where
                                     });
                                 }
                                 Err(error) => {
+                                    // The unary plus names the conversion.
+                                    let error = if op == "mul"
+                                        && matches!(error, Error::BigIntType(_))
+                                        && (by_one(1) || by_one(2))
+                                    {
+                                        bigint::to_number_error()
+                                    } else {
+                                        error
+                                    };
                                     return Err(bigint_thrown(realm, inst.offset(), error)?);
                                 }
                             }

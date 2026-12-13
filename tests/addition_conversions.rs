@@ -194,9 +194,10 @@ fn a_value_without_text_to_convert_is_refused_by_name() {
 
 #[test]
 fn the_other_operators_still_convert_natively() {
-    // Only the addition and the template observe the hooks for now.
+    // The bitwise operators and the unary ones do not observe the hooks yet,
+    // where the arithmetic and relational operators do.
     refused(
-        "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o * 2",
+        "var o = {}; o[Symbol.toPrimitive] = function () { return 1; }; o | 2",
         "Symbol.toPrimitive",
     );
 }

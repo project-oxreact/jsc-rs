@@ -15,10 +15,11 @@ pub(super) enum Hint {
     /// The default hint of `+`: valueOf then toString, except for a Date,
     /// which reads it as the string hint.
     Default,
-    /// The number hint of `<`, `<=`, `>` and `>=`. It calls the hooks in the
-    /// order of the number hint, but an object that has no number of its own
-    /// ends as its text, as the default hint does, since two strings compare
-    /// as strings.
+    /// The number hint of `<`, `<=`, `>`, `>=` and the arithmetic operators.
+    /// It calls the hooks in the order of the number hint, but an object that
+    /// has no number of its own ends as its text, as the default hint does,
+    /// since two strings compare as strings and a text becomes a number
+    /// afterwards.
     Compare,
     // Preserve the primitive for either ToBigInt or ToNumber.
     Element,
@@ -134,6 +135,17 @@ impl Compiler<'_> {
         )?;
         self.out.bind(done)?;
         Ok(primitive)
+    }
+
+    /// ToNumeric of a primitive: a BigInt stays, anything else is a number,
+    /// and a symbol throws.
+    pub(super) fn numeric(&mut self, input: i32) -> Result<i32> {
+        let dst = self.local()?;
+        self.emit(
+            "op_to_numeric",
+            &[Register(dst), Register(input), Unsigned(0)],
+        )?;
+        Ok(dst)
     }
 
     // ToPrimitive invokes each method in a VM frame.

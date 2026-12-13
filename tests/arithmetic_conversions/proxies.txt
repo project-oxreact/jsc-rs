@@ -1,0 +1,9 @@
+proxy with valueOf 2,24,1.5,2,1296
+proxy get trap order 5 Symbol(Symbol.toPrimitive),valueOf
+proxy toPrimitive trap 3,10,2.5,1,25
+proxy both sides 2 a,b
+proxy trap throws RangeError: trap
+proxy of an array 5,14,3.5,1,49
+proxy of a function hook 6,16,4,0,64
+revoked proxy TypeError: Proxy has already been revoked. No more operations are allowed to be performed on it
+proxy symbol TypeError: Cannot convert a symbol to a number

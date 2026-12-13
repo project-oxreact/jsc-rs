@@ -1,0 +1,12 @@
+foreign hook 3,18,2,0,216 6,72,2,0,2985984 0,36,1,0,46656
+foreign and local hooks 2,24,1.5,2,1296
+foreign array NaN,NaN,NaN,NaN,NaN
+foreign wrappers 2,8,2,0,16 3,18,2,0,216 7,18,4,1,81
+foreign bigint hook 8,81,4,1,512
+foreign bigint mix true false Invalid mix of BigInt and other type in subtraction.
+foreign hook throws true false far
+foreign hook is not callable false true
+foreign toPrimitive returns an object false true
+foreign symbol false true
+foreign proto hook 5,14,3.5,1,49
+local error from a foreign hook true false

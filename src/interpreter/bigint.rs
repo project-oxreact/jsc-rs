@@ -35,7 +35,7 @@ fn mix_message(op: &str) -> &'static str {
     match op {
         "add" => "Invalid mix of BigInt and other type in addition.",
         "sub" => "Invalid mix of BigInt and other type in subtraction.",
-        "mul" => TO_NUMBER_MESSAGE,
+        "mul" => "Invalid mix of BigInt and other type in multiplication.",
         "div" => "Invalid mix of BigInt and other type in division.",
         "mod" => "Invalid mix of BigInt and other type in remainder.",
         "pow" => "Invalid mix of BigInt and other type in exponentiation.",
