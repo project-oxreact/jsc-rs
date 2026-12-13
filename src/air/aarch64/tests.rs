@@ -7,10 +7,9 @@
 use super::*;
 
 fn words(bytes: &[u8]) -> Vec<u32> {
-    bytes
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
-        .collect()
+    let (words, remainder) = bytes.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    words.iter().copied().map(u32::from_le_bytes).collect()
 }
 
 #[test]

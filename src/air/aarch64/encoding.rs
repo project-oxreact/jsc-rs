@@ -207,7 +207,7 @@ pub fn mov_sp_from(register: u8) -> Result<u32, EncodeError> {
 /// `movz rd, #imm16[, lsl #shift]`.
 pub fn movz(dst: u8, value: i64, shift: u32, width: u32) -> Result<u32, EncodeError> {
     let halfword = shift / 16;
-    if shift % 16 != 0 || halfword > if width64(width)? { 3 } else { 1 } {
+    if !shift.is_multiple_of(16) || halfword > if width64(width)? { 3 } else { 1 } {
         return Err(EncodeError::Shift(shift));
     }
     let base = if width64(width)? {
@@ -221,7 +221,7 @@ pub fn movz(dst: u8, value: i64, shift: u32, width: u32) -> Result<u32, EncodeEr
 /// `movk rd, #imm16[, lsl #shift]`.
 pub fn movk(dst: u8, value: i64, shift: u32, width: u32) -> Result<u32, EncodeError> {
     let halfword = shift / 16;
-    if shift % 16 != 0 || halfword > if width64(width)? { 3 } else { 1 } {
+    if !shift.is_multiple_of(16) || halfword > if width64(width)? { 3 } else { 1 } {
         return Err(EncodeError::Shift(shift));
     }
     let base = if width64(width)? {
