@@ -57,6 +57,12 @@ impl Runtime<'_> {
         };
         let key = key.key().map_err(|_| self.unsupported(site))?;
         let value = self.realm.store(value.clone())?;
+        if object
+            .set_past_string_characters(&key, value, true)?
+            .is_some()
+        {
+            return Ok(());
+        }
         match self.realm.space.assign_key(object.0.id, &key, value) {
             Ok(()) => Ok(()),
             Err(error @ ObjError::ScriptAccessor { .. }) => {

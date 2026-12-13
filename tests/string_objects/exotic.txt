@@ -61,3 +61,6 @@ setProto 2function
 proto true true true truefalsetrue object 0 true
 proto names length,toString,valueOf
 String props object/false/false/false function/true/false/true number/false/false/true "String"/false/false/true 1Stringfunction
+define accessor beyond 10,1
+define accessor idx TypeError: Attempting to change access mechanism for an unconfigurable property.
+define accessor named 70,1,q

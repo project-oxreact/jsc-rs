@@ -44,6 +44,11 @@ const SCRIPTS: &[(&str, &str, &str)] = &[
         include_str!("string_objects/arguments.js"),
         include_str!("string_objects/arguments.txt"),
     ),
+    (
+        "inherited",
+        include_str!("string_objects/inherited.js"),
+        include_str!("string_objects/inherited.txt"),
+    ),
 ];
 
 fn run_ours(script: &str) -> String {
@@ -264,6 +269,38 @@ fn a_replaced_primitive_hook_is_unsupported_not_ignored() {
             "{source}\n{error}"
         );
     }
+}
+
+#[test]
+fn an_index_stored_through_a_string_object_creates_an_own_property() {
+    // JavaScriptCore keeps the characters of a string object virtual, so the
+    // prototype walk of an indexed store does not see them.
+    let source = "var o = Object.create(new String('ab')); o[0] = 'z'; \
+        var d = Object.getOwnPropertyDescriptor(o, '0'); \
+        [o[0], d.writable, d.enumerable, d.configurable, Object.keys(o).join()].join()";
+    assert_eq!(text(source), "z,true,true,true,0");
+    // `length` is a real read-only property, so it rejects.
+    assert_eq!(
+        text(
+            "var o = Object.create(new String('ab')); o.length = 9; o.length + typeof Object.getOwnPropertyDescriptor(o, 'length')"
+        ),
+        "2undefined"
+    );
+}
+
+#[test]
+fn an_inherited_string_character_does_not_hide_a_declared_setter() {
+    // The setter would run script from inside the store, which is not
+    // supported, and the store is not made to look as if it had no setter.
+    let error = eval(
+        "var p = {}; Object.defineProperty(p, '0', {set: function () {}, configurable: true}); \
+         var s = new String('ab'); Object.setPrototypeOf(s, p); Object.create(s)[0] = 'z'",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("Unsupported") && error.contains("string index store"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -608,6 +608,13 @@ impl ObjectRef {
         strict: bool,
     ) -> Result<(), Error> {
         let Root { realm, id, .. } = &*self.0;
+        if receiver == *id
+            && self
+                .set_past_string_characters(&key, cell, strict)?
+                .is_some()
+        {
+            return Ok(());
+        }
         let result = if strict {
             realm.space.set_or_throw(*id, &key, cell, receiver)
         } else {

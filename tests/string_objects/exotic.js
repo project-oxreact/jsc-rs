@@ -66,3 +66,6 @@ show("setProto", function () { var w = new String("ab"); Object.setPrototypeOf(w
 show("proto", function () { return (Object.getPrototypeOf(s) === String.prototype) + " " + (s.constructor === String) + " " + (Object.getPrototypeOf("a") === String.prototype) + " " + (s instanceof String) + ("a" instanceof String) + (Object("a") instanceof String) + " " + typeof String.prototype + " " + String.prototype.length + " " + (String.prototype == ""); });
 show("proto names", function () { return Object.getOwnPropertyNames(String.prototype).slice(0, 3).join(); });
 show("String props", function () { return d(String, "prototype") + " " + d(String.prototype, "constructor") + " " + d(String, "length") + " " + d(String, "name") + " " + String.length + String.name + typeof String; });
+show("define accessor beyond", function () { var o = new String("ab"); Object.defineProperty(o, "5", {get: function () { return 1; }, configurable: true}); return o[5] + Object.keys(o).join(); });
+show("define accessor idx", function () { var o = new String("ab"); Object.defineProperty(o, "0", {get: function () { return 1; }}); });
+show("define accessor named", function () { var o = new String("ab"); Object.defineProperty(o, "q", {get: function () { return 7; }, enumerable: true}); return o.q + Object.keys(o).join(); });

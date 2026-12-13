@@ -239,6 +239,95 @@ impl Realm {
 }
 
 impl super::ObjectRef {
+    /// `object[index] = value` where a string object is in the prototype
+    /// chain of an object that lacks the index. JavaScriptCore keeps a string
+    /// object's characters virtual, so the chain walk of an indexed store does
+    /// not see them: the store creates an own property of the receiver, where
+    /// an ordinary read-only prototype property would reject it. A property
+    /// that an object of the chain declares still intercepts, and a read-only
+    /// one rejects. `None` means the ordinary store applies, otherwise the
+    /// result of the store.
+    pub(super) fn set_past_string_characters(
+        &self,
+        key: &PropertyKey,
+        cell: Value,
+        strict: bool,
+    ) -> Result<Option<bool>, Error> {
+        if key.array_index().is_none() {
+            return Ok(None);
+        }
+        let super::Root { realm, id, .. } = &*self.0;
+        let space = &realm.space;
+        let heap = |_| Error::Heap;
+        if space.get_own_property(*id, key).map_err(heap)?.is_some() {
+            return Ok(None);
+        }
+        // The objects of the chain, and whether one is a string object that
+        // has the character.
+        let index = key.array_index().unwrap_or(0) as usize;
+        let mut chain = Vec::new();
+        let mut cursor = space.get_prototype_of(*id).map_err(heap)?;
+        while let Some(step) = cursor {
+            if chain.len() > 4096 {
+                return Ok(None);
+            }
+            chain.push(realm.root(step)?);
+            cursor = space.get_prototype_of(step).map_err(heap)?;
+        }
+        let characters = |object: &super::ObjectRef| {
+            object
+                .wrapped_text()
+                .and_then(|text| text.string_len())
+                .is_some_and(|length| index < length)
+        };
+        if !chain.iter().any(characters) {
+            return Ok(None);
+        }
+        let reject = |realm: &Rc<Realm>| {
+            if strict {
+                realm.refuse("TypeError", "Attempted to assign to readonly property.");
+                Err(Error::Property)
+            } else {
+                Ok(Some(false))
+            }
+        };
+        for object in &chain {
+            if object.is_proxy() || object.is_typed() || object.is_arguments() || object.is_wasm() {
+                return Err(Error::Unsupported {
+                    offset: 0,
+                    opcode: "string index store",
+                });
+            }
+            if characters(object) {
+                continue;
+            }
+            match space.get_own_property(object.0.id, key).map_err(heap)? {
+                Some(Property::Data {
+                    writable: false, ..
+                }) => return reject(realm),
+                Some(Property::Accessor { .. }) => {
+                    return Err(Error::Unsupported {
+                        offset: 0,
+                        opcode: "string index store",
+                    });
+                }
+                Some(Property::Data { .. }) => break,
+                None => {}
+            }
+        }
+        if !space.is_extensible(*id).map_err(heap)? {
+            return reject(realm);
+        }
+        match space.define_own_property(
+            *id,
+            key,
+            &Descriptor::data(Some(cell), Some(true), Some(true), Some(true)),
+        ) {
+            Ok(()) => Ok(Some(true)),
+            Err(_) => Err(Error::Property),
+        }
+    }
+
     /// The string this wrapper holds, without reading any conversion hook.
     pub(crate) fn wrapped_text(&self) -> Option<R> {
         let super::Root { realm, id, .. } = &*self.0;

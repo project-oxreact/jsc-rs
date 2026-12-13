@@ -256,6 +256,11 @@ pub(crate) fn call(
                 Some(value) => realm.store_with(value.clone(), false)?,
                 None => object.0.id,
             };
+            if receiver == object.0.id
+                && let Some(stored) = object.set_past_string_characters(&property, value, false)?
+            {
+                return Ok(boolean(stored));
+            }
             match space.set(object.0.id, &property, value, receiver) {
                 Err(crate::objects::ObjError::ProxyReceiver) => realm
                     .root(receiver)?

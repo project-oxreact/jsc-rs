@@ -1,0 +1,42 @@
+sloppy idx z "z"/true/true/true 0
+strict idx z "z"/true/true/true
+beyond z "z"/true/true/true
+length 2 none
+length strict TypeError: Attempted to assign to readonly property.
+named number/true/true/true
+Reflect.set true "z"/true/true/true
+Reflect.set recv false none"a"/false/true/false
+own wrapper set a
+two deep z "z"/true/true/true
+array proto non-writable 1 none
+plain proto non-writable 1 none
+plain named non-writable 1 none
+frozen proto idx 1 none
+String proto itself aq
+prim string ab
+Object.create ctrl 0
+nonext sloppy a none
+nonext strict TypeError: Attempted to assign to readonly property.
+frozen strict TypeError: Attempted to assign to readonly property.
+own existing z"z"/true/false/true
+own readonly q"q"/false/false/true
+setter beyond setznone
+readonly above anone
+readonly above beyond ppnone
+readonly below mmnone
+array receiver z"z"/true/true/true1
+array receiver len z"z"/true/true/true3
+sym number
+big index number/true/true/truenumber/true/true/true
+neg number/true/true/true
+str idx key "z"/true/true/true
+01 key "z"/true/true/true
+compound ax"ax"/true/true/true
+inc NaNnumber/true/true/true
+Reflect.set 2 true"z"/true/true/true
+Reflect.set explicit recv falsenone
+Reflect.set proto recv falsenone
+assign "z"/true/true/true
+assign array "a"/true/true/true
+for-in assign "k"/true/true/true
+spread/other {"0":"z"}0
